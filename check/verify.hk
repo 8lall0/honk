@@ -165,7 +165,7 @@ func (c mut Checker) vfuncPass(p load.Program, fd syntax.FuncDecl, start i64) {
         if c.ts.kind(c.syms[s].Type) == KSlice {
             sl = "s"
         }
-        c.vemit(fmt.Sprintf("param %v %v %v", c.vsym(s), idx, sl))
+        c.vemit(fmt.Sprintf("param %v %v %v%v", c.vsym(s), idx, sl, c.vwriteSet(fd, k)))
     }
     let slotAt = len(c.vlines)
     c.vpushDecl(false, "")
@@ -1123,12 +1123,19 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         }
     }
     c.vopen(fmt.Sprintf("call %v %v", callee, vpos(call.Pos)))
+    let builtin0 = c.vInBuiltin
+    let callee0 = c.vCallee
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
         c.vcloneFunc(call.Args[0].X)
     }
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
         let rf = recvFun(call.Fun)
         if rf is syntax.ESelector(sel) {
+            c.vInBuiltin = ci.Kind == CallBuiltin
+            c.vCallee = -1
+            if ci.Kind == CallMethod {
+                c.vCallee = ci.Func
+            }
             c.varg(p, sel.X, ci.Recv.Mode, "r")
         }
     } else if ci.Kind == CallValue {
@@ -1143,8 +1150,15 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         if isTypeArg(call.Args[i].X) {
             continue
         }
+        c.vInBuiltin = ci.Kind == CallBuiltin
+        c.vCallee = -1
+        if (ci.Kind == CallFunc || ci.Kind == CallMethod) && !ci.Variadic {
+            c.vCallee = ci.Func
+        }
         c.varg(p, call.Args[i].X, mode, fmt.Sprintf("%v", i))
     }
+    c.vInBuiltin = builtin0
+    c.vCallee = callee0
     c.vclose()
     if ci.Kind == CallBuiltin && (ci.Name == "append" || ci.Name == "copy") && len(call.Args) >= 2 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
         for i in 1..len(call.Args) {
@@ -1179,7 +1193,7 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx string) {
                 c.vemit("argownlit" + list + " " + vpos(pos))
             }
         }
-        if pl.isPlace && pl.root >= 0 && known && !c.isCopy(t) && !pl.constant {
+        if pl.isPlace && pl.root >= 0 && known && !c.isCopy(t) && !pl.constant && !c.info.TakeBorrows.has(exprId(x)) {
             c.vemit(fmt.Sprintf("argown %v %v %v", c.vsym(pl.root), vpath(pl.path), vpos(pos)))
         }
         c.vmove(p, x)
@@ -1220,7 +1234,39 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx string) {
     if pl.view {
         view = "view"
     }
-    c.vemit(fmt.Sprintf("arg %v %v %v %v %v %v", word, c.vsym(pl.root), vpath(pl.path), idx, view, vpos(pos)))
+    let mut path = clone(pl.path)
+    let deref = c.info.DerefArgs.has(exprId(x)) && known && c.ts.kind(t) == KBorrow
+    if deref {
+        path = path + ".&" // a &T passed where a T is: what it points at
+    }
+    let mut wpaths = ""
+    let mut wknown = false
+    if mode == syntax.ModeMut {
+        let mut widx = -1
+        if idx != "r" {
+            let n, _ = strconv.ParseInt(idx, 10)
+            widx = n
+        }
+        let k, paths = c.wSummary(c.vCallee, widx)
+        wknown = k
+        for q in paths {
+            append(mut wpaths, " " + vpath(q))
+        }
+    }
+    if wknown {
+        // the callee changes only these paths of the argument (its write set)
+        c.vemit(fmt.Sprintf("argw %v %v %v %v%v %v", c.vsym(pl.root), vpath(path), idx, view, wpaths, vpos(pos)))
+    } else {
+        c.vemit(fmt.Sprintf("arg %v %v %v %v %v %v", word, c.vsym(pl.root), vpath(path), idx, view, vpos(pos)))
+    }
+    if mode == syntax.ModeMut && known && !deref && !c.vInBuiltin && c.ts.holdsMutBorrow(t) && c.vlocalHolder(pl.root) {
+        // the callee may change what the holder's &mut borrows point at (in
+        // place): each a mut borrow of the call, as own.hk counts them
+        let cs, _ = c.vcands.getClone(pl.root)
+        for cd in cs {
+            c.vemit(fmt.Sprintf("arg mut %v %v %v - %v", cd.root, vpath(cd.path), idx, vpos(pos)))
+        }
+    }
 }
 
 // vclosureLit: the literal of a closure that borrows (a literal, or a

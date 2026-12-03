@@ -384,13 +384,10 @@ private state. The checker never holds the AST: every method takes
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
     t.Parallel; subtests do not take -test.run patterns with /.
-  - Write sets (HONK_WRITESETS=1) are off by default: Verify.lean must
-    get an argument event carrying the callee's write set (proof: kill
-    per path in VerifySound's call rule) and check declared `writes`
-    facts against each body; then on by default, ownmatrix with
-    HONK_WRITESETS=1 as its oracle, and HONK_REDUNDANT listing the clones
-    it frees. The summary passes add ~15% to honk check (a worklist would
-    cut it).
+  - Write sets (HONK_WRITESETS=1) are off by default, though the
+    verifier judges them now (2026-12-03): the summary passes add ~50% to
+    honk check of the compiler (1.04 s → 1.58 s); no HONK_REDUNDANT
+    listing of the clones they free.
   - Found by the baseline programs (apps/LOG.md, 2026-11-29; the unused
     handler and getMut traps fixed the same day): the hint for `let mut x = r.Body`
     should name `let mut r`; no `min`/`max` built-ins; http.Client has no

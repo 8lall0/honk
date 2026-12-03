@@ -359,6 +359,29 @@ func (c mut Checker) vparamHolderUses(pos syntax.Pos) {
     }
 }
 
+// vwriteSet: parameter k of fd's write set, as its param line writes it
+// (" w" then the paths, "-" all of it, none: it changes nothing), when the
+// summaries are in use (check/writes.hk); else "".
+func (c Checker) vwriteSet(fd syntax.FuncDecl, k i64) string {
+    if !c.wReady || !c.info.Sigs.has(fd.Id) {
+        return ""
+    }
+    let sig, _ = c.info.Sigs.get(fd.Id)
+    if k >= len(c.ts.list[sig].Params) || c.ts.list[sig].Params[k].Mode != syntax.ModeMut {
+        return ""
+    }
+    let mut idx = k
+    if fd.HasRecv {
+        idx = k - 1
+    }
+    let mut out = " w"
+    let paths, _ = c.writes.getClone(sp("%d|%d", str(fd.Id), str(idx)))
+    for q in paths {
+        append(mut out, " " + vpath(q))
+    }
+    return out
+}
+
 // ---------- blocks: the variables that end ----------
 
 func (c mut Checker) vpushDecl(loop bool, label string) {

@@ -1127,6 +1127,8 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         }
     }
     append(mut c.callReads, reads)
+    let builtin0 = c.oBuiltin
+    c.oBuiltin = ci.Kind == CallBuiltin
     let name = closureName(call.Fun)
     c.distinctPlan(call)
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
@@ -1159,9 +1161,11 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         if (ci.Kind == CallFunc || ci.Kind == CallMethod) && !ci.Variadic {
             callee = ci.Func
         }
+        c.oBuiltin = ci.Kind == CallBuiltin
         c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name, callee, i)
         c.otempLocks(borrows, mut temps, mut st)
     }
+    c.oBuiltin = builtin0
     if ci.Kind == CallBuiltin && (ci.Name == "append" || ci.Name == "copy") && len(call.Args) >= 2 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
         // append(mut xs, t...), copy(mut xs, ys) where xs holds borrows: xs
         // holds t's (ys's) too
@@ -1279,6 +1283,20 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         }
         for b in mine {
             append(mut borrows, b)
+        }
+        if mode == syntax.ModeMut && c.ts.holdsMutBorrow(t) && !c.oBuiltin {
+            // the callee may change what its &mut borrows point at (in
+            // place): the borrows below those targets end (a built-in
+            // changes only the holder: append, copy)
+            let none []i64
+            c.inPlace = true
+            for l in c.origins(x) {
+                if l.root >= 0 && l.root != pl.root {
+                    c.wNote(l.root, l.path)
+                    c.ochangeAt(l.root, l.path, none, exprPos(x), mut st)
+                }
+            }
+            c.inPlace = false
         }
     }
     if !pl.isPlace || pl.root < 0 || pl.constant {

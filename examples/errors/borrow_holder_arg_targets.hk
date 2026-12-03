@@ -1,0 +1,31 @@
+// expect: tg borrows s.Tasks[0].Tags, which was changed at 29:14
+module main
+
+import "fmt"
+
+struct Task {
+    Tags []string
+}
+
+struct Store {
+    Tasks []Task
+}
+
+func grow(out mut []&mut Task) {
+    for i in 0..40 {
+        append(mut out[0].Tags, fmt.Sprintf("t%d", i))
+    }
+}
+
+func main() {
+    let mut s = Store{}
+    append(mut s.Tasks, Task{})
+    append(mut s.Tasks[0].Tags, "first")
+    let mut ms []&mut Task
+    for i in 0..len(s.Tasks) {
+        append(mut ms, s.Tasks[i])
+    }
+    let tg = s.Tasks[0].Tags
+    grow(mut ms)
+    fmt.Println(tg)
+}

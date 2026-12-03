@@ -963,9 +963,28 @@ it, as before. Example: `let ps = c.ts.list[0]` then `c.errorf(...)`
 `c.grow()` (c.ts.list) invalidates it. ownmatrix: 36 programs (a field
 borrowed while the callee writes another) newly accepted; with the
 oracle given the callees' write sets (WRITESETS in the script), 0 wrong
-of 1262; callmatrix unchanged. Left: Verify.lean (an argument event with
-the callee's write set, killing per path, and a check of declared writes
-facts against each body), then on by default.
+of 1262; callmatrix unchanged.
+
+Verified (2026-12-03, proof/README.md "Write sets"): honk check -verify
+judges them when the summaries ran. Each mut parameter's param line
+carries its write set and Verify.lean checks every change of it stays
+within (a path through a pointer, `&`, exempt), the machine faulting
+otherwise (`Ctx.writes`/`Own.writes` in `Sh`, the check wrapping the leaf
+step); a mut argument to a known callee is an `argw` event killing only
+below each path of the callee's set; `checkFn_sound` starts the machine
+with the function's write sets. `HONK_WRITESETS=1 scripts/verify.sh`
+agrees everywhere (ownmatrix with write-set verdicts, callmatrix,
+verifydiff, the compiler's 2073 functions: 7740 argw). Found on the way
+(stage 3): a mut argument holding `&mut` borrows (`grow(mut ms)`, `ms
+[]&mut Task`) lets the callee change their targets, but the caller kept
+its borrows below them (ASan: heap-use-after-free): own.hk's `oarg` now
+changes each target in place (not for a built-in: append and copy change
+only the holder), the IR writes an `arg mut` on each, and a `&T` passed
+where a `T` is (DerefArgs) is written through its pointer (`.&`).
+errors/borrow_holder_arg_targets. Cost measured: honk check of the
+compiler 1.04 s → 1.58 s (+50%; the old ~15% note was low); a worklist
+over the summary passes (re-walking only callers of grown summaries) was
+slower and was dropped.
 
 ## Unused handlers refused; getMut renamed entry
 

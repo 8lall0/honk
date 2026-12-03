@@ -65,6 +65,7 @@ mutual
     | .dies x pos, _ => .leaf _ (.dies x pos)
     | .holdp h s p ps pos, _ => .leaf _ (.holdp h s p ps pos)
     | .rethold h srcs pos, _ => .leaf _ (.rethold h srcs pos)
+    | .argw s p idx view ws pos, _ => .leaf _ (.argw s p idx view ws pos)
     | .brk l pos, _ => .brk l pos
     | .cont l pos, _ => .cont l pos
     | .ret pos, _ => .ret pos
@@ -116,6 +117,7 @@ mutual
     | .dies x pos, _ => .leaf _ (.dies x pos)
     | .holdp h s p ps pos, _ => .leaf _ (.holdp h s p ps pos)
     | .rethold h srcs pos, _ => .leaf _ (.rethold h srcs pos)
+    | .argw s p idx view ws pos, _ => .leaf _ (.argw s p idx view ws pos)
     | .block b, h => .block b (flatL_ok b (by simpa [flatE] using h))
     | .ite a b pos, h => by
       simp only [flatE, Bool.and_eq_true] at h
@@ -137,7 +139,7 @@ end
 /-- what `honkverify` reports, as a theorem: a function `simpleL`
 passes and `checkFn` accepts never faults -/
 theorem checkFn_sound' (f : Fn) (hs : simpleL f.body = true) (hok : checkFn f = []) (o : Out)
-    (d : RunL Own.start f.body o) : o ≠ .fault :=
+    (d : RunL (Own.startW f.writes) f.body o) : o ≠ .fault :=
   checkFn_sound f (simpleL_ok _ hs) hok o d
 
 end Honk.Verify

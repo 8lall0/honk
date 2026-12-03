@@ -672,3 +672,23 @@ capturing a holder, a write through a holder of somewhere inside (own.hk
 exempts the holder written through; the IR cannot say so yet), a
 borrowing call whose source is itself a borrowing call's result.
 
+Write sets (2026-12-03, the Lean side of the simplification plan's Phase
+1): a mut argument to a known function changes only what the callee may
+change (its write set, check/writes.hk). The callee's side: a function's
+param lines carry each mut parameter's write set (`w` and its paths), the
+checker keeps them in `Ctx.writes`, the machine in `Own.writes`, both in
+`Sh` (so `m.sh = c.sh` makes them equal), and every changing leaf
+resolving to such a parameter must stay within one of its paths
+(`covered`, `wOk`; a path through a pointer is exempt: the caller gives
+up what it lent through a holder). The check wraps the leaf step on both
+sides (`evLeaf`/`leafStep` over `evLeaf0`/`leafStep0`), so the old leaf
+proofs stand as they were. The caller's side is a leaf `argw s p idx
+view ws`: an `arg mut` whose kill is only below `p ++ w` for each w
+(`approx_chgs`). `checkFn_sound` now starts the machine with the
+function's write sets (`Own.startW`): the contract its callers rely on is
+part of what it proves. The IR writes them when the summaries ran
+(`HONK_WRITESETS`). On the way (a stage 3 hole): a mut argument holding
+`&mut` borrows lets the callee change their targets, so the caller now
+loses what lies below them (own.hk's `oarg`; the IR writes an `arg mut`
+on each target).
+

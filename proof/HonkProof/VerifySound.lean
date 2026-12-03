@@ -264,11 +264,11 @@ theorem endCall_keeps (ks : List Sym) (c : Ctx) (v : VS) (pos : String) : Keeps 
   simpa using this
 
 /-- the step of a leaf event keeps errors -/
-theorem evLeaf_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLeaf ks c v e).1 := by
+theorem evLeaf0_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLeaf0 ks c v e).1 := by
   cases e with
   | use s p pos => exact use_keeps _ _ _ _ _
   | move s p df pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · exact Keeps.err _ _ _
     · split
@@ -279,7 +279,7 @@ theorem evLeaf_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLe
         split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | change s p pos => exact Keeps.refl _
   | assign s p pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · split <;> first | exact borrowUse_keeps _ _ _ _ | exact Keeps.refl _
     · split
@@ -287,49 +287,53 @@ theorem evLeaf_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLe
       · split <;> first | exact borrowUse_keeps _ _ _ _ | exact Keeps.refl _
   | let_ s pos => exact Keeps.refl _
   | borrow b s p pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     generalize resolve (use c s p pos v).locks s.id p = t
     obtain ⟨_, _, _⟩ := t
     exact use_keeps c s p pos v
   | bad why pos => exact Keeps.err _ _ _
   | capmove s pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     refine Keeps.trans ?_ (ouse_keeps _ _ _ _)
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | capchange self ss pos => exact Keeps.refl _
   | arg isMut s p idx view pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     refine Keeps.trans ?_ (newTemp_keeps _ _ _ _ _)
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | mutborrow s pos => exact Keeps.refl _
   | retborrow s p srcs pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     refine Keeps.trans (use_keeps c s p pos v) ?_
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | hold h s p pos => exact use_keeps c s p pos v
   | holds h g pos => exact Keeps.refl _
   | hnew h pos => exact Keeps.refl _
   | huse h pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | dies x pos => exact Keeps.refl _
+  | argw s p idx view ws pos =>
+    simp only [evLeaf0]
+    refine Keeps.trans ?_ (newTemp_keeps _ _ _ _ _)
+    split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | holdp h s p ps pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     refine Keeps.trans (use_keeps c s p pos v) ?_
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | rethold h srcs pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | argown s p pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | argownlit ss pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     apply foldl_keeps
     intro c s
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | argclo caps pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     have temps : ∀ (l : List (Int × Path × Bool)) (cv : Ctx × VS),
         Keeps cv.1 (l.foldl (fun (cv : Ctx × VS) (x : Int × Path × Bool) => newTemp cv.1 x.1 x.2.1 x.2.2 cv.2) cv).1 := by
       intro l
@@ -343,12 +347,12 @@ theorem evLeaf_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLe
     · exact Keeps.err _ _ _
     · exact Keeps.refl _
   | brk lab pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · intro h; exact h
     · exact Keeps.err _ _ _
   | cont lab pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · intro h; exact h
     · exact Keeps.err _ _ _
@@ -359,6 +363,13 @@ theorem evLeaf_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLe
   | loop _ _ _ _ _ _ => exact Keeps.refl _
   | choice _ _ => exact Keeps.refl _
   | fnlit _ _ _ => exact Keeps.refl _
+
+/-- the step of a leaf event keeps errors -/
+theorem evLeaf_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLeaf ks c v e).1 := by
+  unfold evLeaf
+  split
+  · exact Keeps.err _ _ _
+  · exact evLeaf0_keeps ks c v e
 
 theorem keeps_all (n : Nat) :
     (∀ ks c v es, Keeps c (evs n ks c v es).1) ∧
@@ -467,19 +478,24 @@ structure Own where
   /-- holders' borrows: holder, root, path, and whether what it points at
   is still there (they outlive blocks: a holder keeps them) -/
   hv : List (Int × Int × Path × Bool)
+  /-- the function's write sets (the checker's: constant) -/
+  writes : List (Int × List Path) := []
 
 def Own.set (m : Own) (x : Int) (b : Bool) : Own := { m with own := fun y => if y = x then b else m.own y }
 def Own.setF (m : Own) (x : Int) (l : List Path) : Own := { m with fm := fun y => if y = x then l else m.fm y }
 /-- what blocks restore: the borrows in scope, the temporaries' count,
 the calls being evaluated -/
-abbrev Sh := List Lock × Int × List Frame
-def Own.sh (m : Own) : Sh := (m.locks, m.temp, m.calls)
-def Own.withSh (m : Own) (s : Sh) : Own := { m with locks := s.1, temp := s.2.1, calls := s.2.2 }
-def Ctx.sh (c : Ctx) : Sh := (c.locks, c.temp, c.calls)
+abbrev Sh := List Lock × Int × List Frame × List (Int × List Path)
+def Own.sh (m : Own) : Sh := (m.locks, m.temp, m.calls, m.writes)
+def Own.withSh (m : Own) (s : Sh) : Own := { m with locks := s.1, temp := s.2.1, calls := s.2.2.1, writes := s.2.2.2 }
+def Ctx.sh (c : Ctx) : Sh := (c.locks, c.temp, c.calls, c.writes)
 
 /-- every variable owning its value, no field moved out, no borrow: a
 function's start (its parameters' borrows are valid throughout) -/
-def Own.start : Own := ⟨fun _ => true, fun _ => [], [], -1, [], []⟩
+def Own.start : Own := ⟨fun _ => true, fun _ => [], [], -1, [], [], []⟩
+
+/-- a function's start: its write sets too -/
+def Own.startW (ws : List (Int × List Path)) : Own := { Own.start with writes := ws }
 
 /-- q is strictly above p: a change at q replaces or frees the storage p
 lies in -/
@@ -603,6 +619,7 @@ inductive Leaf : Ev → Prop
   | dies (x pos) : Leaf (.dies x pos)
   | holdp (h s p ps pos) : Leaf (.holdp h s p ps pos)
   | rethold (h srcs pos) : Leaf (.rethold h srcs pos)
+  | argw (s p idx view ws pos) : Leaf (.argw s p idx view ws pos)
 
 mutual
   inductive SimpleE : Ev → Prop
@@ -639,7 +656,7 @@ nothing, or overlapping a field moved out of it, is the fault; so is
 moving it whole while a field is out. A field moves out of an owned
 local through fields only (no box, element or drop method on the way:
 the checker's rule, which the machine takes as given). -/
-def leafStep (m : Own) : Ev → Out
+def leafStep0 (m : Own) : Ev → Out
   | .use s p _ => if readFault m s p then .fault else .normal m
   | .move s p df _ =>
     if s.kind = 'r' then .fault
@@ -705,7 +722,16 @@ def leafStep (m : Own) : Ev → Out
     else .normal { m with hv := (h.id, (resolve m.locks s.id p).1, (resolve m.locks s.id p).2.1, true) :: m.hv }
   | .rethold h srcs _ =>
     if m.hv.any (fun e => e.1 == h.id && !retOk e.2.1 e.2.2.1 srcs) then .fault else .normal m
+  | .argw s p _ _ ws _ =>
+    if aliasFault m.frame (resolve m.locks s.id p).1 (resolve m.locks s.id p).2.1 true then .fault
+    else .normal (tempM (ws.foldl (fun m' w => hkill m.locks s.id (p ++ w) (kill m.locks s.id (p ++ w) m')) m)
+      (resolve m.locks s.id p).1 (resolve m.locks s.id p).2.1 true)
   | _ => .normal m
+
+/-- a leaf event on the machine: a change outside the function's write
+sets is the fault (its callers trust them), else the event's own step -/
+def leafStep (m : Own) (e : Ev) : Out :=
+  if wBad m.writes m.locks e then .fault else leafStep0 m e
 
 /-- the call itself, after its arguments -/
 def callEnd (m : Own) : Out :=
@@ -947,6 +973,17 @@ theorem approx_chg {v : VS} {m : Own} (h : Approx v m) (ip : Bool) (ls : List Lo
     Approx (hvKill ip ls r p (changePlace ls r p v)) (hkill ls r p (kill ls r p m)) :=
   approx_hkill (approx_kill h ls r p) ip ls r p
 
+/-- a mut argument's changes along a write set, on both sides -/
+theorem approx_chgs (ls : List Lock) (s : Int) (p : Path) : ∀ (ws : List Path) {v : VS} {m : Own}, Approx v m →
+    Approx (ws.foldl (fun v w => hvKill true ls s (p ++ w) (changePlace ls s (p ++ w) v)) v)
+      (ws.foldl (fun m' w => hkill ls s (p ++ w) (kill ls s (p ++ w) m')) m)
+  | [], _, _, h => h
+  | w :: t, _, _, h => approx_chgs ls s p t (approx_chg h true ls s (p ++ w))
+
+theorem chgs_sh (ls : List Lock) (s : Int) (p : Path) (ws : List Path) (m : Own) :
+    (ws.foldl (fun m' w => hkill ls s (p ++ w) (kill ls s (p ++ w) m')) m).sh = m.sh :=
+  foldl_own_field (·.sh) _ _ (fun m _ => chg_sh _ _ _ m) m
+
 /-- what the checker still calls owned after a change, it did before -/
 theorem changePlace_owned {ls : List Lock} {r : Int} {p : Path} {v : VS} {x : Int}
     (h : (changePlace ls r p v).get x = .owned) : v.get x = .owned := by
@@ -1072,18 +1109,20 @@ theorem borrowUse_nil (c : Ctx) (s : Sym) (pos : String) (v : VS) (hc : c.locks 
 
 /-- c' differs from c in its errors only -/
 def ErrOnly (c c' : Ctx) : Prop :=
-  c'.locks = c.locks ∧ c'.loops = c.loops ∧ c'.caps = c.caps ∧ c'.calls = c.calls ∧ c'.temp = c.temp
+  c'.locks = c.locks ∧ c'.loops = c.loops ∧ c'.caps = c.caps ∧ c'.calls = c.calls ∧ c'.temp = c.temp ∧
+    c'.writes = c.writes
 
-theorem ErrOnly.refl (c : Ctx) : ErrOnly c c := ⟨rfl, rfl, rfl, rfl, rfl⟩
+theorem ErrOnly.refl (c : Ctx) : ErrOnly c c := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 theorem ErrOnly.sh {c c' : Ctx} (h : ErrOnly c c') : c'.sh = c.sh := by
-  simp only [Ctx.sh, h.1, h.2.2.2.1, h.2.2.2.2]
+  simp only [Ctx.sh, h.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2]
 theorem ErrOnly.trans {a b c : Ctx} (h1 : ErrOnly a b) (h2 : ErrOnly b c) : ErrOnly a c :=
-  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1, h2.2.2.2.2.trans h1.2.2.2.2⟩
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1,
+    h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.trans h1.2.2.2.2.2⟩
 
 theorem ErrOnly.err (c : Ctx) (pos msg : String) : ErrOnly c (Honk.Verify.err c pos msg) := by
   unfold Honk.Verify.err; dsimp only; split
   · exact ErrOnly.refl c
-  · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem foldl_errOnly {α} (l : List α) (f : Ctx → α → Ctx) (hf : ∀ c a, ErrOnly c (f c a)) (c : Ctx) :
     ErrOnly c (l.foldl f c) := by
@@ -1241,7 +1280,8 @@ theorem ite_err_clean {b : Bool} {c c' : Ctx} {pos msg : String} (hk : Keeps (if
 /-! ### Calls and closures: the steps -/
 
 theorem sh_temp {m : Own} {c : Ctx} (h : m.sh = c.sh) : m.temp = c.temp := congrArg (fun x => x.2.1) h
-theorem sh_calls {m : Own} {c : Ctx} (h : m.sh = c.sh) : m.calls = c.calls := congrArg (fun x => x.2.2) h
+theorem sh_calls {m : Own} {c : Ctx} (h : m.sh = c.sh) : m.calls = c.calls := congrArg (fun x => x.2.2.1) h
+theorem sh_writes {m : Own} {c : Ctx} (h : m.sh = c.sh) : m.writes = c.writes := congrArg (fun x => x.2.2.2) h
 theorem sh_frame {m : Own} {c : Ctx} (h : m.sh = c.sh) : m.frame = frame c := by
   simp only [Own.frame, frame, sh_calls h]
 
@@ -1252,7 +1292,8 @@ theorem tempM_sh {m : Own} {c : Ctx} (h : m.sh = c.sh) (r : Int) (q : Path) (mu 
   have h1 := sh_locks h
   have h2 := sh_temp h
   have h3 := sh_calls h
-  simp only [tempM, newTemp, Own.sh, Ctx.sh, Own.set, h1, h2, h3]
+  have h4 := sh_writes h
+  simp only [tempM, newTemp, Own.sh, Ctx.sh, Own.set, h1, h2, h3, h4]
   rfl
 
 theorem approx_tempM {v : VS} {m : Own} {c : Ctx} (hap : Approx v m) (ht : m.temp = c.temp) (r : Int) (q : Path)
@@ -1543,21 +1584,22 @@ theorem endCall_sound {ks : List Sym} {c : Ctx} {v : VS} {pos : String} {m : Own
     have h1 := sh_locks hh
     have h2 := sh_temp hh
     have h3 := sh_calls hh
-    simp only [Own.sh, Ctx.sh, h1, h2, h3]
+    have h4 := sh_writes hh
+    simp only [Own.sh, Ctx.sh, h1, h2, h3, h4]
 
 /-- a leaf the checker accepts runs on the machine without a fault, and
 the checker's state stays sound for the machine's -/
-theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : Leaf e)
-    (hap : Approx v m) (hlk : m.sh = c.sh) (hok : (evLeaf ks c v e).1.errs = []) :
-    ∃ m', leafStep m e = .normal m' ∧ Approx (evLeaf ks c v e).2 m' ∧ m'.sh = (evLeaf ks c v e).1.sh := by
+theorem leaf_sound0 (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : Leaf e)
+    (hap : Approx v m) (hlk : m.sh = c.sh) (hok : (evLeaf0 ks c v e).1.errs = []) :
+    ∃ m', leafStep0 m e = .normal m' ∧ Approx (evLeaf0 ks c v e).2 m' ∧ m'.sh = (evLeaf0 ks c v e).1.sh := by
   have hL0 : m.locks = c.locks := sh_locks hlk
   cases hl with
   | use s p pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     refine ⟨m, ?_, hap, lk (use_errOnly _ _ _ _ _) hlk rfl⟩
-    simp [leafStep, use_sound hap hlk hok]
+    simp [leafStep0, use_sound hap hlk hok]
   | move s p df pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     by_cases hr : s.kind = 'r'
     · simp [hr] at hok; exact (errs_err_ne hok).elim
     · have hr' : (s.kind == 'r') = false := by simpa using hr
@@ -1587,11 +1629,11 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
               obtain ⟨st, hst⟩ := hap.2.2.1 s.id q (by rw [hfm]; exact List.mem_cons_self)
               exact (hn q st hst).elim
           refine ⟨(hkill m.locks s.id [] (kill m.locks s.id [] m)).set s.id false, ?_, ?_, by simp only [Own.set_sh, chg_sh]⟩
-          · simp [leafStep, hk, hp, hm, hf]
+          · simp [leafStep0, hk, hp, hm, hf]
           · simp only [hk, beq_self_eq_true, ite_true]; exact hcp.set_moved _
         · have hk' : (s.kind == 'o') = false := by simpa using hk
           refine ⟨hkill m.locks s.id [] (kill m.locks s.id [] m), ?_, ?_, chg_sh _ _ _ _⟩
-          · simp [leafStep, hk, hr, hp]
+          · simp [leafStep0, hk, hr, hp]
           · simp only [hk', Bool.false_eq_true, ite_false]; exact hcp
       · -- a field moved out
         have hp' : (!p.isEmpty) = true := by simpa using hp
@@ -1642,7 +1684,7 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
         refine ⟨(hkill m.locks s.id p (kill m.locks s.id p m)).setF s.id (p :: m.fm s.id), ?_, ?_,
           by simp only [Own.setF_sh, chg_sh]⟩
         · have hnd : ¬ Seg.deref ∈ p := by simpa using e1
-          simp [leafStep, hk, hp, hnd, e2, hm, hf]
+          simp [leafStep0, hk, hp, hnd, e2, hm, hf]
         · have hcp := approx_chg hap false m.locks s.id p
           refine ⟨by rw [hvKill_dead, changePlace_dead]; exact hap.1, fun y hy => hcp.2.1 y hy, fun y q hq => ?_, hcp.2.2.2⟩
           simp only [Own.setF] at hq
@@ -1669,11 +1711,11 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
             simp only [List.mem_filter]
             exact ⟨hst, by simp [ey]⟩
   | change s p pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     rw [← hL0]
     exact ⟨hkill m.locks s.id p (kill m.locks s.id p m), rfl, approx_chg hap false _ _ _, by rw [chg_sh, hlk]⟩
   | assign s p pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     by_cases hp : p.isEmpty = true
     · simp only [hp, ite_true] at hok ⊢
       have h1 : ErrOnly c (if (s.kind == 'r') = true then borrowUse c s pos v else c) := by
@@ -1697,12 +1739,12 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
       by_cases hk : s.kind = 'o'
       · refine ⟨((hkill m.locks s.id [] (kill m.locks s.id [] m)).set s.id true).setF s.id [], ?_, ?_,
           by simp only [Own.setF_sh, Own.set_sh, chg_sh]⟩
-        · simp [leafStep, hk]
+        · simp [leafStep0, hk]
         · simp only [hk, beq_self_eq_true, ite_true]
           exact approx_restore_none (hcp.set_owned _) _ _ (by simp [Own.setF])
       · have hk' : (s.kind == 'o') = false := by simpa using hk
         refine ⟨hkill m.locks s.id [] (kill m.locks s.id [] m), ?_, ?_, chg_sh _ _ _ _⟩
-        · simp [leafStep, hk, hrf hk]
+        · simp [leafStep0, hk, hrf hk]
         · simp only [hk', Bool.false_eq_true, ite_false]; exact hcp
     · simp only [hp, Bool.false_eq_true, ite_false] at hok ⊢
       rw [← hL0] at hok ⊢
@@ -1731,7 +1773,7 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
         have hr := approx_restore hcp s.id p
         rw [hkill_fm, kill_fm] at hr
         refine ⟨(hkill m.locks s.id p (kill m.locks s.id p m)).setF s.id ((m.fm s.id).filter (fun q => !below q p)), ?_, hr, ?_⟩
-        · simp [leafStep, hk, hp, hm]
+        · simp [leafStep0, hk, hp, hm]
         · refine lk (c := c) ?_ hlk (by simp only [Own.setF_sh, chg_sh])
           split
           · exact ouse_errOnly _ _ _ _
@@ -1745,23 +1787,23 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
             exact readFault_r hr (fun hs => hap.owned (hmono _ (borrowUse_clean hok (hL0 ▸ hs))))
           · exact readFault_other hk hr
         refine ⟨hkill m.locks s.id p (kill m.locks s.id p m), ?_, hcp, ?_⟩
-        · simp [leafStep, hk, hrf]
+        · simp [leafStep0, hk, hrf]
         · refine lk (c := c) ?_ hlk (chg_sh _ _ _ _)
           split
           · exact borrowUse_errOnly _ _ _ _
           · exact ErrOnly.refl _
   | let_ s pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     by_cases hk : s.kind = 'o'
     · refine ⟨(m.set s.id true).setF s.id [], ?_, ?_, hlk⟩
-      · simp [leafStep, hk]
+      · simp [leafStep0, hk]
       · simp only [hk, beq_self_eq_true, ite_true]; exact hap.set_owned _
     · have hk' : (s.kind == 'o') = false := by simpa using hk
       refine ⟨m, ?_, ?_, hlk⟩
-      · simp [leafStep, hk]
+      · simp [leafStep0, hk]
       · simp only [hk', Bool.false_eq_true, ite_false]; exact hap
   | borrow b s p pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     have hL : (use c s p pos v).locks = m.locks := by rw [(use_errOnly c s p pos v).1, hL0]
     have hS : (use c s p pos v).sh = m.sh := (use_errOnly c s p pos v).sh.trans hlk.symm
     rw [hL]
@@ -1769,7 +1811,7 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
     have hrf := use_sound hap hlk hu
     refine ⟨{ m.set b.id true with
       locks := m.locks ++ [{ sym := b.id, root := (resolve m.locks s.id p).1, path := (resolve m.locks s.id p).2.1 }] },
-      by simp only [leafStep, hrf, Bool.false_eq_true, ite_false], ?_, ?_⟩
+      by simp only [leafStep0, hrf, Bool.false_eq_true, ite_false], ?_, ?_⟩
     · generalize resolve m.locks s.id p = t
       obtain ⟨_, _, _⟩ := t
       exact hap.set_true _
@@ -1777,28 +1819,28 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
       obtain ⟨_, _, _⟩ := t
       exact Prod.ext rfl (Prod.ext (congrArg (fun x => x.2.1) hS).symm (congrArg (fun x => x.2.2) hS).symm)
   | bad w pos =>
-    simp only [evLeaf] at hok; exact (errs_err_ne hok).elim
+    simp only [evLeaf0] at hok; exact (errs_err_ne hok).elim
   | mutborrow s pos =>
-    simp only [evLeaf]
-    exact ⟨m, by simp [leafStep], hap, hlk⟩
+    simp only [evLeaf0]
+    exact ⟨m, by simp [leafStep0], hap, hlk⟩
   | retborrow s p srcs pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     have h1 := use_errOnly c s p pos v
     have hL : (use c s p pos v).locks = m.locks := by rw [h1.1, hL0]
     rw [hL] at hok ⊢
     by_cases hr : retOk (resolve m.locks s.id p).1 (resolve m.locks s.id p).2.1 srcs = true
     · simp only [hr, ite_true] at hok ⊢
       refine ⟨m, ?_, hap, lk h1 hlk rfl⟩
-      simp [leafStep, use_sound hap hlk hok, hr]
+      simp [leafStep0, use_sound hap hlk hok, hr]
     · simp only [hr, Bool.false_eq_true, ite_false] at hok
       exact (errs_err_ne hok).elim
   | hold h s p pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     have h1 := use_errOnly c s p pos v
     have hL : (use c s p pos v).locks = m.locks := by rw [h1.1, hL0]
     rw [hL]
     refine ⟨{ m with hv := (h.id, (resolve m.locks s.id p).1, (resolve m.locks s.id p).2.1, true) :: m.hv },
-      by simp [leafStep, use_sound hap hlk hok], ⟨hap.1, hap.2.1, hap.2.2.1, ?_⟩, lk h1 hlk rfl⟩
+      by simp [leafStep0, use_sound hap hlk hok], ⟨hap.1, hap.2.1, hap.2.2.1, ?_⟩, lk h1 hlk rfl⟩
     intro e he
     rcases List.mem_cons.mp he with rfl | he
     · exact ⟨⟨.owned, List.mem_cons_self⟩, fun hf => by cases hf⟩
@@ -1807,7 +1849,7 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
       obtain ⟨s1, hs1, hne⟩ := hbad hf
       exact ⟨s1, List.mem_cons_of_mem _ hs1, hne⟩
   | holds h g pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     refine ⟨{ m with hv := (m.hv.filter (·.1 == g.id)).map (fun e => (h.id, e.2.1, e.2.2.1, e.2.2.2)) ++ m.hv },
       rfl, ⟨hap.1, hap.2.1, hap.2.2.1, ?_⟩, hlk⟩
     -- a copy of g's entry e0 is h's, of the copy of g's checker entry
@@ -1830,7 +1872,7 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
       obtain ⟨s1, hs1, hne⟩ := hbad hf
       exact ⟨s1, List.mem_append_right _ hs1, hne⟩
   | hnew h pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     refine ⟨{ m with hv := m.hv.filter (·.1 != h.id) }, rfl, ⟨hap.1, hap.2.1, hap.2.2.1, ?_⟩, hlk⟩
     intro e he
     have ⟨he', hh⟩ := List.mem_filter.mp he
@@ -1842,7 +1884,7 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
     obtain ⟨s1, hs1, hne⟩ := hbad hf
     exact ⟨s1, keep s1 hs1, hne⟩
   | huse h pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     have hany : v.hv.any (fun (k, st) => k.1 == h.id && st != .owned) = false := by
       cases ha : v.hv.any (fun (k, st) => k.1 == h.id && st != .owned)
       · rfl
@@ -1858,9 +1900,9 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
         have : v.hv.any (fun (k, st) => k.1 == h.id && st != .owned) = true :=
           List.any_eq_true.mpr ⟨_, hs1, by simp [hc.1, hne]⟩
         rw [hany] at this; cases this
-    simp [leafStep, hm]
+    simp [leafStep0, hm]
   | dies x pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     refine ⟨hdie x.id m, rfl, ⟨hap.1, hap.2.1, hap.2.2.1, ?_⟩, hlk⟩
     intro e he
     simp only [hdie, List.mem_map] at he
@@ -1883,14 +1925,14 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
       refine ⟨_, hmap s1 hs1, ?_⟩
       simp only [hx, Bool.false_eq_true, ite_false]; exact hne
   | holdp h s p ps pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     have h1 := use_errOnly c s p pos v
     have hL : (use c s p pos v).locks = m.locks := by rw [h1.1, hL0]
     rw [hL] at hok ⊢
     by_cases hin : ps.contains (resolve m.locks s.id p).1 = true
     · simp only [hin, ite_true] at hok ⊢
       refine ⟨{ m with hv := (h.id, (resolve m.locks s.id p).1, (resolve m.locks s.id p).2.1, true) :: m.hv },
-        by simp [leafStep, use_sound hap hlk hok, List.contains_iff_mem.mp hin], ⟨hap.1, hap.2.1, hap.2.2.1, ?_⟩,
+        by simp [leafStep0, use_sound hap hlk hok, List.contains_iff_mem.mp hin], ⟨hap.1, hap.2.1, hap.2.2.1, ?_⟩,
         lk h1 hlk rfl⟩
       intro e he
       rcases List.mem_cons.mp he with rfl | he
@@ -1902,7 +1944,7 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
     · simp only [hin, Bool.false_eq_true, ite_false] at hok
       exact (errs_err_ne hok).elim
   | rethold h srcs pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     have hall : v.hv.all (fun (k, _) => k.1 != h.id || retOk k.2.1 k.2.2 srcs) = true := by
       cases ha : v.hv.all (fun (k, _) => k.1 != h.id || retOk k.2.1 k.2.2 srcs)
       · rw [ha] at hok; exact (errs_err_ne hok).elim
@@ -1917,12 +1959,12 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
         obtain ⟨⟨s1, hs1⟩, _⟩ := hap.2.2.2 e he
         have := List.all_eq_true.mp hall _ hs1
         simp [hc.1, hc.2] at this
-    simp [leafStep, hm]
+    simp [leafStep0, hm]
   | arg isMut s p idx view pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     have hfr := sh_frame hlk
     rw [← hL0] at hok ⊢
-    simp only [leafStep]
+    simp only [leafStep0]
     generalize resolve m.locks s.id p = t at hok ⊢
     obtain ⟨r, q, ch⟩ := t
     dsimp only at hok ⊢
@@ -1940,11 +1982,26 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
       · exact hlk
       · exact (chg_sh _ _ _ _).trans hlk
     exact ⟨_, rfl, approx_tempM hm1 (sh_temp hs1) _ _ _, tempM_sh hs1 _ _ _ _⟩
-  | argown s p pos =>
-    simp only [evLeaf] at hok ⊢
+  | argw s p idx view ws pos =>
+    simp only [evLeaf0] at hok ⊢
     have hfr := sh_frame hlk
     rw [← hL0] at hok ⊢
-    simp only [leafStep]
+    simp only [leafStep0]
+    generalize resolve m.locks s.id p = t at hok ⊢
+    obtain ⟨r, q, ch⟩ := t
+    dsimp only at hok ⊢
+    rw [newTemp_errs] at hok
+    have hcf : conflicts (frame c) r q true = false := ite_err_clean (Keeps.refl _) hok
+    rw [hfr, alias_ok hcf]
+    simp only [hcf, Bool.false_eq_true, ↓reduceIte]
+    have hm1 := approx_chgs m.locks s.id p ws hap
+    have hs1 := (chgs_sh m.locks s.id p ws m).trans hlk
+    exact ⟨_, rfl, approx_tempM hm1 (sh_temp hs1) _ _ _, tempM_sh hs1 _ _ _ _⟩
+  | argown s p pos =>
+    simp only [evLeaf0] at hok ⊢
+    have hfr := sh_frame hlk
+    rw [← hL0] at hok ⊢
+    simp only [leafStep0]
     generalize resolve m.locks s.id p = t at hok ⊢
     obtain ⟨r, q, ch⟩ := t
     dsimp only at hok ⊢
@@ -1954,19 +2011,19 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
     simp only [ho, hc, Bool.false_eq_true, ↓reduceIte]
     exact ⟨m, rfl, hap, hlk⟩
   | argownlit ss pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     obtain ⟨heo, hany⟩ := ownlit_gen (pos := pos)
       (msg := fun s => s!"an own closure moves {s.id} in while the same call borrows it")
       (fun c s => by generalize resolve c.locks s.id [] = t; obtain ⟨r, q, ch⟩ := t; rfl) hok
     refine ⟨m, ?_, hap, lk heo hlk rfl⟩
-    simp only [leafStep, sh_frame hlk, hL0, hany, Bool.false_eq_true, ↓reduceIte]
+    simp only [leafStep0, sh_frame hlk, hL0, hany, Bool.false_eq_true, ↓reduceIte]
   | argclo caps pos =>
-    simp only [evLeaf] at hok ⊢
-    simp only [leafStep]
+    simp only [evLeaf0] at hok ⊢
+    simp only [leafStep0]
     rw [sh_frame hlk, hL0]
     exact argclo_sound hap hlk hok
   | capmove s pos =>
-    simp only [evLeaf] at hok ⊢
+    simp only [evLeaf0] at hok ⊢
     by_cases hcap : captured c s.id = true
     · simp only [hcap, ↓reduceIte] at hok
       exact (ouse_keeps _ s pos v (err_ne _ _ _) hok).elim
@@ -1978,18 +2035,30 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
       have hrf : readFault m s [] = false := use_sound hap hlk (by rw [hu]; exact hok)
       have hcp := approx_hkill (approx_killSym hap m.locks s.id (-1)) false m.locks s.id []
       by_cases hk : s.kind = 'o'
-      · refine ⟨(hkill m.locks s.id [] (killSym m.locks s.id (-1) m)).set s.id false, by simp [leafStep, hrf, hk], ?_, ?_⟩
+      · refine ⟨(hkill m.locks s.id [] (killSym m.locks s.id (-1) m)).set s.id false, by simp [leafStep0, hrf, hk], ?_, ?_⟩
         · simp only [hk, beq_self_eq_true, ↓reduceIte]; exact hcp.set_moved _
         · rw [hS]; simp only [Own.set_sh, hkill_sh, killSym_sh]
-      · refine ⟨hkill m.locks s.id [] (killSym m.locks s.id (-1) m), by simp [leafStep, hrf, hk], ?_, ?_⟩
+      · refine ⟨hkill m.locks s.id [] (killSym m.locks s.id (-1) m), by simp [leafStep0, hrf, hk], ?_, ?_⟩
         · have hk' : (s.kind == 'o') = false := by simpa using hk
           simp only [hk', Bool.false_eq_true, ↓reduceIte]; exact hcp
         · rw [hS]; exact (hkill_sh _ _ _ _).trans (killSym_sh _ _ _ _)
   | capchange self ss pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     rw [← hL0]
     refine ⟨_, rfl, approx_capchange m.locks _ ss hap, ?_⟩
     rw [capchange_sh]; exact hlk
+
+/-- a leaf the checker accepts runs on the machine, within the write sets -/
+theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : Leaf e)
+    (hap : Approx v m) (hlk : m.sh = c.sh) (hok : (evLeaf ks c v e).1.errs = []) :
+    ∃ m', leafStep m e = .normal m' ∧ Approx (evLeaf ks c v e).2 m' ∧ m'.sh = (evLeaf ks c v e).1.sh := by
+  unfold evLeaf at hok ⊢
+  unfold leafStep
+  rw [sh_writes hlk, sh_locks hlk]
+  by_cases hb : wBad c.writes c.locks e = true
+  · rw [hb] at hok; exact (errs_err_ne hok).elim
+  · simp only [hb, Bool.false_eq_true, ite_false] at hok ⊢
+    exact leaf_sound0 ks c v e m hl hap hlk hok
 
 /-! ## Loop frames only grow -/
 
@@ -2213,11 +2282,11 @@ theorem endCall_loops (ks : List Sym) (c : Ctx) (v : VS) (pos : String) : (endCa
 theorem newTemp_loops (c : Ctx) (r : Int) (p : Path) (m : Bool) (v : VS) : (newTemp c r p m v).1.loops = c.loops := rfl
 
 /-- every leaf step keeps the loop frames, extended at most -/
-theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLeaf ks c v e).1 := by
+theorem evLeaf0_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLeaf0 ks c v e).1 := by
   cases e with
   | use s p pos => exact Grows.of_errOnly (use_errOnly _ _ _ _ _)
   | retborrow s p srcs pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · exact Grows.of_errOnly (use_errOnly _ _ _ _ _)
     · exact Grows.of_errOnly (ErrOnly.trans (use_errOnly _ _ _ _ _) (ErrOnly.err _ _ _))
@@ -2225,23 +2294,30 @@ theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLe
   | holds h g pos => exact Grows.refl _
   | hnew h pos => exact Grows.refl _
   | huse h pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · exact Grows.of_errOnly (ErrOnly.err _ _ _)
     · exact Grows.refl _
   | dies x pos => exact Grows.refl _
+  | argw s p idx view ws pos =>
+    simp only [evLeaf0]
+    apply Grows.of_loops
+    rw [newTemp_loops]
+    split
+    · exact (ErrOnly.err _ _ _).2.1
+    · rfl
   | holdp h s p ps pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · exact Grows.of_errOnly (use_errOnly _ _ _ _ _)
     · exact Grows.of_errOnly (ErrOnly.trans (use_errOnly _ _ _ _ _) (ErrOnly.err _ _ _))
   | rethold h srcs pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · exact Grows.refl _
     · exact Grows.of_errOnly (ErrOnly.err _ _ _)
   | move s p df pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · exact Grows.of_errOnly (ErrOnly.err _ _ _)
     · split
@@ -2252,7 +2328,7 @@ theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLe
         split <;> first | exact ErrOnly.err _ _ _ | exact ErrOnly.refl _
   | change s p pos => exact Grows.refl _
   | assign s p pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · split <;> first | exact Grows.of_errOnly (borrowUse_errOnly _ _ _ _) | exact Grows.refl _
     · split
@@ -2260,18 +2336,18 @@ theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLe
       · split <;> first | exact Grows.of_errOnly (borrowUse_errOnly _ _ _ _) | exact Grows.refl _
   | let_ s pos => exact Grows.refl _
   | borrow b s p pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     generalize resolve (use c s p pos v).locks s.id p = t
     obtain ⟨_, _, _⟩ := t
     exact Grows.of_loops (use_errOnly c s p pos v).2.1
   | bad why pos => exact Grows.of_errOnly (ErrOnly.err _ _ _)
   | capmove s pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     refine Grows.of_errOnly (ErrOnly.trans ?_ (ouse_errOnly _ _ _ _))
     split <;> first | exact ErrOnly.err _ _ _ | exact ErrOnly.refl _
   | capchange self ss pos => exact Grows.refl _
   | arg isMut s p idx view pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     apply Grows.of_loops
     rw [newTemp_loops]
     split
@@ -2279,18 +2355,18 @@ theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLe
     · rfl
   | mutborrow s pos => exact Grows.refl _
   | argown s p pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · exact Grows.of_errOnly (ErrOnly.err _ _ _)
     · exact Grows.refl _
   | argownlit ss pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     apply Grows.of_errOnly
     apply foldl_errOnly
     intro c s
     split <;> first | exact ErrOnly.err _ _ _ | exact ErrOnly.refl _
   | argclo caps pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     have temps : ∀ (l : List (Int × Path × Bool)) (cv : Ctx × VS),
         (l.foldl (fun (cv : Ctx × VS) (x : Int × Path × Bool) => newTemp cv.1 x.1 x.2.1 x.2.2 cv.2) cv).1.loops = cv.1.loops := by
       intro l
@@ -2305,12 +2381,12 @@ theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLe
     · exact ErrOnly.err _ _ _
     · exact ErrOnly.refl _
   | brk lab pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · exact fwd_modify _ _ _ (fun f => ⟨rfl, List.prefix_append _ _, List.prefix_refl _⟩)
     · exact Grows.of_errOnly (ErrOnly.err _ _ _)
   | cont lab pos =>
-    simp only [evLeaf]
+    simp only [evLeaf0]
     split
     · exact fwd_modify _ _ _ (fun f => ⟨rfl, List.prefix_refl _, List.prefix_append _ _⟩)
     · exact Grows.of_errOnly (ErrOnly.err _ _ _)
@@ -2321,6 +2397,12 @@ theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLe
   | loop _ _ _ _ _ _ => exact Grows.refl _
   | choice _ _ => exact Grows.refl _
   | fnlit _ _ _ => exact Grows.refl _
+
+theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLeaf ks c v e).1 := by
+  unfold evLeaf
+  split
+  · exact Grows.of_errOnly (ErrOnly.err _ _ _)
+  · exact evLeaf0_grows ks c v e
 
 theorem grows_pop {c1 c2 : Ctx} {f : Frame3} (h : Grows { c1 with loops := f :: c1.loops } c2) :
     Grows c1 { c2 with loops := c2.loops.drop 1 } := by
@@ -2598,8 +2680,14 @@ theorem R_grows {o : Out} {r r' : Ctx × VS} (h : R o r) (hg : Grows r.1 r'.1) (
   | ret => trivial
   | fault => exact h
 
+theorem leafStep0_out (m : Own) (e : Ev) (hl : Leaf e) : (∃ m', leafStep0 m e = .normal m') ∨ leafStep0 m e = .fault := by
+  cases hl <;> simp only [leafStep0] <;> (repeat' split) <;> simp
+
 theorem leafStep_out (m : Own) (e : Ev) (hl : Leaf e) : (∃ m', leafStep m e = .normal m') ∨ leafStep m e = .fault := by
-  cases hl <;> simp only [leafStep] <;> (repeat' split) <;> simp
+  unfold leafStep
+  split
+  · exact .inr rfl
+  · exact leafStep0_out m e hl
 
 mutual
   /-- a flat event ends normally or faults -/
@@ -2671,12 +2759,13 @@ end
 
 theorem scope_succ (k : Nat) (ks : List Sym) (c : Ctx) (v : VS) (es : List Ev) :
     scope (k + 1) ks c v es =
-      ({ (evs k ks c v es).1 with locks := c.locks, temp := c.temp, calls := c.calls }, (evs k ks c v es).2) := by
+      ({ (evs k ks c v es).1 with locks := c.locks, temp := c.temp, calls := c.calls, writes := c.writes },
+        (evs k ks c v es).2) := by
   simp [scope]
 
 /-- a block's end on both sides: the borrows taken in it end -/
 theorem R_scoped {o : Out} {r : Ctx × VS} (ls : Sh) (h : R o r) :
-    R (o.scoped ls) ({ r.1 with locks := ls.1, temp := ls.2.1, calls := ls.2.2 }, r.2) := by
+    R (o.scoped ls) ({ r.1 with locks := ls.1, temp := ls.2.1, calls := ls.2.2.1, writes := ls.2.2.2 }, r.2) := by
   cases o with
   | normal m' => exact ⟨h.1, rfl⟩
   | brk l m' => exact h
@@ -2969,7 +3058,7 @@ mutual
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
         simp only [ev] at hok ⊢
-        simp only [evLeaf] at hok ⊢
+        simp only [evLeaf, evLeaf0, wBad, wPlaces, List.any_nil, Bool.false_eq_true, ite_false] at hok ⊢
         split at hok
         · rename_i i hi
           have hfw := fwd_modify c.loops i (fun x => (x.fst, x.2.fst ++ [v], x.2.snd)) (fun f => ⟨rfl, List.prefix_append _ _, List.prefix_refl _⟩)
@@ -2982,7 +3071,7 @@ mutual
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
         simp only [ev] at hok ⊢
-        simp only [evLeaf] at hok ⊢
+        simp only [evLeaf, evLeaf0, wBad, wPlaces, List.any_nil, Bool.false_eq_true, ite_false] at hok ⊢
         split at hok
         · rename_i i hi
           have hfw := fwd_modify c.loops i (fun x => (x.fst, x.2.fst, x.2.snd ++ [v])) (fun f => ⟨rfl, List.prefix_refl _, List.prefix_append _ _⟩)
@@ -3015,7 +3104,7 @@ mutual
       | succ k =>
         have hb : SimpleL body := by cases hs with | leaf _ hl => cases hl | call _ _ _ hb => exact hb
         have hpush : m.push.sh = ({ c with calls := [] :: c.calls } : Ctx).sh := by
-          simp only [Own.push, Own.sh, Ctx.sh, sh_locks hlk, sh_temp hlk, sh_calls hlk]
+          simp only [Own.push, Own.sh, Ctx.sh, sh_locks hlk, sh_temp hlk, sh_calls hlk, sh_writes hlk]
         have r1f := soundL dl k ks { c with calls := [] :: c.calls } v hb hap hpush
         simp only [ev] at hok ⊢
         generalize evs k ks { c with calls := [] :: c.calls } v body = r at r1f hok ⊢
@@ -3030,7 +3119,7 @@ mutual
       | succ k =>
         have hb : SimpleL body := by cases hs with | leaf _ hl => cases hl | call _ _ _ hb => exact hb
         have hpush : m.push.sh = ({ c with calls := [] :: c.calls } : Ctx).sh := by
-          simp only [Own.push, Own.sh, Ctx.sh, sh_locks hlk, sh_temp hlk, sh_calls hlk]
+          simp only [Own.push, Own.sh, Ctx.sh, sh_locks hlk, sh_temp hlk, sh_calls hlk, sh_writes hlk]
         have r1f := soundL dl k ks { c with calls := [] :: c.calls } v hb hap hpush
         simp only [ev] at hok ⊢
         generalize evs k ks { c with calls := [] :: c.calls } v body = r at r1f hok ⊢
@@ -3268,11 +3357,12 @@ after the storage it points into was freed or replaced, nor lets a
 callee free what another of its arguments borrows, on any run: whatever
 the branches take and however many times the loops go round. -/
 theorem checkFn_sound (f : Fn) (hs : SimpleL f.body) (hok : checkFn f = []) (o : Out)
-    (d : RunL Own.start f.body o) : o ≠ .fault := by
+    (d : RunL (Own.startW f.writes) f.body o) : o ≠ .fault := by
   intro e
   subst e
   unfold checkFn at hok
-  have hap : Approx ({} : VS) Own.start := ⟨rfl, fun _ _ => rfl, fun _ _ hq => (by cases hq), fun _ he => (by cases he)⟩
-  exact no_fault_scope (fun j hj => soundL d j _ {} {} hs hap rfl hj) hok
+  have hap : Approx ({} : VS) (Own.startW f.writes) :=
+    ⟨rfl, fun _ _ => rfl, fun _ _ hq => (by cases hq), fun _ he => (by cases he)⟩
+  exact no_fault_scope (fun j hj => soundL d j _ { writes := f.writes } {} hs hap rfl hj) hok
 
 end Honk.Verify

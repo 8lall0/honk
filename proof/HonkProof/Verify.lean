@@ -93,6 +93,9 @@ inductive Ev where
   | holdp (h s : Sym) (p : Path) (ps : List Int) (pos : String)
   /-- holder h is returned: everything it holds lies inside a source -/
   | rethold (h : Sym) (srcs : List (Int × Path)) (pos : String)
+  /-- a mut argument to a callee that changes only ws of it (its write
+  set, paths below p): `arg mut` with the kill below each -/
+  | argw (s : Sym) (p : Path) (idx : String) (view : Bool) (ws : List Path) (pos : String)
   deriving Inhabited
 
 structure Fn where
@@ -102,6 +105,9 @@ structure Fn where
   replaced (a slice, or an interface replaced whole) -/
   params : List (Sym × String × Bool)
   body : List Ev
+  /-- each mut parameter's write set (paths it may change; [] all of it),
+  when known -/
+  writes : List (Int × List Path) := []
 
 /-- what no body shows: std natives' []T parameters (they may grow), and
 the methods implementing an interface method -/
@@ -215,6 +221,7 @@ mutual
     | ["dies", x] => .ok (.dies (parseSym x) pos, rest)
     | "holdp" :: h :: s :: p :: ps => .ok (.holdp (parseSym h) (parseSym s) (parsePath p) (ps.map String.toInt!) pos, rest)
     | "rethold" :: h :: srcs => .ok (.rethold (parseSym h) (srcs.map parseSrc) pos, rest)
+    | "argw" :: s :: p :: i :: v :: ws => .ok (.argw (parseSym s) (parsePath p) i (v == "view") (ws.map parsePath) pos, rest)
     | ["argown", s, p] => .ok (.argown (parseSym s) (parsePath p) pos, rest)
     | "argownlit" :: ss => .ok (.argownlit (ss.map parseSym) pos, rest)
     | ["argclo"] => do
@@ -275,7 +282,9 @@ partial def parseFns (ls : List (List String)) (acc : List Fn) (facts : Facts :=
         body r' (e :: acc)
     let (b, rest2) ← body rest1 []
     let params := ps.map fun l => (parseSym (l.getD 1 "0c"), l.getD 2 "r", l.getD 3 "-" == "s")
-    parseFns rest2 ({ id := fid, header := " ".intercalate h, params, body := b } :: acc) facts
+    let writes := ps.filterMap fun l =>
+      if l.getD 4 "" == "w" then some ((parseSym (l.getD 1 "0c")).id, (l.drop 5).map parsePath) else none
+    parseFns rest2 ({ id := fid, header := " ".intercalate h, params, body := b, writes } :: acc) facts
   | [] :: rest => parseFns rest acc facts
   | l :: _ => .error s!"expected fn, got {" ".intercalate l}"
 
@@ -401,6 +410,8 @@ structure Ctx where
   calls : List Frame := []
   temp : Int := -1
   errs : List String := []
+  /-- the function's write sets (constant: blocks keep them) -/
+  writes : List (Int × List Path) := []
 
 def err (c : Ctx) (pos msg : String) : Ctx :=
   let m := s!"{pos}: {msg}"
@@ -532,7 +543,7 @@ each terminate (the driver gives plenty; running out is an error, never
 an acceptance). -/
 
 /-- the step of one event that has no sub-blocks -/
-def evLeaf (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
+def evLeaf0 (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
   | .use s p pos => (use c s p pos v, v)
   | .move s p df pos =>
     if s.kind == 'r' then (err c pos s!"{s.id}{showPath p} is moved out of a borrow", v)
@@ -624,6 +635,12 @@ def evLeaf (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
   | .rethold h srcs pos =>
     (if v.hv.all (fun (k, _) => k.1 != h.id || retOk k.2.1 k.2.2 srcs) then c
      else err c pos s!"holder {h.id} is returned, but it holds a borrow not inside a source", v)
+  | .argw s p _ _ ws pos =>
+    let v := ws.foldl (fun v w => hvKill true c.locks s.id (p ++ w) (changePlace c.locks s.id (p ++ w) v)) v
+    let (r, q, _) := resolve c.locks s.id p
+    let c := if conflicts (frame c) r q true then
+      err c pos s!"{s.id}{showPath p} is borrowed mut while the same call borrows it" else c
+    newTemp c r q true v
   | .brk lab pos =>
     match findLoop c.loops lab with
     | some i => ({ c with loops := c.loops.modify i fun (l, b, k) => (l, b ++ [v], k) }, { v with dead := true })
@@ -634,6 +651,40 @@ def evLeaf (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
     | none => (err c pos "continue outside a loop", { v with dead := true })
   | .ret _ => (c, { v with dead := true })
   | _ => (c, v)
+
+/-! ### Write sets: what a function may change of its mut parameters -/
+
+/-- w covers p: p lies in w (w no longer, overlapping it: an index of w's
+`[*]` is any) -/
+def covered (w p : Path) : Bool := decide (w.length ≤ p.length) && overlap w p
+
+/-- changing r's p is within the write sets ws: r is not a parameter
+with one, or a path of it covers p, or p goes through a pointer (`&`:
+what the caller lent through a holder; it gives up all of that) -/
+def wOk (ws : List (Int × List Path)) (r : Int) (p : Path) : Bool :=
+  p.contains (.fld "&") ||
+    match ws.find? (·.1 == r) with
+    | none => true
+    | some (_, w) => w.any (covered · p)
+
+/-- the places event e changes (resolved) -/
+def wPlaces (ls : List Lock) : Ev → List (Int × Path)
+  | .move s p _ _ | .change s p _ | .assign s p _ =>
+    [((resolve ls s.id p).1, (resolve ls s.id p).2.1)]
+  | .arg true s p _ _ _ => [((resolve ls s.id p).1, (resolve ls s.id p).2.1)]
+  | .argw s p _ _ ws _ => ws.map fun w => ((resolve ls s.id (p ++ w)).1, (resolve ls s.id (p ++ w)).2.1)
+  | .capmove s _ => [((resolve ls s.id []).1, (resolve ls s.id []).2.1)]
+  | .capchange _ ss _ => ss.map fun s => ((resolve ls s.id []).1, (resolve ls s.id []).2.1)
+  | _ => []
+
+/-- e changes a parameter outside its write set -/
+def wBad (ws : List (Int × List Path)) (ls : List Lock) (e : Ev) : Bool :=
+  (wPlaces ls e).any fun (r, p) => !wOk ws r p
+
+/-- the step of a leaf: within the write sets, then the event's own -/
+def evLeaf (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Ctx × VS :=
+  if wBad c.writes c.locks e then (err c "?" "a change outside the function's write set", v)
+  else evLeaf0 ks c v e
 
 /-- the end of a call: what it borrowed must have survived its later
 arguments; its temporary locks go -/
@@ -661,7 +712,7 @@ mutual
     | 0, _, c, v, _ => (err c "?" "the checker ran out of fuel", v)
     | n + 1, ks, c, v, es =>
       let (c', v') := evs n ks c v es
-      ({ c' with locks := c.locks, temp := c.temp, calls := c.calls }, v')
+      ({ c' with locks := c.locks, temp := c.temp, calls := c.calls, writes := c.writes }, v')
 
   def choices : Nat → List Sym → Ctx → VS → List (List Ev) → Option VS → Ctx × VS
     | 0, _, c, v, _, _ => (err c "?" "the checker ran out of fuel", v)
@@ -723,6 +774,7 @@ def symsOf : Nat → List Ev → List Sym
     | .holds h g _ => [h, g]
     | .hnew h _ | .huse h _ | .dies h _ | .rethold h _ _ => [h]
     | .holdp h s .. => [h, s]
+    | .argw s .. => [s]
     | .call _ b _ | .block b | .fnlit _ _ b => symsOf n b
     | .ite a b _ => symsOf n a ++ symsOf n b
     | .loop _ _ c b p _ => symsOf n c ++ symsOf n b ++ symsOf n p
@@ -735,7 +787,7 @@ def bigFuel : Nat := 1000000000
 /-- a function's verdict: the errors found (none: accepted) -/
 def checkFn (f : Fn) : List String :=
   let kinds := (f.params.map (·.1) ++ symsOf bigFuel f.body).eraseDups
-  (scope bigFuel kinds {} {} f.body).1.errs
+  (scope bigFuel kinds { writes := f.writes } {} f.body).1.errs
 
 /-! ## Views: which parameters may grow (fragment 10)
 
@@ -767,6 +819,16 @@ def callGrowth (f : Fn) (sp : List (Int × String)) (callee : String) (g : Growt
       else { g with edges := ((f.id, i), (callee, idx)) :: g.edges }
     | none => g
   | .arg true _ _ idx true pos => { g with views := (callee, idx, pos, f.header) :: g.views }
+  -- a mut argument with a write set: as any mut argument here
+  | .argw s [] idx false _ _ =>
+    match idxOf s with
+    | some i =>
+      if callee.startsWith "b:" then
+        (if callee == "b:copy" || callee == "b:swap" then g else { g with grows := (f.id, i) :: g.grows })
+      else if callee == "v" then { g with grows := (f.id, i) :: g.grows }
+      else { g with edges := ((f.id, i), (callee, idx)) :: g.edges }
+    | none => g
+  | .argw _ _ idx true _ pos => { g with views := (callee, idx, pos, f.header) :: g.views }
   | _ => g
 
 /-- what a function's events say about its slice parameters -/
