@@ -619,3 +619,37 @@ source: the checker refuses it, as own.hk does. Keeping such a value
 past the next call, or storing it into a parameter, is a holder question
 (L2c, pending).
 
+Milestone L2c-1 (2026-12-03): holders in the checker and the machine,
+the Lean side only (the IR writer still writes functions using them
+`pending`). A holder (a value holding borrows: a `&T` local, a `[]&T`, a
+borrowing struct) keeps its borrows past the block that took them, so
+they cannot be locks (`scope` restores those). They are entries of the
+flow state instead: `VS.hv` (holder, root, path, state) on the checker's
+side, `Own.hv` (the same with a validity bit) on the machine's, joined at
+merges (`hvGet`: a key's worst entry) and compared by the loop's fixed
+point, which their keys (places the IR names) keep finite. Leaf events:
+`hold h s p` (h now holds a borrow of s's place p, resolved through the
+locks), `holds h g` (h holds what g holds), `hnew h` (h set whole: its
+entries go), `huse h` (a use: each entry must be valid), `dies x` (x's
+block ends, or a jump leaves it: entries rooted at x are lost; the IR
+writes it, as it writes `let`). Every changing event loses the entries
+of an overlapping place: on the machine, a change strictly above (or
+any overlapping one, for an entry somewhere inside: the new segment `.?`,
+own.hk's); on the checker, own.hk's rule (above, or equal and not in
+place: assignments and mut arguments are). `Approx` gains a fourth
+clause (`HvApprox`: every machine entry is a checker key, and a lost one
+has a lost or maybe lost checker entry), and `checkFn_sound` is proven
+again with it. Hand-written IR in `proof/tests/verify` (`ok_*`
+accepted, `bad_*` refused) checks the verdicts; verify.sh runs it.
+
+Milestone L2c-2: the contracts between functions, two leaves checked
+like `retborrow`. `holdp h s p ps` stores into a parameter holder: the
+place must lie in a parameter (`ps`), since the caller adds to its holder
+only what the call's arguments borrow; the entry is kept, so a later
+change in the callee loses it, and the IR writes `huse h` before each
+return (the caller keeps what h holds). `rethold h srcs` returns a holder:
+each of its entries must lie inside a source. A change above a pointer
+held in a holder (`xs[*]` over `xs[*].&.Name`, the `&` field a parameter
+holder's paths go through) replaces the pointer, not what it points to:
+`thruAbove` leaves those entries alone, on both sides.
+

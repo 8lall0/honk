@@ -915,6 +915,21 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   writes a `retborrow` of the slot (a local from the function's start,
   never a source) when a returned place may point into one (`vslotOf`),
   so the verifier refuses what own.hk refuses.
+- Verifier, milestones L2c-1 and L2c-2 (2026-12-03, the Lean side of
+  holders; proof/README.md): holder entries in the flow state (`VS.hv`,
+  `Own.hv`), leaves `hold`/`holds`/`hnew`/`huse`/`dies`/`holdp`/
+  `rethold`, own.hk's loss rule, the `.?` segment, `checkFn_sound` proven
+  with them; hand-written IR in proof/tests/verify. Found on the way (a
+  stage 4 hole): a callee storing a borrow of its parameter into a mut
+  holder parameter, then changing that parameter (`append(mut out,
+  s.list[0])` then `append(mut s.list, ...)`), left the caller's holder
+  dangling (ASan: heap-use-after-free): the caller adds the call's
+  origins after the call. own.hk now gives parameter holders value locks
+  too, and at each return (and the end) one that lost them is an error
+  ("out holds borrows of what changed at ..., and its caller keeps
+  them", `oparamHolders`); a change above a `.&` in a lock's path (a
+  pointer replaced, as `slices.SortFunc`'s swaps) leaves it (`throughAbove`).
+  errors/borrow_param_holder_changed.
 - examples/borrow_structs; errors borrow_struct_in_map,
   borrow_struct_in_closure, borrow_struct_to_goroutine, borrow_struct_boxed,
   borrow_store_local, borrow_struct_source_changed, borrow_in_map_type.

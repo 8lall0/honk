@@ -337,7 +337,10 @@ func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
     truncate(mut c.valLocks, 0)
     let sig, _ = c.info.Sigs.get(fd.Id)
     c.oResults = clone(c.ts.list[sig].Results)
-    let _ = c.oblock(p, fd.Body, OState{})
+    let end = c.oblock(p, fd.Body, OState{})
+    if !end.dead {
+        c.oparamHolders(fd.Pos, end)
+    }
     c.oFn = -1
     truncate(mut c.oResults, 0)
 }
@@ -441,6 +444,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
                 // return f(): what f's borrowed results borrow must lie in the sources
                 c.omove(p, r.Values[0], mut st)
                 c.oreturnBorrow(r.Values[0], mut st)
+                c.oparamHolders(r.Pos, st)
                 st.dead = true
                 return st
             }
@@ -458,6 +462,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
                     c.oreturnBorrow(r.Values[i], mut st) // a []&T returned: what it holds must come from the sources
                 }
             }
+            c.oparamHolders(r.Pos, st)
             st.dead = true
             return st
         }
@@ -1663,6 +1668,9 @@ func (c mut Checker) ochangeAt(root i64, path string, chain []i64, pos syntax.Po
             }
         }
         let np = len(splitPath(path))
+        if throughAbove(v.path, np) {
+            continue // the change replaces a pointer held there, not what it points to
+        }
         let mut nv = len(splitPath(v.path))
         if strings.Contains(v.path, ".?") {
             nv = 1 << 40 // somewhere inside (a borrowing call's result): below any change
@@ -1673,6 +1681,34 @@ func (c mut Checker) ochangeAt(root i64, path string, chain []i64, pos syntax.Po
             // place (assigned, passed mut), leaves it where it is
             st.bv.set(v.sym, pos)
             c.holderWhy.set(v.sym, clone(v.desc))
+        }
+    }
+}
+
+// throughAbove reports whether path goes through a borrow (.&) within its
+// first n segments: a change of those n replaces the pointer, never what
+// lies behind it.
+func throughAbove(path string, n i64) bool {
+    let segs = splitPath(path)
+    for i in 0..len(segs) {
+        if segs[i] == ".&" {
+            return i >= n
+        }
+    }
+    return false
+}
+
+// oparamHolders: at a return, a parameter holding borrows (filled by this
+// function) must still hold valid ones: its caller keeps them.
+func (c mut Checker) oparamHolders(pos syntax.Pos, st OState) {
+    if !c.info.Params.has(c.oFn) {
+        return
+    }
+    let ps, _ = c.info.Params.getClone(c.oFn)
+    for s in ps {
+        if s >= 0 && st.bv.has(s) {
+            let at, _ = st.bv.get(s)
+            c.errorf(pos, fmt.Sprintf("%v holds borrows of what changed at %v:%v, and its caller keeps them (the change may have dropped what they point to)", c.syms[s].Name, at.Line, at.Col))
         }
     }
 }

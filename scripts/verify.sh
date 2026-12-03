@@ -11,7 +11,9 @@
 #     too): both checkers give the oracle's verdict, and the accepted
 #     ones run under ASan (equal checked indexes must panic);
 #   - scripts/verifydiff.py: random ownership programs, both checkers
-#     agree, and some programs both accept run clean under ASan.
+#     agree, and some programs both accept run clean under ASan;
+#   - proof/tests/verify/*.ir: hand-written IR, ok_* accepted, bad_*
+#     refused.
 # Usage: scripts/verify.sh [honk] (exit 1 on any disagreement)
 set -u
 cd "$(dirname "$0")/.."
@@ -21,6 +23,13 @@ HONK=$(realpath "${1:-./honk}")
 V=$ROOT/proof/.lake/build/bin/honkverify
 W=$(mktemp -d /tmp/honk-verify.XXXXXX)
 fail=0
+irok=0
+for f in proof/tests/verify/*.ir; do
+    n=$(basename "$f" .ir)
+    if "$V" "$f" > /dev/null 2>&1; then got=ok; else got=bad; fi
+    if [ "${n%%_*}" = "$got" ]; then irok=$((irok + 1)); else echo "verify: $f: $got"; fail=1; fi
+done
+echo "verify: $irok hand-written IR files judged as named"
 judge() { # name dir
     if ! HONKROOT=$ROOT "$HONK" check -verify-ir "$W/$1.ir" "$2" > "$W/$1.err" 2>&1; then
         echo "CHECK FAILED $2"; return 1

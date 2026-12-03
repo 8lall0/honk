@@ -188,7 +188,8 @@ made or changed, write its full entry there and its summary here.
   holders carry value locks (own.hk `valLocks`). Stage 4: borrowing
   structs (a `&` field) and generic types over borrows (`Stack[&Task]`);
   `from c.words` through a `&` field borrows what it borrows. Stage L:
-  L2a/L2b done (Lean judges borrowed results), L2c (holders) next. Stage
+  L2a/L2b done (Lean judges borrowed results); L2c-1/2 (holders in the
+  Lean checker and proof) done, L2c-3 (verify.hk writing them) next. Stage
   5: maps' get/entry are borrowing calls; a not-found `&mut` slot is the
   calling function's (passed on by `return f()`, never escaping
   otherwise); a borrowing call's result is "somewhere inside" its source

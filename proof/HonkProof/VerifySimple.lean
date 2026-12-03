@@ -58,6 +58,13 @@ mutual
     | .argownlit ss pos, _ => .leaf _ (.argownlit ss pos)
     | .argclo caps pos, _ => .leaf _ (.argclo caps pos)
     | .retborrow s p srcs pos, _ => .leaf _ (.retborrow s p srcs pos)
+    | .hold h s p pos, _ => .leaf _ (.hold h s p pos)
+    | .holds h g pos, _ => .leaf _ (.holds h g pos)
+    | .hnew h pos, _ => .leaf _ (.hnew h pos)
+    | .huse h pos, _ => .leaf _ (.huse h pos)
+    | .dies x pos, _ => .leaf _ (.dies x pos)
+    | .holdp h s p ps pos, _ => .leaf _ (.holdp h s p ps pos)
+    | .rethold h srcs pos, _ => .leaf _ (.rethold h srcs pos)
     | .brk l pos, _ => .brk l pos
     | .cont l pos, _ => .cont l pos
     | .ret pos, _ => .ret pos
@@ -102,6 +109,13 @@ mutual
     | .argownlit ss pos, _ => .leaf _ (.argownlit ss pos)
     | .argclo caps pos, _ => .leaf _ (.argclo caps pos)
     | .retborrow s p srcs pos, _ => .leaf _ (.retborrow s p srcs pos)
+    | .hold h s p pos, _ => .leaf _ (.hold h s p pos)
+    | .holds h g pos, _ => .leaf _ (.holds h g pos)
+    | .hnew h pos, _ => .leaf _ (.hnew h pos)
+    | .huse h pos, _ => .leaf _ (.huse h pos)
+    | .dies x pos, _ => .leaf _ (.dies x pos)
+    | .holdp h s p ps pos, _ => .leaf _ (.holdp h s p ps pos)
+    | .rethold h srcs pos, _ => .leaf _ (.rethold h srcs pos)
     | .block b, h => .block b (flatL_ok b (by simpa [flatE] using h))
     | .ite a b pos, h => by
       simp only [flatE, Bool.and_eq_true] at h

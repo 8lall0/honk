@@ -1,0 +1,24 @@
+// expect: out holds borrows of what changed at 14:22, and its caller keeps them
+module main
+
+import "fmt"
+
+struct S {
+    list []string
+}
+
+// stores a borrow of s.list[0] into out, then grows s.list: the borrow may dangle
+func collect(out mut []&string, s mut S) {
+    append(mut out, s.list[0])
+    for i in 0..40 {
+        append(mut s.list, fmt.Sprintf("x%d", i))
+    }
+}
+
+func main() {
+    let mut s = S{}
+    append(mut s.list, "first")
+    let mut out []&string
+    collect(mut out, mut s)
+    fmt.Println(out[0])
+}

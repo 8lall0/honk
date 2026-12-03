@@ -36,6 +36,9 @@ inductive Seg where
   /-- an index a check at run time tells apart from the other members of
   its group (a call's arguments: distinct.hk); any index to the rest -/
   | chk (g n : Nat)
+  /-- somewhere inside (a borrowing call's result: a field or element of
+  its source, not known which): only holders' entries use it -/
+  | inside
   deriving DecidableEq, Repr, Inhabited
 
 abbrev Path := List Seg
@@ -73,6 +76,23 @@ inductive Ev where
   /-- a borrowed result returned (Phase 2): the place returned, and the
   places of the parameters it may borrow from (its sources) -/
   | retborrow (s : Sym) (p : Path) (srcs : List (Int × Path)) (pos : String)
+  /-- holders (values holding borrows: `&T` locals, `[]&T`, borrowing
+  structs): h now holds a borrow of s's place p -/
+  | hold (h s : Sym) (p : Path) (pos : String)
+  /-- h now holds whatever g holds -/
+  | holds (h g : Sym) (pos : String)
+  /-- h is set whole: what it held is gone (on this path) -/
+  | hnew (h : Sym) (pos : String)
+  /-- h is used: everything it holds must still be there -/
+  | huse (h : Sym) (pos : String)
+  /-- x ends (the end of its block, or a jump out of it): what holders
+  hold of it is gone -/
+  | dies (x : Sym) (pos : String)
+  /-- parameter holder h now holds a borrow of s's place p, which must lie
+  in a parameter (ps: the caller knows only those) -/
+  | holdp (h s : Sym) (p : Path) (ps : List Int) (pos : String)
+  /-- holder h is returned: everything it holds lies inside a source -/
+  | rethold (h : Sym) (srcs : List (Int × Path)) (pos : String)
   deriving Inhabited
 
 structure Fn where
@@ -114,6 +134,7 @@ def parsePath (t : String) : Path := Id.run do
   if cur != "" then toks := toks ++ [cur]
   toks.map fun tk =>
     if tk == ".*" then .deref
+    else if tk == ".?" then .inside
     else if tk == "[*]" then .star
     else if tk.startsWith "[#" then
       match ((tk.drop 2).toString.takeWhile (· != ']')).toString.splitOn ":" with
@@ -187,6 +208,13 @@ mutual
     | ["mutborrow", s] => .ok (.mutborrow (parseSym s) pos, rest)
     | "retborrow" :: s :: p :: srcs =>
       .ok (.retborrow (parseSym s) (parsePath p) (srcs.map parseSrc) pos, rest)
+    | ["hold", h, s, p] => .ok (.hold (parseSym h) (parseSym s) (parsePath p) pos, rest)
+    | ["holds", h, g] => .ok (.holds (parseSym h) (parseSym g) pos, rest)
+    | ["hnew", h] => .ok (.hnew (parseSym h) pos, rest)
+    | ["huse", h] => .ok (.huse (parseSym h) pos, rest)
+    | ["dies", x] => .ok (.dies (parseSym x) pos, rest)
+    | "holdp" :: h :: s :: p :: ps => .ok (.holdp (parseSym h) (parseSym s) (parsePath p) (ps.map String.toInt!) pos, rest)
+    | "rethold" :: h :: srcs => .ok (.rethold (parseSym h) (srcs.map parseSrc) pos, rest)
     | ["argown", s, p] => .ok (.argown (parseSym s) (parsePath p) pos, rest)
     | "argownlit" :: ss => .ok (.argownlit (ss.map parseSym) pos, rest)
     | ["argclo"] => do
@@ -268,6 +296,7 @@ def Seg.show : Seg → String
   | .star => "[*]"
   | .deref => ".*"
   | .chk g n => s!"[#{g}:{n}]"
+  | .inside => ".?"
 
 def showPath (p : Path) : String := String.join (p.map Seg.show)
 
@@ -298,7 +327,7 @@ def stable (p : Path) : Bool :=
 
 inductive St where
   | owned | moved | maybe
-  deriving BEq, DecidableEq, Inhabited, Repr
+  deriving DecidableEq, Inhabited, Repr
 
 /-- the flow-sensitive state: what is moved (variables, borrows made
 invalid, fields moved out), joined at merges -/
@@ -306,12 +335,24 @@ structure VS where
   st : List (Int × St) := []
   pm : List ((Int × Path) × St) := []
   dead : Bool := false
+  /-- holders' entries: holder, root, path (resolved), and whether what
+  it points at is still there -/
+  hv : List ((Int × Int × Path) × St) := []
   deriving Inhabited
 
 def VS.get (v : VS) (x : Int) : St := ((v.st.find? (·.1 == x)).map (·.2)).getD .owned
 def VS.has (v : VS) (x : Int) : Bool := v.st.any (·.1 == x)
 def VS.set (v : VS) (x : Int) (s : St) : VS := { v with st := (x, s) :: v.st.filter (·.1 != x) }
 def VS.del (v : VS) (x : Int) : VS := { v with st := v.st.filter (·.1 != x) }
+
+/-- a key's state: the worst of its entries (a holder may hold several
+borrows of one place: one lost is enough), none without entries -/
+def VS.hvGet (v : VS) (k : Int × Int × Path) : Option St :=
+  let l := (v.hv.filter (·.1 == k)).map (·.2)
+  if l.isEmpty then none
+  else if l.contains .moved then some .moved
+  else if l.contains .maybe then some .maybe
+  else some .owned
 
 def merge (a b : VS) : VS :=
   if a.dead then b else if b.dead then a else
@@ -322,13 +363,22 @@ def merge (a b : VS) : VS :=
     match a.pm.find? (·.1 == k), b.pm.find? (·.1 == k) with
     | some (_, x), some (_, y) => (k, if x == y then x else .maybe)
     | _, _ => (k, .maybe)
-  { st, pm }
+  let hks := (a.hv.map (·.1) ++ b.hv.map (·.1)).eraseDups
+  let hv := hks.map fun k =>
+    match a.hvGet k, b.hvGet k with
+    | some x, some y => (k, if x == y then x else .maybe)
+    | some x, none => (k, x)
+    | none, some y => (k, y)
+    | none, none => (k, .maybe)
+  { st, pm, hv }
 
 def same (a b : VS) : Bool :=
   a.dead == b.dead &&
   (a.st.map (·.1) ++ b.st.map (·.1)).all (fun k => a.get k == b.get k) &&
   a.pm.length == b.pm.length &&
-  a.pm.all fun (k, x) => match b.pm.find? (·.1 == k) with | some (_, y) => x == y | none => false
+  a.pm.all (fun (k, x) => match b.pm.find? (·.1 == k) with | some (_, y) => x == y | none => false) &&
+  a.hv.all (fun (k, _) => a.hvGet k == b.hvGet k) &&
+  b.hv.all (fun (k, _) => a.hvGet k == b.hvGet k)
 
 /-- a borrow in scope: binding sym points at root's path (both resolved
 through other borrows) -/
@@ -374,6 +424,36 @@ invalid from here on -/
 def changePlace (ls : List Lock) (root : Int) (path : Path) (v : VS) : VS :=
   let (r, p, chain) := resolve ls root path
   ls.foldl (fun v l => if !chain.contains l.sym && l.root == r && overlap l.path p then v.set l.sym .moved else v) v
+
+/-- `overlap` for holders' entries: somewhere inside overlaps all below -/
+def hvOverlap : Path → Path → Bool
+  | .inside :: _, _ => true
+  | _, .inside :: _ => true
+  | a :: as, b :: bs => segMatch a b && hvOverlap as bs
+  | _, _ => true
+
+/-- q goes through a borrow (a `&` field: what a parameter holder holds)
+within its first n segments: a change of those replaces the pointer, not
+what lies behind it -/
+def thruAbove (q : Path) (n : Nat) : Bool :=
+  match q.findIdx? (· == .fld "&") with
+  | some i => decide (n ≤ i)
+  | none => false
+
+/-- a change of r's p (resolved) loses a holder's borrow of k's place
+(own.hk's rule): what contains it changed, or it changed itself not in
+place (moved; an assignment or a mut argument leaves it where it is) -/
+def hvHit (inPlace : Bool) (r : Int) (p : Path) (k : Int × Int × Path) : Bool :=
+  k.2.1 == r && hvOverlap k.2.2 p && !thruAbove k.2.2 p.length &&
+    (decide (p.length < k.2.2.length) || k.2.2.contains .inside || (p.length == k.2.2.length && !inPlace))
+
+def hvKill (inPlace : Bool) (ls : List Lock) (root : Int) (path : Path) (v : VS) : VS :=
+  let t := resolve ls root path
+  { v with hv := v.hv.map fun (k, s) => if hvHit inPlace t.1 t.2.1 k then (k, .moved) else (k, s) }
+
+/-- variable x ends (its block does): the holders' borrows of it are lost -/
+def hvDie (x : Int) (v : VS) : VS :=
+  { v with hv := v.hv.map fun (k, s) => if k.2.1 == x then (k, .moved) else (k, s) }
 
 /-- a whole variable changes (a capture), except the borrow by `except` -/
 def changeSym (ls : List Lock) (target except : Int) (v : VS) : VS :=
@@ -465,21 +545,21 @@ def evLeaf (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
         else if captured c s.id then err c pos s!"{s.id}{showPath p} is moved out of a capture (the closure may run again)"
         else c
       let c := use c s p pos v
-      let v := changePlace c.locks s.id p v
+      let v := hvKill false c.locks s.id p (changePlace c.locks s.id p v)
       (c, { v with pm := ((s.id, p), .moved) :: v.pm.filter (·.1 != (s.id, p)) })
     else
       let c := if captured c s.id then err c pos s!"{s.id} is moved out of the closure capturing it (it may run again)" else c
       let c := ouse c s pos v
-      let v := changePlace c.locks s.id [] v
+      let v := hvKill false c.locks s.id [] (changePlace c.locks s.id [] v)
       (c, if s.kind == 'o' then v.set s.id .moved else v)
-  | .change s p _ => (c, changePlace c.locks s.id p v)
+  | .change s p _ => (c, hvKill false c.locks s.id p (changePlace c.locks s.id p v))
   | .assign s p pos =>
     if p.isEmpty then
       let c := if s.kind == 'r' then borrowUse c s pos v else c
-      let v := changePlace c.locks s.id [] v
+      let v := hvKill true c.locks s.id [] (changePlace c.locks s.id [] v)
       (c, if s.kind == 'o' then restore s.id [] (v.set s.id .owned) else v)
     else
-      let v := changePlace c.locks s.id p v
+      let v := hvKill true c.locks s.id p (changePlace c.locks s.id p v)
       if s.kind == 'o' then
         let c := if v.get s.id != .owned then ouse c s pos v else c
         (c, restore s.id p v)
@@ -495,18 +575,18 @@ def evLeaf (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
   | .capmove s pos =>
     let c := if captured c s.id then err c pos s!"{s.id} is moved into an own closure out of a closure capturing it" else c
     let c := ouse c s pos v
-    let v := changeSym c.locks s.id (-1) v
+    let v := hvKill false c.locks s.id [] (changeSym c.locks s.id (-1) v)
     (c, if s.kind == 'o' then v.set s.id .moved else v)
   | .capchange self ss _ =>
     let ex := (self.map (·.id)).getD (-1)
-    (c, ss.foldl (fun v s => changeSym c.locks s.id ex v) v)
+    (c, ss.foldl (fun v s => hvKill false c.locks s.id [] (changeSym c.locks s.id ex v)) v)
   | .mutborrow _ _ => (c, v)
   | .retborrow s p srcs pos =>
     let c := use c s p pos v
     (if retOk (resolve c.locks s.id p).1 (resolve c.locks s.id p).2.1 srcs then c
      else err c pos s!"{s.id}{showPath p} is returned as a borrow, but it is not inside a source", v)
   | .arg isMut s p _ _ pos =>
-    let v := if isMut then changePlace c.locks s.id p v else v
+    let v := if isMut then hvKill true c.locks s.id p (changePlace c.locks s.id p v) else v
     let (r, q, _) := resolve c.locks s.id p
     let c := if conflicts (frame c) r q isMut then
       err c pos s!"{s.id}{showPath p} is borrowed {if isMut then "mut" else "read"} while the same call borrows it" else c
@@ -526,6 +606,24 @@ def evLeaf (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
     let c := mine.foldl (fun c (r, q, m) =>
       if conflicts before r q m then err c pos s!"a closure's capture {r} is borrowed while the same call borrows it" else c) c
     mine.foldl (fun (c, v) (r, q, m) => newTemp c r q m v) (c, v)
+  | .hold h s p pos =>
+    let c := use c s p pos v
+    (c, { v with hv := ((h.id, (resolve c.locks s.id p).1, (resolve c.locks s.id p).2.1), .owned) :: v.hv })
+  | .holds h g _ =>
+    (c, { v with hv := (v.hv.filter (·.1.1 == g.id)).map (fun (k, st) => ((h.id, k.2.1, k.2.2), st)) ++ v.hv })
+  | .hnew h _ => (c, { v with hv := v.hv.filter (·.1.1 != h.id) })
+  | .huse h pos =>
+    (if v.hv.any (fun (k, st) => k.1 == h.id && st != .owned) then
+      err c pos s!"holder {h.id} is used after what it holds changed" else c, v)
+  | .dies x _ => (c, hvDie x.id v)
+  | .holdp h s p ps pos =>
+    let c := use c s p pos v
+    let t := resolve c.locks s.id p
+    if ps.contains t.1 then (c, { v with hv := ((h.id, t.1, t.2.1), .owned) :: v.hv })
+    else (err c pos s!"{s.id}{showPath p} is stored into parameter {h.id}, but it is not part of a parameter", v)
+  | .rethold h srcs pos =>
+    (if v.hv.all (fun (k, _) => k.1 != h.id || retOk k.2.1 k.2.2 srcs) then c
+     else err c pos s!"holder {h.id} is returned, but it holds a borrow not inside a source", v)
   | .brk lab pos =>
     match findLoop c.loops lab with
     | some i => ({ c with loops := c.loops.modify i fun (l, b, k) => (l, b ++ [v], k) }, { v with dead := true })
@@ -621,6 +719,10 @@ def symsOf : Nat → List Ev → List Sym
     | .use s .. | .move s .. | .change s .. | .assign s .. | .let_ s _ | .capmove s _
     | .arg _ s .. | .argown s .. | .mutborrow s _ => [s]
     | .borrow b s .. => [b, s]
+    | .hold h s .. => [h, s]
+    | .holds h g _ => [h, g]
+    | .hnew h _ | .huse h _ | .dies h _ | .rethold h _ _ => [h]
+    | .holdp h s .. => [h, s]
     | .call _ b _ | .block b | .fnlit _ _ b => symsOf n b
     | .ite a b _ => symsOf n a ++ symsOf n b
     | .loop _ _ c b p _ => symsOf n c ++ symsOf n b ++ symsOf n p
