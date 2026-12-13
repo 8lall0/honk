@@ -1,5 +1,7 @@
-// Honk support for VS Code: diagnostics from `honk check`, formatting with
-// `honk fmt`, completion from `honk symbols`, and running programs.
+// Honk support for VS Code: diagnostics, definitions, references, hover,
+// symbols and call hierarchy from the language server (`honk lsp`; with
+// honk.lsp off, diagnostics from `honk check`), formatting with `honk fmt`,
+// completion from `honk symbols`, and running programs.
 'use strict';
 
 const vscode = require('vscode');
@@ -8,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 
 let diagnostics;
+let client; // the language client, when honk.lsp is on
 // project root -> the files that got diagnostics from its last check
 const reported = new Map();
 // module directory -> parsed `honk symbols` output
@@ -31,7 +34,13 @@ function config() {
 }
 
 function honkPath() {
-    return config().get('path') || 'honk';
+    const p = config().get('path') || 'honk';
+    const ws = vscode.workspace.workspaceFolders;
+    // a relative path (./honk) is the workspace's: the compiler's own tree
+    if (p.startsWith('./') && ws && ws.length > 0) {
+        return path.join(ws[0].uri.fsPath, p);
+    }
+    return p;
 }
 
 function honkEnv() {
@@ -497,11 +506,14 @@ function activate(context) {
     }, '.', '"'));
     context.subscriptions.push(vscode.languages.registerCodeLensProvider('honk', mainLens));
     context.subscriptions.push(vscode.tasks.registerTaskProvider('honk', taskProvider));
+    if (config().get('lsp')) {
+        startClient(context);
+    }
     const onDoc = (doc) => {
         if (doc.languageId !== 'honk') {
             return;
         }
-        if (config().get('checkOnSave')) {
+        if (config().get('checkOnSave') && !client) {
             check(doc, false);
         }
         refreshSymbols(doc);
@@ -520,6 +532,23 @@ function activate(context) {
     }
 }
 
-function deactivate() {}
+// startClient runs `honk lsp` for the .hk files of the workspace; it
+// publishes the diagnostics, so the extension's own check stays off.
+function startClient(context) {
+    const { LanguageClient } = require('vscode-languageclient/node');
+    const server = { command: honkPath(), args: ['lsp'], options: { env: honkEnv() } };
+    client = new LanguageClient('honk', 'Honk', server, {
+        documentSelector: [{ scheme: 'file', language: 'honk' }],
+    });
+    client.start().catch((err) => {
+        vscode.window.showWarningMessage(`honk lsp did not start (${err.message}): falling back to honk check`);
+        client = undefined;
+    });
+    context.subscriptions.push({ dispose: () => client && client.stop() });
+}
+
+function deactivate() {
+    return client ? client.stop() : undefined;
+}
 
 module.exports = { activate, deactivate, parse, parseSymbols, typeKeyOf, projectDirs, _test: { symbolCache, provideCompletion } };
