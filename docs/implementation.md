@@ -67,6 +67,34 @@ qemu-aarch64 or wine; under wine stdin_args is skipped, argv[0]
 being the .exe's path, and native_exec without a Windows go.exe). The
 -max-run watchdog lives in the monitor thread.
 
+**Next slots and spinning** (2026-12-16, against Go: scripts/vsgo.sh):
+a goroutine made runnable by one running on a worker of its pool goes
+into that worker's next slot (`%wk` fields 4-5, `honk_runnext`), not the
+pool's queue: the worker runs it as soon as the current goroutine blocks,
+no thread woken (Go's runnext); one already there goes to the queue. A
+worker picks its next slot, then the queue, then another worker's next
+goroutine that has waited 5 us (`honk_steal`: one that wakes another and
+keeps running, or went into C, holds it no longer). With nothing to run,
+up to half the pool's threads (at least one) spin 50 us on the queue's
+length (`honk_spin_for_work`, `pause`/`yield` as `honk_cpu_relax`)
+before sleeping; `pool_fill` counts next slots as work and wakes or
+starts a thread only when none spins. Two rules from Go keep that from
+losing work (both found by examples/quic_local's loss recovery timing
+out): a thread that stops spinning looks at the queue once more before
+sleeping (a goroutine queued meanwhile woke no one), and a worker that
+takes a goroutine while more are queued calls `pool_fill` (else the
+queued ones would share its thread: Go's resetspinning); a sleeping worker waits 20 us at a
+time while a next slot is taken (`%pool` field 7), so a stale one is
+always stolen. The main thread and `thread.Spawn` threads spin 50 us on
+their wake flag (now stored atomically) before their condition variable.
+Ping-pong between two goroutines of an 8-thread pool: 5.2 us -> 0.45 us
+a round trip (1 thread: 0.3 us; Go 0.37); main <-> a pool goroutine
+7.8 us -> 0.97 us (main is its own OS thread: a thread hop stays);
+100k goroutines started and finished: 357 -> 259 ms (Go 35: the global
+lock and a record per goroutine remain). The cost: spinning threads burn
+CPU for up to 50 us after work stops. A larger stack cache (4096) did
+not help and was not kept.
+
 ## sync
 
 **sync** (decided 2026-10-30, pure Honk on generics + closures): `Mutex[T]` is a

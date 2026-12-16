@@ -1326,6 +1326,12 @@ func (g Gen) schedRuntime() string {
         append(mut sb, sp("@.s.%s = private constant %%str { ptr @.sb.%s, i64 %d, i64 0 }\n", names[i], names[i], str(len(texts[i]))))
     }
     append(mut sb, schedIR())
+    // a spin-wait hint (workers spinning for work): pause on x86, yield on arm64
+    let mut relax = "pause"
+    if g.arch == "arm64" {
+        relax = "yield"
+    }
+    append(mut sb, "define private void @honk_cpu_relax() alwaysinline {\n  call void asm sideeffect \"" + relax + "\", \"~{memory}\"()\n  ret void\n}\n")
     if g.goos == "windows" {
         append(mut sb, schedWindowsIR())
     } else {
@@ -1881,6 +1887,8 @@ func freestandingChanIR(irqWakes bool) string {
 @honk_rng = internal global i64 88172645463325252
 `)
     append(mut sb, freestandingSchedIR(irqWakes))
+    // the hosted th_wait spins before sleeping; one core has no one to wait for
+    append(mut sb, "define private void @honk_spin_flag(ptr %f) {\n  ret void\n}\n")
     append(mut sb, irDefine(sched, "@honk_ptrs_remove(")) // the hosted one, as it is
     let a = strings.Index(sched, "; ---------- channels ----------")
     append(mut sb, clone(sched[a:]))

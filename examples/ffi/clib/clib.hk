@@ -14,7 +14,7 @@ func memcmp(a Pair, b Pair, n u64) i32
 func memcpy(dst mut Pair, src Pair, n u64) u64
 func memmove(dst mut i32, src i64, n u64) i64
 func qsort(base mut [8]i32, n u64, size u64, cmp func(i64, i64) i32)
-func bsearch(key mut i32, base [8]i32, n u64, size u64, cmp u64) i64
+func bsearch(key mut i32, base mut [8]i32, n u64, size u64, cmp u64) i64
 func div(n i32, d i32) DivT
 func lldiv(n i64, d i64) LLDivT
 func cabs(z own Complex) f64
@@ -146,7 +146,10 @@ export("clib_compare") func compare(a i64, b i64) i32 {
 // and the element bsearch found (read back from its address).
 func Search(xs [8]i32, x i32) (bool, i32) {
     let mut key = x
-    let at = bsearch(mut key, xs, 8, 4, symbolAddr("clib_compare"))
+    // mut: C gets arr's own address, which bsearch's result points into
+    // (a read array goes as a copy that ends with the call)
+    let mut arr = xs
+    let at = bsearch(mut key, mut arr, 8, 4, symbolAddr("clib_compare"))
     if at == 0 {
         return false, 0
     }

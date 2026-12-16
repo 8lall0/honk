@@ -2648,11 +2648,13 @@ func schedIR() string {
 ; and where it waits (for a deadlock report): the operation, the position
 %gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str }
 ; a pool: limit, worker threads, condition variable, run queue, idle
-; threads, threads in a native call
-%pool = type { i64, i64, [8 x i64], %slice, i64, i64 }
+; threads, threads in a native call, threads spinning for work, goroutines
+; waiting in workers' next slots
+%pool = type { i64, i64, [8 x i64], %slice, i64, i64, i64, i64 }
 ; a worker thread: pool id, its scheduler's context, the goroutine it runs,
-; since when (monotonic ns)
-%wk = type { i64, ptr, ptr, i64 }
+; since when (monotonic ns), the goroutine it runs next (made runnable by
+; the one it runs: Go's runnext) and since when (ns)
+%wk = type { i64, ptr, ptr, i64, ptr, i64 }
 ; a channel: refs, cap, elem size, elem drop, closed, buf, head, count, recvq, sendq,
 ; its lock (a channel operation takes only it, unless it must wait)
 %chan = type { i64, i64, i64, ptr, i64, ptr, i64, i64, %slice, %slice, [8 x i64] }
@@ -2974,9 +2976,18 @@ entry:
   %thp = getelementptr %pool, ptr %p, i32 0, i32 1
   %nap = getelementptr %pool, ptr %p, i32 0, i32 5
   %cp = getelementptr %pool, ptr %p, i32 0, i32 2
+  %spp = getelementptr %pool, ptr %p, i32 0, i32 6
+  %nxp = getelementptr %pool, ptr %p, i32 0, i32 7
   %q = load i64, ptr %qlp
-  %some = icmp sgt i64 %q, 0
-  br i1 %some, label %idle, label %done
+  %nx = load i64, ptr %nxp
+  %work = add i64 %q, %nx
+  %some = icmp sgt i64 %work, 0
+  br i1 %some, label %spin, label %done
+spin:
+  ; a spinning worker finds the work without being woken
+  %sp = load i64, ptr %spp
+  %spinning = icmp sgt i64 %sp, 0
+  br i1 %spinning, label %done, label %idle
 idle:
   %i = load i64, ptr %idp
   %anyidle = icmp sgt i64 %i, 0
@@ -3017,6 +3028,172 @@ define private void @honk_enqueue(ptr %g) {
   ret void
 }
 
+; runnext makes g runnable in the next slot of the worker running this
+; code, when that worker serves g's pool (the lock is held): g runs on
+; this thread as soon as the current goroutine blocks, no other thread
+; woken (Go's runnext). A goroutine already there goes to the queue.
+; Another worker may take g once it has waited 5 us (honk_steal).
+define private i1 @honk_runnext(ptr %g) {
+entry:
+  %w = call ptr @honk_cur_wk()
+  %none = icmp eq ptr %w, null
+  br i1 %none, label %no, label %have
+have:
+  %wid = load i64, ptr %w
+  %gip = getelementptr %gr, ptr %g, i32 0, i32 2
+  %gid = load i64, ptr %gip
+  %same = icmp eq i64 %wid, %gid
+  br i1 %same, label %put, label %no
+put:
+  %stp = getelementptr %gr, ptr %g, i32 0, i32 10
+  store i64 0, ptr %stp
+  %np = getelementptr %wk, ptr %w, i32 0, i32 4
+  %old = load ptr, ptr %np
+  store ptr %g, ptr %np
+  %tp = getelementptr %wk, ptr %w, i32 0, i32 5
+  %now = call i64 @honk_sys_mono_ns()
+  store i64 %now, ptr %tp
+  %p = call ptr @honk_pool(i64 %wid)
+  %had = icmp ne ptr %old, null
+  br i1 %had, label %bump, label %count
+bump:
+  %qp = getelementptr %pool, ptr %p, i32 0, i32 3
+  call void @honk_ptrs_push(ptr %qp, ptr %old)
+  br label %fill
+count:
+  %nxp = getelementptr %pool, ptr %p, i32 0, i32 7
+  %nx = load i64, ptr %nxp
+  %nx1 = add i64 %nx, 1
+  store atomic i64 %nx1, ptr %nxp monotonic, align 8
+  br label %fill
+fill:
+  call void @honk_pool_fill(i64 %wid)
+  ret i1 true
+no:
+  ret i1 false
+}
+
+; take_next empties w's next slot (the lock is held): its goroutine, or null
+define private ptr @honk_take_next(ptr %w) {
+entry:
+  %np = getelementptr %wk, ptr %w, i32 0, i32 4
+  %g = load ptr, ptr %np
+  %none = icmp eq ptr %g, null
+  br i1 %none, label %out, label %take
+take:
+  store ptr null, ptr %np
+  %id = load i64, ptr %w
+  %p = call ptr @honk_pool(i64 %id)
+  %nxp = getelementptr %pool, ptr %p, i32 0, i32 7
+  %nx = load i64, ptr %nxp
+  %nx1 = sub i64 %nx, 1
+  store atomic i64 %nx1, ptr %nxp monotonic, align 8
+  br label %out
+out:
+  ret ptr %g
+}
+
+; steal takes, for worker w, a goroutine that has waited at least 5 us in
+; the next slot of another worker of its pool (the lock is held): one
+; that wakes another and keeps running, or went into C, holds it no longer
+define private ptr @honk_steal(ptr %w) {
+entry:
+  %id = load i64, ptr %w
+  %now = call i64 @honk_sys_mono_ns()
+  %s = load %slice, ptr @honk_wks
+  %buf = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %next ]
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %look, label %none
+look:
+  %ep = getelementptr ptr, ptr %buf, i64 %i
+  %o = load ptr, ptr %ep
+  %self = icmp eq ptr %o, %w
+  br i1 %self, label %next, label %pool
+pool:
+  %oid = load i64, ptr %o
+  %same = icmp eq i64 %oid, %id
+  br i1 %same, label %slot, label %next
+slot:
+  %onp = getelementptr %wk, ptr %o, i32 0, i32 4
+  %og = load ptr, ptr %onp
+  %has = icmp ne ptr %og, null
+  br i1 %has, label %age, label %next
+age:
+  %otp = getelementptr %wk, ptr %o, i32 0, i32 5
+  %at = load i64, ptr %otp
+  %waited = sub i64 %now, %at
+  %old = icmp sge i64 %waited, 5000
+  br i1 %old, label %take, label %next
+take:
+  %g = call ptr @honk_take_next(ptr %o)
+  ret ptr %g
+next:
+  %i1 = add i64 %i, 1
+  br label %loop
+none:
+  ret ptr null
+}
+
+; spin_for_work spins, the lock released, for up to 50 us until its
+; pool's queue has a goroutine (a cheap read, no lock): true if one showed
+; up, false at the deadline. Next slots are not watched: their own workers
+; run them within nanoseconds; a stale one is stolen after the spin.
+define private i1 @honk_spin_for_work(ptr %p) {
+entry:
+  %qlp = getelementptr %pool, ptr %p, i32 0, i32 3, i32 1
+  %t0 = call i64 @honk_sys_mono_ns()
+  %end = add i64 %t0, 50000
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %entry ], [ %k1, %relax ], [ %k1, %clock ]
+  %q = load atomic i64, ptr %qlp monotonic, align 8
+  %some = icmp sgt i64 %q, 0
+  br i1 %some, label %found, label %relax
+relax:
+  call void @honk_cpu_relax()
+  %k1 = add i64 %k, 1
+  %check = and i64 %k1, 63
+  %tick = icmp eq i64 %check, 0
+  br i1 %tick, label %clock, label %loop
+clock:
+  %now = call i64 @honk_sys_mono_ns()
+  %late = icmp sge i64 %now, %end
+  br i1 %late, label %gone, label %loop
+found:
+  ret i1 true
+gone:
+  ret i1 false
+}
+
+; spin_flag spins for up to 50 us until the flag at f is set (no lock)
+define private void @honk_spin_flag(ptr %f) {
+entry:
+  %t0 = call i64 @honk_sys_mono_ns()
+  %end = add i64 %t0, 50000
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %entry ], [ %k1, %relax ], [ %k1, %clock ]
+  %v = load atomic i64, ptr %f acquire, align 8
+  %set = icmp ne i64 %v, 0
+  br i1 %set, label %out, label %relax
+relax:
+  call void @honk_cpu_relax()
+  %k1 = add i64 %k, 1
+  %check = and i64 %k1, 63
+  %tick = icmp eq i64 %check, 0
+  br i1 %tick, label %clock, label %loop
+clock:
+  %now = call i64 @honk_sys_mono_ns()
+  %late = icmp sge i64 %now, %end
+  br i1 %late, label %out, label %loop
+out:
+  ret void
+}
+
 ; worker runs a worker thread: the goroutines of its pool, one at a time,
 ; until the pool has more threads than it needs
 define private void @honk_worker(ptr %w) {
@@ -3033,6 +3210,9 @@ entry:
   %wctx = getelementptr %wk, ptr %w, i32 0, i32 1
   %wcur = getelementptr %wk, ptr %w, i32 0, i32 2
   %wsince = getelementptr %wk, ptr %w, i32 0, i32 3
+  %spp = getelementptr %pool, ptr %p, i32 0, i32 6
+  %nxp = getelementptr %pool, ptr %p, i32 0, i32 7
+  %qlen = getelementptr %pool, ptr %p, i32 0, i32 3, i32 1
   br label %loop
 loop:
   %lim = load i64, ptr %p
@@ -3042,6 +3222,14 @@ loop:
   %surplus = icmp sgt i64 %act, %lim
   br i1 %surplus, label %retire, label %pick
 retire:
+  ; its next goroutine goes to the queue, for the threads that stay
+  %left = call ptr @honk_take_next(ptr %w)
+  %hasleft = icmp ne ptr %left, null
+  br i1 %hasleft, label %requeue, label %retire2
+requeue:
+  call void @honk_ptrs_push(ptr %qp, ptr %left)
+  br label %retire2
+retire2:
   %th1 = sub i64 %th, 1
   store i64 %th1, ptr %thp
   call void @honk_ptrs_remove(ptr @honk_wks, ptr %w)
@@ -3051,19 +3239,80 @@ retire:
   call void @honk_sys_free(ptr %w)
   ret void
 pick:
-  %g = call ptr @honk_ptrs_shift(ptr %qp)
-  %none = icmp eq ptr %g, null
-  br i1 %none, label %wait, label %run
+  ; its own next goroutine first, then the queue, then one waiting too
+  ; long in another worker's next slot
+  %gn = call ptr @honk_take_next(ptr %w)
+  %hasn = icmp ne ptr %gn, null
+  br i1 %hasn, label %run, label %queue
+queue:
+  %gq = call ptr @honk_ptrs_shift(ptr %qp)
+  %hasq = icmp ne ptr %gq, null
+  br i1 %hasq, label %run, label %stealing
+stealing:
+  %gs = call ptr @honk_steal(ptr %w)
+  %hass = icmp ne ptr %gs, null
+  br i1 %hass, label %run, label %spin
+spin:
+  ; nothing: spin a while before sleeping (Go's spinning threads), so that
+  ; work made soon after costs no wake-up; up to half the pool's threads
+  ; spin at a time (Go's cap), at least one
+  %sp = load i64, ptr %spp
+  %half = sdiv i64 %lim, 2
+  %cap = call i64 @llvm.smax.i64(i64 %half, i64 1)
+  %enough = icmp sge i64 %sp, %cap
+  br i1 %enough, label %wait, label %spin1
+spin1:
+  %sp1 = add i64 %sp, 1
+  store atomic i64 %sp1, ptr %spp monotonic, align 8
+  call void @honk_unlock()
+  %_found = call i1 @honk_spin_for_work(ptr %p)
+  call void @honk_lock()
+  %sp2 = load i64, ptr %spp
+  %sp3 = sub i64 %sp2, 1
+  store atomic i64 %sp3, ptr %spp monotonic, align 8
+  ; look at the queue again whether the spin saw work or not: pool_fill
+  ; skipped the wake-up while this thread counted as spinning (Go's rule:
+  ; a thread that stops spinning checks once more before sleeping)
+  br label %recheck
+recheck:
+  %gq2 = call ptr @honk_ptrs_shift(ptr %qp)
+  %hasq2 = icmp ne ptr %gq2, null
+  br i1 %hasq2, label %run, label %resteal
+resteal:
+  %gs2 = call ptr @honk_steal(ptr %w)
+  %hass2 = icmp ne ptr %gs2, null
+  br i1 %hass2, label %run, label %wait
 wait:
   %i = load i64, ptr %idp
   %i1 = add i64 %i, 1
   store i64 %i1, ptr %idp
+  ; a goroutine in a next slot is taken by its own worker soon, or by
+  ; this one once it waited 5 us: wait briefly then, not until woken
+  %nx = load i64, ptr %nxp
+  %pending = icmp sgt i64 %nx, 0
+  br i1 %pending, label %waitshort, label %waitlong
+waitshort:
+  call void @honk_cond_wait_ns(ptr %cp, i64 20000)
+  br label %waited
+waitlong:
   call void @honk_cond_wait(ptr %cp)
+  br label %waited
+waited:
   %i2 = load i64, ptr %idp
   %i3 = sub i64 %i2, 1
   store i64 %i3, ptr %idp
   br label %loop
 run:
+  %g = phi ptr [ %gn, %pick ], [ %gq, %queue ], [ %gs, %stealing ], [ %gq2, %recheck ], [ %gs2, %resteal ]
+  ; more queued: a thread for it too (a spinner that found work wakes the
+  ; next, as Go's resetspinning; else queued goroutines would share this one)
+  %qleft = load i64, ptr %qlen
+  %more = icmp sgt i64 %qleft, 0
+  br i1 %more, label %fillmore, label %run2
+fillmore:
+  call void @honk_pool_fill(i64 %id)
+  br label %run2
+run2:
   store ptr %g, ptr %wcur
   %now = call i64 @honk_sys_mono_ns()
   store i64 %now, ptr %wsince
@@ -3651,6 +3900,14 @@ sleep:
   %ismain = call i1 @honk_bound(ptr %g)
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
+  br i1 %ismain, label %mainspin, label %loop
+mainspin:
+  ; an OS thread's wake-up costs a system call each way: spin a while
+  ; first, the lock released (a pool's goroutine answering main in
+  ; microseconds then costs none)
+  call void @honk_unlock()
+  call void @honk_spin_flag(ptr %wp)
+  call void @honk_lock()
   br label %loop
 loop:
   %w = load i64, ptr %wp
@@ -3692,7 +3949,7 @@ count:
   br label %wake
 wake:
   %wp = getelementptr %gr, ptr %g, i32 0, i32 4
-  store i64 1, ptr %wp
+  store atomic i64 1, ptr %wp release, align 8
   %ismain = call i1 @honk_bound(ptr %g)
   br i1 %ismain, label %main, label %co
 main:
@@ -3703,7 +3960,10 @@ co:
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   %st = load i64, ptr %stp
   %parked = icmp eq i64 %st, 1
-  br i1 %parked, label %queue, label %done
+  br i1 %parked, label %slot, label %done
+slot:
+  %nexted = call i1 @honk_runnext(ptr %g)
+  br i1 %nexted, label %done, label %queue
 queue:
   call void @honk_enqueue(ptr %g)
   br label %done
@@ -4591,7 +4851,7 @@ thread:
   %mx = getelementptr %gr, ptr %g, i32 0, i32 25
   call void @honk_mx_lock(ptr %mx)
   %wp = getelementptr %gr, ptr %g, i32 0, i32 4
-  store i64 1, ptr %wp
+  store atomic i64 1, ptr %wp release, align 8
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   call void @honk_cond_signal(ptr %cp)
   call void @honk_mx_unlock(ptr %mx)
@@ -4610,6 +4870,10 @@ entry:
   %mx = getelementptr %gr, ptr %g, i32 0, i32 25
   %wp = getelementptr %gr, ptr %g, i32 0, i32 4
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
+  ; spin a while before the system call (see honk_park)
+  call void @honk_mx_unlock(ptr %mx)
+  call void @honk_spin_flag(ptr %wp)
+  call void @honk_mx_lock(ptr %mx)
   br label %loop
 loop:
   %w = load i64, ptr %wp
