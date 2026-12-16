@@ -1,0 +1,57 @@
+// The Go twin of main.hk (the reference for scripts/vsgo.sh): copy to main.go, then go run main.go.
+package main
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+func client(base string, n int, out chan int) {
+	c := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 2}}
+	ok := 0
+	for range n {
+		resp, err := c.Get(base + "/hello")
+		if err == nil {
+			// Honk's client reuses the connection once the body is read; Go's needs it read and closed
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				ok++
+			}
+		}
+	}
+	out <- ok
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /hello", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "hello, world")
+	})
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	base := fmt.Sprintf("http://%v", l.Addr())
+	go http.Serve(l, mux)
+	clients := 8
+	per := 2000
+	out := make(chan int, clients)
+	t := time.Now()
+	for range clients {
+		go client(base, per, out)
+	}
+	ok := 0
+	for range clients {
+		ok += <-out
+	}
+	rps := float64(ok) / time.Since(t).Seconds()
+	fmt.Println("http1rps", strconv.FormatFloat(rps, 'f', 0, 64), "req/s", "higher")
+	if ok != clients*per {
+		panic(fmt.Sprintf("%v of %v requests failed", clients*per-ok, clients*per))
+	}
+}

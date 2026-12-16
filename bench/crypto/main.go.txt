@@ -1,0 +1,77 @@
+// The Go twin of main.hk (the reference for scripts/vsgo.sh): copy to main.go, then go run main.go.
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
+	"fmt"
+	"strconv"
+	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
+)
+
+func report(name string, v float64, unit string, better string) {
+	fmt.Println(name, strconv.FormatFloat(v, 'f', 1, 64), unit, better)
+}
+
+func mbps(n int, d time.Duration) float64 {
+	return float64(n) / 1e6 / d.Seconds()
+}
+
+func main() {
+	size := 64 << 20
+	data := make([]byte, 0)
+	for i := 0; i < size; i++ {
+		data = append(data, byte(i&255))
+	}
+	t := time.Now()
+	_ = sha256.Sum256(data)
+	report("sha256", mbps(size, time.Since(t)), "MB/s", "higher")
+	t = time.Now()
+	_ = sha512.Sum512(data)
+	report("sha512", mbps(size, time.Since(t)), "MB/s", "higher")
+
+	blk, _ := aes.NewCipher(data[0:16])
+	g, _ := cipher.NewGCM(blk)
+	nonce := data[0:12]
+	t = time.Now()
+	_ = g.Seal([]byte{}, nonce, data, []byte{})
+	report("aes128gcm", mbps(size, time.Since(t)), "MB/s", "higher")
+	c, _ := chacha20poly1305.New(data[0:32])
+	t = time.Now()
+	_ = c.Seal([]byte{}, nonce, data, []byte{})
+	report("chacha20poly1305", mbps(size, time.Since(t)), "MB/s", "higher")
+
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	digest := sha256.Sum256(data[0:100])
+	n := 300
+	t = time.Now()
+	var sig []byte
+	for range n {
+		sig, _ = ecdsa.SignASN1(rand.Reader, k, digest[:])
+	}
+	report("p256sign", float64(time.Since(t).Microseconds())/float64(n), "us", "lower")
+	t = time.Now()
+	for range n {
+		if !ecdsa.VerifyASN1(&k.PublicKey, digest[:], sig) {
+			panic("verify failed")
+		}
+	}
+	report("p256verify", float64(time.Since(t).Microseconds())/float64(n), "us", "lower")
+	x := ecdh.X25519()
+	a, _ := x.GenerateKey(rand.Reader)
+	b, _ := x.GenerateKey(rand.Reader)
+	bp := b.PublicKey()
+	t = time.Now()
+	for range n {
+		_, _ = a.ECDH(bp)
+	}
+	report("x25519", float64(time.Since(t).Microseconds())/float64(n), "us", "lower")
+}

@@ -1,0 +1,126 @@
+// The Go twin of main.hk (the reference for scripts/vsgo.sh): copy to main.go, then go run main.go.
+package main
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func report(name string, v float64, unit string, better string) {
+	fmt.Println(name, strconv.FormatFloat(v, 'f', 1, 64), unit, better)
+}
+
+func ms(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000.0
+}
+
+func pingpong(in chan int64, out chan int64) {
+	for v := range in {
+		out <- v + 1
+	}
+	close(out)
+}
+
+func worker(n int64, done chan bool) {
+	var s int64
+	for i := int64(0); i < n; i++ {
+		s += i
+	}
+	done <- s >= 0
+}
+
+// a binary tree: one allocation per node (allocator speed)
+type Node struct{ l, r *Node }
+
+func build(d int) *Node {
+	if d == 0 {
+		return &Node{}
+	}
+	return &Node{build(d - 1), build(d - 1)}
+}
+
+func (n *Node) count() int64 {
+	if n.l == nil {
+		return 1
+	}
+	return 1 + n.l.count() + n.r.count()
+}
+
+func trees() int64 {
+	long := build(18)
+	total := long.count()
+	for d := 4; d <= 18; d += 2 {
+		for range 1 << (22 - d) {
+			t := build(d)
+			total += t.count()
+		}
+	}
+	return total
+}
+
+func main() {
+	r := rand.New(rand.NewPCG(1, 2))
+	var xs []int64
+	for range 5000000 {
+		xs = append(xs, r.Int64())
+	}
+	t := time.Now()
+	slices.Sort(xs)
+	report("sort5M", ms(time.Since(t)), "ms", "lower")
+
+	t = time.Now()
+	m := map[int64]int64{}
+	for i := int64(0); i < 1000000; i++ {
+		m[i*7] = i
+	}
+	hit := 0
+	for i := int64(0); i < 2000000; i++ {
+		if _, ok := m[i]; ok {
+			hit++
+		}
+	}
+	report("map1M", ms(time.Since(t)), "ms", "lower")
+
+	t = time.Now()
+	var b strings.Builder
+	for i := 0; i < 1000000; i++ {
+		b.WriteString(strconv.Itoa(i))
+		b.WriteString(",")
+	}
+	parts := strings.Split(b.String(), ",")
+	report("strings1M", ms(time.Since(t)), "ms", "lower")
+
+	t = time.Now()
+	nodes := trees()
+	report("trees", ms(time.Since(t)), "ms", "lower")
+
+	in := make(chan int64)
+	out := make(chan int64)
+	go pingpong(in, out)
+	rounds := 200000
+	t = time.Now()
+	for i := 0; i < rounds; i++ {
+		in <- int64(i)
+		<-out
+	}
+	close(in)
+	report("chanpingpong", float64(time.Since(t).Nanoseconds())/float64(rounds), "ns", "lower")
+
+	n := 100000
+	done := make(chan bool, n)
+	t = time.Now()
+	for range n {
+		go worker(100, done)
+	}
+	for range n {
+		<-done
+	}
+	report("goroutines100k", ms(time.Since(t)), "ms", "lower")
+	if hit == 0 || len(parts) == 0 || nodes != 67283631 {
+		fmt.Println("unreachable")
+	}
+}

@@ -34,6 +34,42 @@ func worker(n i64, done chan bool) {
     send(done, s >= 0)
 }
 
+// a binary tree: one allocation per node (allocator speed)
+enum Tree {
+    Leaf
+    Node(*Tree, *Tree)
+}
+
+func build(d i64) Tree {
+    if d == 0 {
+        let l *Tree // zero boxes: no allocation, Leaf when read
+        let r *Tree
+        return Node(l, r)
+    }
+    return Node(new(build(d - 1)), new(build(d - 1)))
+}
+
+func (t Tree) count() i64 {
+    if t is Node(l, r) {
+        return 1 + l.count() + r.count()
+    }
+    return 0
+}
+
+// trees builds and drops 2^(22-d) trees of each depth d = 4, 6 ... 18
+// beside one long-lived tree of depth 18 (the benchmarks game's shape).
+func trees() i64 {
+    let long = build(18)
+    let mut total = long.count()
+    for let mut d = 4; d <= 18; d += 2 {
+        for _ in 0..(1 << (22 - d)) {
+            let t = build(d)
+            total += t.count()
+        }
+    }
+    return total
+}
+
 func main() {
     let mut r = rand.New(1, 2)
     let mut xs []i64
@@ -66,6 +102,10 @@ func main() {
     let parts = strings.Split(b.String(), ",")
     report("strings1M", ms(time.Since(t)), "ms", "lower")
 
+    t = time.Now()
+    let nodes = trees()
+    report("trees", ms(time.Since(t)), "ms", "lower")
+
     let gp = thread.NewPool(routine.NumCPU())
     let in = make(chan i64, 0)
     let out = make(chan i64, 0)
@@ -89,7 +129,7 @@ func main() {
         let _ok, _ = recv(done)
     }
     report("goroutines100k", ms(time.Since(t)), "ms", "lower")
-    if hit == 0 || len(parts) == 0 {
+    if hit == 0 || len(parts) == 0 || nodes != 67283631 {
         fmt.Println("unreachable")
     }
 }
