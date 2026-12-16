@@ -75,7 +75,7 @@ no thread woken (Go's runnext); one already there goes to the queue. A
 worker picks its next slot, then the queue, then another worker's next
 goroutine that has waited 5 us (`honk_steal`: one that wakes another and
 keeps running, or went into C, holds it no longer). With nothing to run,
-up to half the pool's threads (at least one) spin 50 us on the queue's
+up to half the pool's threads (at least one) spin 15 us on the queue's
 length (`honk_spin_for_work`, `pause`/`yield` as `honk_cpu_relax`)
 before sleeping; `pool_fill` counts next slots as work and wakes or
 starts a thread only when none spins. Two rules from Go keep that from
@@ -85,15 +85,30 @@ sleeping (a goroutine queued meanwhile woke no one), and a worker that
 takes a goroutine while more are queued calls `pool_fill` (else the
 queued ones would share its thread: Go's resetspinning); a sleeping worker waits 20 us at a
 time while a next slot is taken (`%pool` field 7), so a stale one is
-always stolen. The main thread and `thread.Spawn` threads spin 50 us on
-their wake flag (now stored atomically) before their condition variable.
+always stolen. Wake flags are stored atomically (release).
 Ping-pong between two goroutines of an 8-thread pool: 5.2 us -> 0.45 us
 a round trip (1 thread: 0.3 us; Go 0.37); main <-> a pool goroutine
 7.8 us -> 0.97 us (main is its own OS thread: a thread hop stays);
 100k goroutines started and finished: 357 -> 259 ms (Go 35: the global
 lock and a record per goroutine remain). The cost: spinning threads burn
-CPU for up to 50 us after work stops. A larger stack cache (4096) did
-not help and was not kept.
+CPU for up to 15 us after work stops. Measured against the compiler before
+(bench/web, best of 15): 50 us of spin took 27% more CPU and ~10% of the
+requests per second, 5 us lost much of the ping-pong gain; 15 us keeps it
+at the old CPU. The main thread and `thread.Spawn` threads spin 64 rounds
+of `honk_cpu_relax` (a few us) on their wake flag before their condition
+variable: main <-> pool is 5.2 us without it, ~1 us with it; a 50 us spin
+measured no better. bench/web (HTTP, 10x longer for the measurement)
+stays ~5% below the scheduler before this work: spinners halve the
+condition-variable sleeps but double the contended global-lock
+acquisitions (73k -> 129k a run, counted with an LD_PRELOAD shim; each
+spinner takes the lock again when it stops). Go's narrower rules (only a
+spinner that found work wakes another; spinners capped at half the busy
+threads) were tried: HTTP within noise, but 100k goroutines 13% slower,
+so not kept. The fix is the global lock's removal (next). A larger stack
+cache (4096) did not help and was not kept. The global lock is what is
+left for 100k goroutines: 4.7 acquisitions per goroutine started and
+finished, 27% of them contended (counted with an LD_PRELOAD shim);
+splitting it is parked.
 
 ## sync
 

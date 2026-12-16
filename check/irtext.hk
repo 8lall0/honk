@@ -3283,15 +3283,37 @@ none:
   ret ptr null
 }
 
-; spin_for_work spins, the lock released, for up to 50 us until its
+; spin_flag spins 64 rounds of honk_cpu_relax (a few us) until the flag at
+; f is set (no lock). (A 50 us spin measured no better.)
+define private void @honk_spin_flag(ptr %f) {
+entry:
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %entry ], [ %k1, %relax ]
+  %v = load atomic i64, ptr %f acquire, align 8
+  %set = icmp ne i64 %v, 0
+  %k1 = add i64 %k, 1
+  %enough = icmp sgt i64 %k1, 64
+  %stop = or i1 %set, %enough
+  br i1 %stop, label %out, label %relax
+relax:
+  call void @honk_cpu_relax()
+  br label %loop
+out:
+  ret void
+}
+
+; spin_for_work spins, the lock released, for up to 15 us until its
 ; pool's queue has a goroutine (a cheap read, no lock): true if one showed
 ; up, false at the deadline. Next slots are not watched: their own workers
 ; run them within nanoseconds; a stale one is stolen after the spin.
+; (15 us: 50 cost bench/web 27% more CPU and ~10% of its requests; 5 lost
+; much of the ping-pong gain)
 define private i1 @honk_spin_for_work(ptr %p) {
 entry:
   %qlp = getelementptr %pool, ptr %p, i32 0, i32 3, i32 1
   %t0 = call i64 @honk_sys_mono_ns()
-  %end = add i64 %t0, 50000
+  %end = add i64 %t0, 15000
   br label %loop
 loop:
   %k = phi i64 [ 0, %entry ], [ %k1, %relax ], [ %k1, %clock ]
@@ -3312,31 +3334,6 @@ found:
   ret i1 true
 gone:
   ret i1 false
-}
-
-; spin_flag spins for up to 50 us until the flag at f is set (no lock)
-define private void @honk_spin_flag(ptr %f) {
-entry:
-  %t0 = call i64 @honk_sys_mono_ns()
-  %end = add i64 %t0, 50000
-  br label %loop
-loop:
-  %k = phi i64 [ 0, %entry ], [ %k1, %relax ], [ %k1, %clock ]
-  %v = load atomic i64, ptr %f acquire, align 8
-  %set = icmp ne i64 %v, 0
-  br i1 %set, label %out, label %relax
-relax:
-  call void @honk_cpu_relax()
-  %k1 = add i64 %k, 1
-  %check = and i64 %k1, 63
-  %tick = icmp eq i64 %check, 0
-  br i1 %tick, label %clock, label %loop
-clock:
-  %now = call i64 @honk_sys_mono_ns()
-  %late = icmp sge i64 %now, %end
-  br i1 %late, label %out, label %loop
-out:
-  ret void
 }
 
 ; worker runs a worker thread: the goroutines of its pool, one at a time,
@@ -4051,8 +4048,8 @@ sleep:
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   br i1 %ismain, label %mainspin, label %loop
 mainspin:
-  ; an OS thread's wake-up costs a system call each way: spin a while
-  ; first, the lock released (a pool's goroutine answering main in
+  ; an OS thread's wake-up costs a system call each way: spin briefly
+  ; first, the lock released (a pool's goroutine answering main within
   ; microseconds then costs none)
   call void @honk_unlock()
   call void @honk_spin_flag(ptr %wp)
@@ -5025,7 +5022,7 @@ entry:
   %mx = getelementptr %gr, ptr %g, i32 0, i32 25
   %wp = getelementptr %gr, ptr %g, i32 0, i32 4
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
-  ; spin a while before the system call (see honk_park)
+  ; spin briefly before the system call (see honk_park)
   call void @honk_mx_unlock(ptr %mx)
   call void @honk_spin_flag(ptr %wp)
   call void @honk_mx_lock(ptr %mx)
