@@ -2170,3 +2170,30 @@ declarations); **implementations** (the named types satisfying an
 interface, by `Types.implements`, whole program); workspace symbols with
 std after the project's. VS Code's own completion is off while the LSP is
 on. Sessions: examples/lsp_editing, lsp_completion, lsp_rename.
+
+## min and max built-ins; http.Client CheckRedirect
+
+**min/max** (2026-12-16, user's call: found by the baseline programs,
+apps/LOG.md): Go 1.21's built-ins. `min(x, y...)`, `max(x, y...)`, one
+argument or more, all of one ordered type (integers, floats, runes,
+strings, defined types over them) taken from the first typed argument;
+untyped constants convert to it (a float constant with an integer type is
+an error), all-untyped arguments default as constants do (i64, or f64
+when one is a float). Each argument is evaluated once, left to right; the
+first of equal values wins. Lowering (gbuiltins.hk `minMax`): integers and
+runes `icmp` + `select` (signed or not by type), floats
+`llvm.minimum/maximum` (Go's rules: a NaN wins, `min(-0, +0)` is -0),
+strings `honk_str_cmp`, the chosen string counted once more (a call's
+result is owned). Check: builtins.hk `minMax`. Not a constant expression
+(Go's min of constants is one): `let X = min(1, 2)` at the top level is
+refused as any call would be. Universe names, so locals named `min`/`max`
+(common in std) still shadow them.
+
+**http.Client CheckRedirect, Response.Request** (same day): Go's
+`CheckRedirect func(Request, []Request) error` (req: the next request,
+via: those sent, oldest first); an error stops Do with it (wrapped with
+the hop's `Get "url"` context), `http.ErrUseLastResponse` returns the
+redirect response itself with its Body unread; zero: the old rule (stop
+after 10 redirects). `Response.Request` is a `*Request`, the request sent
+for that response (the last hop's, with the jar's cookies).
+

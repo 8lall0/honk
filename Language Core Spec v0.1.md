@@ -900,6 +900,7 @@ Primitives the library cannot write itself. They live in the outermost scope, li
 | Channels | `send(ch, own v)`, `recv(ch) (T, bool)`, `close(ch)` |
 | Conversions | `i64(x)`, `f64(x)`, `f32(x)`, `rune(x)`, and one per sized integer: `i8(x)` ... `u64(x)` |
 | Wrapping arithmetic | `wrapAdd(a, b)`, `wrapSub(a, b)`, `wrapMul(a, b)` (modulo 2^n, never panic) |
+| Smallest, largest | `min(x, y...)`, `max(x, y...)` as Go's: one ordered type (integers, floats, runes, strings, defined types over them), untyped constants take it; floats: a NaN wins, `-0 < +0` |
 | Formatting | `str(x) string`; `fmt.Sprintf(tmpl, args...)` and `strconv.FormatInt(n, base)` are in std |
 | Output | none for programs: use `fmt` (`print(x)` and `eprint(x)` are internal to the standard library) |
 | Failure | `panic(msg)`: prints `panic: msg` and the stack, exits with status 2 (for broken invariants; expected failures are `error` values) |

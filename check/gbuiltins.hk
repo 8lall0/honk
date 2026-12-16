@@ -326,6 +326,8 @@ func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) 
         let v = g.newTmp() // plain LLVM add/sub/mul wrap modulo 2^n
         g.emit(sp("%s = %s %s %s, %s", v, strings.ToLower(strings.TrimPrefix(name, "wrap")), lt, a, b))
         return v, oneT(t)
+    } else if name == "min" || name == "max" {
+        return g.minMax(p, call, ci), oneT(ci.Results[0])
     } else if name == "index" {
         let s = g.value(p, call.Args[0].X)
         let sub = g.value(p, call.Args[1].X)
@@ -586,6 +588,65 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
     }
     g.errorf(pos, sp("the built-in %s", name))
     return "0", clone(ci.Results)
+}
+
+// minMax folds min/max over its arguments, each evaluated once in order:
+// select on icmp for integers and runes, llvm.minimum/maximum for floats
+// (Go's NaN and -0 rules), honk_str_cmp for strings (the result counted).
+func (g mut Gen) minMax(p load.Program, call syntax.CallExpr, ci CallInfo) string {
+    let t = ci.Results[0]
+    let pos = call.Pos
+    let lt = g.typeOf(t, pos)
+    let u = g.c.ts.u(t)
+    let isMin = ci.Name == "min"
+    let mut acc = g.value(p, call.Args[0].X)
+    for i in 1..len(call.Args) {
+        let b = g.value(p, call.Args[i].X)
+        let v = g.newTmp()
+        if u == TFloat || u == TF32 {
+            let mut f = "maximum"
+            if isMin {
+                f = "minimum"
+            }
+            let mut sfx = "f64"
+            if u == TF32 {
+                sfx = "f32"
+            }
+            g.useIntrinsic(sp("declare %s @llvm.%s.%s(%s, %s)", lt, f, sfx, lt, lt))
+            g.emit(sp("%s = call %s @llvm.%s.%s(%s %s, %s %s)", v, lt, f, sfx, lt, acc, lt, b))
+        } else {
+            // b replaces acc only when strictly better (min: b < acc, max: acc < b):
+            // the first of equals wins, as Go's
+            let mut x = b
+            let mut y = acc
+            if !isMin {
+                x = acc
+                y = b
+            }
+            let better = g.newTmp()
+            if u == TString {
+                let c = g.newTmp()
+                g.emit(sp("%s = call i32 @honk_str_cmp(%%str %s, %%str %s)", c, x, y))
+                g.emit(sp("%s = icmp slt i32 %s, 0", better, c))
+            } else {
+                let mut pred = "ult"
+                if g.signed(t) {
+                    pred = "slt"
+                }
+                g.emit(sp("%s = icmp %s %s %s, %s", better, pred, lt, x, y))
+            }
+            g.emit(sp("%s = select i1 %s, %s %s, %s %s", v, better, lt, b, lt, acc))
+        }
+        acc = v
+    }
+    if g.needsDrop(t) {
+        // a call's result is owned: count the chosen string once more
+        let addr = g.spill(acc, t, false, pos)
+        let v = g.newTmp()
+        g.emit(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(t), addr))
+        return v
+    }
+    return acc
 }
 
 // toStr converts a printable value to a string (an error prints its

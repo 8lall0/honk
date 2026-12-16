@@ -128,8 +128,9 @@ made or changed, write its full entry there and its summary here.
 - **f64** (no `float`) and **f32**; float literals untyped.
 - **rune**: `s[i]` is a byte; `for i, r in s`.
 - **Built-in function names** live in the universe scope (modules may
-  shadow them); **built-ins trimmed**: no concat/substr/bytes; views,
-  `[]u8(s)`, std wrappers; `format`, `index`, `wrap`... are std-internal.
+  shadow them); **min and max** as Go's (2026-12-16); **built-ins
+  trimmed**: no concat/substr/bytes; views, `[]u8(s)`, std wrappers;
+  `format`, `index`, `wrap`... are std-internal.
 - **Output is `fmt`**: `print`/`eprint` only inside std; `panic(msg)`
   everywhere.
 - **Formatting and Go verbs**: `str(x)`, Go's `%` verbs (literal templates
@@ -400,11 +401,8 @@ private state. The checker never holds the AST: every method takes
   - Write sets: the summary passes add ~50% to honk check of the
     compiler (1.04 s → 1.58 s; a worklist was slower); no HONK_REDUNDANT
     listing of the clones they free.
-  - Found by the baseline programs (apps/LOG.md, 2026-11-29; the unused
-    handler and getMut traps fixed the same day; the `let mut x = r.Body`
-    hint names `let mut r` since 2026-12-03): no `min`/`max` built-ins; http.Client has no
-    CheckRedirect (no way to stop following redirects); http.Response has
-    no Request field.
+  - min/max: not constant expressions (Go's min of constants is one), so
+    not usable in a top-level `let`.
   - Borrow values (Phase 2): functions returning borrows cannot be
     function or method values, and interface methods / function types
     cannot return `&T` (each would need the sources carried by the

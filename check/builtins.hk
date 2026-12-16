@@ -9,7 +9,7 @@ import "syntax"
 
 func isBuiltinFunc(name string) bool {
     let names = []string{".key", ".val", ".zero", ".maplit", "symbolAddr", "typeName", "tag", "embedded", "isZero", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
-        "unbox",
+        "unbox", "min", "max",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", ".format", ".decode_rune", ".same", "bool", "print", "eprint", "panic", "send", "recv", "close",
         "parse_int", "has", "get", "set", "del", "keys"}
@@ -616,6 +616,13 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 return done(mut ci, mut c.ts, one(TString))
             }
         }
+        "min", "max" {
+            if len(call.Args) == 0 {
+                c.errorf(call.Pos, fmt.Sprintf("%v needs at least one argument", name))
+                return TInvalid
+            }
+            return done(mut ci, mut c.ts, one(c.minMax(p, name, call, mut ci)))
+        }
         "wrapAdd", "wrapSub", "wrapMul" {
             if c.arity(p, name, call, 2, 2) {
                 return done(mut ci, mut c.ts, one(c.wrapArith(p, name, call, mut ci)))
@@ -786,6 +793,54 @@ func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr
             c.convert(call.Args[i].X, t)
         } else if ts[i] != t {
             c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v: mismatched types %v and %v (convert one side, e.g. %v(x))", name, c.ts.str(ts[0]), c.ts.str(ts[1]), c.ts.str(t)))
+        }
+        append(mut ci.Params, PType{ Mode: syntax.ModeRead, T: t })
+    }
+    return t
+}
+
+// minMax checks min(x, y...) and max(x, y...) as Go's: one ordered type
+// (integers, floats, runes, strings, defined types over them) taken from
+// the first typed argument; untyped constants convert to it.
+func (c mut Checker) minMax(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo) i64 {
+    let mut ts []i64
+    for i in 0..len(call.Args) {
+        if call.Args[i].Mode != syntax.ModeRead {
+            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v: remove '%v'", name, modeName(call.Args[i].Mode)))
+        }
+        append(mut ts, c.expr(p, call.Args[i].X))
+    }
+    let mut t = -1
+    let mut float = false
+    for x in ts {
+        if x == TInvalid {
+            return TInvalid
+        }
+        if !c.ts.isUntyped(x) && t < 0 {
+            t = x
+        }
+        float = float || x == TUntypedFloat
+    }
+    if t < 0 {
+        // shortcut: min/max of constants is no constant (Go's is); fold it when a top-level let needs one
+        t = defaultType(ts[0])
+        if float && t == TInt {
+            t = TFloat
+        }
+    }
+    let u = c.ts.u(t)
+    if !c.ts.isIntType(u) && u != TFloat && u != TF32 && u != TRune && u != TString {
+        c.errorf(exprPos(call.Args[0].X), fmt.Sprintf("%v needs ordered values (integers, floats, runes, strings), not %v", name, c.ts.str(t)))
+        return TInvalid
+    }
+    for i in 0..len(call.Args) {
+        if c.ts.isUntyped(ts[i]) {
+            if ts[i] == TUntypedFloat && u != TFloat && u != TF32 {
+                c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v: a float constant with %v", name, c.ts.str(t)))
+            }
+            c.convert(call.Args[i].X, t)
+        } else if ts[i] != t {
+            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v: mismatched types %v and %v (convert one, e.g. %v(x))", name, c.ts.str(t), c.ts.str(ts[i]), c.ts.str(t)))
         }
         append(mut ci.Params, PType{ Mode: syntax.ModeRead, T: t })
     }

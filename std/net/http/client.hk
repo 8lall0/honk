@@ -9,6 +9,7 @@ import "io"
 import "net"
 import "net/url"
 import "os"
+import "reflect"
 import "strconv"
 import "strings"
 import "sync"
@@ -27,6 +28,7 @@ struct Response {
     ContentLength    i64  // the declared length; -1 unknown (chunked, or up to the end)
     TransferEncoding []string
     Close            bool
+    Request          *Request // the request that brought this response (the last hop's)
 }
 
 // Client sends requests. Timeout (ns, 0: none) bounds a whole Do,
@@ -42,8 +44,13 @@ struct Client {
     MaxIdleConnsPerHost i64           // 0: 2, as Go's
     IdleConnTimeout     time.Duration // 0: 90s, as Go's
     Jar                 CookieJar     // cookies kept and sent back (zero: none); cookiejar.New
-    pool                sync.Mutex[idlePool]
-    pooled              bool
+    // CheckRedirect decides whether Do follows a redirect, as Go's: req is
+    // the next request, via those sent so far (oldest first). An error stops
+    // Do with it, ErrUseLastResponse returns the redirect itself (its Body
+    // unread). Zero: stop after 10 redirects.
+    CheckRedirect func(Request, []Request) error
+    pool          sync.Mutex[idlePool]
+    pooled        bool
 }
 
 // an idle connection, ready for its host's next request
@@ -164,7 +171,11 @@ func idempotent(method string) bool {
         method == "QUERY"
 }
 
-// Do sends req and returns the response, following up to 10 redirects:
+// ErrUseLastResponse, from a Client's CheckRedirect, makes Do return the
+// redirect response instead of following it.
+let ErrUseLastResponse = error("net/http: use last response")
+
+// Do sends req and returns the response, following redirects (up to 10, or as CheckRedirect decides):
 // 303 turns any request but HEAD into a GET without body; 301 and 302 do
 // so for a POST or another method (as Go's) but not a QUERY, which keeps
 // its body; 307 and 308 keep the method and body (a streamed body, sent
@@ -177,7 +188,7 @@ func (c Client) Do(req Request) (Response, error) {
     if c.Timeout > 0 {
         dl = time.Now().Add(c.Timeout)
     }
-    let mut redirects = 0
+    let mut via []Request
     for {
         let ctx = format("%v %v", urlErrorOp(cur.Method), strconv.Quote(cur.URL.String()))
         // the jar's cookies for this URL join the request's own
@@ -191,6 +202,7 @@ func (c Client) Do(req Request) (Response, error) {
         if err != error.No {
             return Response{}, wrap(err, ctx)
         }
+        resp.Request = new(sent)
         if c.Jar.on {
             c.Jar.SetCookies(cur.URL, resp.Cookies())
         }
@@ -204,17 +216,11 @@ func (c Client) Do(req Request) (Response, error) {
             // the next hop would send the body again: it is gone
             return resp, error.No
         }
-        // a small body is read past, so that its connection serves the
-        // next hop (Go's maxBodySlurpSize)
-        resp.Body.drain(2048)
-        redirects++
-        if redirects > 10 {
-            return Response{}, error(format("%v: stopped after 10 redirects", ctx))
-        }
         let next, perr = url.Parse(loc)
         if perr != error.No {
             return Response{}, error(format("%v: failed to parse Location header %v: %v", ctx, strconv.Quote(loc), perr))
         }
+        append(mut via, clone(cur))
         let target = cur.URL.ResolveReference(next)
         if toGet {
             cur.Method = "GET"
@@ -230,7 +236,29 @@ func (c Client) Do(req Request) (Response, error) {
         }
         cur.Host = target.Host
         cur.URL = target
+        let cerr = c.checkRedirect(cur, via)
+        if errors.Is(cerr, ErrUseLastResponse) {
+            return resp, error.No
+        }
+        // a small body is read past, so that its connection serves the
+        // next hop (Go's maxBodySlurpSize)
+        resp.Body.drain(2048)
+        if cerr != error.No {
+            return Response{}, wrap(cerr, ctx)
+        }
     }
+}
+
+// checkRedirect is c.CheckRedirect's verdict on following to req, or Go's
+// default: at most 10 redirects.
+func (c Client) checkRedirect(req Request, via []Request) error {
+    if !reflect.IsZero(c.CheckRedirect) {
+        return c.CheckRedirect(req, via)
+    }
+    if len(via) > 10 {
+        return error("stopped after 10 redirects")
+    }
+    return error.No
 }
 
 // roundTrip makes one exchange: on an idle connection to the host if the

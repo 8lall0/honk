@@ -103,6 +103,21 @@ func main() error {
     let b10Data, _ = io.ReadAll(mut r10.Body)
     let b10, _ = string(clone(b10Data))
     fmt.Println("303:", b10)
+    fmt.Println("last request:", r9.Request.Method, r9.Request.URL.Path)
+
+    let stay = http.Client{ CheckRedirect: func(req http.Request, via []http.Request) error {
+        return http.ErrUseLastResponse
+    } }
+    let r11, ?e11 = stay.Get(base + "/hop/123")
+    fmt.Println("use last:", r11.StatusCode, r11.Header.Get("Location"), r11.Request.URL.Path)
+    let two = http.Client{ CheckRedirect: func(req http.Request, via []http.Request) error {
+        if len(via) >= 2 {
+            return error(fmt.Sprintf("no hop to %v after %v", req.URL.Path, via[len(via) - 1].URL.Path))
+        }
+        return error.No
+    } }
+    let _, twoErr = two.Get(base + "/hop/123")
+    fmt.Println(strings.Replace(str(twoErr), base, "BASE", 1))
 
     let c = http.Client{ Timeout: 100 * time.Millisecond }
     let start = time.Now()
