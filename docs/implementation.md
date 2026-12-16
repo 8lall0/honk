@@ -921,6 +921,19 @@ arm64}.hk; `cpu.Asm()`), R mod n = R - n when n's top bit is set:
 RSA-2048 sign 1.9 → 1.45 ms, verify 98 → 55 µs (Go 1.6/54 generic,
 1.05/32 asm). Next: SHA-512, wider ChaCha20, arm64 AES interleaving.
 
+**The checker under perf** (2026-12-16): `Types.holdsB` was 16% of
+`honk check` on the compiler (the ownership pass and -verify ask whether
+a type holds borrows on nearly every assignment and argument; each
+question walked the whole field graph with a fresh visited map). Now
+`Types.fillHolds` answers every type once type checking is done (a fixed
+point over elements, fields and variants; types made later are walked as
+before): 1.45 → 1.14 s. Refcounting measured at the same time (IR
+patched to plain or no counting; perf on the atomics): 2.9% of honk
+check, 4.9% of bench/xml, ~0 in bench/runtime, so no retain/release
+elimination pass. Left in the profile: calloc/free 5-9% (every
+allocation zeroed), `clone.syntax.Expr`/`Stmt` and `drop.syntax.Expr`
+~9% of honk check (the checker copies AST nodes).
+
 ## Bounds checks and aliasing
 
 **Bounds checks and aliasing** (2026-11-11, zero-cost phase): clang

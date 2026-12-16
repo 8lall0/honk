@@ -739,14 +739,86 @@ func (g mut Gen) absentSlot(t i64, pos syntax.Pos) string {
 // holdsBorrow reports whether a value of t holds borrows: a &T, or a slice
 // or array of them.
 func (ts Types) holdsBorrow(t i64) bool {
+    if t >= 0 && t < len(ts.holds) && ts.holds[t] != 0 {
+        return ts.holds[t] >= 2
+    }
     let mut busy map[i64]bool
     return ts.holdsB(t, false, mut busy)
 }
 
 // holdsMutBorrow: ... of which a &mut T (things can be changed through it).
 func (ts Types) holdsMutBorrow(t i64) bool {
+    if t >= 0 && t < len(ts.holds) && ts.holds[t] != 0 {
+        return ts.holds[t] == 3
+    }
     let mut busy map[i64]bool
     return ts.holdsB(t, true, mut busy)
+}
+
+// fillHolds answers holdsBorrow and holdsMutBorrow for every type at once,
+// once type checking is done (each named type's fields known): the
+// ownership pass and -verify ask on nearly every assignment and argument,
+// and a walk per question cost 16% of checking the compiler. A fixed point
+// of what each type reaches (0 nothing, 1 a &T, 2 a &mut T), as holdsB's
+// walk: through elements, fields and variants, not into a borrow's target,
+// an interface or a box. Types made later are walked as before.
+func (ts mut Types) fillHolds() {
+    let n = len(ts.list)
+    let mut h []u8
+    for _ in 0..n {
+        append(mut h, 0)
+    }
+    let mut changed = true
+    for changed {
+        changed = false
+        for t in 0..n {
+            let v = ts.holdsStep(t, h)
+            if v > h[t] {
+                h[t] = v
+                changed = true
+            }
+        }
+    }
+    for t in 0..n {
+        h[t]++
+    }
+    ts.holds = h
+}
+
+// holdsStep is what t reaches given h for the types it contains.
+func (ts Types) holdsStep(t i64, h []u8) u8 {
+    let k = ts.list[t].Kind
+    if k == KBorrow {
+        if ts.list[t].Mut {
+            return 2
+        }
+        return 1
+    }
+    let mut v u8 = 0
+    if k == KSlice || k == KArray {
+        let e = ts.list[t].Elem
+        if e >= 0 && e < len(h) {
+            v = h[e]
+        }
+        return v
+    }
+    if k != KNamed || ts.named[ts.list[t].Named].Kind == NIface {
+        return 0
+    }
+    let n = ts.list[t].Named
+    for f in ts.named[n].Fields {
+        if f >= 0 && f < len(h) && h[f] > v {
+            v = h[f]
+        }
+    }
+    for vf in ts.named[n].VFields {
+        for f in vf {
+            if f >= 0 && f < len(h) && h[f] > v {
+                v = h[f]
+            }
+        }
+    }
+    return v
 }
 
 // holdsB: a &T (a &mut T when wantMut) in t: itself, its elements, or the
