@@ -19,6 +19,17 @@ func ms(d time.Duration) f64 {
     return f64(d.Microseconds()) / 1000.0
 }
 
+// driver plays main's side of the ping-pong from a goroutine of the pool
+// (both ends goroutines: no OS thread hop), then reports on done
+func driver(in chan i64, out chan i64, rounds i64, done chan bool) {
+    for i in 0..rounds {
+        send(in, i)
+        let _v, _ = recv(out)
+    }
+    close(in)
+    send(done, true)
+}
+
 func pingpong(in chan i64, out chan i64) {
     for v in in {
         send(out, v + 1)
@@ -118,6 +129,15 @@ func main() {
     }
     close(in)
     report("chanpingpong", f64(time.Since(t).Nanoseconds()) / f64(rounds), "ns", "lower")
+
+    let in2 = make(chan i64, 0)
+    let out2 = make(chan i64, 0)
+    let fin = make(chan bool, 1)
+    t = time.Now()
+    gp.Go(pingpong(in2, out2))
+    gp.Go(driver(in2, out2, rounds, fin))
+    let _f, _ = recv(fin)
+    report("poolpingpong", f64(time.Since(t).Nanoseconds()) / f64(rounds), "ns", "lower")
 
     let n = 100000
     let done = make(chan bool, n)

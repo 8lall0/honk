@@ -18,6 +18,15 @@ func ms(d time.Duration) float64 {
 	return float64(d.Microseconds()) / 1000.0
 }
 
+func driver(in chan int64, out chan int64, rounds int, done chan bool) {
+	for i := 0; i < rounds; i++ {
+		in <- int64(i)
+		<-out
+	}
+	close(in)
+	done <- true
+}
+
 func pingpong(in chan int64, out chan int64) {
 	for v := range in {
 		out <- v + 1
@@ -109,6 +118,15 @@ func main() {
 	}
 	close(in)
 	report("chanpingpong", float64(time.Since(t).Nanoseconds())/float64(rounds), "ns", "lower")
+
+	in2 := make(chan int64)
+	out2 := make(chan int64)
+	fin := make(chan bool, 1)
+	t = time.Now()
+	go pingpong(in2, out2)
+	go driver(in2, out2, rounds, fin)
+	<-fin
+	report("poolpingpong", float64(time.Since(t).Nanoseconds())/float64(rounds), "ns", "lower")
 
 	n := 100000
 	done := make(chan bool, n)
