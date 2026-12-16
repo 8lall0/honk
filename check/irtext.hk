@@ -2645,12 +2645,16 @@ func schedIR() string {
 ; (the main goroutine's), context, stack, stack size, state, preempt, its
 ; frames for stack traces, function, environment, sleep deadline, running
 ; without blocking since (0: blocked), started at, warned by the watchdog,
-; and where it waits (for a deadlock report): the operation, the position
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str }
+; and where it waits (for a deadlock report): the operation, the position;
+; ... and its index in @honk_gs (field 28)
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str, i64 }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call, threads spinning for work, goroutines
 ; waiting in workers' next slots
-%pool = type { i64, i64, [8 x i64], %slice, i64, i64, i64, i64 }
+%pool = type { i64, i64, [8 x i64], %ring, i64, i64, i64, i64 }
+; a FIFO of ptrs: buffer, count (where a slice has its length), capacity
+; (a power of two), head
+%ring = type { ptr, i64, i64, i64 }
 ; a worker thread: pool id, its scheduler's context, the goroutine it runs,
 ; since when (monotonic ns), the goroutine it runs next (made runnable by
 ; the one it runs: Go's runnext) and since when (ns)
@@ -2760,6 +2764,9 @@ one:
   store i64 %i1, ptr %ip
   %gp = getelementptr ptr, ptr %gbuf, i64 %i
   %w = load ptr, ptr %gp
+  %whole = icmp eq ptr %w, null ; a finished goroutine's hole (honk_gs_remove)
+  br i1 %whole, label %loop, label %one2
+one2:
   call void @honk_write_label(ptr %w)
   %opp = getelementptr %gr, ptr %w, i32 0, i32 19
   %op = load ptr, ptr %opp
@@ -2927,6 +2934,144 @@ some:
   ret ptr %v
 }
 
+; gs_remove takes g out of @honk_gs in O(1): its entry becomes a hole
+; (null; readers skip them); once holes are over half the list it is
+; compacted, keeping the order (deadlock reports list goroutines as they
+; were made) (the lock is held)
+@honk_gs_holes = internal global i64 0
+
+define private void @honk_gs_remove(ptr %g) {
+entry:
+  %atp = getelementptr %gr, ptr %g, i32 0, i32 28
+  %at = load i64, ptr %atp
+  %s = load %slice, ptr @honk_gs
+  %buf = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  %ep = getelementptr ptr, ptr %buf, i64 %at
+  store ptr null, ptr %ep
+  %h = load i64, ptr @honk_gs_holes
+  %h1 = add i64 %h, 1
+  store i64 %h1, ptr @honk_gs_holes
+  %h2 = mul i64 %h1, 2
+  %many = icmp sgt i64 %h2, %n
+  br i1 %many, label %compact, label %done
+compact:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %compact ], [ %i1, %next ]
+  %j = phi i64 [ 0, %compact ], [ %j1, %next ]
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %look, label %end
+look:
+  %xp = getelementptr ptr, ptr %buf, i64 %i
+  %x = load ptr, ptr %xp
+  %hole = icmp eq ptr %x, null
+  br i1 %hole, label %skip, label %keep
+keep:
+  %dp = getelementptr ptr, ptr %buf, i64 %j
+  store ptr %x, ptr %dp
+  %xa = getelementptr %gr, ptr %x, i32 0, i32 28
+  store i64 %j, ptr %xa
+  %jk = add i64 %j, 1
+  br label %next
+skip:
+  br label %next
+next:
+  %j1 = phi i64 [ %jk, %keep ], [ %j, %skip ]
+  %i1 = add i64 %i, 1
+  br label %loop
+end:
+  %lp = getelementptr %slice, ptr @honk_gs, i32 0, i32 1
+  store i64 %j, ptr %lp
+  store i64 0, ptr @honk_gs_holes
+  br label %done
+done:
+  ret void
+}
+
+; ring_push appends v to ring r, doubling its buffer when full
+define private void @honk_ring_push(ptr %r, ptr %v) {
+entry:
+  %np = getelementptr %ring, ptr %r, i32 0, i32 1
+  %cp = getelementptr %ring, ptr %r, i32 0, i32 2
+  %hp = getelementptr %ring, ptr %r, i32 0, i32 3
+  %n = load i64, ptr %np
+  %c = load i64, ptr %cp
+  %full = icmp eq i64 %n, %c
+  br i1 %full, label %grow, label %put
+grow:
+  %c2 = shl i64 %c, 1
+  %nc = call i64 @llvm.umax.i64(i64 %c2, i64 16)
+  %bytes = mul i64 %nc, 8
+  %nb = call ptr @honk_alloc(i64 %bytes)
+  %ob = load ptr, ptr %r
+  %h = load i64, ptr %hp
+  br label %copy
+copy:
+  %k = phi i64 [ 0, %grow ], [ %k1, %copy1 ]
+  %cmore = icmp slt i64 %k, %n
+  br i1 %cmore, label %copy1, label %copied
+copy1:
+  %hk = add i64 %h, %k
+  %cm = sub i64 %c, 1
+  %src = and i64 %hk, %cm
+  %sp = getelementptr ptr, ptr %ob, i64 %src
+  %x = load ptr, ptr %sp
+  %dp = getelementptr ptr, ptr %nb, i64 %k
+  store ptr %x, ptr %dp
+  %k1 = add i64 %k, 1
+  br label %copy
+copied:
+  %hadbuf = icmp ne ptr %ob, null
+  br i1 %hadbuf, label %freeold, label %setnew
+freeold:
+  call void @honk_sys_free(ptr %ob)
+  br label %setnew
+setnew:
+  store ptr %nb, ptr %r
+  store i64 %nc, ptr %cp
+  store i64 0, ptr %hp
+  br label %put
+put:
+  %b = load ptr, ptr %r
+  %cap = load i64, ptr %cp
+  %head = load i64, ptr %hp
+  %t = add i64 %head, %n
+  %m = sub i64 %cap, 1
+  %at = and i64 %t, %m
+  %ep = getelementptr ptr, ptr %b, i64 %at
+  store ptr %v, ptr %ep
+  %n1 = add i64 %n, 1
+  store i64 %n1, ptr %np
+  ret void
+}
+
+; ring_shift takes ring r's first element (null when empty)
+define private ptr @honk_ring_shift(ptr %r) {
+entry:
+  %np = getelementptr %ring, ptr %r, i32 0, i32 1
+  %n = load i64, ptr %np
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %none, label %some
+none:
+  ret ptr null
+some:
+  %b = load ptr, ptr %r
+  %cp = getelementptr %ring, ptr %r, i32 0, i32 2
+  %c = load i64, ptr %cp
+  %hp = getelementptr %ring, ptr %r, i32 0, i32 3
+  %h = load i64, ptr %hp
+  %ep = getelementptr ptr, ptr %b, i64 %h
+  %v = load ptr, ptr %ep
+  %h1 = add i64 %h, 1
+  %m = sub i64 %c, 1
+  %h2 = and i64 %h1, %m
+  store i64 %h2, ptr %hp
+  %n1 = sub i64 %n, 1
+  store i64 %n1, ptr %np
+  ret ptr %v
+}
+
 ; ---------- pools and workers (the lock is held) ----------
 
 define private ptr @honk_pool(i64 %id) {
@@ -3023,7 +3168,7 @@ define private void @honk_enqueue(ptr %g) {
   %id = load i64, ptr %idp
   %p = call ptr @honk_pool(i64 %id)
   %qp = getelementptr %pool, ptr %p, i32 0, i32 3
-  call void @honk_ptrs_push(ptr %qp, ptr %g)
+  call void @honk_ring_push(ptr %qp, ptr %g)
   call void @honk_pool_fill(i64 %id)
   ret void
 }
@@ -3058,7 +3203,7 @@ put:
   br i1 %had, label %bump, label %count
 bump:
   %qp = getelementptr %pool, ptr %p, i32 0, i32 3
-  call void @honk_ptrs_push(ptr %qp, ptr %old)
+  call void @honk_ring_push(ptr %qp, ptr %old)
   br label %fill
 count:
   %nxp = getelementptr %pool, ptr %p, i32 0, i32 7
@@ -3227,7 +3372,7 @@ retire:
   %hasleft = icmp ne ptr %left, null
   br i1 %hasleft, label %requeue, label %retire2
 requeue:
-  call void @honk_ptrs_push(ptr %qp, ptr %left)
+  call void @honk_ring_push(ptr %qp, ptr %left)
   br label %retire2
 retire2:
   %th1 = sub i64 %th, 1
@@ -3245,7 +3390,7 @@ pick:
   %hasn = icmp ne ptr %gn, null
   br i1 %hasn, label %run, label %queue
 queue:
-  %gq = call ptr @honk_ptrs_shift(ptr %qp)
+  %gq = call ptr @honk_ring_shift(ptr %qp)
   %hasq = icmp ne ptr %gq, null
   br i1 %hasq, label %run, label %stealing
 stealing:
@@ -3275,7 +3420,7 @@ spin1:
   ; a thread that stops spinning checks once more before sleeping)
   br label %recheck
 recheck:
-  %gq2 = call ptr @honk_ptrs_shift(ptr %qp)
+  %gq2 = call ptr @honk_ring_shift(ptr %qp)
   %hasq2 = icmp ne ptr %gq2, null
   br i1 %hasq2, label %run, label %resteal
 resteal:
@@ -3337,7 +3482,7 @@ finished:
   call void @honk_free_g(ptr %g)
   br label %loop
 again:
-  call void @honk_ptrs_push(ptr %qp, ptr %g)
+  call void @honk_ring_push(ptr %qp, ptr %g)
   br label %loop
 }
 
@@ -3414,6 +3559,10 @@ define private ptr @honk_new_g(%str %name, i64 %pool) {
   %l = load i64, ptr @honk_live
   %l1 = add i64 %l, 1
   store i64 %l1, ptr @honk_live
+  %gsl = getelementptr %slice, ptr @honk_gs, i32 0, i32 1
+  %at = load i64, ptr %gsl
+  %atp = getelementptr %gr, ptr %g, i32 0, i32 28
+  store i64 %at, ptr %atp
   call void @honk_ptrs_push(ptr @honk_gs, ptr %g)
   ret ptr %g
 }
@@ -3618,7 +3767,7 @@ define private void @honk_spawn_locked(ptr %fn, ptr %env, %str %name) {
   %l = load i64, ptr @honk_live
   %l1 = sub i64 %l, 1
   store i64 %l1, ptr @honk_live
-  call void @honk_ptrs_remove(ptr @honk_gs, ptr %g)
+  call void @honk_gs_remove(ptr %g)
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
   store ptr %fn, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
@@ -3832,7 +3981,7 @@ ended:
   %l = load i64, ptr @honk_live
   %l1 = sub i64 %l, 1
   store i64 %l1, ptr @honk_live
-  call void @honk_ptrs_remove(ptr @honk_gs, ptr %g)
+  call void @honk_gs_remove(ptr %g)
   %dead = call i1 @honk_is_dead()
   br i1 %dead, label %wakemain, label %check
 wakemain:
@@ -4142,6 +4291,9 @@ body:
   store i64 %i1, ptr %ip
   %gp = getelementptr ptr, ptr %gbuf, i64 %i
   %g = load ptr, ptr %gp
+  %ghole = icmp eq ptr %g, null ; a finished goroutine's hole
+  br i1 %ghole, label %loop, label %body2
+body2:
   %bp = getelementptr %gr, ptr %g, i32 0, i32 16
   %busy = load i64, ptr %bp
   %wp = getelementptr %gr, ptr %g, i32 0, i32 18
@@ -4600,6 +4752,9 @@ gbody:
   %g = load ptr, ptr %gp
   %i1 = add i64 %i, 1
   store i64 %i1, ptr %ip
+  %ghole = icmp eq ptr %g, null ; a finished goroutine's hole
+  br i1 %ghole, label %gloop, label %gbody2
+gbody2:
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   %st = load i64, ptr %stp
   %parked = icmp eq i64 %st, 1
