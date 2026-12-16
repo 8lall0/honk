@@ -180,6 +180,168 @@ func collect(pcs []u64, anchor u64, data []u8, exact u64, names mut []string, po
     return true
 }
 
+// a function's samples in a profile
+struct profEntry {
+    name string
+    flat i64
+    cum  i64
+}
+
+// Profile turns the CPU profiler's samples (HONK_CPUPROFILE) into a top
+// report and folded stacks. samples holds records [n, pc, ret...]: the
+// interrupted pc, then n-1 return addresses (a record with n 0 ends
+// them); dropped counts the samples that did not fit. Frames without
+// DWARF (C libraries, runtime helpers) are left out: their time is the
+// nearest Honk function's.
+func Profile(samples []u64, anchor u64, data []u8, dropped i64, report mut []u8, folded mut []u8) {
+    let mut secs map[string]section
+    let mut d dwarf
+    if !sections(data, mut secs) || !load(data, secs, mut d) {
+        append(mut report, "honk profile: no DWARF in the executable (built with -notrace?)\n"...)
+        return
+    }
+    let mut mainLo = u64(0)
+    for s in d.scopes {
+        if s.parent < 0 && s.name == "main" && len(s.spans) > 0 {
+            mainLo = s.spans[0].lo
+            break
+        }
+    }
+    let bias = wrapSub(anchor, mainLo)
+    let mut memo map[u64][]string // address → its functions, outermost first
+    let mut stacks map[string]i64 // folded stack → samples
+    let mut order []string
+    let mut byName map[string]i64 // name → entries index
+    let mut entries []profEntry
+    let mut total = 0
+    let mut at = 0
+    for at < len(samples) && samples[at] != 0 && at + i64(samples[at]) < len(samples) {
+        let n = i64(samples[at])
+        let mut frames []string // root first
+        for let mut k = at + n; k > at; k-- {
+            let mut a = wrapSub(samples[k], bias)
+            if k > at + 1 {
+                a = wrapSub(a, 1) // a return address: the call is before it
+            }
+            if !memo.has(a) {
+                let mut fs []string
+                for s in chainAt(d, a) {
+                    if !d.scopes[s].artificial && d.scopes[s].name != "main" {
+                        append(mut fs, d.scopes[s].name)
+                    }
+                }
+                memo.set(a, fs)
+            }
+            let fs, _ = memo.get(a)
+            for f in fs {
+                append(mut frames, f)
+            }
+        }
+        at += n + 1
+        if len(frames) == 0 {
+            continue
+        }
+        total++
+        let mut key = ""
+        for i in 0..len(frames) {
+            if i > 0 {
+                key += ";"
+            }
+            key += frames[i]
+            // cumulative: once per sample, however deep the recursion
+            let mut seen = false
+            for j in 0..i {
+                seen = seen || frames[j] == frames[i]
+            }
+            if !seen {
+                let ix = profIndex(mut byName, mut entries, frames[i])
+                entries[ix].cum++
+            }
+        }
+        let ix = profIndex(mut byName, mut entries, frames[len(frames) - 1])
+        entries[ix].flat++
+        let c, seen = stacks.get(key)
+        if !seen {
+            append(mut order, key)
+        }
+        stacks.set(key, c + 1)
+    }
+    // flat samples, most first (then cumulative, then name)
+    for i in 1..len(entries) {
+        for let mut j = i; j > 0 && profBefore(entries[j], entries[j - 1]); j-- {
+            let e = take(mut entries[j])
+            entries[j] = take(mut entries[j - 1])
+            entries[j - 1] = e
+        }
+    }
+    append(mut report, "Samples: " + str(total) + " (" + profSecs(total) + " at 100 Hz)"...)
+    if dropped > 0 {
+        append(mut report, ", " + str(dropped) + " dropped (buffer full)"...)
+    }
+    append(mut report, "\n      flat  flat%   sum%        cum   cum%\n"...)
+    let mut sum = 0
+    for e in entries {
+        sum += e.flat
+        append(mut report, profPad(profSecs(e.flat), 10) + " " + profPct(e.flat, total) + " " + profPct(sum, total) + " " + profPad(profSecs(e.cum), 10) + " " + profPct(e.cum, total) + "  " + e.name + "\n"...)
+    }
+    for k in order {
+        let c, _ = stacks.get(k)
+        append(mut folded, k + " " + str(c) + "\n"...)
+    }
+}
+
+func profIndex(byName mut map[string]i64, entries mut []profEntry, name string) i64 {
+    let ix, ok = byName.get(name)
+    if ok {
+        return ix
+    }
+    append(mut entries, profEntry{ name: name })
+    byName.set(name, len(entries) - 1)
+    return len(entries) - 1
+}
+
+func profBefore(a profEntry, b profEntry) bool {
+    if a.flat != b.flat {
+        return a.flat > b.flat
+    }
+    if a.cum != b.cum {
+        return a.cum > b.cum
+    }
+    return a.name < b.name
+}
+
+// profSecs is n samples (10 ms each) as seconds: "1.23s"
+func profSecs(n i64) string {
+    let c = n % 100
+    let mut cs = str(c)
+    if c < 10 {
+        cs = "0" + cs
+    }
+    return str(n / 100) + "." + cs + "s"
+}
+
+// profPct is n of total as a percentage: " 12.34%"
+func profPct(n i64, total i64) string {
+    if total == 0 {
+        return "  0.00%"
+    }
+    let bp = n * 10000 / total
+    let c = bp % 100
+    let mut cs = str(c)
+    if c < 10 {
+        cs = "0" + cs
+    }
+    return profPad(str(bp / 100) + "." + cs + "%", 7)
+}
+
+func profPad(s string, w i64) string {
+    let mut out = ""
+    for _ in len(s)..w {
+        out += " "
+    }
+    return out + s
+}
+
 // isGo reports whether name is a go statement's trampoline.
 func isGo(name string) bool {
     return len(name) > 3 && name[0] == 'g' && name[1] == 'o' && name[2] == '.'

@@ -13,7 +13,7 @@ import "strconv"
 import "strings"
 import "time"
 
-let helpTest = `Usage: honk test [-run text] [-v] [-sanitize address] [-cc clang] [dir... | dir/...]
+let helpTest = `Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address] [-cpuprofile file] [-cc clang] [dir... | dir/...]
        honk test -fuzz FuzzXxx [-fuzztime d] [dir]
 
 Test builds the module in each dir (default: the current directory) with
@@ -41,6 +41,22 @@ In the compiler's tree, honk test std/net/http tests that standard
 library module itself (its _test.hk files see its private names), built
 with the std/ of that tree.
 
+A benchmark is func BenchmarkXxx(b mut testing.B), its loop run b.N
+times:
+
+    func BenchmarkSplit(b mut testing.B) {
+        b.SetBytes(3)
+        for _ in 0..b.N {
+            let _p = strings.Split("a,b", ",")
+        }
+    }
+
+Benchmarks run only with -bench, after the tests (-run still filters
+those): each starts with b.N = 1 and grows it until a run takes
+-benchtime, then prints b.N, the time per iteration and, after
+b.SetBytes, MB/s. b.ResetTimer, b.StopTimer and b.StartTimer leave setup
+out of the time; b logs and fails as t does.
+
 A fuzz test is func FuzzXxx(f mut testing.F):
 
     func FuzzParse(f mut testing.F) {
@@ -66,7 +82,14 @@ Flags:
 
     -run text      run only the tests whose names contain text
     -v             report every test, and what passing tests logged
+    -bench text    also run the benchmarks whose names contain text (. for
+                   all), after the tests
+    -benchtime d   how long each benchmark runs (default 1s), or Nx: exactly
+                   N iterations
+    -count n       run each benchmark n times
     -sanitize m    address: build with AddressSanitizer (Linux)
+    -cpuprofile f  write a CPU profile of the tests to f, folded stacks to
+                   f.folded (one directory; Linux; see honk help run)
     -fuzz name     fuzz the fuzz test named name (one directory)
     -fuzztime d    how long to fuzz (a duration: 30s, 5m; default: until stopped)
     -cc clang      the clang to use (default: $HONK_CC, else clang on PATH)
@@ -84,6 +107,10 @@ func testCmd(args []string) i64 {
     fs.String("sanitize", "", "address: build with AddressSanitizer (Linux)")
     fs.String("fuzz", "", "fuzz this fuzz test (one directory)")
     fs.Duration("fuzztime", time.Duration(0), "how long to fuzz (default: until stopped)")
+    fs.String("cpuprofile", "", "write a CPU profile of the tests to this file (one directory; Linux)")
+    fs.String("bench", "", "also run the benchmarks whose names contain this text (. for all)")
+    fs.String("benchtime", "1s", "how long each benchmark runs, or Nx: N iterations")
+    fs.Int("count", 1, "run each benchmark this many times")
     let pe = parseFlags("test", mut fs, args)
     if pe >= 0 {
         return pe
@@ -117,9 +144,25 @@ func testCmd(args []string) i64 {
         }
         return fuzzDir(dirs[0], fuzz, fs.GetDuration("fuzztime"), fs.GetString("cc"))
     }
+    let prof, perr0 = profileEnv(fs.GetString("cpuprofile"), targetOS(), false)
+    let mut perr = perr0
+    if perr == "" && prof != "" && len(dirs) != 1 {
+        perr = "-cpuprofile takes one directory"
+    }
+    if perr != "" {
+        eprintln("honk test: " + perr)
+        return 2
+    }
+    // the test binary's own arguments, after -test.run and -test.v
+    let mut extra []string
+    if fs.GetString("bench") != "" {
+        append(mut extra, "-test.bench=" + fs.GetString("bench"))
+        append(mut extra, "-test.benchtime=" + fs.GetString("benchtime"))
+        append(mut extra, "-test.count=" + str(fs.GetInt("count")))
+    }
     let mut code = 0
     for i in 0..len(dirs) {
-        if !testDir(dirs[i], fs.GetString("run"), fs.GetBool("v"), fs.GetString("cc"), fs.GetString("sanitize")) {
+        if !testDir(dirs[i], fs.GetString("run"), fs.GetBool("v"), fs.GetString("cc"), fs.GetString("sanitize"), prof, extra) {
             code = 1
         }
     }
@@ -219,14 +262,14 @@ func testDirs(dir string, out mut []string) {
 
 // testDir builds and runs the tests of the module in dir, printing its
 // report; false if it failed.
-func testDir(dir string, run string, verbose bool, cc string, san string) bool {
+func testDir(dir string, run string, verbose bool, cc string, san string, prof string, extra []string) bool {
     let start = time.Now()
     let exe, ok = buildTest(dir, cc, san, "test")
     if !ok {
         // "none": no test files, reported
         return exe == "none"
     }
-    return runTest(dir, exe, run, verbose, start)
+    return runTest(dir, exe, run, verbose, prof, extra, start)
 }
 
 // buildTest builds the module in dir with its tests (a sanitizer build if
@@ -277,7 +320,7 @@ func buildTest(dir string, cc string, san string, kind string) (string, bool) {
 }
 
 // runTest runs the test executable exe of dir and reports it.
-func runTest(dir string, exe string, run string, verbose bool, start time.Time) bool {
+func runTest(dir string, exe string, run string, verbose bool, prof string, extra []string, start time.Time) bool {
     let mut targs []string
     if run != "" {
         append(mut targs, "-test.run")
@@ -286,9 +329,15 @@ func runTest(dir string, exe string, run string, verbose bool, start time.Time) 
     if verbose {
         append(mut targs, "-test.v")
     }
+    for a in extra {
+        append(mut targs, a)
+    }
     let mut cmd = programCommand(exe, targs, dir)
     // tests run in their module's directory (testdata/ is there), as Go's
     cmd.Dir = dir
+    if prof != "" {
+        append(mut cmd.Env, prof)
+    }
     cmd.Stdin = os.Stdin()
     cmd.Stderr = os.Stderr()
     let out, err = cmd.Output()

@@ -407,7 +407,8 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             return c.oif(p, x, st)
         }
         syntax.SFor(f) {
-            if f.IsRange {
+            // a range loop's expansion, or a loop with promoted fields made explicit
+            if f.IsRange || c.info.Ranges.has(f.Id) {
                 if !c.info.Ranges.has(f.Id) {
                     return st
                 }

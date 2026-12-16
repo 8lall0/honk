@@ -136,6 +136,35 @@ there. Stripping removes them too. Code: .text 2.57 → 2.27 MB, .rodata
 2.68 → 2.36 (the compiler; DWARF 1.2 MB on disk, not loaded); clang
 +3%. `-notrace` drops the DWARF (and the module).
 
+
+## CPU profiler
+
+**CPU profiler** (2026-12-15, Linux): `HONK_CPUPROFILE=file` in a
+program's environment (`honk run -cpuprofile f`, `honk test
+-cpuprofile f`: one directory) turns it on; nothing runs otherwise.
+`honk_prof_init` (profIR in check/gnatives.hk, called from C main after
+honk_signals_init when the program has traces) calls backtrace once
+(its first call loads libgcc: not in a signal handler), callocs a
+buffer of 4M words, installs a SIGPROF handler (SA_SIGINFO | SA_ONSTACK
+| SA_RESTART) and sets ITIMER_PROF to 10 ms. The handler's backtrace
+skips its own frame and the signal trampoline; a record [n, the
+interrupted pc, n-1 return addresses] is reserved with an atomic add
+and its length stored last (release), so a record still being written
+reads as the end. A record that does not fit counts as dropped. At exit
+(atexit: main's return, os.Exit, panics) `honk_prof_end` stops the
+timer, ignores SIGPROF and calls std/internal/trace's Profile under
+`honk_unwind(1)`: atexit runs after honk_shutdown (or on a goroutine
+that panicked), where any stop point would otherwise end it. Profile
+reuses the trace's DWARF reader: per address (memoized) the chain of
+functions, inlined ones included, artificial ones and C main left out;
+frames without DWARF (libc, runtime helpers) are dropped, so their time
+is the calling Honk function's. It writes the report (Go pprof -top's
+columns: flat, flat%, sum%, cum, cum%; cum counts a function once per
+sample) to the file and the folded stacks (`a;b;c count`, root first:
+flamegraph.pl, speedscope) to file.folded, with stdio (fopen/fwrite).
+~12 KB of code per Linux program with traces. Sampling is
+process-wide (one timer): 4 busy threads for 1.66 s CPU gave 165
+samples. examples/cpuprofile profiles itself as a child.
 ## Windows UTF-8
 
 **Windows UTF-8** (2026-10-31): argv from GetCommandLineW +
@@ -302,6 +331,25 @@ logs, then PASS/FAIL and exit 1. The test runner's `test` marker runs
 `honk test <args> dir` on an example, durations normalized
 (`noTimes`).
 
+**Benchmarks** (2026-12-15, Go's): `BenchmarkXxx(b mut testing.B)`
+(one mut param, no result) → `m.Bench(name, f)`, generated after every
+test call. `B` embeds `T` (Error/Log/Fail... promoted), with `N`,
+`ResetTimer`/`StopTimer`/`StartTimer`, `SetBytes`, `Elapsed`. `M.Bench`
+runs only with `-test.bench=s` (substring, `.` all; honk test -bench):
+N = 1, then Go's growth (goal/time-per-op × 1.2, at most ×100 and at
+least +1 per round, ≤ 1e9; computed in f64, where Go's int64 product
+would overflow, which panics in Honk) until a run takes
+`-test.benchtime=d` (default 1s) or exactly `Nx`; `-test.count=n`
+repeats. A line `name N ns/op [MB/s]`; a failed one reports as a failed
+test. The runner's `noTimes` keeps a benchmark line's name and N
+(examples/benchmarks: -benchtime 5x). std/encoding/xml/bench_test.hk
+holds bench/xml's workloads on a 0.5 MB catalog.
+
+Found on the way: a promoted field in a non-range `for` condition
+(`for !b.failed`) crashed the backend: the checker stores the rewritten
+loop (promoStmt) in Info.Ranges, which gen.hk, own.hk and verify.hk
+read only for range loops; now for any loop that has one.
+
 ## math/rand
 
 **math/rand** (2026-11-04): Go's math/rand/v2 + PCG-DXSM ported
@@ -320,6 +368,35 @@ sequence `\x` in string", "exceeded max depth" past 10000), then the
 tree; Marshal/MarshalIndent = Go's encoder (HTML-safe escapes,
 U+2028/9, floatEncoder via `json.Float`). `examples/json_port` holds
 Go 1.27's output for 60 texts (embedded cases.txt).
+
+## encoding/xml performance
+
+**encoding/xml performance** (2026-12-13, user's call: Go's is slow,
+inspired by libxml2). bench/xml (a 20 MB generated catalog; main.go.txt
+its Go twin) measured, before → after, MB/s (Go 1.x on the same input):
+Token 42 → ~61 (48), RawToken 48 → ~76 (56), Unmarshal 16 → ~31 (29),
+Marshal 45 → ~106 (106); the new Next ~90 (libxml2's xmlTextReader,
+`xmllint --stream`, ~104 including its start-up; libxml2 SAX ~220).
+What did it, in order of gain: (1) field tags parsed once per element
+(`fieldInfos` in read.hk, `infos` in marshalStructElement) instead of
+fieldOf's strings.Split per field per attribute and child: Unmarshal 2x,
+Marshal 2.3x; (2) libxml2's character-data fast path: text copies runs of
+plain ASCII (not < > & ] \r or the quote) from the input buffer in one
+append, lines counted per run, and ASCII text needs no UTF-8 pass
+(`plainRun`, `takeRun`); names and whitespace likewise (`readNameInto`,
+`space`); one reused 64 KB input buffer instead of a slice per 4 KB read;
+isName's ASCII path; (3) libxml2's dictionary: names interned per Decoder
+(`intern`: FNV over the bytes, open addressing, at most 4096 names), so a
+repeated element or attribute name shares its strings; (4) escaping in
+runs (`escapeInto`). The tokenizer fills a current-token record
+(`scan`: curKind, curName, curText, reused attribute slots); RawToken and
+Token box it (`current`), and **Decoder.Next** lends it without
+allocating: Name, Text, AttrName, AttrValue are borrowed results of the
+Decoder, valid until the next Next (the checker refuses keeping one:
+errors/xml_next_borrow_kept); nesting checked, prefixes untranslated,
+Strict only. examples/xml_next. Checked: the token streams of the corpus
+hash the same before and after, and with a reader giving 1-7 bytes per
+Read; ASan clean.
 
 ## net
 

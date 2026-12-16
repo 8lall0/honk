@@ -68,6 +68,7 @@ struct loader {
     vendored  bool                 // from vendor/, not the module cache
     depSeen   map[string]bool      // modules whose own requirements were checked
     depReqs   map[string][]Require // ... and those requirements (by module path)
+    overlay   map[string]string    // absolute path → the text to use instead of the file's (an editor's unsaved buffer)
 }
 
 func (l mut loader) errorf(pos syntax.Pos, msg own string) {
@@ -94,7 +95,8 @@ func LoadModule(dir string, arch string) (Program, []syntax.Diag) {
 
 // LoadTest loads the module in dir with its _test.hk files and adds a
 // generated file whose honkTestMain runs every func TestXxx(t mut
-// testing.T) (or one returning error) and FuzzXxx(f mut testing.F) of
+// testing.T) (or one returning error), FuzzXxx(f mut testing.F) and
+// BenchmarkXxx(b mut testing.B) of
 // those files, in file order, with
 // the standard library's testing.M (honk test). It returns the number of
 // tests too.
@@ -107,6 +109,7 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, i64) {
     let m = p.Main
     let mut src = fmt.Sprintf("module %v\n\nimport honktesting \"testing\"\n\nfunc honkTestMain() {\n    let mut m = honktesting.NewM()\n", p.Modules[m].Name)
     let mut n = 0
+    let mut benches = "" // after the tests, as Go's
     for let mut i = 0; i < len(p.Modules[m].Files); i++ {
         if !strings.HasSuffix(p.Modules[m].Files[i].Path, "_test.hk") {
             continue
@@ -119,6 +122,15 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, i64) {
                     continue
                 }
                 append(mut src, fmt.Sprintf("    m.Fuzz(\"%v\", %v)\n", fd.Name, fd.Name))
+                n++
+                continue
+            }
+            if !fd.HasRecv && isPrefixName(fd.Name, "Benchmark") {
+                if len(fd.Params) != 1 || fd.Params[0].Mode != syntax.ModeMut || len(fd.Results) > 0 || len(fd.TypeParams) > 0 {
+                    append(mut diags, syntax.Diag{ Pos: fd.Pos, Msg: fmt.Sprintf("benchmark %v must be func %v(b mut testing.B)", fd.Name, fd.Name) })
+                    continue
+                }
+                append(mut benches, fmt.Sprintf("    m.Bench(\"%v\", %v)\n", fd.Name, fd.Name))
                 n++
                 continue
             }
@@ -137,6 +149,7 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, i64) {
             n++
         }
     }
+    append(mut src, benches)
     append(mut src, "    m.Exit()\n}\n")
     if len(diags) > 0 {
         return p, diags, 0
@@ -176,8 +189,19 @@ func isPrefixName(name string, prefix string) bool {
     return c < 'a' || c > 'z'
 }
 
+// LoadModuleOverlay is LoadModule with some files' texts given (absolute
+// path → text: an editor's unsaved buffers, for honk lsp).
+func LoadModuleOverlay(dir string, arch string, overlay map[string]string) (Program, []syntax.Diag) {
+    return loadDirOverlay(dir, arch, false, true, overlay)
+}
+
 func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syntax.Diag) {
-    let mut l = loader{ arch: arch, nextId: 1, tests: tests }
+    let none map[string]string
+    return loadDirOverlay(dir, arch, needMain, tests, none)
+}
+
+func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay map[string]string) (Program, []syntax.Diag) {
+    let mut l = loader{ arch: arch, nextId: 1, tests: tests, overlay: clone(overlay) }
     append(mut l.fileNames, "")
     let abs, aerr = absPath(dir)
     if aerr != error.No {
@@ -268,7 +292,8 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
 // failed is Load's result after errors: no modules, but the file names
 // the errors refer to.
 func (l mut loader) failed() (Program, []syntax.Diag) {
-    return Program{ FileNames: take(mut l.fileNames) }, take(mut l.errs)
+    // (the root: the names of the files are relative to it)
+    return Program{ Root: clone(l.root), FileNames: take(mut l.fileNames) }, take(mut l.errs)
 }
 
 // errorText is an error's message.
@@ -858,7 +883,21 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
         let full = path.Join(dir, kept[i])
         let mut display = full
         let mut src = ""
+        let mut abs = full
         if std {
+            abs = path.Join(l.root, full)
+        }
+        if l.overlay.has(abs) {
+            // an unsaved buffer
+            let text, _ = l.overlay.get(abs)
+            src = clone(text)
+            if !std {
+                display = relSlash(l.root, full)
+                if IsDepPath(importPath) {
+                    display = l.depDisplay(importPath, kept[i])
+                }
+            }
+        } else if std {
             src = l.stdSource(full)
         } else {
             if IsDepPath(importPath) {

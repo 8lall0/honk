@@ -28,7 +28,8 @@ struct Message {
 }
 
 struct TextDocument {
-    Uri string `json:"uri"`
+    Uri  string `json:"uri"`
+    Text string `json:"text"` // didOpen's
 }
 
 // DocParams: didOpen, didSave, didClose (only the document is read).
@@ -70,7 +71,9 @@ struct Server {
     out       os.File
     published map[string]bool // the documents with diagnostics shown
     arch      string
-    units     map[string]Unit // module directory → its last check
+    units     map[string]Unit   // module directory → its last check
+    open      map[string]string // the open documents: file path → their text (unsaved buffers)
+    pending   string            // a document changed and not checked yet (its URI)
 }
 
 struct ContentChange {
@@ -127,6 +130,28 @@ struct OutgoingCall {
     FromRanges []Range           `json:"fromRanges"`
 }
 
+struct RenameParams {
+    TextDocument TextDocument `json:"textDocument"`
+    Position     Position     `json:"position"`
+    NewName      string       `json:"newName"`
+}
+
+struct TextEdit {
+    Range   Range  `json:"range"`
+    NewText string `json:"newText"`
+}
+
+struct PrepareResult {
+    Range       Range  `json:"range"`
+    Placeholder string `json:"placeholder"`
+}
+
+struct CompletionItem {
+    Label  string `json:"label"`
+    Kind   i64    `json:"kind"`
+    Detail string `json:"detail"`
+}
+
 struct SymbolInformation {
     Name          string   `json:"name"`
     Kind          i64      `json:"kind"`
@@ -152,9 +177,14 @@ func Serve(arch string) i64 {
             continue
         }
         let id = text(m.Id)
+        if s.pending != "" && len(m.Id) > 0 && id != "null" {
+            // a request after edits: answer from their check
+            let u = take(mut s.pending)
+            s.checkFile(u)
+        }
         match m.Method {
             "initialize" {
-                s.reply(id, `{"capabilities":{"textDocumentSync":{"openClose":true,"change":1,"save":true},"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"callHierarchyProvider":true},"serverInfo":{"name":"honk"}}`)
+                s.reply(id, `{"capabilities":{"textDocumentSync":{"openClose":true,"change":1,"save":true},"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"callHierarchyProvider":true,"completionProvider":{"triggerCharacters":["."]},"renameProvider":{"prepareProvider":true},"implementationProvider":true},"serverInfo":{"name":"honk"}}`)
             }
             "initialized" {
             }
@@ -168,21 +198,40 @@ func Serve(arch string) i64 {
                 }
                 return 1
             }
-            "textDocument/didOpen", "textDocument/didSave" {
+            "textDocument/didOpen" {
+                let mut dp = DocParams{}
+                if json.Unmarshal(clone(m.Params), mut dp) == error.No {
+                    let file = uriPath(dp.TextDocument.Uri)
+                    if file != "" && dp.TextDocument.Text != "" {
+                        // (an empty text: the file as it is on disk)
+                        s.open.set(file, clone(dp.TextDocument.Text))
+                    }
+                    s.checkFile(dp.TextDocument.Uri)
+                }
+            }
+            "textDocument/didSave" {
                 let mut dp = DocParams{}
                 if json.Unmarshal(clone(m.Params), mut dp) == error.No {
                     s.checkFile(dp.TextDocument.Uri)
                 }
             }
+            "textDocument/didClose" {
+                // the file on disk again
+                let mut dp = DocParams{}
+                if json.Unmarshal(clone(m.Params), mut dp) == error.No {
+                    let _, _ = s.open.del(uriPath(dp.TextDocument.Uri))
+                    s.checkFile(dp.TextDocument.Uri)
+                }
+            }
             "textDocument/didChange" {
-                // checked when the text is the file's on disk (an edit
-                // written, as Claude Code's are), not while typing
+                // the whole text (sync kind 1); checked once the changes
+                // stop coming (more input waiting: a later change follows)
                 let mut cp = ChangeParams{}
                 if json.Unmarshal(clone(m.Params), mut cp) == error.No && len(cp.ContentChanges) > 0 {
                     let file = uriPath(cp.TextDocument.Uri)
-                    let data, rerr = os.ReadFile(file)
-                    if rerr == error.No && text(data) == cp.ContentChanges[len(cp.ContentChanges) - 1].Text {
-                        s.checkFile(cp.TextDocument.Uri)
+                    if file != "" {
+                        s.open.set(file, clone(cp.ContentChanges[len(cp.ContentChanges) - 1].Text))
+                        s.pending = clone(cp.TextDocument.Uri)
                     }
                 }
             }
@@ -193,6 +242,44 @@ func Serve(arch string) i64 {
                     continue
                 }
                 s.reply(id, s.atPosition(m.Method, pp))
+            }
+            "textDocument/prepareRename", "textDocument/implementation" {
+                let mut pp = PositionParams{}
+                if json.Unmarshal(clone(m.Params), mut pp) != error.No {
+                    s.replyError(id, -32602, "invalid params")
+                    continue
+                }
+                if m.Method == "textDocument/prepareRename" {
+                    let r, why = s.prepareRename(pp)
+                    if why != "" {
+                        s.replyError(id, -32803, why)
+                    } else {
+                        s.reply(id, r)
+                    }
+                } else {
+                    s.reply(id, s.implementations(pp))
+                }
+            }
+            "textDocument/rename" {
+                let mut rp = RenameParams{}
+                if json.Unmarshal(clone(m.Params), mut rp) != error.No {
+                    s.replyError(id, -32602, "invalid params")
+                    continue
+                }
+                let r, why = s.rename(rp)
+                if why != "" {
+                    s.replyError(id, -32803, why)
+                } else {
+                    s.reply(id, r)
+                }
+            }
+            "textDocument/completion" {
+                let mut pp = PositionParams{}
+                if json.Unmarshal(clone(m.Params), mut pp) != error.No {
+                    s.replyError(id, -32602, "invalid params")
+                    continue
+                }
+                s.reply(id, s.complete(pp))
             }
             "textDocument/documentSymbol" {
                 let mut dp = DocParams{}
@@ -230,6 +317,11 @@ func Serve(arch string) i64 {
                     s.replyError(id, -32601, "method not found: " + m.Method)
                 }
             }
+        }
+        if s.pending != "" && in.Buffered() == 0 {
+            // no more input waiting: the last change is checked now
+            let u = take(mut s.pending)
+            s.checkFile(u)
         }
     }
 }
@@ -293,7 +385,7 @@ func (s mut Server) checkFile(uri string) {
         return
     }
     let dir = path.Dir(file)
-    let p, lerrs = load.LoadModule(dir, s.arch)
+    let p, lerrs = load.LoadModuleOverlay(dir, s.arch, s.open)
     let mut diags []syntax.Diag
     let mut names []string
     if len(lerrs) > 0 {
@@ -514,6 +606,232 @@ func (s mut Server) calls(incoming bool, item CallHierarchyItem) string {
     return marshal(out)
 }
 
+// renameTarget is the name at a position that a rename may change: its
+// entry, or why not (std's, a dependency's, a built-in's).
+func (s mut Server) renameTarget(pp PositionParams) (Unit, check.LspEntry, string) {
+    let file = uriPath(pp.TextDocument.Uri)
+    let dir, fi = s.unitOf(file)
+    if fi == 0 {
+        return Unit{}, check.LspEntry{}, "not a file of a checked module"
+    }
+    let u, _ = s.units.getClone(dir)
+    let e, ok = u.idx.At(fi, pp.Position.Line + 1, pp.Position.Character + 1)
+    if !ok || e.Def.File <= 0 || e.Def.File >= len(u.names) {
+        return Unit{}, check.LspEntry{}, "no name here that can be renamed"
+    }
+    let dn = u.names[e.Def.File]
+    if strings.HasPrefix(dn, "std/") || strings.Contains(dn, "@") {
+        return Unit{}, check.LspEntry{}, "this name is declared in the standard library or a required module"
+    }
+    return u, e, ""
+}
+
+func (s mut Server) prepareRename(pp PositionParams) (string, string) {
+    let u, e, why = s.renameTarget(pp)
+    if why != "" {
+        return "", why
+    }
+    let loc = s.location(u, e.Pos, e.Len)
+    return marshal(PrepareResult{ Range: loc.Range, Placeholder: clone(e.Name) }), ""
+}
+
+// rename is every use and the declaration of the name at a position,
+// written newName (a WorkspaceEdit).
+func (s mut Server) rename(rp RenameParams) (string, string) {
+    let pp = PositionParams{ TextDocument: clone(rp.TextDocument), Position: rp.Position }
+    let u, e, why = s.renameTarget(pp)
+    if why != "" {
+        return "", why
+    }
+    let n = rp.NewName
+    let mut valid = n != "" && !(n[0] >= '0' && n[0] <= '9')
+    for i in 0..len(n) {
+        if !identByte(n[i]) {
+            valid = false
+        }
+    }
+    for w in keywords {
+        if w == n {
+            valid = false
+        }
+    }
+    if !valid {
+        return "", "\"" + n + "\" is not a name"
+    }
+    let mut byUri map[string][]TextEdit
+    for r in u.idx.References(e.Def) {
+        let loc = s.location(u, r.Pos, r.Len)
+        let ent = byUri.entry(loc.Uri)
+        append(mut ent, TextEdit{ Range: clone(loc.Range), NewText: clone(n) })
+    }
+    // {"changes": {uri: [edits]}}: the map by hand (its keys are URIs)
+    let mut out = "{\"changes\":{"
+    let mut first = true
+    for uri in byUri.keys() {
+        let es, _ = byUri.get(uri)
+        if !first {
+            out += ","
+        }
+        first = false
+        out += marshal(uri) + ":" + marshal(es)
+    }
+    out += "}}"
+    return out, ""
+}
+
+// implementations: the types satisfying the interface named at a position.
+func (s mut Server) implementations(pp PositionParams) string {
+    let mut locs []Location
+    let file = uriPath(pp.TextDocument.Uri)
+    let dir, fi = s.unitOf(file)
+    if fi == 0 {
+        return marshal(locs)
+    }
+    let u, _ = s.units.getClone(dir)
+    let e, ok = u.idx.At(fi, pp.Position.Line + 1, pp.Position.Character + 1)
+    if !ok {
+        return marshal(locs)
+    }
+    for im in u.idx.Implementations(e.Def) {
+        append(mut locs, s.location(u, im.Type, 0))
+    }
+    return marshal(locs)
+}
+
+let keywords = [22]string{"module", "import", "func", "struct", "enum", "interface", "let", "mut", "if", "else", "for", "break",
+    "continue", "return", "is", "own", "select", "asm", "match", "type", "true", "false"}
+let builtins = [17]string{"len", "append", "truncate", "make", "new", "clone", "take", "unbox", "str", "panic", "copy", "send", "recv",
+    "close", "wrapAdd", "wrapSub", "wrapMul"}
+
+// docText is the text of file as the editor has it (an open buffer), else
+// as on disk.
+func (s Server) docText(file string) string {
+    if s.open.has(file) {
+        let t, _ = s.open.get(file)
+        return clone(t)
+    }
+    let data, err = os.ReadFile(file)
+    if err != error.No {
+        return ""
+    }
+    return text(data)
+}
+
+func identByte(c u8) bool {
+    return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// complete answers textDocument/completion from the module's last good
+// check (the line being typed may not parse): after x. the fields and
+// methods of x's type (an import: the module's exported members), else
+// the locals in scope, the module's members, the file's imports, keywords
+// and built-ins; all starting with what is typed.
+func (s mut Server) complete(pp PositionParams) string {
+    let file = uriPath(pp.TextDocument.Uri)
+    let dir, fi = s.unitOf(file)
+    let mut items []CompletionItem
+    let lines = strings.Split(s.docText(file), "\n")
+    let ln = pp.Position.Line
+    if ln < 0 || ln >= len(lines) {
+        return marshal(items)
+    }
+    let mut col = pp.Position.Character
+    if col > len(lines[ln]) {
+        col = len(lines[ln])
+    }
+    let before = clone(lines[ln][0:col])
+    let mut k = len(before)
+    for k > 0 && identByte(before[k - 1]) {
+        k--
+    }
+    let prefix = clone(before[k:])
+    let u, have = s.units.getClone(dir)
+    if k > 0 && before[k - 1] == '.' {
+        let mut j = k - 1
+        for j > 0 && identByte(before[j - 1]) {
+            j--
+        }
+        let recv = clone(before[j:k - 1])
+        if !have || recv == "" {
+            return marshal(items)
+        }
+        let mut modPath = ""
+        for it in u.idx.Items {
+            if it.Kind == "import" && it.File == fi && it.Name == recv {
+                modPath = clone(it.Detail)
+            }
+        }
+        if modPath != "" {
+            for it in u.idx.Items {
+                if it.Kind == "member" && it.A == modPath && strings.HasPrefix(it.Name, prefix) {
+                    append(mut items, CompletionItem{ Label: clone(it.Name), Kind: memberKind(it.What), Detail: clone(it.Detail) })
+                }
+            }
+            return marshal(items)
+        }
+        let key = u.idx.KeyOf(fi, ln + 1, recv)
+        for it in u.idx.Items {
+            if (it.Kind == "field" || it.Kind == "method") && it.A == key && key != "" && strings.HasPrefix(it.Name, prefix) {
+                let mut kind = 5
+                if it.Kind == "method" {
+                    kind = 2
+                }
+                append(mut items, CompletionItem{ Label: clone(it.Name), Kind: kind, Detail: clone(it.Detail) })
+            }
+        }
+        return marshal(items)
+    }
+    let mut seen map[string]bool
+    if have {
+        for it in u.idx.Items {
+            if !strings.HasPrefix(it.Name, prefix) || seen.has(it.Name) {
+                continue
+            }
+            let mut kind = 0
+            if it.Kind == "local" && it.File == fi && it.Line <= ln + 1 && ln + 1 <= it.End {
+                kind = 6
+            } else if it.Kind == "member" && it.A == u.idx.Main {
+                kind = memberKind(it.What)
+            } else if it.Kind == "import" && it.File == fi {
+                kind = 9
+            }
+            if kind != 0 {
+                seen.set(clone(it.Name), true)
+                append(mut items, CompletionItem{ Label: clone(it.Name), Kind: kind, Detail: clone(it.Detail) })
+            }
+        }
+    }
+    for w in keywords {
+        if strings.HasPrefix(w, prefix) && !seen.has(w) {
+            append(mut items, CompletionItem{ Label: clone(w), Kind: 14, Detail: "" })
+        }
+    }
+    for w in builtins {
+        if strings.HasPrefix(w, prefix) && !seen.has(w) {
+            append(mut items, CompletionItem{ Label: clone(w), Kind: 3, Detail: "built-in" })
+        }
+    }
+    return marshal(items)
+}
+
+// memberKind is the protocol's CompletionItemKind of a top-level member.
+func memberKind(what string) i64 {
+    match what {
+        "func" {
+            return 3
+        }
+        "const" {
+            return 21
+        }
+        "type" {
+            return 22
+        }
+        else {
+            return 20
+        }
+    }
+}
+
 func (s mut Server) documentSymbols(uri string) string {
     let file = uriPath(uri)
     let dir, fi = s.unitOf(file)
@@ -529,17 +847,31 @@ func (s mut Server) documentSymbols(uri string) string {
 }
 
 // workspaceSymbols: the declarations matching query in the modules checked
-// so far (the standard library's left out).
+// so far, the project's first, then the standard library's (once, though
+// every module checked holds a copy of it).
 func (s Server) workspaceSymbols(query string) string {
     let mut out []SymbolInformation
+    let mut lib []SymbolInformation
+    let mut seen map[string]bool
     for dir in s.units.keys() {
         let u, _ = s.units.getClone(dir)
         for sy in u.idx.Symbols(0, query) {
-            if sy.Pos.File > 0 && sy.Pos.File < len(u.names) && strings.HasPrefix(u.names[sy.Pos.File], "std/") {
+            let loc = s.location(u, sy.Pos, 0)
+            let key = fmt.Sprintf("%v:%v:%v", loc.Uri, loc.Range.Start.Line, sy.Name)
+            if seen.has(key) {
                 continue
             }
-            append(mut out, SymbolInformation{ Name: clone(sy.Name), Kind: sy.Kind, Location: s.location(u, sy.Pos, 0), ContainerName: clone(sy.Detail) })
+            seen.set(key, true)
+            let si = SymbolInformation{ Name: clone(sy.Name), Kind: sy.Kind, Location: loc, ContainerName: clone(sy.Detail) }
+            if sy.Pos.File > 0 && sy.Pos.File < len(u.names) && strings.HasPrefix(u.names[sy.Pos.File], "std/") {
+                append(mut lib, si)
+            } else {
+                append(mut out, si)
+            }
         }
+    }
+    for si in lib {
+        append(mut out, clone(si))
     }
     return marshal(out)
 }

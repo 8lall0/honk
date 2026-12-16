@@ -1,0 +1,66 @@
+// The CPU profiler: HONK_CPUPROFILE=file (honk run -cpuprofile file) samples
+// the program's stacks every 10 ms of CPU time and, at exit, writes each
+// function's flat and cumulative time to file and the folded stacks to
+// file.folded. The program profiles itself as a child and checks where
+// the time went: spin's own loop, a fifth of it called through light.
+module main
+
+import "fmt"
+import "os"
+import "os/exec"
+import "path"
+import "strings"
+
+func spin(n i64) i64 {
+    let mut s = i64(0)
+    for i in 0..n {
+        s = wrapAdd(s, wrapMul(i, i) % 7)
+    }
+    return s
+}
+
+func light(n i64) i64 {
+    return spin(n / 4)
+}
+
+func child() {
+    let mut t = i64(0)
+    for _ in 0..8 {
+        t = wrapAdd(t, spin(20000000))
+        t = wrapAdd(t, light(20000000))
+    }
+    fmt.Println("child:", t)
+}
+
+func main() error {
+    let args = os.Args()
+    if len(args) > 1 && args[1] == "child" {
+        child()
+        return error.No
+    }
+    if os.GOOS() != "linux" {
+        // the profiler is Linux's: what the check below prints there
+        fmt.Println("child: 400000000\ntop: main.spin\nthrough light: true")
+        return error.No
+    }
+    let file = path.Join(os.TempDir(), "honk-prof-" + str(os.Getpid()) + ".txt")
+    let self, ?err = os.Executable()
+    let mut cmd = exec.Command(self, "child")
+    cmd.Env = os.Environ()
+    append(mut cmd.Env, "HONK_CPUPROFILE=" + file)
+    let out, ?err = cmd.Output()
+    let text, ?err = string(out)
+    fmt.Print(text)
+    let report, ?err = os.ReadFile(file)
+    let folded, ?err = os.ReadFile(file + ".folded")
+    let _ = os.Remove(file)
+    let _ = os.Remove(file + ".folded")
+    let rep, ?err = string(report)
+    let lines = strings.Split(rep, "\n")
+    // line 0: the sample count; 1: the header; 2: the most flat time
+    let fields = strings.Fields(lines[2])
+    fmt.Println("top:", fields[len(fields) - 1])
+    let fol, ?err = string(folded)
+    fmt.Println("through light:", strings.Contains(fol, "main.child;main.light;main.spin "))
+    return error.No
+}

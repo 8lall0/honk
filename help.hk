@@ -43,7 +43,7 @@ project: the nearest honk.mod above it marks the project's root.
 Run "honk help <command>" for more about a command.
 `
 
-let helpRun = `Usage: honk run [-arch amd64|arm64] [-cpu c] [-cc clang] [-notrace] [-g] [-noopt] [-max-run d] [dir [args...]]
+let helpRun = `Usage: honk run [-arch amd64|arm64] [-cpu c] [-cc clang] [-notrace] [-g] [-noopt] [-max-run d] [-cpuprofile f] [dir [args...]]
 
 Run builds the program whose main module is in dir (default: the current
 directory) into a temporary executable, runs it, and exits with its exit
@@ -67,6 +67,12 @@ Flags:
                 gets it as HONK_MAX_RUN (nanoseconds), so an executable from
                 honk build can be watched too. Programs that start no
                 goroutine are not watched.
+    -cpuprofile f  profile the program (Linux): every 10 ms of CPU time
+                its stack is sampled; at exit f gets each function's flat
+                and cumulative time, most first, and f.folded the folded
+                stacks (flame graphs: flamegraph.pl, speedscope). An
+                executable from honk build profiles itself when
+                HONK_CPUPROFILE names the file.
 
 Exit codes: 0 success; 1 a compile error, or main returned an error
 ("error: <message>" on stderr); 2 a panic (message, position and stack

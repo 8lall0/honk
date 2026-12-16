@@ -113,8 +113,9 @@ struct Decoder {
     // DefaultSpace is the namespace of unqualified names.
     DefaultSpace string
     r            io.Reader
-    in           []u8
+    in           []u8 // the input buffer, reused: in[inPos:inEnd] unread
     inPos        i64
+    inEnd        i64
     rerr         error
     stk          []stackEntry
     stkDepth     i64
@@ -130,11 +131,35 @@ struct Decoder {
     saving       bool
     saved        []u8
     unmarshalXML bool
+    nameBuf      []u8   // scratch for the name being read
+    curKind      i64    // the token scan read (Kind*), and its parts:
+    curIdx       i64    // the element's interned name (index in ients), or -1:
+    curName      Name   // then its name here (and the PI's target, Local)
+    toCloseIdx   i64    // an empty element's name to end, as curIdx/toClose
+    curText      []u8   // text, comment, PI content, directive (reused)
+    attrIdx      []i64  // a start element's attributes: attrN of them (an
+    attrNames    []Name // interned name's index, or -1 and the name here),
+    attrVals     [][]u8 // their values' bytes (slots reused)
+    attrN        i64
+    nstk         []i64         // Next's open elements (interned index, or -1 and
+    nstkNames    []Name        // the name here; nesting checked)
+    itab         []i64         // interned names: hash slot → index+1 in ients (0 empty)
+    ients        []internEntry // libxml2's dictionary: each distinct name made once
 }
+
+// internEntry is a name read before: its bytes and its split Name.
+struct internEntry {
+    key  []u8
+    name Name
+}
+
+// at most this many names are interned (input with endless distinct names
+// is parsed without the dictionary past it)
+let maxInterned = 4096
 
 // NewDecoder reads XML from r.
 func NewDecoder(r own io.Reader) Decoder {
-    return Decoder{ r: r, nextByte: -1, line: 1, Strict: true }
+    return Decoder{ r: r, nextByte: -1, line: 1, Strict: true, curIdx: -1, toCloseIdx: -1 }
 }
 
 // Finish gives the io.Reader back.
@@ -374,54 +399,172 @@ func (d mut Decoder) RawToken() (any, error) {
     return d.rawToken()
 }
 
+// The kinds of token Next reads.
+let (
+    KindNone = iota // no token (an error, or the end of the input)
+    KindStart       // a start element: Name, AttrLen/AttrName/AttrValue
+    KindEnd         // an end element (also after an empty <a/>): Name
+    KindText        // character data, entities decoded (CDATA too): Text
+    KindComment     // Text: the comment's content
+    KindProcInst    // Name().Local: the target; Text: the instruction
+    KindDirective   // Text: the directive (<!DOCTYPE ...> without <! >)
+)
+
+// Next reads the next token without allocating it (libxml2's
+// xmlTextReader): it returns the token's kind, and Name, Text, AttrName
+// and AttrValue lend its parts from buffers the decoder reuses, valid
+// until the next call to Next. Elements must nest (start and end names
+// match, as written: namespace prefixes are not translated, as RawToken).
+// The end of the input is io.EOF. Do not mix Next with Token or RawToken
+// on one decoder; Strict false is not supported here.
+func (d mut Decoder) Next() (i64, error) {
+    if !d.scan() {
+        if errors.Is(d.err, io.EOF) && len(d.nstk) > 0 {
+            d.err = d.syntaxError("unexpected EOF")
+        }
+        d.curKind = KindNone
+        return KindNone, clone(d.err)
+    }
+    if d.curKind == KindStart {
+        append(mut d.nstk, d.curIdx)
+        if d.curIdx < 0 {
+            append(mut d.nstkNames, clone(d.curName)) // (rare: past maxInterned)
+        }
+    } else if d.curKind == KindEnd {
+        let n = len(d.nstk)
+        if n == 0 {
+            d.err = d.syntaxError("unexpected end element </" + d.nameAt(d.curIdx, d.curName).Local + ">")
+            d.curKind = KindNone
+            return KindNone, clone(d.err)
+        }
+        let top = d.nstk[n - 1]
+        // an interned name has one index: equal names, equal indexes
+        let mut same = top >= 0 && top == d.curIdx
+        let mut tn = Name{}
+        if top < 0 || d.curIdx < 0 || !same {
+            if top < 0 {
+                tn = clone(d.nstkNames[len(d.nstkNames) - 1])
+            } else {
+                tn = d.nameAt(top, tn)
+            }
+            let cn = d.nameAt(d.curIdx, d.curName)
+            same = tn.Local == cn.Local && tn.Space == cn.Space
+        }
+        if !same {
+            d.err = d.syntaxError("element <" + tn.Local + "> closed by </" + d.nameAt(d.curIdx, d.curName).Local + ">")
+            d.curKind = KindNone
+            return KindNone, clone(d.err)
+        }
+        if top < 0 {
+            truncate(mut d.nstkNames, len(d.nstkNames) - 1)
+        }
+        truncate(mut d.nstk, n - 1)
+    }
+    return d.curKind, error.No
+}
+
+// Name is the current start or end element's name (a processing
+// instruction's target in Local).
+func (d Decoder) Name() &Name {
+    if d.curIdx >= 0 {
+        return d.ients[d.curIdx].name // lent from the dictionary: no copy
+    }
+    return d.curName
+}
+
+// Text is the current text, comment, instruction or directive.
+func (d Decoder) Text() &[]u8 {
+    return d.curText
+}
+
+// AttrLen is the number of attributes of the current start element.
+func (d Decoder) AttrLen() i64 {
+    if d.curKind != KindStart {
+        return 0
+    }
+    return d.attrN
+}
+
+// AttrName is the name of attribute i (0 <= i < AttrLen()).
+func (d Decoder) AttrName(i i64) &Name {
+    if i < 0 || i >= d.AttrLen() {
+        panic("xml: attribute index " + str(i) + " out of range")
+    }
+    if d.attrIdx[i] >= 0 {
+        return d.ients[d.attrIdx[i]].name
+    }
+    return d.attrNames[i]
+}
+
+// AttrValue is the value of attribute i, entities decoded.
+func (d Decoder) AttrValue(i i64) &[]u8 {
+    if i < 0 || i >= d.AttrLen() {
+        panic("xml: attribute index " + str(i) + " out of range")
+    }
+    return d.attrVals[i]
+}
+
 func (d mut Decoder) fail() (any, error) {
     let none any
     return none, clone(d.err)
 }
 
-func (d mut Decoder) rawToken() (any, error) {
+// scan reads the next token into the decoder's current one (curKind,
+// curName, curText, the attributes): what RawToken and Token box, and what
+// Next lends. false: d.err is set.
+func (d mut Decoder) scan() bool {
     if d.err != error.No {
-        return d.fail()
+        return false
     }
     if d.needClose {
         d.needClose = false
-        return EndElement{ Name: clone(d.toClose) }, error.No
+        d.curKind = KindEnd
+        d.curIdx = d.toCloseIdx
+        d.curName = clone(d.toClose)
+        return true
     }
     let mut b, ok = d.getc()
     if !ok {
-        return d.fail()
+        return false
     }
     if b != '<' {
         d.ungetc(b)
-        let data, dok = d.text(-1, false)
+        let mut tb = take(mut d.curText) // the scratch, out of d while d fills it
+        truncate(mut tb, 0)
+        let dok = d.textInto(-1, false, mut tb)
+        d.curText = tb
         if !dok {
-            return d.fail()
+            return false
         }
-        return CharData(data), error.No
+        d.curKind = KindText
+        return true
     }
     let b1, ok1 = d.mustgetc()
     if !ok1 {
-        return d.fail()
+        return false
     }
     b = b1
     if b == '/' {
-        let name, nok = d.nsname()
+        let ni, name, nok = d.nsname()
         if !nok {
             if d.err == error.No {
                 d.err = d.syntaxError("expected element name after </")
             }
-            return d.fail()
+            return false
         }
         d.space()
         let b2, ok2 = d.mustgetc()
         if !ok2 {
-            return d.fail()
+            return false
         }
         if b2 != '>' {
-            d.err = d.syntaxError("invalid characters between </" + name.Local + " and >")
-            return d.fail()
+            d.err = d.syntaxError("invalid characters between </" + d.nameAt(ni, name).Local + " and >")
+            return false
         }
-        return EndElement{ Name: name }, error.No
+        d.curKind = KindEnd
+        d.curIdx = ni
+        d.curName = name
+        return true
     }
     if b == '?' {
         let target, tok = d.name()
@@ -429,15 +572,16 @@ func (d mut Decoder) rawToken() (any, error) {
             if d.err == error.No {
                 d.err = d.syntaxError("expected target name after <?")
             }
-            return d.fail()
+            return false
         }
         d.space()
-        let mut buf []u8
+        let mut buf = take(mut d.curText)
+        truncate(mut buf, 0)
         let mut b0 = u8(0)
         for {
             let c, cok = d.mustgetc()
             if !cok {
-                return d.fail()
+                return false
             }
             append(mut buf, c)
             if b0 == '?' && c == '>' {
@@ -445,77 +589,90 @@ func (d mut Decoder) rawToken() (any, error) {
             }
             b0 = c
         }
-        let data = clone(buf[0:len(buf) - 2])
+        truncate(mut buf, len(buf) - 2)
         if target == "xml" {
-            let content, _ = string(clone(data))
+            let content, _ = string(clone(buf))
             let ver = procInst("version", content)
             if ver != "" && ver != "1.0" {
                 d.err = error("xml: unsupported version " + strconv.Quote(ver) + "; only version 1.0 is supported")
-                return d.fail()
+                return false
             }
             let enc = procInst("encoding", content)
             if enc != "" && !strings.EqualFold(enc, "utf-8") {
                 d.err = error("xml: encoding " + strconv.Quote(enc) + " declared but Decoder.CharsetReader is nil")
-                return d.fail()
+                return false
             }
         }
-        return ProcInst{ Target: target, Inst: data }, error.No
+        d.curText = buf
+        d.curKind = KindProcInst
+        d.curIdx = -1
+        d.curName = Name{ Local: target }
+        return true
     }
     if b == '!' {
         let c, cok = d.mustgetc()
         if !cok {
-            return d.fail()
+            return false
         }
         if c == '-' {
             let c2, c2ok = d.mustgetc()
             if !c2ok {
-                return d.fail()
+                return false
             }
             if c2 != '-' {
                 d.err = d.syntaxError("invalid sequence <!- not part of <!--")
-                return d.fail()
+                return false
             }
-            let mut buf []u8
+            let mut buf = take(mut d.curText)
+            truncate(mut buf, 0)
             let mut p0 = u8(0)
             let mut p1 = u8(0)
             for {
                 let x, xok = d.mustgetc()
                 if !xok {
-                    return d.fail()
+                    return false
                 }
                 append(mut buf, x)
                 if p0 == '-' && p1 == '-' {
                     if x != '>' {
                         d.err = d.syntaxError("invalid sequence \"--\" not allowed in comments")
-                        return d.fail()
+                        return false
                     }
                     break
                 }
                 p0 = p1
                 p1 = x
             }
-            return Comment(clone(buf[0:len(buf) - 3])), error.No
+            truncate(mut buf, len(buf) - 3)
+            d.curText = buf
+            d.curKind = KindComment
+            return true
         }
         if c == '[' {
             let want = "CDATA["
             for i in 0..6 {
                 let x, xok = d.mustgetc()
                 if !xok {
-                    return d.fail()
+                    return false
                 }
                 if x != want[i] {
                     d.err = d.syntaxError("invalid <![ sequence")
-                    return d.fail()
+                    return false
                 }
             }
-            let data, dok = d.text(-1, true)
+            let mut tb = take(mut d.curText)
+            truncate(mut tb, 0)
+            let dok = d.textInto(-1, true, mut tb)
+            d.curText = tb
             if !dok {
-                return d.fail()
+                return false
             }
-            return CharData(data), error.No
+            d.curKind = KindText
+            return true
         }
         // a directive: <!DOCTYPE ...> (quotes and nested <...> kept, comments dropped)
-        let mut buf []u8
+        let mut buf = take(mut d.curText)
+        truncate(mut buf, 0)
         append(mut buf, c)
         let mut inquote = u8(0)
         let mut depth = 0
@@ -525,7 +682,7 @@ func (d mut Decoder) rawToken() (any, error) {
             if !held {
                 let y, yok = d.mustgetc()
                 if !yok {
-                    return d.fail()
+                    return false
                 }
                 x = y
                 if inquote == 0 && x == '>' && depth == 0 {
@@ -548,7 +705,7 @@ func (d mut Decoder) rawToken() (any, error) {
                 for i < len(s) {
                     let y, yok = d.mustgetc()
                     if !yok {
-                        return d.fail()
+                        return false
                     }
                     if y != s[i] {
                         for j in 0..i {
@@ -571,7 +728,7 @@ func (d mut Decoder) rawToken() (any, error) {
                 for {
                     let y, yok = d.mustgetc()
                     if !yok {
-                        return d.fail()
+                        return false
                     }
                     if q0 == '-' && q1 == '-' && y == '>' {
                         break
@@ -582,34 +739,36 @@ func (d mut Decoder) rawToken() (any, error) {
                 append(mut buf, ' ')
             }
         }
-        return Directive(buf), error.No
+        d.curText = buf
+        d.curKind = KindDirective
+        return true
     }
     // a start element
     d.ungetc(b)
-    let name, nok = d.nsname()
+    let ni, name, nok = d.nsname()
     if !nok {
         if d.err == error.No {
             d.err = d.syntaxError("expected element name after <")
         }
-        return d.fail()
+        return false
     }
-    let mut attr []Attr
+    d.attrN = 0
     let mut empty = false
     for {
         d.space()
         let c, cok = d.mustgetc()
         if !cok {
-            return d.fail()
+            return false
         }
         if c == '/' {
             empty = true
             let c2, c2ok = d.mustgetc()
             if !c2ok {
-                return d.fail()
+                return false
             }
             if c2 != '>' {
                 d.err = d.syntaxError("expected /> in element")
-                return d.fail()
+                return false
             }
             break
         }
@@ -617,65 +776,115 @@ func (d mut Decoder) rawToken() (any, error) {
             break
         }
         d.ungetc(c)
-        let an, aok = d.nsname()
+        let ai, an, aok = d.nsname()
         if !aok {
             if d.err == error.No {
                 d.err = d.syntaxError("expected attribute name in element")
             }
-            return d.fail()
+            return false
         }
-        let mut a = Attr{ Name: an }
+        // attribute k into the reused slots: its name, its value's bytes
+        let k = d.attrN
+        if k == len(d.attrNames) {
+            append(mut d.attrIdx, -1)
+            append(mut d.attrNames, Name{})
+            let none []u8
+            append(mut d.attrVals, none)
+        }
+        let mut vb = take(mut d.attrVals[k])
+        truncate(mut vb, 0)
         d.space()
         let e, eok = d.mustgetc()
         if !eok {
-            return d.fail()
+            return false
         }
         if e != '=' {
             if d.Strict {
                 d.err = d.syntaxError("attribute name without = in element")
-                return d.fail()
+                return false
             }
             d.ungetc(e)
-            a.Value = a.Name.Local
+            append(mut vb, []u8(d.nameAt(ai, an).Local)...)
         } else {
             d.space()
-            let data, vok = d.attrval()
-            if !vok {
-                return d.fail()
+            if !d.attrvalInto(mut vb) {
+                return false
             }
-            a.Value = bytesText(data)
         }
-        append(mut attr, a)
+        d.attrIdx[k] = ai
+        d.attrNames[k] = an
+        d.attrVals[k] = vb
+        d.attrN = k + 1
     }
     if empty {
         d.needClose = true
+        d.toCloseIdx = ni
         d.toClose = clone(name)
     }
-    return StartElement{ Name: name, Attr: attr }, error.No
+    d.curKind = KindStart
+    d.curIdx = ni
+    d.curName = name
+    return true
+}
+
+func (d mut Decoder) rawToken() (any, error) {
+    if !d.scan() {
+        return d.fail()
+    }
+    return d.current(), error.No
+}
+
+// current is the current token as Token's value (a copy of everything).
+func (d Decoder) current() any {
+    let mut t any
+    match d.curKind {
+        KindStart {
+            let mut attr []Attr
+            for i in 0..d.attrN {
+                append(mut attr, Attr{ Name: d.nameAt(d.attrIdx[i], d.attrNames[i]), Value: bytesText(d.attrVals[i]) })
+            }
+            t = StartElement{ Name: d.nameAt(d.curIdx, d.curName), Attr: attr }
+        }
+        KindEnd {
+            t = EndElement{ Name: d.nameAt(d.curIdx, d.curName) }
+        }
+        KindText {
+            t = CharData(clone(d.curText))
+        }
+        KindComment {
+            t = Comment(clone(d.curText))
+        }
+        KindProcInst {
+            t = ProcInst{ Target: clone(d.curName.Local), Inst: clone(d.curText) }
+        }
+        else {
+            t = Directive(clone(d.curText))
+        }
+    }
+    return t
 }
 
 func bytesText(b []u8) string {
     return textOf(b)
 }
 
-func (d mut Decoder) attrval() ([]u8, bool) {
+func (d mut Decoder) attrvalInto(buf mut []u8) bool {
     let b, ok = d.mustgetc()
     if !ok {
-        return []u8(""), false
+        return false
     }
     if b == '"' || b == '\'' {
-        return d.text(i64(b), false)
+        return d.textInto(i64(b), false, mut buf)
     }
     if d.Strict {
         d.err = d.syntaxError("unquoted or missing attribute value in element")
-        return []u8(""), false
+        return false
     }
     d.ungetc(b)
-    let mut buf []u8
     for {
         let c, cok = d.mustgetc()
         if !cok {
-            return []u8(""), false
+            return false
         }
         if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == ':' || c == '-' {
             append(mut buf, c)
@@ -684,10 +893,25 @@ func (d mut Decoder) attrval() ([]u8, bool) {
             break
         }
     }
-    return buf, true
+    return true
 }
 
 func (d mut Decoder) space() {
+    if d.nextByte < 0 && !d.saving && d.err == error.No {
+        // in the buffer: skip the run (newlines counted)
+        for d.inPos < d.inEnd {
+            let c = d.in[d.inPos]
+            if c != ' ' && c != '\n' && c != '\t' {
+                break
+            }
+            if c == '\n' {
+                d.line++
+                d.linestart = d.offset + 1
+            }
+            d.offset++
+            d.inPos++
+        }
+    }
     for {
         let b, ok = d.getc()
         if !ok {
@@ -702,12 +926,14 @@ func (d mut Decoder) space() {
 
 // readByte reads the next byte of the input (buffered).
 func (d mut Decoder) readByte() (u8, bool) {
-    if d.inPos >= len(d.in) {
+    if d.inPos >= d.inEnd {
         if d.rerr != error.No {
             return 0, false
         }
-        let mut chunk = make([]u8, 4096)
-        let n, err = d.r.Read(mut chunk)
+        if len(d.in) == 0 {
+            d.in = make([]u8, 65536)
+        }
+        let n, err = d.r.Read(mut d.in)
         if n == 0 {
             if err == error.No {
                 d.rerr = io.EOF
@@ -716,17 +942,64 @@ func (d mut Decoder) readByte() (u8, bool) {
             }
             return 0, false
         }
-        let mut fresh []u8
-        append(mut fresh, chunk[0:n]...)
-        d.in = fresh
         d.inPos = 0
+        d.inEnd = n
     }
     let b = d.in[d.inPos]
     d.inPos++
     return b, true
 }
 
+// plainByte: a byte text copies in runs (printable ASCII, tab, newline;
+// not < > & ]: ]]> is checked byte by byte, \r is normalized)
+let plainByte = [256]bool{false, false, false, false, false, false, false, false, false, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, true, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false}
+
+// takePlain copies the run of plain bytes at the unread input into buf
+// and returns its length (libxml2's character-data fast path; lines
+// counted in the same pass); 0 when the slow path must run (a byte put
+// back, the raw text being saved, an error).
+func (d mut Decoder) takePlain(quote i64, buf mut []u8) i64 {
+    if d.nextByte >= 0 || d.saving || d.err != error.No {
+        return 0
+    }
+    let start = d.inPos
+    let mut n = 0
+    let mut lines = 0
+    let mut lastNL = 0
+    for c in d.in[start:d.inEnd] {
+        if !plainByte[c] || i64(c) == quote {
+            break
+        }
+        if c == '\n' {
+            lines++
+            lastNL = n
+        }
+        n++
+    }
+    if n > 0 {
+        append(mut buf, d.in[start:start + n]...)
+        if lines > 0 {
+            d.line += lines
+            d.linestart = d.offset + lastNL + 1
+        }
+        d.offset += n
+        d.inPos += n
+    }
+    return n
+}
+
 func (d mut Decoder) getc() (u8, bool) {
+    if d.inPos < d.inEnd && d.nextByte < 0 && !d.saving && d.err == error.No {
+        // the common case: the next byte is in the buffer
+        let b = d.in[d.inPos]
+        d.inPos++
+        if b == '\n' {
+            d.line++
+            d.linestart = d.offset + 1
+        }
+        d.offset++
+        return b, true
+    }
     if d.err != error.No {
         return 0, false
     }
@@ -804,19 +1077,33 @@ func entityText(name string) (string, bool) {
 
 // text reads text up to the quote (-1: up to <), or a CDATA section's
 // end, decoding entities (Go's text).
-func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
+func (d mut Decoder) textInto(quote i64, cdata bool, buf mut []u8) bool {
     let mut b0 = u8(0)
     let mut b1 = u8(0)
     let mut trunc = 0
-    let mut buf []u8
+    let mut ascii = true // every byte appended so far was ASCII (no UTF-8 check needed)
+    let mut ctl = -1     // the first control byte taken one at a time (runs have none)
     for {
+        let mut run = 0
+        if !cdata {
+            run = d.takePlain(quote, mut buf)
+        }
+        if run > 0 {
+            if run >= 2 {
+                b0 = buf[len(buf) - 2]
+            } else {
+                b0 = b1
+            }
+            b1 = buf[len(buf) - 1]
+            continue
+        }
         let b, ok = d.getc()
         if !ok {
             if cdata {
                 if errors.Is(d.err, io.EOF) {
                     d.err = d.syntaxError("unexpected EOF in CDATA section")
                 }
-                return []u8(""), false
+                return false
             }
             break
         }
@@ -826,12 +1113,12 @@ func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
                 break
             }
             d.err = d.syntaxError("unescaped ]]> not in CDATA section")
-            return []u8(""), false
+            return false
         }
         if b == '<' && !cdata {
             if quote >= 0 {
                 d.err = d.syntaxError("unescaped < inside quoted string")
-                return []u8(""), false
+                return false
             }
             d.ungetc('<')
             break
@@ -846,13 +1133,13 @@ func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
             let mut haveText = false
             let mut c, cok = d.mustgetc()
             if !cok {
-                return []u8(""), false
+                return false
             }
             if c == '#' {
                 append(mut buf, c)
                 let c2, ok2 = d.mustgetc()
                 if !ok2 {
-                    return []u8(""), false
+                    return false
                 }
                 c = c2
                 let mut base = 10
@@ -861,7 +1148,7 @@ func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
                     append(mut buf, c)
                     let c3, ok3 = d.mustgetc()
                     if !ok3 {
-                        return []u8(""), false
+                        return false
                     }
                     c = c3
                 }
@@ -870,7 +1157,7 @@ func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
                     append(mut buf, c)
                     let c4, ok4 = d.mustgetc()
                     if !ok4 {
-                        return []u8(""), false
+                        return false
                     }
                     c = c4
                 }
@@ -889,11 +1176,11 @@ func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
                 d.ungetc(c)
                 let rn = d.readNameInto(mut buf)
                 if !rn && d.err != error.No {
-                    return []u8(""), false
+                    return false
                 }
                 let c5, ok5 = d.mustgetc()
                 if !ok5 {
-                    return []u8(""), false
+                    return false
                 }
                 if c5 != ';' {
                     d.ungetc(c5)
@@ -917,6 +1204,7 @@ func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
             if haveText {
                 truncate(mut buf, before)
                 append(mut buf, []u8(text)...)
+                ascii = false // an entity's text may be anything
                 b0 = 0
                 b1 = 0
                 continue
@@ -931,32 +1219,54 @@ func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
                 ent += " (no semicolon)"
             }
             d.err = d.syntaxError("invalid character entity " + ent)
-            return []u8(""), false
+            return false
         }
         if b == '\r' {
             append(mut buf, '\n')
         } else if b1 == '\r' && b == '\n' {
         } else {
             append(mut buf, b)
+            if b >= 0x80 {
+                ascii = false
+            } else if b < 0x20 && b != '\t' && b != '\n' && ctl < 0 {
+                ctl = i64(b)
+            }
         }
         b0 = b1
         b1 = b
     }
-    let data = clone(buf[0:len(buf) - trunc])
+    if trunc > 0 {
+        truncate(mut buf, len(buf) - trunc)
+    }
+    if ascii {
+        // ASCII: only a control byte (never in a run) can be out of range
+        if ctl >= 0 {
+            d.err = d.syntaxError("illegal character code " + unicodeU(rune(ctl)))
+            return false
+        }
+        return true
+    }
     let mut i = 0
-    for i < len(data) {
-        let r, size = utf8.DecodeRune(data[i:])
+    for i < len(buf) {
+        let r, size = utf8.DecodeRune(buf[i:])
         if r == '\u{FFFD}' && size == 1 {
             d.err = d.syntaxError("invalid UTF-8")
-            return []u8(""), false
+            return false
         }
         i += size
         if !inCharacterRange(r) {
             d.err = d.syntaxError("illegal character code " + unicodeU(r))
-            return []u8(""), false
+            return false
         }
     }
-    return data, true
+    return true
+}
+
+// text is textInto a fresh buffer.
+func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
+    let mut buf []u8
+    let ok = d.textInto(quote, cdata, mut buf)
+    return buf, ok
 }
 
 func unicodeU(r rune) string {
@@ -973,11 +1283,79 @@ func inCharacterRange(r rune) bool {
     return c == 0x09 || c == 0x0a || c == 0x0d || c >= 0x20 && c <= 0xd7ff || c >= 0xe000 && c <= 0xfffd || c >= 0x10000 && c <= 0x10ffff
 }
 
-func (d mut Decoder) nsname() (Name, bool) {
-    let s, ok = d.name()
-    if !ok {
-        return Name{}, false
+// nsname reads a name: its index in the dictionary (ients), or -1 and the
+// name itself (past maxInterned names).
+func (d mut Decoder) nsname() (i64, Name, bool) {
+    let mut nb = take(mut d.nameBuf) // the scratch, out of d while d reads into it
+    truncate(mut nb, 0)
+    let mut k = -1
+    let mut n = Name{}
+    let mut ok = false
+    if d.readNameInto(mut nb) {
+        let k1, n1, ok1 = d.intern(nb)
+        k = k1
+        n = n1
+        ok = ok1
     }
+    d.nameBuf = nb
+    return k, n, ok
+}
+
+// nameAt is the name an index or a name stands for.
+func (d Decoder) nameAt(k i64, n Name) Name {
+    if k >= 0 {
+        return clone(d.ients[k].name)
+    }
+    return clone(n)
+}
+
+// intern is the Name of the name bytes nb: a name seen before gives the
+// same strings (shared, no allocation), a new one is checked and kept.
+func (d mut Decoder) intern(nb []u8) (i64, Name, bool) {
+    let mut h = u64(14695981039346656037)
+    for c in nb {
+        h = wrapMul(h ^ u64(c), 1099511628211)
+    }
+    if len(d.itab) == 0 {
+        d.itab = make([]i64, 2 * maxInterned)
+    }
+    let mask = u64(len(d.itab) - 1)
+    let mut slot = i64(h & mask)
+    for d.itab[slot] != 0 {
+        let k = d.itab[slot] - 1
+        if bytesEq(d.ients[k].key, nb) {
+            return k, Name{}, true // nothing counted: the entry is lent
+        }
+        slot = i64((u64(slot) + 1) & mask)
+    }
+    if !isName(nb) {
+        d.err = d.syntaxError("invalid XML name: " + textOf(nb))
+        return -1, Name{}, false
+    }
+    let s = bytesText(nb)
+    let n, ok = splitName(s)
+    if ok && len(d.ients) < maxInterned {
+        append(mut d.ients, internEntry{ key: clone(nb), name: n })
+        d.itab[slot] = len(d.ients)
+        return len(d.ients) - 1, Name{}, true
+    }
+    return -1, n, ok
+}
+
+func bytesEq(a []u8, b []u8) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for i in 0..len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// splitName is s as a Name (space:local).
+func splitName(s string) (Name, bool) {
     if strings.Count(s, ":") > 1 {
         return Name{}, false
     }
@@ -1001,6 +1379,20 @@ func (d mut Decoder) name() (string, bool) {
 }
 
 func (d mut Decoder) readNameInto(buf mut []u8) bool {
+    if d.nextByte < 0 && !d.saving && d.err == error.No {
+        // the whole name in the buffer, ending at an ASCII byte: one copy
+        let mut i = d.inPos
+        for i < d.inEnd && isNameByte(d.in[i]) {
+            i++
+        }
+        if i > d.inPos && i < d.inEnd && d.in[i] < 0x80 {
+            let n = i - d.inPos
+            append(mut buf, d.in[d.inPos:i]...)
+            d.offset += n
+            d.inPos = i
+            return true
+        }
+    }
     let b, ok = d.mustgetc()
     if !ok {
         return false
@@ -1046,6 +1438,28 @@ func inRanges[N i64](r rune, table [N]i64) bool {
 func isName(s []u8) bool {
     if len(s) == 0 {
         return false
+    }
+    // ASCII (most names): a letter, _ or : first, then name bytes
+    let c0 = s[0]
+    if c0 < 0x80 {
+        let mut ascii = true
+        for b in s {
+            if b >= 0x80 {
+                ascii = false
+                break
+            }
+        }
+        if ascii {
+            if !(c0 >= 'A' && c0 <= 'Z' || c0 >= 'a' && c0 <= 'z' || c0 == '_' || c0 == ':') {
+                return false
+            }
+            for b in s {
+                if !isNameByte(b) {
+                    return false
+                }
+            }
+            return true
+        }
     }
     let mut c, n = utf8.DecodeRune(s)
     if c == '\u{FFFD}' && n == 1 || !inRanges(c, firstRanges) {
@@ -1102,29 +1516,49 @@ func procInst(param string, s string) string {
 // escapeInto appends s escaped for XML text or attributes (Go's
 // escapeText: newlines too unless keepNewline).
 func escapeInto(out mut string, s string, keepNewline bool) {
-    for r in s {
-        if r == '"' {
-            append(mut out, "&#34;")
-        } else if r == '\'' {
-            append(mut out, "&#39;")
-        } else if r == '&' {
-            append(mut out, "&amp;")
-        } else if r == '<' {
-            append(mut out, "&lt;")
-        } else if r == '>' {
-            append(mut out, "&gt;")
-        } else if r == '\t' {
-            append(mut out, "&#x9;")
-        } else if r == '\n' && !keepNewline {
-            append(mut out, "&#xA;")
-        } else if r == '\r' {
-            append(mut out, "&#xD;")
-        } else if !inCharacterRange(r) {
-            append(mut out, "\u{FFFD}")
-        } else {
-            append_rune(mut out, r)
+    // runs of bytes needing no escape are copied whole
+    let mut start = 0
+    let mut i = 0
+    for i < len(s) {
+        let c = s[i]
+        if c >= 0x20 && c < 0x80 && c != '"' && c != '\'' && c != '&' && c != '<' && c != '>' || c == '\n' && keepNewline {
+            i++
+            continue
         }
+        append(mut out, s[start:i])
+        if c >= 0x80 {
+            let r, size = utf8.DecodeRuneInString(s[i:])
+            if r == '\u{FFFD}' && size == 1 || !inCharacterRange(r) {
+                append(mut out, "\u{FFFD}")
+            } else {
+                append(mut out, s[i:i + size])
+            }
+            i += size
+        } else {
+            if c == '"' {
+                append(mut out, "&#34;")
+            } else if c == '\'' {
+                append(mut out, "&#39;")
+            } else if c == '&' {
+                append(mut out, "&amp;")
+            } else if c == '<' {
+                append(mut out, "&lt;")
+            } else if c == '>' {
+                append(mut out, "&gt;")
+            } else if c == '\t' {
+                append(mut out, "&#x9;")
+            } else if c == '\n' {
+                append(mut out, "&#xA;")
+            } else if c == '\r' {
+                append(mut out, "&#xD;")
+            } else {
+                append(mut out, "\u{FFFD}") // a control byte: not an XML character
+            }
+            i++
+        }
+        start = i
     }
+    append(mut out, s[start:])
 }
 
 // EscapeText writes s to w with XML's special characters escaped.

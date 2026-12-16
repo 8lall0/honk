@@ -121,6 +121,7 @@ struct Gen {
     mathPorts     map[string]i64    // -os none: math natives (Sin...) → their Honk bodies' ids (std/math/port.hk: sin...)
     isBound       []i64             // the symbols of is bindings made so far (logical)
     traceOverflow string            // and its Overflow, which honk_overflow calls
+    traceProfile  string            // and its Profile, which honk_prof_end calls (Linux: profIR)
     dbg           string
     dbgId         i64
     dbgCU         i64
@@ -236,6 +237,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     if trace {
         g.tracePrint = g.traceFunc(p, "Print")
         g.traceOverflow = g.traceFunc(p, "Overflow")
+        if goos == "linux" {
+            g.traceProfile = g.traceFunc(p, "Profile")
+        }
     }
     for len(g.stdQueue) > 0 {
         let fd = g.stdQueue[0]
@@ -339,6 +343,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     }
     // stack overflows: the fault handler and the main thread's signal stack
     append(mut setup, "  call void @honk_signals_init()\n")
+    if g.traceProfile != "" {
+        append(mut setup, "  call void @honk_prof_init()\n") // HONK_CPUPROFILE
+    }
     let sig, _ = g.c.info.Sigs.get(mainFn)
     let name = g.fnName(p, mainFn)
     // a leak check in sanitizer builds (check.SanitizeIR), when main ends
@@ -1678,7 +1685,8 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
             g.ifStmt(p, x)
         }
         syntax.SFor(f) {
-            if f.IsRange {
+            // a range loop's expansion, or a loop with promoted fields made explicit
+            if f.IsRange || g.c.info.Ranges.has(f.Id) {
                 let mut x, _ = g.c.info.Ranges.getClone(f.Id)
                 g.stmt(p, x)
                 return

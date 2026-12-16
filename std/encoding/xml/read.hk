@@ -313,6 +313,7 @@ func unmarshalAttr[T any](v mut T, a Attr) error {
 // decodeStruct is decodeElement's struct case.
 func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
     let tname = reflect.TypeName(T)
+    let infos = fieldInfos(v) // each tag parsed once for the element
     // XMLName: the element's name, checked against its tag
     for name, f in reflect.Fields(mut v, "xml") {
         if name == "XMLName" {
@@ -338,22 +339,26 @@ func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
     // attributes: by name, then the first ,any,attr field
     for a in start.Attr {
         let mut handled = false
+        let mut fx = -1 // the field's index in infos
         for name, f in reflect.Fields(mut v, "xml") {
+            fx++
             if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
                 continue
             }
-            let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
+            let fi = infos[fx]
             if fi.flags & fMode == fAttr && a.Name.Local == fi.name && (fi.xmlns == "" || fi.xmlns == a.Name.Space) {
                 let ?err = unmarshalAttr(mut f, a)
                 handled = true
             }
         }
         if !handled {
+            let mut fx = -1 // the field's index in infos
             for name, f in reflect.Fields(mut v, "xml") {
+                fx++
                 if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
                     continue
                 }
-                let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
+                let fi = infos[fx]
                 if fi.flags & fMode == fAny | fAttr {
                     let ?err = unmarshalAttr(mut f, a)
                     break
@@ -366,11 +371,13 @@ func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
     let mut hasComment = false
     let mut hasAny = false
     let mut hasXML = false
+    let mut fx = -1 // the field's index in infos
     for name, f in reflect.Fields(v, "xml") {
+        fx++
         if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
+        let fi = infos[fx]
         let mode = fi.flags & fMode
         if mode == fCDATA || mode == fCharData {
             hasData = true
@@ -404,14 +411,16 @@ func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
         }
         let tok, ?err = d.Token()
         if tok is StartElement(t) {
-            let mut consumed, ?perr = unmarshalPath(mut d, mut v, none, clone(t))
+            let mut consumed, ?perr = unmarshalPath(mut d, mut v, infos, none, clone(t))
             if !consumed && hasAny {
                 consumed = true
+                let mut fx = -1 // the field's index in infos
                 for name, f in reflect.Fields(mut v, "xml") {
+                    fx++
                     if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
                         continue
                     }
-                    let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
+                    let fi = infos[fx]
                     let mode = fi.flags & fMode
                     if mode == fAny || mode == fAny | fElement {
                         let ?aerr = decodeElement(mut d, mut f, clone(t))
@@ -445,11 +454,13 @@ func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
     let mut doneData = false
     let mut doneComment = false
     let mut doneXML = false
+    fx = -1
     for name, f in reflect.Fields(mut v, "xml") {
+        fx++
         if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
+        let fi = infos[fx]
         let mode = fi.flags & fMode
         if (mode == fCDATA || mode == fCharData) && !doneData {
             doneData = true
@@ -463,6 +474,18 @@ func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
         }
     }
     return error.No
+}
+
+// fieldInfos is fieldOf for each field of T, in reflect.Fields' order
+// (tags are parsed once per element instead of once per use).
+func fieldInfos[T any](v T) []fieldInfo {
+    let tname = reflect.TypeName(T)
+    let mut out []fieldInfo
+    for name, f in reflect.Fields(v, "xml") {
+        let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
+        append(mut out, fi)
+    }
+    return out
 }
 
 func setName[F any](f mut F, n Name) {
@@ -503,17 +526,18 @@ func setRaw[F any](f mut F, data []u8) {
 
 // unmarshalPath finds the field for element start below parents (Go's
 // unmarshalPath): consumed false if none takes it.
-func unmarshalPath[T any](d mut Decoder, v mut T, parents []string, start StartElement) (bool, error) {
-    let tname = reflect.TypeName(T)
+func unmarshalPath[T any](d mut Decoder, v mut T, infos []fieldInfo, parents []string, start StartElement) (bool, error) {
     let mut recurse = false
     let mut next []string
     let mut found = false
     let mut err error = error.No
+    let mut fx = -1 // the field's index in infos
     for name, f in reflect.Fields(mut v, "xml") {
+        fx++
         if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
+        let fi = infos[fx]
         if fi.flags & fElement == 0 || len(fi.parents) < len(parents) || fi.xmlns != "" && fi.xmlns != start.Name.Space {
             continue
         }
@@ -558,7 +582,7 @@ func unmarshalPath[T any](d mut Decoder, v mut T, parents []string, start StartE
             return true, terr
         }
         if tok is StartElement(t) {
-            let consumed2, ?perr = unmarshalPath(mut d, mut v, next, clone(t))
+            let consumed2, ?perr = unmarshalPath(mut d, mut v, infos, next, clone(t))
             if !consumed2 {
                 let ?serr = d.Skip()
             }

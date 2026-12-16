@@ -669,6 +669,7 @@ func run(args []string) i64 {
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
     fs.String("sanitize", "", "address: build with AddressSanitizer (Linux; for testing, not for shipping)")
     fs.Duration("max-run", 10 * time.Second, "warn about goroutines running longer than this without blocking (0: off)")
+    fs.String("cpuprofile", "", "write a CPU profile to this file (and folded stacks to file.folded; Linux)")
     let pe = parseFlags("run", mut fs, args)
     if pe >= 0 {
         return pe
@@ -685,6 +686,11 @@ func run(args []string) i64 {
     if platArch != "" {
         goos = "none"
         arch = platArch
+    }
+    let prof, perr = profileEnv(fs.GetString("cpuprofile"), goos, fs.GetBool("notrace"))
+    if perr != "" {
+        eprintln("honk run: " + perr)
+        return 2
     }
     let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
     if !ok {
@@ -716,6 +722,9 @@ func run(args []string) i64 {
     let mut cmd = programCommand(exe, progArgs, dir)
     // the watchdog of the program's runtime (goroutines' monitor thread)
     append(mut cmd.Env, fmt.Sprintf("HONK_MAX_RUN=%v", fs.GetDuration("max-run")))
+    if prof != "" {
+        append(mut cmd.Env, prof)
+    }
     cmd.Stdin = os.Stdin()
     cmd.Stdout = os.Stdout()
     cmd.Stderr = os.Stderr()
@@ -793,6 +802,25 @@ func dirName(dir string) string {
         return path.Base(d)
     }
     return path.Base(path.Join(strings.ReplaceAll(wd, "\\", "/"), d))
+}
+
+// profileEnv is the HONK_CPUPROFILE setting for -cpuprofile file (an
+// absolute path: tests run in their module's directory), or why not.
+func profileEnv(file string, goos string, notrace bool) (string, string) {
+    if file == "" {
+        return "", ""
+    }
+    if goos != "linux" {
+        return "", "-cpuprofile is for linux"
+    }
+    if notrace {
+        return "", "-cpuprofile needs the line tables -notrace leaves out"
+    }
+    let abs, err = absDir(file)
+    if err != error.No {
+        return "", str(err)
+    }
+    return "HONK_CPUPROFILE=" + abs, ""
 }
 
 // ---------- init ----------

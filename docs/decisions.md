@@ -2151,3 +2151,22 @@ message per line, `$DIR` the example's path) whose answers the runner
 compares (examples/lsp_diagnostics, lsp_navigation). Claude Code: the
 honk-lsp plugin of a marketplace in .claude/plugins (`.lsp.json`:
 `${CLAUDE_PROJECT_DIR}/honk lsp`, HONKROOT the project).
+Completed 2026-12-15 (user's call, the first of LSP / profiler /
+benchmarks): **unsaved buffers** (`load.LoadModuleOverlay`: absolute path
+→ text instead of the file; the server keeps didOpen/didChange texts and
+checks on a change once no more input is waiting, `bufio.Reader.Buffered`,
+or before answering a request; didClose goes back to the disk);
+**completion** from the module's last good check (a half-typed line need
+not parse): after `x.` the fields and methods of x's type (each index entry
+carries its type's key; the nearest entry named x above the cursor), after
+an import's name its exported members, else locals in scope, the module's
+members, the file's imports, keywords, built-ins (check/symbols.hk's walk
+made structured, `SymbolItems`, so honk symbols and the server share it);
+**rename** (prepareRename, rename: every reference as a WorkspaceEdit;
+refused for std's and required modules' names, keywords, non-names; to
+reach every use, type names, struct literal keys and the declarations of
+types and fields are entries now: `NamePos` on struct/enum/interface/type
+declarations); **implementations** (the named types satisfying an
+interface, by `Types.implements`, whole program); workspace symbols with
+std after the project's. VS Code's own completion is off while the LSP is
+on. Sessions: examples/lsp_editing, lsp_completion, lsp_rename.

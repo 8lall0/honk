@@ -12,9 +12,16 @@
 // before: raw bytes, one per file); honk test -fuzz FuzzXxx runs it on
 // inputs libFuzzer makes, under AddressSanitizer, and saves one that
 // fails there.
+//
+// A benchmark is func BenchmarkXxx(b mut testing.B): it runs its loop
+// b.N times, for i in 0..b.N { ... }. honk test -bench s runs the
+// benchmarks whose names contain s (. for all) after the tests, each with
+// a growing b.N until it takes -benchtime (1s), and prints the time per
+// iteration (and MB/s after b.SetBytes).
 module testing
 
 import "fmt"
+import "math"
 import "os"
 import "sort"
 import "strconv"
@@ -181,6 +188,10 @@ func (t mut T) log(msg string) {
 // whose names contain s, -test.v reports every test.
 struct M {
     run       string
+    bench     string        // -test.bench s: run the benchmarks whose names contain s
+    benchtime time.Duration // -test.benchtime d: how long each runs (default 1s)
+    benchN    i64           // -test.benchtime Nx: exactly N iterations
+    count     i64           // -test.count n: run each benchmark n times
     verbose   bool
     failed    i64
     ran       i64
@@ -191,7 +202,7 @@ struct M {
 // NewM reads the options. When fuzzing, libFuzzer reads the same
 // arguments: options it does not know are single -name=value words.
 func NewM() M {
-    let mut m M
+    let mut m = M{ benchtime: time.Second, count: 1 }
     let args = os.Args()
     for let mut i = 1; i < len(args); i++ {
         if args[i] == "-test.v" {
@@ -203,6 +214,26 @@ func NewM() M {
             m.fuzz = strings.TrimPrefix(args[i], "-test.fuzz=")
         } else if strings.HasPrefix(args[i], "-test.fuzzcache=") {
             m.fuzzCache = strings.TrimPrefix(args[i], "-test.fuzzcache=")
+        } else if strings.HasPrefix(args[i], "-test.bench=") {
+            m.bench = strings.TrimPrefix(args[i], "-test.bench=")
+        } else if strings.HasPrefix(args[i], "-test.benchtime=") {
+            let v = strings.TrimPrefix(args[i], "-test.benchtime=")
+            if strings.HasSuffix(v, "x") {
+                let n, err = strconv.Atoi(strings.TrimSuffix(v, "x"))
+                if err == error.No && n > 0 {
+                    m.benchN = n
+                }
+            } else {
+                let d, err = time.ParseDuration(v)
+                if err == error.No && d > time.Duration(0) {
+                    m.benchtime = d
+                }
+            }
+        } else if strings.HasPrefix(args[i], "-test.count=") {
+            let n, err = strconv.Atoi(strings.TrimPrefix(args[i], "-test.count="))
+            if err == error.No && n > 0 {
+                m.count = n
+            }
         }
     }
     return m
@@ -245,6 +276,109 @@ func (m mut M) Fuzz(name string, f func(mut F)) {
     let begin = time.Now()
     f(mut fz)
     m.finish(mut fz.t, time.Since(begin))
+}
+
+// B is a running benchmark: N is how many times to run its loop. Its T
+// logs and fails as a test's.
+struct B {
+    T
+    N       i64
+    bytes   i64
+    timerOn bool
+    started time.Time
+    elapsed time.Duration
+}
+
+// ResetTimer zeroes the time measured so far (setup before the loop).
+func (b mut B) ResetTimer() {
+    b.elapsed = time.Duration(0)
+    if b.timerOn {
+        b.started = time.Now()
+    }
+}
+
+// StopTimer stops measuring (work inside the loop that is not to count).
+func (b mut B) StopTimer() {
+    if b.timerOn {
+        b.elapsed += time.Since(b.started)
+        b.timerOn = false
+    }
+}
+
+// StartTimer measures again after StopTimer.
+func (b mut B) StartTimer() {
+    if !b.timerOn {
+        b.started = time.Now()
+        b.timerOn = true
+    }
+}
+
+// SetBytes records how many bytes one iteration processes: the report
+// adds MB/s.
+func (b mut B) SetBytes(n i64) {
+    b.bytes = n
+}
+
+// Elapsed is the time measured so far.
+func (b B) Elapsed() time.Duration {
+    if b.timerOn {
+        return b.elapsed + time.Since(b.started)
+    }
+    return b.elapsed
+}
+
+// runN runs f once with b.N = n, measuring it.
+func (b mut B) runN(f func(mut B), n i64) {
+    b.N = n
+    b.elapsed = time.Duration(0)
+    b.timerOn = false
+    b.StartTimer()
+    f(mut b)
+    b.StopTimer()
+}
+
+// Bench runs benchmark f (-test.bench): N grows as Go's does, up to 100
+// times per round, until a run takes -test.benchtime.
+func (m mut M) Bench(name string, f func(mut B)) {
+    if m.fuzz != "" || m.bench == "" || m.bench != "." && !strings.Contains(name, m.bench) {
+        return
+    }
+    m.ran++
+    for _ in 0..m.count {
+        let mut b = B{ T: T{ name: name, verbose: m.verbose } }
+        if m.benchN > 0 {
+            b.runN(f, m.benchN)
+        } else {
+            b.runN(f, 1)
+            let goal = f64(m.benchtime)
+            for !b.failed && f64(b.elapsed) < goal && b.N < 1000000000 {
+                let last = b.N
+                let prev = math.Max(f64(b.elapsed), 1)
+                let mut n = goal * f64(last) / prev * 1.2
+                n = math.Min(n, f64(last) * 100)
+                n = math.Max(n, f64(last + 1))
+                n = math.Min(n, 1e9)
+                b.runN(f, i64(n))
+            }
+        }
+        b.runCleanups()
+        if b.failed {
+            m.failed++
+            report(b.result(b.elapsed), 0)
+            return
+        }
+        let ns = f64(b.elapsed) / f64(b.N)
+        let mut line = fmt.Sprintf("%-30v %10d %14.1f ns/op", name, b.N, ns)
+        if b.bytes > 0 && ns > 0 {
+            append(mut line, fmt.Sprintf(" %10.2f MB/s", f64(b.bytes) * 1e3 / ns))
+        }
+        fmt.Println(line)
+        if b.verbose {
+            for l in b.lines {
+                fmt.Println("    " + l)
+            }
+        }
+    }
 }
 
 func (m mut M) start(name string) T {

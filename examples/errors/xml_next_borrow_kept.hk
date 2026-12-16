@@ -1,0 +1,15 @@
+// expect: n borrows d, which was changed
+module main
+
+import "bytes"
+import "encoding/xml"
+import "fmt"
+
+// Name lends the decoder's current name: it is gone at the next Next
+func main() {
+    let mut d = xml.NewDecoder(bytes.NewBufferString("<a><b/></a>"))
+    let _k, _e = d.Next()
+    let n = d.Name()
+    let _k2, _e2 = d.Next()
+    fmt.Println(n.Local)
+}

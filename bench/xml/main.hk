@@ -1,0 +1,182 @@
+// encoding/xml: a generated catalog (~20 MB: nested elements, attributes,
+// a namespace, entities, CDATA, comments, short and long text) tokenized
+// with Token, RawToken and Next, Unmarshaled into structs and Marshaled back.
+// Lines "name value unit better". main.go.txt is the same program in Go
+// (the reference: go run main.go.txt, after renaming it main.go).
+// -dump prints a hash of the token stream instead (to compare decoders).
+module main
+
+import "bytes"
+import "encoding/xml"
+import "fmt"
+import "os"
+import "strconv"
+import "strings"
+import "time"
+
+struct Item {
+    ID    i64      `xml:"id,attr"`
+    Kind  string   `xml:"kind,attr"`
+    Price f64      `xml:"price,attr"`
+    Name  string   `xml:"name"`
+    Desc  string   `xml:"desc"`
+    Tags  []string `xml:"tags>tag"`
+    Body  string   `xml:"body"`
+}
+
+struct Catalog {
+    XMLName xml.Name `xml:"catalog"`
+    Items   []Item   `xml:"item"`
+}
+
+func corpus(n i64) []u8 {
+    let mut b = strings.Builder{}
+    b.WriteString("<?xml version=\"1.0\"?>\n<catalog xmlns:x=\"urn:x\">\n")
+    for i in 0..n {
+        b.WriteString(fmt.Sprintf("  <item id=\"%d\" x:kind=\"k%d\" price=\"%d.5\">\n", i, i % 7, i % 1000))
+        b.WriteString(fmt.Sprintf("    <name>Item %d &amp; co &lt;%d&gt;</name>\n", i, i % 13))
+        b.WriteString("    <desc><![CDATA[raw <text> & stuff]]></desc>\n")
+        b.WriteString("    <!-- a comment about the item -->\n")
+        b.WriteString(fmt.Sprintf("    <tags><tag>t%d</tag><tag>u%d</tag><tag>v</tag></tags>\n", i % 5, i % 11))
+        b.WriteString("    <body>Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod\n")
+        b.WriteString("      tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam,\n")
+        b.WriteString("      quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo.</body>\n")
+        b.WriteString("  </item>\n")
+    }
+    b.WriteString("</catalog>\n")
+    return []u8(b.String())
+}
+
+func text(b []u8) string {
+    let t, _ = string(clone(b))
+    return t
+}
+
+func report(name string, bytes i64, d time.Duration) {
+    let mbs = f64(bytes) / 1e6 / (f64(d.Microseconds()) / 1e6)
+    fmt.Println(name, strconv.FormatFloat(mbs, 'f', 1), "MB/s", "higher")
+}
+
+// tokens counts the tokens (raw: RawToken), or hashes them (FNV-1a over a
+// text form) when dump is set.
+func tokens(data []u8, raw bool, dump bool) (i64, u64) {
+    let mut d = xml.NewDecoder(bytes.NewBuffer(clone(data)))
+    let mut n = 0
+    let mut h = u64(14695981039346656037)
+    for {
+        let mut t any
+        let mut err error
+        if raw {
+            let t1, e1 = d.RawToken()
+            t = t1
+            err = e1
+        } else {
+            let t1, e1 = d.Token()
+            t = t1
+            err = e1
+        }
+        if err != error.No {
+            break
+        }
+        n++
+        if dump {
+            let mut s = ""
+            if t is xml.StartElement(v) {
+                s = fmt.Sprintf("S%s|%s", v.Name.Space, v.Name.Local)
+                for a in v.Attr {
+                    s += fmt.Sprintf(" %s|%s=%s", a.Name.Space, a.Name.Local, a.Value)
+                }
+            } else if t is xml.EndElement(v) {
+                s = fmt.Sprintf("E%s|%s", v.Name.Space, v.Name.Local)
+            } else if t is xml.CharData(v) {
+                let c = text(v)
+                s = "C" + c
+            } else if t is xml.Comment(v) {
+                let c = text(v)
+                s = "M" + c
+            } else {
+                s = "O"
+            }
+            for i in 0..len(s) {
+                h = wrapMul(h ^ u64(s[i]), 1099511628211)
+            }
+        }
+    }
+    return n, h
+}
+
+// next reads with Next (no allocation per token), hashing what RawToken's
+// dump hashes when dump is set.
+func next(data []u8, dump bool) (i64, u64) {
+    let mut d = xml.NewDecoder(bytes.NewBuffer(clone(data)))
+    let mut n = 0
+    let mut h = u64(14695981039346656037)
+    for {
+        let k, err = d.Next()
+        if err != error.No {
+            break
+        }
+        n++
+        if dump {
+            let mut s = ""
+            if k == xml.KindStart {
+                let nm = d.Name()
+                s = fmt.Sprintf("S%s|%s", nm.Space, nm.Local)
+                for i in 0..d.AttrLen() {
+                    let an = d.AttrName(i)
+                    s += fmt.Sprintf(" %s|%s=%s", an.Space, an.Local, text(d.AttrValue(i)))
+                }
+            } else if k == xml.KindEnd {
+                let nm = d.Name()
+                s = fmt.Sprintf("E%s|%s", nm.Space, nm.Local)
+            } else if k == xml.KindText {
+                s = "C" + text(d.Text())
+            } else if k == xml.KindComment {
+                s = "M" + text(d.Text())
+            } else {
+                s = "O"
+            }
+            for i in 0..len(s) {
+                h = wrapMul(h ^ u64(s[i]), 1099511628211)
+            }
+        }
+    }
+    return n, h
+}
+
+func main() {
+    let data = corpus(40000)
+    let args = os.Args()
+    if len(args) > 1 && args[1] == "-dump" {
+        let n, h = tokens(data, false, true)
+        let rn, rh = tokens(data, true, true)
+        fmt.Println("bytes", len(data), "tokens", n, h, "raw", rn, rh)
+        let nn, nh = next(data, true)
+        fmt.Println("next", nn, nh)
+        return
+    }
+    let mut t = time.Now()
+    let _n, _h = tokens(data, false, false)
+    report("xml_token", len(data), time.Since(t))
+    t = time.Now()
+    let _rn, _rh = tokens(data, true, false)
+    report("xml_rawtoken", len(data), time.Since(t))
+    t = time.Now()
+    let _nn, _nh = next(data, false)
+    report("xml_next", len(data), time.Since(t))
+    t = time.Now()
+    let mut c = Catalog{}
+    let err = xml.Unmarshal(data, mut c)
+    if err != error.No || len(c.Items) != 40000 {
+        fmt.Println("unmarshal failed:", err, len(c.Items))
+        os.Exit(1)
+    }
+    report("xml_unmarshal", len(data), time.Since(t))
+    t = time.Now()
+    let out, merr = xml.Marshal(c)
+    if merr != error.No {
+        fmt.Println("marshal failed:", merr)
+        os.Exit(1)
+    }
+    report("xml_marshal", len(out), time.Since(t))
+}

@@ -1,10 +1,10 @@
 #!/bin/sh
-# bench.sh [save]: run the benchmarks (bench/*: crypto, runtime, web, conns; the
+# bench.sh [save]: run the benchmarks (bench/*: crypto, runtime, web, conns, xml; the
 # compiler's build and check times; executable sizes), each BENCH_RUNS
 # times (default 3, the best kept), and compare with bench/baseline.txt:
 # a result worse by more than BENCH_TOLERANCE percent (default 5; three
 # times that for the noisy ones: HTTP throughput, parallel build times,
-# goroutine scheduling) is reported, exit status 1. "save" writes the baseline instead (run it on
+# goroutine scheduling, xml) is reported, exit status 1. "save" writes the baseline instead (run it on
 # an idle machine). Lines: name value unit higher|lower.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,11 +19,11 @@ raw=$T/raw
 : > "$raw"
 now() { date +%s.%N; }
 elapsed() { echo "$2 - $1" | bc; }
-for b in crypto runtime web conns; do
+for b in crypto runtime web conns xml; do
     "$HONK" build -o "$T/$b" "bench/$b"
 done
 for i in $(seq "$RUNS"); do
-    for b in crypto runtime web conns; do
+    for b in crypto runtime web conns xml; do
         "$T/$b" >> "$raw"
     done
     s=$(now); "$HONK" build -o "$T/honk_self" . ; e=$(now)
@@ -51,7 +51,7 @@ awk -v tol="$TOL" '
     { b = base[$1]; v = $2
       if (b == "" || b == 0) { printf "%-18s %12s %-6s (no baseline)\n", $1, v, $3; next }
       if ($4 == "higher") worse = (b - v) / b * 100; else worse = (v - b) / b * 100
-      t = tol; if ($1 ~ /^(http|build_|goroutines|chan)/) t = tol * 3
+      t = tol; if ($1 ~ /^(http|build_|goroutines|chan|xml_)/) t = tol * 3
       flag = worse > t ? "WORSE" : (worse < -t ? "better" : "")
       printf "%-18s %12s %-6s baseline %12s  %+6.1f%% %s\n", $1, v, $3, b, -worse, flag
       if (worse > t) bad = 1 }

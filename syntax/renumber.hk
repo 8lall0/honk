@@ -66,14 +66,16 @@ struct Named {
     Pos  Pos
     Name string
     Kind i64
-    X    i64 // a selector's: the expression before the dot (-1: not known)
-    Call i64 // a selector's: the call it is the function of, or -1
+    Mod  string // NType: the import name before the dot, or ""
+    X    i64    // a selector's: the expression before the dot (-1: not known)
+    Call i64    // a selector's: the call it is the function of, or -1
 }
 
 let (
     NUse = iota
     NSel
     NDef
+    NType // a type's name (Name; X: the import name before it, as Mod)
 )
 
 // Index is every name in f's functions, by node id and position (honk
@@ -83,6 +85,25 @@ func Index(f File) []Named {
     for i in 0..len(f.Funcs) {
         let mut fd = clone(f.Funcs[i])
         rnFunc(mut fd, mut r)
+    }
+    // the type names in declarations: fields, variants, defined types
+    for sd in f.Structs {
+        for fl in sd.Fields {
+            let mut t = clone(fl.Type)
+            rnType(mut t, mut r)
+        }
+    }
+    for ed in f.Enums {
+        for v in ed.Variants {
+            for ft in v.Fields {
+                let mut t = clone(ft)
+                rnType(mut t, mut r)
+            }
+        }
+    }
+    for td in f.Types {
+        let mut t = clone(td.Under)
+        rnType(mut t, mut r)
     }
     return take(mut r.idx)
 }
@@ -109,10 +130,24 @@ func simpleId(e Expr) i64 {
     }
 }
 
+// rnTypeName records a type's name written at pos (mod.Name: the name
+// after the import name and its dot).
+func rnTypeName(r mut renum, id i64, pos Pos, mod string, name string) {
+    if !r.keep {
+        return
+    }
+    let mut at = pos
+    if mod != "" {
+        at.Col += len(mod) + 1
+    }
+    rnNote(mut r, id, at, name, NType)
+    r.idx[len(r.idx) - 1].Mod = clone(mod)
+}
+
 // rnNote records a name in index mode.
 func rnNote(r mut renum, id i64, pos Pos, name string, kind i64) {
     if r.keep {
-        append(mut r.idx, Named{ Id: id, Pos: pos, Name: clone(name), Kind: kind, X: -1, Call: -1 })
+        append(mut r.idx, Named{ Id: id, Pos: pos, Name: clone(name), Kind: kind, Mod: "", X: -1, Call: -1 })
     }
 }
 
@@ -199,6 +234,7 @@ func rnType(t mut TypeExpr, r mut renum) {
     match t {
         TNamed(n) {
             rid(mut r, mut n.Id)
+            rnTypeName(mut r, n.Id, n.Pos, n.Mod, n.Name)
             if r.collect && n.Mod != "" {
                 r.names.set(n.Mod, true)
             }
@@ -486,11 +522,21 @@ func rnExpr(e mut Expr, r mut renum) {
         }
         EStructLit(x) {
             rid(mut r, mut x.Id)
+            if x.Type != "" {
+                rnTypeName(mut r, x.Id, x.Pos, x.Mod, x.Type)
+            }
             for let mut i = 0; i < len(x.Args); i++ {
                 rnType(mut x.Args[i], mut r)
             }
             for let mut i = 0; i < len(x.Fields); i++ {
                 rid(mut r, mut x.Fields[i].Id)
+                if x.Fields[i].Name != "" {
+                    // a field's name: of the literal's type (as a selector's of its value)
+                    rnNote(mut r, x.Fields[i].Id, x.Fields[i].Pos, x.Fields[i].Name, NSel)
+                    if r.keep {
+                        r.idx[len(r.idx) - 1].X = x.Id
+                    }
+                }
                 rnExpr(mut x.Fields[i].Value, mut r)
                 if x.Fields[i].HasKey {
                     rnExpr(mut x.Fields[i].Val, mut r)

@@ -1,0 +1,119 @@
+module xml
+
+import "bytes"
+import "fmt"
+import "strings"
+import "testing"
+
+// the workloads of bench/xml on a smaller catalog (~0.5 MB)
+
+struct benchItem {
+    ID    i64      `xml:"id,attr"`
+    Kind  string   `xml:"kind,attr"`
+    Price f64      `xml:"price,attr"`
+    Name  string   `xml:"name"`
+    Desc  string   `xml:"desc"`
+    Tags  []string `xml:"tags>tag"`
+    Body  string   `xml:"body"`
+}
+
+struct benchCatalog {
+    XMLName Name        `xml:"catalog"`
+    Items   []benchItem `xml:"item"`
+}
+
+func benchCorpus() []u8 {
+    let mut b = strings.Builder{}
+    b.WriteString("<?xml version=\"1.0\"?>\n<catalog xmlns:x=\"urn:x\">\n")
+    for i in 0..1000 {
+        b.WriteString(fmt.Sprintf("  <item id=\"%d\" x:kind=\"k%d\" price=\"%d.5\">\n", i, i % 7, i % 1000))
+        b.WriteString(fmt.Sprintf("    <name>Item %d &amp; co &lt;%d&gt;</name>\n", i, i % 13))
+        b.WriteString("    <desc><![CDATA[raw <text> & stuff]]></desc>\n")
+        b.WriteString("    <!-- a comment about the item -->\n")
+        b.WriteString(fmt.Sprintf("    <tags><tag>t%d</tag><tag>u%d</tag><tag>v</tag></tags>\n", i % 5, i % 11))
+        b.WriteString("    <body>Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod\n")
+        b.WriteString("      tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam,\n")
+        b.WriteString("      quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo.</body>\n")
+        b.WriteString("  </item>\n")
+    }
+    b.WriteString("</catalog>\n")
+    return []u8(b.String())
+}
+
+func benchTokens(b mut testing.B, raw bool) {
+    let data = benchCorpus()
+    b.SetBytes(len(data))
+    b.ResetTimer()
+    for _ in 0..b.N {
+        let mut d = NewDecoder(bytes.NewBuffer(clone(data)))
+        for {
+            let mut err error
+            if raw {
+                let _t, e = d.RawToken()
+                err = e
+            } else {
+                let _t, e = d.Token()
+                err = e
+            }
+            if err != error.No {
+                break
+            }
+        }
+    }
+}
+
+func BenchmarkToken(b mut testing.B) {
+    benchTokens(mut b, false)
+}
+
+func BenchmarkRawToken(b mut testing.B) {
+    benchTokens(mut b, true)
+}
+
+func BenchmarkNext(b mut testing.B) {
+    let data = benchCorpus()
+    b.SetBytes(len(data))
+    b.ResetTimer()
+    for _ in 0..b.N {
+        let mut d = NewDecoder(bytes.NewBuffer(clone(data)))
+        for {
+            let _k, err = d.Next()
+            if err != error.No {
+                break
+            }
+        }
+    }
+}
+
+func BenchmarkUnmarshal(b mut testing.B) {
+    let data = benchCorpus()
+    b.SetBytes(len(data))
+    b.ResetTimer()
+    for _ in 0..b.N {
+        let mut c = benchCatalog{}
+        let err = Unmarshal(data, mut c)
+        if err != error.No || len(c.Items) != 1000 {
+            b.Error("unmarshal:", err, len(c.Items))
+            return
+        }
+    }
+}
+
+func BenchmarkMarshal(b mut testing.B) {
+    let mut c = benchCatalog{}
+    let err = Unmarshal(benchCorpus(), mut c)
+    if err != error.No {
+        b.Error("unmarshal:", err)
+        return
+    }
+    let out0, _ = Marshal(c)
+    b.SetBytes(len(out0))
+    b.ResetTimer()
+    for _ in 0..b.N {
+        let _out, merr = Marshal(c)
+        if merr != error.No {
+            b.Error("marshal:", merr)
+            return
+        }
+    }
+}

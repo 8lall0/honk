@@ -35,7 +35,7 @@ step() { # step NAME CMD...: run, log, one line; the log's tail on failure
 
 lint_fmt() {
     local out
-    out=$(./honk fmt -l . 2>&1 | grep -v '^\./examples/errors/')
+    out=$(./honk fmt -l . 2>&1 | grep -v '^\./\(examples/errors\|editors\)/')
     [ -z "$out" ] && echo "formatted" && return 0
     echo "$out"; echo "fix: ./honk fmt -w <file>"; return 1
 }

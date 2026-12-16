@@ -406,7 +406,8 @@ func (c mut Checker) vstmt(p load.Program, s syntax.Stmt) {
             c.vif(p, x)
         }
         syntax.SFor(f) {
-            if f.IsRange {
+            // a range loop's expansion, or a loop with promoted fields made explicit
+            if f.IsRange || c.info.Ranges.has(f.Id) {
                 if c.info.Ranges.has(f.Id) {
                     let mut x, _ = c.info.Ranges.getClone(f.Id)
                     c.vstmt(p, x)

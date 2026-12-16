@@ -501,9 +501,12 @@ function activate(context) {
     context.subscriptions.push(vscode.languages.registerDocumentFormattingEditProvider('honk', {
         provideDocumentFormattingEdits: format,
     }));
-    context.subscriptions.push(vscode.languages.registerCompletionItemProvider('honk', {
-        provideCompletionItems: provideCompletion,
-    }, '.', '"'));
+    if (!config().get('lsp')) {
+        // the language server completes itself
+        context.subscriptions.push(vscode.languages.registerCompletionItemProvider('honk', {
+            provideCompletionItems: provideCompletion,
+        }, '.', '"'));
+    }
     context.subscriptions.push(vscode.languages.registerCodeLensProvider('honk', mainLens));
     context.subscriptions.push(vscode.tasks.registerTaskProvider('honk', taskProvider));
     if (config().get('lsp')) {

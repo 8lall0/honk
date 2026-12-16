@@ -15,7 +15,9 @@ struct LspEntry {
     Len   i64
     Def   syntax.Pos
     Hover string
-    Func  bool // what it names is a function or method
+    Func  bool   // what it names is a function or method
+    Name  string // the name as written
+    Key   string // its type's key (a named type's module.Name: completion after a dot), or ""
 }
 
 // LspFunc is a function's extent in its file: from its declaration to
@@ -35,12 +37,23 @@ struct LspSymbol {
     Detail string
 }
 
+// LspImpl: the type declared at Type satisfies the interface declared at
+// Iface.
+struct LspImpl {
+    Iface syntax.Pos
+    Type  syntax.Pos
+    Name  string
+}
+
 // LspIndex is every entry of the program's files, by file.
 struct LspIndex {
     entries []LspEntry
     byFile  map[i64][]i64
     syms    []LspSymbol
     funcs   []LspFunc
+    impls   []LspImpl // which named types satisfy which interfaces
+    Items   []SymItem // what completion offers (honk symbols' facts)
+    Main    string    // the module's path (its members are offered without a dot)
 }
 
 // LspIndex builds the index of p (checked by c).
@@ -50,8 +63,19 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
         for f in 0..len(p.Modules[m].Files) {
             let file = p.Modules[m].Files[f]
             for n in syntax.Index(file) {
-                let def, hover = c.lspTarget(p, n)
-                x.add(LspEntry{ Pos: n.Pos, Len: len(n.Name), Def: def, Hover: hover, Func: strings.HasPrefix(hover, "func ") })
+                let mut def = syntax.Pos{}
+                let mut hover = ""
+                if n.Kind == syntax.NType {
+                    let d1, h1 = c.typeTarget(p, m, file, n.Mod, n.Name)
+                    def = d1
+                    hover = h1
+                } else {
+                    let d2, h2 = c.lspTarget(p, n)
+                    def = d2
+                    hover = h2
+                }
+                x.add(LspEntry{ Pos: n.Pos, Len: len(n.Name), Def: def, Hover: hover, Func: strings.HasPrefix(hover, "func "), Name: clone(n.Name),
+                    Key: c.nameKey(n) })
             }
             let first = len(x.funcs)
             for fd in file.Funcs {
@@ -76,21 +100,98 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
                     }
                 }
             }
+            // declarations name themselves (for references and rename)
             for sd in file.Structs {
                 append(mut x.syms, LspSymbol{ Name: clone(sd.Name), Kind: 23, Pos: sd.Pos, Detail: "struct " + sd.Name })
+                x.add(LspEntry{ Pos: sd.NamePos, Len: len(sd.Name), Def: sd.Pos, Hover: "struct " + sd.Name, Name: clone(sd.Name) })
+                for fl in sd.Fields {
+                    let mut ft = ""
+                    if fl.Type is syntax.TNamed(tn) {
+                        ft = clone(tn.Name)
+                    }
+                    x.add(LspEntry{ Pos: fl.Pos, Len: len(fl.Name), Def: fl.Pos, Hover: fmt.Sprintf("%v.%v %v", sd.Name, fl.Name, ft), Name: clone(fl.Name) })
+                }
             }
             for ed in file.Enums {
                 append(mut x.syms, LspSymbol{ Name: clone(ed.Name), Kind: 10, Pos: ed.Pos, Detail: "enum " + ed.Name })
+                x.add(LspEntry{ Pos: ed.NamePos, Len: len(ed.Name), Def: ed.Pos, Hover: "enum " + ed.Name, Name: clone(ed.Name) })
             }
             for id in file.Interfaces {
                 append(mut x.syms, LspSymbol{ Name: clone(id.Name), Kind: 11, Pos: id.Pos, Detail: "interface " + id.Name })
+                x.add(LspEntry{ Pos: id.NamePos, Len: len(id.Name), Def: id.Pos, Hover: "interface " + id.Name, Name: clone(id.Name) })
+            }
+            for td in file.Types {
+                x.add(LspEntry{ Pos: td.NamePos, Len: len(td.Name), Def: td.Pos, Hover: "type " + td.Name, Name: clone(td.Name) })
             }
             for cd in file.Consts {
                 append(mut x.syms, LspSymbol{ Name: clone(cd.Name), Kind: 14, Pos: cd.Pos, Detail: "let " + cd.Name })
             }
         }
     }
+    // implementations: closed world, so every type that satisfies each
+    // interface (instances of one generic type once)
+    for i in 0..len(c.ts.named) {
+        if c.ts.named[i].Kind != NIface || c.ts.named[i].Mod < 0 || c.ts.named[i].T <= 0 {
+            continue
+        }
+        for k in 0..len(c.ts.named) {
+            let nk = c.ts.named[k]
+            if nk.Kind == NIface || nk.Mod < 0 || nk.T <= 0 || nk.Pos.File == 0 {
+                continue
+            }
+            if c.ts.implements(nk.T, c.ts.named[i].T) != "" {
+                continue
+            }
+            let mut dup = false
+            for im in x.impls {
+                if im.Iface == c.ts.named[i].Pos && im.Type == nk.Pos {
+                    dup = true
+                }
+            }
+            if !dup {
+                append(mut x.impls, LspImpl{ Iface: c.ts.named[i].Pos, Type: nk.Pos, Name: clone(nk.Name) })
+            }
+        }
+    }
+    x.Items = c.SymbolItems(p)
+    x.Main = clone(c.modPaths[p.Main])
     return x
+}
+
+// nameKey is the type key of what name n is (a variable, a field, a
+// call's result), for completion after a dot.
+func (c Checker) nameKey(n syntax.Named) string {
+    if c.info.Types.has(n.Id) {
+        let t, _ = c.info.Types.get(n.Id)
+        return c.typeKey(t)
+    }
+    if c.info.Defs.has(n.Id) {
+        let s, _ = c.info.Defs.get(n.Id)
+        return c.typeKey(c.syms[s].Type)
+    }
+    if c.info.Uses.has(n.Id) {
+        let s, _ = c.info.Uses.get(n.Id)
+        if c.syms[s].Kind == SymVar {
+            return c.typeKey(c.syms[s].Type)
+        }
+    }
+    return ""
+}
+
+// KeyOf is the type key of the name written name nearest above line in
+// file (the receiver of a completion after a dot), or "".
+func (x LspIndex) KeyOf(file i64, line i64, name string) string {
+    let ids, _ = x.byFile.getClone(file)
+    let mut best = -1
+    let mut key = ""
+    for i in ids {
+        let e = x.entries[i]
+        if e.Name == name && e.Key != "" && e.Pos.Line <= line && e.Pos.Line > best {
+            best = e.Pos.Line
+            key = clone(e.Key)
+        }
+    }
+    return key
 }
 
 func (x mut LspIndex) add(e own LspEntry) {
@@ -160,6 +261,18 @@ func (x LspIndex) CallsIn(f LspFunc) []LspEntry {
     return out
 }
 
+// Implementations is where the types satisfying the interface declared
+// at iface are declared, and their names.
+func (x LspIndex) Implementations(iface syntax.Pos) []LspImpl {
+    let mut out []LspImpl
+    for im in x.impls {
+        if im.Iface == iface {
+            append(mut out, clone(im))
+        }
+    }
+    return out
+}
+
 // Symbols is the declarations of file (all files: file 0) whose name
 // contains query (any: "").
 func (x LspIndex) Symbols(file i64, query string) []LspSymbol {
@@ -219,6 +332,52 @@ func (c Checker) lspTarget(p load.Program, n syntax.Named) (syntax.Pos, string) 
             return syntax.Pos{}, fmt.Sprintf("%v %v", n.Name, ftype)
         }
         else {
+        }
+    }
+    return syntax.Pos{}, ""
+}
+
+// typeTarget is where the type named name is declared, as written in file
+// of module m (mod: the import name before it, or ""), and a hover text;
+// a built-in type has none.
+func (c Checker) typeTarget(p load.Program, m i64, file syntax.File, mod string, name string) (syntax.Pos, string) {
+    let mut tm = m
+    if mod != "" {
+        tm = -1
+        for imp in file.Imports {
+            let parts = strings.Split(imp.Path, "/")
+            if imp.Alias == mod || imp.Alias == "" && parts[len(parts) - 1] == mod {
+                for k in 0..len(p.Modules) {
+                    if p.Modules[k].Path == imp.Path || "std/" + p.Modules[k].Path == imp.Path || p.Modules[k].Path == "std/" + imp.Path {
+                        tm = k
+                    }
+                }
+            }
+        }
+        if tm < 0 {
+            return syntax.Pos{}, ""
+        }
+    }
+    for f in p.Modules[tm].Files {
+        for sd in f.Structs {
+            if sd.Name == name {
+                return sd.Pos, "struct " + name
+            }
+        }
+        for ed in f.Enums {
+            if ed.Name == name {
+                return ed.Pos, "enum " + name
+            }
+        }
+        for id in f.Interfaces {
+            if id.Name == name {
+                return id.Pos, "interface " + name
+            }
+        }
+        for td in f.Types {
+            if td.Name == name {
+                return td.Pos, "type " + name
+            }
         }
     }
     return syntax.Pos{}, ""

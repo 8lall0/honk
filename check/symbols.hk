@@ -22,6 +22,22 @@ import "fmt"
 import "load"
 import "strings"
 
+// SymItem is one fact honk symbols prints (and honk lsp completes from):
+// Kind "member" (A the module path, What its kind), "field" or "method" (A
+// the type key), "import" (A the file, Detail the module path), "local"
+// (A the file, Key its type's key, Line..End its approximate scope).
+struct SymItem {
+    Kind   string
+    A      string
+    What   string
+    Name   string
+    Detail string
+    Key    string
+    File   i64 // a local's or import's file index
+    Line   i64
+    End    i64
+}
+
 func (c mut Checker) Symbols(p load.Program) string {
     let mut sb = strings.Builder{}
     let main = p.Main
@@ -29,6 +45,30 @@ func (c mut Checker) Symbols(p load.Program) string {
     for m in 0..len(p.Modules) {
         sb.WriteString(fmt.Sprintf("mod\t%v\t%v\n", c.modPaths[m], p.Modules[m].Name))
     }
+    for it in c.SymbolItems(p) {
+        match it.Kind {
+            "member" {
+                sb.WriteString(fmt.Sprintf("member\t%v\t%v\t%v\t%v\n", it.A, it.What, it.Name, it.Detail))
+            }
+            "import" {
+                sb.WriteString(fmt.Sprintf("import\t%v\t%v\t%v\n", it.A, it.Name, it.Detail))
+            }
+            "local" {
+                sb.WriteString(fmt.Sprintf("local\t%v\t%v\t%v\t%v\t%v\t%v\n", it.A, it.Name, it.Detail, it.Key, it.Line, it.End))
+            }
+            else {
+                sb.WriteString(fmt.Sprintf("%v\t%v\t%v\t%v\n", it.Kind, it.A, it.Name, it.Detail))
+            }
+        }
+    }
+    return sb.String()
+}
+
+// SymbolItems is what the checker knows about p's main module, for
+// editors (Symbols' lines, honk lsp's completion).
+func (c Checker) SymbolItems(p load.Program) []SymItem {
+    let mut out []SymItem
+    let main = p.Main
     // top-level declarations
     for let mut s = 0; s < len(c.syms); s++ {
         let k = c.syms[s].Kind
@@ -56,7 +96,7 @@ func (c mut Checker) Symbols(p load.Program) string {
             kind = "variant"
             detail = c.typeText(c.syms[s].Type)
         }
-        sb.WriteString(fmt.Sprintf("member\t%v\t%v\t%v\t%v\n", c.modPaths[mod], kind, c.syms[s].Name, detail))
+        append(mut out, SymItem{ Kind: "member", A: clone(c.modPaths[mod]), What: kind, Name: clone(c.syms[s].Name), Detail: detail })
     }
     // fields and methods of named types
     for let mut n = 0; n < len(c.ts.named); n++ {
@@ -69,7 +109,7 @@ func (c mut Checker) Symbols(p load.Program) string {
         for let mut i = 0; i < len(c.ts.named[n].FieldNames); i++ {
             let name = c.ts.named[n].FieldNames[i]
             if local || exported(name) {
-                sb.WriteString(fmt.Sprintf("field\t%v\t%v\t%v\n", key, name, c.typeText(c.ts.named[n].Fields[i])))
+                append(mut out, SymItem{ Kind: "field", A: clone(key), Name: clone(name), Detail: c.typeText(c.ts.named[n].Fields[i]) })
             }
         }
         let names = c.ts.named[n].MSigs.keys()
@@ -78,17 +118,18 @@ func (c mut Checker) Symbols(p load.Program) string {
                 continue
             }
             let sig, _ = c.ts.named[n].MSigs.get(names[i])
-            sb.WriteString(fmt.Sprintf("method\t%v\t%v\t%v\n", key, names[i], c.ts.funcString(sig, 1)))
+            append(mut out, SymItem{ Kind: "method", A: clone(key), Name: clone(names[i]), Detail: c.ts.funcString(sig, 1) })
         }
         let inames = c.ts.named[n].IMSigs.keys()
         for i in 0..len(inames) {
             let sig, _ = c.ts.named[n].IMSigs.get(inames[i])
-            sb.WriteString(fmt.Sprintf("method\t%v\t%v\t%v\n", key, inames[i], c.ts.funcString(sig, 1)))
+            append(mut out, SymItem{ Kind: "method", A: clone(key), Name: clone(inames[i]), Detail: c.ts.funcString(sig, 1) })
         }
     }
     // the imports and variables of the module's files
     for let mut f = 0; f < len(p.Modules[main].Files); f++ {
         let file = p.Modules[main].Files[f].Path
+        let fidx = p.Modules[main].Files[f].ModulePos.File
         for let mut i = 0; i < len(p.Modules[main].Files[f].Imports); i++ {
             let path = p.Modules[main].Files[f].Imports[i].Path
             let mut name = p.Modules[main].Files[f].Imports[i].Alias
@@ -100,7 +141,7 @@ func (c mut Checker) Symbols(p load.Program) string {
             if !c.byPath.has(modPath) {
                 modPath = "std/" + path
             }
-            sb.WriteString(fmt.Sprintf("import\t%v\t%v\t%v\n", file, name, modPath))
+            append(mut out, SymItem{ Kind: "import", A: clone(file), Name: name, Detail: modPath, File: fidx })
         }
     }
     let starts = c.declStarts(p)
@@ -121,9 +162,9 @@ func (c mut Checker) Symbols(p load.Program) string {
             }
         }
         let t = c.syms[s].Type
-        sb.WriteString(fmt.Sprintf("local\t%v\t%v\t%v\t%v\t%v\t%v\n", c.fileNames[fi], c.syms[s].Name, c.typeText(t), c.typeKey(t), line, end))
+        append(mut out, SymItem{ Kind: "local", A: clone(c.fileNames[fi]), Name: clone(c.syms[s].Name), Detail: c.typeText(t), Key: c.typeKey(t), File: fi, Line: line, End: end })
     }
-    return sb.String()
+    return out
 }
 
 func (c Checker) typeText(t i64) string {

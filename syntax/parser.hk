@@ -211,9 +211,9 @@ func (ps mut parser) file() File {
             // type Name Int (type is a word only here)
             let p = ps.pos()
             ps.advance()
-            let name, _ = ps.expectIdent()
+            let name, np = ps.expectIdent()
             let under = ps.typeExpr()
-            append(mut f.Types, TypeDecl{ Id: ps.id(), Pos: p, Name: name, Under: under })
+            append(mut f.Types, TypeDecl{ Id: ps.id(), Pos: p, NamePos: np, Name: name, Under: under })
         } else if ps.isKw("import") {
             ps.fail(ps.pos(), "imports must come right after the module line")
         } else {
@@ -420,8 +420,8 @@ func (ps mut parser) results() []TypeExpr {
 
 func (ps mut parser) structDecl() StructDecl {
     let p = ps.expectKw("struct")
-    let name, _ = ps.expectIdent()
-    let mut sd = StructDecl{ Id: ps.id(), Pos: p, Name: name }
+    let name, np = ps.expectIdent()
+    let mut sd = StructDecl{ Id: ps.id(), Pos: p, NamePos: np, Name: name }
     if ps.isOp("[") {
         sd.TypeParams = ps.typeParams()
     }
@@ -506,8 +506,8 @@ func (ps parser) embeddedName() string {
 
 func (ps mut parser) enumDecl() EnumDecl {
     let p = ps.expectKw("enum")
-    let name, _ = ps.expectIdent()
-    let mut ed = EnumDecl{ Id: ps.id(), Pos: p, Name: name }
+    let name, np = ps.expectIdent()
+    let mut ed = EnumDecl{ Id: ps.id(), Pos: p, NamePos: np, Name: name }
     if ps.isOp("[") {
         ed.TypeParams = ps.typeParams()
     }
@@ -543,8 +543,8 @@ func (ps mut parser) enumDecl() EnumDecl {
 // interfaceDecl parses interface Name { [mut|own] M(params) results  or  Embedded }.
 func (ps mut parser) interfaceDecl() InterfaceDecl {
     let kw = ps.expectKw("interface")
-    let name, _ = ps.expectIdent()
-    let mut id = InterfaceDecl{ Id: ps.id(), Pos: kw, Name: name }
+    let name, np = ps.expectIdent()
+    let mut id = InterfaceDecl{ Id: ps.id(), Pos: kw, NamePos: np, Name: name }
     ps.expectOp("{")
     ps.skipSemis()
     for ps.until("}") {

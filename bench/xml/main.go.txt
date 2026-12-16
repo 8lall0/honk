@@ -1,0 +1,86 @@
+// The Go twin of main.hk (the reference): copy to main.go, then go run main.go.
+package main
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+type Item struct {
+	ID    int64    `xml:"id,attr"`
+	Kind  string   `xml:"kind,attr"`
+	Price float64  `xml:"price,attr"`
+	Name  string   `xml:"name"`
+	Desc  string   `xml:"desc"`
+	Tags  []string `xml:"tags>tag"`
+	Body  string   `xml:"body"`
+}
+
+type Catalog struct {
+	XMLName xml.Name `xml:"catalog"`
+	Items   []Item   `xml:"item"`
+}
+
+func corpus(n int) []byte {
+	var b strings.Builder
+	b.WriteString("<?xml version=\"1.0\"?>\n<catalog xmlns:x=\"urn:x\">\n")
+	for i := 0; i < n; i++ {
+		b.WriteString(fmt.Sprintf("  <item id=\"%d\" x:kind=\"k%d\" price=\"%d.5\">\n", i, i%7, i%1000))
+		b.WriteString(fmt.Sprintf("    <name>Item %d &amp; co &lt;%d&gt;</name>\n", i, i%13))
+		b.WriteString("    <desc><![CDATA[raw <text> & stuff]]></desc>\n")
+		b.WriteString("    <!-- a comment about the item -->\n")
+		b.WriteString(fmt.Sprintf("    <tags><tag>t%d</tag><tag>u%d</tag><tag>v</tag></tags>\n", i%5, i%11))
+		b.WriteString("    <body>Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod\n")
+		b.WriteString("      tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam,\n")
+		b.WriteString("      quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo.</body>\n")
+		b.WriteString("  </item>\n")
+	}
+	b.WriteString("</catalog>\n")
+	return []byte(b.String())
+}
+
+func report(name string, n int, d time.Duration) {
+	fmt.Printf("%s %.1f MB/s higher\n", name, float64(n)/1e6/d.Seconds())
+}
+
+func tokens(data []byte, raw bool) {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		var err error
+		if raw {
+			_, err = d.RawToken()
+		} else {
+			_, err = d.Token()
+		}
+		if err != nil {
+			break
+		}
+	}
+}
+
+func main() {
+	data := corpus(40000)
+	t := time.Now()
+	tokens(data, false)
+	report("xml_token", len(data), time.Since(t))
+	t = time.Now()
+	tokens(data, true)
+	report("xml_rawtoken", len(data), time.Since(t))
+	t = time.Now()
+	var c Catalog
+	if err := xml.Unmarshal(data, &c); err != nil || len(c.Items) != 40000 {
+		fmt.Println("unmarshal failed:", err)
+		os.Exit(1)
+	}
+	report("xml_unmarshal", len(data), time.Since(t))
+	t = time.Now()
+	out, err := xml.Marshal(c)
+	if err != nil {
+		os.Exit(1)
+	}
+	report("xml_marshal", len(out), time.Since(t))
+}

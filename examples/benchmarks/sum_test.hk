@@ -1,0 +1,31 @@
+module benchmarks
+
+import "testing"
+
+func TestSum(t mut testing.T) {
+    if Sum([]i64{1, 2, 3}) != 6 {
+        t.Error("want 6")
+    }
+}
+
+func BenchmarkSum(b mut testing.B) {
+    let mut xs []i64
+    for i in 0..1000 {
+        append(mut xs, i)
+    }
+    b.SetBytes(8000)
+    b.ResetTimer()
+    for _ in 0..b.N {
+        if Sum(xs) != 499500 {
+            b.Error("wrong sum")
+        }
+    }
+}
+
+// a failing benchmark is reported as a failing test
+func BenchmarkFails(b mut testing.B) {
+    b.StopTimer()
+    b.StartTimer()
+    b.Log("N is", b.N)
+    b.Error("this benchmark fails")
+}

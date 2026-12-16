@@ -727,15 +727,25 @@ func marshalStructElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, t
         }
         start.Name.Local = s
     }
-    // attributes first
+    // each tag parsed once (fieldOf is not cheap)
+    let mut infos []fieldInfo
+    let mut ierrs []string
     for name, f in reflect.Fields(v, "xml") {
+        let x, err = fieldOf(reflect.Tag(f, "xml"), name, tname)
+        append(mut infos, x)
+        append(mut ierrs, err)
+    }
+    // attributes first
+    let mut fx = -1 // the field's index in infos
+    for name, f in reflect.Fields(v, "xml") {
+        fx++
         if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let x, err = fieldOf(reflect.Tag(f, "xml"), name, tname)
-        if err != "" {
-            return error(clone(err))
+        if ierrs[fx] != "" {
+            return error(clone(ierrs[fx]))
         }
+        let x = infos[fx]
         if x.flags & fAttr == 0 {
             continue
         }
@@ -750,14 +760,16 @@ func marshalStructElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, t
     let ?serr = e.writeStart(start)
     // then the content
     let mut stack []string
+    fx = -1
     for name, f in reflect.Fields(v, "xml") {
+        fx++
         if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let x, err = fieldOf(reflect.Tag(f, "xml"), name, tname)
-        if err != "" {
-            return error(clone(err))
+        if ierrs[fx] != "" {
+            return error(clone(ierrs[fx]))
         }
+        let x = infos[fx]
         if x.flags & fAttr != 0 {
             continue
         }

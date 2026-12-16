@@ -1,0 +1,56 @@
+// encoding/xml's Decoder.Next: tokens read without allocating them, their
+// parts lent until the next call (libxml2's xmlTextReader).
+module main
+
+import "bytes"
+import "encoding/xml"
+import "fmt"
+
+func text(b []u8) string {
+    let t, _ = string(clone(b))
+    return t
+}
+
+func dump(doc string) {
+    let mut d = xml.NewDecoder(bytes.NewBufferString(doc))
+    for {
+        let k, err = d.Next()
+        if err != error.No {
+            fmt.Println("err:", err)
+            return
+        }
+        match k {
+            xml.KindStart {
+                let n = d.Name()
+                let mut line = fmt.Sprintf("start %s:%s", n.Space, n.Local)
+                for i in 0..d.AttrLen() {
+                    let a = d.AttrName(i)
+                    line += fmt.Sprintf(" %s:%s=%q", a.Space, a.Local, text(d.AttrValue(i)))
+                }
+                fmt.Println(line)
+            }
+            xml.KindEnd {
+                fmt.Println("end", d.Name().Local)
+            }
+            xml.KindText {
+                fmt.Printf("text %q\n", text(d.Text()))
+            }
+            xml.KindComment {
+                fmt.Printf("comment %q\n", text(d.Text()))
+            }
+            xml.KindProcInst {
+                fmt.Printf("procinst %s %q\n", d.Name().Local, text(d.Text()))
+            }
+            else {
+                fmt.Printf("directive %q\n", text(d.Text()))
+            }
+        }
+    }
+}
+
+func main() {
+    dump(`<?xml version="1.0"?><!DOCTYPE note><a xmlns:x="urn:x" x:k="v&amp;w" n='1'><b/>t &lt; u<![CDATA[<raw>]]><!-- c --></a>`)
+    dump(`<a><b></a>`)
+    dump(`<a>open`)
+    dump(`</a>`)
+}

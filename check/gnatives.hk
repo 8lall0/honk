@@ -454,6 +454,9 @@ define private void @honk_overflow(i64 %pc, ptr %buf, i64 %n) noreturn {
         // DWARF stays outside macOS executables: no trace
         open = "  %f = select i1 true, ptr null, ptr null\n"
     }
+    if g.traceProfile != "" {
+        append(mut decl, g.profIR())
+    }
     return decl + `@.tr.self = private unnamed_addr constant [15 x i8] c"/proc/self/exe\00"
 @.tr.rb = private unnamed_addr constant [3 x i8] c"rb\00"
 declare ptr @fopen(ptr, ptr)
@@ -542,6 +545,148 @@ end:
   call void @honk_panic_more()
   call void @honk_sys_exit(i32 2)
   unreachable
+}
+`
+}
+
+// profIR is the CPU profiler (Linux), on when HONK_CPUPROFILE names a
+// file: ITIMER_PROF sends SIGPROF every 10 ms of the process's CPU time;
+// the handler records the interrupted thread's stack (backtrace, primed
+// at start: its first call loads libgcc) into a buffer of 4M words,
+// reserved by an atomic add, the record's length stored last; at exit
+// (atexit: main's return, os.Exit, panics) std/internal/trace's Profile
+// symbolizes the records and the report goes to the file, the folded
+// stacks to file.folded.
+// shortcut: a SIGPROF landing on a thread blocked in a syscall that SA_RESTART does not restart (epoll_wait, poll, nanosleep) makes it return EINTR, which the runtime does not retry; the kernel signals the running thread, so this is rare. Retry EINTR if it shows up.
+func (g Gen) profIR() string {
+    return `declare ptr @secure_getenv(ptr)
+declare i32 @setitimer(i32, ptr, ptr)
+declare i32 @atexit(ptr)
+declare i64 @fwrite(ptr, i64, i64, ptr)
+@.pf.env = private unnamed_addr constant [16 x i8] c"HONK_CPUPROFILE\00"
+@.pf.wb = private unnamed_addr constant [3 x i8] c"wb\00"
+@.pf.ext = private unnamed_addr constant [8 x i8] c".folded\00"
+@.pf.err = private unnamed_addr constant [44 x i8] c"honk: cannot write the HONK_CPUPROFILE file\0A"
+@honk_prof_buf = internal global ptr null
+@honk_prof_len = internal global i64 0
+@honk_prof_drop = internal global i64 0
+@honk_prof_path = internal global ptr null
+
+define private void @honk_prof_init() {
+entry:
+  %p = call ptr @secure_getenv(ptr @.pf.env)
+  %none = icmp eq ptr %p, null
+  br i1 %none, label %done, label %chk
+chk:
+  %c0 = load i8, ptr %p
+  %empty = icmp eq i8 %c0, 0
+  br i1 %empty, label %done, label %go
+go:
+  store ptr %p, ptr @honk_prof_path
+  %buf = call ptr @honk_sys_calloc(i64 4194304, i64 8)
+  store ptr %buf, ptr @honk_prof_buf
+  %pr = alloca [4 x ptr], align 8
+  %pn = call i32 @backtrace(ptr %pr, i32 4)
+  %a = call i32 @atexit(ptr @honk_prof_end)
+  %sa = alloca [152 x i8], align 8
+  store [152 x i8] zeroinitializer, ptr %sa
+  store ptr @honk_on_prof, ptr %sa
+  %fp = getelementptr i8, ptr %sa, i64 136
+  store i32 402653188, ptr %fp ; SA_SIGINFO | SA_ONSTACK | SA_RESTART
+  %s = call i32 @sigaction(i32 27, ptr %sa, ptr null)
+  %it = alloca [4 x i64], align 8
+  store [4 x i64] [i64 0, i64 10000, i64 0, i64 10000], ptr %it
+  %t = call i32 @setitimer(i32 2, ptr %it, ptr null)
+  br label %done
+done:
+  ret void
+}
+
+; a record: [n, the interrupted pc, n-1 return addresses]
+define private void @honk_on_prof(i32 %sig, ptr %info, ptr %ctx) {
+entry:
+  %buf = alloca [66 x ptr], align 8
+  %n32 = call i32 @backtrace(ptr %buf, i32 66)
+  %n = sext i32 %n32 to i64
+  %few = icmp sle i64 %n, 2
+  br i1 %few, label %out, label %rec
+rec:
+  ; frames 0 and 1: this handler and the signal trampoline
+  %m = sub i64 %n, 2
+  %need = add i64 %m, 1
+  %at = atomicrmw add ptr @honk_prof_len, i64 %need monotonic
+  %end = add i64 %at, %need
+  %fits = icmp ult i64 %end, 4194304
+  br i1 %fits, label %copy, label %drop
+copy:
+  %base = load ptr, ptr @honk_prof_buf
+  %src = getelementptr ptr, ptr %buf, i64 2
+  %hd = getelementptr i64, ptr %base, i64 %at
+  %dst = getelementptr i64, ptr %hd, i64 1
+  %bytes = mul i64 %m, 8
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %src, i64 %bytes, i1 false)
+  store atomic i64 %m, ptr %hd release, align 8
+  br label %out
+drop:
+  %d = atomicrmw add ptr @honk_prof_drop, i64 1 monotonic
+  br label %out
+out:
+  ret void
+}
+
+define private void @honk_prof_end() {
+  %it = alloca [4 x i64], align 8
+  store [4 x i64] zeroinitializer, ptr %it
+  %t = call i32 @setitimer(i32 2, ptr %it, ptr null)
+  %ign = call ptr @signal(i32 27, ptr inttoptr (i64 1 to ptr))
+  %len = load atomic i64, ptr @honk_prof_len acquire, align 8
+  %cap = call i64 @llvm.umin.i64(i64 %len, i64 4194304)
+  %base = load ptr, ptr @honk_prof_buf
+  %sl0 = insertvalue %slice undef, ptr %base, 0
+  %sl1 = insertvalue %slice %sl0, i64 %cap, 1
+  %sl2 = insertvalue %slice %sl1, i64 %cap, 2
+  %slp = alloca %slice
+  store %slice %sl2, ptr %slp
+  %exe = alloca %slice
+  call void @honk_read_self(ptr %exe)
+  %anchor = ptrtoint ptr @main to i64
+  %drop = load i64, ptr @honk_prof_drop
+  %rep = alloca %slice
+  store %slice zeroinitializer, ptr %rep
+  %fol = alloca %slice
+  store %slice zeroinitializer, ptr %fol
+  ; as the drops of an unwinding: no stop point ends it (atexit runs
+  ; after main's honk_shutdown, or in a goroutine that panicked)
+  call void @honk_unwind(i64 1)
+  call void ` + g.traceProfile + `(ptr %slp, i64 %anchor, ptr %exe, i64 %drop, ptr %rep, ptr %fol)
+  call void @honk_unwind(i64 -1)
+  %path = load ptr, ptr @honk_prof_path
+  call void @honk_prof_write(ptr %path, ptr %rep)
+  %pl = call i64 @strlen(ptr %path)
+  %sz = add i64 %pl, 8
+  %fp = call ptr @honk_sys_calloc(i64 %sz, i64 1)
+  call void @llvm.memcpy.p0.p0.i64(ptr %fp, ptr %path, i64 %pl, i1 false)
+  %e = getelementptr i8, ptr %fp, i64 %pl
+  call void @llvm.memcpy.p0.p0.i64(ptr %e, ptr @.pf.ext, i64 8, i1 false)
+  call void @honk_prof_write(ptr %fp, ptr %fol)
+  ret void
+}
+
+define private void @honk_prof_write(ptr %path, ptr %s) {
+entry:
+  %f = call ptr @fopen(ptr %path, ptr @.pf.wb)
+  %none = icmp eq ptr %f, null
+  br i1 %none, label %bad, label %ok
+ok:
+  %sl = load %slice, ptr %s
+  %p = extractvalue %slice %sl, 0
+  %n = extractvalue %slice %sl, 1
+  %w = call i64 @fwrite(ptr %p, i64 1, i64 %n, ptr %f)
+  %c = call i32 @fclose(ptr %f)
+  ret void
+bad:
+  call void @honk_sys_write(i32 2, ptr @.pf.err, i64 44)
+  ret void
 }
 `
 }

@@ -457,6 +457,13 @@ func noTimes(s string) string {
             if k > 0 && isSeconds(clone(l[k + 2:len(l) - 1])) {
                 l = clone(l[0:k]) + " (0.00s)"
             }
+        } else if strings.HasPrefix(l, "Benchmark") && strings.Contains(l, " ns/op") {
+            // name and N stay (-benchtime Nx), the times go
+            let f = strings.Fields(l)
+            l = f[0] + " " + f[1] + " # ns/op"
+            if strings.HasSuffix(l, "MB/s") || len(f) > 4 {
+                l += " # MB/s"
+            }
         } else if strings.HasPrefix(l, "ok  \t") || strings.HasPrefix(l, "FAIL\t") {
             let k = strings.LastIndex(l, "\t")
             if k > 4 && isSeconds(clone(l[k + 1:len(l)])) {

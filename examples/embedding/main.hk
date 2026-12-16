@@ -101,6 +101,16 @@ struct User {
     Kind string `json:"kind"`
 }
 
+// a promoted field in a loop's condition, through a mut parameter
+func drain(s mut Server) i64 {
+    let mut n = 0
+    for len(s.lines) > 0 && s.prefix != "" {
+        truncate(mut s.lines, len(s.lines) - 1)
+        n++
+    }
+    return n
+}
+
 func main() {
     let mut s = Server{ Logger: Logger{ prefix: "[srv] " }, addr: ":80" }
     s.Log("start")
@@ -145,4 +155,5 @@ func main() {
     let mut v User
     let err2 = json.Unmarshal([]u8(`{"id":9,"kind":"k","name":"bo","meta":{"Note":"x"}}`), mut v)
     fmt.Println(err2, v.ID, v.Base.Kind, v.Kind, v.Name, v.Note)
+    fmt.Println("drained", drain(mut s), len(s.lines))
 }

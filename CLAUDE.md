@@ -24,8 +24,10 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk check examples/modules  # type-check + ownership-check only (with the module's _test.hk files)
 ./honk test [-run x] [-v] examples/testing   # a module's tests (dir/... for every module below with tests)
 ./honk test -fuzz FuzzX [-fuzztime 30s] dir   # libFuzzer + ASan; a failing input lands in dir/testdata/fuzz/FuzzX
+./honk test -bench . [-benchtime 1s|Nx] [-count n] dir   # BenchmarkXxx(b mut testing.B) after the tests: ns/op, MB/s
 ./honk build -sanitize address -o app dir     # AddressSanitizer (also run/test; Linux); leaks checked when main returns
 ASAN_OPTIONS=detect_leaks=1 ./honk run tests -sanitize address   # the examples under ASan + LSan (a nosanitize file skips one)
+./honk run -cpuprofile cpu.txt dir   # CPU profile (Linux): top report + cpu.txt.folded (also honk test; any program: HONK_CPUPROFILE=f)
 scripts/fuzz.sh [secs] [jobs] [filter]   # every FuzzXxx under fuzz/ (failures saved in fuzz/*/testdata/fuzz)
 python3 scripts/diffexec.py ./honk [n]   # random programs (progen.py) x 6 builds must agree
 python3 scripts/interpdiff.py ./honk [n] [seed] [size]   # random programs vs the Lean reference interpreter (FLAGS=-noopt...)
@@ -291,7 +293,7 @@ isolation, streaming bodies.
 | --- | --- |
 | `honk.mod`, `main.hk`, `help.hk`, `test.hk` | the `honk` command: build, run (build to temp + exec), check (any module: `load.LoadModule`), test (`load.LoadTest`), fmt, help texts, dumps |
 | `syntax/format.hk` | the formatter (token-based, comments via `LexComments`; keeps line breaks, re-indents, normalizes spacing, aligns struct fields and trailing comments; refuses unless the output lexes to the same tokens) |
-| `lsp/` | `honk lsp`: JSON-RPC over stdio, a module checked on open/save (and on a change equal to the file on disk), answers from the checker's index (check/lsp.hk: `LspIndex`, built from `syntax.Index`, renumber.hk's walk in index mode); sessions tested as examples with an `lsp` file (examples/lsp_*) |
+| `lsp/` | `honk lsp`: JSON-RPC over stdio, a module checked on open/save/change (unsaved buffers through `load.LoadModuleOverlay`), diagnostics, definition, references, hover, symbols, call hierarchy, completion, rename, implementations, answers from the checker's index (check/lsp.hk: `LspIndex`, built from `syntax.Index`, renumber.hk's walk in index mode); sessions tested as examples with an `lsp` file (examples/lsp_*) |
 | `check/symbols.hk` | `honk symbols`: modules, members, fields, methods, imports and locals (with type keys and approximate scope lines) as tab-separated lines; plus `stdmod` lines from `load.StdModules` |
 | `editors/zed/` | Zed extension: a Tree-sitter grammar (`grammar/grammar.js`; declarations parsed, bodies a permissive token sequence; `src/parser.c` generated with tree-sitter-cli and committed), highlights/brackets/outline/indents queries, and a Rust crate (zed_extension_api 0.7) starting `honk lsp` (PATH or lsp.honk.binary.path); install steps in its README |
 | `editors/vscode/` | VS Code extension (plain JS, no build; `npm install` then `npx @vscode/vsce package`): TextMate grammar, the `honk lsp` client (vscode-languageclient: diagnostics, definition, references, hover, symbols, call hierarchy; `honk.lsp` off: diagnostics from `honk check` on open/save; `honk.path` `./honk` is the workspace's), completion from `honk symbols` (member chains, modules, imports) plus a scan of unsaved text, formatting via `honk fmt` on stdin, Run (title button, lens on func main, Ctrl+F5; `& "path"` in PowerShell terminals), tasks + `` problem matcher |
@@ -391,8 +393,10 @@ private state. The checker never holds the AST: every method takes
   - compress/flate: compression 3-6x slower than Go's (no deflatefast
     level 1, no matcher specialisation); no zlib preset dictionaries;
     gzip Header.Comment/Name only Latin-1 (as Go).
-  - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
-    t.Parallel; subtests do not take -test.run patterns with /.
+  - testing: no t.Setenv, no t.Parallel; subtests do not take
+    -test.run patterns with /; benchmarks: no b.Run (sub-benchmarks), no
+    -benchmem/ReportAllocs, -bench matches a substring (not a regexp),
+    results print when the module's run ends.
   - Write sets: the summary passes add ~50% to honk check of the
     compiler (1.04 s → 1.58 s; a worklist was slower); no HONK_REDUNDANT
     listing of the clones they free.
@@ -412,6 +416,10 @@ private state. The checker never holds the AST: every method takes
     borrowing call's result, and a borrowing call whose source is another
     borrowing call's result.
   - fmt: no %p, %[n].
+  - CPU profiler: Linux only; process-wide ITIMER_PROF (a SIGPROF on a
+    thread blocked in epoll_wait/poll/nanosleep returns EINTR, which the
+    runtime does not retry); frames without DWARF (libc, runtime helpers)
+    are left out, their time is the caller's; no pprof protobuf output.
   - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
   - std still missing: bytes (Split/Join/Trim/Fields; Buffer
     WriteByte/ReadString/Truncate), io.MultiWriter/TeeReader/Pipe,

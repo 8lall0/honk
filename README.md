@@ -92,7 +92,7 @@ mirrors Go's packages where Honk can express them; see `examples/stdlib`.
 ```
 os        Args, Getenv, Exit, Stdin/Stdout/Stderr, Open, Create, File.Read/Write/Seek/Close, ReadFile, WriteFile, Remove, Rename, Chmod, MkdirAll, Stat, ReadDir, Environ, GOOS, GOARCH
 io        Reader, Writer, Closer, ReadWriter, ...; Copy, ReadAll, WriteString; EOF
-fmt       Println, Printf("{} items", n), Sprint, Sprintf, Errorf, Fprintln(mut w, ...), Stringer
+fmt       Println, Printf("%d items", n), Sprint, Sprintf, Errorf, Fprintln(mut w, ...), Stringer
 bufio     Scanner (lines or words) over any io.Reader, Writer over any io.Writer
 strings   Contains, Index, Split, Fields, Join, Trim*, Replace, ToUpper, Builder, Reader, ...
 bytes     Buffer (a Reader and a Writer), Equal, Index, Contains
@@ -100,7 +100,8 @@ strconv   Atoi, Itoa, ParseInt, ParseFloat, FormatFloat, ParseBool, Quote
 math      Pi, MaxInt..., Sqrt, Pow, Floor, Sin, Inf, NaN, ...
 time      Now, Since, Sleep, Unix, Time.Format, Second/Millisecond/...
 unicode   IsLetter, IsDigit, IsSpace, ToUpper, ...
-sort      Slice, SliceFunc, SliceStable(Func), SliceIsSorted(Func), BinarySearch (generic); Ints, Strings, Floats, *Func, SearchInts
+slices    Sort, SortFunc, SortStableFunc, IsSorted, BinarySearch, Contains, Index, Equal, Reverse, Max, Min (generic)
+sort      Ints, Strings, Floats, *Func, SearchInts
 path      Join, Base, Dir, Ext, Clean, Split
 errors    New, Is
 thread    Pool: NewPool(n), New(), Default(); p.Go(f(args)), Size, Resize
@@ -128,8 +129,7 @@ with `error("...")` (`io.EOF`, `os.ErrNotExist`, or your own), and
 `errors.Is(err, os.ErrNotExist)` sees through `wrap`.
 
 Differences from Go come from the language: a duration is an `int` of
-nanoseconds, `fmt`
-templates use `{}` and `fmt.Print*` return nothing (errors cannot go unused),
+nanoseconds, `fmt.Print*` return nothing (errors cannot go unused),
 and a dropped `bufio.Writer` flushes itself. Most of the library is Honk;
 functions declared without a body (allowed only in trusted modules) are
 native: the compiler emits their bodies in LLVM IR (`check/gnatives.hk`, `check/irtext.hk`).
@@ -245,5 +245,9 @@ The longer checks (Linux; `scripts/nightly.sh` runs them all, see
 - A panic inside the runtime (a slice view out of range, out of memory,
   an `rc` conflict) still ends the program; one in a goroutine's code
   stops only that goroutine, running its drops.
-- Borrow-conflict checks treat `xs[i]` and `xs[j]` with non-constant
-  indices as the same element (conservative); `xs[0]` and `xs[1]` are distinct.
+- A call may borrow `xs[i]` and `xs[j]` (non-constant indices) at once
+  only when its arguments run nothing (no call, no closure literal): it
+  then checks at run time that the indices differ and panics otherwise.
+  An index computed by a call, or elements reached through different
+  variables, still count as the same element (compute the index first).
+  Constant indices (also named constants) are compared at compile time.
