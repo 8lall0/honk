@@ -1,0 +1,108 @@
+// Reads of boxes that were never used: a read receiver, a box nested in
+// such a value, a borrowed result out of one, a read parameter, readers
+// sharing one through rc; then a write after zero reads, which must make
+// the box and keep the value.
+module main
+
+import "fmt"
+import "thread"
+
+enum Tree {
+    Leaf
+    Node(*Tree, *Tree)
+}
+
+func (t Tree) count() i64 {
+    if t is Node(l, r) {
+        return 1 + l.count() + r.count()
+    }
+    return 0
+}
+
+struct Deep {
+    val  i64
+    name string
+}
+
+struct Inner {
+    val  i64
+    deep *Deep
+}
+
+struct Cell {
+    val  i64
+    name string
+    next *Inner
+}
+
+// Second reads through a box nested in the receiver (never used either)
+func (c Cell) Second() i64 {
+    return c.next.val
+}
+
+func (c Cell) Depth() i64 {
+    if c.val == 0 && c.name == "" {
+        return c.next.deep.val
+    }
+    return c.val
+}
+
+func (c Cell) Name() &string {
+    return c.name
+}
+
+func total(c *Cell) i64 {
+    return c.val + c.next.val
+}
+
+struct Holder {
+    cell *Cell
+    tree *Tree
+}
+
+func readMany(s rc Holder, out chan i64) {
+    let mut sum = 0
+    for _ in 0..1000 {
+        s.read(func(h Holder) {
+            sum += h.cell.Second() + h.tree.count() + 1
+        })
+    }
+    send(out, sum)
+}
+
+func main() {
+    let mut l *Tree
+    let r *Tree
+    fmt.Println("leaves:", l.count(), r.count())
+    let a *Tree
+    let b *Tree
+    let t = Node(a, b)
+    fmt.Println("node:", t.count())
+
+    let c *Cell
+    fmt.Println("second:", c.Second(), c.Depth(), len(c.Name()), total(c))
+    fmt.Println("value:", c.val, c.next.val, c.next.deep.name == "")
+
+    // a write after the reads: the box is made and keeps the value
+    let mut h Holder
+    fmt.Println("holder:", h.cell.Second(), h.tree.count())
+    h.cell.val = 7
+    h.cell.next.val = 8
+    fmt.Println("after write:", h.cell.val, h.cell.Second(), total(h.cell))
+    l = new(Node(new(Leaf), new(Leaf)))
+    fmt.Println("tree after write:", l.count())
+
+    // readers sharing a never-used box (rc's readers run at once)
+    let shared = rc(Holder{})
+    let p = thread.NewPool(4)
+    let out = make(chan i64, 8)
+    for _ in 0..8 {
+        p.Go(readMany(shared, out))
+    }
+    let mut all = 0
+    for _ in 0..8 {
+        let v, _ = recv(out)
+        all += v
+    }
+    fmt.Println("shared readers:", all)
+}

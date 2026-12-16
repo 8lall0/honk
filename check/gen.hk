@@ -84,6 +84,7 @@ struct Gen {
     pureNames     map[string]bool // the pure functions called (by symbol), for isLeaf
     typeDefs      string
     globals       string
+    zeroSize      i64 // @honk_zero's size: the largest element of a box read through it (0: unused)
     helperDefs    string
     body          string
     allocas       string
@@ -273,6 +274,11 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     append(mut out, g.typeDefs)
     append(mut out, "\n")
     append(mut out, g.globals)
+    if g.zeroSize > 0 {
+        // never-used boxes read as this (derefBoxRead, derefBox's guard):
+        // zero bits, never written
+        append(mut out, sp("@honk_zero = internal global [%d x i8] zeroinitializer, align 16\n@honk_zero_n = internal global i64 %d\n", str(g.zeroSize), str(g.zeroSize)))
+    }
     append(mut out, "\n")
     for name, id in clone(g.platformIds) {
         g.platformFns.set(clone(name), g.fnNameById(id))

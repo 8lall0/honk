@@ -1335,7 +1335,14 @@ compiler without the backend's comparison fails it (53 ASan reports).
 a never-used box still drops a zero T).
 `derefBox` installs the box by compare-and-swap on an acquire load
 (2026-11-12, audit: a read allocated and stored too, and rc.read's
-readers run at once; the loser frees its box).
+readers run at once; the loser frees its box). Since 2026-12-16 a read
+through a read receiver (`subjectRead`, `derefBoxRead`) allocates nothing:
+a never-used box reads as `@honk_zero`, one zero-filled block shared by
+the program (every zero value is zero bits; nothing writes through a read
+borrow), and `derefBox` never installs a box whose slot lies inside that
+block (a box nested in a zero value read that way), so no path writes to
+it. bench/runtime trees: half its allocations were reads of leaves,
+3.55 -> 1.84 s.
 
 ## Closures
 

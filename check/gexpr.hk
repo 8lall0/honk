@@ -599,6 +599,27 @@ func (g mut Gen) subject(p load.Program, e syntax.Expr) (string, i64) {
     return addr, t
 }
 
+// subjectRead is subject for a read: a box never used reads as the zero
+// block (derefBoxRead) instead of getting one.
+func (g mut Gen) subjectRead(p load.Program, e syntax.Expr) (string, i64) {
+    let mut addr, t, ok = g.place(p, e)
+    if !ok {
+        let v, vt, owned = g.expr(p, e)
+        addr = g.spill(v, vt, owned, exprPos(e))
+        t = vt
+    }
+    for g.c.ts.kind(t) == KPointer || g.c.ts.kind(t) == KBorrow {
+        let elem = g.c.ts.elem(t)
+        if g.c.ts.kind(t) == KPointer {
+            addr = g.derefBoxRead(addr, elem, exprPos(e))
+        } else {
+            addr = g.derefStep(addr, t, exprPos(e))
+        }
+        t = elem
+    }
+    return addr, t
+}
+
 // derefStep is the address a *T or &T stored at addr points to (a box is
 // allocated if it was never used; a borrow is just loaded).
 func (g mut Gen) derefStep(addr string, t i64, pos syntax.Pos) string {
@@ -610,19 +631,84 @@ func (g mut Gen) derefStep(addr string, t i64, pos syntax.Pos) string {
     return g.derefBox(addr, g.c.ts.elem(t), pos)
 }
 
+// zeroMax is the largest box element read through @honk_zero; a larger
+// one gets a box of its own (shortcut: such a box inside a zero value read
+// through @honk_zero is made and not kept (a leak per read); fine below
+// 1 MB elements, raise the limit if a program needs zero reads of more).
+let zeroMax = 1048576
+
+// zeroFits reports whether a box of elem can be read as @honk_zero (and
+// records its size).
+func (g mut Gen) zeroFits(elem i64) bool {
+    let size, _ = g.dbgSize(elem)
+    if size > zeroMax {
+        return false
+    }
+    if size > g.zeroSize {
+        g.zeroSize = size
+    }
+    if g.zeroSize == 0 {
+        g.zeroSize = 1
+    }
+    return true
+}
+
+// derefBoxRead is derefBox for a read: a box never used reads as the zero
+// block @honk_zero (every zero value is zero bits), nothing allocated.
+func (g mut Gen) derefBoxRead(addr string, elem i64, pos syntax.Pos) string {
+    if !g.zeroFits(elem) {
+        return g.derefBox(addr, elem, pos)
+    }
+    let q = g.newTmp()
+    let null = g.newTmp()
+    let r = g.newTmp()
+    g.emit(sp("%s = load atomic ptr, ptr %s acquire, align 8", q, addr))
+    g.emit(sp("%s = icmp eq ptr %s, null", null, q))
+    g.emit(sp("%s = select i1 %s, ptr @honk_zero, ptr %s", r, null, q))
+    return r
+}
+
 // derefBox loads the pointer stored at addr, allocating the zero value if
 // the box was never used. A read can be shared (rc.read's readers run at
 // once), so the new box is installed by a compare-and-swap: a reader that
-// loses frees its box and takes the winner's.
+// loses frees its box and takes the winner's. A box inside @honk_zero (a
+// read through a never-used box) is never installed: it reads as
+// @honk_zero too.
 func (g mut Gen) derefBox(addr string, elem i64, pos syntax.Pos) string {
     let q = g.newTmp()
     let null = g.newTmp()
     g.emit(sp("%s = load atomic ptr, ptr %s acquire, align 8", q, addr))
     g.emit(sp("%s = icmp eq ptr %s, null", null, q))
+    let guard = g.newLabel("zeroslot")
     let alloc = g.newLabel("alloc")
     let have = g.newLabel("box")
     let start = g.curLabel()
-    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", null, alloc, have))
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", null, guard, have))
+    g.startBlock(guard)
+    let fits = g.zeroFits(elem)
+    if g.zeroSize == 0 {
+        g.zeroSize = 1 // the guard needs the block, even if no element fits
+    }
+    let ai = g.newTmp()
+    let zi = g.newTmp()
+    let off = g.newTmp()
+    let zn = g.newTmp()
+    let inz = g.newTmp()
+    g.emit(sp("%s = ptrtoint ptr %s to i64", ai, addr))
+    g.emit(sp("%s = ptrtoint ptr @honk_zero to i64", zi))
+    g.emit(sp("%s = sub i64 %s, %s", off, ai, zi))
+    g.emit(sp("%s = load i64, ptr @honk_zero_n", zn))
+    g.emit(sp("%s = icmp ult i64 %s, %s", inz, off, zn))
+    let zslot = g.newLabel("inzero")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s", inz, zslot, alloc))
+    g.startBlock(zslot)
+    let mut zv = "@honk_zero"
+    if !fits {
+        zv = g.newTmp()
+        g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", zv, g.sizeOf(g.typeOf(elem, pos))))
+    }
+    let zend = g.curLabel()
+    g.terminate(sp("br label %%%s", have))
     g.startBlock(alloc)
     let size = g.sizeOf(g.typeOf(elem, pos))
     let nb = g.newTmp()
@@ -640,7 +726,7 @@ func (g mut Gen) derefBox(addr string, elem i64, pos syntax.Pos) string {
     g.terminate(sp("br label %%%s", have))
     g.startBlock(have)
     let r = g.newTmp()
-    g.emit(sp("%s = phi ptr [ %s, %%%s ], [ %s, %%%s ], [ %s, %%%s ]", r, q, start, nb, alloc, old, lost))
+    g.emit(sp("%s = phi ptr [ %s, %%%s ], [ %s, %%%s ], [ %s, %%%s ], [ %s, %%%s ]", r, q, start, nb, alloc, old, lost, zv, zend))
     return r
 }
 
@@ -1637,10 +1723,9 @@ func (g mut Gen) readArg(p load.Program, x syntax.Expr, t i64) string {
             let tv, tt, owned = g.expr(p, x)
             addr = g.spill(tv, tt, owned, exprPos(x))
         }
-        g.derefBox(addr, g.c.ts.elem(t), exprPos(x))
-        let v = g.newTmp()
-        g.emit(sp("%s = load ptr, ptr %s", v, addr))
-        return v
+        // what derefBox returns: a box inside @honk_zero stays null, and the
+        // parameter gets @honk_zero instead
+        return g.derefBox(addr, g.c.ts.elem(t), exprPos(x))
     }
     if !g.c.info.DerefArgs.has(exprId(x)) {
         return g.value(p, x)
@@ -1852,7 +1937,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         if rf is syntax.ESelector(sel) {
             if ci.Recv.Mode == syntax.ModeRead && g.srcParam(ci.Func, 0) {
                 // a borrowed result may point into it: the original, by address
-                let addr, _ = g.subject(p, sel.X)
+                let addr, _ = g.subjectRead(p, sel.X)
                 append(mut args, "ptr " + addr)
             } else if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.needsDrop(ci.Recv.T) && (g.callMayAlias(ci) || g.impureFrom(call, 0)) && !g.c.info.DerefArgs.has(exprId(sel.X)) {
                 // a counted copy receiver: counted, as the call or its
@@ -1861,12 +1946,15 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
                 append(mut args, "ptr " + g.spill(rv, rt, true, call.Pos))
             } else if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.c.ts.u(ci.Recv.T) != TString && g.callMayAlias(ci) {
                 // a large copy receiver: a copy, by address
-                let addr, t = g.subject(p, sel.X)
+                let addr, t = g.subjectRead(p, sel.X)
                 let v = g.newTmp()
                 g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(t, call.Pos), addr))
                 append(mut args, "ptr " + g.spill(v, t, false, call.Pos))
-            } else if ci.Recv.Mode == syntax.ModeMut || (ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T)) {
+            } else if ci.Recv.Mode == syntax.ModeMut {
                 let addr, _ = g.subject(p, sel.X)
+                append(mut args, "ptr " + addr)
+            } else if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) {
+                let addr, _ = g.subjectRead(p, sel.X)
                 append(mut args, "ptr " + addr)
             } else if ci.Recv.Mode == syntax.ModeOwn {
                 // through a box (*T, **T...): the boxes are consumed, like unbox
@@ -1879,7 +1967,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
                 append(mut args, sp("%s %s", g.typeOf(t, call.Pos), v))
                 append(mut pending, g.pend(v, t, call.Pos))
             } else {
-                let addr, t = g.subject(p, sel.X)
+                let addr, t = g.subjectRead(p, sel.X)
                 let v = g.newTmp()
                 g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(t, call.Pos), addr))
                 append(mut args, sp("%s %s", g.typeOf(t, call.Pos), v))
