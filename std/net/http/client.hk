@@ -152,6 +152,12 @@ func (c Client) Query(target string, contentType string, body []u8) (Response, e
     return c.Do(req)
 }
 
+// errContext is what an error of request r starts with (Go's url.Error):
+// `Get "http://..."`, made only when there is an error.
+func errContext(r Request) string {
+    return format("%v %v", urlErrorOp(r.Method), strconv.Quote(r.URL.String()))
+}
+
 // urlErrorOp is the method as Go's url.Error names it: "Get", "Post".
 func urlErrorOp(method string) string {
     if method == "" {
@@ -190,7 +196,6 @@ func (c Client) Do(req Request) (Response, error) {
     }
     let mut via []Request
     for {
-        let ctx = format("%v %v", urlErrorOp(cur.Method), strconv.Quote(cur.URL.String()))
         // the jar's cookies for this URL join the request's own
         let mut sent = clone(cur)
         let fromJar = c.Jar.Cookies(cur.URL)
@@ -200,7 +205,7 @@ func (c Client) Do(req Request) (Response, error) {
         let once = sent.Body.streamed()
         let mut resp, err = c.roundTrip(mut sent, dl)
         if err != error.No {
-            return Response{}, wrap(err, ctx)
+            return Response{}, wrap(err, errContext(cur))
         }
         resp.Request = new(sent)
         if c.Jar.on {
@@ -218,7 +223,7 @@ func (c Client) Do(req Request) (Response, error) {
         }
         let next, perr = url.Parse(loc)
         if perr != error.No {
-            return Response{}, error(format("%v: failed to parse Location header %v: %v", ctx, strconv.Quote(loc), perr))
+            return Response{}, error(format("%v: failed to parse Location header %v: %v", errContext(cur), strconv.Quote(loc), perr))
         }
         append(mut via, clone(cur))
         let target = cur.URL.ResolveReference(next)
@@ -244,7 +249,7 @@ func (c Client) Do(req Request) (Response, error) {
         // next hop (Go's maxBodySlurpSize)
         resp.Body.drain(2048)
         if cerr != error.No {
-            return Response{}, wrap(cerr, ctx)
+            return Response{}, wrap(cerr, errContext(via[len(via) - 1])) // the hop that was redirected
         }
     }
 }

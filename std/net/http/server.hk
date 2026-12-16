@@ -507,7 +507,7 @@ func (w mut ResponseWriter) writeHeader(p []u8) {
         }
     }
     if !w.Header.Has("Date") {
-        date = time.Now().UTC().Format(TimeFormat)
+        date = httpDate(time.Now())
     }
     if hasCL && hasTE && teh != "identity" {
         append(mut skip, "Content-Length")
@@ -1168,4 +1168,46 @@ func validHost(h string) bool {
         }
     }
     return true
+}
+
+// httpDate is t (in UTC) as TimeFormat, without reading the layout: the
+// Date header of every response (Go's appendTime).
+func httpDate(t time.Time) string {
+    let u = t.UTC()
+    let y, m, d = u.Date()
+    let hh, mm, ss = u.Clock()
+    let mut b [29]u8
+    let wd = u.Weekday().String()
+    let mo = m.String()
+    b[0] = wd[0]
+    b[1] = wd[1]
+    b[2] = wd[2]
+    b[3] = ','
+    b[4] = ' '
+    put2(mut b, 5, d)
+    b[7] = ' '
+    b[8] = mo[0]
+    b[9] = mo[1]
+    b[10] = mo[2]
+    b[11] = ' '
+    put2(mut b, 12, y / 100)
+    put2(mut b, 14, y % 100)
+    b[16] = ' '
+    put2(mut b, 17, hh)
+    b[19] = ':'
+    put2(mut b, 20, mm)
+    b[22] = ':'
+    put2(mut b, 23, ss)
+    b[25] = ' '
+    b[26] = 'G'
+    b[27] = 'M'
+    b[28] = 'T'
+    let s, _ = string(b[:])
+    return s
+}
+
+// put2 writes v (0..99) as two digits at b[i:i+2].
+func put2(b mut [29]u8, i i64, v i64) {
+    b[i] = u8('0' + v / 10)
+    b[i + 1] = u8('0' + v % 10)
 }

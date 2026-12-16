@@ -1,0 +1,27 @@
+module http
+
+import "testing"
+import "time"
+
+// httpDate (the Date header's fast path) agrees with Format(TimeFormat):
+// days across four centuries, then every second of one day.
+func TestHTTPDate(t mut testing.T) {
+    let mut at = time.Date(1850, time.January, 1, 0, 0, 0, 0, time.UTC)
+    for _ in 0..146100 {
+        let want = at.Format(TimeFormat)
+        let got = httpDate(at)
+        if got != want {
+            t.Errorf("httpDate(%v) = %q, want %q", at, got, want)
+            return
+        }
+        at = at.Add(24 * time.Hour + 37 * time.Second)
+    }
+    let day = time.Date(2026, time.December, 16, 0, 0, 0, 0, time.UTC)
+    for s in 0..86400 {
+        let tm = day.Add(time.Duration(s) * time.Second)
+        if httpDate(tm) != tm.Format(TimeFormat) {
+            t.Errorf("httpDate(%v) = %q, want %q", tm, httpDate(tm), tm.Format(TimeFormat))
+            return
+        }
+    }
+}

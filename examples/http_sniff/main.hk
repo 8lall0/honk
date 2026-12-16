@@ -1,0 +1,20 @@
+// http.DetectContentType against Go's: one input per stdin line (hex),
+// printed with the type found; expected.out is Go's output for the same
+// lines (every signature family, masked and exact, leading white space).
+module main
+
+import "bufio"
+import "encoding/hex"
+import "fmt"
+import "net/http"
+import "os"
+
+func main() {
+    let empty []u8
+    fmt.Println("empty", http.DetectContentType(empty))
+    let mut sc = bufio.NewScanner(os.Stdin())
+    for sc.Scan() {
+        let b, _ = hex.DecodeString(sc.Text())
+        fmt.Println(sc.Text(), http.DetectContentType(b))
+    }
+}
