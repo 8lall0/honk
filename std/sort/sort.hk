@@ -5,45 +5,27 @@
 // one element type.
 module sort
 
+import "slices"
+
 // less is the natural order: < with NaN first.
 func less[T ordered](a T, b T) bool {
     return a < b || (a != a && b == b)
 }
 
-// slice sorts xs in its natural order. It is a heapsort: O(n log n), in
-// place, not stable.
+// slice sorts xs in its natural order (slices.Sort: Go's pdqsort, in
+// place, not stable).
 func slice[T ordered](xs mut []T) {
-    sliceFunc(mut xs, less[T])
+    slices.Sort(mut xs)
 }
 
 // sliceFunc sorts xs by less. Not stable.
 func sliceFunc[T any](xs mut []T, less func(T, T) bool) {
-    let n = len(xs)
-    for let mut i = n / 2 - 1; i >= 0; i-- {
-        sift(mut xs, i, n, less)
-    }
-    for let mut end = n - 1; end > 0; end-- {
-        swap(mut xs, 0, end)
-        sift(mut xs, 0, end, less)
-    }
-}
-
-func sift[T any](xs mut []T, root i64, n i64, less func(T, T) bool) {
-    let mut r = root
-    for {
-        let mut child = 2 * r + 1
-        if child >= n {
-            return
+    slices.SortFunc(mut xs, func(a T, b T) i64 {
+        if less(a, b) {
+            return -1
         }
-        if child + 1 < n && less(xs[child], xs[child + 1]) {
-            child++
-        }
-        if !less(xs[r], xs[child]) {
-            return
-        }
-        swap(mut xs, r, child)
-        r = child
-    }
+        return 0 // pdqsort asks only cmp(a, b) < 0
+    })
 }
 
 // sliceIsSorted reports whether xs is in its natural order.

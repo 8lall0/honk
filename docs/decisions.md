@@ -1884,12 +1884,15 @@ fuzz/stdlib FuzzRegexp (found QuoteMeta slicing inside a character).
 **slices** (2026-11-19, freeze review, user's call: Go's names; it
 replaced sort's generic Slice/SliceFunc/SliceStable*/SliceIsSorted*/
 BinarySearch of 2026-10-31): `Sort[T ordered]`, `SortFunc(mut xs, cmp)`
-(heapsort; cmp(a, b) int as Go's), `SortStableFunc` (bottom-up merge
+(Go's pdqsort since 2026-12-17, std/slices/pdq.hk: two copies as
+Go's zsortordered/zsortfunc, the natural order compared inline; it was a
+heapsort through a function value, 3.2x slower; cmp(a, b) int as Go's), `SortStableFunc` (bottom-up merge
 sort moving elements with `take`), `IsSorted(Func)`, `BinarySearch(Func)
 (int, bool)`, `Contains(Func)`, `Index(Func)`, `Equal`, `Reverse`,
 `Max`/`Min` (panic on empty); natural order is `<` with NaN first. sort
 keeps Ints/Strings/Floats/*Func (less)/*AreSorted/Search* (the compiler
-uses them).
+uses them); its sorts call slices (a less becomes a cmp that is -1 or
+0: pdqsort asks only cmp(a, b) < 0).
 
 ## std in Honk instead of natives
 

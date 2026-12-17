@@ -1,0 +1,512 @@
+module slices
+
+// Sorting: Go's pdqsort, in two copies (as Go's zsortordered.go and
+// zsortfunc.go): the natural order compared inline, and a cmp function.
+// Only cmp(a, b) < 0 is asked (sort's less functions pass through it).
+
+let (
+    unknownHint = iota
+    increasingHint
+    decreasingHint
+)
+
+// less is the natural order: < with NaN first.
+func less[T ordered](a T, b T) bool {
+    return a < b || (a != a && b == b)
+}
+
+// bitsLen is the number of bits needed for n (Go's bits.Len).
+func bitsLen(n i64) i64 {
+    let mut k = 0
+    for let mut v = n; v > 0; v >>= 1 {
+        k++
+    }
+    return k
+}
+
+func reverseRange[T any](xs mut []T, a i64, b i64) {
+    let mut i = a
+    let mut j = b - 1
+    for i < j {
+        swap(mut xs, i, j)
+        i++
+        j--
+    }
+}
+
+// breakPatterns swaps three elements around the middle with pseudo-random
+// ones (a xorshift seeded by the length), after an unbalanced partition.
+func breakPatterns[T any](xs mut []T, a i64, b i64) {
+    let length = b - a
+    if length < 8 {
+        return
+    }
+    let mut r = u64(length)
+    let modulus = u64(1) << u64(bitsLen(length))
+    for let mut idx = a + (length / 4) * 2 - 1; idx <= a + (length / 4) * 2 + 1; idx++ {
+        r ^= r << 13
+        r ^= r >> 7
+        r ^= r << 17
+        let mut other = i64(r & (modulus - 1))
+        if other >= length {
+            other -= length
+        }
+        swap(mut xs, idx, a + other)
+    }
+}
+
+// insertionSortOrdered sorts xs[a:b] by insertion (short ranges).
+func insertionSortOrdered[T ordered](xs mut []T, a i64, b i64) {
+    for let mut i = a + 1; i < b; i++ {
+        for let mut j = i; j > a && less(xs[j], xs[j - 1]); j-- {
+            swap(mut xs, j, j - 1)
+        }
+    }
+}
+
+func siftDownOrdered[T ordered](xs mut []T, lo i64, hi i64, first i64) {
+    let mut root = lo
+    for {
+        let mut child = 2 * root + 1
+        if child >= hi {
+            return
+        }
+        if child + 1 < hi && less(xs[first + child], xs[first + child + 1]) {
+            child++
+        }
+        if !less(xs[first + root], xs[first + child]) {
+            return
+        }
+        swap(mut xs, first + root, first + child)
+        root = child
+    }
+}
+
+func heapSortOrdered[T ordered](xs mut []T, a i64, b i64) {
+    let hi = b - a
+    for let mut i = (hi - 1) / 2; i >= 0; i-- {
+        siftDownOrdered(mut xs, i, hi, a)
+    }
+    for let mut i = hi - 1; i >= 0; i-- {
+        swap(mut xs, a, a + i)
+        siftDownOrdered(mut xs, 0, i, a)
+    }
+}
+
+// pdqsortOrdered is Go's pattern-defeating quicksort (slices/zsortordered.go):
+// insertion sort for short ranges, heapsort after limit bad pivots.
+func pdqsortOrdered[T ordered](xs mut []T, a0 i64, b0 i64, limit0 i64) {
+    let mut a = a0
+    let mut b = b0
+    let mut limit = limit0
+    let mut wasBalanced = true
+    let mut wasPartitioned = true
+    for {
+        let length = b - a
+        if length <= 12 {
+            insertionSortOrdered(mut xs, a, b)
+            return
+        }
+        if limit == 0 {
+            heapSortOrdered(mut xs, a, b)
+            return
+        }
+        if !wasBalanced {
+            breakPatterns(mut xs, a, b)
+            limit--
+        }
+        let p0, h0 = choosePivotOrdered(xs, a, b)
+        let mut pivot = p0
+        let mut hint = h0
+        if hint == decreasingHint {
+            reverseRange(mut xs, a, b)
+            pivot = (b - 1) - (pivot - a)
+            hint = increasingHint
+        }
+        if wasBalanced && wasPartitioned && hint == increasingHint {
+            if partialInsertionSortOrdered(mut xs, a, b) {
+                return
+            }
+        }
+        if a > 0 && !less(xs[a - 1], xs[pivot]) {
+            a = partitionEqualOrdered(mut xs, a, b, pivot)
+            continue
+        }
+        let mid, already = partitionOrdered(mut xs, a, b, pivot)
+        wasPartitioned = already
+        let leftLen = mid - a
+        let rightLen = b - mid
+        let balanceThreshold = length / 8
+        if leftLen < rightLen {
+            wasBalanced = leftLen >= balanceThreshold
+            pdqsortOrdered(mut xs, a, mid, limit)
+            a = mid + 1
+        } else {
+            wasBalanced = rightLen >= balanceThreshold
+            pdqsortOrdered(mut xs, mid + 1, b, limit)
+            b = mid
+        }
+    }
+}
+
+func partitionOrdered[T ordered](xs mut []T, a i64, b i64, pivot i64) (i64, bool) {
+    swap(mut xs, a, pivot)
+    let mut i = a + 1
+    let mut j = b - 1
+    for i <= j && less(xs[i], xs[a]) {
+        i++
+    }
+    for i <= j && !less(xs[j], xs[a]) {
+        j--
+    }
+    if i > j {
+        swap(mut xs, j, a)
+        return j, true
+    }
+    swap(mut xs, i, j)
+    i++
+    j--
+    for {
+        for i <= j && less(xs[i], xs[a]) {
+            i++
+        }
+        for i <= j && !less(xs[j], xs[a]) {
+            j--
+        }
+        if i > j {
+            break
+        }
+        swap(mut xs, i, j)
+        i++
+        j--
+    }
+    swap(mut xs, j, a)
+    return j, false
+}
+
+func partitionEqualOrdered[T ordered](xs mut []T, a i64, b i64, pivot i64) i64 {
+    swap(mut xs, a, pivot)
+    let mut i = a + 1
+    let mut j = b - 1
+    for {
+        for i <= j && !less(xs[a], xs[i]) {
+            i++
+        }
+        for i <= j && less(xs[a], xs[j]) {
+            j--
+        }
+        if i > j {
+            break
+        }
+        swap(mut xs, i, j)
+        i++
+        j--
+    }
+    return i
+}
+
+// partialInsertionSortOrdered sorts xs[a:b] if at most 5 pairs are out of order.
+func partialInsertionSortOrdered[T ordered](xs mut []T, a i64, b i64) bool {
+    let mut i = a + 1
+    for _ in 0..5 {
+        for i < b && !less(xs[i], xs[i - 1]) {
+            i++
+        }
+        if i == b {
+            return true
+        }
+        if b - a < 50 {
+            return false
+        }
+        swap(mut xs, i, i - 1)
+        if i - a >= 2 {
+            for let mut j = i - 1; j >= 1; j-- {
+                if !less(xs[j], xs[j - 1]) {
+                    break
+                }
+                swap(mut xs, j, j - 1)
+            }
+        }
+        if b - i >= 2 {
+            for let mut j = i + 1; j < b; j++ {
+                if !less(xs[j], xs[j - 1]) {
+                    break
+                }
+                swap(mut xs, j, j - 1)
+            }
+        }
+    }
+    return false
+}
+
+// choosePivotOrdered is the median of three (a ninther from 50 on) and a hint
+// of the range's order.
+func choosePivotOrdered[T ordered](xs []T, a i64, b i64) (i64, i64) {
+    let l = b - a
+    let mut swaps = 0
+    let mut i = a + l / 4 * 1
+    let mut j = a + l / 4 * 2
+    let mut k = a + l / 4 * 3
+    if l >= 8 {
+        if l >= 50 {
+            i = medianOrdered(xs, i - 1, i, i + 1, mut swaps)
+            j = medianOrdered(xs, j - 1, j, j + 1, mut swaps)
+            k = medianOrdered(xs, k - 1, k, k + 1, mut swaps)
+        }
+        j = medianOrdered(xs, i, j, k, mut swaps)
+    }
+    if swaps == 0 {
+        return j, increasingHint
+    }
+    if swaps == 12 {
+        return j, decreasingHint
+    }
+    return j, unknownHint
+}
+
+func medianOrdered[T ordered](xs []T, a0 i64, b0 i64, c0 i64, swaps mut i64) i64 {
+    let mut a = a0
+    let mut b = b0
+    let mut c = c0
+    if less(xs[b], xs[a]) {
+        swaps++
+        a, b = b, a
+    }
+    if less(xs[c], xs[b]) {
+        swaps++
+        b, c = c, b
+    }
+    if less(xs[b], xs[a]) {
+        swaps++
+        a, b = b, a
+    }
+    return b
+}
+
+// insertionSortFunc sorts xs[a:b] by insertion (short ranges).
+func insertionSortFunc[T any](xs mut []T, a i64, b i64, cmp func(T, T) i64) {
+    for let mut i = a + 1; i < b; i++ {
+        for let mut j = i; j > a && cmp(xs[j], xs[j - 1]) < 0; j-- {
+            swap(mut xs, j, j - 1)
+        }
+    }
+}
+
+func siftDownFunc[T any](xs mut []T, lo i64, hi i64, first i64, cmp func(T, T) i64) {
+    let mut root = lo
+    for {
+        let mut child = 2 * root + 1
+        if child >= hi {
+            return
+        }
+        if child + 1 < hi && cmp(xs[first + child], xs[first + child + 1]) < 0 {
+            child++
+        }
+        if cmp(xs[first + root], xs[first + child]) >= 0 {
+            return
+        }
+        swap(mut xs, first + root, first + child)
+        root = child
+    }
+}
+
+func heapSortFunc[T any](xs mut []T, a i64, b i64, cmp func(T, T) i64) {
+    let hi = b - a
+    for let mut i = (hi - 1) / 2; i >= 0; i-- {
+        siftDownFunc(mut xs, i, hi, a, cmp)
+    }
+    for let mut i = hi - 1; i >= 0; i-- {
+        swap(mut xs, a, a + i)
+        siftDownFunc(mut xs, 0, i, a, cmp)
+    }
+}
+
+// pdqsortFunc is Go's pattern-defeating quicksort (slices/zsortordered.go):
+// insertion sort for short ranges, heapsort after limit bad pivots.
+func pdqsortFunc[T any](xs mut []T, a0 i64, b0 i64, limit0 i64, cmp func(T, T) i64) {
+    let mut a = a0
+    let mut b = b0
+    let mut limit = limit0
+    let mut wasBalanced = true
+    let mut wasPartitioned = true
+    for {
+        let length = b - a
+        if length <= 12 {
+            insertionSortFunc(mut xs, a, b, cmp)
+            return
+        }
+        if limit == 0 {
+            heapSortFunc(mut xs, a, b, cmp)
+            return
+        }
+        if !wasBalanced {
+            breakPatterns(mut xs, a, b)
+            limit--
+        }
+        let p0, h0 = choosePivotFunc(xs, a, b, cmp)
+        let mut pivot = p0
+        let mut hint = h0
+        if hint == decreasingHint {
+            reverseRange(mut xs, a, b)
+            pivot = (b - 1) - (pivot - a)
+            hint = increasingHint
+        }
+        if wasBalanced && wasPartitioned && hint == increasingHint {
+            if partialInsertionSortFunc(mut xs, a, b, cmp) {
+                return
+            }
+        }
+        if a > 0 && cmp(xs[a - 1], xs[pivot]) >= 0 {
+            a = partitionEqualFunc(mut xs, a, b, pivot, cmp)
+            continue
+        }
+        let mid, already = partitionFunc(mut xs, a, b, pivot, cmp)
+        wasPartitioned = already
+        let leftLen = mid - a
+        let rightLen = b - mid
+        let balanceThreshold = length / 8
+        if leftLen < rightLen {
+            wasBalanced = leftLen >= balanceThreshold
+            pdqsortFunc(mut xs, a, mid, limit, cmp)
+            a = mid + 1
+        } else {
+            wasBalanced = rightLen >= balanceThreshold
+            pdqsortFunc(mut xs, mid + 1, b, limit, cmp)
+            b = mid
+        }
+    }
+}
+
+func partitionFunc[T any](xs mut []T, a i64, b i64, pivot i64, cmp func(T, T) i64) (i64, bool) {
+    swap(mut xs, a, pivot)
+    let mut i = a + 1
+    let mut j = b - 1
+    for i <= j && cmp(xs[i], xs[a]) < 0 {
+        i++
+    }
+    for i <= j && cmp(xs[j], xs[a]) >= 0 {
+        j--
+    }
+    if i > j {
+        swap(mut xs, j, a)
+        return j, true
+    }
+    swap(mut xs, i, j)
+    i++
+    j--
+    for {
+        for i <= j && cmp(xs[i], xs[a]) < 0 {
+            i++
+        }
+        for i <= j && cmp(xs[j], xs[a]) >= 0 {
+            j--
+        }
+        if i > j {
+            break
+        }
+        swap(mut xs, i, j)
+        i++
+        j--
+    }
+    swap(mut xs, j, a)
+    return j, false
+}
+
+func partitionEqualFunc[T any](xs mut []T, a i64, b i64, pivot i64, cmp func(T, T) i64) i64 {
+    swap(mut xs, a, pivot)
+    let mut i = a + 1
+    let mut j = b - 1
+    for {
+        for i <= j && cmp(xs[a], xs[i]) >= 0 {
+            i++
+        }
+        for i <= j && cmp(xs[a], xs[j]) < 0 {
+            j--
+        }
+        if i > j {
+            break
+        }
+        swap(mut xs, i, j)
+        i++
+        j--
+    }
+    return i
+}
+
+// partialInsertionSortFunc sorts xs[a:b] if at most 5 pairs are out of order.
+func partialInsertionSortFunc[T any](xs mut []T, a i64, b i64, cmp func(T, T) i64) bool {
+    let mut i = a + 1
+    for _ in 0..5 {
+        for i < b && cmp(xs[i], xs[i - 1]) >= 0 {
+            i++
+        }
+        if i == b {
+            return true
+        }
+        if b - a < 50 {
+            return false
+        }
+        swap(mut xs, i, i - 1)
+        if i - a >= 2 {
+            for let mut j = i - 1; j >= 1; j-- {
+                if cmp(xs[j], xs[j - 1]) >= 0 {
+                    break
+                }
+                swap(mut xs, j, j - 1)
+            }
+        }
+        if b - i >= 2 {
+            for let mut j = i + 1; j < b; j++ {
+                if cmp(xs[j], xs[j - 1]) >= 0 {
+                    break
+                }
+                swap(mut xs, j, j - 1)
+            }
+        }
+    }
+    return false
+}
+
+// choosePivotFunc is the median of three (a ninther from 50 on) and a hint
+// of the range's order.
+func choosePivotFunc[T any](xs []T, a i64, b i64, cmp func(T, T) i64) (i64, i64) {
+    let l = b - a
+    let mut swaps = 0
+    let mut i = a + l / 4 * 1
+    let mut j = a + l / 4 * 2
+    let mut k = a + l / 4 * 3
+    if l >= 8 {
+        if l >= 50 {
+            i = medianFunc(xs, i - 1, i, i + 1, mut swaps, cmp)
+            j = medianFunc(xs, j - 1, j, j + 1, mut swaps, cmp)
+            k = medianFunc(xs, k - 1, k, k + 1, mut swaps, cmp)
+        }
+        j = medianFunc(xs, i, j, k, mut swaps, cmp)
+    }
+    if swaps == 0 {
+        return j, increasingHint
+    }
+    if swaps == 12 {
+        return j, decreasingHint
+    }
+    return j, unknownHint
+}
+
+func medianFunc[T any](xs []T, a0 i64, b0 i64, c0 i64, swaps mut i64, cmp func(T, T) i64) i64 {
+    let mut a = a0
+    let mut b = b0
+    let mut c = c0
+    if cmp(xs[b], xs[a]) < 0 {
+        swaps++
+        a, b = b, a
+    }
+    if cmp(xs[c], xs[b]) < 0 {
+        swaps++
+        b, c = c, b
+    }
+    if cmp(xs[b], xs[a]) < 0 {
+        swaps++
+        a, b = b, a
+    }
+    return b
+}

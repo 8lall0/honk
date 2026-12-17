@@ -1,0 +1,107 @@
+// pdqsort's paths (insertion sort, partitions, equal runs, pattern
+// breaking, heapsort fallback, already sorted and reversed input) checked
+// against an insertion sort, for sizes around its thresholds.
+module main
+
+import "fmt"
+import "math"
+import "math/rand"
+import "slices"
+import "sort"
+
+func insertion(xs mut []i64) {
+    for i in 1..len(xs) {
+        for let mut j = i; j > 0 && xs[j] < xs[j - 1]; j-- {
+            swap(mut xs, j, j - 1)
+        }
+    }
+}
+
+// shape makes n values of one pattern
+func shape(r mut rand.Rand, kind i64, n i64) []i64 {
+    let mut xs []i64
+    for i in 0..n {
+        match kind {
+            0 {
+                append(mut xs, r.Int())
+            }
+            1 {
+                append(mut xs, i)
+            }
+            2 {
+                append(mut xs, n - i)
+            }
+            3 {
+                append(mut xs, r.IntN(3))
+            }
+            4 {
+                append(mut xs, i % 17)
+            }
+            5 {
+                append(mut xs, 7)
+            }
+            6 {
+                // sorted, then a few swapped
+                append(mut xs, i)
+            }
+            else {
+                // organ pipe
+                append(mut xs, min(i, n - i))
+            }
+        }
+    }
+    if kind == 6 && n > 4 {
+        swap(mut xs, 1, n - 2)
+        swap(mut xs, n / 2, n / 3)
+    }
+    return xs
+}
+
+func main() {
+    let mut r = rand.New(7, 9)
+    let mut bad = 0
+    let mut runs = 0
+    for kind in 0..8 {
+        for n in []i64{0, 1, 2, 11, 12, 13, 49, 50, 51, 100, 1000, 20000} {
+            let xs = shape(mut r, kind, n)
+            let mut want = clone(xs)
+            insertion(mut want)
+            let mut a = clone(xs)
+            sort.Ints(mut a)
+            let mut b = clone(xs)
+            slices.SortFunc(mut b, func(x i64, y i64) i64 { return y - x })
+            slices.Reverse(mut b)
+            let mut c = clone(xs)
+            sort.IntsFunc(mut c, func(x i64, y i64) bool { return x < y })
+            if !slices.Equal(a, want) || !slices.Equal(b, want) || !slices.Equal(c, want) {
+                fmt.Println("wrong:", kind, n)
+                bad++
+            }
+            runs++
+        }
+    }
+    fmt.Println("int runs:", runs, "wrong:", bad)
+
+    // floats: NaN first, as Go
+    let mut fs = []f64{3, math.NaN(), -1, math.Inf(1), 0, math.NaN(), -math.Inf(1), 2.5}
+    sort.Floats(mut fs)
+    fmt.Println(fs)
+
+    // strings, by a cmp and naturally
+    let mut words []string
+    for i in 0..300 {
+        append(mut words, fmt.Sprintf("w%d", r.IntN(150) + i % 3))
+    }
+    let mut w2 = clone(words)
+    sort.Strings(mut words)
+    slices.SortFunc(mut w2, func(a string, b string) i64 {
+        if a < b {
+            return -1
+        }
+        if a > b {
+            return 1
+        }
+        return 0
+    })
+    fmt.Println(sort.StringsAreSorted(words), slices.Equal(words, w2), words[0], words[299])
+}

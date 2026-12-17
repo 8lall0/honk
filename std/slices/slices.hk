@@ -20,41 +20,16 @@ func compare[T ordered](a T, b T) i64 {
     return 0
 }
 
-// Sort sorts xs in its natural order. It is a heapsort: O(n log n), in
-// place, not stable (equal elements of an ordered type cannot be told
-// apart anyway).
+// Sort sorts xs in its natural order. It is Go's pattern-defeating
+// quicksort: O(n log n), in place, not stable (equal elements of an
+// ordered type cannot be told apart anyway).
 func Sort[T ordered](xs mut []T) {
-    SortFunc(mut xs, compare[T])
+    pdqsortOrdered(mut xs, 0, len(xs), bitsLen(len(xs)))
 }
 
 // SortFunc sorts xs by cmp. Not stable.
 func SortFunc[T any](xs mut []T, cmp func(T, T) i64) {
-    let n = len(xs)
-    for let mut i = n / 2 - 1; i >= 0; i-- {
-        sift(mut xs, i, n, cmp)
-    }
-    for let mut end = n - 1; end > 0; end-- {
-        swap(mut xs, 0, end)
-        sift(mut xs, 0, end, cmp)
-    }
-}
-
-func sift[T any](xs mut []T, root i64, n i64, cmp func(T, T) i64) {
-    let mut r = root
-    for {
-        let mut child = 2 * r + 1
-        if child >= n {
-            return
-        }
-        if child + 1 < n && cmp(xs[child], xs[child + 1]) < 0 {
-            child++
-        }
-        if cmp(xs[r], xs[child]) >= 0 {
-            return
-        }
-        swap(mut xs, r, child)
-        r = child
-    }
+    pdqsortFunc(mut xs, 0, len(xs), bitsLen(len(xs)), cmp)
 }
 
 // SortStableFunc sorts xs by cmp, keeping equal elements in their order.
