@@ -223,7 +223,15 @@ func formatArg(v any, r rune, sp spec) string {
                     return fmtText(s, r, sp)
                 }
                 if v is []u8(b) {
-                    return fmtText(bytesText(b), r, sp)
+                    if r == 'q' {
+                        return fmtText(bytesText(b), r, sp)
+                    }
+                    // the bytes themselves (as text they would have to be
+                    // valid UTF-8); precision: at most that many bytes
+                    if sp.prec >= 0 && len(b) > sp.prec {
+                        return hexText(b[0:sp.prec], r, sp)
+                    }
+                    return hexText(b, r, sp)
                 }
             }
             if r == 'x' || r == 'X' || r == 'b' {
@@ -497,30 +505,35 @@ func fmtText(s string, r rune, sp spec) string {
         return pad(strconv.Quote(t), sp, false)
     }
     if r == 'x' || r == 'X' {
-        let mut h = ""
-        let hexd = "0123456789abcdef"
-        for i in 0..len(t) {
-            if i > 0 && sp.space {
-                h += " "
-            }
-            if sp.sharp && (i == 0 || sp.space) {
-                if r == 'X' {
-                    h += "0X"
-                } else {
-                    h += "0x"
-                }
-            }
-            let hi = i64(t[i] >> 4)
-            let lo = i64(t[i] & 15)
-            if r == 'X' {
-                h += strings.ToUpper(hexd[hi:hi + 1]) + strings.ToUpper(hexd[lo:lo + 1])
-            } else {
-                h += hexd[hi:hi + 1] + hexd[lo:lo + 1]
-            }
-        }
-        return pad(h, sp, false)
+        return hexText([]u8(t), r, sp)
     }
     return pad(t, sp, false)
+}
+
+// hexText is %x or %X of bytes: two digits each (% x: spaced, %#x: 0x).
+func hexText(t []u8, r rune, sp spec) string {
+    let mut h = ""
+    let hexd = "0123456789abcdef"
+    for i in 0..len(t) {
+        if i > 0 && sp.space {
+            h += " "
+        }
+        if sp.sharp && (i == 0 || sp.space) {
+            if r == 'X' {
+                h += "0X"
+            } else {
+                h += "0x"
+            }
+        }
+        let hi = i64(t[i] >> 4)
+        let lo = i64(t[i] & 15)
+        if r == 'X' {
+            h += strings.ToUpper(hexd[hi:hi + 1]) + strings.ToUpper(hexd[lo:lo + 1])
+        } else {
+            h += hexd[hi:hi + 1] + hexd[lo:lo + 1]
+        }
+    }
+    return pad(h, sp, false)
 }
 
 // pad widens s to sp.width runes: spaces on the left, or on the right
