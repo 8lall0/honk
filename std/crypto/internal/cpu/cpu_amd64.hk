@@ -36,3 +36,30 @@ func SHA2() bool {
     let sse = (u32(1) << 9) | (u32(1) << 19)
     return b & (u32(1) << 29) != 0 && c1 & sse == sse
 }
+
+// AVX2 reports AVX2, with the OS saving the 256-bit registers (OSXSAVE,
+// and XCR0's SSE and AVX state bits).
+func AVX2() bool {
+    if generic() {
+        return false
+    }
+    let max, _, _, _ = cpuid(0, 0)
+    if max < 7 {
+        return false
+    }
+    let _, _, c1, _ = cpuid(1, 0)
+    let osAvx = (u32(1) << 27) | (u32(1) << 28)
+    if c1 & osAvx != osAvx {
+        return false
+    }
+    let mut xcr0 u32
+    let zero = u32(0)
+    asm(in zero: "rcx", out xcr0: "rax", clobber "rdx") {
+        xgetbv
+    }
+    if xcr0 & 6 != 6 {
+        return false
+    }
+    let _, b, _, _ = cpuid(7, 0)
+    return b & (u32(1) << 5) != 0
+}
