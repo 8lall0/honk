@@ -2075,10 +2075,14 @@ func (g mut Gen) assign(p load.Program, s syntax.AssignStmt) {
         if s.Value is syntax.EBinary(b) {
             // s += t appends in place (amortized growth), t first
             let mut parts []string
-            g.plusParts(p, b.R, mut parts)
+            g.plusParts(p, b.R, true, mut parts)
             let addr, _, _ = g.place(p, s.Target)
             for i in 0..len(parts) {
-                g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", addr, parts[i]))
+                if strings.HasPrefix(parts[i], "rune ") {
+                    g.emit(sp("call void @honk_str_append_rune(ptr %s, i32 %s)", addr, parts[i][5:]))
+                } else {
+                    g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", addr, parts[i]))
+                }
             }
             return
         }

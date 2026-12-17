@@ -841,8 +841,8 @@ func (g mut Gen) unpend(flags []string) {
 // operands read in order).
 func (g mut Gen) stringPlus(p load.Program, e syntax.BinaryExpr) string {
     let mut parts []string
-    g.plusParts(p, e.L, mut parts)
-    g.plusParts(p, e.R, mut parts)
+    g.plusParts(p, e.L, false, mut parts)
+    g.plusParts(p, e.R, false, mut parts)
     let v = g.newTmp()
     if len(parts) == 2 {
         g.emit(sp("%s = call %%str @honk_str_concat(%%str %s, %%str %s)", v, parts[0], parts[1]))
@@ -858,12 +858,24 @@ func (g mut Gen) stringPlus(p load.Program, e syntax.BinaryExpr) string {
     return v
 }
 
-func (g mut Gen) plusParts(p load.Program, e syntax.Expr, parts mut []string) {
+// plusParts flattens a + b + ... into parts; with runes, a str(r) of a
+// rune is "rune " + r (for s += ..., appended without a string)
+func (g mut Gen) plusParts(p load.Program, e syntax.Expr, runes bool, parts mut []string) {
     if e is syntax.EBinary(b) {
         if b.Op == "+" && g.c.ts.u(g.c.typeOf(b.L)) == TString {
-            g.plusParts(p, b.L, mut parts)
-            g.plusParts(p, b.R, mut parts)
+            g.plusParts(p, b.L, runes, mut parts)
+            g.plusParts(p, b.R, runes, mut parts)
             return
+        }
+    }
+    if runes && e is syntax.ECall(call) {
+        let ci, ok = g.c.info.Calls.get(call.Id)
+        if ok && ci.Kind == CallBuiltin && ci.Name == "str" && len(call.Args) == 1 {
+            let at = g.c.typeOf(call.Args[0].X)
+            if g.c.ts.u(at) == TRune || at == TUntypedRune {
+                append(mut parts, "rune " + g.value(p, call.Args[0].X))
+                return
+            }
         }
     }
     append(mut parts, g.value(p, e))

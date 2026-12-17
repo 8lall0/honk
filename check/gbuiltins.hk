@@ -306,10 +306,7 @@ func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) 
     } else if name == "append_rune" {
         let addr, _, _ = g.place(p, call.Args[0].X)
         let r = g.value(p, call.Args[1].X)
-        let s = g.newTmp()
-        g.emit(sp("%s = call %%str @honk_rune_str(i32 %s)", s, r))
-        g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", addr, s))
-        g.emit(sp("call void @honk_str_free_val(%%str %s)", s))
+        g.emit(sp("call void @honk_str_append_rune(ptr %s, i32 %s)", addr, r))
         return "", noTypes()
     } else if name == "substr" {
         let s = g.value(p, call.Args[0].X)

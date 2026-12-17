@@ -1,0 +1,27 @@
+// s += str(r) appends the rune's UTF-8 bytes in place (no string made
+// for it); mixed with other parts, a shared string left as it was.
+module main
+
+import "fmt"
+
+func main() {
+    let mut s = ""
+    for r in "aé€😀" {
+        s += str(r)
+    }
+    fmt.Println(s, len(s))
+    let kept = s
+    s += str('!') + "-" + str('ß') + str(rune(0x10FFFF))
+    fmt.Println(kept, len(kept))
+    fmt.Println(len(s), s[len(kept):])
+    let mut t = "x"
+    let c = 'y'
+    t += str(c)
+    t += t + str(c)
+    fmt.Println(t)
+    let mut many = ""
+    for i in 0..1000 {
+        many += str(rune(0x41 + i % 26))
+    }
+    fmt.Println(len(many), many[995:])
+}

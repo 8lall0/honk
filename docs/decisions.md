@@ -165,7 +165,10 @@ converted). **String `+`** (2026-11-11, reopened by the user): `a + b
 + c` is one new string (`stringPlus`: the chain's operands read in
 order, `honk_str_concat_n`: one allocation), constants fold; `s += t`
 appends in place (`honk_str_append`, amortized; it frees the old
-buffer after copying, so `s += s` works).
+buffer after copying, so `s += s` works). Since 2026-12-17 a
+`str(r)` of a rune among the appended parts makes no string: its UTF-8
+bytes are encoded on the stack and appended (`honk_str_append_rune`; the
+lexer's string literals: 11% of the compiler's allocations).
 
 ## match type
 

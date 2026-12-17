@@ -705,6 +705,24 @@ define private %str @honk_bool_str(i1 %b) {
 define private %str @honk_rune_str(i32 %r) {
 entry:
   %buf = alloca [4 x i8]
+  %n = call i64 @honk_rune_enc(i32 %r, ptr %buf)
+  %s = call %str @honk_str_new(ptr %buf, i64 %n)
+  ret %str %s
+}
+
+; s += str(r): the rune appended from a stack buffer, no string made
+define private void @honk_str_append_rune(ptr %sp, i32 %r) {
+entry:
+  %buf = alloca [4 x i8]
+  %n = call i64 @honk_rune_enc(i32 %r, ptr %buf)
+  %t = call %str @honk_static(ptr %buf, i64 %n)
+  call void @honk_str_append(ptr %sp, %str %t)
+  ret void
+}
+
+; writes r's UTF-8 bytes at buf; returns how many (1 to 4)
+define private i64 @honk_rune_enc(i32 %r, ptr %buf) alwaysinline {
+entry:
   %b0 = getelementptr [4 x i8], ptr %buf, i64 0, i64 0
   %b1 = getelementptr [4 x i8], ptr %buf, i64 0, i64 1
   %b2 = getelementptr [4 x i8], ptr %buf, i64 0, i64 2
@@ -761,8 +779,7 @@ e4:
   br label %done
 done:
   %n = phi i64 [ 1, %e1 ], [ 2, %e2 ], [ 3, %e3 ], [ 4, %e4 ]
-  %s = call %str @honk_str_new(ptr %buf, i64 %n)
-  ret %str %s
+  ret i64 %n
 }
 
 define private i32 @honk_rune_check(i64 %v, %str %pos) {
