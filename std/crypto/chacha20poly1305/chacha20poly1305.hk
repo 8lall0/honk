@@ -4,6 +4,7 @@
 module chacha20poly1305
 
 import "crypto/chacha20"
+import "crypto/internal/chacha8"
 import "crypto/internal/cpu"
 import "crypto/subtle"
 import "math/bits"
@@ -17,7 +18,8 @@ let ErrOpen = error("chacha20poly1305: message authentication failed")
 
 // AEAD is ChaCha20-Poly1305 with a key (a cipher.AEAD).
 struct AEAD {
-    key []u8
+    key  []u8
+    avx2 bool // seal and open 512-byte chunks with fused8
 }
 
 // New is ChaCha20-Poly1305 with a 32-byte key.
@@ -25,7 +27,7 @@ func New(key []u8) (AEAD, error) {
     if len(key) != KeySize {
         return AEAD{}, error("chacha20poly1305: bad key length")
     }
-    return AEAD{ key: clone(key) }, error.No
+    return AEAD{ key: clone(key), avx2: cpu.AVX2() }, error.No
 }
 
 func (a AEAD) NonceSize() i64 {
@@ -157,9 +159,14 @@ func (a AEAD) tag(nonce []u8, ciphertext []u8, additionalData []u8) [16]u8 {
     let mut p = newPoly(chacha20.Block(chacha20.KeyWords(a.key), 0, nw))
     p.update(additionalData)
     p.update(ciphertext)
+    return p.finish(len(additionalData), len(ciphertext))
+}
+
+// finish adds the two lengths and returns the tag.
+func (p mut poly) finish(adLen i64, ctLen i64) [16]u8 {
     let mut lens [16]u8
-    let la = u64(len(additionalData))
-    let lc = u64(len(ciphertext))
+    let la = u64(adLen)
+    let lc = u64(ctLen)
     for i in 0..8 {
         lens[i] = u8((la >> u64(8 * i)) & 255)
         lens[8 + i] = u8((lc >> u64(8 * i)) & 255)
@@ -182,12 +189,17 @@ func (a AEAD) Seal(dst []u8, nonce []u8, plaintext []u8, additionalData []u8) []
     if len(nonce) != NonceSize {
         panic("chacha20poly1305: bad nonce length passed to Seal")
     }
-    let mut c, _ = chacha20.NewUnauthenticatedCipher(a.key, nonce)
-    c.SetCounter(1)
     let start = len(dst)
     let mut out = withRoom(dst, len(plaintext) + 16)
-    c.XORKeyStreamAt(mut out, start, plaintext)
-    let t = a.tag(nonce, out[start:start + len(plaintext)], additionalData)
+    let mut t [16]u8
+    if a.avx2 && len(plaintext) >= 1024 {
+        t = a.crypt(mut out, start, plaintext, nonce, additionalData, true)
+    } else {
+        let mut c, _ = chacha20.NewUnauthenticatedCipher(a.key, nonce)
+        c.SetCounter(1)
+        c.XORKeyStreamAt(mut out, start, plaintext)
+        t = a.tag(nonce, out[start:start + len(plaintext)], additionalData)
+    }
     for i in 0..16 {
         out[start + len(plaintext) + i] = t[i]
     }
@@ -203,6 +215,18 @@ func (a AEAD) Open(dst []u8, nonce []u8, ciphertext []u8, additionalData []u8) (
         return []u8{}, ErrOpen
     }
     let body = ciphertext[0:len(ciphertext) - 16]
+    if a.avx2 && len(body) >= 1024 {
+        let mut out = withRoom(dst, len(body))
+        let want = a.crypt(mut out, len(dst), body, nonce, additionalData, false)
+        if subtle.ConstantTimeCompare(want[:], ciphertext[len(ciphertext) - 16:]) != 1 {
+            // decrypted already: wiped, never returned
+            for i in len(dst)..len(out) {
+                out[i] = 0
+            }
+            return []u8{}, ErrOpen
+        }
+        return out, error.No
+    }
     let want = a.tag(nonce, body, additionalData)
     if subtle.ConstantTimeCompare(want[:], ciphertext[len(ciphertext) - 16:]) != 1 {
         return []u8{}, ErrOpen
@@ -212,4 +236,61 @@ func (a AEAD) Open(dst []u8, nonce []u8, ciphertext []u8, additionalData []u8) (
     let mut out = withRoom(dst, len(body))
     c.XORKeyStreamAt(mut out, len(dst), body)
     return out, error.No
+}
+
+// crypt XORs src with the key stream into out[at:] and returns the tag of
+// additionalData and the ciphertext (seal: out's bytes, open: src's): the
+// 512-byte chunks through fused8, Poly1305 woven into the next chunk's
+// rounds (seal: the chunk just written; open: the chunk being decrypted).
+func (a AEAD) crypt(out mut []u8, at i64, src []u8, nonce []u8, additionalData []u8, seal bool) [16]u8 {
+    let key = chacha20.KeyWords(a.key)
+    let mut nw [3]u32
+    for i in 0..3 {
+        nw[i] = le32(nonce, i * 4)
+    }
+    let mut p = newPoly(chacha20.Block(key, 0, nw))
+    p.update(additionalData)
+    let n = len(src)
+    let chunks = n / 512
+    let mut tmpl = make([]u8, 544)
+    chacha8.Init8(key, nw, 1, mut tmpl)
+    let mut st = make([]u8, 544)
+    let mut counter = u32(1)
+    for k in 0..chunks {
+        copy(mut st, tmpl)
+        chacha8.SetCounter8(mut st, counter)
+        if seal && k == 0 {
+            chacha8.Rounds8(mut st, chacha8.RotMasks[:])
+        } else {
+            // seal: the previous chunk's ciphertext; open: this chunk's
+            let mut h0 u64
+            let mut h1 u64
+            let mut h2 u64
+            if seal {
+                h0, h1, h2 = fused8(mut st, out[at + 512 * (k - 1):at + 512 * k], p.h0, p.h1, p.h2, p.r0, p.r1)
+            } else {
+                h0, h1, h2 = fused8(mut st, src[512 * k:512 * k + 512], p.h0, p.h1, p.h2, p.r0, p.r1)
+            }
+            p.h0 = h0
+            p.h1 = h1
+            p.h2 = h2
+        }
+        chacha8.Xor8(mut out, at + 512 * k, src, 512 * k, st)
+        counter = wrapAdd(counter, 8)
+    }
+    let full = 512 * chunks
+    if seal && chunks > 0 {
+        p.update(out[at + full - 512:at + full])
+    }
+    if full < n {
+        let mut c, _ = chacha20.NewUnauthenticatedCipher(a.key, nonce)
+        c.SetCounter(counter)
+        c.XORKeyStreamAt(mut out, at + full, src[full:])
+        if seal {
+            p.update(out[at + full:at + n])
+        } else {
+            p.update(src[full:])
+        }
+    }
+    return p.finish(len(additionalData), n)
 }

@@ -3,6 +3,7 @@
 // block counter.
 module chacha20
 
+import "crypto/internal/chacha8"
 import "crypto/internal/cpu"
 import "math/bits"
 import "simd"
@@ -116,29 +117,11 @@ func quarter4(s mut [16]simd.U32x4, a i64, b i64, c i64, d i64) {
     s[b] = s[b].Xor(s[c]).RotateLeft(7)
 }
 
-// init4 is the initial state of four blocks from block counter + first
-// (lane j: block counter + first + j).
-func (c Cipher) init4(first u32) [16]simd.U32x4 {
-    let mut init [16]simd.U32x4
-    init[0] = simd.SplatU32x4(0x61707865)
-    init[1] = simd.SplatU32x4(0x3320646e)
-    init[2] = simd.SplatU32x4(0x79622d32)
-    init[3] = simd.SplatU32x4(0x6b206574)
-    for i in 0..8 {
-        init[4 + i] = simd.SplatU32x4(c.key[i])
-    }
-    init[12] = simd.SplatU32x4(wrapAdd(c.counter, first)).Add(simd.U32x4Of([4]u32{0, 1, 2, 3}))
-    init[13] = simd.SplatU32x4(c.nonce[0])
-    init[14] = simd.SplatU32x4(c.nonce[1])
-    init[15] = simd.SplatU32x4(c.nonce[2])
-    return init
-}
-
 // xor4 XORs src[from:from + 256] with four blocks of key stream (from
 // the counter on) into dst[at:]: each vector holds one word of the four
 // blocks.
 func (c Cipher) xor4(dst mut []u8, at i64, src []u8, from i64) {
-    let init = c.init4(0)
+    let init = chacha8.Init4(c.key, c.nonce, c.counter)
     let mut s = init
     for _ in 0..10 {
         quarter4(mut s, 0, 4, 8, 12)
@@ -150,53 +133,15 @@ func (c Cipher) xor4(dst mut []u8, at i64, src []u8, from i64) {
         quarter4(mut s, 2, 7, 8, 13)
         quarter4(mut s, 3, 4, 9, 14)
     }
-    out4(mut dst, at, src, from, s, init)
+    chacha8.Out4(mut dst, at, src, from, s, init)
 }
-
-// out4 adds init to the four blocks' state s, transposes it back to
-// block order and XORs src[from:from + 256] with it into dst[at:].
-func out4(dst mut []u8, at i64, src []u8, from i64, s [16]simd.U32x4, init [16]simd.U32x4) {
-    for g in 0..4 {
-        // words 4g..4g+3 of the four blocks: a 4×4 transpose
-        let a = s[4 * g].Add(init[4 * g])
-        let b = s[4 * g + 1].Add(init[4 * g + 1])
-        let cc = s[4 * g + 2].Add(init[4 * g + 2])
-        let d = s[4 * g + 3].Add(init[4 * g + 3])
-        let ab0 = a.InterleaveLo(b).AsU64x2()
-        let ab1 = a.InterleaveHi(b).AsU64x2()
-        let cd0 = cc.InterleaveLo(d).AsU64x2()
-        let cd1 = cc.InterleaveHi(d).AsU64x2()
-        let rows = [4]simd.U64x2{ab0.InterleaveLo(cd0), ab0.InterleaveHi(cd0), ab1.InterleaveLo(cd1), ab1.InterleaveHi(cd1)}
-        for j in 0..4 {
-            let off = 64 * j + 16 * g
-            rows[j].AsU32x4().Xor(simd.LoadU32x4Bytes(src, from + off)).StoreBytes(mut dst, at + off)
-        }
-    }
-}
-
-// rotMasks are rounds8's vpshufb masks: each 32-bit lane rotated left by
-// 16, then by 8 (both 128-bit halves alike).
-let rotMasks = [64]u8{2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14}
 
 // xor8 is xor4 for eight blocks (src[from:from + 512]): the rounds in
-// AVX2 asm (rounds8), the output as two xor4 halves.
+// AVX2 asm (chacha8.Rounds8, Xor8); st is 544 bytes of room.
 func (c Cipher) xor8(dst mut []u8, at i64, src []u8, from i64, st mut []u8) {
-    let lo = c.init4(0)
-    let hi = c.init4(4)
-    for w in 0..16 {
-        lo[w].StoreBytes(mut st, 32 * w)
-        hi[w].StoreBytes(mut st, 32 * w + 16)
-    }
-    rounds8(mut st, rotMasks[:])
-    let mut s [16]simd.U32x4
-    for w in 0..16 {
-        s[w] = simd.LoadU32x4Bytes(st, 32 * w)
-    }
-    out4(mut dst, at, src, from, s, lo)
-    for w in 0..16 {
-        s[w] = simd.LoadU32x4Bytes(st, 32 * w + 16)
-    }
-    out4(mut dst, at + 256, src, from + 256, s, hi)
+    chacha8.Init8(c.key, c.nonce, c.counter, mut st)
+    chacha8.Rounds8(mut st, chacha8.RotMasks[:])
+    chacha8.Xor8(mut dst, at, src, from, st)
 }
 
 // KeyWords is a 32-byte key as the 8 words Block takes.
@@ -233,7 +178,7 @@ func (c mut Cipher) XORKeyStreamAt(dst mut []u8, at i64, src []u8) {
     }
     // whole blocks: four at a time in vectors, then one by one
     if c.avx2 && len(src) - i >= 512 {
-        let mut st = make([]u8, 512)
+        let mut st = make([]u8, 544)
         for len(src) - i >= 512 {
             c.xor8(mut dst, start + i, src, i, mut st)
             c.counter = wrapAdd(c.counter, 8)
