@@ -259,11 +259,11 @@ class Gen:
             self.emit(depth + 1, f"fmt.Println(\"rune\", {j}, {ru}, str({ru}))")
             self.emit(depth, "}")
         elif k == 19:
-            # an own closure, moved into a variable, called twice
+            # a closure in a variable, called twice
             oc, x = self.name("oc"), self.name("x")
             # captures move in: only copy values (integers)
             body = self.int_expr([(v, t) for v, t in sc if t in INTS] + [(x, "i64")], "i64")
-            self.emit(depth, f"let {oc} = own func({x} i64) i64 {{")
+            self.emit(depth, f"let {oc} = func({x} i64) i64 {{")
             self.emit(depth + 1, f"return {body}")
             self.emit(depth, "}")
             self.emit(depth, f"fmt.Println(\"own\", {oc}({self.int_expr(sc, 'i64')}), {oc}({self.int_expr(sc, 'i64')}))")
