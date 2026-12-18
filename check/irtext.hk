@@ -2674,8 +2674,10 @@ func schedIR() string {
 %ring = type { ptr, i64, i64, i64 }
 ; a worker thread: pool id, its scheduler's context, the goroutine it runs,
 ; since when (monotonic ns), the goroutine it runs next (made runnable by
-; the one it runs: Go's runnext) and since when (ns)
-%wk = type { i64, ptr, ptr, i64, ptr, i64 }
+; the one it runs: Go's runnext) and since when (ns), the record of the
+; last goroutine it finished (freed by the next one it starts, the lock
+; released)
+%wk = type { i64, ptr, ptr, i64, ptr, i64, ptr }
 ; a channel: refs, cap, elem size, elem drop, closed, buf, head, count, recvq, sendq,
 ; its lock (a channel operation takes only it, unless it must wait)
 %chan = type { i64, i64, i64, ptr, i64, ptr, i64, i64, %slice, %slice, [8 x i64] }
@@ -3131,6 +3133,20 @@ ok:
 ; fill wakes or starts workers for the pool's queued goroutines, up to its
 ; limit of threads running goroutines (those in a native call do not count)
 define private void @honk_pool_fill(i64 %id) {
+  %c = call ptr @honk_pool_fill_later(i64 %id)
+  %wake = icmp ne ptr %c, null
+  br i1 %wake, label %signal, label %done
+signal:
+  call void @honk_cond_signal(ptr %c)
+  br label %done
+done:
+  ret void
+}
+
+; pool_fill_later is pool_fill, but a sleeping worker to wake is left to
+; the caller: the condition variable to signal (after unlocking, so the
+; woken thread does not wait for the lock), or null
+define private ptr @honk_pool_fill_later(i64 %id) {
 entry:
   %p = call ptr @honk_pool(i64 %id)
   %qlp = getelementptr %pool, ptr %p, i32 0, i32 3, i32 1
@@ -3155,8 +3171,7 @@ idle:
   %anyidle = icmp sgt i64 %i, 0
   br i1 %anyidle, label %wake, label %spawn
 wake:
-  call void @honk_cond_signal(ptr %cp)
-  br label %done
+  ret ptr %cp
 spawn:
   %lim = load i64, ptr %p
   %th = load i64, ptr %thp
@@ -3174,7 +3189,7 @@ start:
   call void @honk_worker_start(ptr %w)
   br label %done
 done:
-  ret void
+  ret ptr null
 }
 
 ; enqueue makes g runnable on its pool
@@ -3395,6 +3410,14 @@ retire2:
   ; this worker may have been the one woken for queued work: pass it on
   call void @honk_pool_fill(i64 %id)
   call void @honk_unlock()
+  %lastp = getelementptr %wk, ptr %w, i32 0, i32 6
+  %last = load ptr, ptr %lastp
+  %haslast = icmp ne ptr %last, null
+  br i1 %haslast, label %freelast, label %freew
+freelast:
+  call void @honk_free_rec(ptr %last)
+  br label %freew
+freew:
   call void @honk_sys_free(ptr %w)
   ret void
 pick:
@@ -3502,7 +3525,17 @@ enter:
   %st = load i64, ptr %stp
   switch i64 %st, label %loop [ i64 2, label %finished  i64 3, label %again ]
 finished:
-  call void @honk_free_g(ptr %g)
+  ; the stack back to the cache now (the lock is held), the record later
+  call void @honk_coro_free(ptr %g)
+  %deadp = getelementptr %wk, ptr %w, i32 0, i32 6
+  %old = load ptr, ptr %deadp
+  %hasold = icmp ne ptr %old, null
+  br i1 %hasold, label %freeold, label %stash
+freeold:
+  call void @honk_free_rec(ptr %old)
+  br label %stash
+stash:
+  store ptr %g, ptr %deadp
   br label %loop
 again:
   call void @honk_ring_push(ptr %qp, ptr %g)
@@ -3564,12 +3597,15 @@ co:
 
 ; new_g creates a goroutine record (the lock is held, or no thread runs yet)
 define private ptr @honk_new_g(%str %name, i64 %pool) {
+  %g = call ptr @honk_g_alloc(%str %name, i64 %pool)
+  call void @honk_g_register(ptr %g)
+  ret ptr %g
+}
+
+; g_alloc makes a goroutine record, not yet registered (no lock needed)
+define private ptr @honk_g_alloc(%str %name, i64 %pool) {
   %sz = ptrtoint ptr getelementptr (%gr, ptr null, i64 1) to i64
   %g = call ptr @honk_alloc(i64 %sz)
-  %id = load i64, ptr @honk_next_id
-  %id1 = add i64 %id, 1
-  store i64 %id1, ptr @honk_next_id
-  store i64 %id1, ptr %g
   %np = getelementptr %gr, ptr %g, i32 0, i32 1
   store %str %name, ptr %np
   %pp = getelementptr %gr, ptr %g, i32 0, i32 2
@@ -3579,6 +3615,16 @@ define private ptr @honk_new_g(%str %name, i64 %pool) {
   %now = call i64 @honk_sys_mono_ns()
   %stp = getelementptr %gr, ptr %g, i32 0, i32 17
   store i64 %now, ptr %stp
+  ret ptr %g
+}
+
+; g_register gives g its id and puts it among the live goroutines (the
+; lock is held, or no thread runs yet)
+define private void @honk_g_register(ptr %g) {
+  %id = load i64, ptr @honk_next_id
+  %id1 = add i64 %id, 1
+  store i64 %id1, ptr @honk_next_id
+  store i64 %id1, ptr %g
   %l = load i64, ptr @honk_live
   %l1 = add i64 %l, 1
   store i64 %l1, ptr @honk_live
@@ -3587,7 +3633,7 @@ define private ptr @honk_new_g(%str %name, i64 %pool) {
   %atp = getelementptr %gr, ptr %g, i32 0, i32 28
   store i64 %at, ptr %atp
   call void @honk_ptrs_push(ptr @honk_gs, ptr %g)
-  ret ptr %g
+  ret void
 }
 
 ; busy marks g as running without blocking from now on (on: true), or as
@@ -3600,13 +3646,13 @@ define private void @honk_busy(ptr %g, i1 %on) {
   ret void
 }
 
-; free_g frees a finished goroutine (from its worker, off its stack)
-define private void @honk_free_g(ptr %g) {
+; free_rec frees a finished goroutine's record, its stack given back
+; (no lock needed)
+define private void @honk_free_rec(ptr %g) {
   ; a panic's message, kept for the error result (field 27; empty if none)
   %msgp = getelementptr %gr, ptr %g, i32 0, i32 27
   %msg = load %str, ptr %msgp
   call void @honk_str_free_val(%str %msg)
-  call void @honk_coro_free(ptr %g)
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   call void @honk_cond_destroy(ptr %cp)
   call void @honk_sys_free(ptr %g)
@@ -3967,15 +4013,26 @@ thread:
   call void @honk_spawn(ptr %fn, ptr %env, %str %name)
   ret void
 co:
-  call void @honk_lock()
-  %g = call ptr @honk_new_g(%str %name, i64 %pool)
+  %g = call ptr @honk_g_alloc(%str %name, i64 %pool)
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
   store ptr %fn, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   store ptr %env, ptr %ep
+  call void @honk_lock()
+  call void @honk_g_register(ptr %g)
   call void @honk_monitor_on()
-  call void @honk_enqueue(ptr %g)
+  ; enqueue, the wake-up after the unlock
+  %qp = call ptr @honk_pool(i64 %pool)
+  %rq = getelementptr %pool, ptr %qp, i32 0, i32 3
+  call void @honk_ring_push(ptr %rq, ptr %g)
+  %c = call ptr @honk_pool_fill_later(i64 %pool)
   call void @honk_unlock()
+  %wake = icmp ne ptr %c, null
+  br i1 %wake, label %signal, label %done
+signal:
+  call void @honk_cond_signal(ptr %c)
+  br label %done
+done:
   ret void
 }
 
@@ -3985,6 +4042,17 @@ define private void @honk_g_start(ptr %g) {
 entry:
   call void @honk_san_resume_g()
   call void @honk_unlock()
+  ; the record of the goroutine this worker finished last, freed off the lock
+  %w = call ptr @honk_cur_wk()
+  %deadp = getelementptr %wk, ptr %w, i32 0, i32 6
+  %fin = load ptr, ptr %deadp
+  store ptr null, ptr %deadp
+  %hasfin = icmp ne ptr %fin, null
+  br i1 %hasfin, label %freefin, label %begin
+freefin:
+  call void @honk_free_rec(ptr %fin)
+  br label %begin
+begin:
   call void @honk_coro_enter(ptr %g)
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
   %fn = load ptr, ptr %fp
