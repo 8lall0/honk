@@ -134,6 +134,21 @@ no lock. `honk_go` takes no global lock; a goroutine finishing takes it
 only when the program ends or its count says all others may be blocked
 (then read again with the threads and timers). poolpingpong 496 -> 381 ns,
 goroutines100k 1.07x, chanpingpong and HTTP flat.
+Then park/wake without the global lock (proof/tla/Park.tla): a goroutine
+blocking on channels (`block1`, `select`, `park_nil`) calls `park_rel`
+holding its channels' locks, given to `rel_add` (a per-thread list;
+`sel_each` mode 2 for a select's): it counts itself blocked while they are
+held (the deadlock check under the global lock only when the count says
+all are blocked), sets state 5 (parking) and switches to its worker,
+which marks it parked (1) and then releases the locks, so a waker only
+sees it off its stack. A waker takes it by a compare-and-swap 1 -> 0
+(`take_parked`, which waits out state 5), counts it unblocked, sets its
+woken flag and queues it (`ready_cas`); shutdown takes parked goroutines
+the same way. Main and threads park as before under the global lock;
+sleep and the network poller too (state 4). Freestanding keeps its order
+(lock, release the channels' locks, park) behind the same names.
+chanpingpong 823 -> 594 ns (1.39x), goroutines100k 1.13x, poolpingpong
+1.12x (a loaded machine).
 
 ## sync
 

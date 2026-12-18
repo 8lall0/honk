@@ -3516,6 +3516,8 @@ retire2:
   call void @honk_pfill(ptr %p)
   call void @honk_punlock(ptr %p)
   call void @honk_coro_drain(ptr %w)
+  %relbuf = load ptr, ptr @honk_rel
+  call void @honk_sys_free(ptr %relbuf)
   %lastp = getelementptr %wk, ptr %w, i32 0, i32 6
   %last = load ptr, ptr %lastp
   %haslast = icmp ne ptr %last, null
@@ -3633,7 +3635,7 @@ enter:
   store atomic ptr null, ptr %wcur release, align 8
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   %st = load i64, ptr %stp
-  switch i64 %st, label %release [ i64 2, label %finished  i64 3, label %again ]
+  switch i64 %st, label %release [ i64 2, label %finished  i64 3, label %again  i64 5, label %parkrel ]
 finished:
   ; the stack back to the cache now (the lock is held), the record later
   call void @honk_coro_free(ptr %g)
@@ -3646,6 +3648,13 @@ freeold:
   br label %stash
 stash:
   store ptr %g, ptr %deadp
+  call void @honk_plock(ptr %p)
+  br label %loop
+parkrel:
+  ; g parking (honk_park_rel, no lock handed over): parked first, then its
+  ; locks released, so a ready finds it parked only once off its stack
+  store atomic i64 1, ptr %stp release, align 8
+  call void @honk_rel_run()
   call void @honk_plock(ptr %p)
   br label %loop
 again:
@@ -3663,7 +3672,14 @@ release:
 ; lock is held: the worker releases it once off this stack); it returns
 ; when a worker of the pool runs the goroutine again, maybe on another
 ; thread, and takes the lock back
-define private void @honk_to_sched(ptr %g) noinline {
+define private void @honk_to_sched(ptr %g) {
+  call void @honk_to_sched_raw(ptr %g)
+  call void @honk_lock()
+  ret void
+}
+
+; to_sched_raw switches to g's worker and back, taking no lock
+define private void @honk_to_sched_raw(ptr %g) noinline {
   %w = call ptr @honk_cur_wk()
   %gcp = getelementptr %gr, ptr %g, i32 0, i32 7
   %wcp = getelementptr %wk, ptr %w, i32 0, i32 1
@@ -3671,7 +3687,6 @@ define private void @honk_to_sched(ptr %g) noinline {
   call void @honk_san_leave_g()
   call void @honk_ctx_switch(ptr %gcp, ptr %to)
   call void @honk_san_resume_g()
-  call void @honk_lock()
   ret void
 }
 
@@ -4336,6 +4351,141 @@ co:
   %parked = icmp eq i64 %st, 1
   br i1 %parked, label %slot, label %done
 slot:
+  %nexted = call i1 @honk_runnext(ptr %g)
+  br i1 %nexted, label %done, label %queue
+queue:
+  call void @honk_enqueue(ptr %g)
+  br label %done
+done:
+  ret void
+}
+
+; rel lists the locks a goroutine parking by park_rel holds, for its
+; worker to release once off the goroutine's stack (per OS thread)
+@honk_rel = internal thread_local global %slice zeroinitializer
+
+define private void @honk_rel_add(ptr %m) {
+  call void @honk_ptrs_push(ptr @honk_rel, ptr %m)
+  ret void
+}
+
+define private void @honk_rel_run() {
+entry:
+  br label %loop
+loop:
+  %m = call ptr @honk_ptrs_pop(ptr @honk_rel)
+  %more = icmp ne ptr %m, null
+  br i1 %more, label %one, label %done
+one:
+  call void @honk_mx_unlock(ptr %m)
+  br label %loop
+done:
+  ret void
+}
+
+; park_rel blocks g, holding the locks given to rel_add (its channels'),
+; without the global lock (proof/tla/Park.tla): counted blocked while they
+; are held, it leaves in state 5 (parking); its worker marks it parked (1)
+; and then releases them, so a ready (ready_cas: 1 -> 0) only sees it off
+; its stack. It returns false if the program ended first. Main and
+; threads park as before, under the global lock.
+define private i1 @honk_park_rel(ptr %g, ptr %op, %str %pos) {
+entry:
+  %b = call i1 @honk_bound(ptr %g)
+  br i1 %b, label %bound, label %co
+bound:
+  call void @honk_lock()
+  call void @honk_rel_run()
+  %okb = call i1 @honk_park(ptr %g, ptr %op, %str %pos)
+  call void @honk_unlock()
+  ret i1 %okb
+co:
+  %dz = call i1 @honk_is_dead()
+  br i1 %dz, label %over, label %start
+over:
+  call void @honk_rel_run()
+  ret i1 false
+start:
+  call void @honk_busy(ptr %g, i1 false)
+  %opp = getelementptr %gr, ptr %g, i32 0, i32 19
+  store ptr %op, ptr %opp
+  %atp = getelementptr %gr, ptr %g, i32 0, i32 20
+  store %str %pos, ptr %atp
+  %wp = getelementptr %gr, ptr %g, i32 0, i32 4
+  store atomic i64 0, ptr %wp monotonic, align 8
+  %lb = call i64 @honk_lb_add(i64 0, i64 1)
+  %all0 = call i1 @honk_lb_all(i64 %lb)
+  br i1 %all0, label %check, label %park
+check:
+  ; every goroutine may be blocked: read again under the global lock,
+  ; with the threads and timers
+  call void @honk_lock()
+  %lb2 = call i64 @honk_lb_load()
+  %all = call i1 @honk_lb_all(i64 %lb2)
+  %nothr = call i1 @honk_none_outside()
+  %dl = and i1 %all, %nothr
+  br i1 %dl, label %deadlock, label %unlocked
+deadlock:
+  call void @honk_rel_run()
+  store i64 1, ptr @honk_deadlocked
+  %msg = load %str, ptr @.s.deadlock
+  call void @honk_panic(%str %msg, %str %pos)
+  unreachable
+unlocked:
+  call void @honk_unlock()
+  br label %park
+park:
+  %stp = getelementptr %gr, ptr %g, i32 0, i32 10
+  store atomic i64 5, ptr %stp release, align 8
+  call void @honk_to_sched_raw(ptr %g)
+  ; run again, holding no lock: readied, or the program ended (shutdown
+  ; marks it dead before it takes a parked goroutine)
+  %w = load atomic i64, ptr %wp acquire, align 8
+  %woke = icmp ne i64 %w, 0
+  br i1 %woke, label %resumed, label %stopped
+stopped:
+  %_lb = call i64 @honk_lb_add(i64 0, i64 -1)
+  call void @honk_busy(ptr %g, i1 true)
+  ret i1 false
+resumed:
+  call void @honk_busy(ptr %g, i1 true)
+  ret i1 true
+}
+
+; take_parked takes a goroutine parked by park_rel (no lock needed): true
+; if this caller won it (1 -> 0) and must queue it; one still parking (5:
+; its worker is releasing its locks) is waited out
+define private i1 @honk_take_parked(ptr %g) {
+entry:
+  %stp = getelementptr %gr, ptr %g, i32 0, i32 10
+  br label %try
+try:
+  %r = cmpxchg ptr %stp, i64 1, i64 0 acq_rel acquire, align 8
+  %won = extractvalue { i64, i1 } %r, 1
+  br i1 %won, label %yes, label %lost
+lost:
+  %old = extractvalue { i64, i1 } %r, 0
+  %parking = icmp eq i64 %old, 5
+  br i1 %parking, label %spin, label %no
+spin:
+  call void @honk_cpu_relax()
+  br label %try
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
+; ready_cas wakes a goroutine parked by park_rel: the winner of the
+; compare-and-swap counts it unblocked, marks it woken and queues it
+define private void @honk_ready_cas(ptr %g) {
+entry:
+  %won = call i1 @honk_take_parked(ptr %g)
+  br i1 %won, label %take, label %done
+take:
+  %_lb = call i64 @honk_lb_add(i64 0, i64 -1)
+  %wp = getelementptr %gr, ptr %g, i32 0, i32 4
+  store atomic i64 1, ptr %wp release, align 8
   %nexted = call i1 @honk_runnext(ptr %g)
   br i1 %nexted, label %done, label %queue
 queue:
@@ -5014,14 +5164,18 @@ gbody:
   %ghole = icmp eq ptr %g, null ; a finished goroutine's hole
   br i1 %ghole, label %gloop, label %gbody2
 gbody2:
-  %stp = getelementptr %gr, ptr %g, i32 0, i32 10
-  %st = load i64, ptr %stp
-  %parked = icmp eq i64 %st, 1
-  %asleep = icmp eq i64 %st, 4
-  %waiting = or i1 %parked, %asleep
   %other = icmp ne ptr %g, %m
-  %wake = and i1 %waiting, %other
-  br i1 %wake, label %rouse, label %gloop
+  br i1 %other, label %gbody3, label %gloop
+gbody3:
+  ; parked or parking (park_rel: taken by the compare-and-swap, as a
+  ; ready would), or asleep (the global lock guards those)
+  %stp = getelementptr %gr, ptr %g, i32 0, i32 10
+  %st = load atomic i64, ptr %stp acquire, align 8
+  %asleep = icmp eq i64 %st, 4
+  br i1 %asleep, label %rouse, label %gparked
+gparked:
+  %won = call i1 @honk_take_parked(ptr %g)
+  br i1 %won, label %rouse, label %gloop
 rouse:
   call void @honk_ptrs_remove(ptr @honk_sleepers, ptr %g)
   call void @honk_enqueue(ptr %g)
@@ -5277,9 +5431,16 @@ thread:
   call void @honk_mx_unlock(ptr %mx)
   ret void
 co:
+  %m = load ptr, ptr @honk_main_g
+  %ismain = icmp eq ptr %g, %m
+  br i1 %ismain, label %main, label %cas
+main:
   call void @honk_lock()
   call void @honk_ready(ptr %g)
   call void @honk_unlock()
+  ret void
+cas:
+  call void @honk_ready_cas(ptr %g)
   ret void
 }
 
@@ -5322,19 +5483,15 @@ thread:
   call void @honk_th_wait(ptr %g)
   ret i1 true
 co:
-  call void @honk_lock()
-  call void @honk_mx_unlock(ptr %cm)
-  %ok = call i1 @honk_park(ptr %g, ptr %op, %str %pos)
-  call void @honk_unlock()
+  call void @honk_rel_add(ptr %cm)
+  %ok = call i1 @honk_park_rel(ptr %g, ptr %op, %str %pos)
   ret i1 %ok
 }
 
 ; park_nil blocks g forever (an operation on a zero channel): false once
 ; the program ends
 define private i1 @honk_park_nil(ptr %g, ptr %op, %str %pos) {
-  call void @honk_lock()
-  %ok = call i1 @honk_park(ptr %g, ptr %op, %str %pos)
-  call void @honk_unlock()
+  %ok = call i1 @honk_park_rel(ptr %g, ptr %op, %str %pos)
   ret i1 %ok
 }
 
@@ -5612,10 +5769,24 @@ done:
 ; select's arms, in address order: two selects then never wait on each
 ; other in a cycle
 define private void @honk_sel_locks(ptr %arms, i64 %n, i1 %lock) {
+  %mode = zext i1 %lock to i64
+  call void @honk_sel_each(ptr %arms, i64 %n, i64 %mode)
+  ret void
+}
+
+; sel_rel gives the select's (held) channel locks to rel_add, once each
+define private void @honk_sel_rel(ptr %arms, i64 %n) {
+  call void @honk_sel_each(ptr %arms, i64 %n, i64 2)
+  ret void
+}
+
+; sel_each unlocks (mode 0), locks (1) or gives to rel_add (2) the
+; distinct channels' locks of a select's arms, in address order
+define private void @honk_sel_each(ptr %arms, i64 %n, i64 %mode) {
 entry:
   br label %pass
 pass:
-  %last = phi i64 [ 0, %entry ], [ %best, %dolock ], [ %best, %dounlock ]
+  %last = phi i64 [ 0, %entry ], [ %best, %dolock ], [ %best, %dounlock ], [ %best, %dorel ]
   br label %scan
 scan:
   %i = phi i64 [ 0, %pass ], [ %i1, %body ]
@@ -5640,7 +5811,10 @@ scanned:
 one:
   %cp = inttoptr i64 %best to ptr
   %mx = call ptr @honk_cmx(ptr %cp)
-  br i1 %lock, label %dolock, label %dounlock
+  switch i64 %mode, label %dounlock [ i64 1, label %dolock  i64 2, label %dorel ]
+dorel:
+  call void @honk_rel_add(ptr %mx)
+  br label %pass
 dolock:
   call void @honk_mx_lock(ptr %mx)
   br label %pass
@@ -5841,10 +6015,8 @@ thwait:
   call void @honk_th_wait(ptr %g)
   br label %parked
 cowait:
-  call void @honk_lock()
-  call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
-  %okc = call i1 @honk_park(ptr %g, ptr @.s.opselect, %str %pos)
-  call void @honk_unlock()
+  call void @honk_sel_rel(ptr %arms, i64 %n)
+  %okc = call i1 @honk_park_rel(ptr %g, ptr @.s.opselect, %str %pos)
   br label %parked
 parked:
   %ok = phi i1 [ true, %thwait ], [ %okc, %cowait ]

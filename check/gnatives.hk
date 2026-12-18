@@ -1887,6 +1887,43 @@ func freestandingChanIR(irqWakes bool) string {
 @honk_rng = internal global i64 88172645463325252
 `)
     append(mut sb, freestandingSchedIR(irqWakes))
+    // park_rel and ready_cas (block1 and select call them): on one core the
+    // channels' locks are released under the scheduler's, as before
+    append(mut sb, `@honk_rel_n = internal global i64 0
+
+define private void @honk_rel_add(ptr %m) {
+  %n = load i64, ptr @honk_rel_n
+  %n1 = add i64 %n, 1
+  store i64 %n1, ptr @honk_rel_n
+  ret void
+}
+
+define private i1 @honk_park_rel(ptr %g, ptr %op, %str %pos) {
+entry:
+  call void @honk_lock()
+  br label %loop
+loop:
+  %n = load i64, ptr @honk_rel_n
+  %more = icmp sgt i64 %n, 0
+  br i1 %more, label %one, label %park
+one:
+  %n1 = sub i64 %n, 1
+  store i64 %n1, ptr @honk_rel_n
+  call void @honk_unlock()
+  br label %loop
+park:
+  %ok = call i1 @honk_park(ptr %g, ptr %op, %str %pos)
+  call void @honk_unlock()
+  ret i1 %ok
+}
+
+define private void @honk_ready_cas(ptr %g) {
+  call void @honk_lock()
+  call void @honk_ready(ptr %g)
+  call void @honk_unlock()
+  ret void
+}
+`)
     // the hosted th_wait spins before sleeping; one core has no one to wait for
     append(mut sb, "define private void @honk_spin_flag(ptr %f) {\n  ret void\n}\n")
     append(mut sb, irDefine(sched, "@honk_ptrs_remove(")) // the hosted one, as it is
