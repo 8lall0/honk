@@ -114,3 +114,56 @@ func TestSqrInvert(t mut testing.T) {
         }
     }
 }
+// ScalarMultPublic agrees with the constant-time ScalarBaseMult +
+// ScalarMult + Add on random scalars and points and on the cases that
+// meet the formulas' branches: zero scalars, q = ±G, u1·G = ±u2·q (an
+// identity or a doubling in the sum), scalars n - 1.
+func TestScalarMultPublic(t mut testing.T) {
+    let curves = []Curve{P256(), P384()}
+    let mut s = u64(0x853c49e6748fea9b)
+    for c in curves {
+        let ord = c.Order()
+        let size = ord.Size()
+        let mut ks [][]u8
+        let zero = ord.Bytes(Elem{})
+        let one = ord.Bytes(ord.One())
+        let mut nm1e = ord.p
+        nm1e.l[0] -= 1
+        append(mut ks, zero, clone(one), ord.Bytes(ord.ToMont(nm1e)))
+        for _ in 0..12 {
+            let mut k []u8
+            for _ in 0..size {
+                s ^= s << 13
+                s ^= s >> 7
+                s ^= s << 17
+                append(mut k, u8(s % 256))
+            }
+            k[0] &= 0x7f
+            append(mut ks, k)
+        }
+        let g = c.Generator()
+        for i in 0..len(ks) {
+            let u1 = ks[i]
+            let u2 = ks[(i * 5 + 2) % len(ks)]
+            // q: G, -G, a random multiple, u1·G itself and its negation
+            let qs = []Point{g, c.neg(g), c.ScalarBaseMult(ks[(i + 3) % len(ks)]), c.ScalarBaseMult(u1),
+                c.neg(c.ScalarBaseMult(u1))}
+            for q in qs {
+                for k2 in [][]u8{clone(u2), clone(one)} {
+                    let want, _, wok = c.Affine(c.Add(c.ScalarBaseMult(u1), c.ScalarMult(q, k2)))
+                    let got, gok = c.ScalarMultPublic(u1, q, k2)
+                    if wok != gok || (wok && want != got) {
+                        t.Errorf("%v: ScalarMultPublic(%v, q, %v) = %v %v, want %v %v", c.Name(), u1, k2, got.l,
+                            gok, want.l, wok)
+                        return
+                    }
+                }
+            }
+        }
+    }
+}
+
+func (c Curve) neg(p Point) Point {
+    let zero Elem
+    return Point{ x: p.x, y: c.f.Sub(zero, p.y), z: p.z }
+}

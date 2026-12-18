@@ -183,8 +183,8 @@ func Verify(pub PublicKey, hash []u8, rb []u8, sb []u8) bool {
     let w = ord.Invert(s)
     let u1 = ord.Mul(e, w)
     let u2 = ord.Mul(r, w)
-    let p = c.Add(c.ScalarBaseMult(ord.Bytes(u1)), c.ScalarMult(q, ord.Bytes(u2)))
-    let x, _, notInf = c.Affine(p)
+    // every input is public: the variable-time double multiplication
+    let x, notInf = c.ScalarMultPublic(ord.Bytes(u1), q, ord.Bytes(u2))
     if !notInf {
         return false
     }

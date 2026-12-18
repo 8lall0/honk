@@ -1624,3 +1624,260 @@ func (c Curve) ScalarBaseMult(k []u8) Point {
     }
     return p
 }
+// fieldOps are the field operations the Jacobian formulas use: Field's,
+// or p256F's (P-256's asm called directly: Field's dispatch is not inlined).
+interface fieldOps {
+    Add(a Elem, b Elem) Elem
+    Sub(a Elem, b Elem) Elem
+    Mul(a Elem, b Elem) Elem
+    Square(a Elem) Elem
+    IsZero(a Elem) u32
+    One() Elem
+}
+
+struct p256F {}
+
+func (f p256F) Add(a Elem, b Elem) Elem {
+    return p256Add(a, b)
+}
+
+func (f p256F) Sub(a Elem, b Elem) Elem {
+    return p256Sub(a, b)
+}
+
+func (f p256F) Mul(a Elem, b Elem) Elem {
+    return p256Mul(a, b)
+}
+
+func (f p256F) Square(a Elem) Elem {
+    return p256Sqr(a)
+}
+
+func (f p256F) IsZero(a Elem) u32 {
+    return p256Curve.f.IsZero(a)
+}
+
+func (f p256F) One() Elem {
+    return p256Curve.f.one
+}
+
+// jac is a point in Jacobian coordinates (x = X/Z², y = Y/Z³), Montgomery
+// form; Z = 0 is the identity. Only ScalarMultPublic uses them.
+struct jac {
+    x Elem
+    y Elem
+    z Elem
+}
+
+// jacDouble is 2p (a = -3: dbl-2001-b, 3M + 5S). Variable time.
+func jacDouble[F fieldOps](f F, p jac) jac {
+    if f.IsZero(p.z) == 1 {
+        return p
+    }
+    let delta = f.Square(p.z)
+    let gamma = f.Square(p.y)
+    let beta = f.Mul(p.x, gamma)
+    let t = f.Mul(f.Sub(p.x, delta), f.Add(p.x, delta))
+    let alpha = f.Add(f.Add(t, t), t)
+    let beta2 = f.Add(beta, beta)
+    let beta4 = f.Add(beta2, beta2)
+    let x3 = f.Sub(f.Square(alpha), f.Add(beta4, beta4))
+    let z3 = f.Sub(f.Sub(f.Square(f.Add(p.y, p.z)), gamma), delta)
+    let g2 = f.Square(gamma)
+    let g4 = f.Add(g2, g2)
+    let g8 = f.Add(g4, g4)
+    let y3 = f.Sub(f.Mul(alpha, f.Sub(beta4, x3)), f.Add(g8, g8))
+    return jac{ x: x3, y: y3, z: z3 }
+}
+
+// jacAdd is p + q (add-2007-bl, 11M + 5S), the identity and p = ±q
+// handled by branches. Variable time.
+func jacAdd[F fieldOps](f F, p jac, q jac) jac {
+    if f.IsZero(p.z) == 1 {
+        return q
+    }
+    if f.IsZero(q.z) == 1 {
+        return p
+    }
+    let z1z1 = f.Square(p.z)
+    let z2z2 = f.Square(q.z)
+    let u1 = f.Mul(p.x, z2z2)
+    let u2 = f.Mul(q.x, z1z1)
+    let s1 = f.Mul(f.Mul(p.y, q.z), z2z2)
+    let s2 = f.Mul(f.Mul(q.y, p.z), z1z1)
+    let h = f.Sub(u2, u1)
+    let sd = f.Sub(s2, s1)
+    if f.IsZero(h) == 1 {
+        if f.IsZero(sd) == 1 {
+            return jacDouble(f, p)
+        }
+        let zero Elem
+        return jac{ x: f.One(), y: f.One(), z: zero }
+    }
+    let h2 = f.Add(h, h)
+    let i = f.Square(h2)
+    let j = f.Mul(h, i)
+    let r = f.Add(sd, sd)
+    let v = f.Mul(u1, i)
+    let x3 = f.Sub(f.Sub(f.Square(r), j), f.Add(v, v))
+    let s1j = f.Mul(s1, j)
+    let y3 = f.Sub(f.Mul(r, f.Sub(v, x3)), f.Add(s1j, s1j))
+    let z3 = f.Mul(f.Sub(f.Sub(f.Square(f.Add(p.z, q.z)), z1z1), z2z2), h)
+    return jac{ x: x3, y: y3, z: z3 }
+}
+
+// jacAddAffine is p + (x2, y2) (madd-2007-bl, 7M + 4S), the identity and
+// p = ±(x2, y2) handled by branches. Variable time.
+func jacAddAffine[F fieldOps](f F, p jac, x2 Elem, y2 Elem) jac {
+    if f.IsZero(p.z) == 1 {
+        return jac{ x: x2, y: y2, z: f.One() }
+    }
+    let z1z1 = f.Square(p.z)
+    let u2 = f.Mul(x2, z1z1)
+    let s2 = f.Mul(f.Mul(y2, p.z), z1z1)
+    let h = f.Sub(u2, p.x)
+    let sd = f.Sub(s2, p.y)
+    if f.IsZero(h) == 1 {
+        if f.IsZero(sd) == 1 {
+            return jacDouble(f, jac{ x: x2, y: y2, z: f.One() })
+        }
+        let zero Elem
+        return jac{ x: f.One(), y: f.One(), z: zero }
+    }
+    let hh = f.Square(h)
+    let i2 = f.Add(hh, hh)
+    let i = f.Add(i2, i2)
+    let j = f.Mul(h, i)
+    let r = f.Add(sd, sd)
+    let v = f.Mul(p.x, i)
+    let x3 = f.Sub(f.Sub(f.Square(r), j), f.Add(v, v))
+    let y1j = f.Mul(p.y, j)
+    let y3 = f.Sub(f.Mul(r, f.Sub(v, x3)), f.Add(y1j, y1j))
+    let z3 = f.Sub(f.Sub(f.Square(f.Add(p.z, h)), z1z1), hh)
+    return jac{ x: x3, y: y3, z: z3 }
+}
+
+// wnaf is k (big-endian bytes, at most 48) in width-5 non-adjacent form,
+// least significant digit first: each digit 0 or odd in -15..15, a nonzero
+// digit followed by at least four zeros.
+func wnaf(k []u8) []i64 {
+    let mut l [7]u64
+    for i in 0..len(k) {
+        let bit = (len(k) - 1 - i) * 8
+        l[bit / 64] |= u64(k[i]) << u64(bit % 64)
+    }
+    let mut out []i64
+    for l[0] | l[1] | l[2] | l[3] | l[4] | l[5] | l[6] != 0 {
+        let mut d = i64(0)
+        if l[0] & 1 == 1 {
+            d = i64(l[0] & 31)
+            if d >= 16 {
+                d -= 32
+            }
+            // k -= d: the low five bits become zero
+            if d > 0 {
+                let mut borrow = u64(d)
+                for i in 0..7 {
+                    let s, b = bits.Sub64(l[i], borrow, 0)
+                    l[i] = s
+                    borrow = b
+                }
+            } else {
+                let mut carry = u64(-d)
+                for i in 0..7 {
+                    let s, cy = bits.Add64(l[i], carry, 0)
+                    l[i] = s
+                    carry = cy
+                }
+            }
+        }
+        append(mut out, d)
+        for i in 0..6 {
+            l[i] = l[i] >> 1 | l[i + 1] << 63
+        }
+        l[6] = l[6] >> 1
+    }
+    return out
+}
+
+// ScalarMultPublic is the affine x of u1·G + u2·q (u1, u2 big-endian
+// below the order), false for the identity: for checking signatures,
+// whose inputs are public. It runs in VARIABLE TIME (Strauss–Shamir: one
+// chain of Jacobian doublings, width-5 NAF digits of both scalars, the
+// odd multiples of G from the generator tables): never pass it secrets.
+func (c Curve) ScalarMultPublic(u1 []u8, q Point, u2 []u8) (Elem, bool) {
+    let qx, qy, qok = c.Affine(q)
+    let mut acc jac
+    if c.f.p256 {
+        acc = strauss(p256F{}, c.f.n, u1, qx, qy, qok, u2)
+    } else {
+        acc = strauss(c.f, c.f.n, u1, qx, qy, qok, u2)
+    }
+    let zero Elem
+    if c.f.IsZero(acc.z) == 1 {
+        return zero, false
+    }
+    let zi = c.f.Invert(acc.z)
+    return c.f.Mul(acc.x, c.f.Square(zi)), true
+}
+
+// strauss is u1·G + u2·(qx, qy) (the identity when !qok) for
+// ScalarMultPublic, over field operations F (Field, or p256F: P-256's
+// called directly).
+func strauss[F fieldOps](f F, n i64, u1 []u8, qx Elem, qy Elem, qok bool, u2 []u8) jac {
+    let zero Elem
+    // 1q, 3q, ..., 15q
+    let mut tq [8]jac
+    tq[0] = jac{ x: qx, y: qy, z: f.One() }
+    if !qok {
+        tq[0].z = zero
+    }
+    let q2 = jacDouble(f, tq[0])
+    for i in 1..8 {
+        tq[i] = jacAdd(f, tq[i - 1], q2)
+    }
+    let da = wnaf(u1)
+    let db = wnaf(u2)
+    let mut top = len(da)
+    if len(db) > top {
+        top = len(db)
+    }
+    let mut acc = jac{ x: f.One(), y: f.One(), z: zero }
+    for let mut i = top - 1; i >= 0; i-- {
+        acc = jacDouble(f, acc)
+        if i < len(db) && db[i] != 0 {
+            let mut t = tq[abs(db[i]) / 2]
+            if db[i] < 0 {
+                t.y = f.Sub(zero, t.y)
+            }
+            acc = jacAdd(f, acc, t)
+        }
+        if i < len(da) && da[i] != 0 {
+            // window 0 of the generator tables: j·G, j = 1..15
+            let at = (abs(da[i]) - 1) * 2 * n
+            let mut gx Elem
+            let mut gy Elem
+            for l in 0..n {
+                if n == 4 {
+                    gx.l[l] = p256Base[at + l]
+                    gy.l[l] = p256Base[at + 4 + l]
+                } else {
+                    gx.l[l] = p384Base[at + l]
+                    gy.l[l] = p384Base[at + 6 + l]
+                }
+            }
+            if da[i] < 0 {
+                gy = f.Sub(zero, gy)
+            }
+            acc = jacAddAffine(f, acc, gx, gy)
+        }
+    }
+    return acc
+}
+
+func abs(x i64) i64 {
+    if x < 0 {
+        return -x
+    }
+    return x
+}

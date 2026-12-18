@@ -965,7 +965,18 @@ CPU); arm64 keeps the Honk code (`p256MulGo`, `mulN[4]`). `Invert`
 uses a sliding 4-bit window over p - 2 (public: branches on it). P256()/
 P384() return constants (their Montgomery constants worked out by
 Python, checked against newCurve). Sign 70 → 37 µs (Go 32), verify
-226 → 157 (Go 67).
+226 → 157 (Go 67). **Variable-time verify** (2026-12-18, user's call):
+ecdsa.Verify's inputs are all public, so `Curve.ScalarMultPublic`
+computes u1·G + u2·Q in one chain (Strauss–Shamir: Jacobian doublings
+dbl-2001-b for a = -3, width-5 NAF digits of both scalars, 1Q..15Q
+odd multiples in Jacobian with add-2007-bl, ±jG from window 0 of the
+generator tables with madd-2007-bl; the identity and P = ±Q by
+branches), as BoringSSL/OpenSSL; sign and ECDH keep the constant-time
+code. The formulas are generic over `fieldOps`, instantiated with
+`Field` and with `p256F` (P-256's asm called directly: Field's
+dispatch is too big for LLVM to inline). Verify 157 → 93 µs (Go 70
+on the same, loaded, machine); TestScalarMultPublic compares it with
+the constant-time path on q = ±G, ±u1·G, zero scalars, n - 1.
 `examples/aead_port` checks AES-GCM, ChaCha20-Poly1305, ChaCha20 and
 SHA-256 against Go (x/crypto) and re-runs itself generic. Wycheproof
 (2026-11-16, interop/wycheproof, run by interop.sh with and without
