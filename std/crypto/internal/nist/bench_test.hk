@@ -1,0 +1,80 @@
+module nist
+
+import "testing"
+
+func BenchmarkP256Mul(b mut testing.B) {
+    let mut x = P256().Generator().x
+    for _ in 0..b.N {
+        x = p256Mul(x, x)
+    }
+    if x.l[0] == 7 {
+        b.Errorf("x")
+    }
+}
+
+func BenchmarkP256MulGo(b mut testing.B) {
+    let mut x = P256().Generator().x
+    for _ in 0..b.N {
+        x = p256MulGo(x, x)
+    }
+    if x.l[0] == 7 {
+        b.Errorf("x")
+    }
+}
+
+func BenchmarkSqr(b mut testing.B) {
+    let mut x = P256().Generator().x
+    for _ in 0..b.N {
+        x = p256Sqr(x)
+    }
+    if x.l[0] == 7 {
+        b.Errorf("x")
+    }
+}
+
+func BenchmarkOrdMul(b mut testing.B) {
+    let f = P256().Order()
+    let mut x = f.one
+    x.l[0] = 12345
+    for _ in 0..b.N {
+        x = f.Mul(x, x)
+    }
+    if x.l[0] == 7 {
+        b.Errorf("x")
+    }
+}
+
+func BenchmarkOrdInvert(b mut testing.B) {
+    let f = P256().Order()
+    let mut x = f.one
+    x.l[0] = 12345
+    for _ in 0..b.N {
+        x = f.Invert(x)
+    }
+    if x.l[0] == 7 {
+        b.Errorf("x")
+    }
+}
+
+func BenchmarkDouble(b mut testing.B) {
+    let c = P256()
+    let mut p = c.Generator()
+    for _ in 0..b.N {
+        p = c.Double(p)
+    }
+    if p.x.l[0] == 7 {
+        b.Errorf("x")
+    }
+}
+
+func BenchmarkAdd(b mut testing.B) {
+    let c = P256()
+    let g = c.Generator()
+    let mut p = c.Double(g)
+    for _ in 0..b.N {
+        p = c.Add(p, g)
+    }
+    if p.x.l[0] == 7 {
+        b.Errorf("x")
+    }
+}

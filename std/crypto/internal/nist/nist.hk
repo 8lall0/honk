@@ -182,6 +182,9 @@ func (f Field) Mul(a Elem, b Elem) Elem {
     if f.p256 {
         return p256Mul(a, b)
     }
+    if f.n == 4 && f.p.l[3] != 0xffffffffffffffff {
+        return mont4(f, a, b)
+    }
     if f.n == 4 {
         return mulN[4](f, a, b)
     }
@@ -243,6 +246,12 @@ func mulN[N i64](f Field, a Elem, b Elem) Elem {
 
 // Square is a² (Montgomery).
 func (f Field) Square(a Elem) Elem {
+    if f.p256 {
+        return p256Sqr(a)
+    }
+    if f.n == 4 && f.p.l[3] != 0xffffffffffffffff {
+        return mont4Sqr(f, a)
+    }
     return f.Mul(a, a)
 }
 
@@ -333,12 +342,36 @@ func (f Field) Invert(a Elem) Elem {
     let mut e = f.p
     // p - 2 (p is odd and above 2)
     e.l[0] -= 2
+    // a sliding 4-bit window over e: the branches follow e (public), not a
+    let mut odd [8]Elem
+    odd[0] = a
+    let a2 = f.Square(a)
+    for i in 1..8 {
+        odd[i] = f.Mul(odd[i - 1], a2)
+    }
     let mut r = f.one
-    for let mut bit = f.n * 64 - 1; bit >= 0; bit-- {
-        r = f.Square(r)
-        if (e.l[bit / 64] >> u64(bit % 64)) & 1 == 1 {
-            r = f.Mul(r, a)
+    let mut bit = f.n * 64 - 1
+    for bit >= 0 {
+        if (e.l[bit / 64] >> u64(bit % 64)) & 1 == 0 {
+            r = f.Square(r)
+            bit--
+            continue
         }
+        // the longest window of at most 4 bits from bit down that ends in a 1
+        let mut low = bit - 3
+        if low < 0 {
+            low = 0
+        }
+        for (e.l[low / 64] >> u64(low % 64)) & 1 == 0 {
+            low++
+        }
+        let mut w = u64(0)
+        for let mut j = bit; j >= low; j-- {
+            r = f.Square(r)
+            w = w << 1 | (e.l[j / 64] >> u64(j % 64)) & 1
+        }
+        r = f.Mul(r, odd[w >> 1])
+        bit = low - 1
     }
     return r
 }
@@ -399,9 +432,9 @@ func p256PointAdd(b Elem, p1 Point, p2 Point) Point {
 // p256PointDouble is Curve.Double for P-256: the field operations called directly (leaves), not
 // through Field's dispatch.
 func p256PointDouble(b Elem, p Point) Point {
-    let mut t0 = p256Mul(p.x, p.x)
-    let t1 = p256Mul(p.y, p.y)
-    let mut t2 = p256Mul(p.z, p.z)
+    let mut t0 = p256Sqr(p.x)
+    let t1 = p256Sqr(p.y)
+    let mut t2 = p256Sqr(p.z)
     let mut t3 = p256Mul(p.x, p.y)
     t3 = p256Add(t3, t3)
     let mut z3 = p256Mul(p.x, p.z)
@@ -1056,9 +1089,9 @@ func p256Sub(a Elem, b Elem) Elem {
     return t
 }
 
-// p256Mul is Mul for P-256's prime: CIOS written out (as fiat-crypto's
+// p256MulGo is Mul for P-256's prime: CIOS written out (as fiat-crypto's
 // code is), the prime's limbs constants (-p⁻¹ mod 2⁶⁴ = 1).
-func p256Mul(a Elem, b Elem) Elem {
+func p256MulGo(a Elem, b Elem) Elem {
     let mut t0 = u64(0)
     let mut t1 = u64(0)
     let mut t2 = u64(0)
@@ -1301,8 +1334,18 @@ func hexBytes(h string, size i64) []u8 {
     return out
 }
 
+// The curves with their Montgomery constants worked out (newCurve's
+// results; TestCurveConstants checks them): P256/P384 copy them.
+let p256Curve = Curve{ name: "P-256", f: Field{ p: Elem{ l: [6]u64{0xffffffffffffffff, 0xffffffff, 0x0, 0xffffffff00000001, 0x0, 0x0} }, n: 4, np: 0x1, rr: Elem{ l: [6]u64{0x3, 0xfffffffbffffffff, 0xfffffffffffffffe, 0x4fffffffd, 0x0, 0x0} }, one: Elem{ l: [6]u64{0x1, 0xffffffff00000000, 0xffffffffffffffff, 0xfffffffe, 0x0, 0x0} }, size: 32, p256: true, p384: false }, b: Elem{ l: [6]u64{0xd89cdf6229c4bddf, 0xacf005cd78843090, 0xe5a220abf7212ed6, 0xdc30061d04874834, 0x0, 0x0} }, gx: Elem{ l: [6]u64{0x79e730d418a9143c, 0x75ba95fc5fedb601, 0x79fb732b77622510, 0x18905f76a53755c6, 0x0, 0x0} }, gy: Elem{ l: [6]u64{0xddf25357ce95560a, 0x8b4ab8e4ba19e45c, 0xd2e88688dd21f325, 0x8571ff1825885d85, 0x0, 0x0} }, order: Field{ p: Elem{ l: [6]u64{0xf3b9cac2fc632551, 0xbce6faada7179e84, 0xffffffffffffffff, 0xffffffff00000000, 0x0, 0x0} }, n: 4, np: 0xccd1c8aaee00bc4f, rr: Elem{ l: [6]u64{0x83244c95be79eea2, 0x4699799c49bd6fa6, 0x2845b2392b6bec59, 0x66e12d94f3d95620, 0x0, 0x0} }, one: Elem{ l: [6]u64{0xc46353d039cdaaf, 0x4319055258e8617b, 0x0, 0xffffffff, 0x0, 0x0} }, size: 32, p256: false, p384: false } }
+
+let p384Curve = Curve{ name: "P-384", f: Field{ p: Elem{ l: [6]u64{0xffffffff, 0xffffffff00000000, 0xfffffffffffffffe, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff} }, n: 6, np: 0x100000001, rr: Elem{ l: [6]u64{0xfffffffe00000001, 0x200000000, 0xfffffffe00000000, 0x200000000, 0x1, 0x0} }, one: Elem{ l: [6]u64{0xffffffff00000001, 0xffffffff, 0x1, 0x0, 0x0, 0x0} }, size: 48, p256: false, p384: true }, b: Elem{ l: [6]u64{0x81188719d412dcc, 0xf729add87a4c32ec, 0x77f2209b1920022e, 0xe3374bee94938ae2, 0xb62b21f41f022094, 0xcd08114b604fbff9} }, gx: Elem{ l: [6]u64{0x3dd0756649c0b528, 0x20e378e2a0d6ce38, 0x879c3afc541b4d6e, 0x6454868459a30eff, 0x812ff723614ede2b, 0x4d3aadc2299e1513} }, gy: Elem{ l: [6]u64{0x23043dad4b03a4fe, 0xa1bfa8bf7bb4a9ac, 0x8bade7562e83b050, 0xc6c3521968f4ffd9, 0xdd8002263969a840, 0x2b78abc25a15c5e9} }, order: Field{ p: Elem{ l: [6]u64{0xecec196accc52973, 0x581a0db248b0a77a, 0xc7634d81f4372ddf, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff} }, n: 6, np: 0x6ed46089e88fdc45, rr: Elem{ l: [6]u64{0x2d319b2419b409a9, 0xff3d81e5df1aa419, 0xbc3e483afcb82947, 0xd40d49174aab1cc5, 0x3fb05b7a28266895, 0xc84ee012b39bf21} }, one: Elem{ l: [6]u64{0x1313e695333ad68d, 0xa7e5f24db74f5885, 0x389cb27e0bc8d220, 0x0, 0x0, 0x0} }, size: 48, p256: false, p384: false } }
+
 // P256 is NIST P-256 (secp256r1).
 func P256() Curve {
+    return p256Curve
+}
+
+func p256Slow() Curve {
     return newCurve("P-256", "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
         "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
         "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
@@ -1312,6 +1355,10 @@ func P256() Curve {
 
 // P384 is NIST P-384 (secp384r1).
 func P384() Curve {
+    return p384Curve
+}
+
+func p384Slow() Curve {
     return newCurve("P-384",
         "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
         "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",

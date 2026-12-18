@@ -1,0 +1,116 @@
+module nist
+
+import "testing"
+
+// p256Mul and p256Sqr (asm on amd64) agree with the Honk p256MulGo on edge
+// values (0, 1, p-1, limbs of all ones or zeros below p) and random ones.
+func TestP256MulAsm(t mut testing.T) {
+    let mut xs []Elem
+    let mut pm1 Elem
+    for i in 0..4 {
+        pm1.l[i] = p256P[i]
+    }
+    pm1.l[0] -= 1
+    let mut one Elem
+    one.l[0] = 1
+    let mut e Elem
+    append(mut xs, e, one, pm1)
+    e.l[0] = 0xffffffffffffffff
+    e.l[1] = 0xffffffffffffffff
+    e.l[2] = 0xffffffffffffffff
+    append(mut xs, e)
+    e.l[3] = 0xffffffff00000000
+    append(mut xs, e)
+    let mut s = u64(0x9e3779b97f4a7c15)
+    for _ in 0..2000 {
+        let mut r Elem
+        for i in 0..4 {
+            // xorshift64
+            s ^= s << 13
+            s ^= s >> 7
+            s ^= s << 17
+            r.l[i] = s
+        }
+        r.l[3] &= 0xfffffffeffffffff // below p
+        append(mut xs, r)
+    }
+    for i in 0..len(xs) {
+        let a = xs[i]
+        let b = xs[(i * 7 + 3) % len(xs)]
+        if p256Mul(a, b) != p256MulGo(a, b) {
+            t.Errorf("p256Mul(%v, %v) = %v, want %v", a.l, b.l, p256Mul(a, b).l, p256MulGo(a, b).l)
+            return
+        }
+        if p256Sqr(a) != p256MulGo(a, a) {
+            t.Errorf("p256Sqr(%v) = %v, want %v", a.l, p256Sqr(a).l, p256MulGo(a, a).l)
+            return
+        }
+    }
+}
+
+// The curve constants are what newCurve works out from the hex.
+func TestCurveConstants(t mut testing.T) {
+    if P256() != p256Slow() {
+        t.Errorf("P-256 constants differ from newCurve's")
+    }
+    if P384() != p384Slow() {
+        t.Errorf("P-384 constants differ from newCurve's")
+    }
+}
+
+// mont4 (asm on amd64) agrees with mulN[4] modulo P-256's order.
+func TestMont4(t mut testing.T) {
+    let f = P256().Order()
+    let mut nm1 = f.p
+    nm1.l[0] -= 1
+    let mut xs []Elem
+    let zero Elem
+    append(mut xs, zero, f.one, nm1)
+    let mut s = u64(0x2545f4914f6cdd1d)
+    for _ in 0..2000 {
+        let mut r Elem
+        for i in 0..4 {
+            s ^= s << 13
+            s ^= s >> 7
+            s ^= s << 17
+            r.l[i] = s
+        }
+        r.l[3] &= 0xfffffffeffffffff // below n
+        append(mut xs, r)
+    }
+    for i in 0..len(xs) {
+        let a = xs[i]
+        let b = xs[(i * 5 + 1) % len(xs)]
+        if mont4(f, a, b) != mulN[4](f, a, b) {
+            t.Errorf("mont4(%v, %v) = %v, want %v", a.l, b.l, mont4(f, a, b).l, mulN[4](f, a, b).l)
+            return
+        }
+    }
+}
+
+// mont4Sqr agrees with mulN[4]; Invert gives a·a⁻¹ = 1 in the fields and
+// orders of both curves.
+func TestSqrInvert(t mut testing.T) {
+    let f = P256().Order()
+    let mut x = f.one
+    x.l[0] ^= 0x1234567
+    for _ in 0..500 {
+        if mont4Sqr(f, x) != mulN[4](f, x, x) {
+            t.Errorf("mont4Sqr(%v) = %v, want %v", x.l, mont4Sqr(f, x).l, mulN[4](f, x, x).l)
+            return
+        }
+        x = mulN[4](f, x, f.rr)
+    }
+    let fs = []Field{P256().Field(), P256().Order(), P384().Field(), P384().Order()}
+    for g in fs {
+        let mut y = g.one
+        y.l[1] ^= 0xdeadbeef
+        for _ in 0..20 {
+            if g.Mul(y, g.Invert(y)) != g.one {
+                t.Errorf("%v·%v⁻¹ is not 1", y.l, y.l)
+                return
+            }
+            y = g.Add(g.Square(y), g.one)
+        }
+    }
+}

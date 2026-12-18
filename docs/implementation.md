@@ -953,6 +953,19 @@ chacha20poly1305_amd64.s): seal authenticates the chunk written
 before, open the chunk being decrypted (decrypted output wiped when
 the tag fails). Seal of 16 KB records 762 → 2050 MB/s (Go 2497); at
 3.3 instructions a cycle, the rest is instruction count.
+**P-256 field asm** (2026-12-18, `scripts/p256_asm.py` writes
+nist/p256_{amd64,arm64}.hk): `p256Mul`/`p256Sqr` form the 512-bit
+product in r8..r15 (squaring: cross products once, 10 multiplies) and
+reduce its low half in four steps using the prime's shape (the
+multiplier is the low limb; m·p0 + m·p1·2⁶⁴ is two shifts; one mul by
+p3), then add the high half and subtract p once; `mont4`/`mont4Sqr` the
+same for any 4-limb modulus whose top limb is not all ones (P-256's
+order: the generic reduction, -n⁻¹ from memory); mul only (baseline
+CPU); arm64 keeps the Honk code (`p256MulGo`, `mulN[4]`). `Invert`
+uses a sliding 4-bit window over p - 2 (public: branches on it). P256()/
+P384() return constants (their Montgomery constants worked out by
+Python, checked against newCurve). Sign 70 → 37 µs (Go 32), verify
+226 → 157 (Go 67).
 `examples/aead_port` checks AES-GCM, ChaCha20-Poly1305, ChaCha20 and
 SHA-256 against Go (x/crypto) and re-runs itself generic. Wycheproof
 (2026-11-16, interop/wycheproof, run by interop.sh with and without
