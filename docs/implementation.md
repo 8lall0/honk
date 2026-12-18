@@ -149,6 +149,33 @@ sleep and the network poller too (state 4). Freestanding keeps its order
 (lock, release the channels' locks, park) behind the same names.
 chanpingpong 823 -> 594 ns (1.39x), goroutines100k 1.13x, poolpingpong
 1.12x (a loaded machine).
+Breakdown of goroutines100k (2026-12-18): on one thread Honk equals Go
+(77 vs 80 ms); with 12 threads Go gets faster (35) and Honk slower (122):
+1.7 futex calls per goroutine (strace -c): condition-variable sleeps and
+wake-ups, and glibc's arena lock (records and closures are allocated on
+the spawning thread and freed on a worker). Two fixes: a woken worker
+counts as spinning from the signal until it runs (`%pool` field 11, Go's
+wakep: no second wake-up for the same work while the first thread is on
+its way; Go's resetspinning, only a spinner passing the wake on, measured
+no better); and finished goroutines' records are kept for new ones (Go's
+gFree: `free_rec` keeps up to 64 per thread in `@honk_gfree`, passing 32
+at a time to and from `@honk_gfree_all`; `rec_get` zeroes a kept one, a
+retiring worker flushes its own). goroutines100k 112 -> 70 ms, HTTP
++11%, CPU -18%. Then the wake-ups after unlocking: a worker passing the
+wake on, `runnext`, `enter_native` and a retiring worker signalled the
+pool's condition variable with its lock held (a futex call holding up
+every thread of the pool); `punlock_fill` signals after the unlock (79
+-> 71 ms standalone, 12 threads). Then the registry for a record's
+lifetime (Go's allgs): `@honk_gs` only grows, a kept record keeps its
+entry (field 28, preserved by `rec_get`; `g_register` pushes only a new
+one), a finished goroutine's id becomes 0 and the walkers (deadlock
+report, watchdog, shutdown) skip id-0 entries; `gs_remove` and its
+compaction are gone. Threads take a fresh record outside the registry
+(theirs is freed directly). A deadlock report lists goroutines by their
+record's first use, no longer strictly by creation. 71 -> 66 ms (the
+registry lock's tries 1.7M -> 1.6k). Left: the pool's lock (main pushing,
+every worker picking: 3.4M failed tries per 1.1M acquisitions, 5 rounds)
+and the closure (allocated by the spawner, freed by the goroutine).
 
 ## sync
 

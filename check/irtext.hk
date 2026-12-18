@@ -2672,8 +2672,10 @@ func schedIR() string {
 ; threads, threads in a native call, threads spinning for work, goroutines
 ; waiting in workers' next slots, its lock (guarding all of these, its
 ; workers' next slots and its list of workers: a worker picks under it
-; alone), its workers, its id
-%pool = type { i64, i64, [8 x i64], %ring, i64, i64, i64, i64, [8 x i64], %slice, i64 }
+; alone), its workers, its id, workers signalled and not yet awake (each
+; counted spinning meanwhile, Go's wakep: no second wake-up for the same
+; work while the first thread is on its way)
+%pool = type { i64, i64, [8 x i64], %ring, i64, i64, i64, i64, [8 x i64], %slice, i64, i64 }
 ; a FIFO of ptrs: buffer, count (where a slice has its length), capacity
 ; (a power of two), head
 %ring = type { ptr, i64, i64, i64 }
@@ -2789,7 +2791,8 @@ one:
   store i64 %i1, ptr %ip
   %gp = getelementptr ptr, ptr %gbuf, i64 %i
   %w = load ptr, ptr %gp
-  %whole = icmp eq ptr %w, null ; a finished goroutine's hole (honk_gs_remove)
+  %wid = load atomic i64, ptr %w monotonic, align 8
+  %whole = icmp eq i64 %wid, 0 ; no goroutine (see honk_g_register)
   br i1 %whole, label %loop, label %one2
 one2:
   call void @honk_write_label(ptr %w)
@@ -2988,69 +2991,6 @@ some:
   ret ptr %v
 }
 
-; gs_remove takes g out of @honk_gs in O(1): its entry becomes a hole
-; (null; readers skip them); once holes are over half the list it is
-; compacted, keeping the order (deadlock reports list goroutines as they
-; were made); it takes the registry's lock
-@honk_gs_holes = internal global i64 0
-
-define private void @honk_gs_remove(ptr %g) {
-entry:
-  call void @honk_mx_lock_spin(ptr @honk_gs_mx)
-  call void @honk_gs_remove_locked(ptr %g)
-  call void @honk_mx_unlock(ptr @honk_gs_mx)
-  ret void
-}
-
-define private void @honk_gs_remove_locked(ptr %g) {
-entry:
-  %atp = getelementptr %gr, ptr %g, i32 0, i32 28
-  %at = load i64, ptr %atp
-  %s = load %slice, ptr @honk_gs
-  %buf = extractvalue %slice %s, 0
-  %n = extractvalue %slice %s, 1
-  %ep = getelementptr ptr, ptr %buf, i64 %at
-  store ptr null, ptr %ep
-  %h = load i64, ptr @honk_gs_holes
-  %h1 = add i64 %h, 1
-  store i64 %h1, ptr @honk_gs_holes
-  %h2 = mul i64 %h1, 2
-  %many = icmp sgt i64 %h2, %n
-  br i1 %many, label %compact, label %done
-compact:
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %compact ], [ %i1, %next ]
-  %j = phi i64 [ 0, %compact ], [ %j1, %next ]
-  %more = icmp slt i64 %i, %n
-  br i1 %more, label %look, label %end
-look:
-  %xp = getelementptr ptr, ptr %buf, i64 %i
-  %x = load ptr, ptr %xp
-  %hole = icmp eq ptr %x, null
-  br i1 %hole, label %skip, label %keep
-keep:
-  %dp = getelementptr ptr, ptr %buf, i64 %j
-  store ptr %x, ptr %dp
-  %xa = getelementptr %gr, ptr %x, i32 0, i32 28
-  store i64 %j, ptr %xa
-  %jk = add i64 %j, 1
-  br label %next
-skip:
-  br label %next
-next:
-  %j1 = phi i64 [ %jk, %keep ], [ %j, %skip ]
-  %i1 = add i64 %i, 1
-  br label %loop
-end:
-  %lp = getelementptr %slice, ptr @honk_gs, i32 0, i32 1
-  store i64 %j, ptr %lp
-  store i64 0, ptr @honk_gs_holes
-  br label %done
-done:
-  ret void
-}
-
 ; ring_push appends v to ring r, doubling its buffer when full
 define private void @honk_ring_push(ptr %r, ptr %v) {
 entry:
@@ -3225,6 +3165,20 @@ done:
   ret void
 }
 
+; punlock_fill is pfill then punlock, the wake-up after the unlock (a
+; futex call under the pool's lock holds up all its threads)
+define private void @honk_punlock_fill(ptr %p) {
+  %c = call ptr @honk_pfill_later(ptr %p)
+  call void @honk_punlock(ptr %p)
+  %wake = icmp ne ptr %c, null
+  br i1 %wake, label %signal, label %done
+signal:
+  call void @honk_cond_signal(ptr %c)
+  br label %done
+done:
+  ret void
+}
+
 ; pfill_later is pfill, but a sleeping worker to wake is left to the
 ; caller: the condition variable to signal (after unlocking, so the woken
 ; thread does not wait for the lock), or null
@@ -3252,6 +3206,12 @@ idle:
   %anyidle = icmp sgt i64 %i, 0
   br i1 %anyidle, label %wake, label %spawn
 wake:
+  %sp1 = add i64 %sp, 1
+  store atomic i64 %sp1, ptr %spp monotonic, align 8
+  %wnp = getelementptr %pool, ptr %p, i32 0, i32 11
+  %wn = load i64, ptr %wnp
+  %wn1 = add i64 %wn, 1
+  store i64 %wn1, ptr %wnp
   ret ptr %cp
 spawn:
   %lim = load i64, ptr %p
@@ -3340,8 +3300,7 @@ count:
   store atomic i64 %nx1, ptr %nxp monotonic, align 8
   br label %fill
 fill:
-  call void @honk_pfill(ptr %p)
-  call void @honk_punlock(ptr %p)
+  call void @honk_punlock_fill(ptr %p)
   ret i1 true
 no:
   ret i1 false
@@ -3513,8 +3472,7 @@ retire2:
   %wl = getelementptr %pool, ptr %p, i32 0, i32 9
   call void @honk_ptrs_remove(ptr %wl, ptr %w)
   ; this worker may have been the one woken for queued work: pass it on
-  call void @honk_pfill(ptr %p)
-  call void @honk_punlock(ptr %p)
+  call void @honk_punlock_fill(ptr %p)
   call void @honk_coro_drain(ptr %w)
   %relbuf = load ptr, ptr @honk_rel
   call void @honk_sys_free(ptr %relbuf)
@@ -3526,6 +3484,7 @@ freelast:
   call void @honk_free_rec(ptr %last)
   br label %freew
 freew:
+  call void @honk_rec_flush()
   call void @honk_sys_free(ptr %w)
   ret void
 pick:
@@ -3591,6 +3550,16 @@ waited:
   %i2 = load i64, ptr %idp
   %i3 = sub i64 %i2, 1
   store i64 %i3, ptr %idp
+  %wnp = getelementptr %pool, ptr %p, i32 0, i32 11
+  %wn = load i64, ptr %wnp
+  %signalled = icmp sgt i64 %wn, 0
+  br i1 %signalled, label %awake, label %loop
+awake:
+  %wn1 = sub i64 %wn, 1
+  store i64 %wn1, ptr %wnp
+  %spw = load i64, ptr %spp
+  %spw1 = sub i64 %spw, 1
+  store atomic i64 %spw1, ptr %spp monotonic, align 8
   br label %loop
 run:
   %g = phi ptr [ %gn, %pick ], [ %gq, %queue ], [ %gs, %stealing ], [ %gq2, %recheck ], [ %gs2, %resteal ]
@@ -3600,15 +3569,24 @@ run:
   %more = icmp sgt i64 %qleft, 0
   br i1 %more, label %fillmore, label %run2
 fillmore:
-  call void @honk_pfill(ptr %p)
+  %fc = call ptr @honk_pfill_later(ptr %p)
   br label %run2
 run2:
+  %sig = phi ptr [ null, %run ], [ %fc, %fillmore ]
   ; cur and since for the monitor, which reads them under the pool's lock
   ; (g's record lives until this worker picks again: see honk_g_start)
   %now = call i64 @honk_sys_mono_ns()
   store atomic i64 %now, ptr %wsince monotonic, align 8
   store atomic ptr %g, ptr %wcur release, align 8
   call void @honk_punlock(ptr %p)
+  ; the wake-up after the unlock: a futex call under the lock held up
+  ; every thread of the pool
+  %dosig = icmp ne ptr %sig, null
+  br i1 %dosig, label %signal, label %enter0
+signal:
+  call void @honk_cond_signal(ptr %sig)
+  br label %enter0
+enter0:
   store ptr %g, ptr @honk_cur
   %bp = getelementptr %gr, ptr %g, i32 0, i32 16
   %busy = load i64, ptr %bp
@@ -3738,8 +3716,20 @@ define private ptr @honk_new_g(%str %name, i64 %pool) {
 
 ; g_alloc makes a goroutine record, not yet registered (no lock needed)
 define private ptr @honk_g_alloc(%str %name, i64 %pool) {
+entry:
+  ; a thread's record is freed directly, so never a kept one (which has an
+  ; entry in @honk_gs)
+  %th = icmp eq i64 %pool, -1
+  br i1 %th, label %fresh, label %kept
+fresh:
   %sz = ptrtoint ptr getelementptr (%gr, ptr null, i64 1) to i64
-  %g = call ptr @honk_alloc(i64 %sz)
+  %gf = call ptr @honk_alloc(i64 %sz)
+  br label %init
+kept:
+  %gk = call ptr @honk_rec_get()
+  br label %init
+init:
+  %g = phi ptr [ %gf, %fresh ], [ %gk, %kept ]
   %np = getelementptr %gr, ptr %g, i32 0, i32 1
   store %str %name, ptr %np
   %pp = getelementptr %gr, ptr %g, i32 0, i32 2
@@ -3753,12 +3743,23 @@ define private ptr @honk_g_alloc(%str %name, i64 %pool) {
 }
 
 ; g_register gives g its id and puts it among the live goroutines (no
-; lock needed: the registry has its own)
+; lock needed: the registry has its own). A record stays in @honk_gs for
+; its lifetime (Go's allgs): a kept one (honk_rec_get) has its entry
+; already (field 28 > 0; main's is 0, made first), and an entry whose id
+; is 0 is no goroutine (finished, or kept for a new one)
 define private void @honk_g_register(ptr %g) {
+entry:
   %id = atomicrmw add ptr @honk_next_id, i64 1 monotonic, align 8
   %id1 = add i64 %id, 1
-  store i64 %id1, ptr %g
+  store atomic i64 %id1, ptr %g monotonic, align 8
   %_lb = call i64 @honk_lb_add(i64 1, i64 0)
+  %atp0 = getelementptr %gr, ptr %g, i32 0, i32 28
+  %at0 = load i64, ptr %atp0
+  %listed = icmp sgt i64 %at0, 0
+  br i1 %listed, label %done, label %add
+done:
+  ret void
+add:
   call void @honk_mx_lock_spin(ptr @honk_gs_mx)
   %gsl = getelementptr %slice, ptr @honk_gs, i32 0, i32 1
   %at = load i64, ptr %gsl
@@ -3779,16 +3780,95 @@ define private void @honk_busy(ptr %g, i1 %on) {
   ret void
 }
 
-; free_rec frees a finished goroutine's record, its stack given back
-; (no lock needed)
+; free_rec retires a finished goroutine's record, its stack given back,
+; keeping it for a new goroutine (no lock needed)
 define private void @honk_free_rec(ptr %g) {
+entry:
   ; a panic's message, kept for the error result (field 27; empty if none)
   %msgp = getelementptr %gr, ptr %g, i32 0, i32 27
   %msg = load %str, ptr %msgp
   call void @honk_str_free_val(%str %msg)
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   call void @honk_cond_destroy(ptr %cp)
-  call void @honk_sys_free(ptr %g)
+  ; kept for a new goroutine (Go's gFree): records are made on the
+  ; spawning thread and finish on a worker, and malloc's frees from
+  ; another thread contend for the arena's lock
+  call void @honk_ptrs_push(ptr @honk_gfree, ptr %g)
+  %np = getelementptr %slice, ptr @honk_gfree, i32 0, i32 1
+  %n = load i64, ptr %np
+  %many = icmp sgt i64 %n, 64
+  br i1 %many, label %pass, label %done
+pass:
+  call void @honk_mx_lock_spin(ptr @honk_gfree_mx)
+  call void @honk_ptrs_move(ptr @honk_gfree_all, ptr @honk_gfree, i64 32)
+  call void @honk_mx_unlock(ptr @honk_gfree_mx)
+  br label %done
+done:
+  ret void
+}
+
+; finished goroutines' records kept for new ones: each thread keeps up to
+; 64 (@honk_gfree), passing 32 at a time to and from a shared list
+@honk_gfree = internal thread_local global %slice zeroinitializer
+@honk_gfree_all = internal global %slice zeroinitializer
+@honk_gfree_mx = internal global [8 x i64] zeroinitializer
+
+; rec_get gives a zeroed goroutine record: a kept one, else a new one
+define private ptr @honk_rec_get() {
+entry:
+  %sz = ptrtoint ptr getelementptr (%gr, ptr null, i64 1) to i64
+  %r = call ptr @honk_ptrs_pop(ptr @honk_gfree)
+  %has = icmp ne ptr %r, null
+  br i1 %has, label %reuse, label %refill
+refill:
+  call void @honk_mx_lock_spin(ptr @honk_gfree_mx)
+  call void @honk_ptrs_move(ptr @honk_gfree, ptr @honk_gfree_all, i64 32)
+  call void @honk_mx_unlock(ptr @honk_gfree_mx)
+  %r2 = call ptr @honk_ptrs_pop(ptr @honk_gfree)
+  %has2 = icmp ne ptr %r2, null
+  br i1 %has2, label %reuse, label %fresh
+reuse:
+  %g = phi ptr [ %r, %entry ], [ %r2, %refill ]
+  ; zeroed but for its entry in @honk_gs (field 28, see g_register)
+  %atp = getelementptr %gr, ptr %g, i32 0, i32 28
+  %at = load i64, ptr %atp
+  call void @llvm.memset.p0.i64(ptr %g, i8 0, i64 %sz, i1 false)
+  store i64 %at, ptr %atp
+  ret ptr %g
+fresh:
+  %n = call ptr @honk_alloc(i64 %sz)
+  ret ptr %n
+}
+
+; rec_flush gives this thread's kept records to the shared list (a worker
+; retiring)
+define private void @honk_rec_flush() {
+  call void @honk_mx_lock_spin(ptr @honk_gfree_mx)
+  call void @honk_ptrs_move(ptr @honk_gfree_all, ptr @honk_gfree, i64 9223372036854775807)
+  call void @honk_mx_unlock(ptr @honk_gfree_mx)
+  %buf = load ptr, ptr @honk_gfree
+  call void @honk_sys_free(ptr %buf)
+  store %slice zeroinitializer, ptr @honk_gfree
+  ret void
+}
+
+; ptrs_move moves up to n pointers from the end of src to dst
+define private void @honk_ptrs_move(ptr %dst, ptr %src, i64 %n) {
+entry:
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %entry ], [ %k1, %one ]
+  %more = icmp slt i64 %k, %n
+  br i1 %more, label %take, label %done
+take:
+  %v = call ptr @honk_ptrs_pop(ptr %src)
+  %got = icmp ne ptr %v, null
+  br i1 %got, label %one, label %done
+one:
+  call void @honk_ptrs_push(ptr %dst, ptr %v)
+  %k1 = add i64 %k, 1
+  br label %loop
+done:
   ret void
 }
 
@@ -3796,6 +3876,7 @@ define private void @honk_sched_init() {
   call void @honk_platform_init()
   call void @honk_cond_init(ptr @honk_mon)
   call void @honk_mx_init(ptr @honk_gs_mx)
+  call void @honk_mx_init(ptr @honk_gfree_mx)
   %n = call i64 @honk_ncpu()
   %id = call i64 @honk_pool_add(i64 %n)
   %name = load %str, ptr @.s.main
@@ -3982,9 +4063,10 @@ define private void @honk_spawn(ptr %fn, ptr %env, %str %name) {
 
 ; spawn_locked is spawn with the lock held
 define private void @honk_spawn_locked(ptr %fn, ptr %env, %str %name) {
-  %g = call ptr @honk_new_g(%str %name, i64 -1)
-  %_lb = call i64 @honk_lb_add(i64 -1, i64 0)
-  call void @honk_gs_remove(ptr %g)
+  %g = call ptr @honk_g_alloc(%str %name, i64 -1)
+  %id = atomicrmw add ptr @honk_next_id, i64 1 monotonic, align 8
+  %id1 = add i64 %id, 1
+  store i64 %id1, ptr %g
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
   store ptr %fn, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
@@ -4218,7 +4300,8 @@ ended:
   ; own lock; the global one only when the program ends (main waits on
   ; it for the count) or when every other goroutine may be blocked
   %lb = call i64 @honk_lb_add(i64 -1, i64 0)
-  call void @honk_gs_remove(ptr %g)
+  ; no goroutine any more: its entry stays, with id 0 (see g_register)
+  store atomic i64 0, ptr %g monotonic, align 8
   %dead = call i1 @honk_is_dead()
   br i1 %dead, label %wakemain, label %maybe
 wakemain:
@@ -4689,7 +4772,8 @@ body:
   store i64 %i1, ptr %ip
   %gp = getelementptr ptr, ptr %gbuf, i64 %i
   %g = load ptr, ptr %gp
-  %ghole = icmp eq ptr %g, null ; a finished goroutine's hole
+  %gid = load atomic i64, ptr %g monotonic, align 8
+  %ghole = icmp eq i64 %gid, 0 ; no goroutine (see honk_g_register)
   br i1 %ghole, label %loop, label %body2
 body2:
   %bp = getelementptr %gr, ptr %g, i32 0, i32 16
@@ -5089,8 +5173,7 @@ co:
   %na = load i64, ptr %nap
   %na1 = add i64 %na, 1
   store i64 %na1, ptr %nap
-  call void @honk_pfill(ptr %p)
-  call void @honk_punlock(ptr %p)
+  call void @honk_punlock_fill(ptr %p)
   br label %unlock
 unlock:
   call void @honk_unlock()
@@ -5161,7 +5244,8 @@ gbody:
   %g = load ptr, ptr %gp
   %i1 = add i64 %i, 1
   store i64 %i1, ptr %ip
-  %ghole = icmp eq ptr %g, null ; a finished goroutine's hole
+  %gid = load atomic i64, ptr %g monotonic, align 8
+  %ghole = icmp eq i64 %gid, 0 ; no goroutine (see honk_g_register)
   br i1 %ghole, label %gloop, label %gbody2
 gbody2:
   %other = icmp ne ptr %g, %m
@@ -7853,8 +7937,7 @@ held:
   store i64 %p1, ptr %p
   %c = getelementptr %pool, ptr %p, i32 0, i32 2
   call void @honk_cond_broadcast(ptr %c)
-  call void @honk_pfill(ptr %p)
-  call void @honk_punlock(ptr %p)
+  call void @honk_punlock_fill(ptr %p)
   call void @honk_unlock()
   ret void`, true
     }
