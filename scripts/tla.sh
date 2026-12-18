@@ -9,13 +9,16 @@
 # model keeps seeing what it was made for). proof/tla/Park.tla: the
 # park/wake protocol without the global lock across the switch (no lost
 # wake-up, no double enqueue, deadlocks reported iff real), its planted
-# bugs caught. Exit status 1 otherwise.
+# bugs caught. proof/tla/RunQ.tla: per-worker run queues (owner push/pop,
+# stealing half by CAS, the shared queue for overflow) and the wake
+# protocol around them (no goroutine run twice, none stranded with every
+# worker asleep), its planted bugs caught. Exit status 1 otherwise.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 J=$("$ROOT/scripts/tools.sh" tla2tools) || exit 1
 T=$(mktemp -d /tmp/honk-tla.XXXXXX)
 trap 'rm -rf "$T"' EXIT
-cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$T/"
+cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$ROOT/proof/tla/RunQ.tla" "$T/"
 cd "$T"
 java -cp "$J" pcal.trans -nocfg Chan.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
 java -cp "$J" pcal.trans -nocfg ChanFull.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
@@ -75,5 +78,25 @@ park 1 2 unlockfirst fail
 park 1 2 nocas fail
 park 3 2 lateblocked fail
 park 1 2 splitcount fail
+runq() { # workers cap nprod bug expect(pass|fail): proof/tla/RunQ.tla, per-worker run queues and waking
+    printf 'SPECIFICATION Spec\nCONSTANTS\n    Workers = %s\n    Cap = %s\n    NProd = %s\n    Bug = "%s"\nINVARIANTS\n    AtMostOnce\n    Counts\n' "$1" "$2" "$3" "$4" > r.cfg
+    if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config r.cfg RunQ.tla > tlc.log 2>&1; then got=pass; else got=fail; fi
+    if [ "$got" = "$5" ]; then
+        why=$(grep -oE 'Invariant [A-Za-z]* is violated|Deadlock reached' tlc.log | head -1)
+        echo "ok    RunQ Workers=$1 Cap=$2 NProd=$3 Bug=$4: $got (${why:+$why, }$(grep 'distinct states found' tlc.log | tail -1 | grep -o '[0-9,]* distinct states'))"
+    else
+        echo "FAIL  RunQ Workers=$1 Cap=$2 NProd=$3 Bug=$4: $got, want $5"
+        grep -E "Error|violated|Deadlock" tlc.log | head -5
+        fails=$((fails + 1))
+    fi
+}
+# (Workers = 3, Cap = 2 passes too: 77M states, ~7 minutes; not run each time)
+runq 2 2 3 none pass
+runq 2 4 3 none pass
+runq 2 2 3 nocas fail
+runq 2 2 3 popnocas fail
+runq 2 2 3 norecheck fail
+runq 2 2 3 checkfirst fail
+runq 2 2 3 nowoken fail
 echo "$fails failed"
 [ "$fails" -eq 0 ]

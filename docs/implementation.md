@@ -176,6 +176,36 @@ record's first use, no longer strictly by creation. 71 -> 66 ms (the
 registry lock's tries 1.7M -> 1.6k). Left: the pool's lock (main pushing,
 every worker picking: 3.4M failed tries per 1.1M acquisitions, 5 rounds)
 and the closure (allocated by the spawner, freed by the goroutine).
+Per-worker run queues (2026-12-18, Go's runq; proof/tla/RunQ.tla): `%lrq`
+is a ring of 256 with head and tail, owned by one thread: each worker has
+one (`%wk` field 9) and each pool one for main (`%pool` field 12).
+`honk_go` from a worker of the pool or from main pushes onto its own ring
+with no lock (slot, then tail with release), then `honk_wakep`: a full
+fence and a look at the spinning count, waking a worker only when none
+spins (a spinner's count goes down with a seq_cst add before its last
+look: the Dekker pair RunQ.tla checks with `checkfirst`). Others (another
+pool's worker, threads, a full ring) use the pool's queue as before. A
+worker picks: its next slot, its ring (a CAS on head), then the pool's
+queue and main's ring taking turns going first (always the pool's first
+starved main's ring behind a preempted goroutine: goroutines_many hung),
+then `steal_rq`: half of main's ring or another worker's (`lrq_grab`:
+copy, then CAS head, then publish onto its own ring), then the old next
+slot steal; every 61st pick looks at the pool's queue and main's ring
+first. `lrq_grab` takes no more than the thief's ring has room for (the
+fairness pick grabs into a non-empty ring: without the cap it overflowed
+and thieves looped on a count over 256, holding the pool lock). A woken
+worker is the spinner its wake-up stood for: it keeps the count up until
+it finds work (then passes the wake-up on), stops spinning or retires
+(a retiring woken worker that kept the count up left wakep seeing a
+spinner for ever: net_many hung, every worker asleep). A retiring worker
+moves its ring to the pool's queue. Head and tail are on cache
+lines of their own (`[8 x i64]` padding): unpadded, the spinners' polling
+shared a line with whatever the heap put next to the ring, and
+poolpingpong was 25-40% slower depending on what was allocated before the
+pool (sort alone was enough). Picks and steals still hold the pool's lock
+(the monitor reads a worker's goroutine under it). goroutines100k 59 ->
+54 ms, chanpingpong 580 -> 520 ns, 12 threads standalone 69 -> 63 ms,
+poolpingpong level.
 
 ## sync
 
