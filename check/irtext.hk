@@ -2704,12 +2704,14 @@ func schedIR() string {
 ; points cost one load otherwise
 @honk_attention = internal global i64 0
 @honk_main_g = internal global ptr null
-@honk_next_id = internal global i64 0
-@honk_live = internal global i64 0
-@honk_blocked = internal global i64 0
+@honk_next_id = internal global i64 0 ; atomic
+; live goroutines << 32 | blocked ones, changed by atomic adds so that a
+; deadlock check reads a consistent pair (proof/tla/Park.tla: splitcount)
+@honk_lb = internal global i64 0
 @honk_native = internal global i64 0
 @honk_threads = internal global i64 0 ; live thread.Spawn threads: no deadlock while any runs
 @honk_gs = internal global %slice zeroinitializer
+@honk_gs_mx = internal global [8 x i64] zeroinitializer ; guards @honk_gs (after the global lock)
 @honk_pools = internal global %slice zeroinitializer
 @honk_sleepers = internal global %slice zeroinitializer
 @honk_slice_ns = internal global i64 10000000 ; a goroutine's time slice
@@ -2830,6 +2832,35 @@ define private i1 @honk_is_dead() {
   %d = load atomic i8, ptr @honk_dead monotonic, align 1
   %r = icmp ne i8 %d, 0
   ret i1 %r
+}
+
+; lb_add adds dl to the live count and db to the blocked one: the new pair
+define private i64 @honk_lb_add(i64 %dl, i64 %db) {
+  %hi = shl i64 %dl, 32
+  %d = add i64 %hi, %db
+  %old = atomicrmw add ptr @honk_lb, i64 %d seq_cst, align 8
+  %new = add i64 %old, %d
+  ret i64 %new
+}
+
+define private i64 @honk_lb_live(i64 %v) {
+  %l = lshr i64 %v, 32
+  ret i64 %l
+}
+
+; lb_all reports a pair where some goroutine lives and all are blocked
+define private i1 @honk_lb_all(i64 %v) {
+  %l = lshr i64 %v, 32
+  %b = and i64 %v, 4294967295
+  %some = icmp sgt i64 %l, 0
+  %all = icmp eq i64 %b, %l
+  %r = and i1 %some, %all
+  ret i1 %r
+}
+
+define private i64 @honk_lb_load() {
+  %v = load atomic i64, ptr @honk_lb seq_cst, align 8
+  ret i64 %v
 }
 
 ; should_stop is called at the stop points (after calls, channel
@@ -2960,10 +2991,18 @@ some:
 ; gs_remove takes g out of @honk_gs in O(1): its entry becomes a hole
 ; (null; readers skip them); once holes are over half the list it is
 ; compacted, keeping the order (deadlock reports list goroutines as they
-; were made) (the lock is held)
+; were made); it takes the registry's lock
 @honk_gs_holes = internal global i64 0
 
 define private void @honk_gs_remove(ptr %g) {
+entry:
+  call void @honk_mx_lock_spin(ptr @honk_gs_mx)
+  call void @honk_gs_remove_locked(ptr %g)
+  call void @honk_mx_unlock(ptr @honk_gs_mx)
+  ret void
+}
+
+define private void @honk_gs_remove_locked(ptr %g) {
 entry:
   %atp = getelementptr %gr, ptr %g, i32 0, i32 28
   %at = load i64, ptr %atp
@@ -3097,9 +3136,12 @@ some:
 
 ; ---------- pools and workers (the lock is held) ----------
 
+; pool finds pool id: @honk_pools only grows (honk_pool_add), its buffer
+; replaced atomically and the old ones kept, so no lock is needed
+@honk_pools_old = internal global %slice zeroinitializer
+
 define private ptr @honk_pool(i64 %id) {
-  %s = load %slice, ptr @honk_pools
-  %buf = extractvalue %slice %s, 0
+  %buf = load atomic ptr, ptr @honk_pools acquire, align 8
   %p = getelementptr ptr, ptr %buf, i64 %id
   %r = load ptr, ptr %p
   ret ptr %r
@@ -3117,7 +3159,25 @@ define private i64 @honk_pool_add(i64 %n) {
   %id = load i64, ptr %lp
   %idp = getelementptr %pool, ptr %p, i32 0, i32 10
   store i64 %id, ptr %idp
-  call void @honk_ptrs_push(ptr @honk_pools, ptr %p)
+  ; a new buffer, one longer, published before the length; the old kept
+  %n1 = add i64 %id, 1
+  %bytes = mul i64 %n1, 8
+  %nb = call ptr @honk_alloc(i64 %bytes)
+  %ob = load ptr, ptr @honk_pools
+  %obytes = mul i64 %id, 8
+  call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %ob, i64 %obytes, i1 false)
+  %slot = getelementptr ptr, ptr %nb, i64 %id
+  store ptr %p, ptr %slot
+  store atomic ptr %nb, ptr @honk_pools release, align 8
+  store i64 %n1, ptr %lp
+  %cpp = getelementptr %slice, ptr @honk_pools, i32 0, i32 2
+  store i64 %n1, ptr %cpp
+  %hadold = icmp ne ptr %ob, null
+  br i1 %hadold, label %keep, label %done
+keep:
+  call void @honk_ptrs_push(ptr @honk_pools_old, ptr %ob)
+  br label %done
+done:
   ret i64 %id
 }
 
@@ -3586,7 +3646,8 @@ freeold:
   br label %stash
 stash:
   store ptr %g, ptr %deadp
-  br label %release
+  call void @honk_plock(ptr %p)
+  br label %loop
 again:
   call void @honk_plock(ptr %p)
   call void @honk_ring_push(ptr %qp, ptr %g)
@@ -3676,21 +3737,20 @@ define private ptr @honk_g_alloc(%str %name, i64 %pool) {
   ret ptr %g
 }
 
-; g_register gives g its id and puts it among the live goroutines (the
-; lock is held, or no thread runs yet)
+; g_register gives g its id and puts it among the live goroutines (no
+; lock needed: the registry has its own)
 define private void @honk_g_register(ptr %g) {
-  %id = load i64, ptr @honk_next_id
+  %id = atomicrmw add ptr @honk_next_id, i64 1 monotonic, align 8
   %id1 = add i64 %id, 1
-  store i64 %id1, ptr @honk_next_id
   store i64 %id1, ptr %g
-  %l = load i64, ptr @honk_live
-  %l1 = add i64 %l, 1
-  store i64 %l1, ptr @honk_live
+  %_lb = call i64 @honk_lb_add(i64 1, i64 0)
+  call void @honk_mx_lock_spin(ptr @honk_gs_mx)
   %gsl = getelementptr %slice, ptr @honk_gs, i32 0, i32 1
   %at = load i64, ptr %gsl
   %atp = getelementptr %gr, ptr %g, i32 0, i32 28
   store i64 %at, ptr %atp
   call void @honk_ptrs_push(ptr @honk_gs, ptr %g)
+  call void @honk_mx_unlock(ptr @honk_gs_mx)
   ret void
 }
 
@@ -3720,6 +3780,7 @@ define private void @honk_free_rec(ptr %g) {
 define private void @honk_sched_init() {
   call void @honk_platform_init()
   call void @honk_cond_init(ptr @honk_mon)
+  call void @honk_mx_init(ptr @honk_gs_mx)
   %n = call i64 @honk_ncpu()
   %id = call i64 @honk_pool_add(i64 %n)
   %name = load %str, ptr @.s.main
@@ -3774,6 +3835,22 @@ zero:
   ret i64 0
 }
 
+; monitor_on_fast is monitor_on without the lock held: it takes it the
+; first time only
+define private void @honk_monitor_on_fast() {
+entry:
+  %on = load atomic i64, ptr @honk_mon_on acquire, align 8
+  %yes = icmp ne i64 %on, 0
+  br i1 %yes, label %done, label %start
+start:
+  call void @honk_lock()
+  call void @honk_monitor_on()
+  call void @honk_unlock()
+  br label %done
+done:
+  ret void
+}
+
 ; monitor_on starts the monitor thread once (the lock is held)
 define private void @honk_monitor_on() {
 entry:
@@ -3781,7 +3858,7 @@ entry:
   %yes = icmp ne i64 %on, 0
   br i1 %yes, label %done, label %start
 start:
-  store i64 1, ptr @honk_mon_on
+  store atomic i64 1, ptr @honk_mon_on release, align 8
   call void @honk_thread_go(ptr @honk_monitor_main, ptr null)
   br label %done
 done:
@@ -3891,9 +3968,7 @@ define private void @honk_spawn(ptr %fn, ptr %env, %str %name) {
 ; spawn_locked is spawn with the lock held
 define private void @honk_spawn_locked(ptr %fn, ptr %env, %str %name) {
   %g = call ptr @honk_new_g(%str %name, i64 -1)
-  %l = load i64, ptr @honk_live
-  %l1 = sub i64 %l, 1
-  store i64 %l1, ptr @honk_live
+  %_lb = call i64 @honk_lb_add(i64 -1, i64 0)
   call void @honk_gs_remove(ptr %g)
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
   store ptr %fn, ptr %fp
@@ -4038,12 +4113,9 @@ entry:
   store i64 %t1, ptr @honk_threads
   ; the last thread gone, the goroutines may all be blocked: a deadlock
   %nothr = call i1 @honk_none_outside()
-  %l = load i64, ptr @honk_live
-  %b = load i64, ptr @honk_blocked
-  %all = icmp eq i64 %b, %l
-  %some = icmp sgt i64 %l, 0
-  %dl0 = and i1 %nothr, %all
-  %dl = and i1 %dl0, %some
+  %lb = call i64 @honk_lb_load()
+  %all = call i1 @honk_lb_all(i64 %lb)
+  %dl = and i1 %nothr, %all
   br i1 %dl, label %deadlock, label %free
 deadlock:
   store i64 1, ptr @honk_deadlocked
@@ -4076,9 +4148,9 @@ co:
   store ptr %fn, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   store ptr %env, ptr %ep
-  call void @honk_lock()
+  ; no global lock: the registry and the pool have their own
   call void @honk_g_register(ptr %g)
-  call void @honk_monitor_on()
+  call void @honk_monitor_on_fast()
   ; enqueue, the wake-up after the unlock
   %qp = call ptr @honk_pool(i64 %pool)
   call void @honk_plock(ptr %qp)
@@ -4086,7 +4158,6 @@ co:
   call void @honk_ring_push(ptr %rq, ptr %g)
   %c = call ptr @honk_pfill_later(ptr %qp)
   call void @honk_punlock(ptr %qp)
-  call void @honk_unlock()
   %wake = icmp ne ptr %c, null
   br i1 %wake, label %signal, label %done
 signal:
@@ -4128,26 +4199,35 @@ calm:
   %at = atomicrmw sub ptr @honk_attention, i64 1 monotonic, align 8
   br label %ended
 ended:
-  call void @honk_lock()
-  %l = load i64, ptr @honk_live
-  %l1 = sub i64 %l, 1
-  store i64 %l1, ptr @honk_live
+  ; no global lock: the counts are one atomic word, the registry has its
+  ; own lock; the global one only when the program ends (main waits on
+  ; it for the count) or when every other goroutine may be blocked
+  %lb = call i64 @honk_lb_add(i64 -1, i64 0)
   call void @honk_gs_remove(ptr %g)
   %dead = call i1 @honk_is_dead()
-  br i1 %dead, label %wakemain, label %check
+  br i1 %dead, label %wakemain, label %maybe
 wakemain:
+  call void @honk_lock()
   %m = load ptr, ptr @honk_main_g
   %mc = getelementptr %gr, ptr %m, i32 0, i32 6
   call void @honk_cond_signal(ptr %mc)
+  call void @honk_unlock()
   br label %out
+maybe:
+  %all0 = call i1 @honk_lb_all(i64 %lb)
+  br i1 %all0, label %check, label %out
 check:
-  %b = load i64, ptr @honk_blocked
-  %some = icmp sgt i64 %l1, 0
-  %all = icmp eq i64 %b, %l1
+  ; the counts read again under the lock, with the threads and timers
+  ; (a parker that blocks after this sees the pair this left)
+  call void @honk_lock()
+  %lb2 = call i64 @honk_lb_load()
+  %all = call i1 @honk_lb_all(i64 %lb2)
   %nothr = call i1 @honk_none_outside()
-  %dl0 = and i1 %some, %all
-  %dl = and i1 %dl0, %nothr
-  br i1 %dl, label %deadlock, label %out
+  %dl = and i1 %all, %nothr
+  br i1 %dl, label %deadlock, label %unlocked
+unlocked:
+  call void @honk_unlock()
+  br label %out
 deadlock:
   store i64 1, ptr @honk_deadlocked
   %msg = load %str, ptr @.s.deadlock
@@ -4156,6 +4236,7 @@ deadlock:
   call void @honk_panic(%str %msg, %str %name)
   unreachable
 out:
+  ; to the worker holding no lock (its finished branch releases none)
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   store i64 2, ptr %stp
   call void @honk_to_sched(ptr %g)
@@ -4183,11 +4264,8 @@ start:
   store i64 0, ptr %wp
   br i1 %th, label %sleep, label %count
 count:
-  %b = load i64, ptr @honk_blocked
-  %b1 = add i64 %b, 1
-  store i64 %b1, ptr @honk_blocked
-  %l = load i64, ptr @honk_live
-  %allg = icmp eq i64 %b1, %l
+  %lb = call i64 @honk_lb_add(i64 0, i64 1)
+  %allg = call i1 @honk_lb_all(i64 %lb)
   %nothr = call i1 @honk_none_outside()
   %all = and i1 %allg, %nothr
   br i1 %all, label %deadlock, label %sleep
@@ -4227,9 +4305,7 @@ cowait:
   call void @honk_to_sched(ptr %g)
   br label %loop
 stopped:
-  %b2 = load i64, ptr @honk_blocked
-  %b3 = sub i64 %b2, 1
-  store i64 %b3, ptr @honk_blocked
+  %_lb = call i64 @honk_lb_add(i64 0, i64 -1)
   call void @honk_busy(ptr %g, i1 true)
   ret i1 false
 resumed:
@@ -4243,9 +4319,7 @@ entry:
   %th = call i1 @honk_is_thread(ptr %g)
   br i1 %th, label %wake, label %count
 count:
-  %b = load i64, ptr @honk_blocked
-  %b1 = sub i64 %b, 1
-  store i64 %b1, ptr @honk_blocked
+  %_lb = call i64 @honk_lb_add(i64 0, i64 -1)
   br label %wake
 wake:
   %wp = getelementptr %gr, ptr %g, i32 0, i32 4
@@ -4450,6 +4524,7 @@ entry:
   %on = icmp sgt i64 %lim, 0
   br i1 %on, label %start, label %done
 start:
+  call void @honk_mx_lock_spin(ptr @honk_gs_mx)
   store i64 0, ptr %ip
   br label %loop
 loop:
@@ -4458,7 +4533,7 @@ loop:
   %gbuf = extractvalue %slice %gs, 0
   %gn = extractvalue %slice %gs, 1
   %more = icmp slt i64 %i, %gn
-  br i1 %more, label %body, label %done
+  br i1 %more, label %body, label %walked
 body:
   %i1 = add i64 %i, 1
   store i64 %i1, ptr %ip
@@ -4520,6 +4595,9 @@ say:
   br label %loop
 done:
   ret void
+walked:
+  call void @honk_mx_unlock(ptr @honk_gs_mx)
+  br label %done
 }
 
 ; dur_str formats ns like Go's Duration rounded to milliseconds: 250ms,
@@ -4919,6 +4997,7 @@ entry:
   %attn = atomicrmw add ptr @honk_attention, i64 4294967296 seq_cst, align 8
   %m = load ptr, ptr @honk_main_g
   store i64 0, ptr %ip
+  call void @honk_mx_lock_spin(ptr @honk_gs_mx)
   br label %gloop
 gloop:
   %i = load i64, ptr %ip
@@ -4926,7 +5005,7 @@ gloop:
   %gbuf = extractvalue %slice %gs, 0
   %gn = extractvalue %slice %gs, 1
   %gmore = icmp slt i64 %i, %gn
-  br i1 %gmore, label %gbody, label %pools
+  br i1 %gmore, label %gbody, label %gwalked
 gbody:
   %gp = getelementptr ptr, ptr %gbuf, i64 %i
   %g = load ptr, ptr %gp
@@ -4947,6 +5026,9 @@ rouse:
   call void @honk_ptrs_remove(ptr @honk_sleepers, ptr %g)
   call void @honk_enqueue(ptr %g)
   br label %gloop
+gwalked:
+  call void @honk_mx_unlock(ptr @honk_gs_mx)
+  br label %pools
 pools:
   %ps = load %slice, ptr @honk_pools
   %pbuf = extractvalue %slice %ps, 0
@@ -4971,7 +5053,8 @@ wait:
   %mc = getelementptr %gr, ptr %m, i32 0, i32 6
   br label %check
 check:
-  %l = load i64, ptr @honk_live
+  %lbv = call i64 @honk_lb_load()
+  %l = call i64 @honk_lb_live(i64 %lbv)
   %nat = load i64, ptr @honk_native
   %others = sub i64 %l, 1
   %left = sub i64 %others, %nat
@@ -7538,9 +7621,8 @@ held:
     }
     if key == "std/routine.Count" {
         return `
-  call void @honk_lock()
-  %r = load i64, ptr @honk_live
-  call void @honk_unlock()
+  %v = call i64 @honk_lb_load()
+  %r = call i64 @honk_lb_live(i64 %v)
   ret i64 %r`, true
     }
     if key == "std/routine.ID" {

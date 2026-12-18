@@ -125,6 +125,15 @@ worker's next goroutine, picked under that lock). Stacks are cached per
 worker (`%wk` field 8, at most 64; a retiring worker unmaps its own).
 vs 90a71ae (best of 7, a loaded machine): goroutines100k 130 -> 121 ms,
 chanpingpong 715 -> 647 ns, poolpingpong 518 -> 496 ns, HTTP within noise.
+Then the counts: live and blocked goroutines are one atomic word
+(`@honk_lb`, live << 32 | blocked: a deadlock check reads a consistent
+pair, Park.tla's splitcount), the registry `@honk_gs` has its own lock
+(`@honk_gs_mx`), ids are an atomic counter, and `@honk_pools` only grows
+with its buffer replaced atomically (old ones kept), so `honk_pool` needs
+no lock. `honk_go` takes no global lock; a goroutine finishing takes it
+only when the program ends or its count says all others may be blocked
+(then read again with the threads and timers). poolpingpong 496 -> 381 ns,
+goroutines100k 1.07x, chanpingpong and HTTP flat.
 
 ## sync
 
