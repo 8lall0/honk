@@ -277,8 +277,16 @@ func honkRunEnv(honk string, args []string, stdin string, root string, extra []s
     let mut cmd = exec.Command(honk, args...)
     // not this program's watchdog: honk itself (a compile can run long,
     // under qemu) is not under test; honk run gives its program one
+    // and not an inherited variable that extra sets (getenv finds the first)
     for e in os.Environ() {
-        if !strings.HasPrefix(e, "HONK_MAX_RUN=") {
+        let mut keep = !strings.HasPrefix(e, "HONK_MAX_RUN=")
+        for x in extra {
+            let i = strings.Index(x, "=")
+            if keep && i > 0 && strings.HasPrefix(e, x[0:i + 1]) {
+                keep = false
+            }
+        }
+        if keep {
             append(mut cmd.Env, e)
         }
     }
