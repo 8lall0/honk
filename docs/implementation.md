@@ -206,6 +206,15 @@ pool (sort alone was enough). Picks and steals still hold the pool's lock
 (the monitor reads a worker's goroutine under it). goroutines100k 59 ->
 54 ms, chanpingpong 580 -> 520 ns, 12 threads standalone 69 -> 63 ms,
 poolpingpong level.
+Then a go statement's arguments in the goroutine's record (2026-12-18):
+`%gr` field 29 is 64 bytes for them; `gsched.hk` asks `honk_go_rec` for
+the record (null for pool -1: the zero Pool starts a thread), `honk_go_env`
+for where the arguments go (the record when they fit, else allocated),
+stores them and calls `honk_go_g`; the trampoline ends with
+`honk_env_free` (frees only allocated ones). Allocated by the spawner and
+freed by a worker, they cost glibc's arena lock; threads and freestanding
+keep the allocation. goroutines100k 61 -> 44 ms (Go 33), 12 threads
+standalone 61 -> 48 ms.
 
 ## sync
 

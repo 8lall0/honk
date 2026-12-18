@@ -326,14 +326,33 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
         h.line(sp("call void @honk_chan_close(ptr %s, %%str %s)", rc, ps))
         h.line(sp("call void @honk_chan_release(ptr %s)", rc))
     }
-    h.line("call void @honk_sys_free(ptr %env)")
+    // the arguments may be in the goroutine's record (go_env)
+    let inRec = pool != "-1" && g.goos != "none"
+    if inRec {
+        h.line("call void @honk_env_free(ptr %env)")
+    } else {
+        h.line("call void @honk_sys_free(ptr %env)")
+    }
     h.line("ret void")
     h.put("}\n\n")
     append(mut g.helperDefs, h.sb)
 
-    // the environment
+    let mut nameArg = ""
+    if isValue {
+        nameArg = name
+    } else {
+        nameArg = g.strConst(name)
+    }
+    // the environment: in the goroutine's record when it fits (go_env)
     let env = g.newTmp()
-    g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", env, g.sizeOf(envT)))
+    let mut rec = ""
+    if inRec {
+        rec = g.newTmp()
+        g.emit(sp("%s = call ptr @honk_go_rec(i64 %s, %%str %s)", rec, pool, nameArg))
+        g.emit(sp("%s = call ptr @honk_go_env(ptr %s, i64 %s)", env, rec, g.sizeOf(envT)))
+    } else {
+        g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", env, g.sizeOf(envT)))
+    }
     if isValue {
         g.emit(sp("store %%fn %s, ptr %s", callee, env))
     } else {
@@ -353,16 +372,12 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", rp, envT, env, str(len(args) + 1)))
         g.emit(sp("store ptr %s, ptr %s", res, rp))
     }
-    let mut nameArg = ""
-    if isValue {
-        nameArg = name
-    } else {
-        nameArg = g.strConst(name)
-    }
     if pool == "-1" {
         // a thread: straight to spawn, so a program with threads only
         // keeps none of the goroutine runtime (coroutines, workers)
         g.emit(sp("call void @honk_spawn(ptr %s, ptr %s, %%str %s)", tramp, env, nameArg))
+    } else if inRec {
+        g.emit(sp("call void @honk_go_g(ptr %s, ptr %s, ptr %s, i64 %s, %%str %s)", rec, tramp, env, pool, nameArg))
     } else {
         g.emit(sp("call void @honk_go(ptr %s, ptr %s, i64 %s, %%str %s)", tramp, env, pool, nameArg))
     }

@@ -2667,7 +2667,7 @@ func schedIR() string {
 ; without blocking since (0: blocked), started at, warned by the watchdog,
 ; and where it waits (for a deadlock report): the operation, the position;
 ; ... and its index in @honk_gs (field 28)
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str, i64 }
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str, i64, [8 x i64] }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call, threads spinning for work, goroutines
 ; waiting in workers' next slots, its lock (guarding all of these, its
@@ -4564,6 +4564,65 @@ thread:
   ret void
 co:
   %g = call ptr @honk_g_alloc(%str %name, i64 %pool)
+  call void @honk_go_g(ptr %g, ptr %fn, ptr %env, i64 %pool, %str %name)
+  ret void
+}
+
+; go_rec gives the record of a goroutine about to start on pool (null for
+; -1, a thread: the zero Pool), so that its arguments can be put in it
+; (go_env), then go_g starts it
+define private ptr @honk_go_rec(i64 %pool, %str %name) {
+entry:
+  %thr = icmp eq i64 %pool, -1
+  br i1 %thr, label %none, label %rec
+none:
+  ret ptr null
+rec:
+  %g = call ptr @honk_g_alloc(%str %name, i64 %pool)
+  ret ptr %g
+}
+
+; go_env is where a go statement's arguments go: in g's record (field 29)
+; when they fit, else allocated (a thread's, or bigger ones): the spawning
+; thread allocating and a worker freeing cost glibc's arena lock
+define private ptr @honk_go_env(ptr %g, i64 %size) {
+entry:
+  %rec = icmp ne ptr %g, null
+  %fits = icmp ule i64 %size, 64
+  %in = and i1 %rec, %fits
+  br i1 %in, label %inline, label %heap
+inline:
+  %ip = getelementptr %gr, ptr %g, i32 0, i32 29
+  ret ptr %ip
+heap:
+  %hp = call ptr @honk_alloc(i64 %size)
+  ret ptr %hp
+}
+
+; env_free frees a go statement's arguments at the end of its trampoline,
+; unless they are in the running goroutine's record
+define private void @honk_env_free(ptr %env) {
+entry:
+  %g = call ptr @honk_cur_g()
+  %ip = getelementptr %gr, ptr %g, i32 0, i32 29
+  %in = icmp eq ptr %ip, %env
+  br i1 %in, label %done, label %free
+free:
+  call void @honk_sys_free(ptr %env)
+  br label %done
+done:
+  ret void
+}
+
+; go_g starts goroutine g (from go_rec; null: a thread) running fn(env)
+define private void @honk_go_g(ptr %g, ptr %fn, ptr %env, i64 %pool, %str %name) {
+entry:
+  %thr = icmp eq ptr %g, null
+  br i1 %thr, label %thread, label %co
+thread:
+  call void @honk_spawn(ptr %fn, ptr %env, %str %name)
+  ret void
+co:
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
   store ptr %fn, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
