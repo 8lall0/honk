@@ -3482,6 +3482,15 @@ run2:
   %busy1 = select i1 %fresh, i64 %now, i64 %busy
   store i64 %busy1, ptr %bp
   %gcp = getelementptr %gr, ptr %g, i32 0, i32 7
+  %gctx0 = load ptr, ptr %gcp
+  ; a stack when the goroutine first runs, not when it is started: queued
+  ; goroutines hold none, so finished ones' cached stacks go round
+  %nostack = icmp eq ptr %gctx0, null
+  br i1 %nostack, label %givestack, label %enter
+givestack:
+  call void @honk_coro_new(ptr %g)
+  br label %enter
+enter:
   %gctx = load ptr, ptr %gcp
   call void @honk_san_enter_g(ptr %g)
   call void @honk_ctx_switch(ptr %wctx, ptr %gctx)
@@ -3964,7 +3973,6 @@ co:
   store ptr %fn, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   store ptr %env, ptr %ep
-  call void @honk_coro_new(ptr %g)
   call void @honk_monitor_on()
   call void @honk_enqueue(ptr %g)
   call void @honk_unlock()
@@ -5867,10 +5875,29 @@ define private void @honk_platform_init() {
   ret void
 }
 
+; lock spins a little before blocking: held briefly, a lock handed over
+; within a microsecond costs no futex sleep and wake-up
 define private void @honk_lock() {
-  %r = call i32 @pthread_mutex_lock(ptr @honk_mu)
+entry:
+  br label %try
+try:
+  %k = phi i64 [ 0, %entry ], [ %k1, %relax ]
+  %r = call i32 @pthread_mutex_trylock(ptr @honk_mu)
+  %got = icmp eq i32 %r, 0
+  br i1 %got, label %done, label %relax
+relax:
+  call void @honk_cpu_relax()
+  %k1 = add i64 %k, 1
+  %more = icmp slt i64 %k1, 100
+  br i1 %more, label %try, label %block
+block:
+  %r2 = call i32 @pthread_mutex_lock(ptr @honk_mu)
+  br label %done
+done:
   ret void
 }
+
+declare i32 @pthread_mutex_trylock(ptr)
 
 define private void @honk_unlock() {
   %r = call i32 @pthread_mutex_unlock(ptr @honk_mu)
