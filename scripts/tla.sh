@@ -6,13 +6,16 @@
 # caught. proof/tla/ChanFull.tla (close, select send arms, shutdown,
 # threads' own locks): the runtime as it is must hold in every scenario for
 # capacities 0 and 1, and each planted bug must be caught (so that the
-# model keeps seeing what it was made for). Exit status 1 otherwise.
+# model keeps seeing what it was made for). proof/tla/Park.tla: the
+# park/wake protocol without the global lock across the switch (no lost
+# wake-up, no double enqueue, deadlocks reported iff real), its planted
+# bugs caught. Exit status 1 otherwise.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 J=$("$ROOT/scripts/tools.sh" tla2tools) || exit 1
 T=$(mktemp -d /tmp/honk-tla.XXXXXX)
 trap 'rm -rf "$T"' EXIT
-cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$T/"
+cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$T/"
 cd "$T"
 java -cp "$J" pcal.trans -nocfg Chan.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
 java -cp "$J" pcal.trans -nocfg ChanFull.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
@@ -51,5 +54,26 @@ done
 full 0 4 noagain fail
 full 0 1 unlockfirst fail
 full 0 3 abandon fail
+park() { # scenario workers bug expect(pass|fail): proof/tla/Park.tla, the park/wake protocol
+    printf 'SPECIFICATION Spec\nCONSTANTS\n    Scenario = %s\n    Workers = %s\n    Bug = "%s"\nINVARIANTS\n    NoFalseDeadlock\n    NoDoubleRun\n    NoLostWake\n' "$1" "$2" "$3" > p.cfg
+    if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config p.cfg Park.tla > tlc.log 2>&1; then got=pass; else got=fail; fi
+    if [ "$got" = "$4" ]; then
+        why=$(grep -o 'Invariant [A-Za-z]* is violated' tlc.log | head -1)
+        echo "ok    Park Scenario=$1 Workers=$2 Bug=$3: $got (${why:+$why, }$(grep 'distinct states found' tlc.log | tail -1 | grep -o '[0-9,]* distinct states'))"
+    else
+        echo "FAIL  Park Scenario=$1 Workers=$2 Bug=$3: $got, want $4"
+        grep -E "Error|violated|Deadlock" tlc.log | head -5
+        fails=$((fails + 1))
+    fi
+}
+for sc in 1 2 3 4; do
+    for w in 1 2 3; do
+        park $sc $w none pass
+    done
+done
+park 1 2 unlockfirst fail
+park 1 2 nocas fail
+park 3 2 lateblocked fail
+park 1 2 splitcount fail
 echo "$fails failed"
 [ "$fails" -eq 0 ]

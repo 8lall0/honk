@@ -110,6 +110,22 @@ left for 100k goroutines: 4.7 acquisitions per goroutine started and
 finished, 27% of them contended (counted with an LD_PRELOAD shim);
 splitting it is parked.
 
+Pool locks (2026-12-18, first step of the lock's removal; the design and
+the park/wake model in proof/tla/Park.tla): each `%pool` has its own lock
+(field 8) guarding its ring, idle/spinning/next counts, threads, native
+count, condition variable (workers wait with it: `cond_wait_mx`,
+`cond_wait_ns_mx`) and its list of workers (field 9, was the global
+`@honk_wks`); lock order global, then pool. A worker picks under its pool's
+lock alone and switches into a goroutine holding no lock (`g_start` no
+longer unlocks); a goroutine leaving hands the worker the global lock,
+released once off its stack, and `to_sched` takes it back on resuming.
+The monitor reads a worker's current goroutine (atomic) under the pool's
+lock, which keeps that record alive (a finished record is freed by the
+worker's next goroutine, picked under that lock). Stacks are cached per
+worker (`%wk` field 8, at most 64; a retiring worker unmaps its own).
+vs 90a71ae (best of 7, a loaded machine): goroutines100k 130 -> 121 ms,
+chanpingpong 715 -> 647 ns, poolpingpong 518 -> 496 ns, HTTP within noise.
+
 ## sync
 
 **sync** (decided 2026-10-30, pure Honk on generics + closures): `Mutex[T]` is a
