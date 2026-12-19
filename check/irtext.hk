@@ -4542,6 +4542,9 @@ entry:
   br i1 %dl, label %deadlock, label %free
 deadlock:
   store i64 1, ptr @honk_deadlocked
+  ; the report runs Honk code (the trace), whose stop checks may yield,
+  ; taking the global lock: release it (nothing can run: a deadlock)
+  call void @honk_unlock()
   %msg = load %str, ptr @.s.deadlock
   %np = getelementptr %gr, ptr %g, i32 0, i32 1
   %name = load %str, ptr %np
@@ -4740,6 +4743,9 @@ unlocked:
   br label %out
 deadlock:
   store i64 1, ptr @honk_deadlocked
+  ; the report runs Honk code (the trace), whose stop checks may yield,
+  ; taking the global lock: release it (nothing can run: a deadlock)
+  call void @honk_unlock()
   %msg = load %str, ptr @.s.deadlock
   %np = getelementptr %gr, ptr %g, i32 0, i32 1
   %name = load %str, ptr %np
@@ -4871,6 +4877,9 @@ check:
 deadlock:
   call void @honk_rel_run()
   store i64 1, ptr @honk_deadlocked
+  ; the report runs Honk code (the trace), whose stop checks may yield,
+  ; taking the global lock: release it (nothing can run: a deadlock)
+  call void @honk_unlock()
   %msg = load %str, ptr @.s.deadlock
   call void @honk_panic(%str %msg, %str %pos)
   unreachable
