@@ -252,8 +252,8 @@ worker going to sleep while it is full waits 20 us. Main woken while its
 thread runs a goroutine: `honk_wake_main` sees `@honk_hosted`, adds one
 to `@honk_attention` (`@honk_host_att` says it did; taken back by
 whichever of the waker's recheck and the host's exit sees the other), and
-the goroutine yields at a stop point once main has waited 5 us
-(`honk_should_stop`). Next slots alone no longer make `pfill_later`
+the goroutine yields at its 64th stop point since (`honk_should_stop`,
+`@honk_host_checks`). Next slots alone no longer make `pfill_later`
 start a thread, unless a thread of the pool is in a native call: their
 workers run them in a moment (an idle one is still woken). Counted as
 work, they started threads up to the pool's size during a ping-pong on
@@ -262,6 +262,15 @@ it, which then ran slower: poolpingpong after a hosted chanpingpong 345 ->
 bytes: at 272 a pool shared cache lines with other hot data (pool
 ping-pong 350 -> 450 ns). chanpingpong 470-650 -> ~370 ns (Go 375),
 poolpingpong and goroutines100k level.
+Then the clock off the round (2026-12-19, perf: half of main's cycles in
+`clock_gettime`, about 9 reads a round): `honk_busy` reads the clock only
+when the watchdog is on (it alone reads "running since"; otherwise
+running is 1), and so does `honk_host_run`; `honk_mslot_put` stores no
+time, the first worker that sees the slot's goroutine stamps it
+(`honk_steal`) and takes it 5 us later; the hosted goroutine yields at its
+64th stop point after main is woken, counted, not timed.
+chanpingpong ~370 -> ~190 ns (Go 371), poolpingpong ~340 -> ~275 (Go
+380), http1rps +8%.
 
 ## sync
 

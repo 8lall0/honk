@@ -2719,12 +2719,13 @@ func schedIR() string {
 ; while main is parked (null: none), the pool whose slot main filled last
 ; (main's thread only), main's thread's worker record (pool id -1, made at
 ; first use), 1 while a woken main counts in @honk_attention for the
-; goroutine it hosts, and when it was woken (ns)
+; goroutine it hosts, and that goroutine's stop points since (it yields
+; at the 64th)
 @honk_hosted = internal global ptr null
 @honk_mslot_pool = internal global ptr null
 @honk_host_wk = internal global ptr null
 @honk_host_att = internal global i64 0
-@honk_host_woke = internal global i64 0
+@honk_host_checks = internal global i64 0
 @honk_main_g = internal global ptr null
 @honk_next_id = internal global i64 0 ; atomic
 ; live goroutines << 32 | blocked ones, changed by atomic adds so that a
@@ -2919,8 +2920,9 @@ yield:
   call void @honk_yield()
   br label %no
 host:
-  ; run on main's thread, main woken: main's thread back once main has
-  ; waited 5 us (as long as a worker leaves a next slot to others)
+  ; run on main's thread, main woken: main's thread back at the 64th stop
+  ; point since (a goroutine about to wait, as a ping-pong's, waits first;
+  ; counted, not timed: a clock read here was a fifth of the ping-pong)
   %h = load atomic ptr, ptr @honk_hosted monotonic, align 8
   %ish = icmp eq ptr %h, %g
   br i1 %ish, label %hflag, label %no
@@ -2931,10 +2933,8 @@ hflag:
   %woke = icmp ne i64 %mw, 0
   br i1 %woke, label %hclock, label %no
 hclock:
-  %t = load atomic i64, ptr @honk_host_woke monotonic, align 8
-  %now = call i64 @honk_sys_mono_ns()
-  %waited = sub i64 %now, %t
-  %long = icmp sge i64 %waited, 5000
+  %c = atomicrmw add ptr @honk_host_checks, i64 1 monotonic, align 8
+  %long = icmp sge i64 %c, 63
   br i1 %long, label %hyield, label %no
 hyield:
   call void @honk_yield()
@@ -3668,6 +3668,13 @@ none:
 mage:
   %mtp = getelementptr %pool, ptr %wpool, i32 0, i32 14
   %mat = load i64, ptr %mtp
+  %mfirst = icmp eq i64 %mat, 0
+  br i1 %mfirst, label %mstamp, label %mage2
+mstamp:
+  ; first seen now (mslot_put reads no clock): 5 us from here
+  store i64 %now, ptr %mtp
+  br label %nothing
+mage2:
   %mwaited = sub i64 %now, %mat
   %mold = icmp sge i64 %mwaited, 5000
   br i1 %mold, label %mtake, label %nothing
@@ -4167,12 +4174,26 @@ add:
 }
 
 ; busy marks g as running without blocking from now on (on: true), or as
-; blocked (the lock is held)
+; blocked (0). Only the watchdog reads since when: without it, running is
+; 1 (a clock read on every park and resume was half of a ping-pong with
+; main)
 define private void @honk_busy(ptr %g, i1 %on) {
-  %now = call i64 @honk_sys_mono_ns()
-  %v = select i1 %on, i64 %now, i64 0
+entry:
   %bp = getelementptr %gr, ptr %g, i32 0, i32 16
-  store i64 %v, ptr %bp
+  br i1 %on, label %run, label %off
+off:
+  store i64 0, ptr %bp
+  ret void
+run:
+  %lim = load i64, ptr @honk_max_run
+  %watch = icmp sgt i64 %lim, 0
+  br i1 %watch, label %clock, label %mark
+clock:
+  %now = call i64 @honk_sys_mono_ns()
+  store i64 %now, ptr %bp
+  ret void
+mark:
+  store i64 1, ptr %bp
   ret void
 }
 
@@ -5005,8 +5026,7 @@ entry:
   %hosting = icmp ne ptr %h, null
   br i1 %hosting, label %att, label %look
 att:
-  %now = call i64 @honk_sys_mono_ns()
-  store atomic i64 %now, ptr @honk_host_woke monotonic, align 8
+  store atomic i64 0, ptr @honk_host_checks monotonic, align 8
   %a = atomicrmw xchg ptr @honk_host_att, i64 1 seq_cst, align 8
   %fresh = icmp eq i64 %a, 0
   br i1 %fresh, label %addatt, label %recheck
@@ -5118,9 +5138,10 @@ full:
 put:
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   store i64 0, ptr %stp
+  ; since when: 0, stamped by the first worker that sees it (honk_steal),
+  ; no clock read on main's path
   %tp = getelementptr %pool, ptr %p, i32 0, i32 14
-  %now = call i64 @honk_sys_mono_ns()
-  store i64 %now, ptr %tp
+  store i64 0, ptr %tp
   store atomic ptr %g, ptr %sp monotonic, align 8
   store ptr %p, ptr @honk_mslot_pool
   %quiet = xor i1 %spinning, true
@@ -5252,8 +5273,8 @@ out:
 
 ; host_run runs g on main's thread, main parked (its wake flag at mwp),
 ; as a worker runs one (honk_worker's run), then gives the pool its thread
-; back. Main woken meanwhile: g yields at a stop point once main waited
-; 5 us (honk_should_stop); woken before g starts: g goes to the queue.
+; back. Main woken meanwhile: g yields at its 64th stop point since
+; (honk_should_stop); woken before g starts: g goes to the queue.
 define private void @honk_host_run(ptr %g, ptr %mwp) {
 entry:
   %w = call ptr @honk_host_wk_get()
@@ -5274,12 +5295,14 @@ enter:
   %saved = load ptr, ptr @honk_cur
   store ptr %w, ptr @honk_wkp
   store ptr %g, ptr @honk_cur
-  %now = call i64 @honk_sys_mono_ns()
   %bp = getelementptr %gr, ptr %g, i32 0, i32 16
   %busy = load i64, ptr %bp
   %fresh = icmp eq i64 %busy, 0
-  %busy1 = select i1 %fresh, i64 %now, i64 %busy
-  store i64 %busy1, ptr %bp
+  br i1 %fresh, label %mark, label %stack
+mark:
+  call void @honk_busy(ptr %g, i1 true)
+  br label %stack
+stack:
   %gcp = getelementptr %gr, ptr %g, i32 0, i32 7
   %gctx0 = load ptr, ptr %gcp
   %nostack = icmp eq ptr %gctx0, null

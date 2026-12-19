@@ -20,9 +20,9 @@
    - A worker may take the slot's goroutine at any time by the same
      compare-and-swap (the runtime: after it waited 5 us, as the workers'
      next slots), so main computing for long starves no one.
-   - A goroutine main hosts yields when main is woken (the runtime: once
-     main has waited 5 us; back into the slot, or the run queue), so that
-     main resumes; the goroutines it readies go
+   - A goroutine main hosts yields when main is woken (the runtime: at
+     its 64th stop point since; back into the slot, or the run queue), so
+     that main resumes; the goroutines it readies go
      to the run queue (the runtime: runnext finds no worker of their pool
      on main's thread).
    - Waking main (Park.tla's wake_main): the blocked count down, the flag
