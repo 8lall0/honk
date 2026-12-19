@@ -491,13 +491,14 @@ func Count(s string, sub string) i64 {
         return n
     }
     let mut n = 0
-    for let mut i = 0; i + len(sub) <= len(s); {
-        if hasAt(s, sub, i) {
-            n++
-            i += len(sub)
-        } else {
-            i++
+    let mut at = 0
+    for {
+        let k = index(s[at:len(s)], sub)
+        if k < 0 {
+            return n
         }
+        n++
+        at += k + len(sub)
     }
     return n
 }
@@ -523,18 +524,17 @@ func Replace(s string, old string, repl string, n i64) string {
         return out
     }
     let mut start = 0
-    for let mut i = 0; i + len(old) <= len(s); {
-        if (n < 0 || done < n) && hasAt(s, old, i) {
-            append(mut out, clone(s[start:i]))
-            append(mut out, repl)
-            done++
-            i += len(old)
-            start = i
-        } else {
-            i++
+    for n < 0 || done < n {
+        let k = index(s[start:len(s)], old)
+        if k < 0 {
+            break
         }
+        out += s[start:start + k]
+        out += repl
+        done++
+        start += k + len(old)
     }
-    append(mut out, clone(s[start:len(s)]))
+    out += s[start:len(s)]
     return out
 }
 
