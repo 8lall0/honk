@@ -1,0 +1,53 @@
+// strings.SplitSeq, FieldsSeq and Lines: iterators yielding views of the
+// string (no allocation per part), the same parts as Split and Fields.
+module main
+
+import "fmt"
+import "strings"
+
+func main() {
+    for p in strings.SplitSeq("a,b,,c", ",") {
+        fmt.Printf("[%s]", p)
+    }
+    fmt.Println()
+    for p in strings.SplitSeq("héllo", "") {
+        fmt.Printf("[%s]", p)
+    }
+    fmt.Println()
+    for p in strings.SplitSeq("", ",") {
+        fmt.Printf("[%s]", p)
+    }
+    fmt.Println()
+    // stopping early, and keeping a part past the body with clone
+    let mut kept []string
+    for p in strings.SplitSeq("x--y--z", "--") {
+        if p == "z" {
+            break
+        }
+        append(mut kept, clone(p))
+    }
+    fmt.Println(kept)
+    for f in strings.FieldsSeq("  one two\tthree\n ") {
+        fmt.Printf("<%s>", f)
+    }
+    fmt.Println()
+    for l in strings.Lines("first\nsecond\nlast") {
+        fmt.Printf("%q ", l)
+    }
+    fmt.Println()
+    for l in strings.Lines("a\n\nb\n") {
+        fmt.Printf("%q ", l)
+    }
+    fmt.Println()
+    // the same parts as Split
+    let s = "1,22,333,,4444"
+    let mut n = 0
+    let parts = strings.Split(s, ",")
+    for p in strings.SplitSeq(s, ",") {
+        if p != parts[n] {
+            fmt.Println("differs at", n)
+        }
+        n++
+    }
+    fmt.Println(n == len(parts))
+}

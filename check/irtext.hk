@@ -45,6 +45,7 @@ define private void @honk_sys_exit_now(i32 %code) noreturn alwaysinline {
   unreachable
 }
 declare i32 @memcmp(ptr, ptr, i64)
+declare ptr @memchr(ptr, i32, i64)
 declare i64 @strlen(ptr) ; C strings from the OS (hosted services)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)
@@ -398,22 +399,38 @@ entry:
 found0:
   ret i64 0
 setup:
+  ; the first byte by memchr (vectorized in libc), the rest compared only
+  ; where it is (a memcmp at every position was 4x slower)
   %last = sub i64 %sn, %qn
+  %q0 = load i8, ptr %qp
+  %q0i = zext i8 %q0 to i32
+  %qr = getelementptr i8, ptr %qp, i64 1
+  %qrn = sub i64 %qn, 1
   br label %loop
 loop:
   %i = phi i64 [ 0, %setup ], [ %i1, %next ]
   %more = icmp sle i64 %i, %last
-  br i1 %more, label %try, label %none
+  br i1 %more, label %scan, label %none
+scan:
+  %from = getelementptr i8, ptr %sp, i64 %i
+  %room = sub i64 %last, %i
+  %room1 = add i64 %room, 1
+  %hp = call ptr @memchr(ptr %from, i32 %q0i, i64 %room1)
+  %miss = icmp eq ptr %hp, null
+  br i1 %miss, label %none, label %try
 try:
-  %at = getelementptr i8, ptr %sp, i64 %i
-  %c = call i32 @memcmp(ptr %at, ptr %qp, i64 %qn)
+  %hpi = ptrtoint ptr %hp to i64
+  %spi = ptrtoint ptr %sp to i64
+  %at = sub i64 %hpi, %spi
+  %rest = getelementptr i8, ptr %hp, i64 1
+  %c = call i32 @memcmp(ptr %rest, ptr %qr, i64 %qrn)
   %hit = icmp eq i32 %c, 0
   br i1 %hit, label %found, label %next
 next:
-  %i1 = add i64 %i, 1
+  %i1 = add i64 %at, 1
   br label %loop
 found:
-  ret i64 %i
+  ret i64 %at
 none:
   ret i64 -1
 }

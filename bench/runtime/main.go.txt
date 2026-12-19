@@ -100,8 +100,20 @@ func main() {
 		b.WriteString(strconv.Itoa(i))
 		b.WriteString(",")
 	}
-	parts := strings.Split(b.String(), ",")
+	bs := b.String()
+	parts := strings.Split(bs, ",")
 	report("strings1M", ms(time.Since(t)), "ms", "lower")
+
+	// the same parts as views (no allocation per part)
+	t = time.Now()
+	total := 0
+	for p := range strings.SplitSeq(bs, ",") {
+		total += len(p)
+	}
+	report("splitseq1M", ms(time.Since(t)), "ms", "lower")
+	if total != 5888890 {
+		panic("splitseq1M: wrong total")
+	}
 
 	t = time.Now()
 	nodes := trees()

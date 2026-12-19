@@ -367,6 +367,7 @@ func (g mut Gen) runtime() string {
         let e = b + strings.Index(rt[b:], "\n}\n") + 3
         rt = clone(rt[0:a]) + g.freestandingSys() + clone(rt[e:])
         rt = strings.Replace(rt, "declare i32 @memcmp(ptr, ptr, i64)\n", "", 1) // defined: freestandingMemIR
+        rt = strings.Replace(rt, "declare ptr @memchr(ptr, i32, i64)\n", "", 1)
         rt = strings.Replace(rt, "declare i64 @strlen(ptr) ; C strings from the OS (hosted services)\n", "", 1)
     }
     append(mut sb, decl)
@@ -2926,6 +2927,28 @@ loop:
   br i1 %z, label %done, label %loop
 done:
   ret i64 %i
+}
+
+define ptr @memchr(ptr %s, i32 %c, i64 %n) "no-builtins" {
+entry:
+  %b = trunc i32 %c to i8
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %next ]
+  %more = icmp ult i64 %i, %n
+  br i1 %more, label %body, label %none
+body:
+  %p = getelementptr i8, ptr %s, i64 %i
+  %x = load i8, ptr %p
+  %hit = icmp eq i8 %x, %b
+  br i1 %hit, label %found, label %next
+next:
+  %i1 = add i64 %i, 1
+  br label %loop
+found:
+  ret ptr %p
+none:
+  ret ptr null
 }
 
 define i32 @memcmp(ptr %a, ptr %b, i64 %n) "no-builtins" {

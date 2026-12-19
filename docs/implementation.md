@@ -1279,6 +1279,15 @@ already inlined; its Split is malloc in a used heap); crypto, xml and
 runtime rows level (sha512's 840 -> 720 MB/s is the asm loop's placement:
 with loops aligned to 64 both compilers give 720).
 
+strings.SplitSeq, FieldsSeq and Lines (2026-12-19, as Go's): iterators
+(range over func) yielding views of the string, no allocation per part;
+bench/runtime's splitseq1M row times them on both sides. `honk_str_index`
+(strings.Index, Contains, Cut...) finds the first byte with memchr
+(vectorized in libc; freestanding: a byte loop in freestandingMemIR) and
+compares the rest only there (a memcmp at every position before);
+SplitN and SplitSeq find each separator with it. splitseq1M 16.4 -> 10.8
+ms (Go 9.2), strings1M 71 -> 62 ms (Go 49; a loaded machine).
+
 ## Bounds checks and aliasing
 
 **Bounds checks and aliasing** (2026-11-11, zero-cost phase): clang
