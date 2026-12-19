@@ -215,6 +215,21 @@ stores them and calls `honk_go_g`; the trampoline ends with
 freed by a worker, they cost glibc's arena lock; threads and freestanding
 keep the allocation. goroutines100k 61 -> 44 ms (Go 33), 12 threads
 standalone 61 -> 48 ms.
+Then main parks without the global lock (2026-12-19): in
+`honk_park_rel`'s bound path (only main reaches it) main counts itself
+blocked, runs the deadlock check under the global lock only when every
+goroutine may be blocked, releases its channel locks, spins on its wake
+flag (`honk_spin_flag`), then locks its own mutex (`%gr` field 25, made by
+`honk_sched_init`), stores "sleeping" (field 30) and waits on its cond
+until the flag is set. `honk_wake_main` counts it unblocked, sets the flag
+(seq_cst) and takes main's mutex to signal only if field 30 says it
+sleeps (Dekker: either main sees the flag or the waker sees field 30).
+Freestanding defines its own `honk_wake_main` (honk_lock, ready, unlock).
+The unused hosted `honk_park`/`honk_ready` were deleted. A first version
+sleeping on the mutex every round was 15% slower. chanpingpong
+standalone 485 -> 450 ns (Go 385), sys time 0.10 -> 0.02 s, half the
+voluntary context switches; goroutines100k level. The rest of the gap is
+the handoff between two cores (Go's main is a goroutine on the same P).
 
 ## sync
 
