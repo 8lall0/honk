@@ -11,7 +11,8 @@
 # (p = 2^256 - 2^224 + 2^192 + 2^96 - 1, -p^-1 mod 2^64 = 1: the multiplier
 # is the low limb; m*p0 + m*p1*2^64 is m*2^96 - m, two shifts; one multiply
 # by p3), add the high half and subtract p once if the sum reaches it. Inputs
-# below p give a result below p. mul only (no mulx/adx): the baseline CPU.
+# below p give a result below p. p256Add/p256Sub: carry chains and a
+# conditional subtraction or addition of p. mul only (no mulx/adx): the baseline CPU.
 
 T = [f'r{i}' for i in range(8, 16)]  # the product, limbs 0..7
 P3 = 0xffffffff00000001
@@ -110,6 +111,33 @@ def reduce_generic():
     return out
 
 
+def add_mod():
+    # a + b (both below p), less p unless the sum is below it: a sub/sbb
+    # chain, where the Honk code's bits.Sub64 with constant limbs became
+    # add/adc/sar triples
+    h = T[4:8]
+    out = [f'mov {h[k]}, qword ptr [rsi + {8 * k}]' for k in range(4)]
+    out += ['xor eax, eax', f'add {h[0]}, qword ptr [rdi]']
+    out += [f'adc {h[k]}, qword ptr [rdi + {8 * k}]' for k in range(1, 4)]
+    out += ['adc rax, 0', 'mov ecx, 0xffffffff', f'mov rbx, {P3:#x}']
+    out += [f'mov {T[k]}, {h[k]}' for k in range(4)]
+    out += [f'sub {T[0]}, -1', f'sbb {T[1]}, rcx', f'sbb {T[2]}, 0', f'sbb {T[3]}, rbx', 'sbb rax, 0']
+    out += [f'cmovnc {h[k]}, {T[k]}' for k in range(4)]  # no borrow: the sum reached p
+    return out
+
+
+def sub_mod():
+    # a - b (both below p), plus p if it went below zero
+    h = T[4:8]
+    out = [f'mov {h[k]}, qword ptr [rsi + {8 * k}]' for k in range(4)]
+    out += [f'sub {h[0]}, qword ptr [rdi]']
+    out += [f'sbb {h[k]}, qword ptr [rdi + {8 * k}]' for k in range(1, 4)]
+    out += ['sbb rax, rax',  # all ones on a borrow
+            f'mov {T[0]}, rax', f'mov {T[1]}, rax', f'shr {T[1]}, 32', f'mov {T[3]}, {P3:#x}', f'and {T[3]}, rax',
+            f'add {h[0]}, {T[0]}', f'adc {h[1]}, {T[1]}', f'adc {h[2]}, 0', f'adc {h[3]}, {T[3]}']
+    return out
+
+
 CLOBBER = ['rax', 'rbx', 'rcx', 'rdx', 'r8', 'r9', 'r10', 'r11']
 
 
@@ -138,6 +166,7 @@ def func(name, doc, params, operands, body):
 
 
 LOADS = {'p256Mul': ['let al = a.l', 'let bl = b.l'], 'p256Sqr': ['let al = a.l'],
+         'p256Add': ['let al = a.l', 'let bl = b.l'], 'p256Sub': ['let al = a.l', 'let bl = b.l'],
          'mont4': ['let mut al [9]u64', 'for i in 0..4 {', '    al[i] = a.l[i]', '    al[4 + i] = f.p.l[i]', '}',
                    'al[8] = f.np', 'let bl = b.l'],
          'mont4Sqr': ['let mut al [9]u64', 'for i in 0..4 {', '    al[i] = a.l[i]', '    al[4 + i] = f.p.l[i]', '}',
@@ -151,6 +180,10 @@ amd64 = '\n'.join([
          'a Elem, b Elem', ['in al: "rsi"', 'in bl: "rdi"'], product_rows() + reduce_and_finish()),
     func('p256Sqr', '// p256Sqr is p256Mul(a, a), with the cross products once.',
          'a Elem', ['in al: "rsi"'], square_product() + reduce_and_finish()),
+    func('p256Add', '// p256Add is a + b mod P-256\'s prime (a, b < p).', 'a Elem, b Elem', ['in al: "rsi"', 'in bl: "rdi"'],
+         add_mod()),
+    func('p256Sub', '// p256Sub is a - b mod P-256\'s prime (a, b < p).', 'a Elem, b Elem', ['in al: "rsi"', 'in bl: "rdi"'],
+         sub_mod()),
     func('mont4', '// mont4 is a·b·2⁻²⁵⁶ mod f.p for a 4-limb f whose top limb is not all ones\n'
          '// (Field.Mul checks; a, b < p).', 'f Field, a Elem, b Elem', ['in al: "rsi"', 'in bl: "rdi"'],
          product_rows() + reduce_generic()),
@@ -163,6 +196,16 @@ arm64 = '\n'.join([
     '// p256Mul is a·b·2⁻²⁵⁶ mod P-256\'s prime: the Honk code (asm on amd64).',
     'func p256Mul(a Elem, b Elem) Elem {',
     '    return p256MulGo(a, b)',
+    '}',
+    '',
+    '// p256Add is a + b mod P-256\'s prime: the Honk code (asm on amd64).',
+    'func p256Add(a Elem, b Elem) Elem {',
+    '    return p256AddGo(a, b)',
+    '}',
+    '',
+    '// p256Sub is a - b mod P-256\'s prime: the Honk code (asm on amd64).',
+    'func p256Sub(a Elem, b Elem) Elem {',
+    '    return p256SubGo(a, b)',
     '}',
     '',
     '// mont4 is Montgomery multiplication for a 4-limb field: the Honk code.',

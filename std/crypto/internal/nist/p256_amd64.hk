@@ -322,6 +322,85 @@ func p256Sqr(a Elem) Elem {
     return r
 }
 
+// p256Add is a + b mod P-256's prime (a, b < p).
+func p256Add(a Elem, b Elem) Elem {
+    let al = a.l
+    let bl = b.l
+    let mut o0 u64
+    let mut o1 u64
+    let mut o2 u64
+    let mut o3 u64
+    asm(in al: "rsi", in bl: "rdi", out o0: "r12", out o1: "r13", out o2: "r14", out o3: "r15", clobber "rax", clobber "rbx", clobber "rcx", clobber "rdx", clobber "r8", clobber "r9", clobber "r10", clobber "r11") {
+        mov r12, qword ptr [rsi + 0]
+        mov r13, qword ptr [rsi + 8]
+        mov r14, qword ptr [rsi + 16]
+        mov r15, qword ptr [rsi + 24]
+        xor eax, eax
+        add r12, qword ptr [rdi]
+        adc r13, qword ptr [rdi + 8]
+        adc r14, qword ptr [rdi + 16]
+        adc r15, qword ptr [rdi + 24]
+        adc rax, 0
+        mov ecx, 0xffffffff
+        mov rbx, 0xffffffff00000001
+        mov r8, r12
+        mov r9, r13
+        mov r10, r14
+        mov r11, r15
+        sub r8, -1
+        sbb r9, rcx
+        sbb r10, 0
+        sbb r11, rbx
+        sbb rax, 0
+        cmovnc r12, r8
+        cmovnc r13, r9
+        cmovnc r14, r10
+        cmovnc r15, r11
+    }
+    let mut r Elem
+    r.l[0] = o0
+    r.l[1] = o1
+    r.l[2] = o2
+    r.l[3] = o3
+    return r
+}
+
+// p256Sub is a - b mod P-256's prime (a, b < p).
+func p256Sub(a Elem, b Elem) Elem {
+    let al = a.l
+    let bl = b.l
+    let mut o0 u64
+    let mut o1 u64
+    let mut o2 u64
+    let mut o3 u64
+    asm(in al: "rsi", in bl: "rdi", out o0: "r12", out o1: "r13", out o2: "r14", out o3: "r15", clobber "rax", clobber "rbx", clobber "rcx", clobber "rdx", clobber "r8", clobber "r9", clobber "r10", clobber "r11") {
+        mov r12, qword ptr [rsi + 0]
+        mov r13, qword ptr [rsi + 8]
+        mov r14, qword ptr [rsi + 16]
+        mov r15, qword ptr [rsi + 24]
+        sub r12, qword ptr [rdi]
+        sbb r13, qword ptr [rdi + 8]
+        sbb r14, qword ptr [rdi + 16]
+        sbb r15, qword ptr [rdi + 24]
+        sbb rax, rax
+        mov r8, rax
+        mov r9, rax
+        shr r9, 32
+        mov r11, 0xffffffff00000001
+        and r11, rax
+        add r12, r8
+        adc r13, r9
+        adc r14, 0
+        adc r15, r11
+    }
+    let mut r Elem
+    r.l[0] = o0
+    r.l[1] = o1
+    r.l[2] = o2
+    r.l[3] = o3
+    return r
+}
+
 // mont4 is a·b·2⁻²⁵⁶ mod f.p for a 4-limb f whose top limb is not all ones
 // (Field.Mul checks; a, b < p).
 func mont4(f Field, a Elem, b Elem) Elem {

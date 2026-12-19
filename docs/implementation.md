@@ -1111,6 +1111,22 @@ code. The formulas are generic over `fieldOps`, instantiated with
 dispatch is too big for LLVM to inline). Verify 157 → 93 µs (Go 70
 on the same, loaded, machine); TestScalarMultPublic compares it with
 the constant-time path on q = ±G, ±u1·G, zero scalars, n - 1.
+**P-256 sign under Go's** (2026-12-19): k·G (`p256BaseMult`) in
+Jacobian coordinates with constant-time mixed additions (madd-2007-bl:
+7M + 4S and 12 additions, the complete formulas' 14M and 29; the
+exceptions cannot occur for k < n: the sum after window i is m·G, m <
+16^i, never ±d·16^i·G; k = n gives Z = 0; the identity sum and digit 0
+by selects), the table entry by `selectBase8` (AVX2: two masked 32-byte
+loads an entry): 24.4 → 14.2 µs; `p256Invert` by the fixed chain for p -
+2 (255 S + 13 M, p256Sqr/p256Mul direct): 6.5 → 3.3 µs;
+`p256OrdInvert` (n - 2: a chain for the top 128 bits, a 4-bit window
+for the rest; mont4/mont4Sqr direct, Field's dispatch was a third of
+each operation): 9.2 → 6.6 µs; p256Add/p256Sub in asm (clang made
+bits.Sub64 with constant limbs add/adc/sar triples; ~2% on verify).
+Sign 38.5 → 26-28 µs (Go 33-38), verify 85 → ~78-82 (Go 67-69): its
+256 doublings are op by op (an op ~13 ns, calls and 48-byte Elem
+copies included); next: point formulas in asm with the elements in
+registers or one scratch area, as Go's p256PointDoubleAsm.
 `examples/aead_port` checks AES-GCM, ChaCha20-Poly1305, ChaCha20 and
 SHA-256 against Go (x/crypto) and re-runs itself generic. Wycheproof
 (2026-11-16, interop/wycheproof, run by interop.sh with and without

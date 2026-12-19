@@ -1,9 +1,12 @@
 module nist
 
+import "crypto/internal/cpu"
 import "testing"
 
-// p256Mul and p256Sqr (asm on amd64) agree with the Honk p256MulGo on edge
-// values (0, 1, p-1, limbs of all ones or zeros below p) and random ones.
+// p256Mul, p256Sqr, p256Add and p256Sub (asm on amd64) agree with the Honk
+// p256MulGo, p256AddGo and p256SubGo on edge values (0, 1, p-1, limbs of
+// all ones or zeros below p) and random ones; sums and differences also
+// with b = a, p - 1 and 0.
 func TestP256MulAsm(t mut testing.T) {
     let mut xs []Elem
     let mut pm1 Elem
@@ -44,6 +47,12 @@ func TestP256MulAsm(t mut testing.T) {
         if p256Sqr(a) != p256MulGo(a, a) {
             t.Errorf("p256Sqr(%v) = %v, want %v", a.l, p256Sqr(a).l, p256MulGo(a, a).l)
             return
+        }
+        for c in []Elem{b, a, pm1, xs[0]} {
+            if p256Add(a, c) != p256AddGo(a, c) || p256Sub(a, c) != p256SubGo(a, c) {
+                t.Errorf("p256Add/Sub(%v, %v) differ from the Honk code", a.l, c.l)
+                return
+            }
         }
     }
 }
@@ -114,6 +123,85 @@ func TestSqrInvert(t mut testing.T) {
         }
     }
 }
+
+// p256Invert's chain agrees with the generic window, zero included.
+func TestP256Invert(t mut testing.T) {
+    let f = P256().Field()
+    let mut g = f
+    g.p256 = false // windowInvert's multiplications through mulN, not p256Mul
+    let mut y Elem
+    if p256Invert(y) != y {
+        t.Errorf("0⁻¹ is not 0")
+    }
+    y = f.one
+    for _ in 0..300 {
+        if p256Invert(y) != windowInvert(g, y) {
+            t.Errorf("p256Invert(%v) differs from the window", y.l)
+            return
+        }
+        y = f.Add(f.Square(y), f.one)
+    }
+}
+
+// p256OrdInvert agrees with the generic window, zero included.
+func TestP256OrdInvert(t mut testing.T) {
+    let f = P256().Order()
+    let mut y Elem
+    if p256OrdInvert(f, y) != y {
+        t.Errorf("0⁻¹ is not 0")
+    }
+    y = f.one
+    for _ in 0..300 {
+        if p256OrdInvert(f, y) != windowInvert(f, y) {
+            t.Errorf("p256OrdInvert(%v) differs from the window", y.l)
+            return
+        }
+        y = f.Add(f.Square(y), f.one)
+    }
+}
+
+// p256BaseMult (Jacobian, mixed additions; AVX2 select or not) agrees
+// with ScalarMult of the generator (the complete formulas) on random
+// scalars, scalars with zero digits and nibbles, 0, 1, n - 1 and n.
+func TestP256BaseMult(t mut testing.T) {
+    let c = P256()
+    let mut ks [][]u8
+    let mut s = u64(0x9e3779b97f4a7c15)
+    for i in 0..40 {
+        let mut k = make([]u8, 32)
+        for j in 0..32 {
+            s = wrapAdd(wrapMul(s, 6364136223846793005), 1442695040888963407)
+            k[j] = u8(s >> 56)
+            if i % 4 == 1 && j % 3 == 0 {
+                k[j] = 0
+            }
+            if i % 4 == 2 {
+                k[j] &= 0xf0
+            }
+        }
+        append(mut ks, k)
+    }
+    let n = hexBytes("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 32)
+    let mut n1 = clone(n)
+    n1[31] -= 1
+    let mut one = make([]u8, 32)
+    one[31] = 1
+    append(mut ks, make([]u8, 32), one, n1, n)
+    for k in ks {
+        let want, wy, wok = c.Affine(c.ScalarMult(c.Generator(), k))
+        for avx2 in []bool{false, true} {
+            if avx2 && !cpu.AVX2() {
+                continue
+            }
+            let got, gy, gok = c.Affine(p256BaseMult(c.f, k, avx2))
+            if gok != wok || (wok && (got != want || gy != wy)) {
+                t.Errorf("k %v (avx2 %v): got %v, want %v", k, avx2, got.l, want.l)
+                return
+            }
+        }
+    }
+}
+
 // ScalarMultPublic agrees with the constant-time ScalarBaseMult +
 // ScalarMult + Add on random scalars and points and on the cases that
 // meet the formulas' branches: zero scalars, q = ±G, u1·G = ±u2·q (an

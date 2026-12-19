@@ -1,0 +1,37 @@
+module nist
+
+// selectBase8 is the entry d (1..15; 0 gives zeros) of the 15 affine
+// points of 8 limbs (x then y) in tbl, every entry read (constant time),
+// with AVX2: an entry is two 32-byte loads masked by a compare.
+func selectBase8(tbl []u64, d u64) [8]u64 {
+    if len(tbl) < 120 {
+        panic("nist: selectBase8 needs 15 entries")
+    }
+    let mut out [8]u64
+    asm(in tbl: "rsi", in d: "rcx", mut out: "rdi", clobber "rax", clobber "rdx", clobber "xmm0", clobber "xmm1", clobber "xmm2", clobber "xmm3",
+        clobber "xmm4", clobber "xmm5", clobber "xmm6", clobber "xmm7") {
+        vpxor ymm0, ymm0, ymm0
+        vpxor ymm1, ymm1, ymm1
+        vmovq xmm2, rcx
+        vpbroadcastq ymm2, xmm2
+        mov eax, 1
+        vmovq xmm4, rax
+        vpbroadcastq ymm4, xmm4
+        vpxor ymm3, ymm3, ymm3
+        xor edx, edx
+    entry:
+        vpaddq ymm3, ymm3, ymm4
+        vpcmpeqq ymm5, ymm3, ymm2
+        vpand ymm6, ymm5, ymmword ptr [rsi + rdx]
+        vpor ymm0, ymm0, ymm6
+        vpand ymm7, ymm5, ymmword ptr [rsi + rdx + 32]
+        vpor ymm1, ymm1, ymm7
+        add rdx, 64
+        cmp rdx, 960
+        jb entry
+        vmovdqu ymmword ptr [rdi], ymm0
+        vmovdqu ymmword ptr [rdi + 32], ymm1
+        vzeroupper
+    }
+    return out
+}
