@@ -1073,7 +1073,20 @@ rounds (the scalar multiplies run beside the vector rounds, as Go's
 chacha20poly1305_amd64.s): seal authenticates the chunk written
 before, open the chunk being decrypted (decrypted output wiped when
 the tag fails). Seal of 16 KB records 762 → 2050 MB/s (Go 2497); at
-3.3 instructions a cycle, the rest is instruction count.
+3.3 instructions a cycle, the rest is instruction count. Then
+(2026-12-19; llvm-mca: dispatch-bound, ~3100 micro-ops a chunk): the
+Poly1305 blocks by BMI2's mulx (any destination, flags untouched; Go's
+polyMulStage*_AVX2), h and the product's low limbs swapping registers
+every block (no copies back): 41 → 30 instructions a block (fused8 needs
+`cpu.AVX2() && cpu.BMI2()`); the state no longer copied a chunk: st is
+1056 bytes, the key stream written at st[544:] and the block counters
+advanced by 8 in place (SetCounter8 gone); the Poly1305 instructions
+merged evenly into the rounds' (no measurable change, kept). Seal of 16 KB 1.91 → 2.29
+GB/s (Go 1.7-1.8 there, its allocation); 64 MB 1.7 → 1.95 into fresh
+pages (Go ~2.0 there); into a warm buffer 2.4-2.55 (Go 2.6-2.7).
+bench/crypto's Go twin reuses heap memory for its outputs; keeping freed
+blocks in glibc's heap (GLIBC_TUNABLES mmap/trim thresholds) did not help
+Honk: calloc then zeroes them itself.
 **P-256 field asm** (2026-12-18, `scripts/p256_asm.py` writes
 nist/p256_{amd64,arm64}.hk): `p256Mul`/`p256Sqr` form the 512-bit
 product in r8..r15 (squaring: cross products once, 10 multiplies) and

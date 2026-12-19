@@ -137,11 +137,11 @@ func (c Cipher) xor4(dst mut []u8, at i64, src []u8, from i64) {
 }
 
 // xor8 is xor4 for eight blocks (src[from:from + 512]): the rounds in
-// AVX2 asm (chacha8.Rounds8, Xor8); st is 544 bytes of room.
+// AVX2 asm (chacha8.Rounds8, Xor8); st is 1056 bytes of room.
 func (c Cipher) xor8(dst mut []u8, at i64, src []u8, from i64, st mut []u8) {
     chacha8.Init8(c.key, c.nonce, c.counter, mut st)
     chacha8.Rounds8(mut st, chacha8.RotMasks[:])
-    chacha8.Xor8(mut dst, at, src, from, st)
+    chacha8.Xor8(mut dst, at, src, from, st[544:1056])
 }
 
 // KeyWords is a 32-byte key as the 8 words Block takes.
@@ -178,7 +178,7 @@ func (c mut Cipher) XORKeyStreamAt(dst mut []u8, at i64, src []u8) {
     }
     // whole blocks: four at a time in vectors, then one by one
     if c.avx2 && len(src) - i >= 512 {
-        let mut st = make([]u8, 544)
+        let mut st = make([]u8, 1056)
         for len(src) - i >= 512 {
             c.xor8(mut dst, start + i, src, i, mut st)
             c.counter = wrapAdd(c.counter, 8)

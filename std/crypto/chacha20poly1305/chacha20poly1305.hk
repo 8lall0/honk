@@ -19,7 +19,7 @@ let ErrOpen = error("chacha20poly1305: message authentication failed")
 // AEAD is ChaCha20-Poly1305 with a key (a cipher.AEAD).
 struct AEAD {
     key  []u8
-    avx2 bool // seal and open 512-byte chunks with fused8
+    avx2 bool // AVX2 and BMI2: seal and open 512-byte chunks with fused8
 }
 
 // New is ChaCha20-Poly1305 with a 32-byte key.
@@ -27,7 +27,7 @@ func New(key []u8) (AEAD, error) {
     if len(key) != KeySize {
         return AEAD{}, error("chacha20poly1305: bad key length")
     }
-    return AEAD{ key: clone(key), avx2: cpu.AVX2() }, error.No
+    return AEAD{ key: clone(key), avx2: cpu.AVX2() && cpu.BMI2() }, error.No
 }
 
 func (a AEAD) NonceSize() i64 {
@@ -252,13 +252,11 @@ func (a AEAD) crypt(out mut []u8, at i64, src []u8, nonce []u8, additionalData [
     p.update(additionalData)
     let n = len(src)
     let chunks = n / 512
-    let mut tmpl = make([]u8, 544)
-    chacha8.Init8(key, nw, 1, mut tmpl)
-    let mut st = make([]u8, 544)
+    // the rounds advance st's block counters by 8 a chunk
+    let mut st = make([]u8, 1056)
+    chacha8.Init8(key, nw, 1, mut st)
     let mut counter = u32(1)
     for k in 0..chunks {
-        copy(mut st, tmpl)
-        chacha8.SetCounter8(mut st, counter)
         if seal && k == 0 {
             chacha8.Rounds8(mut st, chacha8.RotMasks[:])
         } else {
@@ -275,7 +273,7 @@ func (a AEAD) crypt(out mut []u8, at i64, src []u8, nonce []u8, additionalData [
             p.h1 = h1
             p.h2 = h2
         }
-        chacha8.Xor8(mut out, at + 512 * k, src, 512 * k, st)
+        chacha8.Xor8(mut out, at + 512 * k, src, 512 * k, st[544:1056])
         counter = wrapAdd(counter, 8)
     }
     let full = 512 * chunks

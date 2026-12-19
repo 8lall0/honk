@@ -1,0 +1,97 @@
+module chacha20poly1305
+
+import "crypto/chacha20"
+import "encoding/hex"
+import "testing"
+
+// Seal and Open on the AVX2 path (fused8, when the CPU has AVX2 and BMI2)
+// agree with the portable one on every length to 2100 bytes and around
+// larger chunk counts, with several additional data lengths; a changed
+// byte fails to open.
+func TestFused(t mut testing.T) {
+    let mut key [32]u8
+    for i in 0..32 {
+        key[i] = u8((i * 9 + 1) % 256)
+    }
+    let fast, _ = New(key[:])
+    let mut slow, _ = New(key[:])
+    slow.avx2 = false
+    let mut data []u8
+    for i in 0..9000 {
+        append(mut data, u8((i * 7 + 3) % 256))
+    }
+    let nonce = data[100:112]
+    let mut lens []i64
+    for n in 0..2100 {
+        append(mut lens, n)
+    }
+    for n in 4090..4100 {
+        append(mut lens, n)
+    }
+    append(mut lens, 8999)
+    for n in lens {
+        let ad = data[0:n % 37]
+        let a = fast.Seal([]u8{}, nonce, data[0:n], ad)
+        let b = slow.Seal([]u8{}, nonce, data[0:n], ad)
+        if hex.EncodeToString(a) != hex.EncodeToString(b) {
+            t.Errorf("length %v: AVX2 and portable differ", n)
+            return
+        }
+        let p, err = fast.Open([]u8{1, 2}, nonce, a, ad)
+        if err != error.No || len(p) != n + 2 || hex.EncodeToString(p[2:]) != hex.EncodeToString(data[0:n]) {
+            t.Errorf("length %v: Open %v", n, err)
+            return
+        }
+        let mut bad = clone(a)
+        bad[n / 2] ^= 1
+        let _q, err2 = fast.Open([]u8{}, nonce, bad, ad)
+        if err2 == error.No {
+            t.Errorf("length %v: a changed byte opened", n)
+            return
+        }
+    }
+}
+
+// RFC 8439 section 2.8.2: the start of the ciphertext and the tag.
+func TestRFC8439(t mut testing.T) {
+    let key, _ = hex.DecodeString("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let nonce, _ = hex.DecodeString("070000004041424344454647")
+    let ad, _ = hex.DecodeString("50515253c0c1c2c3c4c5c6c7")
+    let pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let a, _ = New(key)
+    let ct = a.Seal([]u8{}, nonce, []u8(pt), ad)
+    let got = hex.EncodeToString(ct)
+    if got[0:32] != "d31a8d34648e60db7b86afbc53ef7ec2" || got[len(got) - 32:] != "1ae10b594f09e26a7e902ecbd0600691" {
+        t.Errorf("got %v", got)
+    }
+}
+
+// The ciphertext of a 3000-byte Seal is the plaintext XOR the key stream
+// of the one-block portable chacha20.Block from counter 1 (no shared code
+// with Rounds8 / fused8 / Xor8).
+func TestKeyStream(t mut testing.T) {
+    let mut key [32]u8
+    for i in 0..32 {
+        key[i] = u8(255 - i)
+    }
+    let a, _ = New(key[:])
+    let mut nonce [12]u8
+    nonce[3] = 7
+    let mut pt []u8
+    for i in 0..3000 {
+        append(mut pt, u8(i % 256))
+    }
+    let ct = a.Seal([]u8{}, nonce[:], pt, []u8{})
+    let kw = chacha20.KeyWords(key[:])
+    let mut nw [3]u32
+    for i in 0..3 {
+        nw[i] = le32(nonce[:], i * 4)
+    }
+    for i in 0..3000 {
+        let blk = chacha20.Block(kw, u32(1 + i / 64), nw)
+        if ct[i] != pt[i] ^ blk[i % 64] {
+            t.Errorf("byte %v differs from the portable key stream", i)
+            return
+        }
+    }
+}

@@ -8,10 +8,12 @@
 # Rounds8: the 16 state words of eight blocks in ymm0..ymm14 and memory
 # (word 15 at [rdi + 512], ymm15 is the temporary); vpshufb masks at [rsi]
 # (rotate 16) and [rsi + 32] (rotate 8); at the end the starting state
-# (st[0:512]) is added and the key stream words stored over it. Xor8
-# transposes them to block order and XORs them with the input. fused8 adds 32 Poly1305 blocks
-# (512 bytes at [r8]) spread between the quarter rounds: the scalar
-# multiplies run beside the vector rounds (Go's chacha20poly1305_amd64.s
+# (st[0:512]) is added, the key stream words stored at st[544:1056], and
+# the block counters (word 12) advanced by 8 in place: the next call runs
+# the next eight blocks, without a copy of the state. Xor8 transposes the
+# key stream to block order and XORs it with the input. fused8 adds 32 Poly1305 blocks
+# (512 bytes at [r8]), their instructions merged evenly into the rounds':
+# the scalar multiplies run beside the vector rounds (Go's chacha20poly1305_amd64.s
 # does the same).
 
 M = 'ymmword ptr [rdi + 512]'  # word 15 while the rounds run (st[480:512] keeps its start)
@@ -36,22 +38,28 @@ def quarter(a, b, c, d):
             f'vpxor {b}, {b}, {c}', f'vpslld ymm15, {b}, 7', f'vpsrld {b}, {b}, 25', f'vpor {b}, {b}, ymm15']
 
 
-def poly_block(off):
-    # Poly1305 on the 16 bytes at [r8 + off]: h (r9, r10, r11) += m + 2^128,
-    # h *= r (r12, r13), partly reduced mod 2^130 - 5 (poly_amd64.hk's block)
+def poly_block(off, odd):
+    # Poly1305 on the 16 bytes at [r8 + off]: h += m + 2^128, h *= r (r12,
+    # r13), partly reduced mod 2^130 - 5 (poly_amd64.hk's block, with BMI2's
+    # mulx as Go's polyMulStage*_AVX2). h is (r9, r10, r11) before an even
+    # block and (r14, r15, r11) before an odd one: the product's low limbs
+    # land in the other pair and become h, so no copies back (32 blocks: h
+    # ends in r9, r10, r11)
+    h0, h1, t0, t1 = ('r14', 'r15', 'r9', 'r10') if odd else ('r9', 'r10', 'r14', 'r15')
     m0 = f'qword ptr [r8 + {off}]'
     m1 = f'qword ptr [r8 + {off + 8}]'
-    return [f'add r9, {m0}', f'adc r10, {m1}', 'adc r11, 1',
-            'mov rax, r12', 'mul r9', 'mov r14, rax', 'mov r15, rdx',
-            'mov rax, r12', 'mul r10', 'add r15, rax', 'adc rdx, 0',
-            'mov rbx, r12', 'imul rbx, r11', 'add rbx, rdx',
-            'mov rax, r13', 'mul r9', 'add r15, rax', 'adc rdx, 0', 'mov r9, rdx',
-            'mov rcx, r13', 'imul rcx, r11',
-            'mov rax, r13', 'mul r10', 'add rbx, rax', 'adc rcx, rdx',
-            'add rbx, r9', 'adc rcx, 0',
-            'mov r9, r14', 'mov r10, r15', 'mov r11, rbx', 'and r11, 3',
-            'mov r14, rbx', 'and r14, -4', 'add r9, r14', 'adc r10, rcx', 'adc r11, 0',
-            'shrd rbx, rcx, 2', 'shr rcx, 2', 'add r9, rbx', 'adc r10, rcx', 'adc r11, 0']
+    return [f'add {h0}, {m0}', f'adc {h1}, {m1}', 'adc r11, 1',
+            # t0, t1, rbx (t2) = h0·r0 + (h1·r0 + h2·r0·2^64)·2^64
+            'mov rdx, r12', f'mulx {t1}, {t0}, {h0}', 'mov rbx, r12', 'imul rbx, r11',
+            f'mulx rdx, rax, {h1}', f'add {t1}, rax', 'adc rbx, rdx',
+            # + (h0·r1 + h1·r1·2^64 + h2·r1·2^128)·2^64; rcx is t3
+            'mov rdx, r13', f'mulx rax, {h0}, {h0}', f'add {t1}, {h0}',
+            f'mulx rcx, {h1}, {h1}', f'adc rbx, {h1}', 'adc rcx, 0',
+            'imul rdx, r11', 'add rbx, rax', 'adc rcx, rdx',
+            # h = t0, t1, t2 & 3 plus (t2 & -4, t3) plus (t2 & -4, t3) >> 2
+            'mov r11, rbx', 'and r11, 3', 'and rbx, -4',
+            f'add {t0}, rbx', f'adc {t1}, rcx', 'adc r11, 0',
+            'shrd rbx, rcx, 2', 'shr rcx, 2', f'add {t0}, rbx', f'adc {t1}, rcx', 'adc r11, 0']
 
 
 def body(polys):
@@ -65,18 +73,26 @@ def body(polys):
             lines += quarter(*t)
         lines += ['dec ecx', 'jnz double']
     else:
-        # poly block k after quarter floor(k * 80 / polys): spread evenly
-        at = {}
-        for k in range(polys):
-            at.setdefault(k * len(quarters) // polys, []).append(k)
-        for i, t in enumerate(quarters):
-            for k in at.get(i, []):
-                lines += poly_block(16 * k)
-            lines += quarter(*t)
+        # the Poly1305 instructions merged evenly into the vector ones (each
+        # stream keeps its order): the integer and vector schedulers both
+        # stay fed, as Go's chacha20poly1305_amd64.s interleaves them
+        assert polys % 2 == 0  # h back in r9, r10, r11
+        vec = [l for t in quarters for l in quarter(*t)]
+        sca = [l for k in range(polys) for l in poly_block(16 * k, k % 2 == 1)]
+        j = 0
+        for i, l in enumerate(vec):
+            lines.append(l)
+            while j < len(sca) and j * len(vec) < (i + 1) * len(sca):
+                lines.append(sca[j])
+                j += 1
+        lines += sca[j:]
     # the feed-forward: the starting state added, the key stream stored
     for i in range(15):
-        lines += [f'vpaddd ymm{i}, ymm{i}, ymmword ptr [rdi + {32 * i}]', f'vmovdqu ymmword ptr [rdi + {32 * i}], ymm{i}']
-    lines += [f'vmovdqu ymm15, {M}', 'vpaddd ymm15, ymm15, ymmword ptr [rdi + 480]', 'vmovdqu ymmword ptr [rdi + 480], ymm15']
+        lines += [f'vpaddd ymm{i}, ymm{i}, ymmword ptr [rdi + {32 * i}]', f'vmovdqu ymmword ptr [rdi + {544 + 32 * i}], ymm{i}']
+    lines += [f'vmovdqu ymm15, {M}', 'vpaddd ymm15, ymm15, ymmword ptr [rdi + 480]', 'vmovdqu ymmword ptr [rdi + 1024], ymm15']
+    # the counters: eight blocks on (wrapping, as the 32-bit block counter)
+    lines += ['mov ecx, 8', 'vmovd xmm15, ecx', 'vpbroadcastd ymm15, xmm15', 'vpaddd ymm15, ymm15, ymmword ptr [rdi + 384]',
+              'vmovdqu ymmword ptr [rdi + 384], ymm15']
     lines.append('vzeroupper')
     return '\n'.join(('    ' if l.endswith(':') else '        ') + l for l in lines)
 
@@ -111,13 +127,14 @@ GEN = '// generated by scripts/chacha_asm.py: edit that, not this file\n'
 
 rounds = f'''{GEN}module chacha8
 
-// Rounds8 runs ChaCha20 on eight blocks at once with AVX2: st (544 bytes)
-// holds the 16 state words, each as 8 lanes (word w at byte 32w, lane j:
-// block j), and gets the key stream words in their place (st[512:] is
-// room); masks is RotMasks. The caller checked cpu.AVX2.
+// Rounds8 runs ChaCha20 on eight blocks at once with AVX2: st (1056
+// bytes) holds the 16 state words, each as 8 lanes (word w at byte 32w,
+// lane j: block j; Init8 writes them), gets the key stream words at
+// st[544:1056] (st[512:544] is room) and its block counters advanced by
+// 8; masks is RotMasks. The caller checked cpu.AVX2.
 func Rounds8(st mut []u8, masks []u8) {{
-    if len(st) < 544 || len(masks) < 64 {{
-        panic("chacha8: Rounds8 needs 544 bytes of state")
+    if len(st) < 1056 || len(masks) < 64 {{
+        panic("chacha8: Rounds8 needs 1056 bytes of state")
     }}
     asm(mut st: "rdi", in masks: "rsi", clobber "rcx", {VEC}) {{
 {body(0)}
@@ -125,7 +142,7 @@ func Rounds8(st mut []u8, masks []u8) {{
 }}
 
 // Xor8 XORs src[from:from + 512] with the eight blocks of key stream
-// Rounds8 left in st into dst[at:] (both checked to hold 512 bytes).
+// Rounds8 left in st (its st[544:1056]) into dst[at:] (both checked to hold 512 bytes).
 func Xor8(dst mut []u8, at i64, src []u8, from i64, st []u8) {{
     if at < 0 || from < 0 || len(dst) - at < 512 || len(src) - from < 512 || len(st) < 512 {{
         panic("chacha8: Xor8 out of range")
@@ -140,12 +157,12 @@ fused = f'''{GEN}module chacha20poly1305
 
 import "crypto/internal/chacha8"
 
-// fused8 is chacha8.Rounds8 (st: 544 bytes) with Poly1305 over the 512 bytes of m (32
+// fused8 is chacha8.Rounds8 (st: 1056 bytes) with Poly1305 over the 512 bytes of m (32
 // blocks) woven between the rounds, from h (h0, h1, h2) under r (r0, r1);
 // it returns the new h. The caller checked cpu.AVX2.
 func fused8(st mut []u8, m []u8, h0 u64, h1 u64, h2 u64, r0 u64, r1 u64) (u64, u64, u64) {{
-    if len(st) < 544 || len(m) < 512 {{
-        panic("chacha20poly1305: fused8 needs 544 bytes of state, 512 of input")
+    if len(st) < 1056 || len(m) < 512 {{
+        panic("chacha20poly1305: fused8 needs 1056 bytes of state, 512 of input")
     }}
     let masks = chacha8.RotMasks[:]
     let mut o0 u64

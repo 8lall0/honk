@@ -3,12 +3,12 @@ module chacha20poly1305
 
 import "crypto/internal/chacha8"
 
-// fused8 is chacha8.Rounds8 (st: 544 bytes) with Poly1305 over the 512 bytes of m (32
+// fused8 is chacha8.Rounds8 (st: 1056 bytes) with Poly1305 over the 512 bytes of m (32
 // blocks) woven between the rounds, from h (h0, h1, h2) under r (r0, r1);
 // it returns the new h. The caller checked cpu.AVX2.
 func fused8(st mut []u8, m []u8, h0 u64, h1 u64, h2 u64, r0 u64, r1 u64) (u64, u64, u64) {
-    if len(st) < 544 || len(m) < 512 {
-        panic("chacha20poly1305: fused8 needs 544 bytes of state, 512 of input")
+    if len(st) < 1056 || len(m) < 512 {
+        panic("chacha20poly1305: fused8 needs 1056 bytes of state, 512 of input")
     }
     let masks = chacha8.RotMasks[:]
     let mut o0 u64
@@ -34,2671 +34,2324 @@ func fused8(st mut []u8, m []u8, h0 u64, h1 u64, h2 u64, r0 u64, r1 u64) (u64, u
         vmovdqu ymm14, ymmword ptr [rdi + 448]
         vmovdqu ymm15, ymmword ptr [rdi + 480]
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        vpaddd ymm0, ymm0, ymm4
         add r9, qword ptr [r8 + 0]
+        vpxor ymm12, ymm12, ymm0
         adc r10, qword ptr [r8 + 8]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm0, ymm0, ymm4
-        vpxor ymm12, ymm12, ymm0
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        adc r11, 1
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        mov rdx, r12
         vpslld ymm15, ymm4, 12
+        mulx r15, r14, r9
         vpsrld ymm4, ymm4, 20
+        mov rbx, r12
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        imul rbx, r11
         vpxor ymm12, ymm12, ymm0
+        mulx rdx, rax, r10
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        add r15, rax
         vpxor ymm4, ymm4, ymm8
+        adc rbx, rdx
         vpslld ymm15, ymm4, 7
+        mov rdx, r13
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
+        mulx rax, r9, r9
         vpaddd ymm1, ymm1, ymm5
+        add r15, r9
         vpxor ymm13, ymm13, ymm1
+        mulx rcx, r10, r10
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        adc rbx, r10
         vpxor ymm5, ymm5, ymm9
+        adc rcx, 0
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        imul rdx, r11
         vpor ymm5, ymm5, ymm15
+        add rbx, rax
         vpaddd ymm1, ymm1, ymm5
+        adc rcx, rdx
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        mov r11, rbx
         vpaddd ymm9, ymm9, ymm13
+        and r11, 3
         vpxor ymm5, ymm5, ymm9
+        and rbx, -4
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        add r14, rbx
         vpor ymm5, ymm5, ymm15
-        add r9, qword ptr [r8 + 16]
-        adc r10, qword ptr [r8 + 24]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
+        adc r15, rcx
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        adc r11, 0
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        shrd rbx, rcx, 2
         vpaddd ymm10, ymm10, ymm14
+        shr rcx, 2
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        add r14, rbx
         vpsrld ymm6, ymm6, 20
+        adc r15, rcx
         vpor ymm6, ymm6, ymm15
+        adc r11, 0
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        add r14, qword ptr [r8 + 16]
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        adc r15, qword ptr [r8 + 24]
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
+        adc r11, 1
         vpslld ymm15, ymm6, 7
+        mov rdx, r12
         vpsrld ymm6, ymm6, 25
+        mulx r10, r9, r14
         vpor ymm6, ymm6, ymm15
         vpaddd ymm3, ymm3, ymm7
+        mov rbx, r12
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
+        imul rbx, r11
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        mulx rdx, rax, r15
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        add r10, rax
         vpxor ymm7, ymm7, ymm11
+        adc rbx, rdx
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        mov rdx, r13
         vpor ymm7, ymm7, ymm15
+        mulx rax, r14, r14
         vpaddd ymm3, ymm3, ymm7
+        add r10, r14
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        mulx rcx, r15, r15
         vpaddd ymm11, ymm11, ymm15
+        adc rbx, r15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rcx, 0
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        imul rdx, r11
         vpsrld ymm7, ymm7, 25
+        add rbx, rax
         vpor ymm7, ymm7, ymm15
         vpaddd ymm0, ymm0, ymm5
+        adc rcx, rdx
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
+        mov r11, rbx
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        and r11, 3
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        and rbx, -4
         vpxor ymm5, ymm5, ymm10
+        add r9, rbx
         vpslld ymm15, ymm5, 12
+        adc r10, rcx
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        adc r11, 0
         vpaddd ymm0, ymm0, ymm5
+        shrd rbx, rcx, 2
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        shr rcx, 2
         vpaddd ymm10, ymm10, ymm15
+        add r9, rbx
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc r10, rcx
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        adc r11, 0
         vpsrld ymm5, ymm5, 25
-        vpor ymm5, ymm5, ymm15
         add r9, qword ptr [r8 + 32]
+        vpor ymm5, ymm5, ymm15
         adc r10, qword ptr [r8 + 40]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        adc r11, 1
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        mov rdx, r12
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        mulx r15, r14, r9
         vpslld ymm15, ymm6, 12
+        mov rbx, r12
         vpsrld ymm6, ymm6, 20
+        imul rbx, r11
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        mulx rdx, rax, r10
         vpxor ymm12, ymm12, ymm1
+        add r15, rax
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        adc rbx, rdx
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        mov rdx, r13
         vpslld ymm15, ymm6, 7
+        mulx rax, r9, r9
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
+        add r15, r9
         vpaddd ymm2, ymm2, ymm7
+        mulx rcx, r10, r10
         vpxor ymm13, ymm13, ymm2
+        adc rbx, r10
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        adc rcx, 0
         vpxor ymm7, ymm7, ymm8
+        imul rdx, r11
         vpslld ymm15, ymm7, 12
+        add rbx, rax
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        adc rcx, rdx
         vpaddd ymm2, ymm2, ymm7
+        mov r11, rbx
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        and r11, 3
         vpaddd ymm8, ymm8, ymm13
+        and rbx, -4
         vpxor ymm7, ymm7, ymm8
+        add r14, rbx
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        adc r15, rcx
         vpor ymm7, ymm7, ymm15
-        add r9, qword ptr [r8 + 48]
-        adc r10, qword ptr [r8 + 56]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
         adc r11, 0
         vpaddd ymm3, ymm3, ymm4
+        shrd rbx, rcx, 2
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        shr rcx, 2
         vpaddd ymm9, ymm9, ymm14
+        add r14, rbx
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        adc r15, rcx
         vpsrld ymm4, ymm4, 20
+        adc r11, 0
         vpor ymm4, ymm4, ymm15
+        add r14, qword ptr [r8 + 48]
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        adc r15, qword ptr [r8 + 56]
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        adc r11, 1
         vpaddd ymm9, ymm9, ymm14
+        mov rdx, r12
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        mulx r10, r9, r14
         vpsrld ymm4, ymm4, 25
+        mov rbx, r12
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        imul rbx, r11
         vpxor ymm12, ymm12, ymm0
+        mulx rdx, rax, r15
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        add r10, rax
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        adc rbx, rdx
         vpslld ymm15, ymm4, 12
+        mov rdx, r13
         vpsrld ymm4, ymm4, 20
+        mulx rax, r14, r14
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        add r10, r14
         vpxor ymm12, ymm12, ymm0
+        mulx rcx, r15, r15
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        adc rbx, r15
         vpxor ymm4, ymm4, ymm8
+        adc rcx, 0
         vpslld ymm15, ymm4, 7
+        imul rdx, r11
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
+        add rbx, rax
         vpaddd ymm1, ymm1, ymm5
+        adc rcx, rdx
         vpxor ymm13, ymm13, ymm1
+        mov r11, rbx
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        and r11, 3
         vpxor ymm5, ymm5, ymm9
+        and rbx, -4
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        add r9, rbx
         vpor ymm5, ymm5, ymm15
+        adc r10, rcx
         vpaddd ymm1, ymm1, ymm5
+        adc r11, 0
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        shrd rbx, rcx, 2
         vpaddd ymm9, ymm9, ymm13
+        shr rcx, 2
         vpxor ymm5, ymm5, ymm9
+        add r9, rbx
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        adc r10, rcx
         vpor ymm5, ymm5, ymm15
+        adc r11, 0
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm14, ymm14, ymm2
         add r9, qword ptr [r8 + 64]
-        adc r10, qword ptr [r8 + 72]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm2, ymm2, ymm6
-        vpxor ymm14, ymm14, ymm2
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        adc r10, qword ptr [r8 + 72]
         vpaddd ymm10, ymm10, ymm14
+        adc r11, 1
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        mov rdx, r12
         vpsrld ymm6, ymm6, 20
+        mulx r15, r14, r9
         vpor ymm6, ymm6, ymm15
+        mov rbx, r12
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        imul rbx, r11
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        mulx rdx, rax, r10
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
+        add r15, rax
         vpslld ymm15, ymm6, 7
+        adc rbx, rdx
         vpsrld ymm6, ymm6, 25
+        mov rdx, r13
         vpor ymm6, ymm6, ymm15
         vpaddd ymm3, ymm3, ymm7
+        mulx rax, r9, r9
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
+        add r15, r9
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        mulx rcx, r10, r10
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rbx, r10
         vpxor ymm7, ymm7, ymm11
+        adc rcx, 0
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        imul rdx, r11
         vpor ymm7, ymm7, ymm15
+        add rbx, rax
         vpaddd ymm3, ymm3, ymm7
+        adc rcx, rdx
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        mov r11, rbx
         vpaddd ymm11, ymm11, ymm15
+        and r11, 3
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        and rbx, -4
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        add r14, rbx
         vpsrld ymm7, ymm7, 25
+        adc r15, rcx
         vpor ymm7, ymm7, ymm15
-        add r9, qword ptr [r8 + 80]
-        adc r10, qword ptr [r8 + 88]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
         vpaddd ymm0, ymm0, ymm5
+        adc r11, 0
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
+        shrd rbx, rcx, 2
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        shr rcx, 2
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        add r14, rbx
         vpxor ymm5, ymm5, ymm10
+        adc r15, rcx
         vpslld ymm15, ymm5, 12
+        adc r11, 0
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        add r14, qword ptr [r8 + 80]
         vpaddd ymm0, ymm0, ymm5
+        adc r15, qword ptr [r8 + 88]
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        adc r11, 1
         vpaddd ymm10, ymm10, ymm15
+        mov rdx, r12
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        mulx r10, r9, r14
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        mov rbx, r12
         vpsrld ymm5, ymm5, 25
+        imul rbx, r11
         vpor ymm5, ymm5, ymm15
+        mulx rdx, rax, r15
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        add r10, rax
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        adc rbx, rdx
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        mov rdx, r13
         vpslld ymm15, ymm6, 12
+        mulx rax, r14, r14
         vpsrld ymm6, ymm6, 20
+        add r10, r14
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        mulx rcx, r15, r15
         vpxor ymm12, ymm12, ymm1
+        adc rbx, r15
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        adc rcx, 0
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        imul rdx, r11
         vpslld ymm15, ymm6, 7
+        add rbx, rax
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
+        adc rcx, rdx
         vpaddd ymm2, ymm2, ymm7
+        mov r11, rbx
         vpxor ymm13, ymm13, ymm2
+        and r11, 3
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        and rbx, -4
         vpxor ymm7, ymm7, ymm8
+        add r9, rbx
         vpslld ymm15, ymm7, 12
+        adc r10, rcx
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        adc r11, 0
         vpaddd ymm2, ymm2, ymm7
+        shrd rbx, rcx, 2
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        shr rcx, 2
         vpaddd ymm8, ymm8, ymm13
+        add r9, rbx
         vpxor ymm7, ymm7, ymm8
+        adc r10, rcx
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        adc r11, 0
         vpor ymm7, ymm7, ymm15
         add r9, qword ptr [r8 + 96]
+        vpaddd ymm3, ymm3, ymm4
         adc r10, qword ptr [r8 + 104]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        adc r11, 1
         vpaddd ymm9, ymm9, ymm14
+        mov rdx, r12
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        mulx r15, r14, r9
         vpsrld ymm4, ymm4, 20
+        mov rbx, r12
         vpor ymm4, ymm4, ymm15
+        imul rbx, r11
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        mulx rdx, rax, r10
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        add r15, rax
         vpaddd ymm9, ymm9, ymm14
+        adc rbx, rdx
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        mov rdx, r13
         vpsrld ymm4, ymm4, 25
+        mulx rax, r9, r9
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        add r15, r9
         vpxor ymm12, ymm12, ymm0
+        mulx rcx, r10, r10
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        adc rbx, r10
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        adc rcx, 0
         vpslld ymm15, ymm4, 12
+        imul rdx, r11
         vpsrld ymm4, ymm4, 20
+        add rbx, rax
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        adc rcx, rdx
         vpxor ymm12, ymm12, ymm0
+        mov r11, rbx
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        and r11, 3
         vpxor ymm4, ymm4, ymm8
+        and rbx, -4
         vpslld ymm15, ymm4, 7
+        add r14, rbx
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
-        add r9, qword ptr [r8 + 112]
-        adc r10, qword ptr [r8 + 120]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
+        adc r15, rcx
         vpaddd ymm1, ymm1, ymm5
+        adc r11, 0
         vpxor ymm13, ymm13, ymm1
+        shrd rbx, rcx, 2
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        shr rcx, 2
         vpxor ymm5, ymm5, ymm9
+        add r14, rbx
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        adc r15, rcx
         vpor ymm5, ymm5, ymm15
+        adc r11, 0
         vpaddd ymm1, ymm1, ymm5
+        add r14, qword ptr [r8 + 112]
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        adc r15, qword ptr [r8 + 120]
         vpaddd ymm9, ymm9, ymm13
+        adc r11, 1
         vpxor ymm5, ymm5, ymm9
+        mov rdx, r12
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        mulx r10, r9, r14
         vpor ymm5, ymm5, ymm15
+        mov rbx, r12
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        imul rbx, r11
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        mulx rdx, rax, r15
         vpaddd ymm10, ymm10, ymm14
+        add r10, rax
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        adc rbx, rdx
         vpsrld ymm6, ymm6, 20
+        mov rdx, r13
         vpor ymm6, ymm6, ymm15
+        mulx rax, r14, r14
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        add r10, r14
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        mulx rcx, r15, r15
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
+        adc rbx, r15
         vpslld ymm15, ymm6, 7
+        adc rcx, 0
         vpsrld ymm6, ymm6, 25
+        imul rdx, r11
         vpor ymm6, ymm6, ymm15
         vpaddd ymm3, ymm3, ymm7
+        add rbx, rax
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
+        adc rcx, rdx
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        mov r11, rbx
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        and r11, 3
         vpxor ymm7, ymm7, ymm11
+        and rbx, -4
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        add r9, rbx
         vpor ymm7, ymm7, ymm15
+        adc r10, rcx
         vpaddd ymm3, ymm3, ymm7
+        adc r11, 0
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        shrd rbx, rcx, 2
         vpaddd ymm11, ymm11, ymm15
+        shr rcx, 2
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        add r9, rbx
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        adc r10, rcx
         vpsrld ymm7, ymm7, 25
+        adc r11, 0
         vpor ymm7, ymm7, ymm15
+        vpaddd ymm0, ymm0, ymm5
         add r9, qword ptr [r8 + 128]
+        vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         adc r10, qword ptr [r8 + 136]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm0, ymm0, ymm5
-        vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        adc r11, 1
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        mov rdx, r12
         vpxor ymm5, ymm5, ymm10
+        mulx r15, r14, r9
         vpslld ymm15, ymm5, 12
+        mov rbx, r12
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        imul rbx, r11
         vpaddd ymm0, ymm0, ymm5
+        mulx rdx, rax, r10
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        add r15, rax
         vpaddd ymm10, ymm10, ymm15
+        adc rbx, rdx
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        mov rdx, r13
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        mulx rax, r9, r9
         vpsrld ymm5, ymm5, 25
+        add r15, r9
         vpor ymm5, ymm5, ymm15
+        mulx rcx, r10, r10
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        adc rbx, r10
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        adc rcx, 0
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        imul rdx, r11
         vpslld ymm15, ymm6, 12
+        add rbx, rax
         vpsrld ymm6, ymm6, 20
+        adc rcx, rdx
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        mov r11, rbx
         vpxor ymm12, ymm12, ymm1
+        and r11, 3
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        and rbx, -4
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        add r14, rbx
         vpslld ymm15, ymm6, 7
+        adc r15, rcx
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
-        add r9, qword ptr [r8 + 144]
-        adc r10, qword ptr [r8 + 152]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
         adc r11, 0
         vpaddd ymm2, ymm2, ymm7
+        shrd rbx, rcx, 2
         vpxor ymm13, ymm13, ymm2
+        shr rcx, 2
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        add r14, rbx
         vpxor ymm7, ymm7, ymm8
+        adc r15, rcx
         vpslld ymm15, ymm7, 12
+        adc r11, 0
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        add r14, qword ptr [r8 + 144]
         vpaddd ymm2, ymm2, ymm7
+        adc r15, qword ptr [r8 + 152]
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        adc r11, 1
         vpaddd ymm8, ymm8, ymm13
+        mov rdx, r12
         vpxor ymm7, ymm7, ymm8
+        mulx r10, r9, r14
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        mov rbx, r12
         vpor ymm7, ymm7, ymm15
+        imul rbx, r11
         vpaddd ymm3, ymm3, ymm4
+        mulx rdx, rax, r15
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        add r10, rax
         vpaddd ymm9, ymm9, ymm14
+        adc rbx, rdx
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        mov rdx, r13
         vpsrld ymm4, ymm4, 20
+        mulx rax, r14, r14
         vpor ymm4, ymm4, ymm15
+        add r10, r14
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        mulx rcx, r15, r15
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        adc rbx, r15
         vpaddd ymm9, ymm9, ymm14
+        adc rcx, 0
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        imul rdx, r11
         vpsrld ymm4, ymm4, 25
+        add rbx, rax
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        adc rcx, rdx
         vpxor ymm12, ymm12, ymm0
+        mov r11, rbx
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        and r11, 3
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        and rbx, -4
         vpslld ymm15, ymm4, 12
+        add r9, rbx
         vpsrld ymm4, ymm4, 20
+        adc r10, rcx
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        adc r11, 0
         vpxor ymm12, ymm12, ymm0
+        shrd rbx, rcx, 2
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        shr rcx, 2
         vpxor ymm4, ymm4, ymm8
+        add r9, rbx
         vpslld ymm15, ymm4, 7
+        adc r10, rcx
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
+        adc r11, 0
+        vpaddd ymm1, ymm1, ymm5
         add r9, qword ptr [r8 + 160]
-        adc r10, qword ptr [r8 + 168]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm1, ymm1, ymm5
         vpxor ymm13, ymm13, ymm1
+        adc r10, qword ptr [r8 + 168]
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        adc r11, 1
         vpxor ymm5, ymm5, ymm9
+        mov rdx, r12
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        mulx r15, r14, r9
         vpor ymm5, ymm5, ymm15
+        mov rbx, r12
         vpaddd ymm1, ymm1, ymm5
+        imul rbx, r11
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        mulx rdx, rax, r10
         vpaddd ymm9, ymm9, ymm13
+        add r15, rax
         vpxor ymm5, ymm5, ymm9
+        adc rbx, rdx
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        mov rdx, r13
         vpor ymm5, ymm5, ymm15
+        mulx rax, r9, r9
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        add r15, r9
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        mulx rcx, r10, r10
         vpaddd ymm10, ymm10, ymm14
+        adc rbx, r10
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        adc rcx, 0
         vpsrld ymm6, ymm6, 20
+        imul rdx, r11
         vpor ymm6, ymm6, ymm15
+        add rbx, rax
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        adc rcx, rdx
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        mov r11, rbx
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
-        vpslld ymm15, ymm6, 7
-        vpsrld ymm6, ymm6, 25
-        vpor ymm6, ymm6, ymm15
-        add r9, qword ptr [r8 + 176]
-        adc r10, qword ptr [r8 + 184]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
         and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
+        vpslld ymm15, ymm6, 7
+        and rbx, -4
+        vpsrld ymm6, ymm6, 25
+        add r14, rbx
+        vpor ymm6, ymm6, ymm15
         vpaddd ymm3, ymm3, ymm7
+        adc r15, rcx
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
+        adc r11, 0
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        shrd rbx, rcx, 2
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        shr rcx, 2
         vpxor ymm7, ymm7, ymm11
+        add r14, rbx
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        adc r15, rcx
         vpor ymm7, ymm7, ymm15
+        adc r11, 0
         vpaddd ymm3, ymm3, ymm7
+        add r14, qword ptr [r8 + 176]
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        adc r15, qword ptr [r8 + 184]
         vpaddd ymm11, ymm11, ymm15
+        adc r11, 1
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        mov rdx, r12
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        mulx r10, r9, r14
         vpsrld ymm7, ymm7, 25
+        mov rbx, r12
         vpor ymm7, ymm7, ymm15
         vpaddd ymm0, ymm0, ymm5
+        imul rbx, r11
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
+        mulx rdx, rax, r15
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        add r10, rax
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rbx, rdx
         vpxor ymm5, ymm5, ymm10
+        mov rdx, r13
         vpslld ymm15, ymm5, 12
+        mulx rax, r14, r14
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        add r10, r14
         vpaddd ymm0, ymm0, ymm5
+        mulx rcx, r15, r15
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        adc rbx, r15
         vpaddd ymm10, ymm10, ymm15
+        adc rcx, 0
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        imul rdx, r11
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        add rbx, rax
         vpsrld ymm5, ymm5, 25
+        adc rcx, rdx
         vpor ymm5, ymm5, ymm15
+        mov r11, rbx
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        and r11, 3
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        and rbx, -4
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        add r9, rbx
         vpslld ymm15, ymm6, 12
+        adc r10, rcx
         vpsrld ymm6, ymm6, 20
+        adc r11, 0
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        shrd rbx, rcx, 2
         vpxor ymm12, ymm12, ymm1
+        shr rcx, 2
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        add r9, rbx
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        adc r10, rcx
         vpslld ymm15, ymm6, 7
+        adc r11, 0
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
         add r9, qword ptr [r8 + 192]
+        vpaddd ymm2, ymm2, ymm7
         adc r10, qword ptr [r8 + 200]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm2, ymm2, ymm7
         vpxor ymm13, ymm13, ymm2
+        adc r11, 1
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        mov rdx, r12
         vpxor ymm7, ymm7, ymm8
+        mulx r15, r14, r9
         vpslld ymm15, ymm7, 12
+        mov rbx, r12
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        imul rbx, r11
         vpaddd ymm2, ymm2, ymm7
+        mulx rdx, rax, r10
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        add r15, rax
         vpaddd ymm8, ymm8, ymm13
+        adc rbx, rdx
         vpxor ymm7, ymm7, ymm8
+        mov rdx, r13
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        mulx rax, r9, r9
         vpor ymm7, ymm7, ymm15
+        add r15, r9
         vpaddd ymm3, ymm3, ymm4
+        mulx rcx, r10, r10
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        adc rbx, r10
         vpaddd ymm9, ymm9, ymm14
+        adc rcx, 0
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        imul rdx, r11
         vpsrld ymm4, ymm4, 20
+        add rbx, rax
         vpor ymm4, ymm4, ymm15
+        adc rcx, rdx
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        mov r11, rbx
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        and r11, 3
         vpaddd ymm9, ymm9, ymm14
+        and rbx, -4
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        add r14, rbx
         vpsrld ymm4, ymm4, 25
+        adc r15, rcx
         vpor ymm4, ymm4, ymm15
-        add r9, qword ptr [r8 + 208]
-        adc r10, qword ptr [r8 + 216]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
         vpaddd ymm0, ymm0, ymm4
+        adc r11, 0
         vpxor ymm12, ymm12, ymm0
+        shrd rbx, rcx, 2
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        shr rcx, 2
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        add r14, rbx
         vpslld ymm15, ymm4, 12
+        adc r15, rcx
         vpsrld ymm4, ymm4, 20
+        adc r11, 0
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        add r14, qword ptr [r8 + 208]
         vpxor ymm12, ymm12, ymm0
+        adc r15, qword ptr [r8 + 216]
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        adc r11, 1
         vpxor ymm4, ymm4, ymm8
+        mov rdx, r12
         vpslld ymm15, ymm4, 7
+        mulx r10, r9, r14
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
+        mov rbx, r12
         vpaddd ymm1, ymm1, ymm5
+        imul rbx, r11
         vpxor ymm13, ymm13, ymm1
+        mulx rdx, rax, r15
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        add r10, rax
         vpxor ymm5, ymm5, ymm9
+        adc rbx, rdx
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        mov rdx, r13
         vpor ymm5, ymm5, ymm15
+        mulx rax, r14, r14
         vpaddd ymm1, ymm1, ymm5
+        add r10, r14
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        mulx rcx, r15, r15
         vpaddd ymm9, ymm9, ymm13
+        adc rbx, r15
         vpxor ymm5, ymm5, ymm9
+        adc rcx, 0
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        imul rdx, r11
         vpor ymm5, ymm5, ymm15
+        add rbx, rax
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        adc rcx, rdx
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        mov r11, rbx
         vpaddd ymm10, ymm10, ymm14
+        and r11, 3
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        and rbx, -4
         vpsrld ymm6, ymm6, 20
+        add r9, rbx
         vpor ymm6, ymm6, ymm15
+        adc r10, rcx
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        adc r11, 0
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        shrd rbx, rcx, 2
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
+        shr rcx, 2
         vpslld ymm15, ymm6, 7
+        add r9, rbx
         vpsrld ymm6, ymm6, 25
+        adc r10, rcx
         vpor ymm6, ymm6, ymm15
+        vpaddd ymm3, ymm3, ymm7
+        adc r11, 0
+        vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         add r9, qword ptr [r8 + 224]
+        vpshufb ymm15, ymm15, ymmword ptr [rsi]
         adc r10, qword ptr [r8 + 232]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm3, ymm3, ymm7
-        vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
-        vpshufb ymm15, ymm15, ymmword ptr [rsi]
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc r11, 1
         vpxor ymm7, ymm7, ymm11
+        mov rdx, r12
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        mulx r15, r14, r9
         vpor ymm7, ymm7, ymm15
+        mov rbx, r12
         vpaddd ymm3, ymm3, ymm7
+        imul rbx, r11
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        mulx rdx, rax, r10
         vpaddd ymm11, ymm11, ymm15
+        add r15, rax
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rbx, rdx
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        mov rdx, r13
         vpsrld ymm7, ymm7, 25
+        mulx rax, r9, r9
         vpor ymm7, ymm7, ymm15
         vpaddd ymm0, ymm0, ymm5
+        add r15, r9
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
+        mulx rcx, r10, r10
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        adc rbx, r10
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rcx, 0
         vpxor ymm5, ymm5, ymm10
+        imul rdx, r11
         vpslld ymm15, ymm5, 12
+        add rbx, rax
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        adc rcx, rdx
         vpaddd ymm0, ymm0, ymm5
+        mov r11, rbx
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        and r11, 3
         vpaddd ymm10, ymm10, ymm15
+        and rbx, -4
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        add r14, rbx
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        adc r15, rcx
         vpsrld ymm5, ymm5, 25
+        adc r11, 0
         vpor ymm5, ymm5, ymm15
-        add r9, qword ptr [r8 + 240]
-        adc r10, qword ptr [r8 + 248]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
         shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        shr rcx, 2
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        add r14, rbx
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        adc r15, rcx
         vpslld ymm15, ymm6, 12
+        adc r11, 0
         vpsrld ymm6, ymm6, 20
+        add r14, qword ptr [r8 + 240]
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        adc r15, qword ptr [r8 + 248]
         vpxor ymm12, ymm12, ymm1
+        adc r11, 1
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        mov rdx, r12
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        mulx r10, r9, r14
         vpslld ymm15, ymm6, 7
+        mov rbx, r12
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
+        imul rbx, r11
         vpaddd ymm2, ymm2, ymm7
+        mulx rdx, rax, r15
         vpxor ymm13, ymm13, ymm2
+        add r10, rax
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        adc rbx, rdx
         vpxor ymm7, ymm7, ymm8
+        mov rdx, r13
         vpslld ymm15, ymm7, 12
+        mulx rax, r14, r14
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        add r10, r14
         vpaddd ymm2, ymm2, ymm7
+        mulx rcx, r15, r15
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        adc rbx, r15
         vpaddd ymm8, ymm8, ymm13
+        adc rcx, 0
         vpxor ymm7, ymm7, ymm8
+        imul rdx, r11
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        add rbx, rax
         vpor ymm7, ymm7, ymm15
+        adc rcx, rdx
         vpaddd ymm3, ymm3, ymm4
+        mov r11, rbx
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        and r11, 3
         vpaddd ymm9, ymm9, ymm14
+        and rbx, -4
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        add r9, rbx
         vpsrld ymm4, ymm4, 20
+        adc r10, rcx
         vpor ymm4, ymm4, ymm15
+        adc r11, 0
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        shrd rbx, rcx, 2
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        shr rcx, 2
         vpaddd ymm9, ymm9, ymm14
+        add r9, rbx
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        adc r10, rcx
         vpsrld ymm4, ymm4, 25
+        adc r11, 0
         vpor ymm4, ymm4, ymm15
+        vpaddd ymm0, ymm0, ymm4
         add r9, qword ptr [r8 + 256]
+        vpxor ymm12, ymm12, ymm0
         adc r10, qword ptr [r8 + 264]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm0, ymm0, ymm4
-        vpxor ymm12, ymm12, ymm0
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        adc r11, 1
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        mov rdx, r12
         vpslld ymm15, ymm4, 12
+        mulx r15, r14, r9
         vpsrld ymm4, ymm4, 20
+        mov rbx, r12
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        imul rbx, r11
         vpxor ymm12, ymm12, ymm0
+        mulx rdx, rax, r10
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        add r15, rax
         vpxor ymm4, ymm4, ymm8
+        adc rbx, rdx
         vpslld ymm15, ymm4, 7
+        mov rdx, r13
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
+        mulx rax, r9, r9
         vpaddd ymm1, ymm1, ymm5
+        add r15, r9
         vpxor ymm13, ymm13, ymm1
+        mulx rcx, r10, r10
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        adc rbx, r10
         vpxor ymm5, ymm5, ymm9
+        adc rcx, 0
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        imul rdx, r11
         vpor ymm5, ymm5, ymm15
+        add rbx, rax
         vpaddd ymm1, ymm1, ymm5
+        adc rcx, rdx
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        mov r11, rbx
         vpaddd ymm9, ymm9, ymm13
+        and r11, 3
         vpxor ymm5, ymm5, ymm9
+        and rbx, -4
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        add r14, rbx
         vpor ymm5, ymm5, ymm15
-        add r9, qword ptr [r8 + 272]
-        adc r10, qword ptr [r8 + 280]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
+        adc r15, rcx
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        adc r11, 0
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        shrd rbx, rcx, 2
         vpaddd ymm10, ymm10, ymm14
+        shr rcx, 2
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        add r14, rbx
         vpsrld ymm6, ymm6, 20
+        adc r15, rcx
         vpor ymm6, ymm6, ymm15
+        adc r11, 0
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        add r14, qword ptr [r8 + 272]
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        adc r15, qword ptr [r8 + 280]
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
+        adc r11, 1
         vpslld ymm15, ymm6, 7
+        mov rdx, r12
         vpsrld ymm6, ymm6, 25
+        mulx r10, r9, r14
         vpor ymm6, ymm6, ymm15
         vpaddd ymm3, ymm3, ymm7
+        mov rbx, r12
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
+        imul rbx, r11
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        mulx rdx, rax, r15
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        add r10, rax
         vpxor ymm7, ymm7, ymm11
+        adc rbx, rdx
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        mov rdx, r13
         vpor ymm7, ymm7, ymm15
+        mulx rax, r14, r14
         vpaddd ymm3, ymm3, ymm7
+        add r10, r14
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        mulx rcx, r15, r15
         vpaddd ymm11, ymm11, ymm15
+        adc rbx, r15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rcx, 0
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        imul rdx, r11
         vpsrld ymm7, ymm7, 25
+        add rbx, rax
         vpor ymm7, ymm7, ymm15
         vpaddd ymm0, ymm0, ymm5
+        adc rcx, rdx
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
+        mov r11, rbx
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        and r11, 3
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        and rbx, -4
         vpxor ymm5, ymm5, ymm10
+        add r9, rbx
         vpslld ymm15, ymm5, 12
+        adc r10, rcx
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        adc r11, 0
         vpaddd ymm0, ymm0, ymm5
+        shrd rbx, rcx, 2
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        shr rcx, 2
         vpaddd ymm10, ymm10, ymm15
+        add r9, rbx
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc r10, rcx
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        adc r11, 0
         vpsrld ymm5, ymm5, 25
-        vpor ymm5, ymm5, ymm15
         add r9, qword ptr [r8 + 288]
+        vpor ymm5, ymm5, ymm15
         adc r10, qword ptr [r8 + 296]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        adc r11, 1
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        mov rdx, r12
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        mulx r15, r14, r9
         vpslld ymm15, ymm6, 12
+        mov rbx, r12
         vpsrld ymm6, ymm6, 20
+        imul rbx, r11
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        mulx rdx, rax, r10
         vpxor ymm12, ymm12, ymm1
+        add r15, rax
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        adc rbx, rdx
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        mov rdx, r13
         vpslld ymm15, ymm6, 7
+        mulx rax, r9, r9
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
+        add r15, r9
         vpaddd ymm2, ymm2, ymm7
+        mulx rcx, r10, r10
         vpxor ymm13, ymm13, ymm2
+        adc rbx, r10
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        adc rcx, 0
         vpxor ymm7, ymm7, ymm8
+        imul rdx, r11
         vpslld ymm15, ymm7, 12
+        add rbx, rax
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        adc rcx, rdx
         vpaddd ymm2, ymm2, ymm7
+        mov r11, rbx
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        and r11, 3
         vpaddd ymm8, ymm8, ymm13
+        and rbx, -4
         vpxor ymm7, ymm7, ymm8
+        add r14, rbx
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        adc r15, rcx
         vpor ymm7, ymm7, ymm15
-        add r9, qword ptr [r8 + 304]
-        adc r10, qword ptr [r8 + 312]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
         adc r11, 0
         vpaddd ymm3, ymm3, ymm4
+        shrd rbx, rcx, 2
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        shr rcx, 2
         vpaddd ymm9, ymm9, ymm14
+        add r14, rbx
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        adc r15, rcx
         vpsrld ymm4, ymm4, 20
+        adc r11, 0
         vpor ymm4, ymm4, ymm15
+        add r14, qword ptr [r8 + 304]
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        adc r15, qword ptr [r8 + 312]
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        adc r11, 1
         vpaddd ymm9, ymm9, ymm14
+        mov rdx, r12
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        mulx r10, r9, r14
         vpsrld ymm4, ymm4, 25
+        mov rbx, r12
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        imul rbx, r11
         vpxor ymm12, ymm12, ymm0
+        mulx rdx, rax, r15
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        add r10, rax
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        adc rbx, rdx
         vpslld ymm15, ymm4, 12
+        mov rdx, r13
         vpsrld ymm4, ymm4, 20
+        mulx rax, r14, r14
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        add r10, r14
         vpxor ymm12, ymm12, ymm0
+        mulx rcx, r15, r15
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        adc rbx, r15
         vpxor ymm4, ymm4, ymm8
+        adc rcx, 0
         vpslld ymm15, ymm4, 7
+        imul rdx, r11
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
+        add rbx, rax
         vpaddd ymm1, ymm1, ymm5
+        adc rcx, rdx
         vpxor ymm13, ymm13, ymm1
+        mov r11, rbx
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        and r11, 3
         vpxor ymm5, ymm5, ymm9
+        and rbx, -4
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        add r9, rbx
         vpor ymm5, ymm5, ymm15
+        adc r10, rcx
         vpaddd ymm1, ymm1, ymm5
+        adc r11, 0
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        shrd rbx, rcx, 2
         vpaddd ymm9, ymm9, ymm13
+        shr rcx, 2
         vpxor ymm5, ymm5, ymm9
+        add r9, rbx
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        adc r10, rcx
         vpor ymm5, ymm5, ymm15
+        adc r11, 0
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm14, ymm14, ymm2
         add r9, qword ptr [r8 + 320]
-        adc r10, qword ptr [r8 + 328]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm2, ymm2, ymm6
-        vpxor ymm14, ymm14, ymm2
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        adc r10, qword ptr [r8 + 328]
         vpaddd ymm10, ymm10, ymm14
+        adc r11, 1
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        mov rdx, r12
         vpsrld ymm6, ymm6, 20
+        mulx r15, r14, r9
         vpor ymm6, ymm6, ymm15
+        mov rbx, r12
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        imul rbx, r11
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        mulx rdx, rax, r10
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
+        add r15, rax
         vpslld ymm15, ymm6, 7
+        adc rbx, rdx
         vpsrld ymm6, ymm6, 25
+        mov rdx, r13
         vpor ymm6, ymm6, ymm15
         vpaddd ymm3, ymm3, ymm7
+        mulx rax, r9, r9
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
+        add r15, r9
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        mulx rcx, r10, r10
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rbx, r10
         vpxor ymm7, ymm7, ymm11
+        adc rcx, 0
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        imul rdx, r11
         vpor ymm7, ymm7, ymm15
+        add rbx, rax
         vpaddd ymm3, ymm3, ymm7
+        adc rcx, rdx
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        mov r11, rbx
         vpaddd ymm11, ymm11, ymm15
+        and r11, 3
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        and rbx, -4
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        add r14, rbx
         vpsrld ymm7, ymm7, 25
+        adc r15, rcx
         vpor ymm7, ymm7, ymm15
-        add r9, qword ptr [r8 + 336]
-        adc r10, qword ptr [r8 + 344]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
         vpaddd ymm0, ymm0, ymm5
+        adc r11, 0
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
+        shrd rbx, rcx, 2
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        shr rcx, 2
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        add r14, rbx
         vpxor ymm5, ymm5, ymm10
+        adc r15, rcx
         vpslld ymm15, ymm5, 12
+        adc r11, 0
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        add r14, qword ptr [r8 + 336]
         vpaddd ymm0, ymm0, ymm5
+        adc r15, qword ptr [r8 + 344]
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        adc r11, 1
         vpaddd ymm10, ymm10, ymm15
+        mov rdx, r12
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        mulx r10, r9, r14
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        mov rbx, r12
         vpsrld ymm5, ymm5, 25
+        imul rbx, r11
         vpor ymm5, ymm5, ymm15
+        mulx rdx, rax, r15
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        add r10, rax
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        adc rbx, rdx
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        mov rdx, r13
         vpslld ymm15, ymm6, 12
+        mulx rax, r14, r14
         vpsrld ymm6, ymm6, 20
+        add r10, r14
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        mulx rcx, r15, r15
         vpxor ymm12, ymm12, ymm1
+        adc rbx, r15
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        adc rcx, 0
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        imul rdx, r11
         vpslld ymm15, ymm6, 7
+        add rbx, rax
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
+        adc rcx, rdx
         vpaddd ymm2, ymm2, ymm7
+        mov r11, rbx
         vpxor ymm13, ymm13, ymm2
+        and r11, 3
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        and rbx, -4
         vpxor ymm7, ymm7, ymm8
+        add r9, rbx
         vpslld ymm15, ymm7, 12
+        adc r10, rcx
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        adc r11, 0
         vpaddd ymm2, ymm2, ymm7
+        shrd rbx, rcx, 2
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        shr rcx, 2
         vpaddd ymm8, ymm8, ymm13
+        add r9, rbx
         vpxor ymm7, ymm7, ymm8
+        adc r10, rcx
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        adc r11, 0
         vpor ymm7, ymm7, ymm15
         add r9, qword ptr [r8 + 352]
+        vpaddd ymm3, ymm3, ymm4
         adc r10, qword ptr [r8 + 360]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        adc r11, 1
         vpaddd ymm9, ymm9, ymm14
+        mov rdx, r12
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        mulx r15, r14, r9
         vpsrld ymm4, ymm4, 20
+        mov rbx, r12
         vpor ymm4, ymm4, ymm15
+        imul rbx, r11
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        mulx rdx, rax, r10
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        add r15, rax
         vpaddd ymm9, ymm9, ymm14
+        adc rbx, rdx
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        mov rdx, r13
         vpsrld ymm4, ymm4, 25
+        mulx rax, r9, r9
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        add r15, r9
         vpxor ymm12, ymm12, ymm0
+        mulx rcx, r10, r10
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        adc rbx, r10
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        adc rcx, 0
         vpslld ymm15, ymm4, 12
+        imul rdx, r11
         vpsrld ymm4, ymm4, 20
+        add rbx, rax
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        adc rcx, rdx
         vpxor ymm12, ymm12, ymm0
+        mov r11, rbx
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        and r11, 3
         vpxor ymm4, ymm4, ymm8
+        and rbx, -4
         vpslld ymm15, ymm4, 7
+        add r14, rbx
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
-        add r9, qword ptr [r8 + 368]
-        adc r10, qword ptr [r8 + 376]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
+        adc r15, rcx
         vpaddd ymm1, ymm1, ymm5
+        adc r11, 0
         vpxor ymm13, ymm13, ymm1
+        shrd rbx, rcx, 2
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        shr rcx, 2
         vpxor ymm5, ymm5, ymm9
+        add r14, rbx
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        adc r15, rcx
         vpor ymm5, ymm5, ymm15
+        adc r11, 0
         vpaddd ymm1, ymm1, ymm5
+        add r14, qword ptr [r8 + 368]
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        adc r15, qword ptr [r8 + 376]
         vpaddd ymm9, ymm9, ymm13
+        adc r11, 1
         vpxor ymm5, ymm5, ymm9
+        mov rdx, r12
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        mulx r10, r9, r14
         vpor ymm5, ymm5, ymm15
+        mov rbx, r12
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        imul rbx, r11
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        mulx rdx, rax, r15
         vpaddd ymm10, ymm10, ymm14
+        add r10, rax
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        adc rbx, rdx
         vpsrld ymm6, ymm6, 20
+        mov rdx, r13
         vpor ymm6, ymm6, ymm15
+        mulx rax, r14, r14
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        add r10, r14
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        mulx rcx, r15, r15
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
+        adc rbx, r15
         vpslld ymm15, ymm6, 7
+        adc rcx, 0
         vpsrld ymm6, ymm6, 25
+        imul rdx, r11
         vpor ymm6, ymm6, ymm15
         vpaddd ymm3, ymm3, ymm7
+        add rbx, rax
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
+        adc rcx, rdx
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        mov r11, rbx
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        and r11, 3
         vpxor ymm7, ymm7, ymm11
+        and rbx, -4
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        add r9, rbx
         vpor ymm7, ymm7, ymm15
+        adc r10, rcx
         vpaddd ymm3, ymm3, ymm7
+        adc r11, 0
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        shrd rbx, rcx, 2
         vpaddd ymm11, ymm11, ymm15
+        shr rcx, 2
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        add r9, rbx
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        adc r10, rcx
         vpsrld ymm7, ymm7, 25
+        adc r11, 0
         vpor ymm7, ymm7, ymm15
+        vpaddd ymm0, ymm0, ymm5
         add r9, qword ptr [r8 + 384]
+        vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         adc r10, qword ptr [r8 + 392]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm0, ymm0, ymm5
-        vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        adc r11, 1
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        mov rdx, r12
         vpxor ymm5, ymm5, ymm10
+        mulx r15, r14, r9
         vpslld ymm15, ymm5, 12
+        mov rbx, r12
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        imul rbx, r11
         vpaddd ymm0, ymm0, ymm5
+        mulx rdx, rax, r10
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        add r15, rax
         vpaddd ymm10, ymm10, ymm15
+        adc rbx, rdx
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        mov rdx, r13
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        mulx rax, r9, r9
         vpsrld ymm5, ymm5, 25
+        add r15, r9
         vpor ymm5, ymm5, ymm15
+        mulx rcx, r10, r10
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        adc rbx, r10
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        adc rcx, 0
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        imul rdx, r11
         vpslld ymm15, ymm6, 12
+        add rbx, rax
         vpsrld ymm6, ymm6, 20
+        adc rcx, rdx
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        mov r11, rbx
         vpxor ymm12, ymm12, ymm1
+        and r11, 3
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        and rbx, -4
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        add r14, rbx
         vpslld ymm15, ymm6, 7
+        adc r15, rcx
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
-        add r9, qword ptr [r8 + 400]
-        adc r10, qword ptr [r8 + 408]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
         adc r11, 0
         vpaddd ymm2, ymm2, ymm7
+        shrd rbx, rcx, 2
         vpxor ymm13, ymm13, ymm2
+        shr rcx, 2
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        add r14, rbx
         vpxor ymm7, ymm7, ymm8
+        adc r15, rcx
         vpslld ymm15, ymm7, 12
+        adc r11, 0
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        add r14, qword ptr [r8 + 400]
         vpaddd ymm2, ymm2, ymm7
+        adc r15, qword ptr [r8 + 408]
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        adc r11, 1
         vpaddd ymm8, ymm8, ymm13
+        mov rdx, r12
         vpxor ymm7, ymm7, ymm8
+        mulx r10, r9, r14
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        mov rbx, r12
         vpor ymm7, ymm7, ymm15
+        imul rbx, r11
         vpaddd ymm3, ymm3, ymm4
+        mulx rdx, rax, r15
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        add r10, rax
         vpaddd ymm9, ymm9, ymm14
+        adc rbx, rdx
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        mov rdx, r13
         vpsrld ymm4, ymm4, 20
+        mulx rax, r14, r14
         vpor ymm4, ymm4, ymm15
+        add r10, r14
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        mulx rcx, r15, r15
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        adc rbx, r15
         vpaddd ymm9, ymm9, ymm14
+        adc rcx, 0
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        imul rdx, r11
         vpsrld ymm4, ymm4, 25
+        add rbx, rax
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        adc rcx, rdx
         vpxor ymm12, ymm12, ymm0
+        mov r11, rbx
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        and r11, 3
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        and rbx, -4
         vpslld ymm15, ymm4, 12
+        add r9, rbx
         vpsrld ymm4, ymm4, 20
+        adc r10, rcx
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        adc r11, 0
         vpxor ymm12, ymm12, ymm0
+        shrd rbx, rcx, 2
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        shr rcx, 2
         vpxor ymm4, ymm4, ymm8
+        add r9, rbx
         vpslld ymm15, ymm4, 7
+        adc r10, rcx
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
+        adc r11, 0
+        vpaddd ymm1, ymm1, ymm5
         add r9, qword ptr [r8 + 416]
-        adc r10, qword ptr [r8 + 424]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm1, ymm1, ymm5
         vpxor ymm13, ymm13, ymm1
+        adc r10, qword ptr [r8 + 424]
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        adc r11, 1
         vpxor ymm5, ymm5, ymm9
+        mov rdx, r12
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        mulx r15, r14, r9
         vpor ymm5, ymm5, ymm15
+        mov rbx, r12
         vpaddd ymm1, ymm1, ymm5
+        imul rbx, r11
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        mulx rdx, rax, r10
         vpaddd ymm9, ymm9, ymm13
+        add r15, rax
         vpxor ymm5, ymm5, ymm9
+        adc rbx, rdx
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        mov rdx, r13
         vpor ymm5, ymm5, ymm15
+        mulx rax, r9, r9
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        add r15, r9
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        mulx rcx, r10, r10
         vpaddd ymm10, ymm10, ymm14
+        adc rbx, r10
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        adc rcx, 0
         vpsrld ymm6, ymm6, 20
+        imul rdx, r11
         vpor ymm6, ymm6, ymm15
+        add rbx, rax
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        adc rcx, rdx
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        mov r11, rbx
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
-        vpslld ymm15, ymm6, 7
-        vpsrld ymm6, ymm6, 25
-        vpor ymm6, ymm6, ymm15
-        add r9, qword ptr [r8 + 432]
-        adc r10, qword ptr [r8 + 440]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
         and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
+        vpslld ymm15, ymm6, 7
+        and rbx, -4
+        vpsrld ymm6, ymm6, 25
+        add r14, rbx
+        vpor ymm6, ymm6, ymm15
         vpaddd ymm3, ymm3, ymm7
+        adc r15, rcx
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
+        adc r11, 0
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        shrd rbx, rcx, 2
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        shr rcx, 2
         vpxor ymm7, ymm7, ymm11
+        add r14, rbx
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        adc r15, rcx
         vpor ymm7, ymm7, ymm15
+        adc r11, 0
         vpaddd ymm3, ymm3, ymm7
+        add r14, qword ptr [r8 + 432]
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        adc r15, qword ptr [r8 + 440]
         vpaddd ymm11, ymm11, ymm15
+        adc r11, 1
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        mov rdx, r12
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        mulx r10, r9, r14
         vpsrld ymm7, ymm7, 25
+        mov rbx, r12
         vpor ymm7, ymm7, ymm15
         vpaddd ymm0, ymm0, ymm5
+        imul rbx, r11
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
+        mulx rdx, rax, r15
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        add r10, rax
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rbx, rdx
         vpxor ymm5, ymm5, ymm10
+        mov rdx, r13
         vpslld ymm15, ymm5, 12
+        mulx rax, r14, r14
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        add r10, r14
         vpaddd ymm0, ymm0, ymm5
+        mulx rcx, r15, r15
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        adc rbx, r15
         vpaddd ymm10, ymm10, ymm15
+        adc rcx, 0
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        imul rdx, r11
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        add rbx, rax
         vpsrld ymm5, ymm5, 25
+        adc rcx, rdx
         vpor ymm5, ymm5, ymm15
+        mov r11, rbx
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        and r11, 3
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        and rbx, -4
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        add r9, rbx
         vpslld ymm15, ymm6, 12
+        adc r10, rcx
         vpsrld ymm6, ymm6, 20
+        adc r11, 0
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        shrd rbx, rcx, 2
         vpxor ymm12, ymm12, ymm1
+        shr rcx, 2
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        add r9, rbx
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        adc r10, rcx
         vpslld ymm15, ymm6, 7
+        adc r11, 0
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
         add r9, qword ptr [r8 + 448]
+        vpaddd ymm2, ymm2, ymm7
         adc r10, qword ptr [r8 + 456]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm2, ymm2, ymm7
         vpxor ymm13, ymm13, ymm2
+        adc r11, 1
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        mov rdx, r12
         vpxor ymm7, ymm7, ymm8
+        mulx r15, r14, r9
         vpslld ymm15, ymm7, 12
+        mov rbx, r12
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        imul rbx, r11
         vpaddd ymm2, ymm2, ymm7
+        mulx rdx, rax, r10
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        add r15, rax
         vpaddd ymm8, ymm8, ymm13
+        adc rbx, rdx
         vpxor ymm7, ymm7, ymm8
+        mov rdx, r13
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        mulx rax, r9, r9
         vpor ymm7, ymm7, ymm15
+        add r15, r9
         vpaddd ymm3, ymm3, ymm4
+        mulx rcx, r10, r10
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        adc rbx, r10
         vpaddd ymm9, ymm9, ymm14
+        adc rcx, 0
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        imul rdx, r11
         vpsrld ymm4, ymm4, 20
+        add rbx, rax
         vpor ymm4, ymm4, ymm15
+        adc rcx, rdx
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        mov r11, rbx
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        and r11, 3
         vpaddd ymm9, ymm9, ymm14
+        and rbx, -4
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        add r14, rbx
         vpsrld ymm4, ymm4, 25
+        adc r15, rcx
         vpor ymm4, ymm4, ymm15
-        add r9, qword ptr [r8 + 464]
-        adc r10, qword ptr [r8 + 472]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
         vpaddd ymm0, ymm0, ymm4
+        adc r11, 0
         vpxor ymm12, ymm12, ymm0
+        shrd rbx, rcx, 2
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        shr rcx, 2
         vpaddd ymm8, ymm8, ymm12
         vpxor ymm4, ymm4, ymm8
+        add r14, rbx
         vpslld ymm15, ymm4, 12
+        adc r15, rcx
         vpsrld ymm4, ymm4, 20
+        adc r11, 0
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymm4
+        add r14, qword ptr [r8 + 464]
         vpxor ymm12, ymm12, ymm0
+        adc r15, qword ptr [r8 + 472]
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
         vpaddd ymm8, ymm8, ymm12
+        adc r11, 1
         vpxor ymm4, ymm4, ymm8
+        mov rdx, r12
         vpslld ymm15, ymm4, 7
+        mulx r10, r9, r14
         vpsrld ymm4, ymm4, 25
         vpor ymm4, ymm4, ymm15
+        mov rbx, r12
         vpaddd ymm1, ymm1, ymm5
+        imul rbx, r11
         vpxor ymm13, ymm13, ymm1
+        mulx rdx, rax, r15
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm9, ymm9, ymm13
+        add r10, rax
         vpxor ymm5, ymm5, ymm9
+        adc rbx, rdx
         vpslld ymm15, ymm5, 12
         vpsrld ymm5, ymm5, 20
+        mov rdx, r13
         vpor ymm5, ymm5, ymm15
+        mulx rax, r14, r14
         vpaddd ymm1, ymm1, ymm5
+        add r10, r14
         vpxor ymm13, ymm13, ymm1
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        mulx rcx, r15, r15
         vpaddd ymm9, ymm9, ymm13
+        adc rbx, r15
         vpxor ymm5, ymm5, ymm9
+        adc rcx, 0
         vpslld ymm15, ymm5, 7
         vpsrld ymm5, ymm5, 25
+        imul rdx, r11
         vpor ymm5, ymm5, ymm15
+        add rbx, rax
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        adc rcx, rdx
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        mov r11, rbx
         vpaddd ymm10, ymm10, ymm14
+        and r11, 3
         vpxor ymm6, ymm6, ymm10
         vpslld ymm15, ymm6, 12
+        and rbx, -4
         vpsrld ymm6, ymm6, 20
+        add r9, rbx
         vpor ymm6, ymm6, ymm15
+        adc r10, rcx
         vpaddd ymm2, ymm2, ymm6
         vpxor ymm14, ymm14, ymm2
+        adc r11, 0
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        shrd rbx, rcx, 2
         vpaddd ymm10, ymm10, ymm14
         vpxor ymm6, ymm6, ymm10
+        shr rcx, 2
         vpslld ymm15, ymm6, 7
+        add r9, rbx
         vpsrld ymm6, ymm6, 25
+        adc r10, rcx
         vpor ymm6, ymm6, ymm15
+        vpaddd ymm3, ymm3, ymm7
+        adc r11, 0
+        vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         add r9, qword ptr [r8 + 480]
-        adc r10, qword ptr [r8 + 488]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
-        shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
-        vpaddd ymm3, ymm3, ymm7
-        vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        adc r10, qword ptr [r8 + 488]
         vpaddd ymm11, ymm11, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc r11, 1
         vpxor ymm7, ymm7, ymm11
+        mov rdx, r12
         vpslld ymm15, ymm7, 12
         vpsrld ymm7, ymm7, 20
+        mulx r15, r14, r9
         vpor ymm7, ymm7, ymm15
+        mov rbx, r12
         vpaddd ymm3, ymm3, ymm7
+        imul rbx, r11
         vpxor ymm15, ymm3, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        mulx rdx, rax, r10
         vpaddd ymm11, ymm11, ymm15
+        add r15, rax
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rbx, rdx
         vpxor ymm7, ymm7, ymm11
         vpslld ymm15, ymm7, 7
+        mov rdx, r13
         vpsrld ymm7, ymm7, 25
+        mulx rax, r9, r9
         vpor ymm7, ymm7, ymm15
         vpaddd ymm0, ymm0, ymm5
+        add r15, r9
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
+        mulx rcx, r10, r10
         vpshufb ymm15, ymm15, ymmword ptr [rsi]
+        adc rbx, r10
         vpaddd ymm10, ymm10, ymm15
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        adc rcx, 0
         vpxor ymm5, ymm5, ymm10
+        imul rdx, r11
         vpslld ymm15, ymm5, 12
+        add rbx, rax
         vpsrld ymm5, ymm5, 20
         vpor ymm5, ymm5, ymm15
+        adc rcx, rdx
         vpaddd ymm0, ymm0, ymm5
+        mov r11, rbx
         vpxor ymm15, ymm0, ymmword ptr [rdi + 512]
         vpshufb ymm15, ymm15, ymmword ptr [rsi + 32]
+        and r11, 3
         vpaddd ymm10, ymm10, ymm15
+        and rbx, -4
         vmovdqu ymmword ptr [rdi + 512], ymm15
+        add r14, rbx
         vpxor ymm5, ymm5, ymm10
         vpslld ymm15, ymm5, 7
+        adc r15, rcx
         vpsrld ymm5, ymm5, 25
+        adc r11, 0
         vpor ymm5, ymm5, ymm15
-        add r9, qword ptr [r8 + 496]
-        adc r10, qword ptr [r8 + 504]
-        adc r11, 1
-        mov rax, r12
-        mul r9
-        mov r14, rax
-        mov r15, rdx
-        mov rax, r12
-        mul r10
-        add r15, rax
-        adc rdx, 0
-        mov rbx, r12
-        imul rbx, r11
-        add rbx, rdx
-        mov rax, r13
-        mul r9
-        add r15, rax
-        adc rdx, 0
-        mov r9, rdx
-        mov rcx, r13
-        imul rcx, r11
-        mov rax, r13
-        mul r10
-        add rbx, rax
-        adc rcx, rdx
-        add rbx, r9
-        adc rcx, 0
-        mov r9, r14
-        mov r10, r15
-        mov r11, rbx
-        and r11, 3
-        mov r14, rbx
-        and r14, -4
-        add r9, r14
-        adc r10, rcx
-        adc r11, 0
         shrd rbx, rcx, 2
-        shr rcx, 2
-        add r9, rbx
-        adc r10, rcx
-        adc r11, 0
         vpaddd ymm1, ymm1, ymm6
         vpxor ymm12, ymm12, ymm1
+        shr rcx, 2
         vpshufb ymm12, ymm12, ymmword ptr [rsi]
+        add r14, rbx
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        adc r15, rcx
         vpslld ymm15, ymm6, 12
+        adc r11, 0
         vpsrld ymm6, ymm6, 20
+        add r14, qword ptr [r8 + 496]
         vpor ymm6, ymm6, ymm15
         vpaddd ymm1, ymm1, ymm6
+        adc r15, qword ptr [r8 + 504]
         vpxor ymm12, ymm12, ymm1
+        adc r11, 1
         vpshufb ymm12, ymm12, ymmword ptr [rsi + 32]
+        mov rdx, r12
         vpaddd ymm11, ymm11, ymm12
         vpxor ymm6, ymm6, ymm11
+        mulx r10, r9, r14
         vpslld ymm15, ymm6, 7
+        mov rbx, r12
         vpsrld ymm6, ymm6, 25
         vpor ymm6, ymm6, ymm15
+        imul rbx, r11
         vpaddd ymm2, ymm2, ymm7
+        mulx rdx, rax, r15
         vpxor ymm13, ymm13, ymm2
+        add r10, rax
         vpshufb ymm13, ymm13, ymmword ptr [rsi]
         vpaddd ymm8, ymm8, ymm13
+        adc rbx, rdx
         vpxor ymm7, ymm7, ymm8
+        mov rdx, r13
         vpslld ymm15, ymm7, 12
+        mulx rax, r14, r14
         vpsrld ymm7, ymm7, 20
         vpor ymm7, ymm7, ymm15
+        add r10, r14
         vpaddd ymm2, ymm2, ymm7
+        mulx rcx, r15, r15
         vpxor ymm13, ymm13, ymm2
         vpshufb ymm13, ymm13, ymmword ptr [rsi + 32]
+        adc rbx, r15
         vpaddd ymm8, ymm8, ymm13
+        adc rcx, 0
         vpxor ymm7, ymm7, ymm8
+        imul rdx, r11
         vpslld ymm15, ymm7, 7
         vpsrld ymm7, ymm7, 25
+        add rbx, rax
         vpor ymm7, ymm7, ymm15
+        adc rcx, rdx
         vpaddd ymm3, ymm3, ymm4
+        mov r11, rbx
         vpxor ymm14, ymm14, ymm3
         vpshufb ymm14, ymm14, ymmword ptr [rsi]
+        and r11, 3
         vpaddd ymm9, ymm9, ymm14
+        and rbx, -4
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 12
+        add r9, rbx
         vpsrld ymm4, ymm4, 20
+        adc r10, rcx
         vpor ymm4, ymm4, ymm15
+        adc r11, 0
         vpaddd ymm3, ymm3, ymm4
         vpxor ymm14, ymm14, ymm3
+        shrd rbx, rcx, 2
         vpshufb ymm14, ymm14, ymmword ptr [rsi + 32]
+        shr rcx, 2
         vpaddd ymm9, ymm9, ymm14
+        add r9, rbx
         vpxor ymm4, ymm4, ymm9
         vpslld ymm15, ymm4, 7
+        adc r10, rcx
         vpsrld ymm4, ymm4, 25
+        adc r11, 0
         vpor ymm4, ymm4, ymm15
         vpaddd ymm0, ymm0, ymmword ptr [rdi + 0]
-        vmovdqu ymmword ptr [rdi + 0], ymm0
+        vmovdqu ymmword ptr [rdi + 544], ymm0
         vpaddd ymm1, ymm1, ymmword ptr [rdi + 32]
-        vmovdqu ymmword ptr [rdi + 32], ymm1
+        vmovdqu ymmword ptr [rdi + 576], ymm1
         vpaddd ymm2, ymm2, ymmword ptr [rdi + 64]
-        vmovdqu ymmword ptr [rdi + 64], ymm2
+        vmovdqu ymmword ptr [rdi + 608], ymm2
         vpaddd ymm3, ymm3, ymmword ptr [rdi + 96]
-        vmovdqu ymmword ptr [rdi + 96], ymm3
+        vmovdqu ymmword ptr [rdi + 640], ymm3
         vpaddd ymm4, ymm4, ymmword ptr [rdi + 128]
-        vmovdqu ymmword ptr [rdi + 128], ymm4
+        vmovdqu ymmword ptr [rdi + 672], ymm4
         vpaddd ymm5, ymm5, ymmword ptr [rdi + 160]
-        vmovdqu ymmword ptr [rdi + 160], ymm5
+        vmovdqu ymmword ptr [rdi + 704], ymm5
         vpaddd ymm6, ymm6, ymmword ptr [rdi + 192]
-        vmovdqu ymmword ptr [rdi + 192], ymm6
+        vmovdqu ymmword ptr [rdi + 736], ymm6
         vpaddd ymm7, ymm7, ymmword ptr [rdi + 224]
-        vmovdqu ymmword ptr [rdi + 224], ymm7
+        vmovdqu ymmword ptr [rdi + 768], ymm7
         vpaddd ymm8, ymm8, ymmword ptr [rdi + 256]
-        vmovdqu ymmword ptr [rdi + 256], ymm8
+        vmovdqu ymmword ptr [rdi + 800], ymm8
         vpaddd ymm9, ymm9, ymmword ptr [rdi + 288]
-        vmovdqu ymmword ptr [rdi + 288], ymm9
+        vmovdqu ymmword ptr [rdi + 832], ymm9
         vpaddd ymm10, ymm10, ymmword ptr [rdi + 320]
-        vmovdqu ymmword ptr [rdi + 320], ymm10
+        vmovdqu ymmword ptr [rdi + 864], ymm10
         vpaddd ymm11, ymm11, ymmword ptr [rdi + 352]
-        vmovdqu ymmword ptr [rdi + 352], ymm11
+        vmovdqu ymmword ptr [rdi + 896], ymm11
         vpaddd ymm12, ymm12, ymmword ptr [rdi + 384]
-        vmovdqu ymmword ptr [rdi + 384], ymm12
+        vmovdqu ymmword ptr [rdi + 928], ymm12
         vpaddd ymm13, ymm13, ymmword ptr [rdi + 416]
-        vmovdqu ymmword ptr [rdi + 416], ymm13
+        vmovdqu ymmword ptr [rdi + 960], ymm13
         vpaddd ymm14, ymm14, ymmword ptr [rdi + 448]
-        vmovdqu ymmword ptr [rdi + 448], ymm14
+        vmovdqu ymmword ptr [rdi + 992], ymm14
         vmovdqu ymm15, ymmword ptr [rdi + 512]
         vpaddd ymm15, ymm15, ymmword ptr [rdi + 480]
-        vmovdqu ymmword ptr [rdi + 480], ymm15
+        vmovdqu ymmword ptr [rdi + 1024], ymm15
+        mov ecx, 8
+        vmovd xmm15, ecx
+        vpbroadcastd ymm15, xmm15
+        vpaddd ymm15, ymm15, ymmword ptr [rdi + 384]
+        vmovdqu ymmword ptr [rdi + 384], ymm15
         vzeroupper
     }
     return o0, o1, o2

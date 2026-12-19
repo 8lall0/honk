@@ -59,16 +59,3 @@ func Init8(key [8]u32, nonce [3]u32, counter u32, st mut []u8) {
         hi[w].StoreBytes(mut st, 32 * w + 16)
     }
 }
-
-// SetCounter8 sets the block counters of a state Init8 wrote (lane j:
-// counter + j): one template serves every chunk of a message.
-func SetCounter8(st mut []u8, counter u32) {
-    for j in 0..8 {
-        let v = wrapAdd(counter, u32(j))
-        let at = 384 + 4 * j // word 12
-        st[at] = u8(v & 255)
-        st[at + 1] = u8((v >> 8) & 255)
-        st[at + 2] = u8((v >> 16) & 255)
-        st[at + 3] = u8(v >> 24)
-    }
-}
