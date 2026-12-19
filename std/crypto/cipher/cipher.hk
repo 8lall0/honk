@@ -33,14 +33,22 @@ struct GCM {
     h         [16]u8 // the hash key: E(K, 0)
     nonceSize i64
     tagSize   i64
-    hw        bool   // PCLMULQDQ / PMULL
-    hp        [64]u8 // H, H², H³, H⁴ for ghashHW
+    hw        bool    // PCLMULQDQ / PMULL
+    hp        [128]u8 // H, H², ... H⁸ (ghashHW uses the first four)
+    hpr       [256]u8 // the same, each byte-reversed, then each one's halves XORed (aes.Block's CTR32GHASH)
 }
 
 // ctrAble is a Block with its own counter mode (GCM's: the last 4 bytes
 // of ctr count, big-endian), writing out[at:at + len(src)].
 interface ctrAble {
     CTR32(out mut []u8, at i64, src []u8, ctr mut [16]u8)
+}
+
+// fusedAble is a Block with a counter mode that also folds the
+// ciphertext into GHASH (aes.Block's CTR32GHASH: whole 128-byte chunks
+// at the start of src; it returns how many bytes it did).
+interface fusedAble {
+    CTR32GHASH(out mut []u8, at i64, src []u8, ctr mut [16]u8, hpr []u8, y mut [16]u8, seal bool) i64
 }
 
 // NewGCM is GCM with the standard 12-byte nonce and 16-byte tag.
@@ -65,6 +73,14 @@ func NewGCMWithSize(b own Block, nonceSize i64, tagSize i64) (GCM, error) {
     g.b.Encrypt(mut g.h[:], zero[:])
     if g.hw {
         g.hp = ghashPowers(g.h)
+        for i in 0..128 {
+            g.hpr[i] = g.hp[i / 16 * 16 + 15 - i % 16]
+        }
+        for i in 0..128 {
+            if i % 16 < 8 {
+                g.hpr[128 + i] = g.hpr[i] ^ g.hpr[i + 8]
+            }
+        }
     }
     return g, error.No
 }
@@ -161,14 +177,13 @@ func ghashBlock(y mut [4]u32, h [4]u32, p []u8, at i64, end i64) {
     y[3] = u32(z[3] >> 32)
 }
 
-// ghashPowers is H, H², H³ and H⁴ (one block hashed from zero: (0 +
-// X)·H).
-func ghashPowers(h [16]u8) [64]u8 {
-    let mut hp [64]u8
+// ghashPowers is H, H², ... H⁸ (one block hashed from zero: (0 + X)·H).
+func ghashPowers(h [16]u8) [128]u8 {
+    let mut hp [128]u8
     for i in 0..16 {
         hp[i] = h[i]
     }
-    for k in 1..4 {
+    for k in 1..8 {
         let mut y [16]u8
         let prev = hp
         ghashHW(mut y, prev[:], prev[(k - 1) * 16:k * 16], 0, 16)
@@ -289,6 +304,21 @@ func (g GCM) tag(tagMask [16]u8, ciphertext []u8, additionalData []u8) [16]u8 {
     return t
 }
 
+// lensTag ends a GHASH state y with the lengths block and masks it: the
+// tag.
+func (g GCM) lensTag(y0 [16]u8, tagMask [16]u8, aadLen i64, ctLen i64) [16]u8 {
+    let mut y = y0
+    let mut lens [16]u8
+    put64(mut lens[:], 0, u64(aadLen) * 8)
+    put64(mut lens[:], 8, u64(ctLen) * 8)
+    ghashHW(mut y, g.hp[:], lens[:], 0, 16)
+    let mut t [16]u8
+    for i in 0..16 {
+        t[i] = y[i] ^ tagMask[i]
+    }
+    return t
+}
+
 // Seal appends the encryption of plaintext and its tag to dst.
 func (g GCM) Seal(dst []u8, nonce []u8, plaintext []u8, additionalData []u8) []u8 {
     if len(nonce) != g.nonceSize {
@@ -299,8 +329,19 @@ func (g GCM) Seal(dst []u8, nonce []u8, plaintext []u8, additionalData []u8) []u
     inc32(mut ctr)
     let start = len(dst)
     let mut out = withRoom(dst, len(plaintext) + g.tagSize)
-    g.crypt(mut out, start, plaintext, mut ctr)
-    let t = g.tag(tagMask, out[start:start + len(plaintext)], additionalData)
+    let mut t [16]u8
+    if g.hw && g.b is fusedAble(fb) {
+        // one pass for the whole chunks: encrypted and hashed together
+        let mut y [16]u8
+        ghashInto(mut y, g.hp[:], additionalData)
+        let done = fb.CTR32GHASH(mut out, start, plaintext, mut ctr, g.hpr[:], mut y, true)
+        g.crypt(mut out, start + done, plaintext[done:], mut ctr)
+        ghashInto(mut y, g.hp[:], out[start + done:start + len(plaintext)])
+        t = g.lensTag(y, tagMask, len(additionalData), len(plaintext))
+    } else {
+        g.crypt(mut out, start, plaintext, mut ctr)
+        t = g.tag(tagMask, out[start:start + len(plaintext)], additionalData)
+    }
     for i in 0..g.tagSize {
         out[start + len(plaintext) + i] = t[i]
     }
@@ -320,6 +361,25 @@ func (g GCM) Open(dst []u8, nonce []u8, ciphertext []u8, additionalData []u8) ([
     let mut ctr = g.counter(nonce)
     let tagMask = g.mask(ctr)
     inc32(mut ctr)
+    if g.hw && g.b is fusedAble(fb) {
+        // the whole chunks decrypted while hashed; nothing is returned (and
+        // what was decrypted is wiped) unless the tag matches
+        let mut y [16]u8
+        ghashInto(mut y, g.hp[:], additionalData)
+        let at = len(dst)
+        let mut out = withRoom(dst, len(body))
+        let done = fb.CTR32GHASH(mut out, at, body, mut ctr, g.hpr[:], mut y, false)
+        ghashInto(mut y, g.hp[:], body[done:])
+        let t = g.lensTag(y, tagMask, len(additionalData), len(body))
+        if subtle.ConstantTimeCompare(t[0:g.tagSize], ciphertext[len(ciphertext) - g.tagSize:]) != 1 {
+            for i in at..at + done {
+                out[i] = 0
+            }
+            return []u8{}, ErrOpen
+        }
+        g.crypt(mut out, at + done, body[done:], mut ctr)
+        return out, error.No
+    }
     let want = g.tag(tagMask, body, additionalData)
     if subtle.ConstantTimeCompare(want[0:g.tagSize], ciphertext[len(ciphertext) - g.tagSize:]) != 1 {
         return []u8{}, ErrOpen

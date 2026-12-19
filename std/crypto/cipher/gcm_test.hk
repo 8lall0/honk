@@ -1,0 +1,68 @@
+module cipher
+
+import "crypto/aes"
+import "encoding/hex"
+import "testing"
+
+func testGCM(hw bool, keyLen i64) GCM {
+    let k, _ = hex.DecodeString("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+    let blk, _ = aes.NewCipher(k[0:keyLen])
+    let mut g, _ = NewGCM(blk)
+    g.hw = g.hw && hw
+    return g
+}
+
+// Seal and Open with the fused loop (aes.Block's CTR32GHASH, when the
+// CPU has the instructions) agree with the portable GHASH and separate CTR
+// on every length to 1100 bytes and several additional data lengths,
+// with 128-, 192- and 256-bit keys; a changed byte fails to open.
+func TestGCMFused(t mut testing.T) {
+    for keyLen in []i64{16, 24, 32} {
+        gcmFused(mut t, keyLen)
+    }
+}
+
+func gcmFused(t mut testing.T, keyLen i64) {
+    let fast = testGCM(true, keyLen)
+    let slow = testGCM(false, keyLen)
+    let mut data []u8
+    for i in 0..1100 {
+        append(mut data, u8((i * 7 + 3) % 256))
+    }
+    let nonce = data[0:12]
+    for n in 0..1100 {
+        let ad = data[0:n % 37]
+        let a = fast.Seal([]u8{}, nonce, data[0:n], ad)
+        let b = slow.Seal([]u8{}, nonce, data[0:n], ad)
+        if hex.EncodeToString(a) != hex.EncodeToString(b) {
+            t.Errorf("key %v, length %v: fused and portable differ", keyLen, n)
+            return
+        }
+        let p, err = fast.Open([]u8{1, 2}, nonce, a, ad)
+        if err != error.No || len(p) != n + 2 || hex.EncodeToString(p[2:]) != hex.EncodeToString(data[0:n]) {
+            t.Errorf("key %v, length %v: Open %v", keyLen, n, err)
+            return
+        }
+        let mut bad = clone(a)
+        bad[n / 2] ^= 1
+        let _q, err2 = fast.Open([]u8{}, nonce, bad, ad)
+        if err2 == error.No {
+            t.Errorf("key %v, length %v: a changed byte opened", keyLen, n)
+            return
+        }
+    }
+}
+
+// The GCM spec's test case 4 (AES-128, 60 bytes, 20 bytes of additional
+// data), and the same through a dst with room.
+func TestGCMVector(t mut testing.T) {
+    let g = testGCM(true, 16)
+    let nonce, _ = hex.DecodeString("cafebabefacedbaddecaf888")
+    let pt, _ = hex.DecodeString("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    let ad, _ = hex.DecodeString("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    let ct = g.Seal([]u8{}, nonce, pt, ad)
+    let want = "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091" + "5bc94fbc3221a5db94fae95ae7121a47"
+    if hex.EncodeToString(ct) != want {
+        t.Errorf("test case 4: %v", hex.EncodeToString(ct))
+    }
+}

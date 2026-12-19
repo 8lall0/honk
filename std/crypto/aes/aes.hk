@@ -167,6 +167,29 @@ func (b Block) Decrypt(dst mut []u8, src []u8) {
     put32(mut dst, 12, o3 ^ b.dec[k + 3])
 }
 
+// CTR32GHASH is CTR32 on the whole 128-byte chunks at the start of src,
+// folding the ciphertext (out's when seal, else src's) into the GHASH
+// state y; hpr holds H, H², ... H⁸, each byte-reversed. It returns how many
+// bytes it did: 0 without the AES and carry-less multiplication
+// instructions. From byte 128, hpr holds each power's halves XORed (the
+// low 8 bytes of each 16). crypto/cipher's GCM uses it when its Block has
+// it.
+func (b Block) CTR32GHASH(out mut []u8, at i64, src []u8, ctr mut [16]u8, hpr []u8, y mut [16]u8, seal bool) i64 {
+    if at < 0 || len(out) - at < len(src) {
+        panic("crypto/aes: output smaller than input")
+    }
+    let n = len(src) / 128 * 128
+    if !gcmFused || !b.hw || n == 0 || len(hpr) < 256 {
+        return 0
+    }
+    if seal {
+        gcmEnc8(b.ekeys[:], b.rounds, hpr, mut out, at, src, n, mut ctr, mut y)
+    } else {
+        gcmDec8(b.ekeys[:], b.rounds, hpr, mut out, at, src, n, mut ctr, mut y)
+    }
+    return n
+}
+
 // CTR32 XORs src with the key stream E(ctr), E(ctr + 1)... into out from
 // at (out must hold at + len(src) bytes); the counter is ctr's last 4
 // bytes, big-endian, wrapping (GCM's inc32), left after the last block
