@@ -93,6 +93,7 @@ struct genFn {
     retExit   bool
     stopExit  bool
     chkSites  []panicSite
+    frozen    map[i64]bool
 }
 
 func (g mut Gen) saveFn() genFn {
@@ -100,7 +101,7 @@ func (g mut Gen) saveFn() genFn {
         scopes: take(mut g.scopes), temps: take(mut g.temps), loops: take(mut g.loops), term: g.term,
         cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), condDepth: g.condDepth, dbgSP: g.dbgSP,
         exitVars: take(mut g.exitVars), retSlot: take(mut g.retSlot), retExit: g.retExit, stopExit: g.stopExit,
-        chkSites: take(mut g.chkSites) }
+        chkSites: take(mut g.chkSites), frozen: take(mut g.frozenCaps) }
 }
 
 func (g mut Gen) restoreFn(s own genFn) {
@@ -124,6 +125,7 @@ func (g mut Gen) restoreFn(s own genFn) {
     g.retExit = st.retExit
     g.stopExit = st.stopExit
     g.chkSites = take(mut st.chkSites)
+    g.frozenCaps = take(mut st.frozen)
 }
 
 // funcLit emits a function literal: its environment here, its code as a
@@ -241,6 +243,11 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         if g.c.ownLit(fl) {
             g.dbgVar(caps[i], fp, t, 0)
             g.locals.set(caps[i], cvar{ addr: fp, t: t })
+            if !g.c.syms[caps[i]].Mut {
+                // in the closure's own env, never assigned: a call passing
+                // it (even with a function argument) reads it in place
+                g.frozenCaps.set(caps[i], true)
+            }
         } else {
             let a = g.newTmp()
             g.emit(sp("%s = load ptr, ptr %s", a, fp))

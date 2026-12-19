@@ -599,6 +599,9 @@ define private void @honk_rc_unwrite(ptr %p) {
 }
 
 ; honk_view_check panics unless 0 <= i <= j <= n (a view x[i:j]).
+; view_check: the comparisons inline at every view, the message built in
+; honk_view_fail (cold: a call on every view was 1% of a Split loop, and
+; its 340-cost body kept closures holding views from being inlined)
 define private void @honk_view_check(i64 %i, i64 %j, i64 %n, %str %pos) {
 entry:
   %neg = icmp slt i64 %i, 0
@@ -606,8 +609,15 @@ entry:
   %back = icmp sgt i64 %i, %j
   %b1 = or i1 %neg, %past
   %bad = or i1 %b1, %back
-  br i1 %bad, label %oob, label %ok
+  br i1 %bad, label %oob, label %ok, !prof !0
 oob:
+  call void @honk_view_fail(i64 %i, i64 %j, i64 %n, %str %pos)
+  unreachable
+ok:
+  ret void
+}
+
+define private void @honk_view_fail(i64 %i, i64 %j, i64 %n, %str %pos) noreturn cold noinline {
   %m1 = call %str @honk_static(ptr @.view1, i64 27)
   %is = call %str @honk_int_str(i64 %i, i1 false)
   %m2 = call %str @honk_str_concat(%str %m1, %str %is)
@@ -621,8 +631,6 @@ oob:
   %m6 = call %str @honk_str_concat(%str %m5, %str %ns)
   call void @honk_panic(%str %m6, %str %pos)
   unreachable
-ok:
-  ret void
 }
 
 ; honk_str_view_check is honk_view_check for a string's bytes p[0:n],
@@ -633,13 +641,18 @@ entry:
   %ci = call i1 @honk_continuation(ptr %p, i64 %n, i64 %i)
   %cj = call i1 @honk_continuation(ptr %p, i64 %n, i64 %j)
   %split = or i1 %ci, %cj
-  br i1 %split, label %mid, label %ok
+  br i1 %split, label %mid, label %ok, !prof !0
 mid:
-  %m = call %str @honk_static(ptr @.view4, i64 49)
-  call void @honk_panic(%str %m, %str %pos)
+  call void @honk_view_mid(%str %pos)
   unreachable
 ok:
   ret void
+}
+
+define private void @honk_view_mid(%str %pos) noreturn cold noinline {
+  %m = call %str @honk_static(ptr @.view4, i64 49)
+  call void @honk_panic(%str %m, %str %pos)
+  unreachable
 }
 
 define private %str @honk_substr(%str %s, i64 %i, i64 %j, %str %pos) {

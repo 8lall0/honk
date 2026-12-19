@@ -1556,7 +1556,8 @@ func (g mut Gen) arithPanicIf(cond string, l string, op string, r string, lt str
 
 // checkPanic ends the block label (a failed check) with its panic: a
 // static descriptor { op, kind, position, flags } (flags: bit 0 signed,
-// bits 1-2 the operation, 256 an index out of range), then a branch to the
+// bits 1-2 the operation, 256 an index out of range, 512 a fixed message
+// in op: panicIf), then a branch to the
 // function's chk.panic block (emitExits), or with no temporaries to drop
 // in a goroutine program, the call here.
 func (g mut Gen) checkPanic(label string, a string, b string, op string, kind string, pos syntax.Pos, flags i64) {
@@ -1617,7 +1618,9 @@ func (g mut Gen) panicIf(cond string, msg string, pos syntax.Pos) {
     let ok = g.newLabel("ok")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", cond, bad, ok))
     g.startBlock(bad)
-    g.panicCall(sp("call void @%s(%%str %s, %%str %s)", g.panicFn("honk_panic"), g.strConst(msg), g.strConst(g.c.posText(pos))))
+    // the message in the descriptor's first string (flags 512), shared
+    // like the other checks (checkPanic)
+    g.checkPanic(bad, "0", "0", g.strConst(msg), "zeroinitializer", pos, 512)
     g.startBlock(ok)
 }
 
@@ -1951,10 +1954,13 @@ func (g Gen) ownedRoot(sym i64) bool {
 // change (no mut argument names its variable, it is not captured, no
 // function is passed), so the callee may read the original.
 func (g mut Gen) unreachedByCall(x syntax.Expr) bool {
+    let pl = g.c.placeOf(x)
+    if pl.isPlace && pl.root >= 0 && !pl.derefed && !pl.view && g.frozenCaps.has(pl.root) {
+        return true
+    }
     if !g.rootsKnown || g.aliasAll {
         return false
     }
-    let pl = g.c.placeOf(x)
     if !pl.isPlace || pl.root < 0 || pl.derefed || pl.view {
         return false
     }
