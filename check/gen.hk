@@ -1087,7 +1087,15 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
             append(mut params, sp("ptr %%p%d", str(i))) // a borrowed result points into it
             continue
         }
-        append(mut params, sp("%s %%p%d", g.paramType(pt, fd.Pos), str(i)))
+        // a mut parameter is the only way to what it points to during
+        // the call (one mut borrow per call, no global mutable state, no
+        // sharing between goroutines): LLVM keeps its loads across calls
+        // (the stop checks' honk_should_stop above all)
+        let mut na = ""
+        if pt.Mode == syntax.ModeMut {
+            na = " noalias"
+        }
+        append(mut params, sp("%s%s %%p%d", g.paramType(pt, fd.Pos), na, str(i)))
     }
     if g.c.info.AbsentSlots.has(fd.Id) {
         append(mut params, "ptr %absent") // return _: the caller's zeroed slot

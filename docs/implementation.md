@@ -1155,6 +1155,17 @@ and everything else stays untagged (aliases all). Effect: 20 rounds of
 xor over 8 MB 102 → 24 ms (vectorized), a histogram 116 → 79 ms; the
 compiler unchanged. Left: overflow checks on index arithmetic
 (`i * n + j`), which need ranges LLVM cannot see.
+Then `noalias` on `mut` parameters (2026-12-19, gen.hk `function`): the
+checker allows one mut borrow per call and no read borrow of what it
+covers (closure captures and fields included), there is no global
+mutable state and goroutines share nothing, so nothing else reaches it
+during the call (an rc's update panics on any other access before it
+touches the value). It matters most in programs with goroutines: a stop
+check's cold `honk_should_stop` call may write any memory, so LLVM
+reloaded a mut slice's header after every loop iteration. sort5M in a
+program with goroutines 465 -> 406 ms (without them 420; Go 407-415);
+x25519 98 -> 86 us; honk check of the compiler ~2% faster. Read
+parameters passed by pointer are not marked (not measured).
 
 ## Parallel units
 
