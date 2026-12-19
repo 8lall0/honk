@@ -1111,7 +1111,11 @@ ChaCha20-Poly1305 900 (Go 1414, AVX2). Arm64 is checked locally with
 the Android NDK's static bionic under qemu-aarch64 (a
 `__errno_location` shim). Handshake math (2026-11-06): X25519 is Go's
 radix-2⁵¹ field (5 limbs, bits.Mul64, its square and inversion
-chain): 900 → 63 µs (Go 46 asm / 53 generic); P-256 and P-384 have
+chain): 900 → 63 µs (Go 46 asm / 53 generic); on amd64 mul and square
+are asm (x25519_amd64.hk, Go's fe_amd64.s scheme: MULQ into five
+128-bit sums, SHLD carry chains; checked limb for limb against the
+Honk code, mulGeneric/squareGeneric, which arm64 keeps): 52 → 42.5 µs
+(2026-12-19, after the literal-types fix); P-256 and P-384 have
 straight-line Montgomery multiplications with their primes as
 constants (`p256Mul`/`p384Mul`, generated: fiat-crypto's shape;
 -p⁻¹ = 1 and 2³² + 1) and point Add/Double calling the field leaves

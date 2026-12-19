@@ -1,0 +1,64 @@
+module x25519
+
+import "encoding/hex"
+import "testing"
+
+// mul and square (asm on amd64) agree limb for limb with the Honk code on
+// edge values (0, limbs of 2⁵² - 1) and random limbs below 2⁵² (add, sub
+// and carry leave them below that).
+func TestMulAsm(t mut testing.T) {
+    let top = (u64(1) << 52) - 1
+    let mut xs []fe
+    append(mut xs, fe{}, fe{ l0: 1 }, fe{ l0: top, l1: top, l2: top, l3: top, l4: top })
+    let mut s = u64(0x9e3779b97f4a7c15)
+    for _ in 0..4000 {
+        let mut v [5]u64
+        for i in 0..5 {
+            // xorshift64
+            s ^= s << 13
+            s ^= s >> 7
+            s ^= s << 17
+            v[i] = s & top
+        }
+        append(mut xs, fe{ l0: v[0], l1: v[1], l2: v[2], l3: v[3], l4: v[4] })
+    }
+    for i in 0..len(xs) {
+        let a = xs[i]
+        let b = xs[(i * 7 + 3) % len(xs)]
+        if mul(a, b) != mulGeneric(a, b) {
+            t.Errorf("mul %v %v: %v, want %v", a, b, mul(a, b), mulGeneric(a, b))
+            return
+        }
+        if square(a) != squareGeneric(a) {
+            t.Errorf("square %v: %v, want %v", a, square(a), squareGeneric(a))
+            return
+        }
+    }
+}
+
+// RFC 7748 section 5.2: one vector, and 1000 iterations of k = X25519(k, u).
+func TestRFC7748(t mut testing.T) {
+    let sc, _ = hex.DecodeString("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
+    let u, _ = hex.DecodeString("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
+    let r = ScalarMult(sc, u)
+    let got = hex.EncodeToString(r[0:32])
+    if got != "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552" {
+        t.Errorf("vector: %v", got)
+        return
+    }
+    let mut k = Basepoint()
+    let mut uu = Basepoint()
+    for i in 0..1000 {
+        let next = ScalarMult(k[0:32], uu[0:32])
+        uu = k
+        k = next
+        if i == 0 && hex.EncodeToString(k[0:32]) != "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079" {
+            t.Errorf("1 iteration: %v", hex.EncodeToString(k[0:32]))
+            return
+        }
+    }
+    if hex.EncodeToString(k[0:32]) != "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51" {
+        t.Errorf("1000 iterations: %v", hex.EncodeToString(k[0:32]))
+        return
+    }
+}

@@ -1,7 +1,8 @@
 // Package x25519 is the X25519 function of RFC 7748 with Go's field
 // arithmetic (crypto/internal/fips140/edwards25519/field, generic code):
 // elements mod 2²⁵⁵ - 19 as five 51-bit limbs in 64-bit words, products
-// through 128-bit ones (math/bits), a constant-time Montgomery ladder.
+// through 128-bit ones (math/bits), a constant-time Montgomery ladder;
+// mul and square are asm on amd64 (x25519_amd64.hk, Go's fe_amd64.s).
 module x25519
 
 import "math/bits"
@@ -83,7 +84,8 @@ func shr51(r u128) u64 {
     return (r.hi << 13) | (r.lo >> 51)
 }
 
-func mul(a fe, b fe) fe {
+// mulGeneric is a·b: the Honk code (mul is asm on amd64).
+func mulGeneric(a fe, b fe) fe {
     let a1x = wrapMul(a.l1, 19)
     let a2x = wrapMul(a.l2, 19)
     let a3x = wrapMul(a.l3, 19)
@@ -127,9 +129,9 @@ func mul(a fe, b fe) fe {
     })
 }
 
-// square is a² with the cross products doubled once (Go's
+// squareGeneric is a² with the cross products doubled once (Go's
 // feSquareGeneric).
-func square(a fe) fe {
+func squareGeneric(a fe) fe {
     let l0x2 = wrapMul(a.l0, 2)
     let l1x2 = wrapMul(a.l1, 2)
     let l1x38 = wrapMul(a.l1, 38)
