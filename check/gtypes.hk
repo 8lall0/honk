@@ -121,22 +121,22 @@ func (g mut Gen) namedType(t i64) string {
         let mut name, _ = g.types.getClone(n)
         return name
     }
-    let mut prefix = "S."
-    if g.c.ts.named[n].Kind == NEnum {
-        prefix = "E."
-    }
-    let name = sp("%%\"%s%s.%s\"", prefix, g.modDotted(g.c.ts.named[n].Mod), g.c.ts.named[n].Name)
-    g.types.set(n, name)
+    // a literal type, not a named one: ThinLTO's import maps a named type
+    // of another unit to a literal one, and a call whose type differs from
+    // the imported callee's is never inlined (x25519's u128 helpers: 86 ->
+    // 52 us); pointers are opaque, so no type needs a name to refer to itself
     let pos = g.c.ts.named[n].Pos
+    let mut name = ""
     if g.c.ts.named[n].Kind == NStruct {
         let mut fs []string
         for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
             append(mut fs, g.typeOf(g.c.ts.named[n].Fields[i], pos))
         }
-        append(mut g.typeDefs, sp("%s = type { %s }\n", name, strings.Join(fs, ", ")))
+        name = sp("{ %s }", strings.Join(fs, ", "))
     } else {
-        append(mut g.typeDefs, sp("%s = type { i64, [%d x i64] }\n", name, str(g.payloadWords(n))))
+        name = sp("{ i64, [%d x i64] }", str(g.payloadWords(n)))
     }
+    g.types.set(n, name)
     return name
 }
 

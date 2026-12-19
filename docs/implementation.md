@@ -1194,6 +1194,15 @@ constant, folds only when the encoder is inlined into the caller;
 moving small std callees into the caller's unit and a higher
 -import-instr-limit were tried, no gain), the compiler +2.5%; sort and
 the data loops at parity (measured idle, 2026-11-12).
+Then literal struct and enum types (2026-12-19, gtypes.hk `namedType`):
+ThinLTO's import gave a function from another unit taking or returning
+a named struct (`%"S.mod.T"`) the literal type in place of the
+caller's named one, and a call whose function type differs from its
+callee's is never inlined (no remark either: found with lld
+--save-temps, the import.bc). x25519's 16-byte helpers (prod, mac,
+shr51: u128 by value) were 25 calls per field multiplication: 90 -> 54
+us (Go 46); the rest level. Pointers are opaque, so no type needs a
+name; the compiler's IR text grows 19%, its build ~2%.
 
 ## Sanitizers and fuzzing
 
