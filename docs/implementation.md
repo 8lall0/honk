@@ -271,6 +271,24 @@ time, the first worker that sees the slot's goroutine stamps it
 64th stop point after main is woken, counted, not timed.
 chanpingpong ~370 -> ~190 ns (Go 371), poolpingpong ~340 -> ~275 (Go
 380), http1rps +8%.
+Then picks without the pool's lock (2026-12-19, perf on goroutines100k:
+half of 12 workers' time on the pool's lock, taken on every pick): next
+slots are lock-free (proof/tla/RunQ.tla now models them, planted bugs
+nextnocas and ownernoxchg): `honk_runnext` fills one by an exchange (no
+clock read: the first thief that sees it stamps its age), pushing the
+goroutine it displaces onto the worker's own ring, then `honk_wakep`;
+`honk_take_next` empties it by an exchange, `honk_steal` takes another
+worker's by a compare-and-swap; the pool's next count (field 7) changes
+by atomic adds. Back from a goroutine, a worker tries its next slot and
+its own ring without the lock (`fast`), taking it only for the rest, the
+every-61st fairness pick and the look at the pool's size. The monitor
+still reads a worker's goroutine under the lock: a record it sees after
+the goroutine left is still a goroutine record (records are kept for new
+goroutines, never freed). Channel locks spin briefly before sleeping
+(`honk_mx_lock_spin`; a futex sleep at once cost workers sending to one
+channel a fifth of their time; freestanding: as `honk_mx_lock`).
+goroutines100k ~43 -> ~25 ms standalone, 18 ms in bench/runtime (Go 35),
+poolpingpong ~275 -> ~245 ns, http1rps level.
 
 ## sync
 

@@ -3253,7 +3253,7 @@ queued:
   ; size during a ping-pong on it, which then ran slower); an idle one is
   ; woken for them (a stale one is stolen after 5 us). Unless a thread is
   ; in a native call: its next goroutine may wait for a new thread
-  %nxq0 = load i64, ptr %nxp
+  %nxq0 = load atomic i64, ptr %nxp monotonic, align 8
   %naq = load i64, ptr %nap
   %innat = icmp sgt i64 %naq, 0
   %nxq = select i1 %innat, i64 0, i64 %nxq0
@@ -3477,7 +3477,7 @@ entry:
   %qlp = getelementptr %pool, ptr %p, i32 0, i32 3, i32 1
   %q = load i64, ptr %qlp
   %nxp = getelementptr %pool, ptr %p, i32 0, i32 7
-  %nx = load i64, ptr %nxp
+  %nx = load atomic i64, ptr %nxp monotonic, align 8
   %mrqp = getelementptr %pool, ptr %p, i32 0, i32 12
   %mrq = load ptr, ptr %mrqp
   %m = call i64 @honk_lrq_len(ptr %mrq)
@@ -3548,10 +3548,13 @@ done:
 }
 
 ; runnext makes g runnable in the next slot of the worker running this
-; code, when that worker serves g's pool (the lock is held): g runs on
-; this thread as soon as the current goroutine blocks, no other thread
-; woken (Go's runnext). A goroutine already there goes to the queue.
-; Another worker may take g once it has waited 5 us (honk_steal).
+; code, when that worker serves g's pool: g runs on this thread as soon
+; as the current goroutine blocks (Go's runnext). No lock (proof/tla/
+; RunQ.tla): an exchange; the goroutine it displaces goes onto this
+; worker's own ring. Another worker may take g by a compare-and-swap once
+; it has waited 5 us (honk_steal; its age stamped by the first thief that
+; sees it: no clock read here); a spinning or sleeping one is woken for
+; it (honk_wakep)
 define private i1 @honk_runnext(ptr %g) {
 entry:
   %w = call ptr @honk_cur_wk()
@@ -3565,50 +3568,49 @@ have:
   br i1 %same, label %put, label %no
 put:
   %p = call ptr @honk_pool(i64 %wid)
-  call void @honk_plock(ptr %p)
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   store i64 0, ptr %stp
-  %np = getelementptr %wk, ptr %w, i32 0, i32 4
-  %old = load ptr, ptr %np
-  store ptr %g, ptr %np
   %tp = getelementptr %wk, ptr %w, i32 0, i32 5
-  %now = call i64 @honk_sys_mono_ns()
-  store i64 %now, ptr %tp
+  store atomic i64 0, ptr %tp monotonic, align 8
+  %np = getelementptr %wk, ptr %w, i32 0, i32 4
+  %old = atomicrmw xchg ptr %np, ptr %g acq_rel, align 8
   %had = icmp ne ptr %old, null
   br i1 %had, label %bump, label %count
 bump:
+  %rqp = getelementptr %wk, ptr %w, i32 0, i32 9
+  %rq = load ptr, ptr %rqp
+  %pushed = call i1 @honk_lrq_push(ptr %rq, ptr %old)
+  br i1 %pushed, label %fill, label %shared
+shared:
+  call void @honk_plock(ptr %p)
   %qp = getelementptr %pool, ptr %p, i32 0, i32 3
   call void @honk_ring_push(ptr %qp, ptr %old)
+  call void @honk_punlock(ptr %p)
   br label %fill
 count:
   %nxp = getelementptr %pool, ptr %p, i32 0, i32 7
-  %nx = load i64, ptr %nxp
-  %nx1 = add i64 %nx, 1
-  store atomic i64 %nx1, ptr %nxp monotonic, align 8
+  %_nx = atomicrmw add ptr %nxp, i64 1 monotonic, align 8
   br label %fill
 fill:
-  call void @honk_punlock_fill(ptr %p)
+  call void @honk_wakep(ptr %p)
   ret i1 true
 no:
   ret i1 false
 }
 
-; take_next empties w's next slot (its pool's lock is held): its
-; goroutine, or null
+; take_next empties w's next slot, by its own worker (no lock: an
+; exchange; thieves take it by a compare-and-swap): its goroutine, or null
 define private ptr @honk_take_next(ptr %w) {
 entry:
   %np = getelementptr %wk, ptr %w, i32 0, i32 4
-  %g = load ptr, ptr %np
+  %g = atomicrmw xchg ptr %np, ptr null acq_rel, align 8
   %none = icmp eq ptr %g, null
   br i1 %none, label %out, label %take
 take:
-  store ptr null, ptr %np
   %pp = getelementptr %wk, ptr %w, i32 0, i32 7
   %p = load ptr, ptr %pp
   %nxp = getelementptr %pool, ptr %p, i32 0, i32 7
-  %nx = load i64, ptr %nxp
-  %nx1 = sub i64 %nx, 1
-  store atomic i64 %nx1, ptr %nxp monotonic, align 8
+  %_nx = atomicrmw sub ptr %nxp, i64 1 monotonic, align 8
   br label %out
 out:
   ret ptr %g
@@ -3644,18 +3646,31 @@ pool:
   br i1 %same, label %slot, label %next
 slot:
   %onp = getelementptr %wk, ptr %o, i32 0, i32 4
-  %og = load ptr, ptr %onp
+  %og = load atomic ptr, ptr %onp acquire, align 8
   %has = icmp ne ptr %og, null
   br i1 %has, label %age, label %next
 age:
+  ; since when: 0 until a thief first sees it (runnext reads no clock)
   %otp = getelementptr %wk, ptr %o, i32 0, i32 5
-  %at = load i64, ptr %otp
+  %at = load atomic i64, ptr %otp monotonic, align 8
+  %unseen = icmp eq i64 %at, 0
+  br i1 %unseen, label %stamp, label %aged
+stamp:
+  store atomic i64 %now, ptr %otp monotonic, align 8
+  br label %next
+aged:
   %waited = sub i64 %now, %at
   %old = icmp sge i64 %waited, 5000
   br i1 %old, label %take, label %next
 take:
-  %g = call ptr @honk_take_next(ptr %o)
-  ret ptr %g
+  ; its owner takes it by an exchange meanwhile, or another thief
+  %r = cmpxchg ptr %onp, ptr %og, ptr null acq_rel acquire, align 8
+  %won = extractvalue { ptr, i1 } %r, 1
+  br i1 %won, label %count, label %next
+count:
+  %nxp = getelementptr %pool, ptr %wpool, i32 0, i32 7
+  %_nx = atomicrmw sub ptr %nxp, i64 1 monotonic, align 8
+  ret ptr %og
 next:
   %i1 = add i64 %i, 1
   br label %loop
@@ -3926,7 +3941,7 @@ wait:
   ; a goroutine in a next slot is taken by its own worker soon (main's
   ; when main parks), or by this one once it waited 5 us: wait briefly
   ; then, not until woken
-  %nx = load i64, ptr %nxp
+  %nx = load atomic i64, ptr %nxp monotonic, align 8
   %pending0 = icmp sgt i64 %nx, 0
   %mslp = getelementptr %pool, ptr %p, i32 0, i32 13
   %msl = load atomic ptr, ptr %mslp monotonic, align 8
@@ -3989,37 +4004,70 @@ run2:
 signal:
   call void @honk_cond_signal(ptr %sig)
   br label %enter0
+fast:
+  ; back from a goroutine: its next slot and its own ring without the
+  ; pool's lock (proof/tla/RunQ.tla: an exchange, the owner's pop); the
+  ; rest, every 61st pick and the look at the pool's size under it (the
+  ; lock on every pick was half of 12 workers' time on goroutines100k)
+  %ftk = load i64, ptr %ticks
+  %ftk1 = add i64 %ftk, 1
+  %ftkm = urem i64 %ftk1, 61
+  %ffair = icmp eq i64 %ftkm, 0
+  br i1 %ffair, label %relock, label %fnext
+fnext:
+  store i64 %ftk1, ptr %ticks
+  %fg1 = call ptr @honk_take_next(ptr %w)
+  %hasf1 = icmp ne ptr %fg1, null
+  br i1 %hasf1, label %frun, label %fown
+fown:
+  %fg2 = call ptr @honk_lrq_pop(ptr %own)
+  %hasf2 = icmp ne ptr %fg2, null
+  br i1 %hasf2, label %frun, label %relock
+relock:
+  call void @honk_plock(ptr %p)
+  br label %loop
+frun:
+  %fg = phi ptr [ %fg1, %fnext ], [ %fg2, %fown ]
+  ; the monitor reads cur and since under the pool's lock: a record it
+  ; sees after the goroutine left stays a goroutine record (kept for new
+  ; ones, never freed: honk_free_rec), at worst preempted for nothing
+  %fnow = call i64 @honk_sys_mono_ns()
+  store atomic i64 %fnow, ptr %wsince monotonic, align 8
+  store atomic ptr %fg, ptr %wcur release, align 8
+  br label %enter0
 enter0:
-  store ptr %g, ptr @honk_cur
-  %bp = getelementptr %gr, ptr %g, i32 0, i32 16
+  %ge = phi ptr [ %g, %run2 ], [ %g, %signal ], [ %fg, %frun ]
+  %nowe = phi i64 [ %now, %run2 ], [ %now, %signal ], [ %fnow, %frun ]
+  store ptr %ge, ptr @honk_cur
+  %bp = getelementptr %gr, ptr %ge, i32 0, i32 16
   %busy = load i64, ptr %bp
   %fresh = icmp eq i64 %busy, 0
-  %busy1 = select i1 %fresh, i64 %now, i64 %busy
+  %busy1 = select i1 %fresh, i64 %nowe, i64 %busy
   store i64 %busy1, ptr %bp
-  %gcp = getelementptr %gr, ptr %g, i32 0, i32 7
+  %gcp = getelementptr %gr, ptr %ge, i32 0, i32 7
   %gctx0 = load ptr, ptr %gcp
   ; a stack when the goroutine first runs, not when it is started: queued
   ; goroutines hold none, so finished ones' cached stacks go round
   %nostack = icmp eq ptr %gctx0, null
   br i1 %nostack, label %givestack, label %enter
 givestack:
-  call void @honk_coro_new(ptr %g)
+  call void @honk_coro_new(ptr %ge)
   br label %enter
 enter:
   %gctx = load ptr, ptr %gcp
-  call void @honk_san_enter_g(ptr %g)
+  call void @honk_san_enter_g(ptr %ge)
   call void @honk_ctx_switch(ptr %wctx, ptr %gctx)
   ; back: g parked, yielded, slept or finished, handing over the global
   ; lock, released below once g is off its stack
   call void @honk_san_back()
   store ptr null, ptr @honk_cur
   store atomic ptr null, ptr %wcur release, align 8
-  %stp = getelementptr %gr, ptr %g, i32 0, i32 10
+  %stp = getelementptr %gr, ptr %ge, i32 0, i32 10
   %st = load i64, ptr %stp
   switch i64 %st, label %release [ i64 2, label %finished  i64 3, label %again  i64 5, label %parkrel ]
 finished:
-  ; the stack back to the cache now (the lock is held), the record later
-  call void @honk_coro_free(ptr %g)
+  ; the stack back to this worker's cache now, the record later
+  call void @honk_coro_free(ptr %ge)
   %deadp = getelementptr %wk, ptr %w, i32 0, i32 6
   %old = load ptr, ptr %deadp
   %hasold = icmp ne ptr %old, null
@@ -4028,25 +4076,22 @@ freeold:
   call void @honk_free_rec(ptr %old)
   br label %stash
 stash:
-  store ptr %g, ptr %deadp
-  call void @honk_plock(ptr %p)
-  br label %loop
+  store ptr %ge, ptr %deadp
+  br label %fast
 parkrel:
   ; g parking (honk_park_rel, no lock handed over): parked first, then its
   ; locks released, so a ready finds it parked only once off its stack
   store atomic i64 1, ptr %stp release, align 8
   call void @honk_rel_run()
-  call void @honk_plock(ptr %p)
-  br label %loop
+  br label %fast
 again:
   call void @honk_plock(ptr %p)
-  call void @honk_ring_push(ptr %qp, ptr %g)
+  call void @honk_ring_push(ptr %qp, ptr %ge)
   call void @honk_punlock(ptr %p)
   br label %release
 release:
   call void @honk_unlock()
-  call void @honk_plock(ptr %p)
-  br label %loop
+  br label %fast
 }
 
 ; to_sched leaves the goroutine for its worker's scheduler (the global
@@ -4778,9 +4823,10 @@ done:
 define private void @honk_g_start(ptr %g) {
 entry:
   call void @honk_san_resume_g()
-  ; the record of the goroutine this worker finished last, freed here: the
-  ; monitor, which may have seen it as the worker's, holds the pool's lock
-  ; while it looks, and this worker has since picked g under that lock
+  ; the record of the goroutine this worker finished last, freed here
+  ; (kept for a new goroutine, never given back: the monitor, which may
+  ; still be looking at it as the worker's under the pool's lock, reads a
+  ; goroutine record at worst; picks no longer take that lock)
   %w = call ptr @honk_cur_wk()
   %deadp = getelementptr %wk, ptr %w, i32 0, i32 6
   %fin = load ptr, ptr %deadp
@@ -6189,14 +6235,16 @@ zero:
   ret i64 0
 some:
   %mx = call ptr @honk_cmx(ptr %c)
-  call void @honk_mx_lock(ptr %mx)
+  call void @honk_mx_lock_spin(ptr %mx)
   %np = getelementptr %chan, ptr %c, i32 0, i32 7
   %n = load i64, ptr %np
   call void @honk_mx_unlock(ptr %mx)
   ret i64 %n
 }
 
-; cmx is channel c's lock. A channel operation holds only it; one that
+; cmx is channel c's lock (taken with honk_mx_lock_spin: held for a few
+; instructions, a futex sleep at once cost 12 workers sending to one
+; channel a fifth of their time). A channel operation holds only it; one that
 ; must wait takes the scheduler's lock (a goroutine) or its own (a
 ; thread) before releasing it, and a waker holding it takes the same
 ; lock to wake the waiter: the order is always channel, then those.
@@ -6476,7 +6524,7 @@ forever:
   br label %stop
 open:
   %cm = call ptr @honk_cmx(ptr %c)
-  call void @honk_mx_lock(ptr %cm)
+  call void @honk_mx_lock_spin(ptr %cm)
   %cp = getelementptr %chan, ptr %c, i32 0, i32 4
   %closed = load i64, ptr %cp
   %isc = icmp ne i64 %closed, 0
@@ -6505,7 +6553,7 @@ block:
 abandon:
   ; the program ended: unless a receiver took the value meanwhile, it is
   ; dropped here
-  call void @honk_mx_lock(ptr %cm)
+  call void @honk_mx_lock_spin(ptr %cm)
   call void @honk_ptrs_remove(ptr %sq, ptr %w)
   %sd = load i64, ptr %st
   call void @honk_mx_unlock(ptr %cm)
@@ -6541,7 +6589,7 @@ forever:
   br label %fail
 open:
   %cm = call ptr @honk_cmx(ptr %c)
-  call void @honk_mx_lock(ptr %cm)
+  call void @honk_mx_lock_spin(ptr %cm)
   %r = call i64 @honk_try_recv(ptr %c, ptr %out)
   switch i64 %r, label %block [ i64 1, label %yes i64 2, label %no ]
 yes:
@@ -6563,7 +6611,7 @@ block:
   %ok = call i1 @honk_block1(ptr %g, ptr %c, ptr @.s.oprecv, %str %pos)
   br i1 %ok, label %woke, label %abandon
 abandon:
-  call void @honk_mx_lock(ptr %cm)
+  call void @honk_mx_lock_spin(ptr %cm)
   call void @honk_ptrs_remove(ptr %rq, ptr %w)
   %sd = load i64, ptr %st
   call void @honk_mx_unlock(ptr %cm)
@@ -6589,7 +6637,7 @@ zero:
   unreachable
 open:
   %cm = call ptr @honk_cmx(ptr %c)
-  call void @honk_mx_lock(ptr %cm)
+  call void @honk_mx_lock_spin(ptr %cm)
   %cp = getelementptr %chan, ptr %c, i32 0, i32 4
   %closed = load i64, ptr %cp
   %isc = icmp ne i64 %closed, 0
@@ -6678,7 +6726,7 @@ dorel:
   call void @honk_rel_add(ptr %mx)
   br label %pass
 dolock:
-  call void @honk_mx_lock(ptr %mx)
+  call void @honk_mx_lock_spin(ptr %mx)
   br label %pass
 dounlock:
   call void @honk_mx_unlock(ptr %mx)

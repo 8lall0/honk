@@ -10,7 +10,8 @@
 # park/wake protocol without the global lock across the switch (no lost
 # wake-up, no double enqueue, deadlocks reported iff real), its planted
 # bugs caught. proof/tla/RunQ.tla: per-worker run queues (owner push/pop,
-# stealing half by CAS, the shared queue for overflow) and the wake
+# stealing half by CAS, next slots by exchange and CAS, the shared queue
+# for overflow) and the wake
 # protocol around them (no goroutine run twice, none stranded with every
 # worker asleep), its planted bugs caught. proof/tla/Host.tla: main
 # running the goroutine it woke on its own thread while parked (no double
@@ -101,6 +102,8 @@ runq 2 2 3 popnocas fail
 runq 2 2 3 norecheck fail
 runq 2 2 3 checkfirst fail
 runq 2 2 3 nowoken fail
+runq 2 2 3 nextnocas fail
+runq 2 2 3 ownernoxchg fail
 host() { # scenario workers bug expect(pass|fail): proof/tla/Host.tla, main hosting the goroutine it woke
     printf 'SPECIFICATION Spec\nCONSTANTS\n    Scenario = %s\n    Workers = %s\n    Bug = "%s"\nINVARIANTS\n    NoDoubleRun\n    OneHome\n    NoLostWake\n    NoFalseDeadlock\nPROPERTIES\n    MainEnds\n' "$1" "$2" "$3" > h.cfg
     if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config h.cfg Host.tla > tlc.log 2>&1; then got=pass; else got=fail; fi

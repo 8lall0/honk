@@ -9,6 +9,12 @@
    - A worker with nothing of its own steals half of another ring: it reads
      head, then tail, copies the slots, then takes them by a CAS on head
      (failing if the owner or another thief moved it meanwhile).
+   - Each worker has a next slot (Go's runnext), without the pool's lock: a
+     goroutine it readies goes there by an atomic exchange, the one it
+     displaces onto its own ring; it looks there first, taking it by an
+     exchange; a thief takes it by a CAS (the runtime: once it waited
+     5 us). Goroutine 1 readies two (NProd + 1, then NProd + 2) into its
+     worker's slot. A next slot counts as work for waking and sleeping.
    - Waking (wakep), after a push: if no worker is spinning, take the pool's
      lock; if a worker is idle and there is work, count one more spinning
      and one more pending wake-up (rule A of e784b70: the woken thread
@@ -47,7 +53,11 @@
      "checkfirst"  the pusher decides about waking before it publishes:
                    the last worker going to sleep misses the work
      "nowoken"     the woken worker does not take its pending wake-up:
-                   spinning stays up, nobody is woken again *)
+                   spinning stays up, nobody is woken again
+     "nextnocas"   a thief takes a next slot's goroutine it read without
+                   the CAS: the owner may have taken it already
+     "ownernoxchg" the owner reads its next slot, then clears it (no
+                   exchange): a thief takes it in between *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Workers, Cap, NProd, Bug
@@ -56,9 +66,9 @@ W == 1..Workers
 Q == 0..Workers                 \* queue 0 is main's
 SpinCap == IF Workers \div 2 > 1 THEN Workers \div 2 ELSE 1
 None == 0
-\* main starts 1..NProd; goroutine 1 starts one more (NProd + 1) when it runs
-Child(g) == IF g = 1 THEN NProd + 1 ELSE None
-G == 1..(NProd + 1)
+\* main starts 1..NProd; goroutine 1 readies two more (NProd + 1, NProd + 2)
+\* into its worker's next slot when it runs
+G == 1..(NProd + 2)
 
 VARIABLES
     head, tail, slot,   \* the rings: [Q -> Nat], [Q -> Nat], [Q -> [0..Cap-1 -> G \cup {None}]]
@@ -70,14 +80,16 @@ VARIABLES
     ph, th, tv, buf,    \* pop/steal: head read, tail read, victim, slots copied
     spinning, idle, pending,
     sleepers, signalled, \* waiting on the condition variable; those a signal picked
-    spur                \* spurious wake-ups left (one: unbounded ones would hide every
+    spur,               \* spurious wake-ups left (one: unbounded ones would hide every
                         \* stranded goroutine behind a sleeper that can always wake)
+    nxt,                \* each worker's next slot
+    tn                  \* a thief's read of a victim's next slot
 
 vars == <<head, tail, slot, glob, ran, prod, k, pdec, ws, flag, cur, ret,
-          ph, th, tv, buf, spinning, idle, pending, sleepers, signalled, spur>>
+          ph, th, tv, buf, spinning, idle, pending, sleepers, signalled, spur, nxt, tn>>
 
 Size(q) == tail[q] - head[q]
-WorkVisible == (\E q \in Q : Size(q) > 0) \/ glob /= <<>>
+WorkVisible == (\E q \in Q : Size(q) > 0) \/ glob /= <<>> \/ (\E w \in W : nxt[w] /= None)
 
 Init ==
     /\ head = [q \in Q |-> 0] /\ tail = [q \in Q |-> 0]
@@ -91,6 +103,7 @@ Init ==
     /\ buf = [w \in W |-> <<>>]
     /\ spinning = 0 /\ idle = 0 /\ pending = 0
     /\ sleepers = {} /\ signalled = {} /\ spur = 1
+    /\ nxt = [w \in W |-> None] /\ tn = [w \in W |-> None]
 
 \* the owner's push onto ring q (overflow: the shared queue)
 Push(q, g) ==
@@ -117,12 +130,14 @@ ProdPush ==
     /\ k' = k + 1
     /\ prod' = "wake1"
     /\ UNCHANGED <<head, ran, pdec, ws, flag, cur, ret, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled, spur>>
+    /\ UNCHANGED <<nxt, tn>>
 
 ProdEarly ==   \* checkfirst: the counts read before the push
     /\ prod = "push" /\ k <= NProd /\ Bug = "checkfirst"
     /\ pdec' = (spinning = 0 /\ idle > 0)
     /\ prod' = "push2"
     /\ UNCHANGED <<head, tail, slot, glob, ran, k, ws, flag, cur, ret, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled, spur>>
+    /\ UNCHANGED <<nxt, tn>>
 
 ProdPush2 ==
     /\ prod = "push2"
@@ -130,6 +145,7 @@ ProdPush2 ==
     /\ k' = k + 1
     /\ prod' = "wake2"
     /\ UNCHANGED <<head, ran, pdec, ws, flag, cur, ret, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled, spur>>
+    /\ UNCHANGED <<nxt, tn>>
 
 After == IF k > NProd THEN "done" ELSE "push"
 
@@ -137,6 +153,7 @@ ProdWake1 ==
     /\ prod = "wake1"
     /\ prod' = IF spinning > 0 THEN After ELSE "wake2"
     /\ UNCHANGED <<head, tail, slot, glob, ran, k, pdec, ws, flag, cur, ret, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled, spur>>
+    /\ UNCHANGED <<nxt, tn>>
 
 ProdWake2 ==   \* under the pool's lock
     /\ prod = "wake2"
@@ -146,22 +163,41 @@ ProdWake2 ==   \* under the pool's lock
        ELSE UNCHANGED <<spinning, pending, signalled>>
     /\ prod' = After
     /\ UNCHANGED <<head, tail, slot, glob, ran, k, pdec, ws, flag, cur, ret, ph, th, tv, buf, idle, sleepers, spur>>
+    /\ UNCHANGED <<nxt, tn>>
 
 -------------------------------------------------------------------------
 \* workers
 
-Unchanged_w == UNCHANGED <<prod, k, pdec, spur>>
+Unchanged_p == UNCHANGED <<prod, k, pdec, spur>>
+Unchanged_w == UNCHANGED <<prod, k, pdec, spur, nxt, tn>>
 
-\* its own ring first: read head (and the slot), then the CAS
+\* its next slot first (an exchange; ownernoxchg: read now, cleared in
+\* Next2), then its own ring: read head (and the slot), then the CAS
 Look(w) ==
     /\ ws[w] = "look"
-    /\ IF Size(w) > 0
+    /\ IF nxt[w] /= None /\ Bug /= "ownernoxchg"
+       THEN /\ cur' = [cur EXCEPT ![w] = nxt[w]]
+            /\ nxt' = [nxt EXCEPT ![w] = None]
+            /\ ws' = [ws EXCEPT ![w] = "found"]
+            /\ UNCHANGED ph
+       ELSE IF nxt[w] /= None
+       THEN /\ cur' = [cur EXCEPT ![w] = nxt[w]]
+            /\ ws' = [ws EXCEPT ![w] = "next2"]
+            /\ UNCHANGED <<nxt, ph>>
+       ELSE IF Size(w) > 0
        THEN /\ ph' = [ph EXCEPT ![w] = head[w]]
             /\ cur' = [cur EXCEPT ![w] = slot[w][head[w] % Cap]]
             /\ ws' = [ws EXCEPT ![w] = "pop2"]
+            /\ UNCHANGED nxt
        ELSE /\ ws' = [ws EXCEPT ![w] = "global"]
-            /\ UNCHANGED <<ph, cur>>
-    /\ UNCHANGED <<head, tail, slot, glob, ran, flag, ret, th, tv, buf, spinning, idle, pending, sleepers, signalled>> /\ Unchanged_w
+            /\ UNCHANGED <<ph, cur, nxt>>
+    /\ UNCHANGED <<head, tail, slot, glob, ran, flag, ret, th, tv, buf, spinning, idle, pending, sleepers, signalled, tn>> /\ Unchanged_p
+
+Next2(w) == \* ownernoxchg: the slot cleared after the read
+    /\ ws[w] = "next2"
+    /\ nxt' = [nxt EXCEPT ![w] = None]
+    /\ ws' = [ws EXCEPT ![w] = "found"]
+    /\ UNCHANGED <<head, tail, slot, glob, ran, flag, cur, ret, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled, tn>> /\ Unchanged_p
 
 Pop2(w) ==
     /\ ws[w] = "pop2"
@@ -188,15 +224,34 @@ Global(w) ==
 \* steal: pick a victim and read its head
 Steal1(w) ==
     /\ ws[w] = "steal1"
-    /\ IF \E v \in Q \ {w} : Size(v) > 0
+    /\ IF \E v \in Q \ {w} : Size(v) > 0 \/ (v \in W /\ nxt[v] /= None)
        THEN \E v \in Q \ {w} :
-              /\ Size(v) > 0
-              /\ tv' = [tv EXCEPT ![w] = v]
-              /\ ph' = [ph EXCEPT ![w] = head[v]]
-              /\ ws' = [ws EXCEPT ![w] = "steal2"]
+              \/ /\ Size(v) > 0
+                 /\ tv' = [tv EXCEPT ![w] = v]
+                 /\ ph' = [ph EXCEPT ![w] = head[v]]
+                 /\ ws' = [ws EXCEPT ![w] = "steal2"]
+                 /\ UNCHANGED tn
+              \/ /\ v \in W /\ nxt[v] /= None
+                 /\ tv' = [tv EXCEPT ![w] = v]
+                 /\ tn' = [tn EXCEPT ![w] = nxt[v]]
+                 /\ ws' = [ws EXCEPT ![w] = "snext2"]
+                 /\ UNCHANGED ph
        ELSE /\ ws' = [ws EXCEPT ![w] = "nowork"]
-            /\ UNCHANGED <<tv, ph>>
-    /\ UNCHANGED <<head, tail, slot, glob, ran, flag, cur, ret, th, buf, spinning, idle, pending, sleepers, signalled>> /\ Unchanged_w
+            /\ UNCHANGED <<tv, ph, tn>>
+    /\ UNCHANGED <<head, tail, slot, glob, ran, flag, cur, ret, th, buf, spinning, idle, pending, sleepers, signalled, nxt>> /\ Unchanged_p
+
+\* the CAS on the victim's next slot (nextnocas: taken whatever it holds now)
+SNext2(w) ==
+    /\ ws[w] = "snext2"
+    /\ LET v == tv[w] IN
+       IF nxt[v] = tn[w] \/ Bug = "nextnocas"
+       THEN /\ cur' = [cur EXCEPT ![w] = tn[w]]
+            /\ nxt' = [nxt EXCEPT ![v] = IF nxt[v] = tn[w] THEN None ELSE nxt[v]]
+            /\ ws' = [ws EXCEPT ![w] = "found"]
+       ELSE /\ ws' = [ws EXCEPT ![w] = "look"]
+            /\ UNCHANGED <<cur, nxt>>
+    /\ tn' = [tn EXCEPT ![w] = None]
+    /\ UNCHANGED <<head, tail, slot, glob, ran, flag, ret, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled>> /\ Unchanged_p
 
 \* then its tail, the half to take, and the copy of those slots
 Steal2(w) ==
@@ -269,7 +324,7 @@ Woken(w) ==
        THEN /\ pending' = pending - 1 /\ flag' = [flag EXCEPT ![w] = TRUE]
        ELSE UNCHANGED <<pending, flag>>
     /\ ws' = [ws EXCEPT ![w] = "look"]
-    /\ UNCHANGED <<head, tail, slot, glob, ran, cur, ret, ph, th, tv, buf, spinning, prod, k, pdec>>
+    /\ UNCHANGED <<head, tail, slot, glob, ran, cur, ret, ph, th, tv, buf, spinning, prod, k, pdec, nxt, tn>>
 
 Wake(w) == ws[w] = "sleep" /\ w \in signalled /\ Woken(w) /\ UNCHANGED spur
 
@@ -289,18 +344,34 @@ Found(w) ==
             /\ UNCHANGED <<flag, spinning, ret>>
     /\ UNCHANGED <<head, tail, slot, glob, ran, cur, ph, th, tv, buf, idle, pending, sleepers, signalled>> /\ Unchanged_w
 
-\* run it: goroutine 1 starts its child on this worker's ring
+\* run it: goroutine 1 readies two into this worker's next slot
 Run(w) ==
     /\ ws[w] = "run"
     /\ ran' = [ran EXCEPT ![cur[w]] = @ + 1]
     /\ cur' = [cur EXCEPT ![w] = None]
-    /\ IF Child(cur[w]) /= None
-       THEN /\ Push(w, Child(cur[w]))
-            /\ ret' = [ret EXCEPT ![w] = "look"]
-            /\ ws' = [ws EXCEPT ![w] = "wake1"]
-       ELSE /\ ws' = [ws EXCEPT ![w] = "look"]
-            /\ UNCHANGED <<slot, tail, glob, ret>>
-    /\ UNCHANGED <<head, flag, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled>> /\ Unchanged_w
+    /\ ws' = [ws EXCEPT ![w] = IF cur[w] = 1 THEN "ready1" ELSE "look"]
+    /\ UNCHANGED <<head, tail, slot, glob, flag, ret, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled>> /\ Unchanged_w
+
+\* runnext: the exchange; the one displaced goes onto the owner's ring
+Ready(w, g) ==
+    /\ nxt' = [nxt EXCEPT ![w] = g]
+    /\ IF nxt[w] /= None
+       THEN Push(w, nxt[w])
+       ELSE UNCHANGED <<slot, tail, glob>>
+
+Ready1(w) ==
+    /\ ws[w] = "ready1"
+    /\ Ready(w, NProd + 1)
+    /\ ws' = [ws EXCEPT ![w] = "ready2"]
+    /\ UNCHANGED <<head, ran, flag, cur, ret, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled, tn>> /\ Unchanged_p
+
+\* then the wake-up (the runtime: punlock_fill after runnext)
+Ready2(w) ==
+    /\ ws[w] = "ready2"
+    /\ Ready(w, NProd + 2)
+    /\ ret' = [ret EXCEPT ![w] = "look"]
+    /\ ws' = [ws EXCEPT ![w] = "wake1"]
+    /\ UNCHANGED <<head, ran, flag, cur, ph, th, tv, buf, spinning, idle, pending, sleepers, signalled, tn>> /\ Unchanged_p
 
 WWake1(w) ==
     /\ ws[w] = "wake1"
@@ -323,10 +394,10 @@ Done == Finished /\ UNCHANGED vars   \* the program ends: no deadlock
 
 Next ==
     \/ ProdPush \/ ProdEarly \/ ProdPush2 \/ ProdWake1 \/ ProdWake2
-    \/ \E w \in W : Look(w) \/ Pop2(w) \/ Global(w) \/ Steal1(w) \/ Steal2(w)
-                    \/ Steal3(w) \/ NoWork(w) \/ SleepChk(w) \/ Wake(w) \/ Found(w)
+    \/ \E w \in W : Look(w) \/ Next2(w) \/ Pop2(w) \/ Global(w) \/ Steal1(w) \/ SNext2(w)
+                    \/ Steal2(w) \/ Steal3(w) \/ NoWork(w) \/ SleepChk(w) \/ Wake(w) \/ Found(w)
                     \/ Spurious(w)
-                    \/ Run(w) \/ WWake1(w) \/ WWake2(w)
+                    \/ Run(w) \/ Ready1(w) \/ Ready2(w) \/ WWake1(w) \/ WWake2(w)
     \/ Done
 
 Spec == Init /\ [][Next]_vars
