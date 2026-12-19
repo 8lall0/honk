@@ -230,6 +230,38 @@ sleeping on the mutex every round was 15% slower. chanpingpong
 standalone 485 -> 450 ns (Go 385), sys time 0.10 -> 0.02 s, half the
 voluntary context switches; goroutines100k level. The rest of the gap is
 the handoff between two cores (Go's main is a goroutine on the same P).
+Then main runs the goroutine it woke (2026-12-19, proof/tla/Host.tla):
+a goroutine main readies (`honk_ready_cas`: `honk_runnext` declines, main
+has no worker) goes into main's slot for its pool (`%pool` fields 13-14,
+the goroutine and since when) when the slot is empty and a thread of the
+pool spins or sleeps (`honk_mslot_put`; one asleep is woken unless one
+spins; every thread busy: the queue as before). When main parks, after
+releasing its locks and before spinning, it looks at its flag and takes
+the slot it filled last (`honk_host_take`, under the pool's lock) and
+runs that goroutine on its own thread (`honk_host_run`, a worker's run
+step: `@honk_wkp` is main's thread's record `@honk_host_wk`, pool id -1,
+so what the goroutine readies or starts goes to the pools' queues; on
+Windows main's thread becomes a fiber, `honk_host_ctx`), then looks again.
+The pool counts main's thread among its threads meanwhile, so a pool of
+n still runs at most n goroutines: it is taken when the pool has room or
+a thread waiting for work (woken meanwhile, that one finds the pool over
+its size at the top of its loop and retires before it picks); otherwise
+the goroutine goes to the queue. A worker takes the slot's goroutine once
+it waited 5 us (`honk_steal`, also in the every-61st fairness pick); a
+worker going to sleep while it is full waits 20 us. Main woken while its
+thread runs a goroutine: `honk_wake_main` sees `@honk_hosted`, adds one
+to `@honk_attention` (`@honk_host_att` says it did; taken back by
+whichever of the waker's recheck and the host's exit sees the other), and
+the goroutine yields at a stop point once main has waited 5 us
+(`honk_should_stop`). Next slots alone no longer make `pfill_later`
+start a thread, unless a thread of the pool is in a native call: their
+workers run them in a moment (an idle one is still woken). Counted as
+work, they started threads up to the pool's size during a ping-pong on
+it, which then ran slower: poolpingpong after a hosted chanpingpong 345 ->
+400 ns with 9-14 threads, HEAD too in some runs. `%pool` is padded to 320
+bytes: at 272 a pool shared cache lines with other hot data (pool
+ping-pong 350 -> 450 ns). chanpingpong 470-650 -> ~370 ns (Go 375),
+poolpingpong and goroutines100k level.
 
 ## sync
 

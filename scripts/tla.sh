@@ -12,13 +12,16 @@
 # bugs caught. proof/tla/RunQ.tla: per-worker run queues (owner push/pop,
 # stealing half by CAS, the shared queue for overflow) and the wake
 # protocol around them (no goroutine run twice, none stranded with every
-# worker asleep), its planted bugs caught. Exit status 1 otherwise.
+# worker asleep), its planted bugs caught. proof/tla/Host.tla: main
+# running the goroutine it woke on its own thread while parked (no double
+# run against the workers' steals, no lost wake-up, main always resumes),
+# its planted bugs caught. Exit status 1 otherwise.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 J=$("$ROOT/scripts/tools.sh" tla2tools) || exit 1
 T=$(mktemp -d /tmp/honk-tla.XXXXXX)
 trap 'rm -rf "$T"' EXIT
-cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$ROOT/proof/tla/RunQ.tla" "$T/"
+cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$ROOT/proof/tla/RunQ.tla" "$ROOT/proof/tla/Host.tla" "$T/"
 cd "$T"
 java -cp "$J" pcal.trans -nocfg Chan.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
 java -cp "$J" pcal.trans -nocfg ChanFull.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
@@ -98,5 +101,25 @@ runq 2 2 3 popnocas fail
 runq 2 2 3 norecheck fail
 runq 2 2 3 checkfirst fail
 runq 2 2 3 nowoken fail
+host() { # scenario workers bug expect(pass|fail): proof/tla/Host.tla, main hosting the goroutine it woke
+    printf 'SPECIFICATION Spec\nCONSTANTS\n    Scenario = %s\n    Workers = %s\n    Bug = "%s"\nINVARIANTS\n    NoDoubleRun\n    OneHome\n    NoLostWake\n    NoFalseDeadlock\nPROPERTIES\n    MainEnds\n' "$1" "$2" "$3" > h.cfg
+    if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config h.cfg Host.tla > tlc.log 2>&1; then got=pass; else got=fail; fi
+    if [ "$got" = "$4" ]; then
+        why=$(grep -oE 'Invariant [A-Za-z]* is violated|Temporal propert[a-z]* [A-Za-z]* *was violated|Deadlock reached' tlc.log | head -1)
+        echo "ok    Host Scenario=$1 Workers=$2 Bug=$3: $got (${why:+$why, }$(grep 'distinct states found' tlc.log | tail -1 | grep -o '[0-9,]* distinct states'))"
+    else
+        echo "FAIL  Host Scenario=$1 Workers=$2 Bug=$3: $got, want $4"
+        grep -E "Error|violated|Deadlock" tlc.log | head -5
+        fails=$((fails + 1))
+    fi
+}
+for sc in 1 2 3 4 5; do
+    for w in 1 2; do
+        host $sc $w none pass
+    done
+done
+host 1 2 nohostcas fail
+host 3 1 noyield fail
+host 1 1 lateclear fail
 echo "$fails failed"
 [ "$fails" -eq 0 ]
