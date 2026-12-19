@@ -747,20 +747,33 @@ func (g mut Gen) indexInt(p load.Program, e syntax.Expr) string {
     return w
 }
 
+// boundsCheck panics, when bad is true, with index idx out of range of
+// length n; checks with no temporaries to drop share the function's
+// chk.panic block (checkPanic).
 func (g mut Gen) boundsCheck(bad string, idx string, n string, pos syntax.Pos) {
     let fail = g.newLabel("oob")
     let ok = g.newLabel("inbounds")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", bad, fail, ok))
     g.startBlock(fail)
-    g.panicCall(sp("call void @%s(i64 %s, i64 %s, %%str %s)", g.panicFn("honk_panic_index"), idx, n, g.strConst(g.c.posText(pos))))
+    let none = "zeroinitializer"
+    g.checkPanic(fail, idx, n, none, none, pos, 256)
     g.startBlock(ok)
 }
 
 func (g mut Gen) stringByte(p load.Program, e syntax.IndexExpr) string {
     let s = g.value(p, e.X)
     let idx = g.indexInt(p, e.Index)
+    let base = g.newTmp()
+    let n = g.newTmp()
+    let bad = g.newTmp()
+    g.emit(sp("%s = extractvalue %%str %s, 0", base, s))
+    g.emit(sp("%s = extractvalue %%str %s, 1", n, s))
+    g.emit(sp("%s = icmp uge i64 %s, %s", bad, idx, n))
+    g.boundsCheck(bad, idx, n, e.Pos)
+    let bp = g.newTmp()
     let v = g.newTmp()
-    g.emit(sp("%s = call i8 @honk_str_byte(%%str %s, i64 %s, %%str %s)", v, s, idx, g.strConst(g.c.posText(e.Pos))))
+    g.emit(sp("%s = getelementptr i8, ptr %s, i64 %s", bp, base, idx))
+    g.emit(sp("%s = load i8, ptr %s", v, bp))
     return v
 }
 
@@ -1508,34 +1521,83 @@ func (g mut Gen) unary(p load.Program, e syntax.UnaryExpr) (string, i64) {
 }
 
 // arithPanicIf branches, when cond is true, to the overflow panic of l op
-// r (integers of LLVM type lt): its message shows the operands and the
-// exact result, computed in i128 on the panic path only.
+// r (integers of LLVM type lt): the operands as i64 and a static
+// descriptor (checkPanic) go to honk_panic_at, which computes the exact
+// result for the message. Few small calls keep small functions inlinable
+// (each check's own 7-argument call made strings.hasAt too costly for
+// clang to inline).
 func (g mut Gen) arithPanicIf(cond string, l string, op string, r string, lt string, signed bool, kind string, pos syntax.Pos) {
     let bad = g.newLabel("panic")
     let ok = g.newLabel("ok")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", cond, bad, ok))
     g.startBlock(bad)
-    let a = g.widen(l, lt, signed)
-    let b = g.widen(r, lt, signed)
-    let res = g.newTmp()
-    let mut name = "add"
+    let a = g.to64(l, lt, signed)
+    let b = g.to64(r, lt, signed)
+    let mut code = 0
     match op {
         "-" {
-            name = "sub"
+            code = 1
         }
         "*" {
-            name = "mul"
+            code = 2
         }
         "/" {
-            name = "sdiv"
+            code = 3
         }
+        else {}
     }
-    g.emit(sp("%s = %s i128 %s, %s", res, name, a, b))
-    // an unsigned product can need all 128 bits
-    let runs = boolStr(!signed && op == "*")
-    g.panicCall(sp("call void @%s(i128 %s, %%str %s, i128 %s, i128 %s, i1 %s, %%str %s, %%str %s)", g.panicFn("honk_panic_arith"), a,
-        g.strConst(op), b, res, runs, g.strConst(kind), g.strConst(g.c.posText(pos))))
+    let mut flags = code * 2
+    if signed {
+        flags++
+    }
+    g.checkPanic(bad, a, b, g.strConst(op), g.strConst(kind), pos, flags)
     g.startBlock(ok)
+}
+
+// checkPanic ends the block label (a failed check) with its panic: a
+// static descriptor { op, kind, position, flags } (flags: bit 0 signed,
+// bits 1-2 the operation, 256 an index out of range), then a branch to the
+// function's chk.panic block (emitExits), or with no temporaries to drop
+// in a goroutine program, the call here.
+func (g mut Gen) checkPanic(label string, a string, b string, op string, kind string, pos syntax.Pos, flags i64) {
+    let poss = g.strConst(g.c.posText(pos))
+    let d = sp("@.chk.%d", str(len(g.globals)))
+    append(mut g.globals, sp("%s = private unnamed_addr constant { %%str, %%str, %%str, i64 } { %%str %s, %%str %s, %%str %s, i64 %d }\n", d, op, kind, poss,
+        str(flags)))
+    if !g.usesGo || len(g.temps) == 0 {
+        append(mut g.chkSites, panicSite{ label: label, a: a, b: b, desc: d })
+        g.terminate("br label %chk.panic")
+    } else {
+        g.panicAt(a, b, d)
+    }
+}
+
+// panicAt calls honk_panic_at (a check's panic, by its descriptor); in a
+// goroutine program its _g form returns with the unwinding counted, and
+// the temporaries are dropped on the way to stop.exit.
+func (g mut Gen) panicAt(a string, b string, d string) {
+    if !g.usesGo {
+        g.terminate(sp("call void @honk_panic_at(i64 %s, i64 %s, ptr %s)\n  unreachable", a, b, d))
+        return
+    }
+    g.emit(sp("call void @honk_panic_at_g(i64 %s, i64 %s, ptr %s)", a, b, d))
+    g.dropTemps(0)
+    g.stopExit = true
+    g.terminate("br label %stop.exit")
+}
+
+// to64 extends the integer v of LLVM type lt to i64.
+func (g mut Gen) to64(v string, lt string, signed bool) string {
+    if lt == "i64" {
+        return v
+    }
+    let w = g.newTmp()
+    let mut ext = "zext"
+    if signed {
+        ext = "sext"
+    }
+    g.emit(sp("%s = %s %s %s to i64", w, ext, lt, v))
+    return w
 }
 
 // widen extends the integer v of LLVM type lt to i128.

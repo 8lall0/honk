@@ -92,13 +92,15 @@ struct genFn {
     retSlot   string
     retExit   bool
     stopExit  bool
+    chkSites  []panicSite
 }
 
 func (g mut Gen) saveFn() genFn {
     return genFn{ fd: g.fd, results: take(mut g.results), tmp: g.tmp, label: g.label, locals: take(mut g.locals),
         scopes: take(mut g.scopes), temps: take(mut g.temps), loops: take(mut g.loops), term: g.term,
         cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), condDepth: g.condDepth, dbgSP: g.dbgSP,
-        exitVars: take(mut g.exitVars), retSlot: take(mut g.retSlot), retExit: g.retExit, stopExit: g.stopExit }
+        exitVars: take(mut g.exitVars), retSlot: take(mut g.retSlot), retExit: g.retExit, stopExit: g.stopExit,
+        chkSites: take(mut g.chkSites) }
 }
 
 func (g mut Gen) restoreFn(s own genFn) {
@@ -121,6 +123,7 @@ func (g mut Gen) restoreFn(s own genFn) {
     g.retSlot = take(mut st.retSlot)
     g.retExit = st.retExit
     g.stopExit = st.stopExit
+    g.chkSites = take(mut st.chkSites)
 }
 
 // funcLit emits a function literal: its environment here, its code as a

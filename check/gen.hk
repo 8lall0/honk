@@ -61,6 +61,16 @@ struct cvar {
     depth i64 // a temporary: len(g.scopes) when it was made (dropJump)
 }
 
+// panicSite is a check (overflow, bounds) branching to its function's one
+// chk.panic block: the block it comes from, two i64 values, its static
+// descriptor (arithPanicIf, boundsCheck).
+struct panicSite {
+    label string
+    a     string
+    b     string
+    desc  string
+}
+
 struct Gen {
     externs       map[string]string // C function name → its declare line (ffi.hk)
     cbThunks      map[i64]string    // FuncDecl → its C thunk, for C callbacks
@@ -146,6 +156,7 @@ struct Gen {
     retSlot       string         // the result's storage on the way to ret.exit ("" unused)
     retExit       bool           // a return jumps to ret.exit
     stopExit      bool           // a stop check jumps to stop.exit
+    chkSites      []panicSite    // checks sharing the function's chk.panic block
     goSites       i64
     fnNames       map[i64]string // FuncDecl id → funcName
     lits          i64            // function literals emitted
@@ -2024,6 +2035,7 @@ func (g mut Gen) resetExits() {
     g.retSlot = ""
     g.retExit = false
     g.stopExit = false
+    truncate(mut g.chkSites, 0)
 }
 
 // exitReturn returns v (the function's result; "" for none) through the
@@ -2045,6 +2057,24 @@ func (g mut Gen) exitReturn(v string) {
 // (drops, then the stored result) and stop.exit (drops while unwinding,
 // then a zero result).
 func (g mut Gen) emitExits() {
+    if len(g.chkSites) > 0 {
+        // one panic call for the function's checks, not one each: a small
+        // function full of checks stays cheap enough to inline
+        g.startBlock("chk.panic")
+        let sites = take(mut g.chkSites)
+        let mut pa []string
+        let mut pb []string
+        let mut pd []string
+        for s in sites {
+            append(mut pa, sp("[ %s, %%%s ]", s.a, s.label))
+            append(mut pb, sp("[ %s, %%%s ]", s.b, s.label))
+            append(mut pd, sp("[ %s, %%%s ]", s.desc, s.label))
+        }
+        g.emit(sp("%%chk.a = phi i64 %s", strings.Join(pa, ", ")))
+        g.emit(sp("%%chk.b = phi i64 %s", strings.Join(pb, ", ")))
+        g.emit(sp("%%chk.d = phi ptr %s", strings.Join(pd, ", ")))
+        g.panicAt("%chk.a", "%chk.b", "%chk.d")
+    }
     if g.retExit {
         g.startBlock("ret.exit")
         g.dropExitVars()

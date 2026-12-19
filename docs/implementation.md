@@ -1258,6 +1258,27 @@ elimination pass. Left in the profile: calloc/free 5-9% (every
 allocation zeroed), `clone.syntax.Expr`/`Stmt` and `drop.syntax.Expr`
 ~9% of honk check (the checker copies AST nodes).
 
+Shared panic blocks (2026-12-19, perf on strings.Split: a fifth of its
+cycles were calls to strings.hasAt, which clang refused to inline, cost
+310-355 against 225, nearly all of it the checks' panic paths: each
+overflow check called honk_panic_arith with 7 arguments, operands widened
+to i128). A failed overflow or bounds check now ends in one call per
+function: checks with no temporaries to drop branch to the function's
+`chk.panic` block (emitExits) with phis of two i64 values and a static
+descriptor `{ op, kind, position, flags }` (checkPanic; flags 256: an
+index out of range); `honk_panic_at` (noinline cold) rebuilds the same
+message (honk_ov_wide computes the exact result; a division overflows
+only as MIN / -1, so -a, no i128 division: freestanding links have no
+__divti3). In a goroutine program `honk_panic_at_g` counts the unwinding
+itself, `honk_should_stop` too when it says stop, and `honk_unwind` is
+noinline cold (three inlined copies per function before). `s[i]` on a
+string is inline IR (no honk_str_byte call), its check shared too.
+strings.Split in a probe 33 -> 21 ms (45 -> 30 in a goroutine program),
+hasAt inlined in both; the bench's strings1M row level (there hasAt was
+already inlined; its Split is malloc in a used heap); crypto, xml and
+runtime rows level (sha512's 840 -> 720 MB/s is the asm loop's placement:
+with loops aligned to 64 both compilers give 720).
+
 ## Bounds checks and aliasing
 
 **Bounds checks and aliasing** (2026-11-11, zero-cost phase): clang

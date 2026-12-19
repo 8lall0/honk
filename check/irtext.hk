@@ -2906,9 +2906,14 @@ look:
   %d = or i1 %d0, %panicking
   br i1 %d, label %dead, label %live
 dead:
+  ; stopping: the unwinding starts here (honk_unwind(1) for the caller,
+  ; one call fewer at every stop point)
   %up = getelementptr %gr, ptr %g, i32 0, i32 5
   %u = load i64, ptr %up
   %r = icmp eq i64 %u, 0
+  %u1 = zext i1 %r to i64
+  %u2 = add i64 %u, %u1
+  store i64 %u2, ptr %up
   ret i1 %r
 live:
   %pp = getelementptr %gr, ptr %g, i32 0, i32 11
@@ -2943,7 +2948,7 @@ no:
   ret i1 false
 }
 
-define private void @honk_unwind(i64 %delta) {
+define private void @honk_unwind(i64 %delta) noinline cold {
 entry:
   %g = call ptr @honk_cur_g()
   %none = icmp eq ptr %g, null

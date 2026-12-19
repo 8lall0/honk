@@ -45,8 +45,8 @@ func (g mut Gen) stopCheckResult(v string, rt string, results []i64) {
     g.emit(sp("%s = call i1 @honk_should_stop()", d))
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", d, stop, cont))
     g.startBlock(stop)
-    // the drops run normally: what they call does not stop again
-    g.emit("call void @honk_unwind(i64 1)")
+    // the drops run normally: what they call does not stop again (unwinding:
+    // honk_should_stop counted it)
     if v != "" {
         let mut owned = false
         for t in results {
