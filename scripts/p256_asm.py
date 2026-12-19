@@ -18,13 +18,21 @@ T = [f'r{i}' for i in range(8, 16)]  # the product, limbs 0..7
 P3 = 0xffffffff00000001
 
 
-def product_rows():
-    # a at [rsi], b at [rdi]: row i adds a*b[i] into limbs i..i+4
+def at(base, off=0):
+    # limb k of a 4-limb operand at [base + off]
+    return lambda k: f'qword ptr [{base} + {off + 8 * k}]' if off + 8 * k else f'qword ptr [{base}]'
+
+
+SA, SB = at('rsi'), at('rdi')  # the functions' a and b
+
+
+def product_rows(A=SA, B=SB):
+    # row i adds a*b[i] into limbs i..i+4
     out = []
     for i in range(4):
-        out.append(f'mov rbx, qword ptr [rdi + {8 * i}]')
+        out.append(f'mov rbx, {B(i)}')
         for j in range(4):
-            out += [f'mov rax, qword ptr [rsi + {8 * j}]', 'mul rbx']
+            out += [f'mov rax, {A(j)}', 'mul rbx']
             t = T[i + j]
             if i == 0:
                 if j == 0:
@@ -40,29 +48,29 @@ def product_rows():
     return out
 
 
-def square_product():
+def square_product(A=SA):
     t = T
-    out = ['mov rbx, qword ptr [rsi]',
-           'mov rax, qword ptr [rsi + 8]', 'mul rbx', f'mov {t[1]}, rax', f'mov {t[2]}, rdx',
-           'mov rax, qword ptr [rsi + 16]', 'mul rbx', f'add {t[2]}, rax', 'adc rdx, 0', f'mov {t[3]}, rdx',
-           'mov rax, qword ptr [rsi + 24]', 'mul rbx', f'add {t[3]}, rax', 'adc rdx, 0', f'mov {t[4]}, rdx',
-           'mov rbx, qword ptr [rsi + 8]',
-           'mov rax, qword ptr [rsi + 16]', 'mul rbx', f'add {t[3]}, rax', 'adc rdx, 0', 'mov rcx, rdx',
-           'mov rax, qword ptr [rsi + 24]', 'mul rbx', f'add {t[4]}, rcx', 'adc rdx, 0', f'add {t[4]}, rax', 'adc rdx, 0',
+    out = [f'mov rbx, {A(0)}',
+           f'mov rax, {A(1)}', 'mul rbx', f'mov {t[1]}, rax', f'mov {t[2]}, rdx',
+           f'mov rax, {A(2)}', 'mul rbx', f'add {t[2]}, rax', 'adc rdx, 0', f'mov {t[3]}, rdx',
+           f'mov rax, {A(3)}', 'mul rbx', f'add {t[3]}, rax', 'adc rdx, 0', f'mov {t[4]}, rdx',
+           f'mov rbx, {A(1)}',
+           f'mov rax, {A(2)}', 'mul rbx', f'add {t[3]}, rax', 'adc rdx, 0', 'mov rcx, rdx',
+           f'mov rax, {A(3)}', 'mul rbx', f'add {t[4]}, rcx', 'adc rdx, 0', f'add {t[4]}, rax', 'adc rdx, 0',
            f'mov {t[5]}, rdx',
-           'mov rbx, qword ptr [rsi + 16]',
-           'mov rax, qword ptr [rsi + 24]', 'mul rbx', f'add {t[5]}, rax', 'adc rdx, 0', f'mov {t[6]}, rdx',
+           f'mov rbx, {A(2)}',
+           f'mov rax, {A(3)}', 'mul rbx', f'add {t[5]}, rax', 'adc rdx, 0', f'mov {t[6]}, rdx',
            # double the cross products (limbs 1..6, the carry into 7)
            f'xor {t[7]}d, {t[7]}d',
            f'add {t[1]}, {t[1]}']
     out += [f'adc {t[k]}, {t[k]}' for k in range(2, 7)]
     out += [f'adc {t[7]}, 0',
             # the squares on the diagonal
-            'mov rax, qword ptr [rsi]', 'mul rax', f'mov {t[0]}, rax', 'mov rcx, rdx']
+            f'mov rax, {A(0)}', 'mul rax', f'mov {t[0]}, rax', 'mov rcx, rdx']
     for k in (1, 2):
-        out += [f'mov rax, qword ptr [rsi + {8 * k}]', 'mul rax', f'add {t[2 * k - 1]}, rcx', f'adc {t[2 * k]}, rax',
+        out += [f'mov rax, {A(k)}', 'mul rax', f'add {t[2 * k - 1]}, rcx', f'adc {t[2 * k]}, rax',
                 'adc rdx, 0', 'mov rcx, rdx']
-    out += ['mov rax, qword ptr [rsi + 24]', 'mul rax', f'add {t[5]}, rcx', f'adc {t[6]}, rax', f'adc {t[7]}, rdx']
+    out += [f'mov rax, {A(3)}', 'mul rax', f'add {t[5]}, rcx', f'adc {t[6]}, rax', f'adc {t[7]}, rdx']
     return out
 
 
@@ -111,14 +119,14 @@ def reduce_generic():
     return out
 
 
-def add_mod():
+def add_mod(A=SA, B=SB):
     # a + b (both below p), less p unless the sum is below it: a sub/sbb
     # chain, where the Honk code's bits.Sub64 with constant limbs became
     # add/adc/sar triples
     h = T[4:8]
-    out = [f'mov {h[k]}, qword ptr [rsi + {8 * k}]' for k in range(4)]
-    out += ['xor eax, eax', f'add {h[0]}, qword ptr [rdi]']
-    out += [f'adc {h[k]}, qword ptr [rdi + {8 * k}]' for k in range(1, 4)]
+    out = [f'mov {h[k]}, {A(k)}' for k in range(4)]
+    out += ['xor eax, eax', f'add {h[0]}, {B(0)}']
+    out += [f'adc {h[k]}, {B(k)}' for k in range(1, 4)]
     out += ['adc rax, 0', 'mov ecx, 0xffffffff', f'mov rbx, {P3:#x}']
     out += [f'mov {T[k]}, {h[k]}' for k in range(4)]
     out += [f'sub {T[0]}, -1', f'sbb {T[1]}, rcx', f'sbb {T[2]}, 0', f'sbb {T[3]}, rbx', 'sbb rax, 0']
@@ -126,16 +134,81 @@ def add_mod():
     return out
 
 
-def sub_mod():
+def sub_mod(A=SA, B=SB):
     # a - b (both below p), plus p if it went below zero
     h = T[4:8]
-    out = [f'mov {h[k]}, qword ptr [rsi + {8 * k}]' for k in range(4)]
-    out += [f'sub {h[0]}, qword ptr [rdi]']
-    out += [f'sbb {h[k]}, qword ptr [rdi + {8 * k}]' for k in range(1, 4)]
+    out = [f'mov {h[k]}, {A(k)}' for k in range(4)]
+    out += [f'sub {h[0]}, {B(0)}']
+    out += [f'sbb {h[k]}, {B(k)}' for k in range(1, 4)]
     out += ['sbb rax, rax',  # all ones on a borrow
             f'mov {T[0]}, rax', f'mov {T[1]}, rax', f'shr {T[1]}, 32', f'mov {T[3]}, {P3:#x}', f'and {T[3]}, rax',
             f'add {h[0]}, {T[0]}', f'adc {h[1]}, {T[1]}', f'adc {h[2]}, 0', f'adc {h[3]}, {T[3]}']
     return out
+
+
+def slot(k):
+    # field element k of a point routine's scratch array (at rdi)
+    return at('rdi', 32 * k)
+
+
+def store(k):
+    return [f'mov {slot(k)(i)}, {T[4 + i]}' for i in range(4)]
+
+
+def program(ops):
+    # ops (op, dst, a[, b]) over slots: mul, sqr, add, sub; each result is
+    # in r12..r15, then stored (dst may be a source)
+    out = []
+    for op in ops:
+        name, dst, a = op[0], op[1], op[2]
+        if name == 'mul':
+            out += product_rows(slot(a), slot(op[3])) + reduce_and_finish()
+        elif name == 'sqr':
+            out += square_product(slot(a)) + reduce_and_finish()
+        elif name == 'add':
+            out += add_mod(slot(a), slot(op[3]))
+        else:
+            out += sub_mod(slot(a), slot(op[3]))
+        out += store(dst)
+    return out
+
+
+# dbl-2001-b (a = -3), as nist.hk's jacDouble, in place: X, Y, Z in slots
+# 0, 1, 2; each is overwritten only after its last read
+X, Y, Z, DELTA, GAMMA, BETA, TT, U, ALPHA, B4, G = range(11)
+DOUBLE = [('sqr', DELTA, Z), ('sqr', GAMMA, Y), ('mul', BETA, X, GAMMA),
+          ('sub', TT, X, DELTA), ('add', U, X, DELTA), ('mul', TT, TT, U),
+          ('add', ALPHA, TT, TT), ('add', ALPHA, ALPHA, TT),  # 3t
+          ('add', B4, BETA, BETA), ('add', B4, B4, B4),  # 4 beta
+          ('sqr', X, ALPHA), ('add', U, B4, B4), ('sub', X, X, U),  # x3 = alpha^2 - 8 beta
+          ('add', U, Y, Z), ('sqr', U, U), ('sub', U, U, GAMMA), ('sub', Z, U, DELTA),  # z3 = (Y+Z)^2 - gamma - delta
+          ('sqr', G, GAMMA), ('add', G, G, G), ('add', G, G, G), ('add', G, G, G),  # 8 gamma^2
+          ('sub', U, B4, X), ('mul', Y, ALPHA, U), ('sub', Y, Y, G)]  # y3 = alpha (4 beta - x3) - 8 gamma^2
+
+# add-2007-bl, as jacAdd: P1 in slots 0-2 (the result), P2 in 3-5; H is left
+# in slot 12 and S2 - S1 in 13 for the caller's exception checks
+X2, Y2, Z2, Z1Z1, Z2Z2, U1, U2, S1, S2, H, SD, I, J, R, V, W1, W2 = range(3, 20)
+ADD = [('sqr', Z1Z1, Z), ('sqr', Z2Z2, Z2), ('mul', U1, X, Z2Z2), ('mul', U2, X2, Z1Z1),
+       ('mul', S1, Y, Z2), ('mul', S1, S1, Z2Z2), ('mul', S2, Y2, Z), ('mul', S2, S2, Z1Z1),
+       ('sub', H, U2, U1), ('sub', SD, S2, S1),
+       ('add', I, H, H), ('sqr', I, I), ('mul', J, H, I), ('add', R, SD, SD), ('mul', V, U1, I),
+       ('sqr', W1, R), ('sub', W1, W1, J), ('add', W2, V, V), ('sub', X, W1, W2),  # x3 = r^2 - J - 2V
+       ('sub', W2, V, X), ('mul', W2, R, W2), ('mul', W1, S1, J), ('add', W1, W1, W1), ('sub', Y, W2, W1),
+       ('add', W1, Z, Z2), ('sqr', W1, W1), ('sub', W1, W1, Z1Z1), ('sub', W1, W1, Z2Z2), ('mul', Z, W1, H)]
+assert (H, SD) == (12, 13)
+
+# madd-2007-bl, as jacAddAffine: P1 in slots 0-2 (the result), (x2, y2) in 3,
+# 4; H is left in slot 8 and S2 - Y1 in 9
+AX, AY, AZ1Z1, AU2, AS2, AH, ASD, AHH, AI, AJ, AR, AV, AW1, AW2 = range(3, 17)
+ADD_AFFINE = [('sqr', AZ1Z1, Z), ('mul', AU2, AX, AZ1Z1), ('mul', AS2, AY, Z), ('mul', AS2, AS2, AZ1Z1),
+              ('sub', AH, AU2, X), ('sub', ASD, AS2, Y),
+              ('sqr', AHH, AH), ('add', AI, AHH, AHH), ('add', AI, AI, AI), ('mul', AJ, AH, AI),
+              ('add', AR, ASD, ASD), ('mul', AV, X, AI),
+              ('sqr', AW1, AR), ('sub', AW1, AW1, AJ), ('add', AW2, AV, AV), ('sub', X, AW1, AW2),
+              ('sub', AW2, AV, X), ('mul', AW2, AR, AW2), ('mul', AW1, Y, AJ), ('add', AW1, AW1, AW1),
+              ('sub', Y, AW2, AW1),
+              ('add', AW1, Z, AH), ('sqr', AW1, AW1), ('sub', AW1, AW1, AZ1Z1), ('sub', Z, AW1, AHH)]
+assert (AH, ASD) == (8, 9)
 
 
 CLOBBER = ['rax', 'rbx', 'rcx', 'rdx', 'r8', 'r9', 'r10', 'r11']
@@ -174,8 +247,31 @@ LOADS = {'p256Mul': ['let al = a.l', 'let bl = b.l'], 'p256Sqr': ['let al = a.l'
 
 HEAD = '// generated by scripts/p256_asm.py: edit that, not this file\nmodule nist\n'
 
+def point_func(name, doc, slots, ops):
+    regs = ['rax', 'rbx', 'rcx', 'rdx'] + T
+    return '\n'.join([
+        doc,
+        f'func {name}(s mut [{4 * slots}]u64) {{',
+        f'    asm(mut s: "rdi", ' + ', '.join(f'clobber "{r}"' for r in regs) + ') {',
+        *['        ' + l for l in program(ops)],
+        '    }',
+        '}',
+        ''])
+
+
 amd64 = '\n'.join([
     HEAD,
+    '// p256PointAsm: the point routines below are asm (nist.hk\'s p256F uses them).',
+    'let p256PointAsm = true',
+    '',
+    point_func('p256AddAsm', '// p256AddAsm is jacAdd\'s formula on s[0:12] (P1, the result) and s[12:24]\n'
+               '// (P2): no exception checks; H is left in s[48:52], S2 - S1 in s[52:56].', 20, ADD),
+    point_func('p256AddAffineAsm', '// p256AddAffineAsm is jacAddAffine\'s formula on s[0:12] (P1, the result)\n'
+               '// and s[12:20] (x2, y2): no exception checks; H is left in s[32:36], S2 - Y1\n'
+               '// in s[36:40].', 17, ADD_AFFINE),
+    point_func('p256DoubleAsm', '// p256DoubleAsm doubles the Jacobian point in s[0:12] (X, Y, Z, Montgomery\n'
+               '// form) in place (dbl-2001-b; s[12:44] is room), the field operations\n'
+               '// one after another in one asm block: no calls, no copies.', 11, DOUBLE),
     func('p256Mul', '// p256Mul is a·b·2⁻²⁵⁶ mod P-256\'s prime (Montgomery form; a, b < p).',
          'a Elem, b Elem', ['in al: "rsi"', 'in bl: "rdi"'], product_rows() + reduce_and_finish()),
     func('p256Sqr', '// p256Sqr is p256Mul(a, a), with the cross products once.',
@@ -196,6 +292,18 @@ arm64 = '\n'.join([
     '// p256Mul is a·b·2⁻²⁵⁶ mod P-256\'s prime: the Honk code (asm on amd64).',
     'func p256Mul(a Elem, b Elem) Elem {',
     '    return p256MulGo(a, b)',
+    '}',
+    '',
+    '// p256PointAsm: no point routines in asm here (p256F uses the generic ones).',
+    'let p256PointAsm = false',
+    '',
+    'func p256DoubleAsm(s mut [44]u64) {',
+    '}',
+    '',
+    'func p256AddAsm(s mut [80]u64) {',
+    '}',
+    '',
+    'func p256AddAffineAsm(s mut [68]u64) {',
     '}',
     '',
     '// p256Add is a + b mod P-256\'s prime: the Honk code (asm on amd64).',

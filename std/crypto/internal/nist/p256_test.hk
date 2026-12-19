@@ -202,6 +202,127 @@ func TestP256BaseMult(t mut testing.T) {
     }
 }
 
+// p256F's Double (p256DoubleAsm) agrees with jacDouble over Field on a
+// chain of doublings from G and from points with Z ≠ 1, and keeps the
+// identity.
+func TestP256Double(t mut testing.T) {
+    let c = P256()
+    let pf = p256F{}
+    let g = c.Generator()
+    let mut p = jac{ x: g.x, y: g.y, z: c.f.one }
+    for i in 0..300 {
+        let want = jacDouble(c.f, p)
+        let got = pf.Double(p)
+        if got != want {
+            t.Errorf("doubling %v: got %v, want %v", i, got.x.l, want.x.l)
+            return
+        }
+        p = want
+        if i % 7 == 3 {
+            p = jacAddAffine(c.f, p, g.x, g.y)
+        }
+    }
+    let zero Elem
+    let inf = jac{ x: c.f.one, y: c.f.one, z: zero }
+    if pf.Double(inf) != inf {
+        t.Errorf("the identity doubled is not the identity")
+    }
+}
+
+// p256F's JacAdd and JacAddAffine (asm on amd64) agree with jacAdd and
+// jacAddAffine over Field as points (x/z², y/z³) on Jacobian points with
+// Z ≠ 1, and on P = Q, P = -Q and the identity on either side.
+func TestP256AddAsm(t mut testing.T) {
+    let c = P256()
+    let f = c.f
+    let pf = p256F{}
+    let g = c.Generator()
+    let zero Elem
+    let inf = jac{ x: f.one, y: f.one, z: zero }
+    let mut ps []jac
+    let mut p = jac{ x: g.x, y: g.y, z: f.one }
+    for _ in 0..30 {
+        append(mut ps, p)
+        p = jacAddAffine(f, jacDouble(f, p), g.x, g.y)
+    }
+    for i in 0..len(ps) {
+        let a = ps[i]
+        let b = ps[(i * 7 + 3) % len(ps)]
+        let na = jac{ x: a.x, y: f.Sub(zero, a.y), z: a.z }
+        let pairs = [][2]jac{[2]jac{a, b}, [2]jac{a, a}, [2]jac{a, na}, [2]jac{inf, b}, [2]jac{a, inf}}
+        for pr in pairs {
+            if !sameJac(f, pf.JacAdd(pr[0], pr[1]), jacAdd(f, pr[0], pr[1])) {
+                t.Errorf("JacAdd differs on pair %v", i)
+                return
+            }
+        }
+        // b in affine form, and a + a, a - a in affine form
+        let bx, by, _ = c.Affine(Point{ x: f.Mul(b.x, b.z), y: b.y, z: f.Mul(f.Square(b.z), b.z) })
+        let ax, ay, _ = c.Affine(Point{ x: f.Mul(a.x, a.z), y: a.y, z: f.Mul(f.Square(a.z), a.z) })
+        let cases = [][2]Elem{[2]Elem{bx, by}, [2]Elem{ax, ay}, [2]Elem{ax, f.Sub(zero, ay)}}
+        for q in cases {
+            for base in []jac{a, inf} {
+                if !sameJac(f, pf.JacAddAffine(base, q[0], q[1]), jacAddAffine(f, base, q[0], q[1])) {
+                    t.Errorf("JacAddAffine differs on %v", i)
+                    return
+                }
+            }
+        }
+    }
+}
+
+// sameJac is whether two Jacobian points are the same point.
+func sameJac(f Field, a jac, b jac) bool {
+    if f.IsZero(a.z) == 1 || f.IsZero(b.z) == 1 {
+        return f.IsZero(a.z) == f.IsZero(b.z)
+    }
+    let az2 = f.Square(a.z)
+    let bz2 = f.Square(b.z)
+    return f.Mul(a.x, bz2) == f.Mul(b.x, az2) && f.Mul(f.Mul(a.y, bz2), b.z) == f.Mul(f.Mul(b.y, az2), a.z)
+}
+
+// CheckPublic accepts r = x(u1·G + u2·q) mod n and refuses r + 1, on both
+// curves, q with Z = 1 (parsed) and Z ≠ 1, compared with ScalarMultPublic.
+func TestCheckPublic(t mut testing.T) {
+    let mut st = u64(0x2545f4914f6cdd1d)
+    for c in []Curve{P256(), P384()} {
+        let ord = c.Order()
+        let size = ord.Size()
+        for i in 0..40 {
+            let mut u1 = make([]u8, size)
+            let mut u2 = make([]u8, size)
+            for j in 0..size {
+                st = wrapAdd(wrapMul(st, 6364136223846793005), 1442695040888963407)
+                u1[j] = u8(st >> 56)
+                u2[j] = u8((st >> 48) & 255)
+            }
+            u1[0] &= 0x7f
+            u2[0] &= 0x7f
+            let mut q = c.ScalarBaseMult(u2)
+            if i % 2 == 0 {
+                // the same point with Z = 1, as PointFromBytes gives it
+                let b, _ = c.Bytes(q)
+                q, _ = c.PointFromBytes(b)
+            }
+            let x, ok = c.ScalarMultPublic(u1, q, u2)
+            if !ok {
+                continue
+            }
+            let r = ord.FromBytesReduce(c.Field().Bytes(x))
+            let rb = ord.Bytes(r)
+            if !c.CheckPublic(u1, q, u2, rb) {
+                t.Errorf("%v case %v: the right r refused", c.Name(), i)
+                return
+            }
+            let bad = ord.Bytes(ord.Add(r, ord.One()))
+            if c.CheckPublic(u1, q, u2, bad) {
+                t.Errorf("%v case %v: r + 1 accepted", c.Name(), i)
+                return
+            }
+        }
+    }
+}
+
 // ScalarMultPublic agrees with the constant-time ScalarBaseMult +
 // ScalarMult + Add on random scalars and points and on the cases that
 // meet the formulas' branches: zero scalars, q = ±G, u1·G = ±u2·q (an

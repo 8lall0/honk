@@ -184,12 +184,7 @@ func Verify(pub PublicKey, hash []u8, rb []u8, sb []u8) bool {
     let u1 = ord.Mul(e, w)
     let u2 = ord.Mul(r, w)
     // every input is public: the variable-time double multiplication
-    let x, notInf = c.ScalarMultPublic(ord.Bytes(u1), q, ord.Bytes(u2))
-    if !notInf {
-        return false
-    }
-    let v = ord.FromBytesReduce(c.Field().Bytes(x))
-    return ord.Equal(v, r) == 1
+    return c.CheckPublic(ord.Bytes(u1), q, ord.Bytes(u2), rf)
 }
 
 // derInt is b as a DER INTEGER (minimal, positive).

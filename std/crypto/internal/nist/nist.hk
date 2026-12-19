@@ -1795,6 +1795,9 @@ interface fieldOps {
     Square(a Elem) Elem
     IsZero(a Elem) u32
     One() Elem
+    Double(p jac) jac
+    JacAdd(p jac, q jac) jac
+    JacAddAffine(p jac, x2 Elem, y2 Elem) jac
 }
 
 struct p256F {}
@@ -1821,6 +1824,93 @@ func (f p256F) IsZero(a Elem) u32 {
 
 func (f p256F) One() Elem {
     return p256Curve.f.one
+}
+
+// putElem and getElem move a field element in and out of slot k of a
+// point routine's scratch array.
+func putElem(s mut []u64, k i64, a Elem) {
+    for i in 0..4 {
+        s[4 * k + i] = a.l[i]
+    }
+}
+
+func getElem(s []u64, k i64) Elem {
+    let mut a Elem
+    for i in 0..4 {
+        a.l[i] = s[4 * k + i]
+    }
+    return a
+}
+
+// Double is jacDouble, by p256DoubleAsm where p256PointAsm (amd64: the
+// field operations in one asm block, no calls or copies).
+func (f p256F) Double(p jac) jac {
+    if !p256PointAsm {
+        return jacDouble(f, p)
+    }
+    if f.IsZero(p.z) == 1 {
+        return p
+    }
+    let mut s [44]u64
+    putElem(mut s[:], 0, p.x)
+    putElem(mut s[:], 1, p.y)
+    putElem(mut s[:], 2, p.z)
+    p256DoubleAsm(mut s)
+    return jac{ x: getElem(s[:], 0), y: getElem(s[:], 1), z: getElem(s[:], 2) }
+}
+
+// JacAdd is jacAdd, by p256AddAsm where p256PointAsm; the identities and P
+// = ±Q (H = 0 afterwards) go to jacAdd.
+func (f p256F) JacAdd(p jac, q jac) jac {
+    if !p256PointAsm || f.IsZero(p.z) == 1 || f.IsZero(q.z) == 1 {
+        return jacAdd(f, p, q)
+    }
+    let mut s [80]u64
+    putElem(mut s[:], 0, p.x)
+    putElem(mut s[:], 1, p.y)
+    putElem(mut s[:], 2, p.z)
+    putElem(mut s[:], 3, q.x)
+    putElem(mut s[:], 4, q.y)
+    putElem(mut s[:], 5, q.z)
+    p256AddAsm(mut s)
+    if f.IsZero(getElem(s[:], 12)) == 1 {
+        return jacAdd(f, p, q)
+    }
+    return jac{ x: getElem(s[:], 0), y: getElem(s[:], 1), z: getElem(s[:], 2) }
+}
+
+// JacAddAffine is jacAddAffine, by p256AddAffineAsm where p256PointAsm;
+// the identity and P = ±(x2, y2) (H = 0 afterwards) go to jacAddAffine.
+func (f p256F) JacAddAffine(p jac, x2 Elem, y2 Elem) jac {
+    if !p256PointAsm || f.IsZero(p.z) == 1 {
+        return jacAddAffine(f, p, x2, y2)
+    }
+    let mut s [68]u64
+    putElem(mut s[:], 0, p.x)
+    putElem(mut s[:], 1, p.y)
+    putElem(mut s[:], 2, p.z)
+    putElem(mut s[:], 3, x2)
+    putElem(mut s[:], 4, y2)
+    p256AddAffineAsm(mut s)
+    if f.IsZero(getElem(s[:], 8)) == 1 {
+        return jacAddAffine(f, p, x2, y2)
+    }
+    return jac{ x: getElem(s[:], 0), y: getElem(s[:], 1), z: getElem(s[:], 2) }
+}
+
+// Double is jacDouble.
+func (f Field) Double(p jac) jac {
+    return jacDouble(f, p)
+}
+
+// JacAdd is jacAdd.
+func (f Field) JacAdd(p jac, q jac) jac {
+    return jacAdd(f, p, q)
+}
+
+// JacAddAffine is jacAddAffine.
+func (f Field) JacAddAffine(p jac, x2 Elem, y2 Elem) jac {
+    return jacAddAffine(f, p, x2, y2)
 }
 
 // jac is a point in Jacobian coordinates (x = X/Z², y = Y/Z³), Montgomery
@@ -1968,19 +2058,57 @@ func wnaf(k []u8) []i64 {
 // chain of Jacobian doublings, width-5 NAF digits of both scalars, the
 // odd multiples of G from the generator tables): never pass it secrets.
 func (c Curve) ScalarMultPublic(u1 []u8, q Point, u2 []u8) (Elem, bool) {
-    let qx, qy, qok = c.Affine(q)
-    let mut acc jac
-    if c.f.p256 {
-        acc = strauss(p256F{}, c.f.n, u1, qx, qy, qok, u2)
-    } else {
-        acc = strauss(c.f, c.f.n, u1, qx, qy, qok, u2)
-    }
+    let acc = c.multPublic(u1, q, u2)
     let zero Elem
     if c.f.IsZero(acc.z) == 1 {
         return zero, false
     }
     let zi = c.f.Invert(acc.z)
     return c.f.Mul(acc.x, c.f.Square(zi)), true
+}
+
+// CheckPublic is whether the x coordinate of u1·G + u2·q (variable time,
+// as ScalarMultPublic) is r mod the order (r: big-endian, below the order,
+// ElemSize bytes): ECDSA's verify. No inversion: x = X/Z² is r or r + n
+// (when below p), so X = r·Z² or (r + n)·Z².
+func (c Curve) CheckPublic(u1 []u8, q Point, u2 []u8, r []u8) bool {
+    let f = c.f
+    let acc = c.multPublic(u1, q, u2)
+    if f.IsZero(acc.z) == 1 || len(r) != f.size {
+        return false
+    }
+    let zz = f.Square(acc.z)
+    let mut x Elem
+    for i in 0..f.size {
+        let bit = (f.size - 1 - i) * 8
+        x.l[bit / 64] |= u64(r[i]) << u64(bit % 64)
+    }
+    if f.less(x, f.p) && f.Equal(acc.x, f.Mul(f.ToMont(x), zz)) == 1 {
+        return true
+    }
+    // r + n, if it is below p
+    let mut carry = u64(0)
+    for i in 0..f.n {
+        let sum, k = bits.Add64(x.l[i], c.order.p.l[i], carry)
+        x.l[i] = sum
+        carry = k
+    }
+    return carry == 0 && f.less(x, f.p) && f.Equal(acc.x, f.Mul(f.ToMont(x), zz)) == 1
+}
+
+// multPublic is u1·G + u2·q in Jacobian coordinates (strauss); q's affine
+// form needs no inversion when its Z is 1 (a parsed key).
+func (c Curve) multPublic(u1 []u8, q Point, u2 []u8) jac {
+    let mut qx = q.x
+    let mut qy = q.y
+    let mut qok = true
+    if c.f.Equal(q.z, c.f.one) != 1 {
+        qx, qy, qok = c.Affine(q)
+    }
+    if c.f.p256 {
+        return strauss(p256F{}, c.f.n, u1, qx, qy, qok, u2)
+    }
+    return strauss(c.f, c.f.n, u1, qx, qy, qok, u2)
 }
 
 // strauss is u1·G + u2·(qx, qy) (the identity when !qok) for
@@ -1994,9 +2122,9 @@ func strauss[F fieldOps](f F, n i64, u1 []u8, qx Elem, qy Elem, qok bool, u2 []u
     if !qok {
         tq[0].z = zero
     }
-    let q2 = jacDouble(f, tq[0])
+    let q2 = f.Double(tq[0])
     for i in 1..8 {
-        tq[i] = jacAdd(f, tq[i - 1], q2)
+        tq[i] = f.JacAdd(tq[i - 1], q2)
     }
     let da = wnaf(u1)
     let db = wnaf(u2)
@@ -2006,13 +2134,13 @@ func strauss[F fieldOps](f F, n i64, u1 []u8, qx Elem, qy Elem, qok bool, u2 []u
     }
     let mut acc = jac{ x: f.One(), y: f.One(), z: zero }
     for let mut i = top - 1; i >= 0; i-- {
-        acc = jacDouble(f, acc)
+        acc = f.Double(acc)
         if i < len(db) && db[i] != 0 {
             let mut t = tq[abs(db[i]) / 2]
             if db[i] < 0 {
                 t.y = f.Sub(zero, t.y)
             }
-            acc = jacAdd(f, acc, t)
+            acc = f.JacAdd(acc, t)
         }
         if i < len(da) && da[i] != 0 {
             // window 0 of the generator tables: j·G, j = 1..15
@@ -2031,7 +2159,7 @@ func strauss[F fieldOps](f F, n i64, u1 []u8, qx Elem, qy Elem, qok bool, u2 []u
             if da[i] < 0 {
                 gy = f.Sub(zero, gy)
             }
-            acc = jacAddAffine(f, acc, gx, gy)
+            acc = f.JacAddAffine(acc, gx, gy)
         }
     }
     return acc
