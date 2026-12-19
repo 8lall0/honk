@@ -2,6 +2,7 @@
 // Go's crypto/sha512.
 module sha512
 
+import "crypto/internal/cpu"
 import "hash"
 
 let Size = 64
@@ -42,6 +43,7 @@ struct Digest {
     nx   i64
     len  u64
     size i64
+    vec  bool // AVX2 and BMI2: blockVec
 }
 
 func newDigest(size i64) Digest {
@@ -82,6 +84,7 @@ func (d mut Digest) Reset() {
     }
     d.nx = 0
     d.len = 0
+    d.vec = cpu.AVX2() && cpu.BMI2()
 }
 
 func (d Digest) Size() i64 {
@@ -94,6 +97,23 @@ func (d Digest) BlockSize() i64 {
 
 func rotr(x u64, n u64) u64 {
     return (x >> n) | (x << (64 - n))
+}
+
+// blocks hashes the 128-byte blocks of p[from:to] into h (vec: blockVec).
+func blocks(vec bool, h mut [8]u64, p []u8, from i64, to i64) {
+    if vec {
+        blockVec(mut h, p, from, to)
+    } else {
+        block(mut h, p, from, to)
+    }
+}
+
+// round is one SHA-512 round: d += t1, h = t1 + t2 (kw is k[i] + w[i]).
+func round(d mut u64, h mut u64, a u64, b u64, c u64, e u64, f u64, g u64, kw u64) {
+    let t1 = wrapAdd(wrapAdd(h, rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)), wrapAdd(((f ^ g) & e) ^ g, kw))
+    let t2 = wrapAdd(rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39), ((a ^ b) & (b ^ c)) ^ b)
+    d = wrapAdd(d, t1)
+    h = wrapAdd(t1, t2)
 }
 
 // block hashes the 128-byte blocks of p[from:to] into h.
@@ -123,17 +143,16 @@ func block(h mut [8]u64, p []u8, from i64, to i64) {
         let mut f = h[5]
         let mut g = h[6]
         let mut hh = h[7]
-        for i in 0..80 {
-            let t1 = wrapAdd(wrapAdd(wrapAdd(hh, rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)), wrapAdd((e & f) ^ ((^e) & g), k[i])), w[i])
-            let t2 = wrapAdd(rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39), (a & b) ^ (a & c) ^ (b & c))
-            hh = g
-            g = f
-            f = e
-            e = wrapAdd(d, t1)
-            d = c
-            c = b
-            b = a
-            a = wrapAdd(t1, t2)
+        // eight rounds per pass, the variables' roles rotating (no moves)
+        for let mut i = 0; i < 80; i += 8 {
+            round(mut d, mut hh, a, b, c, e, f, g, wrapAdd(k[i + 0], w[i + 0]))
+            round(mut c, mut g, hh, a, b, d, e, f, wrapAdd(k[i + 1], w[i + 1]))
+            round(mut b, mut f, g, hh, a, c, d, e, wrapAdd(k[i + 2], w[i + 2]))
+            round(mut a, mut e, f, g, hh, b, c, d, wrapAdd(k[i + 3], w[i + 3]))
+            round(mut hh, mut d, e, f, g, a, b, c, wrapAdd(k[i + 4], w[i + 4]))
+            round(mut g, mut c, d, e, f, hh, a, b, wrapAdd(k[i + 5], w[i + 5]))
+            round(mut f, mut b, c, d, e, g, hh, a, wrapAdd(k[i + 6], w[i + 6]))
+            round(mut e, mut a, b, c, d, f, g, hh, wrapAdd(k[i + 7], w[i + 7]))
         }
         h[0] = wrapAdd(h[0], a)
         h[1] = wrapAdd(h[1], b)
@@ -157,13 +176,13 @@ func (d mut Digest) Write(p []u8) (i64, error) {
             at++
         }
         if d.nx == 128 {
-            block(mut d.h, d.x[:], 0, 128)
+            blocks(d.vec, mut d.h, d.x[:], 0, 128)
             d.nx = 0
         }
     }
     let full = at + (len(p) - at) / 128 * 128
     if full > at {
-        block(mut d.h, p, at, full)
+        blocks(d.vec, mut d.h, p, at, full)
         at = full
     }
     for at < len(p) {

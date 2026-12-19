@@ -63,3 +63,16 @@ func AVX2() bool {
     let _, b, _, _ = cpuid(7, 0)
     return b & (u32(1) << 5) != 0
 }
+
+// BMI2 reports BMI2 (rorx, andn...).
+func BMI2() bool {
+    if generic() {
+        return false
+    }
+    let max, _, _, _ = cpuid(0, 0)
+    if max < 7 {
+        return false
+    }
+    let _, b, _, _ = cpuid(7, 0)
+    return b & (u32(1) << 8) != 0
+}

@@ -1,0 +1,40 @@
+module sha512
+
+import "encoding/hex"
+import "testing"
+
+// blockVec (AVX2 + BMI2 asm on amd64, when the CPU has them) agrees with
+// the Honk block on every length up to 1100 bytes, in one Write and split
+// in two, and the known answers hold.
+func TestBlockVec(t mut testing.T) {
+    let mut data []u8
+    let mut s = u64(0x9e3779b97f4a7c15)
+    for _ in 0..1100 {
+        s ^= s << 13
+        s ^= s >> 7
+        s ^= s << 17
+        append(mut data, u8(s & 255))
+    }
+    for n in 0..1100 {
+        let mut a = newDigest(Size)
+        let mut b = newDigest(Size)
+        a.vec = false
+        let _, _ = a.Write(data[0:n])
+        let _, _ = b.Write(data[0:n / 3])
+        let _, _ = b.Write(data[n / 3:n])
+        let ha = a.finish()
+        let hb = b.finish()
+        if ha != hb {
+            t.Errorf("length %v: vec %v, Honk %v", n, hex.EncodeToString(hb[0:64]), hex.EncodeToString(ha[0:64]))
+            return
+        }
+    }
+    let abc = Sum512([]u8("abc"))
+    if hex.EncodeToString(abc[0:64]) != "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f" {
+        t.Errorf("abc: %v", hex.EncodeToString(abc[0:64]))
+    }
+    let long = Sum512([]u8("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
+    if hex.EncodeToString(long[0:64]) != "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909" {
+        t.Errorf("two blocks: %v", hex.EncodeToString(long[0:64]))
+    }
+}
