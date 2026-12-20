@@ -4383,10 +4383,12 @@ define private void @honk_sched_init() {
   call void @honk_mx_init(ptr %mmx)
   store ptr %g, ptr @honk_main_g
   store ptr %g, ptr @honk_cur
-  call void @honk_busy(ptr %g, i1 true)
   %ev = call ptr @getenv(ptr @.s.maxrunenv)
   %lim = call i64 @honk_parse_ns(ptr %ev)
   store i64 %lim, ptr @honk_max_run
+  ; after the limit is known: before it, busy stores 1, not the time (the
+  ; watchdog then saw main running since the clock's epoch)
+  call void @honk_busy(ptr %g, i1 true)
   ; HONK_STRESS set: preempt after 100 us, not 10 ms (more interleavings)
   %sv = call ptr @getenv(ptr @.stressenv)
   %stress = icmp ne ptr %sv, null
