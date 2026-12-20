@@ -295,8 +295,39 @@ done:
   ret %str %r3
 }
 
+; appends t to the string at sp: inlined where there is room in an
+; unshared buffer (a constant t becomes stores), else the call below
+define private void @honk_str_append(ptr %sp, %str %t) alwaysinline {
+entry:
+  %tp = extractvalue %str %t, 0
+  %tn = extractvalue %str %t, 1
+  %old = load %str, ptr %sp
+  %p = extractvalue %str %old, 0
+  %n = extractvalue %str %old, 1
+  %c = extractvalue %str %old, 2
+  %need = add i64 %n, %tn
+  %fits = icmp ule i64 %need, %c
+  %counted = icmp sgt i64 %c, 0
+  %try = and i1 %fits, %counted
+  br i1 %try, label %uniq, label %slow
+uniq:
+  %hp = getelementptr i8, ptr %p, i64 -16
+  %cnt = load atomic i64, ptr %hp acquire, align 8
+  %one = icmp eq i64 %cnt, 1
+  br i1 %one, label %copy, label %slow
+copy:
+  %dst = getelementptr i8, ptr %p, i64 %n
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %tp, i64 %tn, i1 false)
+  %lenp = getelementptr i8, ptr %sp, i64 8
+  store i64 %need, ptr %lenp
+  ret void
+slow:
+  call void @honk_str_append_slow(ptr %sp, %str %t)
+  ret void
+}
+
 ; appends t to the string at sp, growing (or first copying a static) buffer
-define private void @honk_str_append(ptr %sp, %str %t) noinline {
+define private void @honk_str_append_slow(ptr %sp, %str %t) noinline {
 entry:
   %tp = extractvalue %str %t, 0
   %tn = extractvalue %str %t, 1
