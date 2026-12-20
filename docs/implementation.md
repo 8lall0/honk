@@ -596,6 +596,19 @@ tree; Marshal/MarshalIndent = Go's encoder (HTML-safe escapes,
 U+2028/9, floatEncoder via `json.Float`). `examples/json_port` holds
 Go 1.27's output for 60 texts (embedded cases.txt).
 
+**Unmarshal from the text** (2026-12-20, bench/json: 100k records, 19
+MB): the text is checked first (the parser with `check` set builds
+nothing; Go's checkValid does the same), then `decodeText` fills the
+value straight from it: bool, numbers, strings, slices, maps, boxes and
+structs; Value, Number, RawMessage, Unmarshaler/TextUnmarshaler, any,
+enums, fixed arrays, []u8 and `,string` fields parse just their value
+into a tree for the old `decodeValue`. Keys are views of the text; the
+error path (`pathElem`) is offsets into it, made into text only for an
+error; a tag equal to the key skips parseTag. Unmarshal 1200 (tree,
+parseTag per field) -> 223 -> 155 ms, Go 213-225; Marshal 710 -> 85
+(Go 97, with the inlined string append). The runtime's `string(b)`
+checks 8 ASCII bytes at a time.
+
 ## encoding/xml performance
 
 **encoding/xml performance** (2026-12-13, user's call: Go's is slow,

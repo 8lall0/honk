@@ -14,8 +14,48 @@ struct decState {
     err       error
     useNumber bool
     disallow  bool
-    top       string   // the top-level struct type's name
-    path      []string // JSON keys and indexes below it
+    top       string     // the top-level struct type's name
+    path      []pathElem // JSON keys and indexes below it
+    text      string     // the text being decoded (keys in path point into it)
+}
+
+// pathElem is a key, s[a:b] (s "": d.text[a:b], no copy), or an index
+// a (b < 0): made into text only for an error.
+struct pathElem {
+    s string
+    a i64
+    b i64
+}
+
+func (d mut decState) pushKey(s string, a i64, b i64) {
+    append(mut d.path, pathElem{ s: s, a: a, b: b })
+}
+
+func (d mut decState) pushIndex(i i64) {
+    append(mut d.path, pathElem{ a: i, b: -1 })
+}
+
+func (d mut decState) pop() {
+    truncate(mut d.path, len(d.path) - 1)
+}
+
+// pathText is the path as Go writes it: keys and indexes joined by dots.
+func (d decState) pathText() string {
+    let mut out = ""
+    for i in 0..len(d.path) {
+        if i > 0 {
+            out += "."
+        }
+        let e = d.path[i]
+        if e.b < 0 {
+            out += str(e.a)
+        } else if e.s == "" {
+            out += d.text[e.a:e.b]
+        } else {
+            out += e.s[e.a:e.b]
+        }
+    }
+    return out
 }
 
 // Unmarshal parses data and stores the result in v, as Go's: JSON
@@ -31,10 +71,15 @@ struct decState {
 // UnmarshalJSON method read themselves. A value of the wrong kind is
 // skipped and reported (the first such error), the rest is decoded.
 // Enums read what Marshal writes: "Variant" or {"Variant": payload}.
+//
+// The text is checked first (syntax errors before anything is stored, as
+// Go's), then decoded straight from the text, without building a Value.
 func Unmarshal[T any](data []u8, v mut T) error {
-    let tree, ?err = Parse(validUTF8(data))
-    let mut d decState
-    let ?ferr = decodeValue(tree, mut v, mut d, false)
+    let text = validUTF8(data)
+    let ?err = checkText(text)
+    let mut p parser
+    let mut d = decState{ text: text }
+    let ?ferr = decodeText(text, mut p, mut v, mut d)
     return clone(d.err)
 }
 
@@ -67,7 +112,7 @@ func (d mut decState) typeError(what string, tname string) {
         return
     }
     if d.top != "" {
-        d.err = error("json: cannot unmarshal " + what + " into Go struct field " + d.top + "." + strings.Join(d.path, ".") + " of type " + tname)
+        d.err = error("json: cannot unmarshal " + what + " into Go struct field " + d.top + "." + d.pathText() + " of type " + tname)
     } else {
         d.err = error("json: cannot unmarshal " + what + " into Go value of type " + tname)
     }
@@ -76,7 +121,7 @@ func (d mut decState) typeError(what string, tname string) {
 // fatal is an error that stops decoding, with the place it happened.
 func (d decState) fatal(what string, tname string, cause error) error {
     if d.top != "" {
-        return error("json: cannot unmarshal " + what + " into Go struct field " + d.top + "." + strings.Join(d.path, ".") + " of type " + tname + ": " + str(cause))
+        return error("json: cannot unmarshal " + what + " into Go struct field " + d.top + "." + d.pathText() + " of type " + tname + ": " + str(cause))
     }
     return error("json: cannot unmarshal " + what + " into Go value of type " + tname + ": " + str(cause))
 }
@@ -199,9 +244,9 @@ func decodeValue[T any](val Value, v mut T, d mut decState, quoted bool) error {
                 let mut out []E
                 for i in 0..len(vs) {
                     let mut x E
-                    append(mut d.path, str(i))
+                    d.pushIndex(i)
                     let err = decodeValue(vs[i], mut x, mut d, false)
-                    truncate(mut d.path, len(d.path) - 1)
+                    d.pop()
                     append(mut out, x)
                     if err != error.No {
                         v = out
@@ -220,9 +265,9 @@ func decodeValue[T any](val Value, v mut T, d mut decState, quoted bool) error {
             if val is Array(vs) {
                 for i in 0..N {
                     if i < len(vs) {
-                        append(mut d.path, str(i))
+                        d.pushIndex(i)
                         let err = decodeValue(vs[i], mut v[i], mut d, false)
-                        truncate(mut d.path, len(d.path) - 1)
+                        d.pop()
                         let ?err2 = err
                     } else {
                         let z E
@@ -408,7 +453,7 @@ func decodeMap[K any, V any](val Value, m mut map[K]V, d mut decState) error {
     }
     if val is Object(ms) {
         for mem in ms {
-            append(mut d.path, clone(mem.Key))
+            d.pushKey(mem.Key, 0, len(mem.Key))
             let mut k K
             let ok = mapKey(mut d, mem.Key, mut k)
             if ok {
@@ -416,11 +461,11 @@ func decodeMap[K any, V any](val Value, m mut map[K]V, d mut decState) error {
                 let err = decodeValue(mem.Val, mut x, mut d, false)
                 m.set(k, x)
                 if err != error.No {
-                    truncate(mut d.path, len(d.path) - 1)
+                    d.pop()
                     return err
                 }
             }
-            truncate(mut d.path, len(d.path) - 1)
+            d.pop()
         }
         return error.No
     }
@@ -520,7 +565,7 @@ func decodeStruct[T any](val Value, v mut T, d mut decState) error {
     if val is Object(ms) {
         // the members read where they are (no copy of the object)
         for mem in ms {
-            append(mut d.path, clone(mem.Key))
+            d.pushKey(mem.Key, 0, len(mem.Key))
             let mut found = false
             let mut err error = error.No
             // the exact name first, then one equal ignoring case (as Go)
@@ -530,7 +575,7 @@ func decodeStruct[T any](val Value, v mut T, d mut decState) error {
                 }
                 found, err = decodeMember(mem, mut v, mut d, pass)
             }
-            truncate(mut d.path, len(d.path) - 1)
+            d.pop()
             if !found && d.disallow {
                 return error("json: unknown field " + strconv.Quote(mem.Key))
             }
@@ -584,9 +629,9 @@ func decodeEnum[T any](val Value, v mut T, d mut decState) error {
                         item = clone(vs[i])
                     }
                 }
-                append(mut d.path, str(i))
+                d.pushIndex(i)
                 let fe = decodeValue(item, mut f, mut d, false)
-                truncate(mut d.path, len(d.path) - 1)
+                d.pop()
                 if fe != error.No && err == error.No {
                     err = fe
                 }
@@ -600,4 +645,446 @@ func decodeEnum[T any](val Value, v mut T, d mut decState) error {
         return err
     }
     return error("json: unknown variant " + strconv.Quote(want) + " of " + reflect.TypeName(T))
+}
+
+// ---------- decoding from the text ----------
+
+// decodeText is decodeValue reading the value at p.i straight from s
+// (already checked: no syntax errors here), without building a tree; the
+// rarer targets parse just their value into a tree for decodeValue.
+func decodeText[T any](s string, p mut parser, v mut T, d mut decState) error {
+    p.ws(s)
+    let c = s[p.i]
+    match type T {
+        Value {
+            return decodeTree(s, mut p, mut v, mut d)
+        }
+        Number {
+            return decodeTree(s, mut p, mut v, mut d)
+        }
+        RawMessage {
+            return decodeTree(s, mut p, mut v, mut d)
+        }
+        implements Unmarshaler {
+            return decodeTree(s, mut p, mut v, mut d)
+        }
+        implements encoding.TextUnmarshaler {
+            return decodeTree(s, mut p, mut v, mut d)
+        }
+        bool {
+            if c == 't' || c == 'f' {
+                v = c == 't'
+                p.skip(s)
+            } else {
+                d.notFit(s, mut p, reflect.TypeName(T))
+            }
+        }
+        i64, i8, i16, i32, u8, u16, u32, u64, rune {
+            if c == '-' || isDigit(c) {
+                let start = p.i
+                p.i = numEnd(s, p.i)
+                let n = s[start:p.i]
+                if !setInt(mut v, n) {
+                    d.typeError("number " + n, reflect.TypeName(T))
+                }
+            } else {
+                d.notFit(s, mut p, reflect.TypeName(T))
+            }
+        }
+        f64 {
+            if c == '-' || isDigit(c) {
+                let start = p.i
+                p.i = numEnd(s, p.i)
+                let n = s[start:p.i]
+                let x, err = strconv.ParseFloat(n)
+                if err != error.No {
+                    d.typeError("number " + n, reflect.TypeName(T))
+                } else {
+                    v = x
+                }
+            } else {
+                d.notFit(s, mut p, reflect.TypeName(T))
+            }
+        }
+        f32 {
+            if c == '-' || isDigit(c) {
+                let start = p.i
+                p.i = numEnd(s, p.i)
+                let n = s[start:p.i]
+                let x, err = strconv.ParseFloat(n)
+                if err != error.No || math.Abs(x) > 3.4028234663852886e38 {
+                    d.typeError("number " + n, reflect.TypeName(T))
+                } else {
+                    v = f32(x)
+                }
+            } else {
+                d.notFit(s, mut p, reflect.TypeName(T))
+            }
+        }
+        string {
+            if c == '"' {
+                v = p.str(s)
+            } else {
+                d.notFit(s, mut p, reflect.TypeName(T))
+            }
+        }
+        []u8 {
+            return decodeTree(s, mut p, mut v, mut d)
+        }
+        []E {
+            if c == '[' {
+                let mut out []E
+                p.i++
+                p.ws(s)
+                if s[p.i] == ']' {
+                    p.i++
+                    v = out
+                    return error.No
+                }
+                for {
+                    let mut x E
+                    d.pushIndex(len(out))
+                    let err = decodeText(s, mut p, mut x, mut d)
+                    d.pop()
+                    append(mut out, x)
+                    if err != error.No {
+                        v = out
+                        return err
+                    }
+                    p.ws(s)
+                    p.i++ // ',' or ']'
+                    if s[p.i - 1] == ']' {
+                        break
+                    }
+                }
+                v = out
+            } else if c == 'n' {
+                p.skip(s)
+                let empty []E
+                v = empty
+            } else {
+                d.notFit(s, mut p, reflect.TypeName(T))
+            }
+        }
+        [N]E {
+            return decodeTree(s, mut p, mut v, mut d)
+        }
+        map[K]V {
+            return decodeMapText(s, mut p, mut v, mut d)
+        }
+        * E {
+            if c == 'n' {
+                p.skip(s)
+                let z *E
+                v = z
+                return error.No
+            }
+            return decodeText[E](s, mut p, mut v, mut d)
+        }
+        struct {
+            return decodeStructText(s, mut p, mut v, mut d)
+        }
+        enum {
+            return decodeTree(s, mut p, mut v, mut d)
+        }
+        any {
+            return decodeTree(s, mut p, mut v, mut d)
+        }
+        else {
+            return error("json: cannot unmarshal into Go value of type " + reflect.TypeName(T))
+        }
+    }
+    return error.No
+}
+
+// decodeTree parses the value at p.i into a tree and decodes that.
+func decodeTree[T any](s string, p mut parser, v mut T, d mut decState) error {
+    let val = p.value(s)
+    return decodeValue(val, mut v, mut d, false)
+}
+
+// notFit passes over a value that does not fit type tname: null leaves
+// the target as it is, anything else is reported.
+func (d mut decState) notFit(s string, p mut parser, tname string) {
+    let c = s[p.i]
+    if c != 'n' {
+        d.typeError(kindAt(c), tname)
+    }
+    p.skip(s)
+}
+
+// kindAt is kindOf for the value starting with c.
+func kindAt(c u8) string {
+    match c {
+        '{' {
+            return "object"
+        }
+        '[' {
+            return "array"
+        }
+        '"' {
+            return "string"
+        }
+        't', 'f' {
+            return "bool"
+        }
+        'n' {
+            return "null"
+        }
+        else {
+            return "number"
+        }
+    }
+}
+
+// numEnd is where the number starting at i ends (checked text).
+func numEnd(s string, i i64) i64 {
+    let mut j = i
+    for j < len(s) && (isDigit(s[j]) || s[j] == '-' || s[j] == '+' || s[j] == '.' || s[j] == 'e' || s[j] == 'E') {
+        j++
+    }
+    return j
+}
+
+// skip passes over the value at p.i (checked text).
+func (p mut parser) skip(s string) {
+    p.ws(s)
+    let c = s[p.i]
+    if c == '"' {
+        p.skipStr(s)
+        return
+    }
+    if c == '{' || c == '[' {
+        let mut depth = 0
+        for {
+            let b = s[p.i]
+            if b == '"' {
+                p.skipStr(s)
+                continue
+            }
+            p.i++
+            if b == '{' || b == '[' {
+                depth++
+            } else if b == '}' || b == ']' {
+                depth--
+                if depth == 0 {
+                    return
+                }
+            }
+        }
+    }
+    // a number or a literal
+    for p.i < len(s) && (s[p.i] >= 'a' && s[p.i] <= 'z' || isDigit(s[p.i]) || s[p.i] == '-' || s[p.i] == '+' || s[p.i] == '.' || s[p.i] == 'E') {
+        p.i++
+    }
+}
+
+// skipStr passes over the string literal at p.i.
+func (p mut parser) skipStr(s string) {
+    p.i++
+    for s[p.i] != '"' {
+        if s[p.i] == '\\' {
+            p.i++
+        }
+        p.i++
+    }
+    p.i++
+}
+
+func decodeMapText[K any, V any](s string, p mut parser, m mut map[K]V, d mut decState) error {
+    let c = s[p.i]
+    if c == 'n' {
+        p.skip(s)
+        let empty map[K]V
+        m = empty
+        return error.No
+    }
+    if c != '{' {
+        d.typeError(kindAt(c), "map[" + reflect.TypeName(K) + "]" + reflect.TypeName(V))
+        p.skip(s)
+        return error.No
+    }
+    p.i++
+    p.ws(s)
+    if s[p.i] == '}' {
+        p.i++
+        return error.No
+    }
+    for {
+        let ka, kb = p.keySpan(s)
+        let mut err error = error.No
+        if ka >= 0 {
+            err = decodeMapMember("", ka, kb, s, mut p, mut m, mut d)
+        } else {
+            let owned = p.str(s) // a key with escapes
+            err = decodeMapMember(owned, 0, len(owned), s, mut p, mut m, mut d)
+        }
+        if err != error.No {
+            return err
+        }
+        p.ws(s)
+        p.i++ // ',' or '}'
+        if s[p.i - 1] == '}' {
+            return error.No
+        }
+        p.ws(s)
+    }
+}
+
+func decodeStructText[T any](s string, p mut parser, v mut T, d mut decState) error {
+    let c = s[p.i]
+    if c != '{' {
+        d.notFit(s, mut p, reflect.TypeName(T))
+        return error.No
+    }
+    let topHere = d.top == ""
+    if topHere {
+        d.top = reflect.TypeName(T)
+    }
+    p.i++
+    p.ws(s)
+    if s[p.i] == '}' {
+        p.i++
+    } else {
+        for {
+            let ka, kb = p.keySpan(s)
+            let mut err error = error.No
+            if ka >= 0 {
+                err = decodeStructMember("", ka, kb, s, mut p, mut v, mut d)
+            } else {
+                let owned = p.str(s) // a key with escapes
+                err = decodeStructMember(owned, 0, len(owned), s, mut p, mut v, mut d)
+            }
+            if err != error.No {
+                return err
+            }
+            p.ws(s)
+            p.i++ // ',' or '}'
+            if s[p.i - 1] == '}' {
+                break
+            }
+            p.ws(s)
+        }
+    }
+    if topHere {
+        d.top = ""
+    }
+    return error.No
+}
+
+// keySpan passes over the key at p.i and returns where its text is, or
+// -1 (p.i unchanged) when it has escapes.
+func (p mut parser) keySpan(s string) (i64, i64) {
+    let mut j = p.i + 1
+    for s[j] != '"' {
+        if s[j] == '\\' {
+            return -1, -1
+        }
+        j++
+    }
+    let a = p.i + 1
+    p.i = j + 1
+    return a, j
+}
+
+// memberKey is kt[ka:kb], or s[ka:kb] when kt is "" (the key in the text).
+func memberKey(kt string, ka i64, kb i64, s string) &string from kt, s {
+    if kt == "" {
+        return s[ka:kb]
+    }
+    return kt[ka:kb]
+}
+
+// decodeMapMember decodes the member whose key is memberKey(kt, ka, kb, s) (the
+// value at p.i, after the colon) into m.
+func decodeMapMember[K any, V any](kt string, ka i64, kb i64, s string, p mut parser, m mut map[K]V, d mut decState) error {
+    let key = memberKey(kt, ka, kb, s)
+    p.ws(s)
+    p.i++ // ':'
+    d.pushKey(kt, ka, kb)
+    let mut k K
+    if mapKey(mut d, key, mut k) {
+        let mut x V
+        let err = decodeText(s, mut p, mut x, mut d)
+        m.set(k, x)
+        if err != error.No {
+            d.pop()
+            return err
+        }
+    } else {
+        p.skip(s)
+    }
+    d.pop()
+    return error.No
+}
+
+// decodeStructMember decodes the member whose key is memberKey(kt, ka, kb, s) into the
+// field of v it names (skipped when none does).
+func decodeStructMember[T any](kt string, ka i64, kb i64, s string, p mut parser, v mut T, d mut decState) error {
+    let key = memberKey(kt, ka, kb, s)
+    p.ws(s)
+    p.i++ // ':'
+    d.pushKey(kt, ka, kb)
+    let mut found = false
+    let mut err error = error.No
+    // the exact name first, then one equal ignoring case (as Go)
+    for pass in 0..2 {
+        if found {
+            break
+        }
+        found, err = decodeMemberText(key, s, mut p, mut v, mut d, pass)
+    }
+    d.pop()
+    if !found {
+        if d.disallow {
+            return error("json: unknown field " + strconv.Quote(key))
+        }
+        p.skip(s)
+    }
+    return err
+}
+
+// decodeMemberText is decodeMember for the value at p.i (read only when
+// a field matches key).
+func decodeMemberText[T any](key string, s string, p mut parser, v mut T, d mut decState, pass i64) (bool, error) {
+    for name, f in reflect.Fields(mut v, "json", "omitempty omitzero string") {
+        if reflect.Embedded(f) && reflect.Tag(f, "json") == "" && isStructType(f) {
+            continue
+        }
+        let tag = reflect.Tag(f, "json")
+        if pass == 0 && name != key && !strings.HasPrefix(tag, key) {
+            continue // its name (the field's, or the tag's first part) cannot be key
+        }
+        if pass == 0 && tag == key && key != "-" && validTagName(key) {
+            return true, decodeText(s, mut p, mut f, mut d) // a tag that is only the name: no options
+        }
+        let o = parseTag(tag, name)
+        if !o.skip && (pass == 0 && o.name == key || pass == 1 && strings.EqualFold(o.name, key)) {
+            if o.quoted && quotable(f) {
+                let val = p.value(s)
+                return true, decodeValue(val, mut f, mut d, true)
+            }
+            return true, decodeText(s, mut p, mut f, mut d)
+        }
+    }
+    for _, f in reflect.Fields(mut v, "json", "omitempty omitzero string") {
+        if reflect.Embedded(f) && reflect.Tag(f, "json") == "" {
+            let found, err = decodeEmbeddedText(key, s, mut p, mut f, mut d, pass)
+            if found {
+                return true, err
+            }
+        }
+    }
+    return false, error.No
+}
+
+func decodeEmbeddedText[F any](key string, s string, p mut parser, f mut F, d mut decState, pass i64) (bool, error) {
+    match type F {
+        struct {
+            return decodeMemberText(key, s, mut p, mut f, mut d, pass)
+        }
+        else {
+            return false, error.No
+        }
+    }
 }

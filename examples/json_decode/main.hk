@@ -1,0 +1,85 @@
+// json.Unmarshal decoding straight from the text: values, type errors
+// with their paths, syntax errors, and the targets that go through a tree
+// (RawMessage, any, fixed arrays, ,string fields).
+module main
+
+import "encoding/json"
+import "fmt"
+import "strings"
+
+struct D {
+    E bool `json:"e"`
+}
+
+struct Emb {
+    Emb   i64 `json:"emb"`
+    Inner i64 `json:"inner"`
+}
+
+struct T {
+    Emb
+    A    i64             `json:"a"`
+    B    string          `json:"b"`
+    C    []i64           `json:"c"`
+    D    D               `json:"d"`
+    F    f64             `json:"f"`
+    M    map[i64]string  `json:"m"`
+    Mi   map[string]i64  `json:"mi"`
+    Q    i64             `json:"q,string"`
+    Qb   bool            `json:"qb,string"`
+    P    *D              `json:"p"`
+    Pp   *D              `json:"pp"`
+    Raw  json.RawMessage `json:"raw"`
+    Any  any             `json:"any"`
+    S    string          `json:"s"`
+    Esc  string          `json:"b\n"`
+    Ts   []D             `json:"t"`
+    Arr  [2]i64          `json:"arr"`
+    U8   u8              `json:"u8"`
+    I8   i8              `json:"i8"`
+    F32  f32             `json:"f32"`
+    Dash i64             `json:"-"`
+    Dsh  i64             `json:"dash"`
+}
+
+let inputs = `{"a":1,"b":"x","c":[1,2,3],"d":{"e":true},"f":1.5}
+{"a":"oops","b":2,"c":[1,"x",3],"d":{"e":1}}
+{"a":1.5}
+{"a":99999999999999999999}
+{"c":null,"m":null,"p":null}
+{"A":7,"B":"case"}
+{"a":5,"b\n":"esc"}
+{ "a" : 1 , "c" : [ 1 , 2 ] , "d" : { } }
+{"m":{"1":"one","2":"two"},"mi":{"3":4,"x":5}}
+{"q":"12","qb":"true"}
+{"q":12}
+{"p":{"e":true},"pp":{"e":false}}
+{"raw":{"x":[1,2,{"y":null}]},"any":[1,"s",{"k":true},null]}
+{"emb":1,"inner":2}
+{"skip":{"deep":[1,[2,{"z":"\"q\""}]]},"a":3}
+{"c":[[1]],"d":"str"}
+{"a":1,}
+{"a":1
+[1,2]
+null
+{"s":"café 😀 \\ \/ \t"}
+{"a":1}x
+{"t":[{"e":true},{"e":"no"}]}
+{"arr":[1,2,3,4]}
+{"arr":[1]}
+{"u8":256,"i8":-129,"f32":1e39}
+{"b":null,"a":null}
+{"-":1,"dash":2}`
+
+func main() error {
+    for line in strings.Split(inputs, "\n") {
+        let mut t T
+        t.A = -1
+        let err = json.Unmarshal([]u8(line), mut t)
+        let out, _ = json.Marshal(t)
+        let text, _ = string(out)
+        fmt.Println(text)
+        fmt.Println("err:", err)
+    }
+    return error.No
+}

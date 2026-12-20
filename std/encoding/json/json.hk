@@ -1,6 +1,7 @@
 // Package json reads and writes JSON (RFC 8259) as Go's encoding/json
-// does, through a tree of values instead of reflection: Parse checks the
-// text as Go's decoder does (with its error messages) and builds a Value;
+// does, without runtime reflection: Unmarshal checks the text as Go's
+// decoder does (with its error messages), then fills the value straight
+// from the text; Parse builds a tree of values, a Value;
 // Marshal and MarshalIndent write one as Go's encoder would (escaping
 // <, > and & for HTML, the same float format). Objects keep their members
 // in order; numbers keep their text, so big integers are exact.
@@ -58,12 +59,26 @@ struct parser {
     i     i64
     depth i64
     err   string
+    check bool // only check the text: build nothing (Unmarshal, then decodeText)
 }
 
 // Parse reads the JSON text data: one value, with whitespace around.
 func Parse(data string) (Value, error) {
     let mut p parser
     let v = p.value(data)
+    let ?err = p.finish(data)
+    return v, error.No
+}
+
+// checkText is Parse's checking without the tree.
+func checkText(data string) error {
+    let mut p = parser{ check: true }
+    let _v = p.value(data)
+    return p.finish(data)
+}
+
+// finish checks that only whitespace follows the top-level value.
+func (p mut parser) finish(data string) error {
     if p.err == "" {
         p.ws(data)
         if p.i < len(data) {
@@ -71,9 +86,9 @@ func Parse(data string) (Value, error) {
         }
     }
     if p.err != "" {
-        return Null, error(p.err)
+        return error(p.err)
     }
-    return v, error.No
+    return error.No
 }
 
 // Valid reports whether data is one JSON value.
@@ -190,7 +205,9 @@ func (p mut parser) object(s string) Value {
         if p.err != "" {
             return Null
         }
-        append(mut ms, Member{ Key: key, Val: v })
+        if !p.check {
+            append(mut ms, Member{ Key: key, Val: v })
+        }
         p.ws(s)
         if p.i >= len(s) {
             p.eof()
@@ -230,7 +247,9 @@ func (p mut parser) array(s string) Value {
         if p.err != "" {
             return Null
         }
-        append(mut vs, v)
+        if !p.check {
+            append(mut vs, v)
+        }
         p.ws(s)
         if p.i >= len(s) {
             p.eof()
@@ -259,7 +278,9 @@ func (p mut parser) str(s string) string {
         j++
     }
     if j < len(s) && s[j] == '"' {
-        out = clone(s[p.i:j])
+        if !p.check {
+            out = clone(s[p.i:j])
+        }
         p.i = j + 1
         return out
     }
@@ -459,6 +480,9 @@ func (p mut parser) number(s string) Value {
         for p.i < len(s) && isDigit(s[p.i]) {
             p.i++
         }
+    }
+    if p.check {
+        return Null
     }
     return Num(clone(s[start:p.i]))
 }
