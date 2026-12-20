@@ -1004,6 +1004,8 @@ for t in open { fmt.Println(t.id, t.text) }
 
 A variable holding borrows is checked like a borrow: changing (or moving) what holds its targets, such as appending to `s.tasks`, makes it unusable; changing a target in place (`t.done = true` through a `&mut Task`) does not, and assigning the variable anew makes it borrow only the new targets. It cannot outlive what it borrows: appending a variable of an inner block (a range variable of a copy type is a copy) to an outer `[]&T` is an error. Moving a field out through a borrow is an error, and an interface value cannot hold borrows. A borrow has no zero value: a `&T` (or `[N]&T`) needs a value when declared, and `take` or `make` cannot leave zero ones.
 
+A read borrow of a string, `&string`, is a view of the string's bytes rather than a pointer to the variable holding it, so a slice expression `s[a:b]` can be borrowed as one: `strings.SplitRef(s, ",")` returns the parts of `s` as a `[]&string` without copying them. A `&string` reads like a string (comparisons, `+`, indexing, `match`, formatting); `str(p)` copies it into an owned string. Because it points at the bytes, any change to a string it borrows, even assigning that variable a new value or passing it `mut` to a function that writes it, makes the holder unusable.
+
 A function may return a value holding borrows (`func (s Store) Open() []&Task`), with the same sources as a `&T` result; a generic function instantiated with borrows (`first[V copy](xs []V) V` with `V = &Task`) borrows what its arguments holding borrows do.
 
 #### Borrowing structs

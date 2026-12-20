@@ -1,0 +1,44 @@
+module main
+
+import "fmt"
+import "slices"
+import "strings"
+
+// longest is the longest of the parts (a borrow of what parts borrow).
+func longest(parts []&string) &string from parts {
+    let mut best = 0
+    for i in 0..len(parts) {
+        if len(parts[i]) > len(parts[best]) {
+            best = i
+        }
+    }
+    return parts[best]
+}
+
+func main() {
+    let csv = strings.Repeat("x", 2) + ",pear,,fig,banana"
+    let parts = strings.SplitRef(csv, ",")
+    fmt.Println(len(parts), str(parts))
+    fmt.Println(longest(parts), parts[1] == "pear", parts[2] == "", parts[3] < parts[4])
+    fmt.Println(str(strings.SplitNRef(csv, ",", 3)), str(strings.SplitRef("héé", "")))
+    let mut sorted = strings.FieldsRef("  the quick\tbrown \n fox  ")
+    slices.SortFunc(mut sorted, func(a &string, b &string) i64 {
+        return strings.Compare(a, b)
+    })
+    for f in sorted {
+        fmt.Printf("%s|", f)
+    }
+    fmt.Println()
+    let text = "one\ntwo\n\nthree"
+    for i, l in strings.LinesRef(text) {
+        fmt.Printf("%d %q\n", i, l)
+    }
+    // a piece kept past the string: copied with str
+    let mut kept []string
+    for p in parts {
+        if len(p) > 3 {
+            append(mut kept, str(p))
+        }
+    }
+    fmt.Println(kept)
+}

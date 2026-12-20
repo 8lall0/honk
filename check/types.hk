@@ -251,6 +251,22 @@ func (ts mut Types) rcOf(elem i64) i64 {
     return ts.add(fmt.Sprintf("r%v", elem), TypeInfo{ Kind: KRc, Elem: elem })
 }
 
+// isStrView reports whether t is a read borrow of a string: a string view
+// value (its bytes, cap -1), not a pointer to a place, so a view s[a:b]
+// can be one.
+func (ts Types) isStrView(t i64) bool {
+    return ts.list[t].Kind == KBorrow && !ts.list[t].Mut && ts.u(ts.list[t].Elem) == TString
+}
+
+// strRead is the type a value of type t is read as by operators: a
+// &string is the string (its value is a view of it), anything else itself.
+func (ts Types) strRead(t i64) i64 {
+    if ts.isStrView(t) {
+        return ts.list[t].Elem
+    }
+    return t
+}
+
 func (ts mut Types) borrowOf(elem i64, m bool) i64 {
     if m {
         return ts.add(fmt.Sprintf("B%v", elem), TypeInfo{ Kind: KBorrow, Elem: elem, Mut: true })

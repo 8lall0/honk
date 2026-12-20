@@ -512,6 +512,10 @@ header in an alloca, bounds by `@honk_view_check` /
 `@honk_str_view_check` (char boundaries); string views have cap -1
 (cap 0 = static literal, whose clone is shallow), slice views cap 0;
 never dropped. The formatter keeps `xs[1:3]` unspaced (`viewCol`).
+A `&string` value is such a view too (2026-12-20, decisions "`&string`
+is a view"): llType `%str`, taken by `strViewAt` (load, cap -1), read in
+place by `derefStep` (the slot is the string), a borrowing call's result
+spilled by `borrowSlot` where a place is needed.
 Mutable views (views.hk): `f(mut xs[a:b])` only if f's param never
 grows: the checker records direct growth (append/truncate/take,
 assignment, whole mut borrow, mut capture, natives except

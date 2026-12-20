@@ -125,6 +125,21 @@ func main() {
         panic("splitseq1M: wrong total")
     }
 
+    // strings1M with the parts as borrowed views (one allocation for the
+    // slice, none per part; Go's Split already shares the bytes)
+    t = time.Now()
+    let mut b2 = strings.Builder{}
+    for i in 0..1000000 {
+        b2.WriteString(strconv.Itoa(i))
+        b2.WriteString(",")
+    }
+    let bs2 = b2.String()
+    let refs = strings.SplitRef(bs2, ",")
+    report("splitref1M", ms(time.Since(t)), "ms", "lower")
+    if len(refs) != 1000001 || refs[999999] != "999999" {
+        panic("splitref1M: wrong parts")
+    }
+
     t = time.Now()
     let nodes = trees()
     report("trees", ms(time.Since(t)), "ms", "lower")

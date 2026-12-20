@@ -428,6 +428,14 @@ func (g mut Gen) textFn(t i64) string {
         g.text(mut h, "func")
     } else if k == KNamed {
         g.namedText(mut h, t)
+    } else if k == KBorrow {
+        // as what it points to (a string view: the slot holds the string)
+        let mut q = "%p"
+        if !g.c.ts.isStrView(t) {
+            q = h.t()
+            h.line(sp("%s = load ptr, ptr %%p", q))
+        }
+        g.child(mut h, q, g.c.ts.elem(t))
     }
     h.line("ret void")
     h.put("}\n\n")

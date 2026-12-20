@@ -1,0 +1,25 @@
+// expect: refs holds borrows of part of t.name, which was changed at 23:16 (the change may have dropped what they point to)
+module main
+
+import "fmt"
+
+struct T { name string; n i64 }
+
+func bump(t mut T) {
+    t.n++
+}
+
+func rename(t mut T) {
+    t.name = "other"
+}
+
+// a call that writes the string invalidates views of it; one that writes
+// another field does not
+func main() {
+    let mut t = T{ name: "apple", n: 1 }
+    let mut refs []&string
+    append(mut refs, t.name)
+    bump(mut t)
+    rename(mut t)
+    fmt.Println(refs[0])
+}

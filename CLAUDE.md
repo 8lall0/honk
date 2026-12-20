@@ -195,7 +195,11 @@ made or changed, write its full entry there and its summary here.
   `&T`, a slot of the caller's block for `&mut T`). Stage 3: `[]&T` and
   `&T` locals/parameters, used like `*T` (fields, methods, read args),
   generic code over them (`slices.SortFunc` with `func(a &Task, b &Task)`);
-  holders carry value locks (own.hk `valLocks`). Stage 4: borrowing
+  holders carry value locks (own.hk `valLocks`). **`&string` is a
+  view** (2026-12-20): a read `&string` is the string's bytes (cap -1),
+  so `s[a:b]` can be one; any change to the string invalidates it;
+  `strings.SplitRef/SplitNRef/FieldsRef/LinesRef` return `[]&string
+  from s`; `str(p)` copies. Stage 4: borrowing
   structs (a `&` field) and generic types over borrows (`Stack[&Task]`);
   `from c.words` through a `&` field borrows what it borrows. Stage L:
   L2a/L2b done (Lean judges borrowed results); L2c-1/2 (holders in the
@@ -414,6 +418,13 @@ private state. The checker never holds the AST: every method takes
     borrowing call's result, and a borrowing call whose source is another
     borrowing call's result.
   - fmt: no %p, %[n].
+  - `&string` views: a returned `[]&T` is judged by what it holds so far,
+    so an early `return parts` of the still-empty slice is refused as a
+    local escaping (std's SplitNRef returns once, at the end); `clone(p)`
+    and `string(p)` of a `&string` are refused (`str(p)` copies); a
+    `[]&string` cannot be printed through `fmt.Println` (interface values
+    hold no borrows; `str(parts)` works); `&T` of other copy types is not
+    read by operators (`==`, `+` on a `&i64`).
   - CPU profiler: Linux only; process-wide ITIMER_PROF (a SIGPROF on a
     thread blocked in epoll_wait/poll/nanosleep returns EINTR, which the
     runtime does not retry); frames without DWARF (libc, runtime helpers)

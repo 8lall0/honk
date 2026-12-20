@@ -1,0 +1,15 @@
+// expect: refs holds borrows of part of words[0], which was changed at 13:5 (the change may have dropped what they point to)
+module main
+
+import "fmt"
+
+// a &string is a view of the string's bytes: assigning the string, even in
+// place, may free them
+func main() {
+    let mut words = []string{"apple", "fig"}
+    let mut refs []&string
+    words[0] = "pear"
+    append(mut refs, words[0])
+    words[0] = "plum"
+    fmt.Println(refs[0])
+}

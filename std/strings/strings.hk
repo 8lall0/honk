@@ -378,6 +378,85 @@ func Fields(s string) []string {
     return parts
 }
 
+// SplitRef is Split returning views of s instead of copies: one
+// allocation for the whole result, none per part. The parts borrow s: they
+// are usable while s is unchanged (str(p) copies one to keep).
+func SplitRef(s string, sep string) []&string from s {
+    return SplitNRef(s, sep, -1)
+}
+
+// SplitNRef is SplitN returning views of s (see SplitRef).
+func SplitNRef(s string, sep string, n i64) []&string from s {
+    // one return, after the appends (shortcut: own.hk judges a returned
+    // []&T by what it holds so far, so an early return of the empty slice
+    // reads as a local escaping)
+    let mut parts []&string
+    if n == 0 {
+    } else if len(sep) == 0 {
+        for let mut i = 0; i < len(s); {
+            let _, size = decode_rune(s, i)
+            if n > 0 && len(parts) == n - 1 {
+                append(mut parts, s[i:len(s)])
+                break
+            }
+            append(mut parts, s[i:i + size])
+            i += size
+        }
+    } else {
+        let mut start = 0
+        for n < 0 || len(parts) < n - 1 {
+            let k = index(s[start:len(s)], sep)
+            if k < 0 {
+                break
+            }
+            append(mut parts, s[start:start + k])
+            start += k + len(sep)
+        }
+        append(mut parts, s[start:len(s)])
+    }
+    return parts
+}
+
+// FieldsRef is Fields returning views of s (see SplitRef).
+func FieldsRef(s string) []&string from s {
+    let mut parts []&string
+    let mut start = -1
+    for let mut i = 0; i < len(s); {
+        let r, size = decode_rune(s, i)
+        if unicode.IsSpace(r) {
+            if start >= 0 {
+                append(mut parts, s[start:i])
+                start = -1
+            }
+        } else if start < 0 {
+            start = i
+        }
+        i += size
+    }
+    if start >= 0 {
+        append(mut parts, s[start:len(s)])
+    }
+    return parts
+}
+
+// LinesRef is the lines Lines iterates over, as views of s in a slice (see
+// SplitRef): each with its "\n", the last without one when s does not end
+// in a newline.
+func LinesRef(s string) []&string from s {
+    let mut lines []&string
+    let mut start = 0
+    for i in 0..len(s) {
+        if s[i] == '\n' {
+            append(mut lines, s[start:i + 1])
+            start = i + 1
+        }
+    }
+    if start < len(s) {
+        append(mut lines, s[start:len(s)])
+    }
+    return lines
+}
+
 // SplitSeq is an iterator over the parts of s around sep, the parts Split
 // returns (sep "": the runes), as Go's SplitSeq: each part is a view of s,
 // nothing allocated for it (clone a part to keep it past the loop body).

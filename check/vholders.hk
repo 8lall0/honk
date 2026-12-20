@@ -136,7 +136,10 @@ func (c mut Checker) vflow(h i64, e syntax.Expr, pos syntax.Pos) {
             }
             return
         }
-        c.vholdPlace(h, e, "", pos)
+        let pl = c.placeOf(e)
+        if pl.isPlace && pl.root >= 0 && !pl.constant {
+            c.vholdThrough(h, pl.root, c.takenPath(e, pl), pos)
+        }
         return
     }
     match e {

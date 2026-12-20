@@ -272,7 +272,8 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
         }
     }
     let pl = c.placeOf(v)
-    if !pl.isPlace || pl.constant || pl.stringByte || pl.view {
+    // a view of a string can be a &string (a view value itself)
+    if !pl.isPlace || pl.constant || pl.stringByte || pl.view && !c.ts.isStrView(rt) {
         c.errorf(exprPos(v), fmt.Sprintf("%v cannot be returned as a borrow (&%v): only a variable, field or element of a borrowed parameter can", exprString(v), c.ts.str(elem)))
         return
     }
@@ -638,12 +639,24 @@ func (g Gen) borrowCall(call syntax.CallExpr) bool {
     return len(ci.Results) == 1 && g.c.ts.kind(ci.Results[0]) == KBorrow
 }
 
+// borrowSlot is the address of what a borrowed result v (of type bt)
+// points to: v itself, or for a string view a slot holding it.
+func (g mut Gen) borrowSlot(v string, bt i64, pos syntax.Pos) string {
+    if g.c.ts.isStrView(bt) {
+        return g.spill(v, TString, false, pos)
+    }
+    return v
+}
+
 // borrowAddr is the address returned for a borrowed result: the place e
 // names (a variable, field or element of a source, or what a borrowing call
 // returns).
 func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr, rt i64) string {
     if g.c.info.AbsentRets.has(exprId(e)) {
         // return _: not found
+        if g.c.ts.isStrView(rt) {
+            return "zeroinitializer" // an empty string
+        }
         if g.c.info.AbsentSlots.has(g.fd) {
             return "%absent" // the caller's zeroed slot
         }
@@ -657,6 +670,9 @@ func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr, rt i64) string {
     if !ok {
         g.errorf(exprPos(e), sp("returning %s as a borrow", exprString(e)))
         return "null"
+    }
+    if g.c.ts.isStrView(rt) {
+        return g.strViewAt(a)
     }
     return a
 }
@@ -901,7 +917,7 @@ func (c Checker) origins(e syntax.Expr) []OLock {
         }
         let pl = c.placeOf(e)
         if pl.isPlace && pl.root >= 0 {
-            return c.resolveAll(pl.root, insidePath(pl), mut ch)
+            return c.resolveAll(pl.root, c.takenPath(e, pl), mut ch)
         }
         return out
     }
@@ -960,6 +976,18 @@ func (c Checker) origins(e syntax.Expr) []OLock {
 // which): it overlaps everything below, and a holder of it is invalidated
 // by any overlapping change (pathsOverlap, ochangeSub).
 let inside = ".?"
+
+// takenPath is the path of place pl taken as a borrow at e: marked inside
+// when opaque, or when the borrow is a string view (&string), which points
+// at the string's bytes, not its place: any change to the string, even an
+// assignment in place, may free them.
+func (c Checker) takenPath(e syntax.Expr, pl PlaceInfo) string {
+    let bt, _ = c.info.TakeBorrows.get(exprId(e))
+    if !pl.opaque && c.ts.isStrView(bt) {
+        return pl.path + inside
+    }
+    return insidePath(pl)
+}
 
 // insidePath is pl's path, marked inside when pl is opaque.
 func insidePath(pl PlaceInfo) string {
@@ -1095,7 +1123,7 @@ func (c mut Checker) borrowValue(e syntax.Expr, t i64, want i64, ctx string) i64
         return want
     }
     let pl = c.placeOf(e)
-    if !pl.isPlace || pl.constant || pl.stringByte || pl.view {
+    if !pl.isPlace || pl.constant || pl.stringByte || pl.view && !c.ts.isStrView(want) {
         c.errorf(exprPos(e), fmt.Sprintf("%v cannot be borrowed as %v in %v: only a variable, field or element can", exprString(e), c.ts.str(want), ctx))
         return want
     }

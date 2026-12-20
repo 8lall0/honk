@@ -857,6 +857,29 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   borrow_move_through, borrow_store_into_param, borrow_in_interface_value,
   borrow_aliased_elements, borrow_outlives_block, borrow_zero_value,
   borrow_result_of_local; examples/borrow_generic.
+- **`&string` is a view** (2026-12-20, user's call: borrowed string
+  pieces as Rust's `Vec<&str>`, beside Go's owned Split). A read borrow of
+  a string (`&string`, or of a defined type over string; `ts.isStrView`)
+  is the string's `{ptr, len, -1}`, a string view, not a pointer: taken
+  from a place it is the place's value with cap -1 (gexpr `strViewAt`), so
+  a view `s[a:b]` can be one too (`borrowValue`, a `&string` result).
+  `&mut string` stays a pointer. Reading through it is the value itself
+  (`derefStep`; a borrowing call's result is spilled where a place is
+  needed, `borrowSlot`); "not found" is the empty string. Operators read
+  it as a string (`ts.strRead`: ==, <, +, indexing, match), fmt verbs and
+  `str` format what any borrow points to (textFn's KBorrow case, also for
+  `&T` elements of slices and structs); `str(p)` copies one into an owned
+  string (no implicit `&string` to `string` in owned positions, like
+  every `&T`). The one ownership rule: a view points at the bytes, not
+  the place, so any change of a string it borrows, even an assignment in
+  place or a `mut` argument writing it, invalidates the holder: the value
+  lock's path is marked inside (`takenPath`, `.?`), in own.hk and in
+  verify.hk's hold events, which Verify.lean already kills on any
+  overlapping change (no Lean change). std/strings: `SplitRef`,
+  `SplitNRef`, `FieldsRef`, `LinesRef` return `[]&string from s` (one
+  allocation for the slice): bench/runtime splitref1M 39 ms (Go's Split
+  50, Honk's owned Split 54). examples/strings_ref; errors
+  borrow_string_reassigned, borrow_string_mut_arg.
 - **Borrowing structs** (stage 4, 2026-12-02): a struct or enum with a
   field holding borrows (`words &[]Word`, a `[]&T`, another borrowing
   struct) holds borrows (`holdsB` follows fields and variants), with no

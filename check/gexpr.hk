@@ -18,6 +18,9 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, i64, bool) {
             g.errorf(exprPos(e), sp("borrowing %s", exprString(e)))
             return "null", bt, false
         }
+        if g.c.ts.isStrView(bt) {
+            return g.strViewAt(a), bt, false
+        }
         return a, bt, false
     }
     let lv, isLit = g.c.litVal(e)
@@ -152,7 +155,7 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, i64, bool) {
                 let sig, _ = g.c.info.Sigs.get(inst)
                 return g.fnValue(inst, sig), sig, false
             }
-            if g.c.ts.u(g.c.typeOf(x.X)) == TString && !x.Slice {
+            if g.c.ts.u(g.c.ts.strRead(g.c.typeOf(x.X))) == TString && !x.Slice {
                 return g.stringByte(p, x), TU8, false
             }
         }
@@ -464,7 +467,7 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, i64, bool) {
         syntax.ECall(call) {
             if g.borrowCall(call) {
                 let v, ts = g.call(p, call)
-                return v, g.c.ts.elem(ts[0]), true
+                return g.borrowSlot(v, ts[0], call.Pos), g.c.ts.elem(ts[0]), true
             }
             let a, t, _ = g.entryPlace(p, call)
             return a, t, true
@@ -623,12 +626,25 @@ func (g mut Gen) subjectRead(p load.Program, e syntax.Expr) (string, i64) {
 // derefStep is the address a *T or &T stored at addr points to (a box is
 // allocated if it was never used; a borrow is just loaded).
 func (g mut Gen) derefStep(addr string, t i64, pos syntax.Pos) string {
+    if g.c.ts.isStrView(t) {
+        return addr // the slot holds the string (a view) itself
+    }
     if g.c.ts.kind(t) == KBorrow {
         let q = g.newTmp()
         g.emit(sp("%s = load ptr, ptr %s", q, addr))
         return q
     }
     return g.derefBox(addr, g.c.ts.elem(t), pos)
+}
+
+// strViewAt is a view of the string at addr: its bytes and length, cap -1
+// (no count taken, never dropped).
+func (g mut Gen) strViewAt(addr string) string {
+    let v = g.newTmp()
+    let w = g.newTmp()
+    g.emit(sp("%s = load %%str, ptr %s", v, addr))
+    g.emit(sp("%s = insertvalue %%str %s, i64 -1, 2", w, v))
+    return w
 }
 
 // zeroMax is the largest box element read through @honk_zero; a larger
@@ -875,7 +891,7 @@ func (g mut Gen) stringPlus(p load.Program, e syntax.BinaryExpr) string {
 // rune is "rune " + r (for s += ..., appended without a string)
 func (g mut Gen) plusParts(p load.Program, e syntax.Expr, runes bool, parts mut []string) {
     if e is syntax.EBinary(b) {
-        if b.Op == "+" && g.c.ts.u(g.c.typeOf(b.L)) == TString {
+        if b.Op == "+" && g.c.ts.u(g.c.ts.strRead(g.c.typeOf(b.L))) == TString {
             g.plusParts(p, b.L, runes, mut parts)
             g.plusParts(p, b.R, runes, mut parts)
             return
@@ -1030,7 +1046,7 @@ func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, i64) {
     if e.Op == "&&" || e.Op == "||" {
         return g.logical(p, e)
     }
-    let lt0 = g.c.typeOf(e.L)
+    let lt0 = g.c.ts.strRead(g.c.typeOf(e.L))
     if g.isAggr(lt0) {
         let la, _ = g.subject(p, e.L)
         let ra, _ = g.subject(p, e.R)
@@ -1050,13 +1066,13 @@ func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, i64) {
         g.emit(sp("%s = xor i1 %s, true", v, eq))
         return v, TBool
     }
-    if e.Op == "+" && g.c.ts.u(g.c.typeOf(e.L)) == TString {
+    if e.Op == "+" && g.c.ts.u(lt0) == TString {
         return g.stringPlus(p, e), TString
     }
     let l = g.value(p, e.L)
     let r = g.value(p, e.R)
-    let mut t = g.c.typeOf(e.L)
-    let rt = g.c.typeOf(e.R)
+    let mut t = lt0
+    let rt = g.c.ts.strRead(g.c.typeOf(e.R))
     if g.c.ts.isUntyped(t) {
         t = rt
     }

@@ -653,8 +653,8 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
     let v, t, owned = g.expr(p, x)
     let pos = exprPos(x)
     let s = g.newTmp()
-    if g.c.ts.u(t) == TString {
-        return v, owned
+    if g.c.ts.u(g.c.ts.strRead(t)) == TString {
+        return v, owned // (a &string's view is copied by str)
     } else if t == TError {
         if owned {
             g.spill(v, t, true, pos)
