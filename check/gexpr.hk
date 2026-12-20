@@ -13,11 +13,12 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, i64, bool) {
     if g.c.info.TakeBorrows.has(exprId(e)) {
         // a place where a &T is expected: its address
         let bt, _ = g.c.info.TakeBorrows.get(exprId(e))
-        let a, _, ok = g.place(p, e)
+        let mut a, _, ok = g.place(p, e)
         if !ok {
             g.errorf(exprPos(e), sp("borrowing %s", exprString(e)))
             return "null", bt, false
         }
+        a = g.boxBorrowAt(e, a, bt)
         if g.c.ts.isStrView(bt) {
             return g.strViewAt(a), bt, false
         }

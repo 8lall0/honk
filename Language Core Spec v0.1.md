@@ -1006,6 +1006,8 @@ A variable holding borrows is checked like a borrow: changing (or moving) what h
 
 A read borrow of a string, `&string`, is a view of the string's bytes rather than a pointer to the variable holding it, so a slice expression `s[a:b]` can be borrowed as one: `strings.SplitRef(s, ",")` returns the parts of `s` as a `[]&string` without copying them. A `&string` reads like a string (comparisons, `+`, indexing, `match`, formatting); `str(p)` copies it into an owned string. Because it points at the bytes, any change to a string it borrows, even assigning that variable a new value or passing it `mut` to a function that writes it, makes the holder unusable.
 
+A box (`*T`) can be borrowed where a `&T` or `&mut T` is expected: what the box holds is borrowed, without copying it (`func inner(e Expr) &Expr { if e is Neg(x) { return x } return e }`). A read borrow of a box's contents becomes unusable after any change to the box or anything inside it; a `&mut T` borrow of a never-used box allocates it.
+
 A function may return a value holding borrows (`func (s Store) Open() []&Task`), with the same sources as a `&T` result; a generic function instantiated with borrows (`first[V copy](xs []V) V` with `V = &Task`) borrows what its arguments holding borrows do.
 
 #### Borrowing structs

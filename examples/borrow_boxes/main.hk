@@ -1,0 +1,83 @@
+module main
+
+import "fmt"
+
+// A *T place can be borrowed as a &T (or &mut T): what the box holds.
+
+enum Expr {
+    Num(i64)
+    Neg(*Expr)
+    Add(*Expr, *Expr)
+}
+
+struct Leaf {
+    name  string
+    count i64
+}
+
+struct Node {
+    name string
+    left *Leaf
+}
+
+// inner returns what a Neg holds, or e itself (no copy of the subtree).
+func inner(e Expr) &Expr {
+    if e is Neg(x) {
+        return x
+    }
+    return e
+}
+
+// leaves collects borrows of the boxed operands, depth first.
+func leaves(e Expr, out mut []&Expr) {
+    if e is Add(a, b) {
+        leaves(a, mut out)
+        leaves(b, mut out)
+    } else if e is Neg(x) {
+        leaves(x, mut out)
+    } else {
+        append(mut out, e)
+    }
+}
+
+func eval(e Expr) i64 {
+    if e is Num(n) {
+        return n
+    } else if e is Neg(x) {
+        return -eval(x)
+    } else if e is Add(a, b) {
+        return eval(a) + eval(b)
+    }
+    return 0
+}
+
+func bump(n mut Leaf) {
+    n.count++
+}
+
+func main() {
+    let e = Add(new(Num(2)), new(Neg(new(Add(new(Num(3)), new(Num(4)))))))
+    let mut xs []&Expr
+    if e is Add(a, b) {
+        append(mut xs, a)
+        append(mut xs, inner(b))
+    }
+    for x in xs {
+        fmt.Println(str(x), eval(x))
+    }
+    let mut ls []&Expr
+    leaves(e, mut ls)
+    fmt.Println(len(ls), str(ls))
+
+    // a never-used box: a read borrow sees the zero value, a &mut one
+    // allocates it
+    let mut n = Node{ name: "root" }
+    let mut ref []&Leaf
+    append(mut ref, n.left)
+    fmt.Println(ref[0].name == "", ref[0].count)
+    let mut muts []&mut Leaf
+    append(mut muts, n.left)
+    muts[0].name = "left"
+    bump(mut muts[0])
+    fmt.Println(n.left.name, n.left.count)
+}

@@ -78,7 +78,7 @@ struct DCheck {
 }
 
 struct DArg {
-    x     syntax.Expr
+    x     &syntax.Expr // borrowed from the call
     root  i64
     segs  []string
     mut_  bool
@@ -104,13 +104,13 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
     if !c.distinctCandidates(call) {
         return // fewer than two borrowed places of one variable: nothing to tell apart
     }
-    let mut ci, _ = c.info.Calls.getClone(call.Id)
-    let mut xs []syntax.Expr
+    let ci, _ = c.info.Calls.get(call.Id)
+    let mut xs []&syntax.Expr // borrowed from the call: no copies
     let mut modes []i64
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
         let rf = recvFun(call.Fun)
         if rf is syntax.ESelector(sel) {
-            append(mut xs, unbox(clone(sel.X)))
+            append(mut xs, sel.X)
             append(mut modes, ci.Recv.Mode)
         }
     }
@@ -122,7 +122,7 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
         if i < len(ci.Params) {
             mode = ci.Params[i].Mode
         }
-        append(mut xs, clone(call.Args[i].X))
+        append(mut xs, call.Args[i].X)
         append(mut modes, mode)
     }
     for x in xs {
@@ -142,7 +142,7 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
         if modes[i] == syntax.ModeRead && c.isCopy(c.typeOf(xs[i])) {
             continue
         }
-        append(mut args, DArg{ x: clone(xs[i]), root: pl.root, segs: splitPath(pl.path), mut_: modes[i] == syntax.ModeMut, group: -1, at: -1 })
+        append(mut args, DArg{ x: xs[i], root: pl.root, segs: splitPath(pl.path), mut_: modes[i] == syntax.ModeMut, group: -1, at: -1 })
     }
     // union the pairs a check tells apart; a pair that no check can is
     // left to own.hk's error

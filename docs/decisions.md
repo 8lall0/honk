@@ -880,6 +880,25 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   allocation for the slice): bench/runtime splitref1M 39 ms (Go's Split
   50, Honk's owned Split 54). examples/strings_ref; errors
   borrow_string_reassigned, borrow_string_mut_arg.
+- **Borrows of what a box holds** (2026-12-20, user's call, from
+  profiling `honk check`: the checker copied boxed sub-expressions only to
+  list or return them). A place of type `*T` is accepted where a `&T` or
+  `&mut T` is expected (argument, element, borrowed result): the value
+  the box holds is borrowed, place `P.*` (`.*` as for fields through a
+  box, Verify.lean's `.deref`); one level (`**T` is not unwrapped
+  twice). `Info.BoxBorrows` marks the expression; the backend reads
+  through the box (`boxBorrowAt`: `derefBoxRead`, the shared zero block
+  for a never-used box, for a read borrow; `derefBox`, allocating, for
+  `&mut`). The rule: a read borrow of a box's contents ends on any change
+  to the box or inside it (a never-used box read as the shared zero is
+  allocated elsewhere by a later write): `takenPath` marks it inside
+  (`.?`), as `&string` views; a `&mut` one keeps the normal rules.
+  verify.hk's holds and `vretBorrow` write `P.*`; no Lean change. The
+  compiler uses it: `recvFun` returns `&syntax.Expr`, `SrcArg.X` is a
+  `&syntax.Expr`, `ocallFlows` and `distinctPlan` list `[]&syntax.Expr`
+  (with early exits): honk check of the compiler 5186M -> 4950M
+  instructions (-4.6%). examples/borrow_boxes; errors borrow_box_changed,
+  borrow_box_mut_readonly.
 - **Borrowing structs** (stage 4, 2026-12-02): a struct or enum with a
   field holding borrows (`words &[]Word`, a `[]&T`, another borrowing
   struct) holds borrows (`holdsB` follows fields and variants), with no

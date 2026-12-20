@@ -724,7 +724,11 @@ func (c mut Checker) vretBorrow(p load.Program, v syntax.Expr) {
         c.vslots.set(slot, true)
         c.vretPlace(c.vsym(slot), "", exprPos(v))
     }
-    c.vretPlace(c.vsym(pl.root), pl.path, exprPos(v))
+    let mut path = clone(pl.path)
+    if c.info.BoxBorrows.has(exprId(v)) {
+        append(mut path, ".*") // what the box holds
+    }
+    c.vretPlace(c.vsym(pl.root), path, exprPos(v))
 }
 
 // vretForward writes return f() for borrowed results: f's call, then a

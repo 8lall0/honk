@@ -199,7 +199,9 @@ made or changed, write its full entry there and its summary here.
   view** (2026-12-20): a read `&string` is the string's bytes (cap -1),
   so `s[a:b]` can be one; any change to the string invalidates it;
   `strings.SplitRef/SplitNRef/FieldsRef/LinesRef` return `[]&string
-  from s`; `str(p)` copies. Stage 4: borrowing
+  from s`; `str(p)` copies. **Box contents** (2026-12-20): a `*T` place
+  where a `&T`/`&mut T` is expected borrows what the box holds (`P.*`);
+  a read one ends on any change inside the box. Stage 4: borrowing
   structs (a `&` field) and generic types over borrows (`Stack[&Task]`);
   `from c.words` through a `&` field borrows what it borrows. Stage L:
   L2a/L2b done (Lean judges borrowed results); L2c-1/2 (holders in the

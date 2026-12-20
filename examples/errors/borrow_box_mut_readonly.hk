@@ -1,0 +1,19 @@
+// expect: n.left cannot be borrowed as &mut Leaf: it is not mutable here
+module main
+
+import "fmt"
+
+struct Leaf { name string; count i64 }
+
+struct Node { name string; left *Leaf }
+
+func grab(n Node) i64 {
+    let mut ms []&mut Leaf
+    append(mut ms, n.left)
+    return len(ms)
+}
+
+func main() {
+    let n = Node{ name: "root" }
+    fmt.Println(grab(n))
+}

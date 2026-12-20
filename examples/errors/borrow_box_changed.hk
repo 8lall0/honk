@@ -1,0 +1,18 @@
+// expect: refs holds borrows of part of n.left.*, which was changed at 16:5 (the change may have dropped what they point to)
+module main
+
+import "fmt"
+
+struct Leaf { name string; count i64 }
+
+struct Node { name string; left *Leaf }
+
+// a read borrow of what a box holds ends on any change inside the box: a
+// never-used box is read as a shared zero, and the write allocates it
+func main() {
+    let mut n = Node{ name: "root" }
+    let mut refs []&Leaf
+    append(mut refs, n.left)
+    n.left.count = 1
+    fmt.Println(refs[0].count)
+}

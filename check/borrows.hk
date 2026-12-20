@@ -255,8 +255,10 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
         c.info.Types.set(exprId(v), t0)
         return
     }
-    let t = c.valueOfType(v, t0, elem, "return")
-    if t == TInvalid {
+    let boxed = c.ts.kind(t0) == KPointer && c.ts.elem(t0) == elem // what the box holds
+    if boxed {
+        c.info.Types.set(exprId(v), t0)
+    } else if c.valueOfType(v, t0, elem, "return") == TInvalid {
         return
     }
     if v is syntax.ECall(call) {
@@ -280,13 +282,16 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
     if c.ts.list[rt].Mut && !pl.mutable {
         c.errorf(exprPos(v), fmt.Sprintf("%v cannot be returned as &mut %v: it is not mutable here", exprString(v), c.ts.str(elem)))
     }
+    if boxed {
+        c.info.BoxBorrows.set(exprId(v), true)
+    }
     c.info.RetBorrows.set(exprId(v), true)
 }
 
 // SrcArg is an argument a borrowed result borrows from: the argument (or
 // receiver) expression, and the fields followed from it (BorrowSrc.Path).
 struct SrcArg {
-    X    syntax.Expr
+    X    &syntax.Expr // borrowed from the call: no copy
     Path string
 }
 
@@ -306,13 +311,13 @@ func (c Checker) borrowCallOf(e syntax.Expr) (CallInfo, bool) {
 
 // srcArgs lists what the borrowed results of call (described by ci)
 // borrow: its source arguments, from the callee's Info.Sources.
-func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg {
+func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
     let mut out []SrcArg
     if ci.Kind == CallMapMethod {
         // m.get(k), m.entry(k): an entry of the map
         if call.Fun is syntax.ESelector(sel) {
             if c.ts.hasBorrow(ci.Results) {
-                append(mut out, SrcArg{ X: unbox(clone(sel.X)), Path: "[*]" })
+                append(mut out, SrcArg{ X: sel.X, Path: "[*]" })
             }
         }
         return out
@@ -326,14 +331,14 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg {
         if ci.HasRecv {
             if i == 0 {
                 if call.Fun is syntax.ESelector(sel) {
-                    append(mut out, SrcArg{ X: unbox(clone(sel.X)), Path: s.Path })
+                    append(mut out, SrcArg{ X: sel.X, Path: s.Path })
                 }
                 continue
             }
             i--
         }
         if i < len(call.Args) {
-            append(mut out, SrcArg{ X: clone(call.Args[i].X), Path: s.Path })
+            append(mut out, SrcArg{ X: call.Args[i].X, Path: s.Path })
         }
     }
     return out
@@ -341,17 +346,17 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg {
 
 // exprSrcArgs is srcArgs for an expression that is a borrowing call (of
 // one result, or several: return f()), else nothing.
-func (c Checker) exprSrcArgs(e syntax.Expr) []SrcArg {
+func (c Checker) exprSrcArgs(e syntax.Expr) []SrcArg from e {
+    let mut out []SrcArg
     if e is syntax.ECall(call) {
         if c.info.Calls.has(call.Id) {
-            let ci, _ = c.info.Calls.getClone(call.Id)
+            let ci, _ = c.info.Calls.get(call.Id)
             if c.ts.hasBorrow(ci.Results) {
-                return c.srcArgs(call, ci)
+                out = c.srcArgs(call, ci)
             }
         }
     }
-    let none []SrcArg
-    return none
+    return out // one return, after the assignment (see SplitNRef)
 }
 
 // olockCall starts the borrows of let x = f() (Info.CallLets): each name at
@@ -416,7 +421,11 @@ func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
             return // reported by the checker
         }
         let mut ch []i64
-        places = c.resolveAll(pl.root, pl.path, mut ch)
+        let mut path = clone(pl.path)
+        if c.info.BoxBorrows.has(exprId(v)) {
+            append(mut path, ".*") // what the box holds
+        }
+        places = c.resolveAll(pl.root, path, mut ch)
     }
     let slot = c.slotIn(v)
     if slot >= 0 {
@@ -639,6 +648,21 @@ func (g Gen) borrowCall(call syntax.CallExpr) bool {
     return len(ci.Results) == 1 && g.c.ts.kind(ci.Results[0]) == KBorrow
 }
 
+// boxBorrowAt is the address a borrow bt of e (at addr) points to: addr,
+// or for a box taken as a &T (Info.BoxBorrows) what the box holds: the
+// shared zero block if it was never used (a read borrow), allocated for
+// a &mut one.
+func (g mut Gen) boxBorrowAt(e syntax.Expr, addr string, bt i64) string {
+    if !g.c.info.BoxBorrows.has(exprId(e)) {
+        return addr
+    }
+    let elem = g.c.ts.elem(bt)
+    if g.c.ts.list[bt].Mut {
+        return g.derefBox(addr, elem, exprPos(e))
+    }
+    return g.derefBoxRead(addr, elem, exprPos(e))
+}
+
 // borrowSlot is the address of what a borrowed result v (of type bt)
 // points to: v itself, or for a string view a slot holding it.
 func (g mut Gen) borrowSlot(v string, bt i64, pos syntax.Pos) string {
@@ -666,11 +690,12 @@ func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr, rt i64) string {
         let v, _, _ = g.expr(p, e) // a borrow value: the address it holds
         return v
     }
-    let a, _, ok = g.place(p, e)
+    let mut a, _, ok = g.place(p, e)
     if !ok {
         g.errorf(exprPos(e), sp("returning %s as a borrow", exprString(e)))
         return "null"
     }
+    a = g.boxBorrowAt(e, a, rt)
     if g.c.ts.isStrView(rt) {
         return g.strViewAt(a)
     }
@@ -981,8 +1006,18 @@ let inside = ".?"
 // when opaque, or when the borrow is a string view (&string), which points
 // at the string's bytes, not its place: any change to the string, even an
 // assignment in place, may free them.
+// A read borrow of what a box holds (BoxBorrows) is marked inside too: a
+// never-used box is read as a shared zero block, and a write inside the
+// box later allocates it elsewhere.
 func (c Checker) takenPath(e syntax.Expr, pl PlaceInfo) string {
     let bt, _ = c.info.TakeBorrows.get(exprId(e))
+    if c.info.BoxBorrows.has(exprId(e)) {
+        let path = insidePath(pl) + ".*"
+        if c.ts.list[bt].Mut || pl.opaque {
+            return path
+        }
+        return path + inside
+    }
     if !pl.opaque && c.ts.isStrView(bt) {
         return pl.path + inside
     }
@@ -1118,7 +1153,8 @@ func (c mut Checker) borrowValue(e syntax.Expr, t i64, want i64, ctx string) i64
         }
         return want
     }
-    if t != elem {
+    let boxed = c.ts.kind(t) == KPointer && c.ts.elem(t) == elem // what the box holds
+    if t != elem && !boxed {
         c.errorf(exprPos(e), fmt.Sprintf("cannot use %v (%v) as %v in %v", exprString(e), c.ts.str(t), c.ts.str(want), ctx))
         return want
     }
@@ -1130,6 +1166,9 @@ func (c mut Checker) borrowValue(e syntax.Expr, t i64, want i64, ctx string) i64
     if wmut && !pl.mutable {
         c.errorf(exprPos(e), fmt.Sprintf("%v cannot be borrowed as %v: it is not mutable here", exprString(e), c.ts.str(want)))
         return want
+    }
+    if boxed {
+        c.info.BoxBorrows.set(exprId(e), true)
     }
     c.info.TakeBorrows.set(exprId(e), want)
     return want
@@ -1228,16 +1267,19 @@ func typeWritesBorrow(t syntax.TypeExpr) bool {
 // its other arguments borrow (or the arguments themselves), so the caller's
 // holder holds all of that afterwards (a superset: Stack[&T].Push).
 func (c mut Checker) ocallFlows(call syntax.CallExpr, ci CallInfo, st mut OState) {
-    let mut args []syntax.Expr
+    if !c.mutHolderArg(call, ci) {
+        return // no mut argument holds borrows: nothing flows
+    }
+    let mut args []&syntax.Expr // borrowed from the call: no copies
     let mut modes []i64
     if ci.HasRecv {
         if call.Fun is syntax.ESelector(sel) {
-            append(mut args, unbox(clone(sel.X)))
+            append(mut args, sel.X)
             append(mut modes, ci.Recv.Mode)
         }
     }
     for i in 0..len(call.Args) {
-        append(mut args, clone(call.Args[i].X))
+        append(mut args, call.Args[i].X)
         let mut m = call.Args[i].Mode
         if i < len(ci.Params) {
             m = ci.Params[i].Mode
@@ -1273,6 +1315,28 @@ func (c mut Checker) ocallFlows(call syntax.CallExpr, ci CallInfo, st mut OState
             }
         }
     }
+}
+
+// mutHolderArg reports whether a mut argument (or receiver) of call
+// holds borrows, the only case ocallFlows records anything for.
+func (c Checker) mutHolderArg(call syntax.CallExpr, ci CallInfo) bool {
+    if ci.HasRecv && ci.Recv.Mode == syntax.ModeMut {
+        if call.Fun is syntax.ESelector(sel) {
+            if c.ts.holdsBorrow(c.typeOf(sel.X)) {
+                return true
+            }
+        }
+    }
+    for i in 0..len(call.Args) {
+        let mut m = call.Args[i].Mode
+        if i < len(ci.Params) {
+            m = ci.Params[i].Mode
+        }
+        if m == syntax.ModeMut && c.ts.holdsBorrow(c.typeOf(call.Args[i].X)) {
+            return true
+        }
+    }
+    return false
 }
 
 // borrowContainers refuses a type holding borrows (a borrowing struct or
