@@ -354,6 +354,15 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         append(mut setup, "  call i32 @_setmode(i32 0, i32 32768)\n  call i32 @_setmode(i32 1, i32 32768)\n  call i32 @_setmode(i32 2, i32 32768)\n")
         append(mut setup, "  call void @honk_win_args()\n") // UTF-8 arguments
     }
+    if goos == "linux" {
+        // glibc keeps freed memory for reuse instead of handing it back
+        // and faulting it in again: blocks below 32 MB from the heap (not a
+        // mapping each, unmapped on free), up to 16 MB kept free at its top
+        // (M_MMAP_THRESHOLD -3, M_TRIM_THRESHOLD -1; Go's runtime keeps
+        // freed memory too): strings1M 60 -> 52 ms, peak memory level
+        append(mut setup, "  call i32 @mallopt(i32 -3, i32 33554432)\n  call i32 @mallopt(i32 -1, i32 16777216)\n")
+        append(mut out, "declare i32 @mallopt(i32, i32)\n")
+    }
     let mut end = ""
     if g.usesGo || g.schedUsed {
         append(mut setup, "  call void @honk_sched_init()\n")
