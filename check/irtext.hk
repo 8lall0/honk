@@ -1212,9 +1212,22 @@ entry:
   %n = extractvalue %slice %b, 1
   br label %loop
 loop:
-  %i = phi i64 [ 0, %entry ], [ %i1, %valid ]
+  %i = phi i64 [ 0, %entry ], [ %i1, %valid ], [ %i8, %ascii8 ]
   %more = icmp slt i64 %i, %n
-  br i1 %more, label %check, label %done
+  br i1 %more, label %word, label %done
+word:
+  ; 8 ASCII bytes at a time (no rune decoding)
+  %i8 = add i64 %i, 8
+  %room = icmp sle i64 %i8, %n
+  br i1 %room, label %load8, label %check
+load8:
+  %wp = getelementptr i8, ptr %p, i64 %i
+  %w = load i64, ptr %wp, align 1
+  %hib = and i64 %w, -9187201950435737472
+  %isascii = icmp eq i64 %hib, 0
+  br i1 %isascii, label %ascii8, label %check
+ascii8:
+  br label %loop
 check:
   %at = getelementptr i8, ptr %p, i64 %i
   %left = sub i64 %n, %i
