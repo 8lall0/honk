@@ -463,6 +463,9 @@ func decodeMember[T any](mem Member, v mut T, d mut decState, pass i64) (bool, e
         if reflect.Embedded(f) && reflect.Tag(f, "json") == "" && isStructType(f) {
             continue
         }
+        if pass == 0 && name != mem.Key && !strings.HasPrefix(reflect.Tag(f, "json"), mem.Key) {
+            continue // its name (the field's, or the tag's first part) cannot be mem.Key
+        }
         let o = parseTag(reflect.Tag(f, "json"), name)
         if !o.skip && (pass == 0 && o.name == mem.Key || pass == 1 && strings.EqualFold(o.name, mem.Key)) {
             return true, decodeValue(mem.Val, mut f, mut d, o.quoted && quotable(f))
@@ -506,10 +509,7 @@ func decodeStruct[T any](val Value, v mut T, d mut decState) error {
     if val is Null {
         return error.No
     }
-    let mut ms []Member
-    if val is Object(o) {
-        ms = clone(o)
-    } else {
+    if !(val is Object(_)) {
         d.typeError(kindOf(val), reflect.TypeName(T))
         return error.No
     }
@@ -517,23 +517,26 @@ func decodeStruct[T any](val Value, v mut T, d mut decState) error {
     if topHere {
         d.top = reflect.TypeName(T)
     }
-    for mem in ms {
-        append(mut d.path, clone(mem.Key))
-        let mut found = false
-        let mut err error = error.No
-        // the exact name first, then one equal ignoring case (as Go)
-        for pass in 0..2 {
-            if found {
-                break
+    if val is Object(ms) {
+        // the members read where they are (no copy of the object)
+        for mem in ms {
+            append(mut d.path, clone(mem.Key))
+            let mut found = false
+            let mut err error = error.No
+            // the exact name first, then one equal ignoring case (as Go)
+            for pass in 0..2 {
+                if found {
+                    break
+                }
+                found, err = decodeMember(mem, mut v, mut d, pass)
             }
-            found, err = decodeMember(mem, mut v, mut d, pass)
-        }
-        truncate(mut d.path, len(d.path) - 1)
-        if !found && d.disallow {
-            return error("json: unknown field " + strconv.Quote(mem.Key))
-        }
-        if err != error.No {
-            return err
+            truncate(mut d.path, len(d.path) - 1)
+            if !found && d.disallow {
+                return error("json: unknown field " + strconv.Quote(mem.Key))
+            }
+            if err != error.No {
+                return err
+            }
         }
     }
     if topHere {

@@ -1,0 +1,64 @@
+// The Go twin of bench/json/main.hk.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+type Address struct {
+	Street string `json:"street"`
+	City   string `json:"city"`
+	Zip    string `json:"zip"`
+}
+
+type User struct {
+	ID      int64    `json:"id"`
+	Name    string   `json:"name"`
+	Email   string   `json:"email"`
+	Active  bool     `json:"active"`
+	Score   float64  `json:"score"`
+	Tags    []string `json:"tags"`
+	Address Address  `json:"address"`
+}
+
+func report(name string, v float64, unit string, better string) {
+	fmt.Println(name, strconv.FormatFloat(v, 'f', 1, 64), unit, better)
+}
+
+func ms(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000.0
+}
+
+func main() {
+	var users []User
+	for i := 0; i < 100000; i++ {
+		s := strconv.Itoa(i)
+		users = append(users, User{ID: int64(i), Name: "user " + s, Email: "u" + s + "@example.com", Active: i%3 == 0,
+			Score: float64(i) * 1.5, Tags: []string{"a", "b" + s, "c"}, Address: Address{Street: s + " Main St", City: "Springfield", Zip: "0" + s}})
+	}
+	enc, dec := 1e18, 1e18
+	for k := 0; k < 3; k++ {
+		t := time.Now()
+		data, err := json.Marshal(users)
+		if err != nil {
+			panic(err)
+		}
+		enc = min(enc, ms(time.Since(t)))
+		t = time.Now()
+		var back []User
+		if err := json.Unmarshal(data, &back); err != nil {
+			panic(err)
+		}
+		dec = min(dec, ms(time.Since(t)))
+		again, _ := json.Marshal(back)
+		if !bytes.Equal(again, data) {
+			panic("json round trip differs")
+		}
+	}
+	report("marshal100k", enc, "ms", "lower")
+	report("unmarshal100k", dec, "ms", "lower")
+}

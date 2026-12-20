@@ -253,6 +253,16 @@ func (p mut parser) array(s string) Value {
 func (p mut parser) str(s string) string {
     let mut out = ""
     p.i++
+    // the common case, no escape: one copy of the text
+    let mut j = p.i
+    for j < len(s) && s[j] != '"' && s[j] != '\\' && s[j] >= 32 {
+        j++
+    }
+    if j < len(s) && s[j] == '"' {
+        out = clone(s[p.i:j])
+        p.i = j + 1
+        return out
+    }
     for {
         if p.i >= len(s) {
             p.eof()

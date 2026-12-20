@@ -270,30 +270,60 @@ struct fieldOpts {
     quoted    bool
 }
 
+// It runs for every field of every value encoded or decoded: no
+// allocation unless the tag's name is followed by options.
 func parseTag(tag string, field string) fieldOpts {
     let mut o = fieldOpts{ name: field }
+    if tag == "" {
+        return o
+    }
     if tag == "-" {
         o.skip = true
         return o
     }
-    let parts = strings.Split(tag, ",")
-    if parts[0] != "" && validTagName(parts[0]) {
-        o.name = parts[0]
+    let k = strings.IndexByte(tag, ',')
+    if k < 0 {
+        if validTagName(tag) {
+            o.name = tag // a constant: no copy
+        }
+        return o
     }
-    for i in 1..len(parts) {
-        if parts[i] == "omitempty" {
+    let first = tag[0:k]
+    if k > 0 && validTagName(first) {
+        o.name = clone(first)
+    }
+    let mut start = k + 1
+    for start <= len(tag) {
+        let mut end = start + strings.IndexByte(tag[start:len(tag)], ',')
+        if end < start {
+            end = len(tag)
+        }
+        let opt = tag[start:end]
+        if opt == "omitempty" {
             o.omitEmpty = true
-        } else if parts[i] == "omitzero" {
+        } else if opt == "omitzero" {
             o.omitZero = true
-        } else if parts[i] == "string" {
+        } else if opt == "string" {
             o.quoted = true
         }
+        start = end + 1
     }
     return o
 }
 
 // validTagName is Go's isValidTag: letters, digits and most punctuation.
 func validTagName(s string) bool {
+    let mut plain = true // ASCII letters, digits and _: valid, no rune decoding
+    for i in 0..len(s) {
+        let b = s[i]
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_') {
+            plain = false
+            break
+        }
+    }
+    if plain {
+        return true
+    }
     for r in s {
         if strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", r) {
             continue
@@ -318,11 +348,22 @@ func encodeStruct[T any](v T, e mut encState) error {
 // an embedded struct without a json name is flattened into it (Go's rule:
 // a name of a shallower level, in taken, hides a deeper one).
 func encodeMembers[T any](v T, e mut encState, first mut bool, taken map[string]bool) error {
-    let mut here = clone(taken)
-    for name, f in reflect.Fields(v, "json", "omitempty omitzero string") {
-        let o = parseTag(reflect.Tag(f, "json"), name)
-        if !o.skip && !(reflect.Embedded(f) && reflect.Tag(f, "json") == "") {
-            here.set(o.name, true)
+    // the names written at this level hide deeper ones: only needed when
+    // a field is embedded (flattened)
+    let mut embeds = false
+    for _, f in reflect.Fields(v, "json", "omitempty omitzero string") {
+        if reflect.Embedded(f) {
+            embeds = true
+        }
+    }
+    let mut here map[string]bool
+    if embeds {
+        here = clone(taken)
+        for name, f in reflect.Fields(v, "json", "omitempty omitzero string") {
+            let o = parseTag(reflect.Tag(f, "json"), name)
+            if !o.skip && !(reflect.Embedded(f) && reflect.Tag(f, "json") == "") {
+                here.set(o.name, true)
+            }
         }
     }
     for name, f in reflect.Fields(v, "json", "omitempty omitzero string") {

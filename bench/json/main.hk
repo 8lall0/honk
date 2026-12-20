@@ -1,0 +1,60 @@
+// encoding/json: Marshal and Unmarshal of 100k records (nested struct,
+// string slice, float), about 19 MB of JSON. Lines "name value unit better".
+module main
+
+import "bytes"
+import "encoding/json"
+import "fmt"
+import "strconv"
+import "time"
+
+struct Address {
+    Street string `json:"street"`
+    City   string `json:"city"`
+    Zip    string `json:"zip"`
+}
+
+struct User {
+    ID      i64      `json:"id"`
+    Name    string   `json:"name"`
+    Email   string   `json:"email"`
+    Active  bool     `json:"active"`
+    Score   f64      `json:"score"`
+    Tags    []string `json:"tags"`
+    Address Address  `json:"address"`
+}
+
+func report(name string, v f64, unit string, better string) {
+    fmt.Println(name, strconv.FormatFloat(v, 'f', 1), unit, better)
+}
+
+func ms(d time.Duration) f64 {
+    return f64(d.Microseconds()) / 1000.0
+}
+
+func main() error {
+    let mut users []User
+    for i in 0..100000 {
+        let s = strconv.Itoa(i)
+        append(mut users, User{ ID: i, Name: "user " + s, Email: "u" + s + "@example.com", Active: i % 3 == 0,
+            Score: f64(i) * 1.5, Tags: []string{"a", "b" + s, "c"}, Address: Address{ Street: s + " Main St", City: "Springfield", Zip: "0" + s } })
+    }
+    let mut enc = 1e18
+    let mut dec = 1e18
+    for _ in 0..3 {
+        let mut t = time.Now()
+        let data, ?err = json.Marshal(users)
+        enc = min(enc, ms(time.Since(t)))
+        t = time.Now()
+        let mut back []User
+        let ?err2 = json.Unmarshal(data, mut back)
+        dec = min(dec, ms(time.Since(t)))
+        let again, ?err3 = json.Marshal(back)
+        if !bytes.Equal(again, data) {
+            return error("json round trip differs")
+        }
+    }
+    report("marshal100k", enc, "ms", "lower")
+    report("unmarshal100k", dec, "ms", "lower")
+    return error.No
+}
