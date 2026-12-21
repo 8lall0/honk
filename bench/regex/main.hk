@@ -1,0 +1,69 @@
+// regexp: 1.5 MB of log lines (20000) searched seven ways, best of 5.
+// Lines "name value unit better" (scripts/vsgo.sh; main.go.txt is Go's).
+module main
+
+import "fmt"
+import "regexp"
+import "strconv"
+import "strings"
+import "time"
+
+func report(name string, d time.Duration) {
+    fmt.Println(name, strconv.FormatFloat(f64(d.Nanoseconds()) / 1000.0, 'f', 1), "us", "lower")
+}
+
+func main() {
+    let mut b = strings.Builder{}
+    for i in 0..20000 {
+        b.WriteString(fmt.Sprintf("2026-12-21 10:%02d:%02d INFO user%d@example.com GET /api/v1/items/%d took %dms ünïcödé Ελλάδα\n", i % 60, i % 60, i, i * 7, i % 500))
+    }
+    let text = b.String()
+    let lines = strings.Split(text, "\n")
+    let date = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
+    let email = regexp.MustCompile(`[a-z0-9]+@[a-z]+\.com`)
+    let caps = regexp.MustCompile(`GET (/[a-z0-9/]+) took (\d+)ms`)
+    let miss = regexp.MustCompile(`ERROR|FATAL|panic`)
+    let fold = regexp.MustCompile(`(?i)get|post|delete`)
+    let greek = regexp.MustCompile(`\p{Greek}+`)
+    let names = []string{"rx_match_lines", "rx_findall", "rx_submatch", "rx_scan_miss", "rx_replaceall", "rx_fold_findall", "rx_unicode_findall"}
+    let mut best []time.Duration
+    for _ in names {
+        append(mut best, time.Duration(1 << 62))
+    }
+    let mut n = 0
+    for _ in 0..5 {
+        let mut t = time.Now()
+        for l in lines {
+            if date.MatchString(l) {
+                n++
+            }
+        }
+        best[0] = min(best[0], time.Since(t))
+        t = time.Now()
+        n += len(email.FindAllString(text, -1))
+        best[1] = min(best[1], time.Since(t))
+        t = time.Now()
+        for l in lines {
+            n += len(caps.FindStringSubmatch(l))
+        }
+        best[2] = min(best[2], time.Since(t))
+        t = time.Now()
+        if miss.MatchString(text) {
+            n++
+        }
+        best[3] = min(best[3], time.Since(t))
+        t = time.Now()
+        n += len(email.ReplaceAllString(text, "<email>"))
+        best[4] = min(best[4], time.Since(t))
+        t = time.Now()
+        n += len(fold.FindAllString(text, -1))
+        best[5] = min(best[5], time.Since(t))
+        t = time.Now()
+        n += len(greek.FindAllString(text, -1))
+        best[6] = min(best[6], time.Since(t))
+    }
+    fmt.Println("rx_count", n) // two fields: vsgo.sh skips it; compare with Go by eye
+    for i in 0..len(names) {
+        report(names[i], best[i])
+    }
+}

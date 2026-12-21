@@ -399,7 +399,9 @@ private state. The checker never holds the AST: every method takes
     Huffman codes by halving counts, no Huffman-only blocks for
     match-poor input);
     gzip Header.Comment/Name only Latin-1 (as Go).
-  - testing: no t.Setenv, no t.Parallel; subtests do not take
+  - testing: no t.Fatal/Fatalf (tests write Errorf then return: add them
+    and replace those pairs, user's call 2026-12-21, another session); no
+    t.Setenv, no t.Parallel; subtests do not take
     -test.run patterns with /; benchmarks: no b.Run (sub-benchmarks), no
     -benchmem/ReportAllocs, -bench matches a substring (not a regexp),
     results print when the module's run ends.

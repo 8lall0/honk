@@ -24,13 +24,15 @@ import "strings"
 // Regexp is a compiled regular expression; copies are independent and
 // safe to use from several goroutines (each search has its own state).
 struct Regexp {
-    expr    string
-    p       prog
-    ncap    i64 // number of groups
-    names   []string
-    longest bool
-    prefix  []u8 // a literal every match starts with (case-sensitive)
-    anchor  bool // every match starts at the beginning of the text
+    expr      string
+    p         prog
+    ncap      i64 // number of groups
+    names     []string
+    longest   bool
+    prefix    []u8   // a literal every match starts with (case-sensitive)
+    anchor    bool   // every match starts at the beginning of the text
+    n         nfa    // the byte NFA (nfa.hk) the engines run
+    prefixStr string // prefix as a string
 }
 
 // Compile parses a regular expression.
@@ -38,7 +40,9 @@ func Compile(expr string) (Regexp, error) {
     let re, n, names, ?err = parse(expr)
     let p = compile(re, n)
     let cond = p.startCond()
-    return Regexp{ expr: expr, prefix: literalPrefix(re), ncap: n, names: names, anchor: cond & eBeginText != 0, p: p }, error.No
+    let prefix = literalPrefix(re)
+    let ps, _ = string(prefix)
+    return Regexp{ expr: expr, prefix: prefix, prefixStr: ps, ncap: n, names: names, anchor: cond & eBeginText != 0, p: p, n: compileNFA(re, n) }, error.No
 }
 
 // MustCompile is Compile, panicking on an error (for regexps in the
@@ -159,8 +163,10 @@ func (re Regexp) LiteralPrefix() (string, bool) {
     return s, false
 }
 
-// exec searches b from pos: the slots of the match (ncap of them: 0 for
-// whether, 2 for where, all for the groups), or an empty slice.
+// exec searches b from pos on the rune-level Pike VM (exec.hk): only
+// for []u8 that is not valid UTF-8 (its invalid bytes are U+FFFD, as Go's).
+// The slots of the match (ncap of them: 0 for whether, 2 for where, all
+// for the groups), or an empty slice.
 func (re Regexp) exec(b []u8, pos i64, ncap i64) []i64 {
     let mut m = newMachine(re.p, ncap, re.longest)
     if !m.match(re.p, b, pos, re.anchor, re.prefix) {
@@ -173,26 +179,106 @@ func (re Regexp) exec(b []u8, pos i64, ncap i64) []i64 {
     return clone(m.matchcap)
 }
 
+// searcher is the engines' state for the searches of one call.
+struct searcher {
+    pk     pike
+    havePk bool
+    bt     btrack
+}
+
+// find searches s from pos on the byte engines: the slots as exec's.
+func (re Regexp) find(s string, pos i64, ncap i64, sr mut searcher) []i64 {
+    let mut ok = false
+    let mut out = make([]i64, ncap)
+    if !re.longest && btFits(re.n, len(s) - pos) {
+        ok = sr.bt.search(re.n, s, pos, re.anchor, ncap, re.prefixStr, mut out)
+    } else {
+        // Longest compares starts: the bounds are kept even for whether
+        let mut ns = ncap
+        if re.longest && ns < 2 && ns > 0 {
+            ns = 2
+        }
+        if !sr.havePk || sr.pk.ns != ns {
+            sr.pk = newPike(re.n, ns)
+            sr.havePk = true
+        }
+        let mut o = make([]i64, ns)
+        ok = sr.pk.search(re.n, s, pos, re.anchor, re.longest, re.prefixStr, mut o)
+        for i in 0..ncap {
+            out[i] = o[i]
+        }
+    }
+    if !ok {
+        let none []i64
+        return none
+    }
+    if ncap == 0 {
+        return []i64{0}
+    }
+    return out
+}
+
+// text is b as a string, or raw (b is not valid UTF-8: exec searches it).
+func text(b []u8) (string, bool) {
+    let s, err = string(b)
+    return s, err != error.No
+}
+
+// search is find on s, or exec on b when raw.
+func (re Regexp) search(s string, b []u8, raw bool, pos i64, ncap i64, sr mut searcher) []i64 {
+    if raw {
+        return re.exec(b, pos, ncap)
+    }
+    return re.find(s, pos, ncap, mut sr)
+}
+
+// width is the length of the rune at pos (0 at the end).
+func width(s string, b []u8, raw bool, pos i64) i64 {
+    if raw {
+        let _, w = step(b, pos)
+        return w
+    }
+    if pos >= len(s) {
+        return 0
+    }
+    if s[pos] < 0x80 {
+        return 1
+    }
+    let _, w = decode_rune(s, pos)
+    return w
+}
+
+func (re Regexp) one(s string, ncap i64) []i64 {
+    let mut sr = searcher{}
+    return re.find(s, 0, ncap, mut sr)
+}
+
+func (re Regexp) oneBytes(b []u8, ncap i64) []i64 {
+    let s, raw = text(b)
+    let mut sr = searcher{}
+    return re.search(s, b, raw, 0, ncap, mut sr)
+}
+
 func (re Regexp) MatchString(s string) bool {
-    return len(re.exec([]u8(s), 0, 0)) > 0
+    return len(re.one(s, 0)) > 0
 }
 
 func (re Regexp) Match(b []u8) bool {
-    return len(re.exec(b, 0, 0)) > 0
+    return len(re.oneBytes(b, 0)) > 0
 }
 
 // FindStringIndex is where the first match is ([start, end]), or empty.
 func (re Regexp) FindStringIndex(s string) []i64 {
-    return re.exec([]u8(s), 0, 2)
+    return re.one(s, 2)
 }
 
 func (re Regexp) FindIndex(b []u8) []i64 {
-    return re.exec(b, 0, 2)
+    return re.oneBytes(b, 2)
 }
 
 // FindString is the first match ("" if none: see FindStringIndex).
 func (re Regexp) FindString(s string) string {
-    let a = re.exec([]u8(s), 0, 2)
+    let a = re.one(s, 2)
     if len(a) == 0 {
         return ""
     }
@@ -201,7 +287,7 @@ func (re Regexp) FindString(s string) string {
 
 // Find is the first match in b (empty if none).
 func (re Regexp) Find(b []u8) []u8 {
-    let a = re.exec(b, 0, 2)
+    let a = re.oneBytes(b, 2)
     if len(a) == 0 {
         let none []u8
         return none
@@ -212,17 +298,17 @@ func (re Regexp) Find(b []u8) []u8 {
 // FindStringSubmatchIndex is the start and end of the match and of each
 // group (-1 for a group that did not take part), or empty.
 func (re Regexp) FindStringSubmatchIndex(s string) []i64 {
-    return re.exec([]u8(s), 0, re.p.ncap)
+    return re.one(s, re.p.ncap)
 }
 
 func (re Regexp) FindSubmatchIndex(b []u8) []i64 {
-    return re.exec(b, 0, re.p.ncap)
+    return re.oneBytes(b, re.p.ncap)
 }
 
 // FindStringSubmatch is the match and its groups' texts ("" for a group
 // that did not take part), or empty.
 func (re Regexp) FindStringSubmatch(s string) []string {
-    let a = re.exec([]u8(s), 0, re.p.ncap)
+    let a = re.one(s, re.p.ncap)
     let mut out []string
     if len(a) == 0 {
         return out
@@ -240,7 +326,7 @@ func (re Regexp) FindStringSubmatch(s string) []string {
 }
 
 func (re Regexp) FindSubmatch(b []u8) [][]u8 {
-    let a = re.exec(b, 0, re.p.ncap)
+    let a = re.oneBytes(b, re.p.ncap)
     let mut out [][]u8
     let mut i = 0
     for i < len(a) {
@@ -257,16 +343,21 @@ func (re Regexp) FindSubmatch(b []u8) [][]u8 {
 
 // all is Go's allMatches: up to n matches (all if n < 0), an empty match
 // right after a previous match skipped.
-func (re Regexp) all(b []u8, n i64, ncap i64) [][]i64 {
+func (re Regexp) all(s string, b []u8, raw bool, n i64, ncap i64) [][]i64 {
     let mut out [][]i64
+    let mut hl = len(s)
+    if raw {
+        hl = len(b)
+    }
     let mut limit = n
     if limit < 0 {
-        limit = len(b) + 1
+        limit = hl + 1
     }
+    let mut sr = searcher{}
     let mut pos = 0
     let mut prevEnd = -1
-    for len(out) < limit && pos <= len(b) {
-        let a = re.exec(b, pos, ncap)
+    for len(out) < limit && pos <= hl {
+        let a = re.search(s, b, raw, pos, ncap, mut sr)
         if len(a) == 0 {
             break
         }
@@ -275,11 +366,11 @@ func (re Regexp) all(b []u8, n i64, ncap i64) [][]i64 {
             if a[0] == prevEnd {
                 accept = false
             }
-            let _, w = step(b, pos)
+            let w = width(s, b, raw, pos)
             if w > 0 {
                 pos += w
             } else {
-                pos = len(b) + 1
+                pos = hl + 1
             }
         } else {
             pos = a[1]
@@ -292,18 +383,25 @@ func (re Regexp) all(b []u8, n i64, ncap i64) [][]i64 {
     return out
 }
 
+func (re Regexp) allBytes(b []u8, n i64, ncap i64) [][]i64 {
+    let s, raw = text(b)
+    return re.all(s, b, raw, n, ncap)
+}
+
 func (re Regexp) FindAllStringIndex(s string, n i64) [][]i64 {
-    return re.all([]u8(s), n, 2)
+    let none []u8
+    return re.all(s, none, false, n, 2)
 }
 
 func (re Regexp) FindAllIndex(b []u8, n i64) [][]i64 {
-    return re.all(b, n, 2)
+    return re.allBytes(b, n, 2)
 }
 
 // FindAllString is the successive matches (up to n; all if n < 0).
 func (re Regexp) FindAllString(s string, n i64) []string {
     let mut out []string
-    for a in re.all([]u8(s), n, 2) {
+    let none []u8
+    for a in re.all(s, none, false, n, 2) {
         append(mut out, clone(s[a[0]:a[1]]))
     }
     return out
@@ -311,23 +409,25 @@ func (re Regexp) FindAllString(s string, n i64) []string {
 
 func (re Regexp) FindAll(b []u8, n i64) [][]u8 {
     let mut out [][]u8
-    for a in re.all(b, n, 2) {
+    for a in re.allBytes(b, n, 2) {
         append(mut out, clone(b[a[0]:a[1]]))
     }
     return out
 }
 
 func (re Regexp) FindAllStringSubmatchIndex(s string, n i64) [][]i64 {
-    return re.all([]u8(s), n, re.p.ncap)
+    let none []u8
+    return re.all(s, none, false, n, re.p.ncap)
 }
 
 func (re Regexp) FindAllSubmatchIndex(b []u8, n i64) [][]i64 {
-    return re.all(b, n, re.p.ncap)
+    return re.allBytes(b, n, re.p.ncap)
 }
 
 func (re Regexp) FindAllStringSubmatch(s string, n i64) [][]string {
     let mut out [][]string
-    for a in re.all([]u8(s), n, re.p.ncap) {
+    let none []u8
+    for a in re.all(s, none, false, n, re.p.ncap) {
         let mut one []string
         let mut i = 0
         for i < len(a) {
@@ -345,21 +445,23 @@ func (re Regexp) FindAllStringSubmatch(s string, n i64) [][]string {
 
 // replace is Go's replaceAll: each match replaced by repl's text (an
 // empty match right after a match is left alone).
-func (re Regexp) replace(src []u8, ncap i64, repl func([]i64) string) string {
+func (re Regexp) replace(src string, ncap i64, repl func([]i64) string) string {
     let mut out = ""
     let mut lastEnd = 0
     let mut searchPos = 0
+    let mut sr = searcher{}
     for searchPos <= len(src) {
-        let a = re.exec(src, searchPos, ncap)
+        let a = re.find(src, searchPos, ncap, mut sr)
         if len(a) == 0 {
             break
         }
-        out += bytesString(src[lastEnd:a[0]])
+        out += src[lastEnd:a[0]]
         if a[1] > lastEnd || a[0] == 0 {
             out += repl(a)
         }
         lastEnd = a[1]
-        let _, w = step(src, searchPos)
+        let none []u8
+        let w = width(src, none, false, searchPos)
         if searchPos + w > a[1] {
             searchPos += w
         } else if searchPos + 1 > a[1] {
@@ -368,7 +470,7 @@ func (re Regexp) replace(src []u8, ncap i64, repl func([]i64) string) string {
             searchPos = a[1]
         }
     }
-    out += bytesString(src[lastEnd:])
+    out += src[lastEnd:len(src)]
     return out
 }
 
@@ -391,26 +493,25 @@ func bytesString(b []u8) string {
 // ReplaceAllString replaces each match of src with repl, in which $1,
 // ${1}, $name and ${name} stand for groups and $$ for a $ (Expand).
 func (re Regexp) ReplaceAllString(src string, repl string) string {
-    let b = []u8(src)
     let mut n = 2
     if strings.Contains(repl, "$") {
         n = re.p.ncap
     }
-    return re.replace(b, n, func(a []i64) string {
+    return re.replace(src, n, func(a []i64) string {
         return re.expand(repl, src, a)
     })
 }
 
 // ReplaceAllLiteralString replaces each match with repl as it is.
 func (re Regexp) ReplaceAllLiteralString(src string, repl string) string {
-    return re.replace([]u8(src), 2, func(a []i64) string {
+    return re.replace(src, 2, func(a []i64) string {
         return repl
     })
 }
 
 // ReplaceAllStringFunc replaces each match with f of its text.
 func (re Regexp) ReplaceAllStringFunc(src string, f func(string) string) string {
-    return re.replace([]u8(src), 2, func(a []i64) string {
+    return re.replace(src, 2, func(a []i64) string {
         return f(src[a[0]:a[1]])
     })
 }

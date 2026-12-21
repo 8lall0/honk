@@ -1,0 +1,145 @@
+// RE2's search tests, as Go's regexp runs them (exec_test.go testRE2):
+// re2-search.txt is Go's testdata (BSD, from RE2). Each regexp runs on
+// each string four ways: full (\A(?:re)\z) and partial, leftmost-first
+// and leftmost-longest; FindStringSubmatchIndex and MatchString must give
+// the listed result. An argument is another file in that format (Go's
+// re2-exhaustive.txt, decompressed: scripts/regexp-exhaustive.sh).
+module main
+
+import "embed"
+import "fmt"
+import "os"
+import "regexp"
+import "slices"
+import "strconv"
+import "strings"
+
+// result parses "-" (no match) or "a-b c-d -" (pairs, - for a group
+// that did not take part).
+func result(res string) ([]i64, bool) {
+    let mut out []i64
+    if res == "-" {
+        return out, false
+    }
+    for pair in strings.SplitRef(res, " ") {
+        if pair == "-" {
+            append(mut out, -1, -1)
+            continue
+        }
+        let lo, hi, _ = strings.Cut(str(pair), "-")
+        let a, _ = strconv.Atoi(lo)
+        let b, _ = strconv.Atoi(hi)
+        append(mut out, a, b)
+    }
+    return out, true
+}
+
+func singleBytes(s string) bool {
+    for i in 0..len(s) {
+        if s[i] >= 0x80 {
+            return false
+        }
+    }
+    return true
+}
+
+func main() error {
+    let mut text = embed.File("re2-search.txt")
+    let mut name = "re2-search.txt"
+    let args = os.Args()
+    if len(args) > 1 {
+        let data, ?err = os.ReadFile(args[1])
+        let t, _ = string(data)
+        text = t
+        name = args[1]
+    }
+    let mut strs []string
+    let mut input []string
+    let mut next = 0 // the string of input the next result line is for
+    let mut inStrings = false
+    let mut have = false
+    let mut re = regexp.Regexp{}
+    let mut full = regexp.Regexp{}
+    let mut cases = 0
+    let mut fails = 0
+    let mut lineno = 0
+    for line in strings.SplitRef(text, "\n") {
+        lineno++
+        if line == "" || line[0] == '#' || line[0] >= 'A' && line[0] <= 'Z' {
+            continue
+        }
+        if line == "strings" {
+            strs = []string{}
+            inStrings = true
+            continue
+        }
+        if line == "regexps" {
+            inStrings = false
+            continue
+        }
+        if line[0] == '"' {
+            let q, uerr = strconv.Unquote(str(line))
+            if uerr != error.No {
+                return error(fmt.Sprintf("%s:%d: unquote: %v", name, lineno, uerr))
+            }
+            if inStrings {
+                append(mut strs, q)
+                continue
+            }
+            if next != len(input) {
+                return error(fmt.Sprintf("%s:%d: out of sync", name, lineno))
+            }
+            let r, cerr = regexp.Compile(q)
+            if cerr != error.No {
+                have = false
+                if str(cerr) != "error parsing regexp: invalid escape sequence: `\\C`" {
+                    fmt.Printf("%s:%d: compile %q: %v\n", name, lineno, q, cerr)
+                    fails++
+                }
+                continue
+            }
+            re = r
+            full = regexp.MustCompile(`\A(?:` + q + `)\z`)
+            input = clone(strs)
+            next = 0
+            have = true
+            continue
+        }
+        cases++
+        if !have {
+            continue
+        }
+        if next >= len(input) {
+            return error(fmt.Sprintf("%s:%d: out of sync: no input left", name, lineno))
+        }
+        let s = input[next]
+        next++
+        if !singleBytes(s) && strings.Contains(re.String(), `\B`) {
+            continue
+        }
+        let res = strings.Split(str(line), ";")
+        for i in 0..4 {
+            let mut r = clone(full)
+            if i % 2 == 1 {
+                r = clone(re)
+            }
+            if i >= 2 {
+                r.Longest()
+            }
+            let want, matched = result(res[i])
+            let got = r.FindStringSubmatchIndex(s)
+            if !slices.Equal(got, want) {
+                fmt.Printf("%s:%d: %q way %d FindStringSubmatchIndex(%q) = %v, want %v\n", name, lineno, r.String(), i, s, got, want)
+                fails++
+            } else if r.MatchString(s) != matched {
+                fmt.Printf("%s:%d: %q way %d MatchString(%q) = %v\n", name, lineno, r.String(), i, s, !matched)
+                fails++
+            }
+            if fails >= 100 {
+                return error("stopping after 100 failures")
+            }
+        }
+    }
+    fmt.Printf("%s: %d cases, %d failures\n", name, cases, fails)
+    return error.No
+}

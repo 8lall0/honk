@@ -1,0 +1,79 @@
+module regexp
+
+import "testing"
+
+// FuzzEngines: the byte engines (find: backtracker or PikeVM) give what
+// the rune-level Pike VM (exec) gives, for every slot count, leftmost-first
+// and leftmost-longest, first match and all matches. Input: a pattern, a
+// zero byte, a text (both valid UTF-8: the byte engines search strings).
+func FuzzEngines(f mut testing.F) {
+    f.Add([]u8("(a|b)*c\u{0}abacabc"))
+    f.Add([]u8("(?i)\\p{Greek}+[[:^alpha:]]{2,5}?\u{0}αβγ12 é"))
+    f.Add([]u8("\\B(x*)\u{0}aéx"))
+    f.Add([]u8("^(\\w+)@(\\w+)\\.com$|(?m)^$\u{0}a@b.com\n\n"))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let mut cut = -1
+        for i in 0..len(data) {
+            if data[i] == 0 && cut < 0 {
+                cut = i
+            }
+        }
+        if cut < 0 {
+            return
+        }
+        let pat, perr = string(data[0:cut])
+        let s, serr = string(data[cut + 1:len(data)])
+        if perr != error.No || serr != error.No || len(s) > 200 {
+            return
+        }
+        let mut re, err = Compile(pat)
+        if err != error.No {
+            return
+        }
+        let b = []u8(s)
+        for longest in []bool{false, true} {
+            if longest {
+                re.Longest()
+            }
+            for ncap in []i64{0, 2, re.p.ncap} {
+                let mut sr = searcher{}
+                for pos in 0..len(s) + 1 {
+                    if pos < len(s) && s[pos] & 0xC0 == 0x80 {
+                        continue
+                    }
+                    let got = re.find(s, pos, ncap, mut sr)
+                    let want = re.exec(b, pos, ncap)
+                    if !same(got, want) {
+                        t.Errorf("%q longest=%v ncap=%d on %q from %d: byte engines %v, Pike VM %v", pat, longest, ncap, s, pos, got, want)
+                        return
+                    }
+                }
+            }
+            let none []u8
+            let got = re.all(s, none, false, -1, re.p.ncap)
+            let want = re.all("", b, true, -1, re.p.ncap)
+            if len(got) != len(want) {
+                t.Errorf("%q longest=%v on %q: all %v, Pike VM %v", pat, longest, s, got, want)
+                return
+            }
+            for i in 0..len(got) {
+                if !same(got[i], want[i]) {
+                    t.Errorf("%q longest=%v on %q: all %v, Pike VM %v", pat, longest, s, got, want)
+                    return
+                }
+            }
+        }
+    })
+}
+
+func same(a []i64, b []i64) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for i in 0..len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}

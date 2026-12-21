@@ -1,0 +1,70 @@
+// The Go twin of main.hk (scripts/vsgo.sh).
+package main
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func report(name string, d time.Duration) {
+	fmt.Println(name, strconv.FormatFloat(float64(d.Nanoseconds())/1000.0, 'f', 1, 64), "us", "lower")
+}
+
+func main() {
+	var b strings.Builder
+	for i := 0; i < 20000; i++ {
+		b.WriteString(fmt.Sprintf("2026-12-21 10:%02d:%02d INFO user%d@example.com GET /api/v1/items/%d took %dms ünïcödé Ελλάδα\n", i%60, i%60, i, i*7, i%500))
+	}
+	text := b.String()
+	lines := strings.Split(text, "\n")
+	date := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
+	email := regexp.MustCompile(`[a-z0-9]+@[a-z]+\.com`)
+	caps := regexp.MustCompile(`GET (/[a-z0-9/]+) took (\d+)ms`)
+	miss := regexp.MustCompile(`ERROR|FATAL|panic`)
+	fold := regexp.MustCompile(`(?i)get|post|delete`)
+	greek := regexp.MustCompile(`\p{Greek}+`)
+	names := []string{"rx_match_lines", "rx_findall", "rx_submatch", "rx_scan_miss", "rx_replaceall", "rx_fold_findall", "rx_unicode_findall"}
+	best := make([]time.Duration, len(names))
+	for i := range best {
+		best[i] = 1 << 62
+	}
+	n := 0
+	for k := 0; k < 5; k++ {
+		t := time.Now()
+		for _, l := range lines {
+			if date.MatchString(l) {
+				n++
+			}
+		}
+		best[0] = min(best[0], time.Since(t))
+		t = time.Now()
+		n += len(email.FindAllString(text, -1))
+		best[1] = min(best[1], time.Since(t))
+		t = time.Now()
+		for _, l := range lines {
+			n += len(caps.FindStringSubmatch(l))
+		}
+		best[2] = min(best[2], time.Since(t))
+		t = time.Now()
+		if miss.MatchString(text) {
+			n++
+		}
+		best[3] = min(best[3], time.Since(t))
+		t = time.Now()
+		n += len(email.ReplaceAllString(text, "<email>"))
+		best[4] = min(best[4], time.Since(t))
+		t = time.Now()
+		n += len(fold.FindAllString(text, -1))
+		best[5] = min(best[5], time.Since(t))
+		t = time.Now()
+		n += len(greek.FindAllString(text, -1))
+		best[6] = min(best[6], time.Since(t))
+	}
+	fmt.Println("rx_count", n) // two fields: vsgo.sh skips it; compare with Honk by eye
+	for i := range names {
+		report(names[i], best[i])
+	}
+}

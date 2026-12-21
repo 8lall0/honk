@@ -1,0 +1,441 @@
+module regexp
+
+import "strconv"
+import "strings"
+
+// The byte-level Thompson NFA (Rust's regex-automata nfa/thompson), built
+// from the parsed regexp: runes become their UTF-8 bytes (utf8seq.hk), so
+// the engines (pikevm.hk, backtrack.hk) step over bytes. Honk strings are
+// valid UTF-8, so a byte search is a rune search: a valid encoding starts
+// only at a rune boundary. Searches of []u8 that is not valid UTF-8 run
+// on the rune-level Pike VM (exec.hk), whose invalid bytes are U+FFFD.
+
+// NFA state kinds
+let (
+    nRange = 0  // bytes lo..hi, then next
+    nSparse = 1 // byte ranges: trans holds lo, hi, next triples in order
+    nSplit = 2  // next, then alt (the priority order)
+    nLook = 3   // the empty-width conditions lo (e* bits), then next
+    nCap = 4    // capture slot lo, then next
+    nMatch = 5
+    nFail = 6
+    nEmpty = 7 // next
+)
+
+struct nstate {
+    kind  i64
+    lo    i64
+    hi    i64
+    next  i64
+    alt   i64
+    trans []i64
+}
+
+struct nfa {
+    states []nstate
+    start  i64
+    nslots i64 // 2 per group, the whole match (slots 0, 1) included
+}
+
+// nfrag is a compiled piece: its first state and the holes to patch to
+// what follows (state * 2 for next, + 1 for alt).
+struct nfrag {
+    i     i64
+    out   []i64
+    empty bool // matches the empty string (an x* of it needs (x+)?)
+}
+
+// unode is a node of the UTF-8 compiler's trie being built: transitions
+// already made, and the last one, whose target is not known yet.
+struct unode {
+    trans   []i64
+    hasLast bool
+    lastLo  i64
+    lastHi  i64
+}
+
+struct ncomp {
+    n     nfa
+    cache map[string]i64 // a class's sparse states by their transitions
+    unc   []unode
+}
+
+// compileNFA builds the NFA of re (ncap groups): slots 0 and 1 hold the
+// match's bounds, slots 2k and 2k+1 group k's.
+func compileNFA(re node, ncap i64) nfa {
+    let mut c = ncomp{}
+    let body = c.comp(re)
+    let a = c.add(nstate{ kind: nCap, lo: 0 })
+    let b = c.add(nstate{ kind: nCap, lo: 1 })
+    let m = c.add(nstate{ kind: nMatch })
+    c.n.states[a].next = body.i
+    c.patch(body.out, b)
+    c.n.states[b].next = m
+    c.n.start = a
+    c.n.nslots = 2 * (ncap + 1)
+    return take(mut c.n)
+}
+
+func (c mut ncomp) add(s own nstate) i64 {
+    append(mut c.n.states, s)
+    return len(c.n.states) - 1
+}
+
+func (c mut ncomp) patch(holes []i64, to i64) {
+    for h in holes {
+        if h % 2 == 0 {
+            c.n.states[h / 2].next = to
+        } else {
+            c.n.states[h / 2].alt = to
+        }
+    }
+}
+
+// single is a piece of one state whose next is the hole.
+func (c mut ncomp) single(s own nstate) nfrag {
+    let i = c.add(s)
+    return nfrag{ i: i, out: []i64{i * 2} }
+}
+
+func (c mut ncomp) comp(re node) nfrag {
+    match re.op {
+        opNoMatch {
+            let i = c.add(nstate{ kind: nFail })
+            let none []i64
+            return nfrag{ i: i, out: none }
+        }
+        opEmpty {
+            return c.nop()
+        }
+        opLiteral {
+            if len(re.runes) == 0 {
+                return c.nop()
+            }
+            let mut f = nfrag{}
+            for k in 0..len(re.runes) {
+                let r = re.runes[k]
+                let mut g = nfrag{}
+                if re.flags & fFold != 0 {
+                    let mut fs []i64
+                    appendFoldedRange(mut fs, r, r)
+                    g = c.class(cleanClass(fs))
+                } else {
+                    g = c.runeBytes(r)
+                }
+                if k == 0 {
+                    f = g
+                } else {
+                    f = c.cat(f, g)
+                }
+            }
+            return f
+        }
+        opClass {
+            if len(re.runes) == 0 {
+                let i = c.add(nstate{ kind: nFail })
+                let none []i64
+                return nfrag{ i: i, out: none }
+            }
+            return c.class(re.runes)
+        }
+        opAnyNotNL {
+            return c.class([]i64{0, 9, 11, maxRune})
+        }
+        opAny {
+            return c.class([]i64{0, maxRune})
+        }
+        opBeginLine {
+            return c.look(eBeginLine)
+        }
+        opEndLine {
+            return c.look(eEndLine)
+        }
+        opBeginText {
+            return c.look(eBeginText)
+        }
+        opEndText {
+            return c.look(eEndText)
+        }
+        opWordB {
+            return c.look(eWordB)
+        }
+        opNoWordB {
+            return c.look(eNoWordB)
+        }
+        opCapture {
+            let a = c.add(nstate{ kind: nCap, lo: 2 * re.cap })
+            let sub = c.comp(re.sub[0])
+            let b = c.add(nstate{ kind: nCap, lo: 2 * re.cap + 1 })
+            c.n.states[a].next = sub.i
+            c.patch(sub.out, b)
+            return nfrag{ i: a, out: []i64{b * 2}, empty: sub.empty }
+        }
+        opStar {
+            let sub = c.comp(re.sub[0])
+            return c.star(sub, re.flags & fNonGreedy != 0)
+        }
+        opPlus {
+            let sub = c.comp(re.sub[0])
+            return c.plus(sub, re.flags & fNonGreedy != 0)
+        }
+        opQuest {
+            let sub = c.comp(re.sub[0])
+            return c.quest(sub, re.flags & fNonGreedy != 0)
+        }
+        opRepeat {
+            return c.repeat(re)
+        }
+        opConcat {
+            let mut f = c.comp(re.sub[0])
+            for k in 1..len(re.sub) {
+                let g = c.comp(re.sub[k])
+                f = c.cat(f, g)
+            }
+            return f
+        }
+        opAlt {
+            let mut f = c.comp(re.sub[len(re.sub) - 1])
+            for let mut k = len(re.sub) - 2; k >= 0; k-- {
+                let g = c.comp(re.sub[k])
+                f = c.alt(g, f)
+            }
+            return f
+        }
+        else {
+        }
+    }
+    return c.nop()
+}
+
+func (c mut ncomp) nop() nfrag {
+    let i = c.add(nstate{ kind: nEmpty })
+    return nfrag{ i: i, out: []i64{i * 2}, empty: true }
+}
+
+func (c mut ncomp) look(cond i64) nfrag {
+    let i = c.add(nstate{ kind: nLook, lo: cond })
+    return nfrag{ i: i, out: []i64{i * 2}, empty: true }
+}
+
+// runeBytes is the chain of r's UTF-8 bytes.
+func (c mut ncomp) runeBytes(r i64) nfrag {
+    let bs = encodeRune(r)
+    let mut f = c.single(nstate{ kind: nRange, lo: bs[0], hi: bs[0] })
+    for k in 1..len(bs) {
+        let g = c.single(nstate{ kind: nRange, lo: bs[k], hi: bs[k] })
+        f = c.cat(f, g)
+    }
+    return f
+}
+
+func (c mut ncomp) cat(a own nfrag, b own nfrag) nfrag {
+    c.patch(a.out, b.i)
+    return nfrag{ i: a.i, out: b.out, empty: a.empty && b.empty }
+}
+
+func (c mut ncomp) alt(a own nfrag, b own nfrag) nfrag {
+    let i = c.add(nstate{ kind: nSplit, next: a.i, alt: b.i })
+    let mut out = clone(a.out)
+    append(mut out, b.out...)
+    return nfrag{ i: i, out: out, empty: a.empty || b.empty }
+}
+
+func (c mut ncomp) quest(a own nfrag, nongreedy bool) nfrag {
+    let i = c.add(nstate{ kind: nSplit })
+    let mut out = clone(a.out)
+    if nongreedy {
+        c.n.states[i].alt = a.i
+        append(mut out, i * 2)
+    } else {
+        c.n.states[i].next = a.i
+        append(mut out, i * 2 + 1)
+    }
+    return nfrag{ i: i, out: out, empty: true }
+}
+
+// loop is a+ after its body: a choice back to the body or on.
+func (c mut ncomp) loop(a own nfrag, nongreedy bool) nfrag {
+    let i = c.add(nstate{ kind: nSplit })
+    let mut out []i64
+    if nongreedy {
+        c.n.states[i].alt = a.i
+        out = []i64{i * 2}
+    } else {
+        c.n.states[i].next = a.i
+        out = []i64{i * 2 + 1}
+    }
+    c.patch(a.out, i)
+    return nfrag{ i: i, out: out, empty: true }
+}
+
+func (c mut ncomp) star(a own nfrag, nongreedy bool) nfrag {
+    if a.empty {
+        // (a+)? keeps the priority order right (Go's golang.org/issue/46123)
+        let p = c.plus(a, nongreedy)
+        return c.quest(p, nongreedy)
+    }
+    return c.loop(a, nongreedy)
+}
+
+func (c mut ncomp) plus(a own nfrag, nongreedy bool) nfrag {
+    let start = a.i
+    let e = a.empty
+    let l = c.loop(a, nongreedy)
+    return nfrag{ i: start, out: l.out, empty: e }
+}
+
+// repeat expands x{n,m} as Go's simplify does (compile.hk's repeat).
+func (c mut ncomp) repeat(re node) nfrag {
+    let x = re.sub[0]
+    let ng = re.flags & fNonGreedy != 0
+    if re.max == 0 && re.min == 0 {
+        return c.nop()
+    }
+    if re.max == -1 {
+        if re.min == 0 {
+            let s = c.comp(x)
+            return c.star(s, ng)
+        }
+        let mut f = c.comp(x)
+        if re.min == 1 {
+            return c.plus(f, ng)
+        }
+        for _ in 1..re.min - 1 {
+            let g = c.comp(x)
+            f = c.cat(f, g)
+        }
+        let last = c.comp(x)
+        let p = c.plus(last, ng)
+        return c.cat(f, p)
+    }
+    let mut have = false
+    let mut f = nfrag{}
+    for _ in 0..re.min {
+        let g = c.comp(x)
+        if have {
+            f = c.cat(f, g)
+        } else {
+            f = g
+            have = true
+        }
+    }
+    if re.max > re.min {
+        let mut tail = c.comp(x)
+        tail = c.quest(tail, ng)
+        for _ in 1..re.max - re.min {
+            let g = c.comp(x)
+            let inner = c.cat(g, tail)
+            tail = c.quest(inner, ng)
+        }
+        if have {
+            return c.cat(f, tail)
+        }
+        return tail
+    }
+    return f
+}
+
+// class compiles rune ranges (lo, hi pairs, sorted, apart) to byte
+// transitions: Rust's Utf8Compiler, which builds the trie of the ranges'
+// UTF-8 sequences sharing equal suffixes (each node made once, found by
+// its transitions), so \pL is a few hundred states, not thousands.
+func (c mut ncomp) class(rs []i64) nfrag {
+    if rs[len(rs) - 1] < 0x80 {
+        // ASCII: one state
+        if len(rs) == 2 {
+            return c.single(nstate{ kind: nRange, lo: rs[0], hi: rs[1] })
+        }
+        let target = c.add(nstate{ kind: nEmpty })
+        let mut t []i64
+        let mut k = 0
+        for k < len(rs) {
+            append(mut t, rs[k], rs[k + 1], target)
+            k += 2
+        }
+        let i = c.add(nstate{ kind: nSparse, trans: t })
+        return nfrag{ i: i, out: []i64{target * 2} }
+    }
+    let target = c.add(nstate{ kind: nEmpty })
+    c.cache = map[string]i64{}
+    c.unc = []unode{unode{}}
+    let mut seqs [][]i64
+    let mut k = 0
+    for k < len(rs) {
+        utf8Sequences(rs[k], rs[k + 1], mut seqs)
+        k += 2
+    }
+    for seq in seqs {
+        c.uadd(seq, target)
+    }
+    c.compileFrom(0, target)
+    let root = take(mut c.unc[0].trans)
+    truncate(mut c.unc, 0)
+    let start = c.ucompile(root)
+    return nfrag{ i: start, out: []i64{target * 2} }
+}
+
+// uadd adds a sequence after the previous one (they come in order): the
+// nodes past the common prefix are complete, so they are compiled.
+func (c mut ncomp) uadd(seq []i64, target i64) {
+    let mut prefix = 0
+    for prefix * 2 < len(seq) && prefix < len(c.unc) {
+        let u = c.unc[prefix]
+        if !u.hasLast || u.lastLo != seq[2 * prefix] || u.lastHi != seq[2 * prefix + 1] {
+            break
+        }
+        prefix++
+    }
+    c.compileFrom(prefix, target)
+    // the rest of the sequence: new nodes
+    let last = len(c.unc) - 1
+    c.unc[last].hasLast = true
+    c.unc[last].lastLo = seq[2 * prefix]
+    c.unc[last].lastHi = seq[2 * prefix + 1]
+    let mut k = prefix + 1
+    for k * 2 < len(seq) {
+        append(mut c.unc, unode{ hasLast: true, lastLo: seq[2 * k], lastHi: seq[2 * k + 1] })
+        k++
+    }
+}
+
+// compileFrom compiles the nodes after from, deepest first, each one's
+// last transition going to the one compiled before it (the target first).
+func (c mut ncomp) compileFrom(from i64, target i64) {
+    let mut next = target
+    for from + 1 < len(c.unc) {
+        let mut u = take(mut c.unc[len(c.unc) - 1])
+        truncate(mut c.unc, len(c.unc) - 1)
+        if u.hasLast {
+            append(mut u.trans, u.lastLo, u.lastHi, next)
+        }
+        next = c.ucompile(u.trans)
+    }
+    let last = len(c.unc) - 1
+    if c.unc[last].hasLast {
+        append(mut c.unc[last].trans, c.unc[last].lastLo, c.unc[last].lastHi, next)
+        c.unc[last].hasLast = false
+    }
+}
+
+// ucompile is the state of a node's transitions: an equal node already
+// made, or a new one.
+func (c mut ncomp) ucompile(trans []i64) i64 {
+    let mut key = strings.Builder{}
+    for t in trans {
+        key.WriteString(strconv.Itoa(t))
+        key.WriteString(",")
+    }
+    let k = key.String()
+    let id, ok = c.cache.get(k)
+    if ok {
+        return id
+    }
+    let mut i = 0
+    if len(trans) == 3 {
+        i = c.add(nstate{ kind: nRange, lo: trans[0], hi: trans[1], next: trans[2] })
+    } else {
+        i = c.add(nstate{ kind: nSparse, trans: clone(trans) })
+    }
+    c.cache.set(k, i)
+    return i
+}

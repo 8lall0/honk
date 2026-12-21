@@ -1,0 +1,129 @@
+module regexp
+
+import "strings"
+
+// The bounded backtracker (Rust's nfa/thompson/backtrack.rs, Go's
+// backtrack.go): a depth-first search of the NFA in priority order, so the
+// first match it reaches is the leftmost-first one; a bit per (state,
+// position) visited keeps it linear. For short inputs it is faster than the
+// PikeVM (no thread sets, no slot copies), and it finds groups too.
+
+// btMaxBits bounds the visited set: states × positions (256 KB, Rust's).
+let btMaxBits = 2097152
+
+struct btrack {
+    visited []u64
+    stack   []i64 // frames: (0, state, at) explores, (1, slot, value) restores
+    slots   []i64
+}
+
+// btFits reports whether the backtracker can search n bytes of input.
+func btFits(nf nfa, n i64) bool {
+    return len(nf.states) * (n + 1) <= btMaxBits
+}
+
+// search looks for the leftmost-first match at or after start (only at
+// start if anchored), its slots in out (len ns); the caller checked btFits
+// for len(s) - start.
+func (bt mut btrack) search(nf nfa, s string, start i64, anchored bool, ns i64, prefix string, out mut []i64) bool {
+    let span = len(s) - start + 1
+    let words = (len(nf.states) * span + 63) / 64
+    if len(bt.visited) < words {
+        bt.visited = make([]u64, words)
+    } else {
+        for i in 0..words {
+            bt.visited[i] = 0
+        }
+    }
+    if len(bt.slots) < ns {
+        bt.slots = make([]i64, ns)
+    }
+    for i in 0..ns {
+        bt.slots[i] = -1
+    }
+    let mut at = start
+    for at <= len(s) {
+        if len(prefix) > 0 && !anchored && (at == len(s) || s[at] & 0xC0 != 0x80) {
+            let k = strings.Index(s[at:len(s)], prefix)
+            if k < 0 {
+                return false
+            }
+            at += k
+        }
+        if at == len(s) || s[at] & 0xC0 != 0x80 {
+            if bt.run(nf, s, start, span, ns, nf.start, at, mut out) {
+                return true
+            }
+        }
+        if anchored {
+            return false
+        }
+        at++
+    }
+    return false
+}
+
+// run explores from state s0 at position at0.
+func (bt mut btrack) run(nf nfa, s string, start i64, span i64, ns i64, s0 i64, at0 i64, out mut []i64) bool {
+    append(mut bt.stack, 0, s0, at0)
+    for len(bt.stack) > 0 {
+        let n3 = len(bt.stack) - 3
+        let kind = bt.stack[n3]
+        let a = bt.stack[n3 + 1]
+        let b = bt.stack[n3 + 2]
+        truncate(mut bt.stack, n3)
+        if kind == 1 {
+            bt.slots[a] = b
+            continue
+        }
+        let mut sid = a
+        let mut at = b
+        for {
+            let bit = sid * span + at - start
+            let w = bit >> 6
+            let m = u64(1) << u64(bit & 63)
+            if bt.visited[w] & m != 0 {
+                break
+            }
+            bt.visited[w] |= m
+            let st = nf.states[sid]
+            let k = st.kind
+            if k == nRange || k == nSparse {
+                if at >= len(s) {
+                    break
+                }
+                let to = byteNext(st, i64(s[at]))
+                if to < 0 {
+                    break
+                }
+                sid = to
+                at++
+            } else if k == nMatch {
+                for j in 0..ns {
+                    out[j] = bt.slots[j]
+                }
+                truncate(mut bt.stack, 0)
+                return true
+            } else if k == nEmpty {
+                sid = st.next
+            } else if k == nSplit {
+                append(mut bt.stack, 0, st.alt, at)
+                sid = st.next
+            } else if k == nLook {
+                if !lookAt(s, at, st.lo) {
+                    break
+                }
+                sid = st.next
+            } else if k == nCap {
+                if st.lo < ns {
+                    append(mut bt.stack, 1, st.lo, bt.slots[st.lo])
+                    bt.slots[st.lo] = at
+                }
+                sid = st.next
+            } else {
+                break
+            }
+        }
+    }
+    return false
+}

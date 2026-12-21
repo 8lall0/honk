@@ -1,0 +1,239 @@
+module regexp
+
+import "strings"
+
+// The PikeVM over the byte NFA (Rust's nfa/thompson/pikevm.rs): every
+// thread advances in step, one byte at a time, so a search is linear in
+// the input whatever the regexp. Threads are in priority order; the first
+// to match wins (leftmost-first), or, after Longest, the leftmost-longest
+// (Go's rule: a later start loses, a longer end wins).
+
+// tset is a sparse set of states, each with its thread's slots.
+struct tset {
+    sparse []i64
+    dense  []i64
+    slots  []i64 // ns per state
+}
+
+func newTset(n i64, ns i64) tset {
+    return tset{ sparse: make([]i64, n), slots: make([]i64, n * ns) }
+}
+
+func (t tset) has(s i64) bool {
+    let j = t.sparse[s]
+    return j < len(t.dense) && t.dense[j] == s
+}
+
+func (t mut tset) put(s i64) {
+    t.sparse[s] = len(t.dense)
+    append(mut t.dense, s)
+}
+
+// pike is a PikeVM's state, kept across the searches of one call.
+struct pike {
+    cur   tset
+    nxt   tset
+    stack []i64 // closure frames: (0, state, 0) explores, (1, slot, value) restores
+    tmp   []i64 // the slots of the thread being followed
+    ns    i64
+}
+
+func newPike(n nfa, ns i64) pike {
+    return pike{ cur: newTset(len(n.states), ns), nxt: newTset(len(n.states), ns), tmp: make([]i64, ns), ns: ns }
+}
+
+func isWordByte(b i64) bool {
+    return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
+}
+
+// lookAt reports whether the empty-width conditions cond hold at byte
+// position at of s (only rune boundaries are asked: every condition is
+// about ASCII bytes, so the bytes next to at decide, as the runes do).
+func lookAt(s string, at i64, cond i64) bool {
+    let mut b1 = -1
+    if at > 0 {
+        b1 = i64(s[at - 1])
+    }
+    let mut b2 = -1
+    if at < len(s) {
+        b2 = i64(s[at])
+    }
+    if cond & eBeginText != 0 && at != 0 {
+        return false
+    }
+    if cond & eEndText != 0 && at != len(s) {
+        return false
+    }
+    if cond & eBeginLine != 0 && at != 0 && b1 != '\n' {
+        return false
+    }
+    if cond & eEndLine != 0 && at != len(s) && b2 != '\n' {
+        return false
+    }
+    if cond & (eWordB | eNoWordB) != 0 {
+        let wb = isWordByte(b1) != isWordByte(b2)
+        if cond & eWordB != 0 && !wb {
+            return false
+        }
+        if cond & eNoWordB != 0 && wb {
+            return false
+        }
+    }
+    return true
+}
+
+// byteNext is where state st goes on byte b (-1: nowhere).
+func byteNext(st nstate, b i64) i64 {
+    if st.kind == nRange {
+        if b >= st.lo && b <= st.hi {
+            return st.next
+        }
+        return -1
+    }
+    let mut k = 0
+    for k < len(st.trans) {
+        if b < st.trans[k] {
+            return -1
+        }
+        if b <= st.trans[k + 1] {
+            return st.trans[k + 2]
+        }
+        k += 3
+    }
+    return -1
+}
+
+// closure adds state s0 and what it leads to without input at position at
+// to set: a thread at a state that reads a byte or matches gets m.tmp
+// (restored after each branch, so siblings see their own slots).
+func closure(n nfa, s string, set mut tset, stack mut []i64, tmp mut []i64, ns i64, s0 i64, at i64) {
+    append(mut stack, 0, s0, 0)
+    for len(stack) > 0 {
+        let n3 = len(stack) - 3
+        let kind = stack[n3]
+        let a = stack[n3 + 1]
+        let b = stack[n3 + 2]
+        truncate(mut stack, n3)
+        if kind == 1 {
+            tmp[a] = b
+            continue
+        }
+        let mut sid = a
+        for {
+            if set.has(sid) {
+                break
+            }
+            set.put(sid)
+            let st = n.states[sid]
+            let k = st.kind
+            if k == nRange || k == nSparse || k == nMatch {
+                let base = sid * ns
+                for j in 0..ns {
+                    set.slots[base + j] = tmp[j]
+                }
+                break
+            }
+            if k == nEmpty {
+                sid = st.next
+            } else if k == nSplit {
+                append(mut stack, 0, st.alt, 0)
+                sid = st.next
+            } else if k == nLook {
+                if !lookAt(s, at, st.lo) {
+                    break
+                }
+                sid = st.next
+            } else if k == nCap {
+                if st.lo < ns {
+                    append(mut stack, 1, st.lo, tmp[st.lo])
+                    tmp[st.lo] = at
+                }
+                sid = st.next
+            } else {
+                break
+            }
+        }
+    }
+}
+
+// pikeSearch looks for the first match in s at or after start (only at
+// start if anchored): whether there is one, its slots in out (len ns;
+// out[0] and out[1] its bounds when ns >= 2). prefix, if not empty, is
+// literal text every match starts with: the search skips to it.
+func (m mut pike) search(n nfa, s string, start i64, anchored bool, longest bool, prefix string, out mut []i64) bool {
+    let ns = m.ns
+    let mut matched = false
+    let mut at = start
+    truncate(mut m.cur.dense, 0)
+    truncate(mut m.nxt.dense, 0)
+    for {
+        if len(m.cur.dense) == 0 {
+            if matched || anchored && at > start {
+                break
+            }
+            if len(prefix) > 0 && !anchored && (at == len(s) || s[at] & 0xC0 != 0x80) {
+                let k = strings.Index(s[at:len(s)], prefix)
+                if k < 0 {
+                    break
+                }
+                at += k
+            }
+        }
+        if !matched && (!anchored || at == start) && (at == len(s) || s[at] & 0xC0 != 0x80) {
+            for j in 0..ns {
+                m.tmp[j] = -1
+            }
+            closure(n, s, mut m.cur, mut m.stack, mut m.tmp, ns, n.start, at)
+        }
+        let mut b = -1
+        if at < len(s) {
+            b = i64(s[at])
+        }
+        let mut j = 0
+        for j < len(m.cur.dense) {
+            let sid = m.cur.dense[j]
+            j++
+            let st = n.states[sid]
+            let base = sid * ns
+            if longest && matched && ns >= 2 && m.cur.slots[base] > out[0] {
+                continue
+            }
+            if st.kind == nMatch {
+                if ns == 0 {
+                    return true
+                }
+                if !longest || !matched || out[1] < at {
+                    for k in 0..ns {
+                        out[k] = m.cur.slots[base + k]
+                    }
+                }
+                matched = true
+                if !longest {
+                    // leftmost-first: the threads after this one lose
+                    break
+                }
+                continue
+            }
+            if b < 0 {
+                continue
+            }
+            let to = byteNext(st, b)
+            if to >= 0 {
+                for k in 0..ns {
+                    m.tmp[k] = m.cur.slots[base + k]
+                }
+                closure(n, s, mut m.nxt, mut m.stack, mut m.tmp, ns, to, at + 1)
+            }
+        }
+        if at >= len(s) {
+            break
+        }
+        // the next position's threads become the current ones
+        let t = take(mut m.cur)
+        m.cur = take(mut m.nxt)
+        m.nxt = t
+        truncate(mut m.nxt.dense, 0)
+        at++
+    }
+    return matched
+}
