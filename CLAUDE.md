@@ -399,8 +399,7 @@ private state. The checker never holds the AST: every method takes
     changes the match search); windows 18/20 bits only (any decoded).
   - compress/flate: compression 0.72-0.93x Go's speed at levels 1-6, 8
     and 9 (same algorithms since 2026-12-21; bench/flate), level 7 0.62x
-    (Go's level 7 path not studied), inflate ~0.9x; no zlib preset
-    dictionaries;
+    (Go's level 7 path not studied); no zlib preset dictionaries;
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no t.Setenv, no t.Parallel; subtests do not take
     -test.run patterns with /; benchmarks: no b.Run (sub-benchmarks), no

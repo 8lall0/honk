@@ -9,6 +9,7 @@
 module flate
 
 import "bytes"
+import "encoding/binary"
 import "errors"
 import "fmt"
 import "io"
@@ -27,6 +28,9 @@ let ErrUnexpectedEOF = io.ErrUnexpectedEOF
 func corrupt(off i64) error {
     return errors.New(fmt.Sprintf("flate: corrupt input before offset %d", off))
 }
+
+// zeroMatch makes room for a match in the window (one append).
+let zeroMatch = [258]u8{}
 
 let lengthBase = [29]i64{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
 let lengthExtra = [29]i64{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0}
@@ -157,8 +161,24 @@ func (f mut Reader) moreInput() bool {
     return false
 }
 
+// at is the input offset for errors (Go's): the bytes read, less the
+// whole ones only buffered ahead by need's 8-byte loads.
+func (f Reader) at() i64 {
+    return f.off - (f.nbits >> 3)
+}
+
 // need makes sure n bits are buffered; false at an unexpected end.
 func (f mut Reader) need(n i64) bool {
+    if f.nbits < n && f.inPos + 8 <= len(f.in) {
+        // 8 bytes at once: keep as many whole bytes as fit
+        let k = (63 - f.nbits) >> 3
+        let w = binary.LittleEndian.Uint64(f.in[f.inPos:f.inPos + 8]) & ((u64(1) << u64(8 * k)) - 1)
+        f.bits |= w << u64(f.nbits) // only the k bytes kept: no stray bits above
+        f.inPos += k
+        f.off += k
+        f.nbits += k * 8
+        return true // n is at most 16
+    }
     for f.nbits < n {
         if f.inPos >= len(f.in) && !f.moreInput() {
             if f.err == error.No {
@@ -248,7 +268,7 @@ func (f mut Reader) decode(which i64) i64 {
         first = first << 1
         code = code << 1
     }
-    f.err = corrupt(f.off)
+    f.err = corrupt(f.at())
     return -1
 }
 
@@ -269,7 +289,7 @@ func (f mut Reader) header() bool {
             return false
         }
         if n != (^nn & 0xFFFF) {
-            f.err = corrupt(f.off)
+            f.err = corrupt(f.at())
             return false
         }
         f.kind = 0
@@ -303,7 +323,7 @@ func (f mut Reader) header() bool {
     if typ == 2 {
         return f.dynamic()
     }
-    f.err = corrupt(f.off)
+    f.err = corrupt(f.at())
     return false
 }
 
@@ -317,7 +337,7 @@ func (f mut Reader) dynamic() bool {
     let hlit = nlen + 257
     let hdist = ndist + 1
     if hlit > 286 || hdist > 30 {
-        f.err = corrupt(f.off)
+        f.err = corrupt(f.at())
         return false
     }
     let mut cl = make([]i64, 19)
@@ -330,7 +350,7 @@ func (f mut Reader) dynamic() bool {
     }
     let ch, ok = build(cl)
     if !ok {
-        f.err = corrupt(f.off)
+        f.err = corrupt(f.at())
         return false
     }
     f.cl = ch
@@ -340,7 +360,7 @@ func (f mut Reader) dynamic() bool {
         let sym = f.decode(2)
         if sym < 0 {
             if f.err == error.No {
-                f.err = corrupt(f.off)
+                f.err = corrupt(f.at())
             }
             return false
         }
@@ -353,7 +373,7 @@ func (f mut Reader) dynamic() bool {
         let mut val = 0
         if sym == 16 {
             if i == 0 {
-                f.err = corrupt(f.off)
+                f.err = corrupt(f.at())
                 return false
             }
             val = lens[i - 1]
@@ -367,7 +387,7 @@ func (f mut Reader) dynamic() bool {
             return false
         }
         if i + rep > hlit + hdist {
-            f.err = corrupt(f.off)
+            f.err = corrupt(f.at())
             return false
         }
         for _ in 0..rep {
@@ -376,13 +396,13 @@ func (f mut Reader) dynamic() bool {
         }
     }
     if lens[256] == 0 {
-        f.err = corrupt(f.off)
+        f.err = corrupt(f.at())
         return false
     }
     let lh, ok1 = build(lens[0:hlit])
     let dh, ok2 = build(lens[hlit:])
     if !ok1 || !ok2 {
-        f.err = corrupt(f.off)
+        f.err = corrupt(f.at())
         return false
     }
     f.lit = lh
@@ -437,7 +457,7 @@ func (f mut Reader) fill(want i64) {
         let sym = f.decode(0)
         if sym < 0 {
             if f.err == error.No {
-                f.err = corrupt(f.off)
+                f.err = corrupt(f.at())
             }
             return
         }
@@ -451,7 +471,7 @@ func (f mut Reader) fill(want i64) {
         }
         let li = sym - 257
         if li >= 29 {
-            f.err = corrupt(f.off)
+            f.err = corrupt(f.at())
             return
         }
         let extra = f.getBits(lengthExtra[li])
@@ -462,7 +482,7 @@ func (f mut Reader) fill(want i64) {
         let ds = f.decode(1)
         if ds < 0 || ds >= 30 {
             if f.err == error.No {
-                f.err = corrupt(f.off)
+                f.err = corrupt(f.at())
             }
             return
         }
@@ -472,12 +492,25 @@ func (f mut Reader) fill(want i64) {
         }
         let d = distBase[ds] + dx
         if d > len(f.win) {
-            f.err = corrupt(f.off)
+            f.err = corrupt(f.at())
             return
         }
+        // room in one append, then the copy: 8 bytes at a time when the
+        // distance allows (each chunk is read before any of it is written)
         let start = len(f.win) - d
-        for k in 0..length {
-            append(mut f.win, f.win[start + k])
+        let base = len(f.win)
+        append(mut f.win, zeroMatch[0:length]...)
+        let mut k = 0
+        if d >= 8 {
+            for k + 8 <= length {
+                let v = binary.LittleEndian.Uint64(f.win[start + k:start + k + 8])
+                binary.LittleEndian.PutUint64(mut f.win[base + k:base + k + 8], v)
+                k += 8
+            }
+        }
+        for k < length {
+            f.win[base + k] = f.win[start + k]
+            k++
         }
     }
 }
