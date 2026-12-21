@@ -1,0 +1,91 @@
+module regexp
+
+func rxCpuid(leaf u32, sub u32) (u32, u32, u32, u32) {
+    let mut a u32
+    let mut b u32
+    let mut c u32
+    let mut d u32
+    asm(in leaf: "rax", in sub: "rcx", out a: "rax", out b: "rbx", out c: "rcx", out d: "rdx") {
+        cpuid
+    }
+    return a, b, c, d
+}
+
+// hasAVX2 reports AVX2 with the OS saving the 256-bit registers (as
+// crypto/internal/cpu.AVX2, without its os dependency: regexp builds
+// freestanding). Compile keeps the answer: cpuid is slow.
+func hasAVX2() bool {
+    let max, _, _, _ = rxCpuid(0, 0)
+    if max < 7 {
+        return false
+    }
+    let _, _, c1, _ = rxCpuid(1, 0)
+    let osAvx = (u32(1) << 27) | (u32(1) << 28)
+    if c1 & osAvx != osAvx {
+        return false
+    }
+    let mut xcr0 u32
+    let zero = u32(0)
+    asm(in zero: "rcx", out xcr0: "rax", clobber "rdx") {
+        xgetbv
+    }
+    if xcr0 & 6 != 6 {
+        return false
+    }
+    let _, b, _, _ = rxCpuid(7, 0)
+    return b & (u32(1) << 5) != 0
+}
+
+// pairScanAVX2 is nextPair's loop on AVX2, 32 positions a step: pr holds
+// a0 a1 a2 b0 b1 b2 fold. It returns the first i >= at with s[i], s[i+1]
+// (fold ORed in) a pair, found true; or, found false, where fewer than 33
+// bytes are left (the caller goes on from there).
+func pairScanAVX2(s string, at i64, pr [8]u8) (i64, bool) {
+    if at < 0 || at > len(s) {
+        panic("regexp: pairScanAVX2 out of range")
+    }
+    let n = len(s)
+    let mut i i64
+    let mut f i64
+    asm(in s: "rsi", in at: "r8", out i: "r8", in n: "r9", in pr: "rdx", out f: "rdi", clobber "r10", clobber "r11", clobber "xmm0", clobber "xmm1", clobber "xmm2", clobber "xmm3", clobber "xmm4", clobber "xmm5", clobber "xmm6", clobber "xmm7", clobber "xmm8", clobber "xmm9", clobber "xmm10", clobber "xmm11") {
+        vpbroadcastb ymm0, byte ptr [rdx + 0]
+        vpbroadcastb ymm1, byte ptr [rdx + 1]
+        vpbroadcastb ymm2, byte ptr [rdx + 2]
+        vpbroadcastb ymm3, byte ptr [rdx + 3]
+        vpbroadcastb ymm4, byte ptr [rdx + 4]
+        vpbroadcastb ymm5, byte ptr [rdx + 5]
+        vpbroadcastb ymm6, byte ptr [rdx + 6]
+        xor edi, edi
+    step:
+        lea r10, [r8 + 33]
+        cmp r10, r9
+        ja done
+        vmovdqu ymm7, ymmword ptr [rsi + r8]
+        vmovdqu ymm8, ymmword ptr [rsi + r8 + 1]
+        vpor ymm7, ymm7, ymm6
+        vpor ymm8, ymm8, ymm6
+        vpcmpeqb ymm9, ymm7, ymm0
+        vpcmpeqb ymm10, ymm8, ymm3
+        vpand ymm9, ymm9, ymm10
+        vpcmpeqb ymm10, ymm7, ymm1
+        vpcmpeqb ymm11, ymm8, ymm4
+        vpand ymm10, ymm10, ymm11
+        vpor ymm9, ymm9, ymm10
+        vpcmpeqb ymm10, ymm7, ymm2
+        vpcmpeqb ymm11, ymm8, ymm5
+        vpand ymm10, ymm10, ymm11
+        vpor ymm9, ymm9, ymm10
+        vpmovmskb r11d, ymm9
+        test r11d, r11d
+        jnz found
+        add r8, 32
+        jmp step
+    found:
+        bsf r11d, r11d
+        add r8, r11
+        mov edi, 1
+    done:
+        vzeroupper
+    }
+    return i, f != 0
+}

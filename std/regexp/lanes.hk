@@ -1,0 +1,77 @@
+module regexp
+
+// fixedLanes: when re is \A (^ without (?m)) then a run of at most 16
+// single-byte ASCII ranges (literals, one-range classes, {n} of them,
+// groups), the run's length and each lane's lo and hi (lanes past it: 0,
+// 255); else 0. MatchString then checks 16 bytes at once.
+func fixedLanes(re node) (i64, [16]u8, [16]u8) {
+    let mut lo []i64
+    let mut hi []i64
+    let none [16]u8
+    if re.op != opConcat || len(re.sub) < 2 || re.sub[0].op != opBeginText {
+        return 0, none, none
+    }
+    for k in 1..len(re.sub) {
+        if !lanesOf(re.sub[k], mut lo, mut hi) || len(lo) > 16 {
+            return 0, none, none
+        }
+    }
+    let mut a [16]u8
+    let mut b [16]u8
+    for i in 0..16 {
+        b[i] = 255
+        if i < len(lo) {
+            a[i] = u8(lo[i])
+            b[i] = u8(hi[i])
+        }
+    }
+    return len(lo), a, b
+}
+
+// lanesOf appends n's lanes, or reports that n is not a run of them.
+func lanesOf(n node, lo mut []i64, hi mut []i64) bool {
+    if len(lo) > 16 {
+        return false
+    }
+    if n.op == opLiteral {
+        if n.flags & fFold != 0 {
+            return false
+        }
+        for r in n.runes {
+            if r >= 128 {
+                return false
+            }
+            append(mut lo, r)
+            append(mut hi, r)
+        }
+        return true
+    }
+    if n.op == opClass {
+        if len(n.runes) != 2 || n.runes[1] >= 128 {
+            return false
+        }
+        append(mut lo, n.runes[0])
+        append(mut hi, n.runes[1])
+        return true
+    }
+    if n.op == opCapture {
+        return lanesOf(n.sub[0], mut lo, mut hi)
+    }
+    if n.op == opConcat {
+        for x in n.sub {
+            if !lanesOf(x, mut lo, mut hi) {
+                return false
+            }
+        }
+        return true
+    }
+    if n.op == opRepeat && n.min == n.max && n.min <= 16 {
+        for _ in 0..n.min {
+            if !lanesOf(n.sub[0], mut lo, mut hi) {
+                return false
+            }
+        }
+        return true
+    }
+    return false
+}

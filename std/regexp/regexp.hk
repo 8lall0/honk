@@ -19,6 +19,7 @@
 module regexp
 
 import "strconv"
+import "simd"
 import "strings"
 
 // Regexp is a compiled regular expression; copies are independent and
@@ -43,7 +44,10 @@ struct Regexp {
     ip        dfa         // P's reverse DFA, made whole
     ipbc      byteClasses // its byte classes
     litStep   i64         // the length of L's first character
-    prefixStr string      // prefix as a string
+    nlanes    i64         // ^ then a fixed run of single ASCII ranges (^\d{4}-\d{2}):
+    llo       [16]u8      // its lanes' ranges, for one SIMD check (MatchString)
+    lhi       [16]u8
+    prefixStr string // prefix as a string
 }
 
 // Compile parses a regular expression.
@@ -78,7 +82,8 @@ func Compile(expr string) (Regexp, error) {
         step = len(str(r))
         break
     }
-    return Regexp{ lit: lit, ip: ip, ipbc: ipbc, litStep: step, rn: rev, bc: bc, ef: ef, er: er, whole: okf && okr, op: op, opOK: opok, expr: expr, prefix: prefix, prefixStr: ps, ncap: n, names: names, anchor: cond & eBeginText != 0, p: p, n: fwd }, error.No
+    let nl, llo, lhi = fixedLanes(re)
+    return Regexp{ nlanes: nl, llo: llo, lhi: lhi, lit: lit, ip: ip, ipbc: ipbc, litStep: step, rn: rev, bc: bc, ef: ef, er: er, whole: okf && okr, op: op, opOK: opok, expr: expr, prefix: prefix, prefixStr: ps, ncap: n, names: names, anchor: cond & eBeginText != 0, p: p, n: fwd }, error.No
 }
 
 // MustCompile is Compile, panicking on an error (for regexps in the
@@ -439,6 +444,21 @@ func (re Regexp) oneBytes(b []u8, ncap i64) []i64 {
 }
 
 func (re Regexp) MatchString(s string) bool {
+    if re.nlanes > 0 {
+        if len(s) >= 16 {
+            let v = simd.LoadU8x16String(s, 0)
+            return !v.Less(simd.U8x16Of(re.llo)).Or(simd.U8x16Of(re.lhi).Less(v)).Any()
+        }
+        if len(s) < re.nlanes {
+            return false
+        }
+        for i in 0..re.nlanes {
+            if s[i] < re.llo[i] || s[i] > re.lhi[i] {
+                return false
+            }
+        }
+        return true
+    }
     if re.whole && !re.longest && !re.n.empty {
         // no state to make, nothing to allocate: the DFA alone (a regexp
         // that can match empty needs find's rule for empty matches)

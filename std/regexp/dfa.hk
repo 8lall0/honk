@@ -93,10 +93,12 @@ struct dfa {
     limit  i64         // the most states it may make
     idle   []bool      // per state: only fresh starts in it (no match begun)
     skip   []bool      // by byte: can a match start with it (forward DFAs; empty: no skipping)
-    fb     []u8        // the first bytes, when 1 to 3: compared 16 at a time
-    p1     []u8        // the first two bytes, when 1 to 3 pairs: compared 16 at a time
+    fb     []u8        // the first bytes, when 1 to 3: compared 32 at a time
+    p1     []u8        // the first two bytes, when 1 to 3 pairs: compared 32 at a time
     p2     []u8
-    pfold  u8 // 0x20 when the pairs are compared with that bit set on both sides (ASCII case)
+    pfold  u8   // 0x20 when the pairs are compared with that bit set on both sides (ASCII case)
+    avx2   bool // the pairs scanned by AVX2 asm (scan_amd64.hk): pr is a0 a1 a2 b0 b1 b2 fold
+    pr     [8]u8
     gaveUp bool
     // a whole DFA (eager's), renumbered: dead, match and idle states first,
     // a transition the next state's offset (id * stride), so a search steps
@@ -134,6 +136,11 @@ func newDFA(nf nfa, bc byteClasses, all bool) dfa {
             d.fb = []u8{}
         }
         d.pfold = firstPairs(nf, mut d.p1, mut d.p2)
+        if len(d.p1) > 0 && hasAVX2() {
+            d.avx2 = true
+            let k = len(d.p1) - 1
+            d.pr = [8]u8{d.p1[0], d.p1[k / 2], d.p1[k], d.p2[0], d.p2[k / 2], d.p2[k], d.pfold, 0}
+        }
     }
     // state 0: dead
     d.addState(0, 0, 0)
@@ -791,46 +798,53 @@ func (d dfa) nextFirst(s string, at i64) i64 {
     return i
 }
 
-// nextPair is nextFirst by the first two bytes, 16 positions at a time.
+// nextPair is nextFirst by the first two bytes, 32 positions at a time.
 func (d dfa) nextPair(s string, at i64) i64 {
     let n = len(s)
     let mut i = at
+    if d.avx2 {
+        let j, found = pairScanAVX2(s, at, d.pr)
+        if found {
+            return j
+        }
+        i = j
+    }
     let p = d.p1
     let q = d.p2
     let k = len(p) - 1
-    let a0 = simd.SplatU8x16(p[0])
-    let b0 = simd.SplatU8x16(q[0])
-    let a1 = simd.SplatU8x16(p[k / 2])
-    let b1 = simd.SplatU8x16(q[k / 2])
-    let a2 = simd.SplatU8x16(p[k])
-    let b2 = simd.SplatU8x16(q[k])
-    let f = simd.SplatU8x16(d.pfold)
-    for i + 17 <= n {
-        let v = simd.LoadU8x16String(s, i).Or(f)
-        let w = simd.LoadU8x16String(s, i + 1).Or(f)
+    let a0 = simd.SplatU8x32(p[0])
+    let b0 = simd.SplatU8x32(q[0])
+    let a1 = simd.SplatU8x32(p[k / 2])
+    let b1 = simd.SplatU8x32(q[k / 2])
+    let a2 = simd.SplatU8x32(p[k])
+    let b2 = simd.SplatU8x32(q[k])
+    let f = simd.SplatU8x32(d.pfold)
+    for i + 33 <= n {
+        let v = simd.LoadU8x32String(s, i).Or(f)
+        let w = simd.LoadU8x32String(s, i + 1).Or(f)
         let m = v.Equal(a0).And(w.Equal(b0)).Or(v.Equal(a1).And(w.Equal(b1))).Or(v.Equal(a2).And(w.Equal(b2))).Mask()
         if m != 0 {
             return i + trailingZeros(i64(m))
         }
-        i += 16
+        i += 32
     }
     return d.nextTail(s, i)
 }
 
-// nextByte is nextFirst by up to three first bytes, 16 at a time.
+// nextByte is nextFirst by up to three first bytes, 32 at a time.
 func (d dfa) nextByte(s string, at i64) i64 {
     let n = len(s)
     let mut i = at
-    let a = simd.SplatU8x16(d.fb[0])
-    let b = simd.SplatU8x16(d.fb[len(d.fb) / 2])
-    let c = simd.SplatU8x16(d.fb[len(d.fb) - 1])
-    for i + 16 <= n {
-        let v = simd.LoadU8x16String(s, i)
+    let a = simd.SplatU8x32(d.fb[0])
+    let b = simd.SplatU8x32(d.fb[len(d.fb) / 2])
+    let c = simd.SplatU8x32(d.fb[len(d.fb) - 1])
+    for i + 32 <= n {
+        let v = simd.LoadU8x32String(s, i)
         let m = v.Equal(a).Or(v.Equal(b)).Or(v.Equal(c)).Mask()
         if m != 0 {
             return i + trailingZeros(i64(m))
         }
-        i += 16
+        i += 32
     }
     return d.nextTail(s, i)
 }
