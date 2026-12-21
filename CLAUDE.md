@@ -397,8 +397,10 @@ private state. The checker never holds the AST: every method takes
     reference at quality 5 and ~11% at 11 (no block splitting, context
     modeling, static dictionary words or optimal parsing; quality only
     changes the match search); windows 18/20 bits only (any decoded).
-  - compress/flate: compression 3-6x slower than Go's (no deflatefast
-    level 1, no matcher specialisation); no zlib preset dictionaries;
+  - compress/flate: levels 1-6 compress 2.8-3.8x slower than Go's
+    (bench/flate: Go 1.27 uses its fast encoders fastEncL1-6, one or two
+    candidates per hash; Honk walks zlib-style hash chains at every
+    level); level 9 and inflate ~1.1x; no zlib preset dictionaries;
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no t.Setenv, no t.Parallel; subtests do not take
     -test.run patterns with /; benchmarks: no b.Run (sub-benchmarks), no

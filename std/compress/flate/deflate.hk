@@ -1,14 +1,16 @@
 module flate
 
 import "bytes"
+import "encoding/binary"
 import "errors"
 import "fmt"
 import "io"
+import "math/bits"
 import "slices"
 
 let wsize = 32768
 let wmask = 32767
-let hashBits = 15
+let hashBits = 17 // Go's: a 4-byte hash into 17 bits (zlib: 3 bytes, 15)
 let minMatch = 3
 let maxMatch = 258
 let lookahead = 262 // maxMatch + minMatch + 1: what a match search may read
@@ -23,11 +25,11 @@ let levelChain = [10]i64{0, 4, 8, 32, 16, 32, 128, 256, 1024, 4096}
 struct Writer {
     w          io.Writer
     level      i64
-    win        []u8 // history (32 KB at most before pos) and input not compressed yet
-    pos        i64  // the next position to compress
-    blockStart i64  // where the current block's input starts
-    head       []i64
-    prev       []i64
+    win        []u8  // history (32 KB at most before pos) and input not compressed yet
+    pos        i64   // the next position to compress
+    blockStart i64   // where the current block's input starts
+    head       []i32 // positions in win (under 2 * wsize + lookahead): 32 bits halve the tables
+    prev       []i32
     toks       []i64 // literal: the byte; match: 1 << 30 | length << 15 | distance
     out        []u8
     bits       u64
@@ -45,7 +47,7 @@ func NewWriter(w own io.Writer, level i64) (Writer, error) {
     if lv < HuffmanOnly || lv > BestCompression {
         return Writer{}, errors.New(fmt.Sprintf("flate: invalid compression level %d: want value in range [-2, 9]", level))
     }
-    let mut z = Writer{ w: w, level: lv, head: make([]i64, 1 << hashBits), prev: make([]i64, wsize) }
+    let mut z = Writer{ w: w, level: lv, head: make([]i32, 1 << hashBits), prev: make([]i32, wsize) }
     for i in 0..len(z.head) {
         z.head[i] = -1
     }
@@ -60,8 +62,15 @@ func (z mut Writer) Write(p []u8) (i64, error) {
     if z.err != error.No {
         return 0, clone(z.err)
     }
-    append(mut z.win, p...)
-    z.compress(false)
+    // a window at a time: slide copies what is ahead of pos, so the
+    // buffer must not hold the whole input
+    let mut i = 0
+    for i < len(p) && z.err == error.No {
+        let end = min(i + wsize, len(p))
+        append(mut z.win, p[i:end]...)
+        z.compress(false)
+        i = end
+    }
     return len(p), clone(z.err)
 }
 
@@ -148,16 +157,35 @@ func (z mut Writer) send() {
     truncate(mut z.out, 0)
 }
 
-func hash3(b []u8, p i64) i64 {
-    return ((i64(b[p]) << 10) ^ (i64(b[p + 1]) << 5) ^ i64(b[p + 2])) & ((1 << hashBits) - 1)
+// hash4 is Go's hash of the 4 bytes at p: few positions share a chain
+// without sharing those bytes, so the match search visits fewer.
+func hash4(b []u8, p i64) i64 {
+    let v = binary.LittleEndian.Uint32(b[p:p + 4])
+    return i64(wrapMul(v, 0x1e35a7bd) >> (32 - u32(hashBits)))
 }
 
 func (z mut Writer) insert(p i64) {
-    if p + minMatch <= len(z.win) {
-        let h = hash3(z.win, p)
+    if p + 4 <= len(z.win) {
+        let h = hash4(z.win, p)
         z.prev[p & wmask] = z.head[h]
-        z.head[h] = p
+        z.head[h] = i32(p)
     }
+}
+
+// matchLen is how many bytes (up to max) at a and b are equal, 8 at a time.
+func matchLen(w []u8, a i64, b i64, max i64) i64 {
+    let mut n = 0
+    for n + 8 <= max {
+        let x = binary.LittleEndian.Uint64(w[a + n:a + n + 8]) ^ binary.LittleEndian.Uint64(w[b + n:b + n + 8])
+        if x != 0 {
+            return n + bits.TrailingZeros64(x) / 8
+        }
+        n += 8
+    }
+    for n < max && w[a + n] == w[b + n] {
+        n++
+    }
+    return n
 }
 
 // match is the longest match for pos among its hash chain: length (0 if
@@ -177,14 +205,14 @@ func (z Writer) match(pos i64, chain0 i64, nice i64, good i64, prevLen i64) (i64
     }
     let mut best = minMatch - 1
     let mut bestDist = 0
-    let mut c = z.head[hash3(z.win, pos)]
+    if avail < 4 {
+        return 0, 0 // too little left to hash
+    }
+    let mut c = i64(z.head[hash4(z.win, pos)])
     let limit = pos - wsize
     for c >= 0 && c > limit && c < pos && chain > 0 {
         if z.win[c + best] == z.win[pos + best] && z.win[c] == z.win[pos] {
-            let mut n = 0
-            for n < max && z.win[c + n] == z.win[pos + n] {
-                n++
-            }
+            let n = matchLen(z.win, c, pos, max)
             if n > best {
                 best = n
                 bestDist = pos - c
@@ -193,7 +221,7 @@ func (z Writer) match(pos i64, chain0 i64, nice i64, good i64, prevLen i64) (i64
                 }
             }
         }
-        let nc = z.prev[c & wmask]
+        let nc = i64(z.prev[c & wmask])
         if nc >= c {
             break
         }
@@ -279,15 +307,15 @@ func (z mut Writer) slide() {
     z.pos -= wsize
     z.blockStart -= wsize
     for i in 0..len(z.head) {
-        if z.head[i] >= wsize {
-            z.head[i] -= wsize
+        if z.head[i] >= i32(wsize) {
+            z.head[i] -= i32(wsize)
         } else {
             z.head[i] = -1
         }
     }
     for i in 0..len(z.prev) {
-        if z.prev[i] >= wsize {
-            z.prev[i] -= wsize
+        if z.prev[i] >= i32(wsize) {
+            z.prev[i] -= i32(wsize)
         } else {
             z.prev[i] = -1
         }

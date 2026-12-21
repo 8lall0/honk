@@ -1,0 +1,62 @@
+// compress/flate: 6.3 MB of JSON compressed at levels 1, 6 and 9 and
+// decompressed (best of 3). Lines "name value unit better".
+module main
+
+import "bytes"
+import "compress/flate"
+import "encoding/json"
+import "fmt"
+import "strconv"
+import "time"
+
+struct Rec {
+    ID    i64      `json:"id"`
+    Name  string   `json:"name"`
+    Email string   `json:"email"`
+    Score f64      `json:"score"`
+    Tags  []string `json:"tags"`
+}
+
+func report(name string, v f64, unit string, better string) {
+    fmt.Println(name, strconv.FormatFloat(v, 'f', 1), unit, better)
+}
+
+func ms(d time.Duration) f64 {
+    return f64(d.Microseconds()) / 1000.0
+}
+
+func main() error {
+    let mut rs []Rec
+    for i in 0..60000 {
+        let s = strconv.Itoa(i)
+        append(mut rs, Rec{ ID: i * 7919 % 100003, Name: "user " + s, Email: "u" + s + "@example.com", Score: f64(i) * 1.37, Tags: []string{"a", "b" + s} })
+    }
+    let data, ?err = json.Marshal(rs)
+    for lv in []i64{1, 6, 9} {
+        let mut best = 1e18
+        let mut size = 0
+        let mut z []u8
+        for _ in 0..3 {
+            let t = time.Now()
+            let c, ?cerr = flate.Compress(data, lv)
+            best = min(best, ms(time.Since(t)))
+            size = len(c)
+            z = c
+        }
+        let mut dbest = 1e18
+        for _ in 0..3 {
+            let t = time.Now()
+            let back, ?derr = flate.Decompress(z)
+            dbest = min(dbest, ms(time.Since(t)))
+            if !bytes.Equal(back, data) {
+                return error("round trip differs")
+            }
+        }
+        report("deflate" + str(lv), best, "ms", "lower")
+        report("deflate" + str(lv) + "size", f64(size) / 1024.0, "KB", "lower")
+        if lv == 6 {
+            report("inflate", dbest, "ms", "lower")
+        }
+    }
+    return error.No
+}
