@@ -1,7 +1,6 @@
 module regexp
 
-import "strconv"
-import "strings"
+import "slices"
 
 // The lazy DFA (Rust's regex-automata hybrid/ and util/determinize/): a
 // DFA state is an ordered set of NFA states, made the first time a search
@@ -84,81 +83,99 @@ struct dfa {
     stride i64   // classes + 1: the last column is the end of the input
     sets   [][]i64
     flags  []i64
-    have   []i64 // conditions known to hold at the state's position
-    need   []i64 // pending conditions of its look states
-    index  map[string]i64
-    starts []i64 // by start kind (0..3) * 2 + anchored, -1 not made yet
-    all    bool  // keep going after a match (the reverse DFA: longest)
+    have   []i64       // conditions known to hold at the state's position
+    need   []i64       // pending conditions of its look states
+    index  map[u64]i64 // a state with each hash of (flags, have, set)
+    coll   []i64       // per state: the next one with its hash, or -1
+    starts []i64       // by start kind (0..3) * 2 + anchored, -1 not made yet
+    all    bool        // keep going after a match (the reverse DFA: longest)
+    limit  i64         // the most states it may make
     gaveUp bool
-    // scratch
+    sc     dscratch
+}
+
+// dscratch is what making states uses: the closure's visited set and stack,
+// the set being made (list) and the resolved set being stepped (res).
+struct dscratch {
     seen  []i64
     dense []i64
     stack []i64
     list  []i64
+    res   []i64
 }
 
 func newDFA(nf nfa, bc byteClasses, all bool) dfa {
-    let mut d = dfa{ stride: bc.n + 1, all: all, index: map[string]i64{}, starts: []i64{-1, -1, -1, -1, -1, -1, -1, -1}, seen: make([]i64, len(nf.states)) }
+    let mut d = dfa{ stride: bc.n + 1, all: all, limit: dfaMaxStates, index: map[u64]i64{}, starts: []i64{-1, -1, -1, -1, -1, -1, -1, -1} }
+    d.sc.seen = make([]i64, len(nf.states))
     // state 0: dead
-    let none []i64
-    d.addState(none, 0, 0, 0)
+    d.addState(0, 0, 0)
     return d
 }
 
-func (d mut dfa) addState(set own []i64, flags i64, have i64, need i64) i64 {
-    let mut key = strings.Builder{}
-    key.WriteString(strconv.Itoa(flags))
-    key.WriteString(";")
-    key.WriteString(strconv.Itoa(have))
-    for id in set {
-        key.WriteString(",")
-        key.WriteString(strconv.Itoa(id))
+// addState is the state of the set d.sc.list with flags and have: an
+// equal one already made (found by hash), or a new one.
+func (d mut dfa) addState(flags i64, have i64, need i64) i64 {
+    let mut h = u64(14695981039346656037)
+    h = wrapMul(h ^ u64(flags), 1099511628211)
+    h = wrapMul(h ^ u64(have), 1099511628211)
+    for id in d.sc.list {
+        h = wrapMul(h ^ u64(id), 1099511628211)
     }
-    let k = key.String()
-    let old, ok = d.index.get(k)
+    let first, ok = d.index.get(h)
     if ok {
-        return old
+        let mut c = first
+        for c >= 0 {
+            if d.flags[c] == flags && d.have[c] == have && slices.Equal(d.sets[c], d.sc.list) {
+                return c
+            }
+            c = d.coll[c]
+        }
     }
     let id = len(d.sets)
-    append(mut d.sets, set)
+    append(mut d.sets, clone(d.sc.list))
     append(mut d.flags, flags)
     append(mut d.have, have)
     append(mut d.need, need)
+    if ok {
+        append(mut d.coll, first)
+    } else {
+        append(mut d.coll, -1)
+    }
+    d.index.set(h, id)
     for _ in 0..d.stride {
         append(mut d.trans, -1)
         append(mut d.tt, -1)
     }
-    d.index.set(k, id)
     return id
 }
 
-// closure appends to d.list, in priority order, the NFA states reachable
+// closure appends to sc.list, in priority order, the NFA states reachable
 // from s0 without input: those that read a byte or match, and look states
 // whose conditions are not known yet (known: the bits decided so far; have:
 // those that hold). It returns the pending conditions.
-func (d mut dfa) closure(nf nfa, s0 i64, have i64, known i64) i64 {
+func (sc mut dscratch) closure(nf nfa, s0 i64, have i64, known i64) i64 {
     let mut need = 0
-    append(mut d.stack, s0)
-    for len(d.stack) > 0 {
-        let mut sid = d.stack[len(d.stack) - 1]
-        truncate(mut d.stack, len(d.stack) - 1)
+    append(mut sc.stack, s0)
+    for len(sc.stack) > 0 {
+        let mut sid = sc.stack[len(sc.stack) - 1]
+        truncate(mut sc.stack, len(sc.stack) - 1)
         for {
-            let j = d.seen[sid]
-            if j < len(d.dense) && d.dense[j] == sid {
+            let j = sc.seen[sid]
+            if j < len(sc.dense) && sc.dense[j] == sid {
                 break
             }
-            d.seen[sid] = len(d.dense)
-            append(mut d.dense, sid)
+            sc.seen[sid] = len(sc.dense)
+            append(mut sc.dense, sid)
             let st = nf.states[sid]
             let k = st.kind
             if k == nRange || k == nSparse || k == nMatch {
-                append(mut d.list, sid)
+                append(mut sc.list, sid)
                 break
             }
             if k == nEmpty || k == nCap {
                 sid = st.next
             } else if k == nSplit {
-                append(mut d.stack, st.alt)
+                append(mut sc.stack, st.alt)
                 sid = st.next
             } else if k == nLook {
                 if st.lo & ^have == 0 {
@@ -166,7 +183,7 @@ func (d mut dfa) closure(nf nfa, s0 i64, have i64, known i64) i64 {
                     continue
                 }
                 if st.lo & ^known != 0 {
-                    append(mut d.list, sid)
+                    append(mut sc.list, sid)
                     need |= st.lo
                 }
                 break
@@ -210,6 +227,29 @@ func ahead(c i64, word bool) i64 {
 // start is the start state for a search whose previous byte is prev (-1:
 // the start of the input), anchored or not.
 func (d mut dfa) start(nf nfa, prev i64, anchored bool) i64 {
+    let slot = startSlot(prev, anchored)
+    let kind = slot / 2
+    if d.starts[slot] >= 0 {
+        return d.starts[slot]
+    }
+    let have = behind(prev)
+    truncate(mut d.sc.dense, 0)
+    truncate(mut d.sc.list, 0)
+    let need = d.sc.closure(nf, nf.start, have, eBeginText | eBeginLine)
+    let mut flags = 0
+    if kind == 2 {
+        flags |= dWord
+    }
+    if !anchored {
+        flags |= dUnanch
+    }
+    let id = d.addState(flags, have, need)
+    d.starts[slot] = id
+    return id
+}
+
+// startSlot is the index in starts of a search's start state.
+func startSlot(prev i64, anchored bool) i64 {
     let mut kind = 0
     if prev == '\n' {
         kind = 1
@@ -218,27 +258,10 @@ func (d mut dfa) start(nf nfa, prev i64, anchored bool) i64 {
     } else if prev >= 0 {
         kind = 3
     }
-    let mut slot = kind * 2
     if anchored {
-        slot++
+        return kind * 2 + 1
     }
-    if d.starts[slot] >= 0 {
-        return d.starts[slot]
-    }
-    let have = behind(prev)
-    truncate(mut d.dense, 0)
-    truncate(mut d.list, 0)
-    let need = d.closure(nf, nf.start, have, eBeginText | eBeginLine)
-    let mut flags = 0
-    if kind == 2 {
-        flags |= dWord
-    }
-    if !anchored {
-        flags |= dUnanch
-    }
-    let id = d.addState(clone(d.list), flags, have, need)
-    d.starts[slot] = id
-    return id
+    return kind * 2
 }
 
 // next is the state after s on class cls (the last one: the end of the
@@ -248,7 +271,7 @@ func (d mut dfa) next(nf nfa, bc byteClasses, s i64, cls i64) i64 {
     if t >= 0 {
         return t
     }
-    if len(d.sets) >= dfaMaxStates {
+    if len(d.sets) >= d.limit {
         d.gaveUp = true
         return -1
     }
@@ -256,25 +279,26 @@ func (d mut dfa) next(nf nfa, bc byteClasses, s i64, cls i64) i64 {
     if cls < bc.n {
         c = bc.rep[cls]
     }
-    // the conditions pending at s's position, decided by c
-    let mut set = clone(d.sets[s])
+    // the conditions pending at s's position, decided by c: the resolved
+    // set in d.sc.res
+    truncate(mut d.sc.dense, 0)
+    truncate(mut d.sc.list, 0)
     if d.need[s] != 0 {
         let h = d.have[s] | ahead(c, d.flags[s] & dWord != 0)
-        truncate(mut d.dense, 0)
-        truncate(mut d.list, 0)
-        for id in set {
-            d.closure(nf, id, h, -1)
+        for id in d.sets[s] {
+            d.sc.closure(nf, id, h, -1)
         }
-        set = clone(d.list)
+    } else {
+        append(mut d.sc.list, d.sets[s]...)
     }
+    d.sc.res = take(mut d.sc.list)
     // one step over c
-    truncate(mut d.dense, 0)
-    truncate(mut d.list, 0)
+    truncate(mut d.sc.dense, 0)
     let have = behind(c)
     let mut need = 0
     let mut flags = 0
     let mut cut = false
-    for id in set {
+    for id in d.sc.res {
         let st = nf.states[id]
         if st.kind == nMatch {
             flags |= dMatch
@@ -290,19 +314,19 @@ func (d mut dfa) next(nf nfa, bc byteClasses, s i64, cls i64) i64 {
         }
         let to = byteNext(st, c)
         if to >= 0 {
-            need |= d.closure(nf, to, have, eBeginText | eBeginLine)
+            need |= d.sc.closure(nf, to, have, eBeginText | eBeginLine)
         }
     }
     if c >= 0 && !cut && d.flags[s] & dUnanch != 0 {
-        need |= d.closure(nf, nf.start, have, eBeginText | eBeginLine)
+        need |= d.sc.closure(nf, nf.start, have, eBeginText | eBeginLine)
         flags |= dUnanch
     }
     if c >= 0 && isWordByte(c) {
         flags |= dWord
     }
     let mut id = 0
-    if len(d.list) > 0 || flags & dMatch != 0 || flags & dUnanch != 0 {
-        id = d.addState(clone(d.list), flags, have, need)
+    if len(d.sc.list) > 0 || flags & dMatch != 0 || flags & dUnanch != 0 {
+        id = d.addState(flags, have, need)
     }
     d.trans[s * d.stride + cls] = id
     d.tt[s * d.stride + cls] = id * d.stride << 1 | d.flags[id] & dMatch
@@ -408,6 +432,104 @@ func (d mut dfa) rev(nf nfa, bc byteClasses, s string, lo i64, end i64) i64 {
         return -2
     }
     if d.flags[e] & dMatch != 0 {
+        last = lo
+    }
+    return last
+}
+
+// dfaEagerStates bounds the DFAs made whole at Compile: small regexps (most)
+// then search without making anything, and short inputs use them too.
+let dfaEagerStates = 256
+
+// dfaEagerNFA: no whole DFAs for NFAs (forward and reverse) bigger than this.
+let dfaEagerNFA = 400
+
+// eager makes every state reachable from the start states (the reverse
+// DFA's are anchored only), or reports that there are too many.
+func eager(nf nfa, bc byteClasses, all bool) (dfa, bool) {
+    let mut d = newDFA(nf, bc, all)
+    d.limit = dfaEagerStates
+    for prev in []i64{-1, '\n', 'a', ' '} {
+        d.start(nf, prev, true)
+        if !all {
+            d.start(nf, prev, false)
+        }
+    }
+    let mut i = 0
+    for i < len(d.sets) {
+        for cls in 0..d.stride {
+            if d.next(nf, bc, i, cls) < 0 {
+                let none dfa
+                return none, false
+            }
+        }
+        i++
+    }
+    // the scratch is for making states: none will be made
+    d.sc = dscratch{}
+    d.index = map[u64]i64{}
+    return d, true
+}
+
+// fwdWhole is fwd on a whole DFA (eager's): nothing to make, read-only.
+func (d dfa) fwdWhole(bc byteClasses, s string, pos i64, anchored bool, earliest bool) i64 {
+    let mut prev = -1
+    if pos > 0 {
+        prev = i64(s[pos - 1])
+    }
+    let stride = d.stride
+    let tt = d.tt[0:len(d.tt)]
+    let mut off = d.starts[startSlot(prev, anchored)] * stride
+    let mut last = -1
+    let n = len(s)
+    let mut at = pos
+    for at < n {
+        let t = tt[off + bc.of[s[at]]]
+        if t == 0 {
+            return last
+        }
+        off = t >> 1
+        if t & 1 != 0 {
+            last = at
+            if earliest {
+                return last
+            }
+        }
+        at++
+    }
+    if tt[off + bc.n] & 1 != 0 {
+        last = n
+    }
+    return last
+}
+
+// revWhole is rev on a whole DFA.
+func (d dfa) revWhole(bc byteClasses, s string, lo i64, end i64) i64 {
+    let mut prev = -1
+    if end < len(s) {
+        prev = i64(s[end])
+    }
+    let stride = d.stride
+    let tt = d.tt[0:len(d.tt)]
+    let mut off = d.starts[startSlot(prev, true)] * stride
+    let mut last = -1
+    let mut at = end
+    for at > lo {
+        let t = tt[off + bc.of[s[at - 1]]]
+        if t == 0 {
+            return last
+        }
+        off = t >> 1
+        if t & 1 != 0 {
+            last = at
+        }
+        at--
+    }
+    let mut cls = bc.n
+    if lo > 0 {
+        cls = bc.of[s[lo - 1]]
+    }
+    if tt[off + cls] & 1 != 0 {
         last = lo
     }
     return last

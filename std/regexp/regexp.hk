@@ -34,6 +34,11 @@ struct Regexp {
     n         nfa  // the byte NFA (nfa.hk) the engines run
     rn        nfa  // the reverse NFA (the reverse DFA's)
     bc        byteClasses
+    ef        dfa // the forward and reverse DFAs made whole at Compile, if
+    er        dfa // small enough (whole); else each call makes its own
+    whole     bool
+    op        onepass // the one-pass DFA (onepass.hk), if the regexp is one
+    opOK      bool
     prefixStr string // prefix as a string
 }
 
@@ -47,7 +52,18 @@ func Compile(expr string) (Regexp, error) {
     let fwd = compileNFA(re, n)
     let rev = compileReverse(re)
     let bc = classesOf(fwd, rev)
-    return Regexp{ rn: rev, bc: bc, expr: expr, prefix: prefix, prefixStr: ps, ncap: n, names: names, anchor: cond & eBeginText != 0, p: p, n: fwd }, error.No
+    // big NFAs (large Unicode classes, counted repetitions) make DFAs too
+    // big to make whole: each call makes the states it needs
+    let mut ef = dfa{}
+    let mut er = dfa{}
+    let mut okf = false
+    let mut okr = false
+    if len(fwd.states) + len(rev.states) <= dfaEagerNFA {
+        ef, okf = eager(fwd, bc, false)
+        er, okr = eager(rev, bc, true)
+    }
+    let op, opok = buildOnepass(fwd, bc)
+    return Regexp{ rn: rev, bc: bc, ef: ef, er: er, whole: okf && okr, op: op, opOK: opok, expr: expr, prefix: prefix, prefixStr: ps, ncap: n, names: names, anchor: cond & eBeginText != 0, p: p, n: fwd }, error.No
 }
 
 // MustCompile is Compile, panicking on an error (for regexps in the
@@ -204,7 +220,16 @@ let btShort = 256
 
 // find searches s from pos on the byte engines: the slots as exec's.
 func (re Regexp) find(s string, pos i64, ncap i64, sr mut searcher) []i64 {
-    if !re.longest && (len(s) - pos > btShort || !btFits(re.n, len(s) - pos)) {
+    if re.anchor && re.opOK && !re.longest && ncap > 0 {
+        // anchored and one-pass: the one-pass DFA alone
+        let mut out = make([]i64, ncap)
+        if re.op.search(re.bc, s, pos, len(s), ncap, mut out) {
+            return out
+        }
+        let none []i64
+        return none
+    }
+    if !re.longest && (re.whole || len(s) - pos > btShort || !btFits(re.n, len(s) - pos)) {
         let a, done = re.findDFA(s, pos, ncap, mut sr)
         if done {
             return a
@@ -217,16 +242,25 @@ func (re Regexp) find(s string, pos i64, ncap i64, sr mut searcher) []i64 {
 // starts, then its groups in that span; done false if a DFA gave up.
 func (re Regexp) findDFA(s string, pos0 i64, ncap i64, sr mut searcher) ([]i64, bool) {
     let none []i64
-    if !sr.haveD {
+    if !re.whole && !sr.haveD {
         sr.d.fd = newDFA(re.n, re.bc, false)
         sr.d.rd = newDFA(re.rn, re.bc, true)
         sr.haveD = true
     }
     let mut pos = pos0
     for {
+        if len(re.prefixStr) > 0 && !re.anchor {
+            // every match starts with the prefix: the DFA starts at its next
+            // occurrence
+            let k = strings.Index(s[pos:len(s)], re.prefixStr)
+            if k < 0 {
+                return none, true
+            }
+            pos += k
+        }
         if ncap == 0 && !re.n.empty {
             // any match: the first end seen
-            let e = sr.d.fd.fwd(re.n, re.bc, s, pos, re.anchor, true)
+            let e = re.dfaFwd(s, pos, true, mut sr)
             if e == -2 {
                 return none, false
             }
@@ -235,14 +269,14 @@ func (re Regexp) findDFA(s string, pos0 i64, ncap i64, sr mut searcher) ([]i64, 
             }
             return []i64{0}, true
         }
-        let e = sr.d.fd.fwd(re.n, re.bc, s, pos, re.anchor, false)
+        let e = re.dfaFwd(s, pos, false, mut sr)
         if e == -2 {
             return none, false
         }
         if e < 0 {
             return none, true
         }
-        let st = sr.d.rd.rev(re.rn, re.bc, s, pos, e)
+        let st = re.dfaRev(s, pos, e, mut sr)
         if st == -2 {
             return none, false
         }
@@ -264,7 +298,9 @@ func (re Regexp) findDFA(s string, pos0 i64, ncap i64, sr mut searcher) ([]i64, 
         // the groups: the match from st, which ends at e
         let mut out = make([]i64, ncap)
         let mut ok = false
-        if btFits(re.n, e - st) {
+        if re.opOK {
+            ok = re.op.search(re.bc, s, st, e, ncap, mut out)
+        } else if btFits(re.n, e - st) {
             ok = sr.bt.search(re.n, s, st, e, true, ncap, "", mut out)
         } else {
             if !sr.havePk || sr.pk.ns != ncap {
@@ -278,6 +314,22 @@ func (re Regexp) findDFA(s string, pos0 i64, ncap i64, sr mut searcher) ([]i64, 
         }
         return out, true
     }
+}
+
+// dfaFwd is the forward DFA search: the whole DFA's, or the call's own.
+func (re Regexp) dfaFwd(s string, pos i64, earliest bool, sr mut searcher) i64 {
+    if re.whole {
+        return re.ef.fwdWhole(re.bc, s, pos, re.anchor, earliest)
+    }
+    return sr.d.fd.fwd(re.n, re.bc, s, pos, re.anchor, earliest)
+}
+
+// dfaRev is the reverse DFA search.
+func (re Regexp) dfaRev(s string, lo i64, end i64, sr mut searcher) i64 {
+    if re.whole {
+        return re.er.revWhole(re.bc, s, lo, end)
+    }
+    return sr.d.rd.rev(re.rn, re.bc, s, lo, end)
 }
 
 // findNFA is find by the backtracker (short inputs) or the PikeVM.
@@ -354,6 +406,18 @@ func (re Regexp) oneBytes(b []u8, ncap i64) []i64 {
 }
 
 func (re Regexp) MatchString(s string) bool {
+    if re.whole && !re.longest && !re.n.empty {
+        // no state to make, nothing to allocate: the DFA alone (a regexp
+        // that can match empty needs find's rule for empty matches)
+        let mut pos = 0
+        if len(re.prefixStr) > 0 && !re.anchor {
+            pos = strings.Index(s, re.prefixStr)
+            if pos < 0 {
+                return false
+            }
+        }
+        return re.ef.fwdWhole(re.bc, s, pos, re.anchor, true) >= 0
+    }
     return len(re.one(s, 0)) > 0
 }
 
