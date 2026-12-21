@@ -39,7 +39,11 @@ struct Regexp {
     whole     bool
     op        onepass // the one-pass DFA (onepass.hk), if the regexp is one
     opOK      bool
-    prefixStr string // prefix as a string
+    lit       string      // inner literal strategy (inner.hk): the literal L of P L S,
+    ip        dfa         // P's reverse DFA, made whole
+    ipbc      byteClasses // its byte classes
+    litStep   i64         // the length of L's first character
+    prefixStr string      // prefix as a string
 }
 
 // Compile parses a regular expression.
@@ -63,7 +67,18 @@ func Compile(expr string) (Regexp, error) {
         er, okr = eager(rev, bc, true)
     }
     let op, opok = buildOnepass(fwd, bc)
-    return Regexp{ rn: rev, bc: bc, ef: ef, er: er, whole: okf && okr, op: op, opOK: opok, expr: expr, prefix: prefix, prefixStr: ps, ncap: n, names: names, anchor: cond & eBeginText != 0, p: p, n: fwd }, error.No
+    let mut lit = ""
+    let mut ip = dfa{}
+    let mut ipbc = byteClasses{}
+    if okf && okr && len(ps) == 0 && len(ef.skip) == 0 && cond & eBeginText == 0 {
+        lit, ip, ipbc = innerLiteral(re)
+    }
+    let mut step = 0
+    for _, r in lit {
+        step = len(str(r))
+        break
+    }
+    return Regexp{ lit: lit, ip: ip, ipbc: ipbc, litStep: step, rn: rev, bc: bc, ef: ef, er: er, whole: okf && okr, op: op, opOK: opok, expr: expr, prefix: prefix, prefixStr: ps, ncap: n, names: names, anchor: cond & eBeginText != 0, p: p, n: fwd }, error.No
 }
 
 // MustCompile is Compile, panicking on an error (for regexps in the
@@ -248,6 +263,16 @@ func (re Regexp) findDFA(s string, pos0 i64, ncap i64, sr mut searcher) ([]i64, 
         sr.haveD = true
     }
     let mut pos = pos0
+    if len(re.lit) > 0 {
+        let st, e = re.innerSpan(s, pos)
+        if st == -1 {
+            return none, true
+        }
+        if st >= 0 {
+            return re.groups(s, st, e, ncap, mut sr)
+        }
+        // -2: the strategy gave up: the DFAs from pos
+    }
     for {
         if len(re.prefixStr) > 0 && !re.anchor {
             // every match starts with the prefix: the DFA starts at its next
@@ -289,6 +314,14 @@ func (re Regexp) findDFA(s string, pos0 i64, ncap i64, sr mut searcher) ([]i64, 
             }
             continue
         }
+        return re.groups(s, st, e, ncap, mut sr)
+    }
+}
+
+// groups is find's result for the match s[st:e].
+func (re Regexp) groups(s string, st i64, e i64, ncap i64, sr mut searcher) ([]i64, bool) {
+    let none []i64
+    {
         if ncap == 0 {
             return []i64{0}, true
         }

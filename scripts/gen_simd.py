@@ -60,6 +60,9 @@ for (k,b,n) in TYPES:
     w("func v_with_%s(a %s, i i64, x %s) %s" % (t, T, E, T))
     w("func v_load_%s(xs []%s, at i64) %s" % (t, E, T))
     w("func v_loadb_%s(b []u8, at i64) %s" % (t, T))
+    w("func v_loads_%s(s string, at i64) %s" % (t, T))
+    if not isF:
+        w("func v_mask_%s(a %s) u64" % (t, T))
     w("func v_store_%s(a %s, xs mut []%s, at i64)" % (t, T, E))
     w("func v_storeb_%s(a %s, b mut []u8, at i64)" % (t, T))
     w("func v_sum_%s(a %s) %s" % (t, T, E))
@@ -97,6 +100,14 @@ func Load%(T)sBytes(b []u8, at i64) %(T)s {
         panic("simd: Load%(T)sBytes out of range")
     }
     return v_loadb_%(t)s(b, at)
+}
+
+// Load%(T)sString is the %(nb)d bytes s[at:at + %(nb)d] as lanes (little-endian).
+func Load%(T)sString(s string, at i64) %(T)s {
+    if at < 0 || len(s) - at < %(nb)d {
+        panic("simd: Load%(T)sString out of range")
+    }
+    return v_loads_%(t)s(s, at)
 }
 
 // Store writes the lanes to xs[at:at + %(n)d].
@@ -145,6 +156,8 @@ func (a %(T)s) With(i i64, x %(E)s) %(T)s {
         w("// %s is %s\nfunc (a %s) %s(b %s) %s {\n    return v_%s_%s(a, b)\n}\n" % (names[op], docs[op], T, names[op], T, T, op, t))
     w("// Equal is a mask of the lanes where a and b are equal.\nfunc (a %s) Equal(b %s) %s {\n    return v_eq_%s(a, b)\n}\n" % (T, T, M, t))
     w("// Less is a mask of the lanes where a is less than b.\nfunc (a %s) Less(b %s) %s {\n    return v_lt_%s(a, b)\n}\n" % (T, T, M, t))
+    if not isF:
+        w("// Mask is a bit per lane, lane i in bit i: set when the lane is not zero\n// (with Equal or Less: where the comparison holds).\nfunc (a %s) Mask() u64 {\n    return v_mask_%s(a)\n}\n" % (T, t))
     w("// Neg is -a, lane by lane%s.\nfunc (a %s) Neg() %s {\n    return v_neg_%s(a)\n}\n" % ("" if isF else " (wrapping)", T, T, t))
     if isF:
         w("// Sqrt is the square root of each lane.\nfunc (a %s) Sqrt() %s {\n    return v_sqrt_%s(a)\n}\n" % (T, T, t))

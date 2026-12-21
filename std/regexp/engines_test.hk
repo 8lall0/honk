@@ -1,5 +1,6 @@
 module regexp
 
+import "strings"
 import "testing"
 
 // FuzzEngines: the byte engines (find: backtracker or PikeVM; findDFA: the
@@ -27,56 +28,95 @@ func FuzzEngines(f mut testing.F) {
         if perr != error.No || serr != error.No || len(s) > 200 {
             return
         }
-        let mut re, err = Compile(pat)
-        if err != error.No {
-            return
+        checkEngines(mut t, pat, s)
+    })
+}
+
+// checkEngines is FuzzEngines' check of one pattern and text.
+func checkEngines(t mut testing.T, pat string, s string) {
+    let mut re, err = Compile(pat)
+    if err != error.No {
+        return
+    }
+    let b = []u8(s)
+    for longest in []bool{false, true} {
+        if longest {
+            re.Longest()
         }
-        let b = []u8(s)
-        for longest in []bool{false, true} {
-            if longest {
-                re.Longest()
-            }
-            for ncap in []i64{0, 2, re.p.ncap} {
-                let mut sr = searcher{}
-                for pos in 0..len(s) + 1 {
-                    if pos < len(s) && s[pos] & 0xC0 == 0x80 {
-                        continue
-                    }
-                    let got = re.find(s, pos, ncap, mut sr)
-                    let want = re.exec(b, pos, ncap)
-                    if !same(got, want) {
-                        t.Errorf("%q longest=%v ncap=%d on %q from %d: byte engines %v, Pike VM %v", pat, longest, ncap, s, pos, got, want)
+        for ncap in []i64{0, 2, re.p.ncap} {
+            let mut sr = searcher{}
+            for pos in 0..len(s) + 1 {
+                if pos < len(s) && s[pos] & 0xC0 == 0x80 {
+                    continue
+                }
+                let got = re.find(s, pos, ncap, mut sr)
+                let want = re.exec(b, pos, ncap)
+                if !same(got, want) {
+                    t.Errorf("%q longest=%v ncap=%d on %q from %d: byte engines %v, Pike VM %v", pat, longest, ncap, s, pos, got, want)
+                    return
+                }
+                if !longest {
+                    // the DFAs too (find leaves short texts to the backtracker)
+                    let d, done = re.findDFA(s, pos, ncap, mut sr)
+                    if done && !same(d, want) {
+                        t.Errorf("%q ncap=%d on %q from %d: DFA %v, Pike VM %v", pat, ncap, s, pos, d, want)
                         return
-                    }
-                    if !longest {
-                        // the DFAs too (find leaves short texts to the backtracker)
-                        let d, done = re.findDFA(s, pos, ncap, mut sr)
-                        if done && !same(d, want) {
-                            t.Errorf("%q ncap=%d on %q from %d: DFA %v, Pike VM %v", pat, ncap, s, pos, d, want)
-                            return
-                        }
                     }
                 }
             }
-            if re.MatchString(s) != (len(re.exec(b, 0, 0)) > 0) {
-                t.Errorf("%q longest=%v on %q: MatchString %v", pat, longest, s, re.MatchString(s))
-                return
-            }
-            let none []u8
-            let got = re.all(s, none, false, -1, re.p.ncap)
-            let want = re.all("", b, true, -1, re.p.ncap)
-            if len(got) != len(want) {
+        }
+        if re.MatchString(s) != (len(re.exec(b, 0, 0)) > 0) {
+            t.Errorf("%q longest=%v on %q: MatchString %v", pat, longest, s, re.MatchString(s))
+            return
+        }
+        let none []u8
+        let got = re.all(s, none, false, -1, re.p.ncap)
+        let want = re.all("", b, true, -1, re.p.ncap)
+        if len(got) != len(want) {
+            t.Errorf("%q longest=%v on %q: all %v, Pike VM %v", pat, longest, s, got, want)
+            return
+        }
+        for i in 0..len(got) {
+            if !same(got[i], want[i]) {
                 t.Errorf("%q longest=%v on %q: all %v, Pike VM %v", pat, longest, s, got, want)
                 return
             }
-            for i in 0..len(got) {
-                if !same(got[i], want[i]) {
-                    t.Errorf("%q longest=%v on %q: all %v, Pike VM %v", pat, longest, s, got, want)
-                    return
-                }
-            }
         }
-    })
+    }
+}
+
+// TestStrategies: the prefilters and the inner literal strategy, each on
+// patterns that use it, against the Pike VM.
+func TestStrategies(t mut testing.T) {
+    let inner = []string{`[a-z0-9]+@[a-z]+\.com`, `[^a]+aa`, `[^a]*[b-z]+aa(b|c)`, `\b[b-x]+@y`, `[^@]+@@`, `[^@\n]+@[a-z]`, `[^-]+-(\d+)`, `[a-z]+@`, `[^@ ]+ ?@[a-z]+@`, `(?m)[^@]+@$`, `[^@]+@\B`, `[b-z0-9]+éa`}
+    let firsts = []string{`ERROR|FATAL|panic`, `(?i)get|post|delete`, `\p{Greek}+`, `x|yz`, `(?i)ab|cd`, `[α-ω]q`}
+    let texts = []string{"", "a@b.com", "ab@ x@y.com, me@x.co z@q.com", "xaaa yaa xyaab xxaac", "@@x@y x@@y @y", "éé@x é@ ..@x", "12-34-56 7-", "ERRO FATAL pa panic", "GET Post dElEtE gEt",
+        "αβγ q αq λq", "x yz xyz", "aBcD ABCD", "a@a@a aa@aa", "x@y\nx@y", "ab\n@cd", "b@@ c@@@ d@ @@", "xé éa béaéa", "ab@cd@ef@ x@y@z@", "q-1 -2 r-x s-34"}
+    for p in inner {
+        let re = MustCompile(p)
+        if len(re.lit) == 0 {
+            t.Errorf("%q: no inner literal", p)
+        }
+    }
+    for p in firsts {
+        let re = MustCompile(p)
+        if len(re.ef.skip) == 0 && len(re.lit) == 0 {
+            t.Errorf("%q: no first bytes", p)
+        }
+    }
+    for p in inner {
+        for x in texts {
+            checkEngines(mut t, p, x)
+            // long: past the backtracker's size, and repeated
+            checkEngines(mut t, p, strings.Repeat(x + " ", 30))
+        }
+    }
+    for p in firsts {
+        for x in texts {
+            checkEngines(mut t, p, x)
+            checkEngines(mut t, p, strings.Repeat(x + " ", 30))
+        }
+    }
 }
 
 func same(a []i64, b []i64) bool {

@@ -1,0 +1,101 @@
+module regexp
+
+import "strings"
+
+// The inner literal strategy (after Rust's reverse inner, narrowed to a
+// case it is simple to be sure of): a regexp P L S, a concatenation whose
+// part L is a literal, where P can read no byte that L holds. Then in any
+// match L begins at the first byte of L's at or after the match's start
+// (P, before it, cannot hold one), so the occurrences of L, in order,
+// cover the matches in order. For an occurrence at i, P's reverse DFA run
+// back from i finds the leftmost start of a P ending there (it stops at the
+// byte of L's before, so the runs do not overlap); the regexp's forward DFA
+// from that start, anchored, finds the match. If that fails no match uses
+// this occurrence (S after L does not depend on where P began), and rather
+// than go on (each try could read far) the search goes back to the DFAs.
+
+// innerLiteral is re's L, P's reverse DFA and its byte classes, or "" when
+// re is not of that shape (or P's DFA is too big to make whole).
+func innerLiteral(re node) (string, dfa, byteClasses) {
+    let none dfa
+    let nobc byteClasses
+    if re.op != opConcat {
+        return "", none, nobc
+    }
+    for k in 1..len(re.sub) {
+        let l = re.sub[k]
+        if l.op != opLiteral || l.flags & fFold != 0 {
+            continue
+        }
+        let mut lit = ""
+        for r in l.runes {
+            lit += str(rune(r))
+        }
+        let mut p node
+        if k == 1 {
+            p = clone(re.sub[0])
+        } else {
+            p = node{ op: opConcat, sub: clone(re.sub[0:k]) }
+        }
+        let pr = compileReverse(p)
+        if pr.empty || readsAny(pr, lit) {
+            return "", none, nobc
+        }
+        let pbc = classesOf(pr, pr)
+        let d, ok = eager(pr, pbc, true)
+        if !ok {
+            return "", none, nobc
+        }
+        return lit, d, pbc
+    }
+    return "", none, nobc
+}
+
+// readsAny reports whether nf reads any of the bytes of lit.
+func readsAny(nf nfa, lit string) bool {
+    for st in nf.states {
+        let mut rs []i64
+        if st.kind == nRange {
+            rs = []i64{st.lo, st.hi}
+        } else if st.kind == nSparse {
+            let mut j = 0
+            for j < len(st.trans) {
+                append(mut rs, st.trans[j], st.trans[j + 1])
+                j += 3
+            }
+        }
+        let mut j = 0
+        for j < len(rs) {
+            for i in 0..len(lit) {
+                let b = i64(lit[i])
+                if b >= rs[j] && b <= rs[j + 1] {
+                    return true
+                }
+            }
+            j += 2
+        }
+    }
+    return false
+}
+
+// innerSpan is the leftmost-first match at or after pos by the strategy:
+// its start and end, -1 when there is none, -2 when it gave up.
+func (re Regexp) innerSpan(s string, pos i64) (i64, i64) {
+    let mut from = pos
+    for {
+        let k = strings.Index(s[from:len(s)], re.lit)
+        if k < 0 {
+            return -1, -1
+        }
+        let i = from + k
+        let st = re.ip.revWhole(re.ipbc, s, pos, i)
+        if st >= 0 {
+            let e = re.ef.fwdWhole(re.bc, s, st, true, false)
+            if e < 0 {
+                return -2, -2
+            }
+            return st, e
+        }
+        from = i + re.litStep
+    }
+}

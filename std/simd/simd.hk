@@ -48,6 +48,8 @@ func v_get_u8x16(a U8x16, i i64) u8
 func v_with_u8x16(a U8x16, i i64, x u8) U8x16
 func v_load_u8x16(xs []u8, at i64) U8x16
 func v_loadb_u8x16(b []u8, at i64) U8x16
+func v_loads_u8x16(s string, at i64) U8x16
+func v_mask_u8x16(a U8x16) u64
 func v_store_u8x16(a U8x16, xs mut []u8, at i64)
 func v_storeb_u8x16(a U8x16, b mut []u8, at i64)
 func v_sum_u8x16(a U8x16) u8
@@ -90,6 +92,14 @@ func LoadU8x16Bytes(b []u8, at i64) U8x16 {
         panic("simd: LoadU8x16Bytes out of range")
     }
     return v_loadb_u8x16(b, at)
+}
+
+// LoadU8x16String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadU8x16String(s string, at i64) U8x16 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadU8x16String out of range")
+    }
+    return v_loads_u8x16(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 16].
@@ -182,6 +192,12 @@ func (a U8x16) Equal(b U8x16) U8x16 {
 // Less is a mask of the lanes where a is less than b.
 func (a U8x16) Less(b U8x16) U8x16 {
     return v_lt_u8x16(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a U8x16) Mask() u64 {
+    return v_mask_u8x16(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -349,6 +365,8 @@ func v_get_u16x8(a U16x8, i i64) u16
 func v_with_u16x8(a U16x8, i i64, x u16) U16x8
 func v_load_u16x8(xs []u16, at i64) U16x8
 func v_loadb_u16x8(b []u8, at i64) U16x8
+func v_loads_u16x8(s string, at i64) U16x8
+func v_mask_u16x8(a U16x8) u64
 func v_store_u16x8(a U16x8, xs mut []u16, at i64)
 func v_storeb_u16x8(a U16x8, b mut []u8, at i64)
 func v_sum_u16x8(a U16x8) u16
@@ -391,6 +409,14 @@ func LoadU16x8Bytes(b []u8, at i64) U16x8 {
         panic("simd: LoadU16x8Bytes out of range")
     }
     return v_loadb_u16x8(b, at)
+}
+
+// LoadU16x8String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadU16x8String(s string, at i64) U16x8 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadU16x8String out of range")
+    }
+    return v_loads_u16x8(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 8].
@@ -483,6 +509,12 @@ func (a U16x8) Equal(b U16x8) U16x8 {
 // Less is a mask of the lanes where a is less than b.
 func (a U16x8) Less(b U16x8) U16x8 {
     return v_lt_u16x8(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a U16x8) Mask() u64 {
+    return v_mask_u16x8(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -656,6 +688,8 @@ func v_get_u32x4(a U32x4, i i64) u32
 func v_with_u32x4(a U32x4, i i64, x u32) U32x4
 func v_load_u32x4(xs []u32, at i64) U32x4
 func v_loadb_u32x4(b []u8, at i64) U32x4
+func v_loads_u32x4(s string, at i64) U32x4
+func v_mask_u32x4(a U32x4) u64
 func v_store_u32x4(a U32x4, xs mut []u32, at i64)
 func v_storeb_u32x4(a U32x4, b mut []u8, at i64)
 func v_sum_u32x4(a U32x4) u32
@@ -698,6 +732,14 @@ func LoadU32x4Bytes(b []u8, at i64) U32x4 {
         panic("simd: LoadU32x4Bytes out of range")
     }
     return v_loadb_u32x4(b, at)
+}
+
+// LoadU32x4String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadU32x4String(s string, at i64) U32x4 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadU32x4String out of range")
+    }
+    return v_loads_u32x4(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 4].
@@ -790,6 +832,12 @@ func (a U32x4) Equal(b U32x4) U32x4 {
 // Less is a mask of the lanes where a is less than b.
 func (a U32x4) Less(b U32x4) U32x4 {
     return v_lt_u32x4(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a U32x4) Mask() u64 {
+    return v_mask_u32x4(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -963,6 +1011,8 @@ func v_get_u64x2(a U64x2, i i64) u64
 func v_with_u64x2(a U64x2, i i64, x u64) U64x2
 func v_load_u64x2(xs []u64, at i64) U64x2
 func v_loadb_u64x2(b []u8, at i64) U64x2
+func v_loads_u64x2(s string, at i64) U64x2
+func v_mask_u64x2(a U64x2) u64
 func v_store_u64x2(a U64x2, xs mut []u64, at i64)
 func v_storeb_u64x2(a U64x2, b mut []u8, at i64)
 func v_sum_u64x2(a U64x2) u64
@@ -1005,6 +1055,14 @@ func LoadU64x2Bytes(b []u8, at i64) U64x2 {
         panic("simd: LoadU64x2Bytes out of range")
     }
     return v_loadb_u64x2(b, at)
+}
+
+// LoadU64x2String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadU64x2String(s string, at i64) U64x2 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadU64x2String out of range")
+    }
+    return v_loads_u64x2(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 2].
@@ -1097,6 +1155,12 @@ func (a U64x2) Equal(b U64x2) U64x2 {
 // Less is a mask of the lanes where a is less than b.
 func (a U64x2) Less(b U64x2) U64x2 {
     return v_lt_u64x2(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a U64x2) Mask() u64 {
+    return v_mask_u64x2(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -1269,6 +1333,8 @@ func v_get_i8x16(a I8x16, i i64) i8
 func v_with_i8x16(a I8x16, i i64, x i8) I8x16
 func v_load_i8x16(xs []i8, at i64) I8x16
 func v_loadb_i8x16(b []u8, at i64) I8x16
+func v_loads_i8x16(s string, at i64) I8x16
+func v_mask_i8x16(a I8x16) u64
 func v_store_i8x16(a I8x16, xs mut []i8, at i64)
 func v_storeb_i8x16(a I8x16, b mut []u8, at i64)
 func v_sum_i8x16(a I8x16) i8
@@ -1311,6 +1377,14 @@ func LoadI8x16Bytes(b []u8, at i64) I8x16 {
         panic("simd: LoadI8x16Bytes out of range")
     }
     return v_loadb_i8x16(b, at)
+}
+
+// LoadI8x16String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadI8x16String(s string, at i64) I8x16 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadI8x16String out of range")
+    }
+    return v_loads_i8x16(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 16].
@@ -1403,6 +1477,12 @@ func (a I8x16) Equal(b I8x16) U8x16 {
 // Less is a mask of the lanes where a is less than b.
 func (a I8x16) Less(b I8x16) U8x16 {
     return v_lt_i8x16(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a I8x16) Mask() u64 {
+    return v_mask_i8x16(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -1569,6 +1649,8 @@ func v_get_i16x8(a I16x8, i i64) i16
 func v_with_i16x8(a I16x8, i i64, x i16) I16x8
 func v_load_i16x8(xs []i16, at i64) I16x8
 func v_loadb_i16x8(b []u8, at i64) I16x8
+func v_loads_i16x8(s string, at i64) I16x8
+func v_mask_i16x8(a I16x8) u64
 func v_store_i16x8(a I16x8, xs mut []i16, at i64)
 func v_storeb_i16x8(a I16x8, b mut []u8, at i64)
 func v_sum_i16x8(a I16x8) i16
@@ -1611,6 +1693,14 @@ func LoadI16x8Bytes(b []u8, at i64) I16x8 {
         panic("simd: LoadI16x8Bytes out of range")
     }
     return v_loadb_i16x8(b, at)
+}
+
+// LoadI16x8String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadI16x8String(s string, at i64) I16x8 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadI16x8String out of range")
+    }
+    return v_loads_i16x8(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 8].
@@ -1703,6 +1793,12 @@ func (a I16x8) Equal(b I16x8) U16x8 {
 // Less is a mask of the lanes where a is less than b.
 func (a I16x8) Less(b I16x8) U16x8 {
     return v_lt_i16x8(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a I16x8) Mask() u64 {
+    return v_mask_i16x8(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -1875,6 +1971,8 @@ func v_get_i32x4(a I32x4, i i64) i32
 func v_with_i32x4(a I32x4, i i64, x i32) I32x4
 func v_load_i32x4(xs []i32, at i64) I32x4
 func v_loadb_i32x4(b []u8, at i64) I32x4
+func v_loads_i32x4(s string, at i64) I32x4
+func v_mask_i32x4(a I32x4) u64
 func v_store_i32x4(a I32x4, xs mut []i32, at i64)
 func v_storeb_i32x4(a I32x4, b mut []u8, at i64)
 func v_sum_i32x4(a I32x4) i32
@@ -1917,6 +2015,14 @@ func LoadI32x4Bytes(b []u8, at i64) I32x4 {
         panic("simd: LoadI32x4Bytes out of range")
     }
     return v_loadb_i32x4(b, at)
+}
+
+// LoadI32x4String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadI32x4String(s string, at i64) I32x4 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadI32x4String out of range")
+    }
+    return v_loads_i32x4(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 4].
@@ -2009,6 +2115,12 @@ func (a I32x4) Equal(b I32x4) U32x4 {
 // Less is a mask of the lanes where a is less than b.
 func (a I32x4) Less(b I32x4) U32x4 {
     return v_lt_i32x4(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a I32x4) Mask() u64 {
+    return v_mask_i32x4(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -2181,6 +2293,8 @@ func v_get_i64x2(a I64x2, i i64) i64
 func v_with_i64x2(a I64x2, i i64, x i64) I64x2
 func v_load_i64x2(xs []i64, at i64) I64x2
 func v_loadb_i64x2(b []u8, at i64) I64x2
+func v_loads_i64x2(s string, at i64) I64x2
+func v_mask_i64x2(a I64x2) u64
 func v_store_i64x2(a I64x2, xs mut []i64, at i64)
 func v_storeb_i64x2(a I64x2, b mut []u8, at i64)
 func v_sum_i64x2(a I64x2) i64
@@ -2223,6 +2337,14 @@ func LoadI64x2Bytes(b []u8, at i64) I64x2 {
         panic("simd: LoadI64x2Bytes out of range")
     }
     return v_loadb_i64x2(b, at)
+}
+
+// LoadI64x2String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadI64x2String(s string, at i64) I64x2 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadI64x2String out of range")
+    }
+    return v_loads_i64x2(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 2].
@@ -2315,6 +2437,12 @@ func (a I64x2) Equal(b I64x2) U64x2 {
 // Less is a mask of the lanes where a is less than b.
 func (a I64x2) Less(b I64x2) U64x2 {
     return v_lt_i64x2(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a I64x2) Mask() u64 {
+    return v_mask_i64x2(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -2477,6 +2605,7 @@ func v_get_f32x4(a F32x4, i i64) f32
 func v_with_f32x4(a F32x4, i i64, x f32) F32x4
 func v_load_f32x4(xs []f32, at i64) F32x4
 func v_loadb_f32x4(b []u8, at i64) F32x4
+func v_loads_f32x4(s string, at i64) F32x4
 func v_store_f32x4(a F32x4, xs mut []f32, at i64)
 func v_storeb_f32x4(a F32x4, b mut []u8, at i64)
 func v_sum_f32x4(a F32x4) f32
@@ -2519,6 +2648,14 @@ func LoadF32x4Bytes(b []u8, at i64) F32x4 {
         panic("simd: LoadF32x4Bytes out of range")
     }
     return v_loadb_f32x4(b, at)
+}
+
+// LoadF32x4String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadF32x4String(s string, at i64) F32x4 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadF32x4String out of range")
+    }
+    return v_loads_f32x4(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 4].
@@ -2709,6 +2846,7 @@ func v_get_f64x2(a F64x2, i i64) f64
 func v_with_f64x2(a F64x2, i i64, x f64) F64x2
 func v_load_f64x2(xs []f64, at i64) F64x2
 func v_loadb_f64x2(b []u8, at i64) F64x2
+func v_loads_f64x2(s string, at i64) F64x2
 func v_store_f64x2(a F64x2, xs mut []f64, at i64)
 func v_storeb_f64x2(a F64x2, b mut []u8, at i64)
 func v_sum_f64x2(a F64x2) f64
@@ -2751,6 +2889,14 @@ func LoadF64x2Bytes(b []u8, at i64) F64x2 {
         panic("simd: LoadF64x2Bytes out of range")
     }
     return v_loadb_f64x2(b, at)
+}
+
+// LoadF64x2String is the 16 bytes s[at:at + 16] as lanes (little-endian).
+func LoadF64x2String(s string, at i64) F64x2 {
+    if at < 0 || len(s) - at < 16 {
+        panic("simd: LoadF64x2String out of range")
+    }
+    return v_loads_f64x2(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 2].
@@ -2950,6 +3096,8 @@ func v_get_u8x32(a U8x32, i i64) u8
 func v_with_u8x32(a U8x32, i i64, x u8) U8x32
 func v_load_u8x32(xs []u8, at i64) U8x32
 func v_loadb_u8x32(b []u8, at i64) U8x32
+func v_loads_u8x32(s string, at i64) U8x32
+func v_mask_u8x32(a U8x32) u64
 func v_store_u8x32(a U8x32, xs mut []u8, at i64)
 func v_storeb_u8x32(a U8x32, b mut []u8, at i64)
 func v_sum_u8x32(a U8x32) u8
@@ -2989,6 +3137,14 @@ func LoadU8x32Bytes(b []u8, at i64) U8x32 {
         panic("simd: LoadU8x32Bytes out of range")
     }
     return v_loadb_u8x32(b, at)
+}
+
+// LoadU8x32String is the 32 bytes s[at:at + 32] as lanes (little-endian).
+func LoadU8x32String(s string, at i64) U8x32 {
+    if at < 0 || len(s) - at < 32 {
+        panic("simd: LoadU8x32String out of range")
+    }
+    return v_loads_u8x32(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 32].
@@ -3081,6 +3237,12 @@ func (a U8x32) Equal(b U8x32) U8x32 {
 // Less is a mask of the lanes where a is less than b.
 func (a U8x32) Less(b U8x32) U8x32 {
     return v_lt_u8x32(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a U8x32) Mask() u64 {
+    return v_mask_u8x32(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -3233,6 +3395,8 @@ func v_get_u16x16(a U16x16, i i64) u16
 func v_with_u16x16(a U16x16, i i64, x u16) U16x16
 func v_load_u16x16(xs []u16, at i64) U16x16
 func v_loadb_u16x16(b []u8, at i64) U16x16
+func v_loads_u16x16(s string, at i64) U16x16
+func v_mask_u16x16(a U16x16) u64
 func v_store_u16x16(a U16x16, xs mut []u16, at i64)
 func v_storeb_u16x16(a U16x16, b mut []u8, at i64)
 func v_sum_u16x16(a U16x16) u16
@@ -3272,6 +3436,14 @@ func LoadU16x16Bytes(b []u8, at i64) U16x16 {
         panic("simd: LoadU16x16Bytes out of range")
     }
     return v_loadb_u16x16(b, at)
+}
+
+// LoadU16x16String is the 32 bytes s[at:at + 32] as lanes (little-endian).
+func LoadU16x16String(s string, at i64) U16x16 {
+    if at < 0 || len(s) - at < 32 {
+        panic("simd: LoadU16x16String out of range")
+    }
+    return v_loads_u16x16(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 16].
@@ -3364,6 +3536,12 @@ func (a U16x16) Equal(b U16x16) U16x16 {
 // Less is a mask of the lanes where a is less than b.
 func (a U16x16) Less(b U16x16) U16x16 {
     return v_lt_u16x16(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a U16x16) Mask() u64 {
+    return v_mask_u16x16(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -3522,6 +3700,8 @@ func v_get_u32x8(a U32x8, i i64) u32
 func v_with_u32x8(a U32x8, i i64, x u32) U32x8
 func v_load_u32x8(xs []u32, at i64) U32x8
 func v_loadb_u32x8(b []u8, at i64) U32x8
+func v_loads_u32x8(s string, at i64) U32x8
+func v_mask_u32x8(a U32x8) u64
 func v_store_u32x8(a U32x8, xs mut []u32, at i64)
 func v_storeb_u32x8(a U32x8, b mut []u8, at i64)
 func v_sum_u32x8(a U32x8) u32
@@ -3561,6 +3741,14 @@ func LoadU32x8Bytes(b []u8, at i64) U32x8 {
         panic("simd: LoadU32x8Bytes out of range")
     }
     return v_loadb_u32x8(b, at)
+}
+
+// LoadU32x8String is the 32 bytes s[at:at + 32] as lanes (little-endian).
+func LoadU32x8String(s string, at i64) U32x8 {
+    if at < 0 || len(s) - at < 32 {
+        panic("simd: LoadU32x8String out of range")
+    }
+    return v_loads_u32x8(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 8].
@@ -3653,6 +3841,12 @@ func (a U32x8) Equal(b U32x8) U32x8 {
 // Less is a mask of the lanes where a is less than b.
 func (a U32x8) Less(b U32x8) U32x8 {
     return v_lt_u32x8(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a U32x8) Mask() u64 {
+    return v_mask_u32x8(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -3811,6 +4005,8 @@ func v_get_u64x4(a U64x4, i i64) u64
 func v_with_u64x4(a U64x4, i i64, x u64) U64x4
 func v_load_u64x4(xs []u64, at i64) U64x4
 func v_loadb_u64x4(b []u8, at i64) U64x4
+func v_loads_u64x4(s string, at i64) U64x4
+func v_mask_u64x4(a U64x4) u64
 func v_store_u64x4(a U64x4, xs mut []u64, at i64)
 func v_storeb_u64x4(a U64x4, b mut []u8, at i64)
 func v_sum_u64x4(a U64x4) u64
@@ -3850,6 +4046,14 @@ func LoadU64x4Bytes(b []u8, at i64) U64x4 {
         panic("simd: LoadU64x4Bytes out of range")
     }
     return v_loadb_u64x4(b, at)
+}
+
+// LoadU64x4String is the 32 bytes s[at:at + 32] as lanes (little-endian).
+func LoadU64x4String(s string, at i64) U64x4 {
+    if at < 0 || len(s) - at < 32 {
+        panic("simd: LoadU64x4String out of range")
+    }
+    return v_loads_u64x4(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 4].
@@ -3942,6 +4146,12 @@ func (a U64x4) Equal(b U64x4) U64x4 {
 // Less is a mask of the lanes where a is less than b.
 func (a U64x4) Less(b U64x4) U64x4 {
     return v_lt_u64x4(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a U64x4) Mask() u64 {
+    return v_mask_u64x4(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -4100,6 +4310,8 @@ func v_get_i32x8(a I32x8, i i64) i32
 func v_with_i32x8(a I32x8, i i64, x i32) I32x8
 func v_load_i32x8(xs []i32, at i64) I32x8
 func v_loadb_i32x8(b []u8, at i64) I32x8
+func v_loads_i32x8(s string, at i64) I32x8
+func v_mask_i32x8(a I32x8) u64
 func v_store_i32x8(a I32x8, xs mut []i32, at i64)
 func v_storeb_i32x8(a I32x8, b mut []u8, at i64)
 func v_sum_i32x8(a I32x8) i32
@@ -4139,6 +4351,14 @@ func LoadI32x8Bytes(b []u8, at i64) I32x8 {
         panic("simd: LoadI32x8Bytes out of range")
     }
     return v_loadb_i32x8(b, at)
+}
+
+// LoadI32x8String is the 32 bytes s[at:at + 32] as lanes (little-endian).
+func LoadI32x8String(s string, at i64) I32x8 {
+    if at < 0 || len(s) - at < 32 {
+        panic("simd: LoadI32x8String out of range")
+    }
+    return v_loads_i32x8(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 8].
@@ -4231,6 +4451,12 @@ func (a I32x8) Equal(b I32x8) U32x8 {
 // Less is a mask of the lanes where a is less than b.
 func (a I32x8) Less(b I32x8) U32x8 {
     return v_lt_i32x8(a, b)
+}
+
+// Mask is a bit per lane, lane i in bit i: set when the lane is not zero
+// (with Equal or Less: where the comparison holds).
+func (a I32x8) Mask() u64 {
+    return v_mask_i32x8(a)
 }
 
 // Neg is -a, lane by lane (wrapping).
@@ -4378,6 +4604,7 @@ func v_get_f32x8(a F32x8, i i64) f32
 func v_with_f32x8(a F32x8, i i64, x f32) F32x8
 func v_load_f32x8(xs []f32, at i64) F32x8
 func v_loadb_f32x8(b []u8, at i64) F32x8
+func v_loads_f32x8(s string, at i64) F32x8
 func v_store_f32x8(a F32x8, xs mut []f32, at i64)
 func v_storeb_f32x8(a F32x8, b mut []u8, at i64)
 func v_sum_f32x8(a F32x8) f32
@@ -4417,6 +4644,14 @@ func LoadF32x8Bytes(b []u8, at i64) F32x8 {
         panic("simd: LoadF32x8Bytes out of range")
     }
     return v_loadb_f32x8(b, at)
+}
+
+// LoadF32x8String is the 32 bytes s[at:at + 32] as lanes (little-endian).
+func LoadF32x8String(s string, at i64) F32x8 {
+    if at < 0 || len(s) - at < 32 {
+        panic("simd: LoadF32x8String out of range")
+    }
+    return v_loads_f32x8(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 8].
@@ -4592,6 +4827,7 @@ func v_get_f64x4(a F64x4, i i64) f64
 func v_with_f64x4(a F64x4, i i64, x f64) F64x4
 func v_load_f64x4(xs []f64, at i64) F64x4
 func v_loadb_f64x4(b []u8, at i64) F64x4
+func v_loads_f64x4(s string, at i64) F64x4
 func v_store_f64x4(a F64x4, xs mut []f64, at i64)
 func v_storeb_f64x4(a F64x4, b mut []u8, at i64)
 func v_sum_f64x4(a F64x4) f64
@@ -4631,6 +4867,14 @@ func LoadF64x4Bytes(b []u8, at i64) F64x4 {
         panic("simd: LoadF64x4Bytes out of range")
     }
     return v_loadb_f64x4(b, at)
+}
+
+// LoadF64x4String is the 32 bytes s[at:at + 32] as lanes (little-endian).
+func LoadF64x4String(s string, at i64) F64x4 {
+    if at < 0 || len(s) - at < 32 {
+        panic("simd: LoadF64x4String out of range")
+    }
+    return v_loads_f64x4(s, at)
 }
 
 // Store writes the lanes to xs[at:at + 4].
