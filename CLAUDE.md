@@ -397,9 +397,9 @@ private state. The checker never holds the AST: every method takes
     reference at quality 5 and ~11% at 11 (no block splitting, context
     modeling, static dictionary words or optimal parsing; quality only
     changes the match search); windows 18/20 bits only (any decoded).
-  - compress/flate: compression 0.72-0.93x Go's speed at levels 1-6, 8
-    and 9 (same algorithms since 2026-12-21; bench/flate), level 7 0.62x
-    (Go's level 7 path not studied); no zlib preset dictionaries;
+  - compress/flate: no zlib preset dictionaries; level 9 lacks Go's
+    literal-cost gain test (chain >= 100), level 7-9 Go's
+    tryBetterMatchAtEnd (output within 0.1% of Go's anyway);
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no t.Setenv, no t.Parallel; subtests do not take
     -test.run patterns with /; benchmarks: no b.Run (sub-benchmarks), no

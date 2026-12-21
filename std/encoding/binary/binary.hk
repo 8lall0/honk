@@ -48,14 +48,17 @@ let (
 )
 
 func (o bigEndian) Uint16(b []u8) u16 {
+    let _ = b[1] // one bounds check: the loads below merge (Go's hint)
     return u16(b[0]) << 8 | u16(b[1])
 }
 
 func (o bigEndian) Uint32(b []u8) u32 {
+    let _ = b[3] // one bounds check: the loads below merge (Go's hint)
     return u32(b[0]) << 24 | u32(b[1]) << 16 | u32(b[2]) << 8 | u32(b[3])
 }
 
 func (o bigEndian) Uint64(b []u8) u64 {
+    let _ = b[7] // one bounds check: the loads below merge (Go's hint)
     let mut v = u64(0)
     for i in 0..8 {
         v = v << 8 | u64(b[i])
@@ -64,17 +67,20 @@ func (o bigEndian) Uint64(b []u8) u64 {
 }
 
 func (o bigEndian) PutUint16(b mut []u8, v u16) {
+    let _ = b[1] // one bounds check: the loads below merge (Go's hint)
     b[0] = u8(v >> 8)
     b[1] = u8(v & 255)
 }
 
 func (o bigEndian) PutUint32(b mut []u8, v u32) {
+    let _ = b[3] // one bounds check: the loads below merge (Go's hint)
     for i in 0..4 {
         b[i] = u8((v >> u32(24 - 8 * i)) & 255)
     }
 }
 
 func (o bigEndian) PutUint64(b mut []u8, v u64) {
+    let _ = b[7] // one bounds check: the loads below merge (Go's hint)
     for i in 0..8 {
         b[i] = u8((v >> u64(56 - 8 * i)) & 255)
     }
@@ -102,14 +108,17 @@ func (o bigEndian) String() string {
 }
 
 func (o littleEndian) Uint16(b []u8) u16 {
+    let _ = b[1] // one bounds check: the loads below merge (Go's hint)
     return u16(b[0]) | u16(b[1]) << 8
 }
 
 func (o littleEndian) Uint32(b []u8) u32 {
+    let _ = b[3] // one bounds check: the loads below merge (Go's hint)
     return u32(b[0]) | u32(b[1]) << 8 | u32(b[2]) << 16 | u32(b[3]) << 24
 }
 
 func (o littleEndian) Uint64(b []u8) u64 {
+    let _ = b[7] // one bounds check: the loads below merge (Go's hint)
     let mut v = u64(0)
     for i in 0..8 {
         v |= u64(b[i]) << u64(8 * i)
@@ -118,17 +127,20 @@ func (o littleEndian) Uint64(b []u8) u64 {
 }
 
 func (o littleEndian) PutUint16(b mut []u8, v u16) {
+    let _ = b[1] // one bounds check: the loads below merge (Go's hint)
     b[0] = u8(v & 255)
     b[1] = u8(v >> 8)
 }
 
 func (o littleEndian) PutUint32(b mut []u8, v u32) {
+    let _ = b[3] // one bounds check: the loads below merge (Go's hint)
     for i in 0..4 {
         b[i] = u8((v >> u32(8 * i)) & 255)
     }
 }
 
 func (o littleEndian) PutUint64(b mut []u8, v u64) {
+    let _ = b[7] // one bounds check: the loads below merge (Go's hint)
     for i in 0..8 {
         b[i] = u8((v >> u64(8 * i)) & 255)
     }

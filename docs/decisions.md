@@ -1902,7 +1902,19 @@ reachable); the bit writer buffers 64 bits and writes codes with their
 extra bits at once; length/distance codes by table. Output sizes are
 Go's within 0.1%; 504 streams (21 inputs, every level, one-shot and
 streamed with flushes, and with the 32-bit rebase forced) decode to the
-input with Go's reader.
+input with Go's reader. Then level with Go at every level (bench/flate,
+the same day): levels 7-9 search once per position, carrying the held
+match (zlib's lazy scheme; the old loop searched pos and pos+1 and pos+1
+again), skip literal runs past the chain length (Go's skipLiterals),
+insert a match's positions in one loop over the tables as parameters,
+and keep the tables' positions offset (Go's hashOffset) instead of
+rewriting 640 KB of tables at every 32 KB slide; symbols are counted as
+tokens are made; the block writer reads one packed (code, length) entry
+per symbol from fixed arrays built per block; encoding/binary's readers
+and writers check the length once (`let _ = b[7]`, Go's hint) so the
+byte loads merge into one; bytes.Buffer, bufio.Writer, os.ReadFile and
+the http writers copy in bulk instead of byte by byte. Inflate: the bit
+reader loads 8 bytes at once, matches copy 8 bytes at a time.
 std/compress/brotli (2026-11-19, user's call; Go has none): decode.hk
 = RFC 7932 whole (prefix codes simple/complex, block switches, context
 maps with inverse MTF, NPOSTFIX/NDIRECT, the static dictionary and its

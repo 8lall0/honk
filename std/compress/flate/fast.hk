@@ -61,14 +61,14 @@ func newFastEnc(level i64) fastEnc {
 
 // encode appends block's tokens to dst (every byte covered: literals
 // where nothing matches).
-func (e mut fastEnc) encode(block []u8, dst mut []i64) {
+func (e mut fastEnc) encode(block []u8, dst mut tokens) {
     if e.cur >= fBufferReset {
         e.rebase()
     }
     let s = e.addBlock(block)
     if len(block) < fMinBlock {
         for b in block {
-            append(mut dst, i64(b))
+            dst.lit(b)
         }
         return
     }
@@ -173,7 +173,7 @@ func matchLimited(src []u8, s i64, t i64) i64 {
 
 // addMatch appends a match of length l at distance d, split into
 // matches of 258 at most (each at least 3 long).
-func addMatch(dst mut []i64, length i64, d i64) {
+func addMatch(dst mut tokens, length i64, d i64) {
     let mut l = length
     for l > 0 {
         let mut xl = l
@@ -185,17 +185,17 @@ func addMatch(dst mut []i64, length i64, d i64) {
             }
         }
         l -= xl
-        append(mut dst, 1 << 30 | xl << 16 | d)
+        dst.match(xl, d)
     }
 }
 
-func literals(dst mut []i64, src []u8, from i64, to i64) {
+func literals(dst mut tokens, src []u8, from i64, to i64) {
     for i in from..to {
-        append(mut dst, i64(src[i]))
+        dst.lit(src[i])
     }
 }
 
-func encodeL1(src []u8, s0 i64, cur i64, table mut []i32, dst mut []i64) {
+func encodeL1(src []u8, s0 i64, cur i64, table mut []i32, dst mut tokens) {
     let hb = fTableBits
     let sLimit = len(src) - fInputMargin
     let mut s = s0
@@ -273,7 +273,7 @@ func encodeL1(src []u8, s0 i64, cur i64, table mut []i32, dst mut []i64) {
     literals(mut dst, src, nextEmit, len(src))
 }
 
-func encodeL2(src []u8, s0 i64, cur i64, table mut []i32, dst mut []i64) {
+func encodeL2(src []u8, s0 i64, cur i64, table mut []i32, dst mut tokens) {
     let hb = 17
     let sLimit = len(src) - fInputMargin
     let mut s = s0
@@ -358,7 +358,7 @@ func encodeL2(src []u8, s0 i64, cur i64, table mut []i32, dst mut []i64) {
     literals(mut dst, src, nextEmit, len(src))
 }
 
-func encodeL3(src []u8, s0 i64, cur i64, table mut []i32, dst mut []i64) {
+func encodeL3(src []u8, s0 i64, cur i64, table mut []i32, dst mut tokens) {
     let hb = 16
     let sLimit = len(src) - fInputMargin
     let mut s = s0
@@ -456,7 +456,7 @@ func encodeL3(src []u8, s0 i64, cur i64, table mut []i32, dst mut []i64) {
     literals(mut dst, src, nextEmit, len(src))
 }
 
-func encodeL4(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut []i64) {
+func encodeL4(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut tokens) {
     let hb = fTableBits
     let sLimit = len(src) - fInputMargin
     let mut s = s0
@@ -543,7 +543,7 @@ func pushLong(t mut []i32, h i64, v i64) {
     t[2 * h] = i32(v)
 }
 
-func encodeL5(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut []i64) {
+func encodeL5(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut tokens) {
     let hb = fTableBits
     let sLimit = len(src) - fInputMargin
     let mut s = s0
@@ -691,7 +691,7 @@ func encodeL5(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mu
     literals(mut dst, src, nextEmit, len(src))
 }
 
-func encodeL6(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut []i64) {
+func encodeL6(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut tokens) {
     let hb = fTableBits
     let sLimit = len(src) - fInputMargin
     let mut s = s0

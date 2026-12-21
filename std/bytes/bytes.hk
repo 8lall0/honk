@@ -87,9 +87,7 @@ func NewBufferString(s string) Buffer {
 }
 
 func (b mut Buffer) Write(data []u8) (i64, error) {
-    for i in 0..len(data) {
-        append(mut b.data, data[i])
-    }
+    append(mut b.data, data...)
     return len(data), error.No
 }
 
@@ -101,12 +99,8 @@ func (b mut Buffer) Read(buf mut []u8) (i64, error) {
     if b.pos >= len(b.data) {
         return 0, io.EOF
     }
-    let mut n = 0
-    for n < len(buf) && b.pos < len(b.data) {
-        buf[n] = b.data[b.pos]
-        n++
-        b.pos++
-    }
+    let n = copy(mut buf, b.data[b.pos:])
+    b.pos += n
     return n, error.No
 }
 
@@ -117,16 +111,12 @@ func (b Buffer) Len() i64 {
 
 // Bytes returns a copy of the unread bytes.
 func (b Buffer) Bytes() []u8 {
-    let mut out = make([]u8, 0)
-    for i in b.pos..len(b.data) {
-        append(mut out, b.data[i])
-    }
-    return out
+    return clone(b.data[b.pos:])
 }
 
 // String returns the unread bytes as a string (invalid UTF-8 becomes "").
 func (b Buffer) String() string {
-    let s, err = string(b.Bytes())
+    let s, err = string(b.data[b.pos:])
     if err != error.No {
         return ""
     }
