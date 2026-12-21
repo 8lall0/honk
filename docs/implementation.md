@@ -1595,3 +1595,54 @@ whose packets waited was closed); putBytes is one bulk append.
 `examples/http_stream`: duplex chunked HTTP/1, 100-continue both
 ways, keep-alive past an unread body, MaxBodyBytes, a late Read,
 trailers, 5 MB over h2, 10 MB over h3.
+
+## regexp engines
+
+std/regexp searches with a port of Rust's regex-automata (decision
+"regexp on Rust's engines"); the files, in the order a search meets them:
+
+- **nfa.hk / utf8seq.hk**: a byte-level Thompson NFA from parse.hk's tree
+  (states: range, sparse, split, look, capture, match, fail, empty); rune
+  classes become UTF-8 byte-range sequences (Rust's Utf8Sequences and its
+  suffix-sharing Utf8Compiler). `compileReverse` builds the reverse NFA
+  (concatenations and rune bytes reversed, `^`/`$` swapped, no captures).
+- **dfa.hk**: Rust's determinizer: ordered NFA sets, the match one byte
+  late, look-ahead conditions pending until the next byte, byte classes
+  (cut at `\n` and the word ranges) plus an end-of-input column. States are
+  found by a hash of (flags, conditions held, set). Small regexps (NFAs
+  <= 400 states, DFAs <= 256) are made whole at Compile (`eager`) and
+  renumbered with dead, match and idle states first, a transition being
+  the next state's offset: the search loop is one load, one add, one
+  compare (`fwdWhole`/`revWhole`). Others make states on demand per call
+  (`fwd`/`rev`, a lazily allocated box in the searcher). The forward DFA
+  finds a match's end, the reverse DFA its start; an empty match inside a
+  rune moves on to the next boundary (Rust's rule).
+- **Prefilters** (dfa.hk, scan_amd64.hk): a state with only fresh starts is
+  idle; from one, the search skips to the next position a match can start
+  at. Up to 3 pairs of first bytes (ASCII case folded when that makes 3)
+  are compared 32 positions a step with std/simd, by AVX2 asm on amd64
+  when the CPU has it (cpuid once per DFA; regexp's own check, since
+  crypto/internal/cpu reads the environment and is refused freestanding);
+  up to 3 first bytes likewise; up to 16 by a table.
+- **inner.hk**: Rust's reverse inner, narrowed to P L S where L is a
+  literal and P reads no byte of L: L's occurrences in order cover the
+  matches, P's reverse DFA from one finds the leftmost start, the forward
+  DFA anchored the end; a failed try returns to the plain DFA search.
+- **lanes.hk**: `^` then a fixed run of at most 16 single ASCII ranges
+  (`^\d{4}-\d{2}`): MatchString compares 16 bytes against each lane's range
+  at once.
+- **onepass.hk**: Rust's one-pass DFA (a state per NFA state, transitions
+  carrying the slots to set and the conditions to check) gives the groups
+  of the span the DFAs found, and searches anchored regexps alone.
+- **backtrack.hk / pikevm.hk**: Rust's bounded backtracker (256 KB visited
+  bits) for groups in a span and short inputs, the PikeVM otherwise and
+  for `Longest()`.
+- **exec.hk**: the old rune-level Pike VM, for `[]u8` that is not valid
+  UTF-8, and the fuzzer's reference.
+
+Tests: examples/regexp_re2 (Go's re2-search.txt, 1888 cases),
+scripts/regexp-exhaustive.sh (Go's 5.7M exhaustive cases), FuzzEngines
+and TestStrategies (std/regexp/engines_test.hk). Forcing every search on
+the lazy DFAs (`dfaEagerNFA = 0`, `btShort = 0`) and running the corpora
+checks those paths too.
+

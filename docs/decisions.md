@@ -1974,6 +1974,26 @@ scratch harness), examples/regexp_port (691 cases = Go's output),
 fuzz/stdlib FuzzRegexp (found QuoteMeta slicing inside a character).
 ~2x Go's time (no one-pass or backtracking engines).
 
+**regexp on Rust's engines** (2026-12-21, user's call: "use a faster
+alternative"; chosen over FFI to RE2/PCRE2: no C dependency, every OS and
+freestanding keep working, linear time stays): the search engines are a
+port of Rust's regex-automata 0.4 (byte-level Thompson NFA, PikeVM,
+bounded backtracker, lazy DFA, one-pass DFA, literal prefilters), behind
+Go's API and **Go's semantics** where Rust's differ: Go's parser (parse.hk)
+and error texts, ASCII `\b \w \d \s`, leftmost-first with Go's
+leftmost-longest for `Longest()` (kept on the PikeVM), Go's
+FindAll/ReplaceAll/Split empty-match rules. Honk strings are valid UTF-8,
+so the byte engines are exact on them; `[]u8` that is not valid UTF-8
+keeps the old rune-level Pike VM (exec.hk), which is also the reference
+the fuzzer checks the new engines against. A Regexp stays immutable and
+copyable: small regexps get their DFAs made whole at Compile (no state
+made while searching, nothing shared or locked); bigger ones make a lazy
+DFA per call (as Rust's hybrid with a fresh cache), the PikeVM past 4096
+states. Five stages (e3d14fa, 6360072, 2542ca3, 53b03a7, eb381c8); the
+engines are described in docs/implementation.md, "regexp engines".
+Result on bench/regex: 13-600x faster than Go, level with Rust or ahead
+on every row but replaceall (2.9 vs 2.5 ms).
+
 ## slices
 
 **slices** (2026-11-19, freeze review, user's call: Go's names; it

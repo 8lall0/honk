@@ -281,7 +281,8 @@ made or changed, write its full entry there and its summary here.
   the runtime masks interrupts around channels, scheduler, allocator).
 - **Standard library**: Go-like, mostly Honk; no global mutable state
   (no global rand, flag CommandLine...). Entries: **std gaps filled**,
-  **compress**, **regexp**, **slices**, **std in Honk instead of natives**,
+  **compress**, **regexp** (on Rust's engines since 2026-12-21, Go's
+  semantics kept), **slices**, **std in Honk instead of natives**,
   **os/exec**, **time zones and Parse**, **flag**, **math/big**.
 - **Variadics**: `...T` (read) or `own ...T`; `mut ...I` (interfaces)
   only in std since 2026-12-03 (fmt's scanning keeps `fmt.Sscan(s, mut a,
@@ -379,9 +380,14 @@ private state. The checker never holds the AST: every method takes
     (2026-11-26); the open choice is compile-time checked templates (code
     generated from fields/match type) or Go's runtime ones over a read-only
     `dyn` view (descriptors for the types converted to it).
-  - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
-    backtracker for small inputs; avoid a machine per FindAll match); no
-    CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.
+  - regexp: no CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex;
+    replaceall ~1.2x Rust's time (no Teddy or multi-literal prefilters;
+    the inner literal strategy only when P cannot read L's bytes); AVX2
+    only through asm on amd64 (Honk cannot compile one function for
+    another CPU level).
+  - simd: a struct holding a vector type (simd.U8x16...) as a field makes
+    invalid IR when the whole struct is copied (clang: insertvalue operand
+    must be aggregate); std/regexp keeps [16]u8 instead.
   - net/http ServeFile/FileServer: no Range requests (Accept-Ranges,
     206, multipart/byteranges), no If-None-Match/ETag.
   - os/signal on Windows (console control events) and os.Stat on macOS
