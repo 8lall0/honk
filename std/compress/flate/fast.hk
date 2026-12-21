@@ -1,0 +1,852 @@
+module flate
+
+import "encoding/binary"
+
+// Levels 1 to 6 are Go's fast encoders (Go's compress/flate level1.go to
+// level6.go, from Klaus Post's compress): hash tables of one or two
+// candidates per entry instead of hash chains, and skipping ahead faster
+// through input that does not match.
+//
+// Level 1: one small table, 5-byte hashes, sparse indexing.
+// Level 2: one big table, 5-byte hashes, indexing about every 2 bytes.
+// Level 3: one medium table, 5-byte hashes, 2 candidates per entry.
+// Level 4: two tables, 4/7-byte hashes, 1 candidate per entry.
+// Level 5: two tables, 4/7-byte hashes, 2 candidates per 7-byte entry.
+// Level 6: as 5, full indexing, and repeat offsets.
+
+let fTableBits = 15
+let fMaxOffset = 32768
+let fBlockSize = 65535
+let fAllocHistory = 5 * 65535
+let fBufferReset = (1 << 31) - 5 * 65535 - 65535 - 1
+let fInputMargin = 11
+let fMinBlock = 13 // under this, a block is all literals
+
+// fastEnc is a fast encoder's state: the history (the last 32 KB and the
+// block being encoded) and its tables, whose entries are positions in
+// the history plus cur (so an entry made before the history moved, or
+// none, is out of reach).
+struct fastEnc {
+    level i64
+    hist  []u8
+    hlen  i64
+    cur   i64
+    tab   []i32 // the (short) table; level 3: pairs [2h] newest, [2h+1] previous
+    btab  []i32 // levels 4-6: the long (7-byte) table; 5-6: pairs as level 3's
+}
+
+func newFastEnc(level i64) fastEnc {
+    let mut e = fastEnc{ level: level, cur: fBlockSize }
+    match level {
+        1 {
+            e.tab = make([]i32, 1 << fTableBits)
+        }
+        2 {
+            e.tab = make([]i32, 1 << 17)
+        }
+        3 {
+            e.tab = make([]i32, 2 << 16)
+        }
+        4 {
+            e.tab = make([]i32, 1 << fTableBits)
+            e.btab = make([]i32, 1 << fTableBits)
+        }
+        else {
+            e.tab = make([]i32, 1 << fTableBits)
+            e.btab = make([]i32, 2 << fTableBits)
+        }
+    }
+    return e
+}
+
+// encode appends block's tokens to dst (every byte covered: literals
+// where nothing matches).
+func (e mut fastEnc) encode(block []u8, dst mut []i64) {
+    if e.cur >= fBufferReset {
+        e.rebase()
+    }
+    let s = e.addBlock(block)
+    if len(block) < fMinBlock {
+        for b in block {
+            append(mut dst, i64(b))
+        }
+        return
+    }
+    match e.level {
+        1 {
+            encodeL1(e.hist[0:e.hlen], s, e.cur, mut e.tab, mut dst)
+        }
+        2 {
+            encodeL2(e.hist[0:e.hlen], s, e.cur, mut e.tab, mut dst)
+        }
+        3 {
+            encodeL3(e.hist[0:e.hlen], s, e.cur, mut e.tab, mut dst)
+        }
+        4 {
+            encodeL4(e.hist[0:e.hlen], s, e.cur, mut e.tab, mut e.btab, mut dst)
+        }
+        5 {
+            encodeL5(e.hist[0:e.hlen], s, e.cur, mut e.tab, mut e.btab, mut dst)
+        }
+        else {
+            encodeL6(e.hist[0:e.hlen], s, e.cur, mut e.tab, mut e.btab, mut dst)
+        }
+    }
+}
+
+// addBlock appends src to the history (moving the last 32 KB down when
+// full) and returns where it starts.
+func (e mut fastEnc) addBlock(src []u8) i64 {
+    if e.hlen + len(src) > len(e.hist) {
+        if len(e.hist) == 0 {
+            e.hist = make([]u8, fAllocHistory)
+        } else {
+            let offset = e.hlen - fMaxOffset
+            for i in 0..fMaxOffset {
+                e.hist[i] = e.hist[offset + i]
+            }
+            e.cur += offset
+            e.hlen = fMaxOffset
+        }
+    }
+    let s = e.hlen
+    copy(mut e.hist[s:s + len(src)], src)
+    e.hlen += len(src)
+    return s
+}
+
+// rebase keeps cur (and the entries) within 32 bits: entries still in
+// reach are renumbered from fMaxOffset, the rest cleared.
+func (e mut fastEnc) rebase() {
+    let minOff = e.cur + e.hlen - fMaxOffset
+    rebaseTable(mut e.tab, minOff, e.cur, e.hlen)
+    rebaseTable(mut e.btab, minOff, e.cur, e.hlen)
+    e.cur = fMaxOffset
+}
+
+func rebaseTable(t mut []i32, minOff i64, cur i64, hlen i64) {
+    for i in 0..len(t) {
+        let v = i64(t[i])
+        if hlen == 0 || v <= minOff {
+            t[i] = 0
+        } else {
+            t[i] = i32(v - cur + fMaxOffset)
+        }
+    }
+}
+
+func le64(b []u8, i i64) u64 {
+    return binary.LittleEndian.Uint64(b[i:i + 8])
+}
+
+func le32(b []u8, i i64) u32 {
+    return binary.LittleEndian.Uint32(b[i:i + 4])
+}
+
+func lo32(u u64) u32 {
+    return u32(u & 0xffffffff)
+}
+
+// fhash4, fhash5, fhash7: Go's hashLen of the first 4, 5 or 7 bytes of u
+// into bits bits.
+func fhash4(u u64, bits i64) i64 {
+    return i64(wrapMul(lo32(u), u32(2654435761)) >> u32(32 - bits))
+}
+
+func fhash5(u u64, bits i64) i64 {
+    return i64(wrapMul(u << 24, u64(889523592379)) >> u64(64 - bits))
+}
+
+func fhash7(u u64, bits i64) i64 {
+    return i64(wrapMul(u << 8, u64(58295818150454627)) >> u64(64 - bits))
+}
+
+// matchLong is how many bytes at s and t (t < s) are equal, to the end.
+func matchLong(src []u8, s i64, t i64) i64 {
+    return matchLen(src, s, t, len(src) - s)
+}
+
+// matchLimited is matchLong up to maxMatch - 4.
+func matchLimited(src []u8, s i64, t i64) i64 {
+    return matchLen(src, s, t, min(maxMatch - 4, len(src) - s))
+}
+
+// addMatch appends a match of length l at distance d, split into
+// matches of 258 at most (each at least 3 long).
+func addMatch(dst mut []i64, length i64, d i64) {
+    let mut l = length
+    for l > 0 {
+        let mut xl = l
+        if xl > maxMatch {
+            if xl > maxMatch + minMatch {
+                xl = maxMatch
+            } else {
+                xl = maxMatch - minMatch
+            }
+        }
+        l -= xl
+        append(mut dst, 1 << 30 | xl << 16 | d)
+    }
+}
+
+func literals(dst mut []i64, src []u8, from i64, to i64) {
+    for i in from..to {
+        append(mut dst, i64(src[i]))
+    }
+}
+
+func encodeL1(src []u8, s0 i64, cur i64, table mut []i32, dst mut []i64) {
+    let hb = fTableBits
+    let sLimit = len(src) - fInputMargin
+    let mut s = s0
+    let mut nextEmit = s0
+    let mut cv = le64(src, s)
+    outer: for {
+        let mut nextS = s
+        let mut t = 0
+        for {
+            let mut nextHash = fhash5(cv, hb)
+            let mut candidate = i64(table[nextHash])
+            nextS = s + 2 + ((s - nextEmit) >> 5)
+            if nextS > sLimit {
+                break outer
+            }
+            let mut now = le64(src, nextS)
+            table[nextHash] = i32(s + cur)
+            nextHash = fhash5(now, hb)
+            t = candidate - cur
+            if s - t < fMaxOffset && lo32(cv) == le32(src, t) {
+                table[nextHash] = i32(nextS + cur)
+                break
+            }
+            // one more right away
+            cv = now
+            s = nextS
+            nextS++
+            candidate = i64(table[nextHash])
+            now >>= 8
+            table[nextHash] = i32(s + cur)
+            t = candidate - cur
+            if s - t < fMaxOffset && lo32(cv) == le32(src, t) {
+                table[nextHash] = i32(nextS + cur)
+                break
+            }
+            cv = now
+            s = nextS
+        }
+        // a 4-byte match at s: extend it both ways, emit, look again
+        for {
+            let mut l = matchLong(src, s + 4, t + 4) + 4
+            for t > 0 && s > nextEmit && src[t - 1] == src[s - 1] {
+                s--
+                t--
+                l++
+            }
+            literals(mut dst, src, nextEmit, s)
+            addMatch(mut dst, l, s - t)
+            s += l
+            nextEmit = s
+            if nextS >= s {
+                s = nextS + 1
+            }
+            if s >= sLimit {
+                if s + l + 8 < len(src) {
+                    table[fhash5(le64(src, s), hb)] = i32(s + cur)
+                }
+                break outer
+            }
+            let mut x = le64(src, s - 2)
+            let o = cur + s - 2
+            table[fhash5(x, hb)] = i32(o)
+            x >>= 16
+            let currHash = fhash5(x, hb)
+            let candidate = i64(table[currHash])
+            table[currHash] = i32(o + 2)
+            t = candidate - cur
+            if s - t > fMaxOffset || lo32(x) != le32(src, t) {
+                cv = x >> 8
+                s++
+                break
+            }
+        }
+    }
+    literals(mut dst, src, nextEmit, len(src))
+}
+
+func encodeL2(src []u8, s0 i64, cur i64, table mut []i32, dst mut []i64) {
+    let hb = 17
+    let sLimit = len(src) - fInputMargin
+    let mut s = s0
+    let mut nextEmit = s0
+    let mut cv = le64(src, s)
+    outer: for {
+        let mut nextS = s
+        let mut candidate = 0
+        for {
+            let mut nextHash = fhash5(cv, hb)
+            s = nextS
+            nextS = s + 2 + ((s - nextEmit) >> 5)
+            if nextS > sLimit {
+                break outer
+            }
+            candidate = i64(table[nextHash])
+            let mut now = le64(src, nextS)
+            table[nextHash] = i32(s + cur)
+            nextHash = fhash5(now, hb)
+            let mut offset = s - (candidate - cur)
+            if offset < fMaxOffset && lo32(cv) == le32(src, candidate - cur) {
+                table[nextHash] = i32(nextS + cur)
+                break
+            }
+            cv = now
+            s = nextS
+            nextS++
+            candidate = i64(table[nextHash])
+            now >>= 8
+            table[nextHash] = i32(s + cur)
+            offset = s - (candidate - cur)
+            if offset < fMaxOffset && lo32(cv) == le32(src, candidate - cur) {
+                break
+            }
+            cv = now
+        }
+        for {
+            let mut t = candidate - cur
+            let mut l = matchLong(src, s + 4, t + 4) + 4
+            for t > 0 && s > nextEmit && src[t - 1] == src[s - 1] {
+                s--
+                t--
+                l++
+            }
+            literals(mut dst, src, nextEmit, s)
+            addMatch(mut dst, l, s - t)
+            s += l
+            nextEmit = s
+            if nextS >= s {
+                s = nextS + 1
+            }
+            if s >= sLimit {
+                if s + l + 8 < len(src) {
+                    table[fhash5(le64(src, s), hb)] = i32(s + cur)
+                }
+                break outer
+            }
+            // every second position in between, offset by 1
+            for let mut i = s - l + 2; i < s - 5; i += 7 {
+                let mut x = le64(src, i)
+                table[fhash5(x, hb)] = i32(cur + i)
+                x >>= 16
+                table[fhash5(x, hb)] = i32(cur + i + 2)
+                x >>= 16
+                table[fhash5(x, hb)] = i32(cur + i + 4)
+            }
+            let x = le64(src, s - 2)
+            let o = cur + s - 2
+            table[fhash5(x, hb)] = i32(o)
+            table[fhash5(x >> 8, hb)] = i32(o + 1)
+            let currHash = fhash5(x >> 16, hb)
+            candidate = i64(table[currHash])
+            table[currHash] = i32(o + 2)
+            let offset = s - (candidate - cur)
+            if offset > fMaxOffset || lo32(x >> 16) != le32(src, candidate - cur) {
+                cv = x >> 24
+                s++
+                break
+            }
+        }
+    }
+    literals(mut dst, src, nextEmit, len(src))
+}
+
+func encodeL3(src []u8, s0 i64, cur i64, table mut []i32, dst mut []i64) {
+    let hb = 16
+    let sLimit = len(src) - fInputMargin
+    let mut s = s0
+    let mut nextEmit = s0
+    let mut cv = le64(src, s)
+    outer: for {
+        let mut nextS = s
+        let mut candidate = 0
+        for {
+            let nextHash = fhash5(cv, hb)
+            s = nextS
+            nextS = s + 1 + ((s - nextEmit) >> 7)
+            if nextS > sLimit {
+                break outer
+            }
+            let ccur = i64(table[2 * nextHash])
+            let cprev = i64(table[2 * nextHash + 1])
+            let now = le64(src, nextS)
+            let minOffset = cur + s - (fMaxOffset - 4)
+            pushLong(mut table, nextHash, s + cur)
+            candidate = ccur
+            if candidate < minOffset {
+                cv = now
+                continue
+            }
+            if lo32(cv) == le32(src, candidate - cur) {
+                if cprev < minOffset || lo32(cv) != le32(src, cprev - cur) {
+                    break
+                }
+                // both match: the longer
+                let l1 = matchLong(src, s + 4, candidate - cur + 4)
+                let l2 = matchLong(src, s + 4, cprev - cur + 4)
+                if l2 > l1 {
+                    candidate = cprev
+                }
+                break
+            }
+            candidate = cprev
+            if candidate > minOffset && lo32(cv) == le32(src, candidate - cur) {
+                break
+            }
+            cv = now
+        }
+        for {
+            let mut t = candidate - cur
+            let mut l = matchLong(src, s + 4, t + 4) + 4
+            for t > 0 && s > nextEmit && src[t - 1] == src[s - 1] {
+                s--
+                t--
+                l++
+            }
+            literals(mut dst, src, nextEmit, s)
+            addMatch(mut dst, l, s - t)
+            s += l
+            nextEmit = s
+            if nextS >= s {
+                s = nextS + 1
+            }
+            if s >= sLimit {
+                t += l
+                if t + 8 < len(src) && t > 0 {
+                    pushLong(mut table, fhash5(le64(src, t), hb), cur + t)
+                }
+                break outer
+            }
+            for let mut i = s - l + 2; i < s - 5; i += 6 {
+                pushLong(mut table, fhash5(le64(src, i), hb), cur + i)
+            }
+            let mut x = le64(src, s - 2)
+            pushLong(mut table, fhash5(x, hb), cur + s - 2)
+            x >>= 8
+            pushLong(mut table, fhash5(x, hb), cur + s - 1)
+            x >>= 8
+            let currHash = fhash5(x, hb)
+            let ccur = i64(table[2 * currHash])
+            let cprev = i64(table[2 * currHash + 1])
+            cv = x
+            pushLong(mut table, currHash, s + cur)
+            candidate = ccur
+            let minOffset = cur + s - (fMaxOffset - 4)
+            if candidate > minOffset {
+                if lo32(cv) == le32(src, candidate - cur) {
+                    continue
+                }
+                candidate = cprev
+                if candidate > minOffset && lo32(cv) == le32(src, candidate - cur) {
+                    continue
+                }
+            }
+            cv = x >> 8
+            s++
+            break
+        }
+    }
+    literals(mut dst, src, nextEmit, len(src))
+}
+
+func encodeL4(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut []i64) {
+    let hb = fTableBits
+    let sLimit = len(src) - fInputMargin
+    let mut s = s0
+    let mut nextEmit = s0
+    let mut cv = le64(src, s)
+    outer: for {
+        let mut nextS = s
+        let mut t = 0
+        for {
+            let nextHashS = fhash4(cv, hb)
+            let nextHashL = fhash7(cv, hb)
+            s = nextS
+            nextS = s + 1 + ((s - nextEmit) >> 6)
+            if nextS > sLimit {
+                break outer
+            }
+            let sCand = i64(table[nextHashS])
+            let mut lCand = i64(btab[nextHashL])
+            let next = le64(src, nextS)
+            table[nextHashS] = i32(s + cur)
+            btab[nextHashL] = i32(s + cur)
+            t = lCand - cur
+            if s - t < fMaxOffset && lo32(cv) == le32(src, t) {
+                break
+            }
+            t = sCand - cur
+            if s - t < fMaxOffset && lo32(cv) == le32(src, t) {
+                lCand = i64(btab[fhash7(next, hb)])
+                let lOff = lCand - cur
+                if nextS - lOff < fMaxOffset && le32(src, lOff) == lo32(next) {
+                    // as Go's: the second length is measured at the distance
+                    let l1 = matchLong(src, s + 4, t + 4)
+                    let l2 = matchLong(src, nextS + 4, nextS - lOff + 4)
+                    if l2 > l1 {
+                        s = nextS
+                        t = lCand - cur
+                    }
+                }
+                break
+            }
+            cv = next
+        }
+        let mut l = matchLong(src, s + 4, t + 4) + 4
+        for t > 0 && s > nextEmit && src[t - 1] == src[s - 1] {
+            s--
+            t--
+            l++
+        }
+        literals(mut dst, src, nextEmit, s)
+        addMatch(mut dst, l, s - t)
+        s += l
+        nextEmit = s
+        if nextS >= s {
+            s = nextS + 1
+        }
+        if s >= sLimit {
+            if s + 8 < len(src) {
+                let c = le64(src, s)
+                table[fhash4(c, hb)] = i32(s + cur)
+                btab[fhash7(c, hb)] = i32(s + cur)
+            }
+            break outer
+        }
+        for let mut i = nextS; i < s - 1; i += 3 {
+            let c = le64(src, i)
+            btab[fhash7(c, hb)] = i32(i + cur)
+            btab[fhash7(c >> 8, hb)] = i32(i + cur + 1)
+            table[fhash4(c >> 8, hb)] = i32(i + cur + 1)
+        }
+        let x = le64(src, s - 1)
+        let o = cur + s - 1
+        table[fhash4(x, hb)] = i32(o)
+        btab[fhash7(x, hb)] = i32(o)
+        cv = x >> 8
+    }
+    literals(mut dst, src, nextEmit, len(src))
+}
+
+// pushLong makes v the newest of pair h (the one it replaces becomes
+// the previous): the two side by side, one cache line, as Go's
+// tableEntryPrev.
+func pushLong(t mut []i32, h i64, v i64) {
+    t[2 * h + 1] = t[2 * h]
+    t[2 * h] = i32(v)
+}
+
+func encodeL5(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut []i64) {
+    let hb = fTableBits
+    let sLimit = len(src) - fInputMargin
+    let mut s = s0
+    let mut nextEmit = s0
+    let mut cv = le64(src, s)
+    outer: for {
+        let mut nextS = s
+        let mut l = 0
+        let mut t = 0
+        for {
+            let mut nextHashS = fhash4(cv, hb)
+            let mut nextHashL = fhash7(cv, hb)
+            s = nextS
+            nextS = s + 1 + ((s - nextEmit) >> 6)
+            if nextS > sLimit {
+                break outer
+            }
+            let sCand = i64(table[nextHashS])
+            let lCur = i64(btab[2 * nextHashL])
+            let lPrev = i64(btab[2 * nextHashL + 1])
+            let next = le64(src, nextS)
+            table[nextHashS] = i32(s + cur)
+            pushLong(mut btab, nextHashL, s + cur)
+            nextHashS = fhash4(next, hb)
+            nextHashL = fhash7(next, hb)
+            t = lCur - cur
+            if s - t < fMaxOffset {
+                if lo32(cv) == le32(src, t) {
+                    table[nextHashS] = i32(nextS + cur)
+                    pushLong(mut btab, nextHashL, nextS + cur)
+                    let t2 = lPrev - cur
+                    if s - t2 < fMaxOffset && lo32(cv) == le32(src, t2) {
+                        l = matchLimited(src, s + 4, t + 4) + 4
+                        let ml1 = matchLimited(src, s + 4, t2 + 4) + 4
+                        if ml1 > l {
+                            t = t2
+                            l = ml1
+                            break
+                        }
+                    }
+                    break
+                }
+                t = lPrev - cur
+                if s - t < fMaxOffset && lo32(cv) == le32(src, t) {
+                    table[nextHashS] = i32(nextS + cur)
+                    pushLong(mut btab, nextHashL, nextS + cur)
+                    break
+                }
+            }
+            t = sCand - cur
+            if s - t < fMaxOffset && lo32(cv) == le32(src, t) {
+                l = matchLimited(src, s + 4, t + 4) + 4
+                let lCur2 = i64(btab[2 * nextHashL])
+                let lPrev2 = i64(btab[2 * nextHashL + 1])
+                table[nextHashS] = i32(nextS + cur)
+                pushLong(mut btab, nextHashL, nextS + cur)
+                let mut t2 = lCur2 - cur
+                if nextS - t2 < fMaxOffset {
+                    if le32(src, t2) == lo32(next) {
+                        let ml = matchLimited(src, nextS + 4, t2 + 4) + 4
+                        if ml > l {
+                            t = t2
+                            s = nextS
+                            l = ml
+                            break
+                        }
+                    }
+                    t2 = lPrev2 - cur
+                    if nextS - t2 < fMaxOffset && le32(src, t2) == lo32(next) {
+                        let ml = matchLimited(src, nextS + 4, t2 + 4) + 4
+                        if ml > l {
+                            t = t2
+                            s = nextS
+                            l = ml
+                            break
+                        }
+                    }
+                }
+                break
+            }
+            cv = next
+        }
+        if l == 0 {
+            l = matchLong(src, s + 4, t + 4) + 4
+        } else if l == maxMatch {
+            l += matchLong(src, s + l, t + l)
+        }
+        // a longer match two bytes on, found through the long table
+        let sAt = s + l
+        if l < 30 && sAt < sLimit {
+            let eLong = i64(btab[2 * fhash7(le64(src, sAt), hb)])
+            let t2 = eLong - cur - l + 2
+            let s2 = s + 2
+            let off = s2 - t2
+            if t2 >= 0 && off < fMaxOffset && off > 0 {
+                let l2 = matchLong(src, s2, t2)
+                if l2 > l {
+                    t = t2
+                    l = l2
+                    s = s2
+                }
+            }
+        }
+        for t > 0 && s > nextEmit && src[t - 1] == src[s - 1] {
+            s--
+            t--
+            l++
+        }
+        literals(mut dst, src, nextEmit, s)
+        addMatch(mut dst, l, s - t)
+        s += l
+        nextEmit = s
+        if nextS >= s {
+            s = nextS + 1
+        }
+        if s >= sLimit {
+            break outer
+        }
+        let mut i = s - l + 1
+        if i < s - 1 {
+            let mut c = le64(src, i)
+            let mut e = i + cur
+            table[fhash4(c, hb)] = i32(e)
+            pushLong(mut btab, fhash7(c, hb), e)
+            c >>= 8
+            e++
+            pushLong(mut btab, fhash7(c, hb), e)
+            c >>= 8
+            e++
+            table[fhash4(c, hb)] = i32(e)
+            i += 4
+            for i < s - 1 {
+                let c2 = le64(src, i)
+                pushLong(mut btab, fhash7(c2, hb), i + cur)
+                table[fhash4(c2 >> 8, hb)] = i32(i + cur + 1)
+                i += 3
+            }
+        }
+        let x = le64(src, s - 1)
+        let o = cur + s - 1
+        table[fhash4(x, hb)] = i32(o)
+        pushLong(mut btab, fhash7(x, hb), o)
+        cv = x >> 8
+    }
+    literals(mut dst, src, nextEmit, len(src))
+}
+
+func encodeL6(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut []i64) {
+    let hb = fTableBits
+    let sLimit = len(src) - fInputMargin
+    let mut s = s0
+    let mut nextEmit = s0
+    let mut cv = le64(src, s)
+    let mut repeat = 1
+    outer: for {
+        let mut nextS = s
+        let mut l = 0
+        let mut t = 0
+        for {
+            let mut nextHashS = fhash4(cv, hb)
+            let mut nextHashL = fhash7(cv, hb)
+            s = nextS
+            nextS = s + 1 + ((s - nextEmit) >> 7)
+            if nextS > sLimit {
+                break outer
+            }
+            let sCand = i64(table[nextHashS])
+            let lCur = i64(btab[2 * nextHashL])
+            let lPrev = i64(btab[2 * nextHashL + 1])
+            let next = le64(src, nextS)
+            table[nextHashS] = i32(s + cur)
+            pushLong(mut btab, nextHashL, s + cur)
+            nextHashS = fhash4(next, hb)
+            nextHashL = fhash7(next, hb)
+            t = lCur - cur
+            if s - t < fMaxOffset {
+                if lo32(cv) == le32(src, t) {
+                    table[nextHashS] = i32(nextS + cur)
+                    pushLong(mut btab, nextHashL, nextS + cur)
+                    let t2 = lPrev - cur
+                    if s - t2 < fMaxOffset && lo32(cv) == le32(src, t2) {
+                        l = matchLimited(src, s + 4, t + 4) + 4
+                        let ml1 = matchLimited(src, s + 4, t2 + 4) + 4
+                        if ml1 > l {
+                            t = t2
+                            l = ml1
+                            break
+                        }
+                    }
+                    break
+                }
+                t = lPrev - cur
+                if s - t < fMaxOffset && lo32(cv) == le32(src, t) {
+                    table[nextHashS] = i32(nextS + cur)
+                    pushLong(mut btab, nextHashL, nextS + cur)
+                    break
+                }
+            }
+            t = sCand - cur
+            if s - t < fMaxOffset && lo32(cv) == le32(src, t) {
+                l = matchLimited(src, s + 4, t + 4) + 4
+                let lCur2 = i64(btab[2 * nextHashL])
+                let lPrev2 = i64(btab[2 * nextHashL + 1])
+                table[nextHashS] = i32(nextS + cur)
+                pushLong(mut btab, nextHashL, nextS + cur)
+                // the last match's distance, one byte on
+                let mut t2 = s - repeat + 1
+                if le32(src, t2) == lo32(cv >> 8) {
+                    let ml = matchLimited(src, s + 5, t2 + 4) + 4
+                    if ml > l {
+                        t = t2
+                        l = ml
+                        s++
+                        break
+                    }
+                }
+                t2 = lCur2 - cur
+                if nextS - t2 < fMaxOffset {
+                    if le32(src, t2) == lo32(next) {
+                        let ml = matchLimited(src, nextS + 4, t2 + 4) + 4
+                        if ml > l {
+                            t = t2
+                            s = nextS
+                            l = ml
+                        }
+                    }
+                    t2 = lPrev2 - cur
+                    if nextS - t2 < fMaxOffset && le32(src, t2) == lo32(next) {
+                        let ml = matchLimited(src, nextS + 4, t2 + 4) + 4
+                        if ml > l {
+                            t = t2
+                            s = nextS
+                            l = ml
+                            break
+                        }
+                    }
+                }
+                break
+            }
+            cv = next
+        }
+        if l == 0 {
+            l = matchLong(src, s + 4, t + 4) + 4
+        } else if l == maxMatch {
+            l += matchLong(src, s + l, t + l)
+        }
+        let sAt = s + l
+        if sAt < sLimit {
+            let h = fhash7(le64(src, sAt), hb)
+            let eCur = i64(btab[2 * h])
+            let ePrev = i64(btab[2 * h + 1])
+            let mut t2 = eCur - cur - l + 2
+            let s2 = s + 2
+            let off = s2 - t2
+            if off < fMaxOffset {
+                if off > 0 && t2 >= 0 {
+                    let l2 = matchLong(src, s2, t2)
+                    if l2 > l {
+                        t = t2
+                        l = l2
+                        s = s2
+                    }
+                }
+                t2 = ePrev - cur - l + 2
+                let off2 = s2 - t2
+                if off2 > 0 && off2 < fMaxOffset && t2 >= 0 {
+                    let l2 = matchLong(src, s2, t2)
+                    if l2 > l {
+                        t = t2
+                        l = l2
+                        s = s2
+                    }
+                }
+            }
+        }
+        for t > 0 && s > nextEmit && src[t - 1] == src[s - 1] {
+            s--
+            t--
+            l++
+        }
+        literals(mut dst, src, nextEmit, s)
+        addMatch(mut dst, l, s - t)
+        repeat = s - t
+        s += l
+        nextEmit = s
+        if nextS >= s {
+            s = nextS + 1
+        }
+        if s >= sLimit {
+            for let mut i = nextS + 1; i < len(src) - 8; i += 2 {
+                let c = le64(src, i)
+                table[fhash4(c, hb)] = i32(i + cur)
+                pushLong(mut btab, fhash7(c, hb), i + cur)
+            }
+            break outer
+        }
+        for let mut i = nextS + 1; i < s - 1; i += 2 {
+            let c = le64(src, i)
+            table[fhash4(c, hb)] = i32(i + cur)
+            pushLong(mut btab, fhash7(c, hb), i + cur)
+            pushLong(mut btab, fhash7(c >> 8, hb), i + cur + 1)
+        }
+        cv = le64(src, s)
+    }
+    literals(mut dst, src, nextEmit, len(src))
+}

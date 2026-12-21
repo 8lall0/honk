@@ -1892,6 +1892,17 @@ stored by size, length-limited codes by rescaling), compress/gzip
 their io.Writer: Finish() gives it back; Compress/Decompress in
 memory. Go reads our streams and we read Go's (scratch checks), errors
 are Go's texts; examples/compress_port, fuzz FuzzFlate.
+Since 2026-12-21 (bench/flate, Go 1.27's design): levels 1-6 are Go's
+fast encoders (fast.hk, ported from level1.go-level6.go: one or two
+candidates per hash in short/long tables, faster skipping through
+unmatched input, 64 KB blocks with a 32 KB history kept by the
+encoder); levels 7-9 keep the hash chains with Go's parameters and
+Go's 4-byte hash into 17 bits; tokens carry 16-bit distances (32768 is
+reachable); the bit writer buffers 64 bits and writes codes with their
+extra bits at once; length/distance codes by table. Output sizes are
+Go's within 0.1%; 504 streams (21 inputs, every level, one-shot and
+streamed with flushes, and with the 32-bit rebase forced) decode to the
+input with Go's reader.
 std/compress/brotli (2026-11-19, user's call; Go has none): decode.hk
 = RFC 7932 whole (prefix codes simple/complex, block switches, context
 maps with inverse MTF, NPOSTFIX/NDIRECT, the static dictionary and its

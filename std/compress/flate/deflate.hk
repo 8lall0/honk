@@ -15,11 +15,13 @@ let minMatch = 3
 let maxMatch = 258
 let lookahead = 262 // maxMatch + minMatch + 1: what a match search may read
 
-// zlib's level parameters: good, lazy, nice, chain.
-let levelGood = [10]i64{0, 4, 4, 4, 4, 8, 8, 8, 32, 32}
-let levelLazy = [10]i64{0, 0, 0, 0, 4, 16, 16, 32, 128, 258}
-let levelNice = [10]i64{0, 8, 16, 32, 16, 32, 128, 128, 258, 258}
-let levelChain = [10]i64{0, 4, 8, 32, 16, 32, 128, 256, 1024, 4096}
+// The chain search's parameters (levels 7-9; 1-6 are fast.hk's):
+// good, lazy, nice, chain, as Go 1.27's (zlib's do 4-10x more work at 7
+// and 8 for 1-2% smaller output).
+let levelGood = [10]i64{0, 0, 0, 0, 0, 0, 0, 8, 16, 32}
+let levelLazy = [10]i64{0, 0, 0, 0, 0, 0, 0, 12, 30, 258}
+let levelNice = [10]i64{0, 0, 0, 0, 0, 0, 0, 16, 40, 258}
+let levelChain = [10]i64{0, 0, 0, 0, 0, 0, 0, 24, 64, 1024}
 
 // Writer compresses what is written to it into the io.Writer it owns.
 struct Writer {
@@ -30,12 +32,13 @@ struct Writer {
     blockStart i64   // where the current block's input starts
     head       []i32 // positions in win (under 2 * wsize + lookahead): 32 bits halve the tables
     prev       []i32
-    toks       []i64 // literal: the byte; match: 1 << 30 | length << 15 | distance
+    toks       []i64 // literal: the byte; match: 1 << 30 | length << 16 | distance
     out        []u8
     bits       u64
     nbits      i64
     err        error
     closed     bool
+    fast       fastEnc // levels 1-6: Go's fast encoders (fast.hk)
 }
 
 // NewWriter compresses at level (-2 to 9) into w.
@@ -50,6 +53,9 @@ func NewWriter(w own io.Writer, level i64) (Writer, error) {
     let mut z = Writer{ w: w, level: lv, head: make([]i32, 1 << hashBits), prev: make([]i32, wsize) }
     for i in 0..len(z.head) {
         z.head[i] = -1
+    }
+    if lv >= 1 && lv <= 6 {
+        z.fast = newFastEnc(lv)
     }
     return z, error.No
 }
@@ -128,9 +134,24 @@ func (z own Writer) Finish() (io.Writer, error) {
     return take(mut zz.w), err
 }
 
+// putBits adds the low n bits of v (n at most 32) to the output, kept
+// in a 64-bit buffer until it fills.
 func (z mut Writer) putBits(v i64, n i64) {
+    if z.nbits + n >= 64 {
+        z.flushBits()
+    }
     z.bits |= u64(v) << u64(z.nbits)
     z.nbits += n
+}
+
+// flushBits moves the whole bytes of the bit buffer to out.
+func (z mut Writer) flushBits() {
+    if z.nbits >= 48 {
+        let b = z.bits
+        append(mut z.out, u8(b & 255), u8((b >> 8) & 255), u8((b >> 16) & 255), u8((b >> 24) & 255), u8((b >> 32) & 255), u8((b >> 40) & 255))
+        z.bits = b >> 48
+        z.nbits -= 48
+    }
     for z.nbits >= 8 {
         append(mut z.out, u8(z.bits & 255))
         z.bits = z.bits >> 8
@@ -138,10 +159,12 @@ func (z mut Writer) putBits(v i64, n i64) {
     }
 }
 
+// align pads to a byte boundary and moves everything to out.
 func (z mut Writer) align() {
-    if z.nbits > 0 {
-        z.putBits(0, 8 - z.nbits)
+    if z.nbits & 7 != 0 {
+        z.putBits(0, 8 - z.nbits & 7)
     }
+    z.flushBits()
 }
 
 // send writes the whole bytes made so far.
@@ -238,6 +261,25 @@ func (z Writer) match(pos i64, chain0 i64, nice i64, good i64, prevLen i64) (i64
 // what leaves room for a match search), emitting blocks as they fill.
 func (z mut Writer) compress(flush bool) {
     let lv = z.level
+    if lv >= 1 && lv <= 6 {
+        // blocks of 64 KB (the last may be shorter), as Go's deflateFast
+        for {
+            let avail = len(z.win) - z.pos
+            if avail == 0 || !flush && avail < fBlockSize {
+                return
+            }
+            let n = min(avail, fBlockSize)
+            z.fast.encode(z.win[z.pos:z.pos + n], mut z.toks)
+            z.pos += n
+            z.block(false)
+            // the encoder keeps its own history: drop what is encoded
+            let mut rest = make([]u8, 0)
+            append(mut rest, z.win[z.pos:]...)
+            z.win = rest
+            z.pos = 0
+            z.blockStart = 0
+        }
+    }
     for {
         let avail = len(z.win) - z.pos
         if avail == 0 || !flush && avail < lookahead {
@@ -268,13 +310,13 @@ func (z mut Writer) compress(flush bool) {
                     z.slide()
                     continue
                 }
-                append(mut z.toks, 1 << 30 | l << 15 | d)
+                append(mut z.toks, 1 << 30 | l << 16 | d)
                 for k in 1..l {
                     z.insert(z.pos + k)
                 }
                 z.pos += l
             } else if l >= minMatch {
-                append(mut z.toks, 1 << 30 | l << 15 | d)
+                append(mut z.toks, 1 << 30 | l << 16 | d)
                 for k in 0..l {
                     z.insert(z.pos + k)
                 }
@@ -322,20 +364,22 @@ func (z mut Writer) slide() {
     }
 }
 
+// lengthCodes[l - 3] is the length code of l (3 to 258)
+let lengthCodes = [256]u8{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 19, 19, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 28}
+// distCodes1[d - 1]: the distance code of d up to 256
+let distCodes1 = [256]u8{0, 1, 2, 3, 4, 4, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15}
+// distCodes2[(d - 1) >> 7]: the distance code of d over 256
+let distCodes2 = [256]u8{0, 14, 16, 17, 18, 18, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 23, 23, 23, 23, 23, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29}
+
 func lengthCode(l i64) i64 {
-    let mut c = 28
-    for c > 0 && lengthBase[c] > l {
-        c--
-    }
-    return c
+    return i64(lengthCodes[l - 3])
 }
 
 func distCode(d i64) i64 {
-    let mut c = 29
-    for c > 0 && distBase[c] > d {
-        c--
+    if d <= 256 {
+        return i64(distCodes1[d - 1])
     }
-    return c
+    return i64(distCodes2[(d - 1) >> 7])
 }
 
 // huffLengths: code lengths for the frequencies, none over maxBits.
@@ -480,8 +524,8 @@ func (z mut Writer) block(final bool) {
         if t < 1 << 30 {
             lf[t]++
         } else {
-            lf[257 + lengthCode((t >> 15) & 511)]++
-            df[distCode(t & 32767)]++
+            lf[257 + lengthCode((t >> 16) & 511)]++
+            df[distCode(t & 65535)]++
         }
     }
     lf[256]++
@@ -598,14 +642,14 @@ func (z mut Writer) data(ll []i64, dl []i64) {
         if t < 1 << 30 {
             z.putBits(lc[t], ll[t])
         } else {
-            let l = (t >> 15) & 511
-            let d = t & 32767
+            let l = (t >> 16) & 511
+            let d = t & 65535
+            // each code with its extra bits in one write
             let c = lengthCode(l)
-            z.putBits(lc[257 + c], ll[257 + c])
-            z.putBits(l - lengthBase[c], lengthExtra[c])
+            let lb = ll[257 + c]
+            z.putBits(lc[257 + c] | (l - lengthBase[c]) << lb, lb + lengthExtra[c])
             let e = distCode(d)
-            z.putBits(dc[e], dl[e])
-            z.putBits(d - distBase[e], distExtra[e])
+            z.putBits(dc[e] | (d - distBase[e]) << dl[e], dl[e] + distExtra[e])
         }
     }
     z.putBits(lc[256], ll[256])
@@ -630,6 +674,7 @@ func (z mut Writer) stored(final bool) {
         z.align()
         z.putBits(n, 16)
         z.putBits(^n & 65535, 16)
+        z.flushBits() // 32 bits: nothing left behind the raw bytes
         append(mut z.out, z.win[at:at + n]...)
         at += n
         if last {
