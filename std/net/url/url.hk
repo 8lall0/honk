@@ -852,7 +852,7 @@ func ParseQuery(query string) (Values, error) {
     if strings.Count(query, "&") + 1 > 10000 {
         return v, error("number of URL query parameters exceeded limit")
     }
-    let pairs = strings.Split(query, "&")
+    let pairs = strings.SplitRef(query, "&")
     for i in 0..len(pairs) {
         let pair = pairs[i]
         if strings.Contains(pair, ";") {
@@ -864,21 +864,22 @@ func ParseQuery(query string) (Values, error) {
         if pair == "" {
             continue
         }
-        let mut key = pair
-        let mut value = ""
+        // the key and value as views of pair: no copies before unescaping
+        let mut keyEnd = len(pair)
+        let mut valStart = len(pair)
         let eq = strings.Index(pair, "=")
         if eq >= 0 {
-            key = clone(pair[0:eq])
-            value = clone(pair[eq + 1:len(pair)])
+            keyEnd = eq
+            valStart = eq + 1
         }
-        let k, kerr = QueryUnescape(key)
+        let k, kerr = QueryUnescape(pair[0:keyEnd])
         if kerr != error.No {
             if first == error.No {
                 first = kerr
             }
             continue
         }
-        let val, verr = QueryUnescape(value)
+        let val, verr = QueryUnescape(pair[valStart:len(pair)])
         if verr != error.No {
             if first == error.No {
                 first = verr
