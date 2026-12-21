@@ -843,6 +843,19 @@ func (g mut Gen) pend(v string, t i64, pos syntax.Pos) string {
     return flag
 }
 
+// pendSlot is pend for a value already in its slot (a string being
+// built in place: format's buffer).
+func (g mut Gen) pendSlot(addr string, t i64) string {
+    if !g.usesGo || !g.needsDrop(t) {
+        return ""
+    }
+    let flag = g.alloca("i1")
+    append(mut g.allocas, sp("  store i1 false, ptr %s\n", flag))
+    g.emit(sp("store i1 true, ptr %s", flag))
+    append(mut g.temps, cvar{ addr: addr, t: t, flag: flag })
+    return flag
+}
+
 // pendBuf makes a raw buffer a temporary until it is complete: a stop
 // frees it (t -1: freed, not dropped); its flag, or "" without goroutines.
 func (g mut Gen) pendBuf(buf string) string {

@@ -352,10 +352,6 @@ private state. The checker never holds the AST: every method takes
   - math: hosted Sin, Exp, Log, Pow... are libm's (about 1 ulp from Go on 3-67%
     of random inputs, by function); -os none uses Go's algorithms
     (std/math/port.hk), identical to Go's portable code.
-  - An intermittent LeakSanitizer report in examples/tls_features (1-4 runs
-    in 20, also before 2026-11-27's runtime work): one 54-byte string made
-    in a goroutine (the trace stops at honk_ctx_entry, the asm entry, so the
-    allocating frame is unknown); not yet found.
   - encoding/gob: streams decode both ways with Go's but differ in bytes
     (Go numbers types per process and names them where first seen);
     types of modules other than main are named mod.T (Go's names carry

@@ -536,6 +536,16 @@ array literals (the slice buffer through `pendBuf`, freed), a variant's
 payload and own variadic arguments: each is pended until the construct
 is complete, as own call arguments were. examples/stop_values (29 of 50
 runs leaked under LSan before, 0 after).
+Then (2026-12-21) format's buffer: `format`/`fmt.Sprintf` with a literal
+template appends into a fresh string while later arguments are made, and
+a goroutine stopped in one of their calls freed that call's result but
+not the half-built string (gbuiltins.hk `format`: the buffer is pending,
+`pendSlot`, until complete). It was the intermittent tls_features and
+h2_server LeakSanitizer reports (std/net's sysError building "read: ..."
+in a server goroutine when main ended: h2_server 5 in 20 loaded runs,
+0 in 80 after); found with every function given a frame pointer, as
+ASan's fast unwinder needs. examples/stop_values has the case (3 of 40
+runs leaked before, 0 after).
 
 ## Item 1 of the simplification review
 

@@ -1,8 +1,9 @@
 // A goroutine stopped when main ends drops the values it was in the
 // middle of making: an earlier value of a multi-value return, of a
 // multiple assignment, of a slice, array or variant literal, of own
-// variadic arguments, and an interface call's result (they leaked: the
-// suite runs this under LeakSanitizer).
+// variadic arguments, an interface call's result, and a formatted string
+// whose later argument is a call (they leaked: the suite runs this under
+// LeakSanitizer).
 module main
 import "fmt"
 import "thread"
@@ -43,7 +44,8 @@ func pump(s own Source) {
         a, b = mk(n), mk(n + 2)
         let c, d = two(n)
         let k = all(mk(n), mk(n + 1))
-        n += len(v) + len(str(err)) + len(xs) + len(fx) + len(a) + len(b) + len(c) + len(d) + k
+        let f = fmt.Sprintf("%v and %v", mk(n), mk(n + 1))
+        n += len(v) + len(str(err)) + len(xs) + len(fx) + len(a) + len(b) + len(c) + len(d) + k + len(f)
         if pr is Pair.None {
             n++
         }

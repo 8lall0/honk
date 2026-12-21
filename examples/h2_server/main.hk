@@ -165,6 +165,9 @@ func fetch(c own http.Client, url own string, done chan string) {
 func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let conns = sync.NewMap[string, bool]()
+    // /stream's handler goes on once the client has its first part: the
+    // flush is proven by the order of events, not by a stopwatch
+    let gotFirst = make(chan bool, 1)
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/slow", func(w mut http.ResponseWriter, r mut http.Request) {
         conns.Set(r.RemoteAddr, true)
@@ -177,8 +180,15 @@ func main() error {
     mux.HandleFunc("/stream", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, "first ")
         w.Flush()
-        time.Sleep(300 * time.Millisecond)
-        let _, _ = fmt.Fprint(mut w, "second")
+        let mut part = "second"
+        select {
+            let _, _ = recv(gotFirst) {
+            }
+            let _, _ = recv(time.After(10 * time.Second)) {
+                part = "second (the first part never came)"
+            }
+        }
+        let _, _ = fmt.Fprint(mut w, part)
     })
     mux.HandleFunc("/echo", func(w mut http.ResponseWriter, r mut http.Request) {
         // the trailers are the body's, once it is read
@@ -273,9 +283,7 @@ func main() error {
 
     // a flushed response: its first part comes before the handler ends
     r.send(frame(1, 5, 9, request("GET", "/stream", []hpack.HeaderField{})))
-    let ts = time.Now()
     let mut parts []string
-    let mut early = false
     for {
         let typ, flags, s, p, ?serr = r.next()
         if typ == 0 && s == 9 {
@@ -283,7 +291,7 @@ func main() error {
                 let text, _ = string(p)
                 append(mut parts, text)
                 if len(parts) == 1 {
-                    early = time.Since(ts) < 250 * time.Millisecond
+                    send(gotFirst, true)
                 }
             }
             if flags & 1 != 0 {
@@ -293,7 +301,7 @@ func main() error {
             break
         }
     }
-    fmt.Println("streamed:", parts, "first part early:", early, "whole after the sleep:", time.Since(ts) >= 300 * time.Millisecond)
+    fmt.Println("streamed:", parts)
 
     // END_STREAM on HEADERS, the block ending in a CONTINUATION: no body
     let get = request("GET", "/big", []hpack.HeaderField{field("x-long", strings.Repeat("g", 300))})

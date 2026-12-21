@@ -732,9 +732,13 @@ func (g mut Gen) format(p load.Program, call syntax.CallExpr) string {
     if call.Args[0].X is syntax.EString(s) {
         tmpl = s.Val
     }
+    // the buffer is pending while arguments are made: a goroutine stopped
+    // in one of their calls frees what was appended so far
+    let flag = g.pendSlot(out, TString)
     g.appendTemplate(p, out, tmpl, call)
     let v = g.newTmp()
     g.emit(sp("%s = load %%str, ptr %s", v, out))
+    g.unpend([]string{flag})
     return v
 }
 
