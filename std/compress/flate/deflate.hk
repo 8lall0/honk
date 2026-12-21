@@ -15,10 +15,8 @@ let minMatch = 3
 let maxMatch = 258
 let lookahead = 262 // maxMatch + minMatch + 1: what a match search may read
 
-// The chain search's parameters (levels 7-9; 1-6 are fast.hk's):
-// good, lazy, nice, chain, as Go 1.27's (zlib's do 4-10x more work at 7
-// and 8 for 1-2% smaller output).
-let levelGood = [10]i64{0, 0, 0, 0, 0, 0, 0, 8, 16, 32}
+// The chain search's parameters (levels 7-9, lazy.hk; 1-6 are fast.hk's):
+// lazy, nice, chain, as Go 1.27's (its "good" is unused).
 let levelLazy = [10]i64{0, 0, 0, 0, 0, 0, 0, 12, 30, 258}
 let levelNice = [10]i64{0, 0, 0, 0, 0, 0, 0, 16, 40, 258}
 let levelChain = [10]i64{0, 0, 0, 0, 0, 0, 0, 24, 64, 1024}
@@ -56,9 +54,9 @@ struct Writer {
     win        []u8  // history (32 KB at most before pos) and input not compressed yet
     pos        i64   // the next position to compress
     blockStart i64   // where the current block's input starts
-    head       []i32 // positions in win plus hoff: 32 bits halve the tables
+    head       []i32 // levels 7-9: positions in win plus hoff (0: none)
     prev       []i32
-    hoff       i64 // added to the tables' positions (Go's hashOffset): a slide only raises it
+    hoff       i64 // added to the tables' positions (Go's hashOffset)
     toks       tokens
     out        []u8
     bits       u64
@@ -66,13 +64,17 @@ struct Writer {
     err        error
     closed     bool
     fast       fastEnc // levels 1-6: Go's fast encoders (fast.hk)
-    // levels 7-9, lazy matching (zlib's, Go's): win[pos] is held back
-    // (pend) with the match found there (lzLen 0: none), to be emitted
-    // only if the next position finds no longer one
-    pend  bool
-    lzLen i64
-    lzDst i64
-    lits  i64 // literals since the last match (Go's skipLiterals)
+    // levels 7-9 (lazy.hk, Go's advancedState): win[pos - 1] is held
+    // back (pend) with the match found there, emitted only if the next
+    // position finds no longer one
+    win2      []u8 // the window's other buffer (a shift copies into it)
+    pend      bool
+    lzLen     i64
+    lzOff     i64
+    lits      i64 // literals in a row (Go's 16-bit literalCounter)
+    maxIns    i64
+    chainHead i64
+    litCost   [256]i64 // level 9: a literal's bits in the coming input
 }
 
 // NewWriter compresses at level (-2 to 9) into w.
@@ -84,9 +86,11 @@ func NewWriter(w own io.Writer, level i64) (Writer, error) {
     if lv < HuffmanOnly || lv > BestCompression {
         return Writer{}, errors.New(fmt.Sprintf("flate: invalid compression level %d: want value in range [-2, 9]", level))
     }
-    let mut z = Writer{ w: w, level: lv, head: make([]i32, 1 << hashBits), prev: make([]i32, wsize) }
-    for i in 0..len(z.head) {
-        z.head[i] = -1
+    let mut z = Writer{ w: w, level: lv }
+    if lv >= 7 {
+        z.head = make([]i32, 1 << hashBits)
+        z.prev = make([]i32, wsize)
+        z.lazyInit()
     }
     if lv >= 1 && lv <= 6 {
         z.fast = newFastEnc(lv)
@@ -102,9 +106,19 @@ func (z mut Writer) Write(p []u8) (i64, error) {
     if z.err != error.No {
         return 0, clone(z.err)
     }
+    let mut i = 0
+    if z.level >= 7 {
+        // Go's write: the window is processed each time it fills
+        for i < len(p) && z.err == error.No {
+            if len(z.win) == 2 * wsize {
+                z.lazy(false)
+            }
+            i += z.lazyFill(p[i:])
+        }
+        return len(p), clone(z.err)
+    }
     // a window at a time: slide copies what is ahead of pos, so the
     // buffer must not hold the whole input
-    let mut i = 0
     for i < len(p) && z.err == error.No {
         let end = min(i + wsize, len(p))
         append(mut z.win, p[i:end]...)
@@ -218,15 +232,7 @@ func (z mut Writer) send() {
 // without sharing those bytes, so the match search visits fewer.
 func hash4(b []u8, p i64) i64 {
     let v = binary.LittleEndian.Uint32(b[p:p + 4])
-    return i64(wrapMul(v, 0x1e35a7bd) >> (32 - u32(hashBits)))
-}
-
-func (z mut Writer) insert(p i64) {
-    if p + 4 <= len(z.win) {
-        let h = hash4(z.win, p)
-        z.prev[p & wmask] = z.head[h]
-        z.head[h] = i32(p + z.hoff)
-    }
+    return i64(wrapMul(v, 2654435761) >> (32 - u32(hashBits))) // Go's prime4bytes
 }
 
 // insertRange inserts positions from..to-1 (Go's bulkHash4): the
@@ -259,56 +265,14 @@ func matchLen(w []u8, a i64, b i64, max i64) i64 {
     return n
 }
 
-// match is the longest match for pos among its hash chain: length (0 if
-// under minMatch) and distance.
-func (z Writer) match(pos i64, chain0 i64, nice i64, good i64, prevLen i64) (i64, i64) {
-    let avail = len(z.win) - pos
-    if avail < minMatch {
-        return 0, 0
-    }
-    let mut max = avail
-    if max > maxMatch {
-        max = maxMatch
-    }
-    let mut chain = chain0
-    if prevLen >= good {
-        chain = chain >> 2
-    }
-    let mut best = minMatch - 1
-    let mut bestDist = 0
-    if avail < 4 {
-        return 0, 0 // too little left to hash
-    }
-    let mut c = i64(z.head[hash4(z.win, pos)]) - z.hoff
-    let limit = pos - wsize
-    for c >= 0 && c > limit && c < pos && chain > 0 {
-        if z.win[c + best] == z.win[pos + best] && z.win[c] == z.win[pos] {
-            let n = matchLen(z.win, c, pos, max)
-            if n > best {
-                best = n
-                bestDist = pos - c
-                if n >= nice || n == max {
-                    break
-                }
-            }
-        }
-        let nc = i64(z.prev[c & wmask]) - z.hoff
-        if nc >= c {
-            break
-        }
-        c = nc
-        chain--
-    }
-    if best < minMatch {
-        return 0, 0
-    }
-    return best, bestDist
-}
-
 // compress turns pending input into tokens (all of it if flush, else
 // what leaves room for a match search), emitting blocks as they fill.
 func (z mut Writer) compress(flush bool) {
     let lv = z.level
+    if lv >= 7 {
+        z.lazy(flush)
+        return
+    }
     if lv >= 1 && lv <= 6 {
         // blocks of 64 KB (the last may be shorter), as Go's deflateFast
         for {
@@ -317,9 +281,22 @@ func (z mut Writer) compress(flush bool) {
                 return
             }
             let n = min(avail, fBlockSize)
-            z.fast.encode(z.win[z.pos:z.pos + n], mut z.toks)
+            if n < 128 {
+                // Go's: a flushed block this small is stored or Huffman
+                // coded as it is, and the encoder starts over
+                for c in z.win[z.pos:z.pos + n] {
+                    z.toks.lit(c)
+                }
+                z.fast.reset()
+            } else {
+                z.fast.encode(z.win[z.pos:z.pos + n], mut z.toks)
+            }
             z.pos += n
-            z.block(false)
+            if len(z.toks.t) == 0 {
+                z.stored(false) // no match found: Go's encoders emit nothing
+            } else {
+                z.block(false)
+            }
             // the encoder keeps its own history: drop what is encoded
             let mut rest = make([]u8, 0)
             append(mut rest, z.win[z.pos:]...)
@@ -329,11 +306,7 @@ func (z mut Writer) compress(flush bool) {
         }
     }
     for {
-        let mut i = z.pos // the search cursor
-        if z.pend {
-            i++
-        }
-        let avail = len(z.win) - i
+        let avail = len(z.win) - z.pos
         if avail == 0 || !flush && avail < lookahead {
             break
         }
@@ -347,68 +320,13 @@ func (z mut Writer) compress(flush bool) {
             }
             continue
         }
-        if lv == HuffmanOnly {
-            z.toks.lit(z.win[z.pos])
-            z.pos++
-        } else {
-            // one search per position: the match held at i - 1 is
-            // emitted unless this one is longer
-            let prevLen = z.lzLen
-            let mut l = 0
-            let mut d = 0
-            if prevLen < levelLazy[lv] && avail > prevLen {
-                l, d = z.match(i, levelChain[lv], levelNice[lv], levelGood[lv], prevLen)
-            }
-            z.insert(i)
-            if prevLen >= minMatch && l <= prevLen {
-                z.toks.match(prevLen, z.lzDst)
-                insertRange(z.win, mut z.head, mut z.prev, z.hoff, i + 1, z.pos + prevLen)
-                z.pos += prevLen
-                z.pend = false
-                z.lzLen = 0
-                z.lits = 0
-            } else {
-                if l >= minMatch {
-                    z.lits = 0
-                }
-                z.pend = true
-                z.lzLen = l
-                z.lzDst = d
-                if i > z.pos {
-                    z.toks.lit(z.win[z.pos])
-                    z.pos++
-                    z.lits++
-                    // Go's skipLiterals: past chain literals in a row,
-                    // more bytes go out unsearched (only hashed)
-                    let over = z.lits - levelChain[lv]
-                    if over > 0 {
-                        for _ in 0..1 + over >> 6 {
-                            if z.pos + 2 >= len(z.win) {
-                                break
-                            }
-                            z.toks.lit(z.win[z.pos])
-                            z.pos++
-                            z.insert(z.pos)
-                        }
-                        z.toks.lit(z.win[z.pos])
-                        z.pos++
-                        z.pend = false
-                        z.lzLen = 0
-                    }
-                }
-            }
-        }
+        // HuffmanOnly: literals
+        z.toks.lit(z.win[z.pos])
+        z.pos++
         if len(z.toks.t) >= 16384 {
             z.block(false)
         }
         z.slide()
-    }
-    if flush && z.pend {
-        // the end: no match is held (each is at most what was left)
-        z.toks.lit(z.win[z.pos])
-        z.pos++
-        z.pend = false
-        z.lzLen = 0
     }
 }
 
@@ -426,19 +344,6 @@ func (z mut Writer) slide() {
     z.win = rest
     z.pos -= wsize
     z.blockStart -= wsize
-    // the tables' positions stay right: entries behind the window come
-    // out negative or under the search's limit. Rebased past 2^30 only.
-    z.hoff += wsize
-    if z.hoff >= 1 << 30 {
-        let off = i32(z.hoff)
-        for i in 0..len(z.head) {
-            z.head[i] = max(z.head[i] - off, -1)
-        }
-        for i in 0..len(z.prev) {
-            z.prev[i] = max(z.prev[i] - off, -1)
-        }
-        z.hoff = 0
-    }
 }
 
 // lengthCodes[l - 3] is the length code of l (3 to 258)
@@ -588,7 +493,7 @@ func fixedLengths() ([]i64, []i64) {
 // block: fixed, dynamic or stored, whichever is smallest.
 func (z mut Writer) block(final bool) {
     let raw = z.pos - z.blockStart
-    if len(z.toks.t) == 0 && raw == 0 && !final {
+    if len(z.toks.t) == 0 && raw <= 0 && !final {
         return
     }
     if z.level == 0 {

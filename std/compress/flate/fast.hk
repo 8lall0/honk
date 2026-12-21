@@ -94,6 +94,15 @@ func (e mut fastEnc) encode(block []u8, dst mut tokens) {
     }
 }
 
+// reset forgets the history (Go's fastGen.reset: after a flushed block
+// too small to encode).
+func (e mut fastEnc) reset() {
+    if e.cur <= fBufferReset {
+        e.cur += fMaxOffset + e.hlen
+    }
+    e.hlen = 0
+}
+
 // addBlock appends src to the history (moving the last 32 KB down when
 // full) and returns where it starts.
 func (e mut fastEnc) addBlock(src []u8) i64 {
@@ -270,7 +279,9 @@ func encodeL1(src []u8, s0 i64, cur i64, table mut []i32, dst mut tokens) {
             }
         }
     }
-    literals(mut dst, src, nextEmit, len(src))
+    if len(dst.t) > 0 {
+        literals(mut dst, src, nextEmit, len(src)) // Go's: none if nothing was added
+    }
 }
 
 func encodeL2(src []u8, s0 i64, cur i64, table mut []i32, dst mut tokens) {
@@ -355,7 +366,9 @@ func encodeL2(src []u8, s0 i64, cur i64, table mut []i32, dst mut tokens) {
             }
         }
     }
-    literals(mut dst, src, nextEmit, len(src))
+    if len(dst.t) > 0 {
+        literals(mut dst, src, nextEmit, len(src)) // Go's: none if nothing was added
+    }
 }
 
 func encodeL3(src []u8, s0 i64, cur i64, table mut []i32, dst mut tokens) {
@@ -453,7 +466,9 @@ func encodeL3(src []u8, s0 i64, cur i64, table mut []i32, dst mut tokens) {
             break
         }
     }
-    literals(mut dst, src, nextEmit, len(src))
+    if len(dst.t) > 0 {
+        literals(mut dst, src, nextEmit, len(src)) // Go's: none if nothing was added
+    }
 }
 
 func encodeL4(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut tokens) {
@@ -532,7 +547,9 @@ func encodeL4(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mu
         btab[fhash7(x, hb)] = i32(o)
         cv = x >> 8
     }
-    literals(mut dst, src, nextEmit, len(src))
+    if len(dst.t) > 0 {
+        literals(mut dst, src, nextEmit, len(src)) // Go's: none if nothing was added
+    }
 }
 
 // pushLong makes v the newest of pair h (the one it replaces becomes
@@ -688,7 +705,9 @@ func encodeL5(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mu
         pushLong(mut btab, fhash7(x, hb), o)
         cv = x >> 8
     }
-    literals(mut dst, src, nextEmit, len(src))
+    if len(dst.t) > 0 {
+        literals(mut dst, src, nextEmit, len(src)) // Go's: none if nothing was added
+    }
 }
 
 func encodeL6(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mut tokens) {
@@ -848,5 +867,7 @@ func encodeL6(src []u8, s0 i64, cur i64, table mut []i32, btab mut []i32, dst mu
         }
         cv = le64(src, s)
     }
-    literals(mut dst, src, nextEmit, len(src))
+    if len(dst.t) > 0 {
+        literals(mut dst, src, nextEmit, len(src)) // Go's: none if nothing was added
+    }
 }

@@ -1915,6 +1915,26 @@ and writers check the length once (`let _ = b[7]`, Go's hint) so the
 byte loads merge into one; bytes.Buffer, bufio.Writer, os.ReadFile and
 the http writers copy in bulk instead of byte by byte. Inflate: the bit
 reader loads 8 bytes at once, matches copy 8 bytes at a time.
+Then Go's algorithm exactly (2026-12-21, user's call: "I want level 9
+correct"): levels 7-9 are Go's deflateLazy whole (lazy.hk: the 64 KB
+window shifted by 32 KB, Go's hashOffset, 4-byte minimum matches, the
+full chain, Go's hash4 constant 2654435761, tryBetterMatchAtEnd,
+skipLiterals with its 16-bit counter, blocks of 32768 tokens and, at
+level 9, the gain test against a Huffman code of the coming 32 KB, built
+by Go's bitCounts: the same lengths on 2000 random histograms); levels
+1-6 store a block that found no match and reset the encoder after a
+flushed block under 128 bytes, as Go's deflateFast. Checked by dumping
+the tokens of a copy of Go's package and of Honk's on 24 inputs (JSON,
+sources, LLVM IR, a binary, random, edge sizes) x 7 write patterns
+(one Write, 1000/4093/30000/65536/100000-byte writes with Flush every
+third), and with both rebases forced: identical at every level. Output
+sizes: Go's at levels 8 and 9, within a byte at 7, within 0.1% at 1-6
+(the block writer is still Honk's). Correct over identical (user's
+call): the level-9 gain test takes the match's real distance code where
+Go's passes the distance itself (one past, and 32768 wraps its table),
+so level 9 may differ from Go's tokens, never larger in the inputs
+checked (bin 479517 vs 479552 bytes, LLVM IR 914484 vs 914490, sources
+389033 vs 389048, JSON equal).
 std/compress/brotli (2026-11-19, user's call; Go has none): decode.hk
 = RFC 7932 whole (prefix codes simple/complex, block switches, context
 maps with inverse MTF, NPOSTFIX/NDIRECT, the static dictionary and its

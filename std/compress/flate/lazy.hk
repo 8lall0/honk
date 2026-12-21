@@ -1,0 +1,373 @@
+module flate
+
+import "slices"
+
+// Levels 7-9: Go 1.27's deflateLazy (deflate.go), the same tokens for
+// the same writes: a 64 KB window shifted by 32 KB, hash chains of 4-byte
+// hashes holding positions plus an offset, lazy matching one position at
+// a time, the match extended from its end (tryBetterMatchAtEnd), runs of
+// literals skipped (skipLiterals) and, at level 9, matches weighed against
+// the literals they replace (a Huffman code of the coming 32 KB).
+
+let lzMinMatch = 4      // Go's minMatchLength at levels 7-9
+let lzMaxTokens = 32768 // Go's maxFlateBlockTokens: tokens per block
+let lzMaxHashOffset = 1 << 28
+let lzNoBlock = 1 << 40 // blockStart when the block's input left the window
+
+// lazyInit sets the state Go's initDeflate does.
+func (z mut Writer) lazyInit() {
+    z.hoff = 1
+    z.lzLen = lzMinMatch - 1
+    z.chainHead = -1
+}
+
+// lazyFill adds what of b fits to the window (Go's fillDeflate), shifting
+// it by 32 KB first when the search is near its end.
+func (z mut Writer) lazyFill(b []u8) i64 {
+    if z.pos >= 2 * wsize - (lzMinMatch + maxMatch) {
+        truncate(mut z.win2, 0)
+        append(mut z.win2, z.win[wsize:]...)
+        let old = take(mut z.win)
+        z.win = take(mut z.win2)
+        z.win2 = old
+        z.pos -= wsize
+        if z.blockStart >= wsize {
+            z.blockStart -= wsize
+        } else {
+            z.blockStart = lzNoBlock
+        }
+        z.hoff += wsize
+        if z.hoff > lzMaxHashOffset {
+            let delta = z.hoff - 1
+            z.hoff -= delta
+            z.chainHead -= delta
+            let d = i32(delta)
+            for i in 0..len(z.prev) {
+                z.prev[i] = max(z.prev[i] - d, 0)
+            }
+            for i in 0..len(z.head) {
+                z.head[i] = max(z.head[i] - d, 0)
+            }
+        }
+    }
+    let n = min(len(b), 2 * wsize - len(z.win))
+    append(mut z.win, b[0:n]...)
+    return n
+}
+
+// lazyInsert hashes the position p (and makes it the chain's head).
+func (z mut Writer) lazyInsert(p i64) {
+    let h = hash4(z.win, p)
+    let ch = i64(z.head[h])
+    z.chainHead = ch
+    z.prev[p & wmask] = i32(ch)
+    z.head[h] = i32(p + z.hoff)
+}
+
+// lazyLit adds the literal b, emitting a block when the tokens are full.
+func (z mut Writer) lazyLit(b u8) {
+    z.toks.lit(b)
+    if len(z.toks.t) == lzMaxTokens {
+        z.block(false)
+    }
+}
+
+// lazy turns the window into tokens (Go's deflateLazy): all of it when
+// sync, else up to where a match search could run past the input.
+func (z mut Writer) lazy(sync bool) {
+    let lv = z.level
+    let windowEnd = len(z.win)
+    if windowEnd - z.pos < lzMinMatch + maxMatch && !sync {
+        return
+    }
+    if windowEnd != z.pos && levelChain[lv] > 100 {
+        // the literals' cost: a Huffman code of what comes next
+        let mut freq = make([]i64, 256)
+        for c in z.win[z.pos:min(windowEnd, z.pos + lzMaxTokens)] {
+            freq[c]++
+        }
+        let lens = goHuffLengths(freq, 15)
+        for i in 0..256 {
+            z.litCost[i] = max(1, lens[i])
+        }
+    }
+    z.maxIns = windowEnd - (lzMinMatch - 1)
+    for {
+        let look = windowEnd - z.pos
+        if look < lzMinMatch + maxMatch {
+            if !sync {
+                return
+            }
+            if look == 0 {
+                if z.pend {
+                    z.toks.lit(z.win[z.pos - 1])
+                    z.pend = false
+                }
+                if len(z.toks.t) > 0 {
+                    z.block(false)
+                }
+                return
+            }
+        }
+        if z.pos < z.maxIns {
+            z.lazyInsert(z.pos)
+        }
+        let mut prevLength = z.lzLen
+        let mut prevOffset = z.lzOff
+        z.lzLen = lzMinMatch - 1
+        z.lzOff = 0
+        let minIndex = max(z.pos - wsize, 0)
+        if z.chainHead - z.hoff >= minIndex && look > prevLength && prevLength < levelLazy[lv] {
+            let l, o, ok = z.findMatch(z.pos, z.chainHead - z.hoff, look)
+            if ok {
+                z.lzLen = l
+                z.lzOff = o
+            }
+        }
+        if prevLength >= lzMinMatch && z.lzLen <= prevLength {
+            prevLength, prevOffset = z.tryBetterMatchAtEnd(prevLength, prevOffset, look)
+            // the match held at pos - 1 goes out; its positions are hashed
+            z.toks.match(prevLength, prevOffset)
+            let newIndex = z.pos + prevLength - 1
+            let end = min(newIndex, z.maxIns) + lzMinMatch - 1
+            let start = min(z.pos + 1, z.maxIns)
+            insertRange(z.win, mut z.head, mut z.prev, z.hoff, start, end - (lzMinMatch - 1))
+            z.pos = newIndex
+            z.pend = false
+            z.lzLen = lzMinMatch - 1
+            if len(z.toks.t) == lzMaxTokens {
+                z.block(false)
+            }
+            z.lits = 0
+            continue
+        }
+        if z.lzLen >= lzMinMatch {
+            z.lits = 0
+        }
+        if z.pend {
+            z.lits = (z.lits + 1) & 65535 // Go's uint16 counter
+            z.lazyLit(z.win[z.pos - 1])
+            z.pos++
+            z.skipLiterals()
+        } else {
+            z.pos++
+            z.pend = true
+        }
+    }
+}
+
+// findMatch walks the chain from prevHead for the longest match at pos
+// (Go's findMatch): at level 9 a longer match must also gain more over
+// the literals it replaces than the best so far.
+func (z Writer) findMatch(pos i64, prevHead i64, look i64) (i64, i64, bool) {
+    let lv = z.level
+    let minLook = min(look, maxMatch)
+    let win = z.win[0:pos + minLook]
+    let nice = min(levelNice[lv], minLook)
+    let mut tries = levelChain[lv]
+    let mut length = lzMinMatch - 1
+    let mut offset = 0
+    let mut ok = false
+    let mut wEnd = win[pos + length]
+    let minIndex = max(pos - wsize, 0)
+    let mut cGain = 4
+    let mut i = prevHead
+    for tries > 0 {
+        if wEnd == win[i + length] {
+            let n = matchLen(win, i, pos, minLook)
+            let mut better = n > length
+            if better && levelChain[lv] >= 100 {
+                let mut raw = 0
+                for c in win[pos:pos + n] {
+                    raw += z.litCost[c]
+                }
+                let gain = raw - distExtra[distCode(pos - i)] - 3 - lengthExtra[lengthCodes[(n - 3) & 255]]
+                if gain <= cGain {
+                    better = false
+                } else {
+                    cGain = gain
+                }
+            }
+            if better {
+                length = n
+                offset = pos - i
+                ok = true
+                if n >= nice {
+                    break
+                }
+                wEnd = win[pos + n]
+            }
+        }
+        if i <= minIndex {
+            break
+        }
+        i = i64(z.prev[i & wmask]) - z.hoff
+        if i < minIndex {
+            break
+        }
+        tries--
+    }
+    return length, offset, ok
+}
+
+// tryBetterMatchAtEnd looks for a longer match through the hash of the
+// held match's end (Go's): if one is found it is extended back over up
+// to two bytes, and what it cannot cover goes out as literals.
+func (z mut Writer) tryBetterMatchAtEnd(prevLength0 i64, prevOffset0 i64, look i64) (i64, i64) {
+    let checkOff = 2
+    let mut prevLength = prevLength0
+    let mut prevOffset = prevOffset0
+    if prevLength >= maxMatch - checkOff {
+        return prevLength, prevOffset
+    }
+    let prevIndex = z.pos - 1
+    if prevIndex + prevLength >= z.maxIns {
+        return prevLength, prevOffset
+    }
+    let end = min(look, maxMatch + checkOff) + prevIndex
+    let minIndex = max(z.pos - wsize, 0)
+    let h = hash4(z.win, prevIndex + prevLength)
+    let ch2 = i64(z.head[h]) - z.hoff - prevLength
+    if prevIndex - ch2 == prevOffset || ch2 <= minIndex + checkOff {
+        return prevLength, prevOffset
+    }
+    let length = matchLen(z.win, prevIndex + checkOff, ch2 + checkOff, end - prevIndex - checkOff)
+    if length <= prevLength {
+        return prevLength, prevOffset
+    }
+    prevLength = length
+    prevOffset = prevIndex - ch2
+    for let mut i = checkOff - 1; i >= 0; i-- {
+        if prevLength >= maxMatch || z.win[prevIndex + i] != z.win[ch2 + i] {
+            for j in 0..i + 1 {
+                z.lazyLit(z.win[prevIndex + j])
+                z.pos++
+                if z.pos < z.maxIns {
+                    z.lazyInsert(z.pos)
+                }
+            }
+            break
+        }
+        prevLength++
+    }
+    return prevLength, prevOffset
+}
+
+// skipLiterals: past chain literals in a row, more bytes go out unsearched
+// (only hashed), the more the longer the run (Go's).
+func (z mut Writer) skipLiterals() {
+    let over = z.lits - levelChain[z.level]
+    if over <= 0 {
+        return
+    }
+    for _ in 0..1 + (over >> 6) {
+        if z.pos >= len(z.win) - 1 {
+            break
+        }
+        z.lazyLit(z.win[z.pos - 1])
+        if z.pos < z.maxIns {
+            z.lazyInsert(z.pos)
+        }
+        z.pos++
+    }
+    z.pend = false
+    z.lazyLit(z.win[z.pos - 1])
+}
+
+// goHuffLengths is Go's huffmanEncoder.generate (bitCounts and
+// assignEncodingAndSize), code lengths only: the same lengths for the
+// same counts, ties broken by symbol.
+func goHuffLengths(freq []i64, maxBits0 i64) []i64 {
+    let mut lens = make([]i64, len(freq))
+    let mut keys []i64 // freq << 10 | symbol, as Go's sort
+    for i in 0..len(freq) {
+        if freq[i] != 0 {
+            append(mut keys, freq[i] << 10 | i)
+        }
+    }
+    let n = len(keys)
+    if n <= 2 {
+        for k in keys {
+            lens[k & 1023] = 1
+        }
+        return lens
+    }
+    slices.Sort(mut keys)
+    let maxInt = 2147483647
+    // the list's frequencies, and a sentinel after it
+    let mut f = make([]i64, n + 1)
+    for i in 0..n {
+        f[i] = keys[i] >> 10
+    }
+    f[n] = -1
+    let mut maxBits = maxBits0
+    if maxBits > n - 1 {
+        maxBits = n - 1
+    }
+    let mut lastFreq [17]i64
+    let mut nextCharFreq [17]i64
+    let mut nextPairFreq [17]i64
+    let mut needed [17]i64
+    let mut leaf [17][17]i64
+    for level in 1..maxBits + 1 {
+        lastFreq[level] = f[1]
+        nextCharFreq[level] = f[2]
+        nextPairFreq[level] = f[0] + f[1]
+        leaf[level][level] = 2
+        if level == 1 {
+            nextPairFreq[level] = maxInt
+        }
+    }
+    needed[maxBits] = 2 * n - 4
+    let mut level = maxBits
+    for level < 16 {
+        if nextPairFreq[level] == maxInt && nextCharFreq[level] == maxInt {
+            needed[level] = 0
+            nextPairFreq[level + 1] = maxInt
+            level++
+            continue
+        }
+        let prevFreq = lastFreq[level]
+        if nextCharFreq[level] < nextPairFreq[level] {
+            let k = leaf[level][level] + 1
+            lastFreq[level] = nextCharFreq[level]
+            leaf[level][level] = k
+            if f[k] >= 0 {
+                nextCharFreq[level] = f[k]
+            } else {
+                nextCharFreq[level] = maxInt
+            }
+        } else {
+            lastFreq[level] = nextPairFreq[level]
+            let save = leaf[level][level]
+            leaf[level] = leaf[level - 1]
+            leaf[level][level] = save
+            needed[level - 1] = 2
+        }
+        needed[level]--
+        if needed[level] == 0 {
+            if level == maxBits {
+                break
+            }
+            nextPairFreq[level + 1] = prevFreq + lastFreq[level]
+            level++
+        } else {
+            for needed[level - 1] > 0 {
+                level--
+            }
+        }
+    }
+    // bitCount[b]: how many symbols take b bits, the most frequent shortest
+    let mut end = n
+    let mut bits = 1
+    for lv in 0..maxBits {
+        let l = maxBits - lv
+        let count = leaf[maxBits][l] - leaf[maxBits][l - 1]
+        for i in end - count..end {
+            lens[keys[i] & 1023] = bits
+        }
+        end -= count
+        bits++
+    }
+    return lens
+}

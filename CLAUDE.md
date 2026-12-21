@@ -397,9 +397,11 @@ private state. The checker never holds the AST: every method takes
     reference at quality 5 and ~11% at 11 (no block splitting, context
     modeling, static dictionary words or optimal parsing; quality only
     changes the match search); windows 18/20 bits only (any decoded).
-  - compress/flate: no zlib preset dictionaries; level 9 lacks Go's
-    literal-cost gain test (chain >= 100), level 7-9 Go's
-    tryBetterMatchAtEnd (output within 0.1% of Go's anyway);
+  - compress/flate: no zlib preset dictionaries; the block writer is not
+    Go's (tokens are Go's at every level but 9's gain test, which uses the
+    real distance code; streams differ by a few bytes:
+    Huffman codes by halving counts, no Huffman-only blocks for
+    match-poor input);
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no t.Setenv, no t.Parallel; subtests do not take
     -test.run patterns with /; benchmarks: no b.Run (sub-benchmarks), no
