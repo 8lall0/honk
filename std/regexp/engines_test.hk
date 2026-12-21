@@ -2,7 +2,8 @@ module regexp
 
 import "testing"
 
-// FuzzEngines: the byte engines (find: backtracker or PikeVM) give what
+// FuzzEngines: the byte engines (find: backtracker or PikeVM; findDFA: the
+// lazy DFAs, then the backtracker for groups) give what
 // the rune-level Pike VM (exec) gives, for every slot count, leftmost-first
 // and leftmost-longest, first match and all matches. Input: a pattern, a
 // zero byte, a text (both valid UTF-8: the byte engines search strings).
@@ -46,6 +47,14 @@ func FuzzEngines(f mut testing.F) {
                     if !same(got, want) {
                         t.Errorf("%q longest=%v ncap=%d on %q from %d: byte engines %v, Pike VM %v", pat, longest, ncap, s, pos, got, want)
                         return
+                    }
+                    if !longest {
+                        // the DFAs too (find leaves short texts to the backtracker)
+                        let d, done = re.findDFA(s, pos, ncap, mut sr)
+                        if done && !same(d, want) {
+                            t.Errorf("%q ncap=%d on %q from %d: DFA %v, Pike VM %v", pat, ncap, s, pos, d, want)
+                            return
+                        }
                     }
                 }
             }

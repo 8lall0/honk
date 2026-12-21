@@ -29,9 +29,11 @@ struct Regexp {
     ncap      i64 // number of groups
     names     []string
     longest   bool
-    prefix    []u8   // a literal every match starts with (case-sensitive)
-    anchor    bool   // every match starts at the beginning of the text
-    n         nfa    // the byte NFA (nfa.hk) the engines run
+    prefix    []u8 // a literal every match starts with (case-sensitive)
+    anchor    bool // every match starts at the beginning of the text
+    n         nfa  // the byte NFA (nfa.hk) the engines run
+    rn        nfa  // the reverse NFA (the reverse DFA's)
+    bc        byteClasses
     prefixStr string // prefix as a string
 }
 
@@ -42,7 +44,10 @@ func Compile(expr string) (Regexp, error) {
     let cond = p.startCond()
     let prefix = literalPrefix(re)
     let ps, _ = string(prefix)
-    return Regexp{ expr: expr, prefix: prefix, prefixStr: ps, ncap: n, names: names, anchor: cond & eBeginText != 0, p: p, n: compileNFA(re, n) }, error.No
+    let fwd = compileNFA(re, n)
+    let rev = compileReverse(re)
+    let bc = classesOf(fwd, rev)
+    return Regexp{ rn: rev, bc: bc, expr: expr, prefix: prefix, prefixStr: ps, ncap: n, names: names, anchor: cond & eBeginText != 0, p: p, n: fwd }, error.No
 }
 
 // MustCompile is Compile, panicking on an error (for regexps in the
@@ -184,14 +189,103 @@ struct searcher {
     pk     pike
     havePk bool
     bt     btrack
+    d      *dfas // the lazy DFAs, made at the first DFA search (a box: a
+    haveD  bool  // short search pays nothing for them)
 }
+
+struct dfas {
+    fd dfa // forward
+    rd dfa // reverse
+}
+
+// btShort: below this many bytes the backtracker searches alone (a DFA
+// made for one search costs more).
+let btShort = 256
 
 // find searches s from pos on the byte engines: the slots as exec's.
 func (re Regexp) find(s string, pos i64, ncap i64, sr mut searcher) []i64 {
+    if !re.longest && (len(s) - pos > btShort || !btFits(re.n, len(s) - pos)) {
+        let a, done = re.findDFA(s, pos, ncap, mut sr)
+        if done {
+            return a
+        }
+    }
+    return re.findNFA(s, pos, ncap, mut sr)
+}
+
+// findDFA is find by the lazy DFAs: where the match ends, then where it
+// starts, then its groups in that span; done false if a DFA gave up.
+func (re Regexp) findDFA(s string, pos0 i64, ncap i64, sr mut searcher) ([]i64, bool) {
+    let none []i64
+    if !sr.haveD {
+        sr.d.fd = newDFA(re.n, re.bc, false)
+        sr.d.rd = newDFA(re.rn, re.bc, true)
+        sr.haveD = true
+    }
+    let mut pos = pos0
+    for {
+        if ncap == 0 && !re.n.empty {
+            // any match: the first end seen
+            let e = sr.d.fd.fwd(re.n, re.bc, s, pos, re.anchor, true)
+            if e == -2 {
+                return none, false
+            }
+            if e < 0 {
+                return none, true
+            }
+            return []i64{0}, true
+        }
+        let e = sr.d.fd.fwd(re.n, re.bc, s, pos, re.anchor, false)
+        if e == -2 {
+            return none, false
+        }
+        if e < 0 {
+            return none, true
+        }
+        let st = sr.d.rd.rev(re.rn, re.bc, s, pos, e)
+        if st == -2 {
+            return none, false
+        }
+        if st == e && st < len(s) && s[st] & 0xC0 == 0x80 {
+            // an empty match inside a rune (\B between two of its bytes):
+            // none at a rune boundary before it, so on from the next one
+            pos = st + 1
+            for pos < len(s) && s[pos] & 0xC0 == 0x80 {
+                pos++
+            }
+            continue
+        }
+        if ncap == 0 {
+            return []i64{0}, true
+        }
+        if ncap == 2 {
+            return []i64{st, e}, true
+        }
+        // the groups: the match from st, which ends at e
+        let mut out = make([]i64, ncap)
+        let mut ok = false
+        if btFits(re.n, e - st) {
+            ok = sr.bt.search(re.n, s, st, e, true, ncap, "", mut out)
+        } else {
+            if !sr.havePk || sr.pk.ns != ncap {
+                sr.pk = newPike(re.n, ncap)
+                sr.havePk = true
+            }
+            ok = sr.pk.search(re.n, s, st, e, true, false, "", mut out)
+        }
+        if !ok {
+            return none, false
+        }
+        return out, true
+    }
+}
+
+// findNFA is find by the backtracker (short inputs) or the PikeVM.
+func (re Regexp) findNFA(s string, pos i64, ncap i64, sr mut searcher) []i64 {
     let mut ok = false
     let mut out = make([]i64, ncap)
     if !re.longest && btFits(re.n, len(s) - pos) {
-        ok = sr.bt.search(re.n, s, pos, re.anchor, ncap, re.prefixStr, mut out)
+        ok = sr.bt.search(re.n, s, pos, len(s), re.anchor, ncap, re.prefixStr, mut out)
     } else {
         // Longest compares starts: the bounds are kept even for whether
         let mut ns = ncap
@@ -203,7 +297,7 @@ func (re Regexp) find(s string, pos i64, ncap i64, sr mut searcher) []i64 {
             sr.havePk = true
         }
         let mut o = make([]i64, ns)
-        ok = sr.pk.search(re.n, s, pos, re.anchor, re.longest, re.prefixStr, mut o)
+        ok = sr.pk.search(re.n, s, pos, len(s), re.anchor, re.longest, re.prefixStr, mut o)
         for i in 0..ncap {
             out[i] = o[i]
         }

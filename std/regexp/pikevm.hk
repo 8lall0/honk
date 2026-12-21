@@ -160,7 +160,7 @@ func closure(n nfa, s string, set mut tset, stack mut []i64, tmp mut []i64, ns i
 // start if anchored): whether there is one, its slots in out (len ns;
 // out[0] and out[1] its bounds when ns >= 2). prefix, if not empty, is
 // literal text every match starts with: the search skips to it.
-func (m mut pike) search(n nfa, s string, start i64, anchored bool, longest bool, prefix string, out mut []i64) bool {
+func (m mut pike) search(n nfa, s string, start i64, end i64, anchored bool, longest bool, prefix string, out mut []i64) bool {
     let ns = m.ns
     let mut matched = false
     let mut at = start
@@ -173,7 +173,7 @@ func (m mut pike) search(n nfa, s string, start i64, anchored bool, longest bool
             }
             if len(prefix) > 0 && !anchored && (at == len(s) || s[at] & 0xC0 != 0x80) {
                 let k = strings.Index(s[at:len(s)], prefix)
-                if k < 0 {
+                if k < 0 || at + k > end {
                     break
                 }
                 at += k
@@ -186,7 +186,7 @@ func (m mut pike) search(n nfa, s string, start i64, anchored bool, longest bool
             closure(n, s, mut m.cur, mut m.stack, mut m.tmp, ns, n.start, at)
         }
         let mut b = -1
-        if at < len(s) {
+        if at < end {
             b = i64(s[at])
         }
         let mut j = 0
@@ -225,7 +225,7 @@ func (m mut pike) search(n nfa, s string, start i64, anchored bool, longest bool
                 closure(n, s, mut m.nxt, mut m.stack, mut m.tmp, ns, to, at + 1)
             }
         }
-        if at >= len(s) {
+        if at >= end {
             break
         }
         // the next position's threads become the current ones

@@ -22,11 +22,11 @@ func btFits(nf nfa, n i64) bool {
     return len(nf.states) * (n + 1) <= btMaxBits
 }
 
-// search looks for the leftmost-first match at or after start (only at
-// start if anchored), its slots in out (len ns); the caller checked btFits
-// for len(s) - start.
-func (bt mut btrack) search(nf nfa, s string, start i64, anchored bool, ns i64, prefix string, out mut []i64) bool {
-    let span = len(s) - start + 1
+// search looks for the leftmost-first match in s[start:end] (only at
+// start if anchored; the bytes around it still count for ^ $ \b), its
+// slots in out (len ns); the caller checked btFits for end - start.
+func (bt mut btrack) search(nf nfa, s string, start i64, end i64, anchored bool, ns i64, prefix string, out mut []i64) bool {
+    let span = end - start + 1
     let words = (len(nf.states) * span + 63) / 64
     if len(bt.visited) < words {
         bt.visited = make([]u64, words)
@@ -42,16 +42,16 @@ func (bt mut btrack) search(nf nfa, s string, start i64, anchored bool, ns i64, 
         bt.slots[i] = -1
     }
     let mut at = start
-    for at <= len(s) {
+    for at <= end {
         if len(prefix) > 0 && !anchored && (at == len(s) || s[at] & 0xC0 != 0x80) {
             let k = strings.Index(s[at:len(s)], prefix)
-            if k < 0 {
+            if k < 0 || at + k > end {
                 return false
             }
             at += k
         }
         if at == len(s) || s[at] & 0xC0 != 0x80 {
-            if bt.run(nf, s, start, span, ns, nf.start, at, mut out) {
+            if bt.run(nf, s, start, end, span, ns, nf.start, at, mut out) {
                 return true
             }
         }
@@ -64,7 +64,7 @@ func (bt mut btrack) search(nf nfa, s string, start i64, anchored bool, ns i64, 
 }
 
 // run explores from state s0 at position at0.
-func (bt mut btrack) run(nf nfa, s string, start i64, span i64, ns i64, s0 i64, at0 i64, out mut []i64) bool {
+func (bt mut btrack) run(nf nfa, s string, start i64, end i64, span i64, ns i64, s0 i64, at0 i64, out mut []i64) bool {
     append(mut bt.stack, 0, s0, at0)
     for len(bt.stack) > 0 {
         let n3 = len(bt.stack) - 3
@@ -89,7 +89,7 @@ func (bt mut btrack) run(nf nfa, s string, start i64, span i64, ns i64, s0 i64, 
             let st = nf.states[sid]
             let k = st.kind
             if k == nRange || k == nSparse {
-                if at >= len(s) {
+                if at >= end {
                     break
                 }
                 let to = byteNext(st, i64(s[at]))

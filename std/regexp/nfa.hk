@@ -1,5 +1,6 @@
 module regexp
 
+import "slices"
 import "strconv"
 import "strings"
 
@@ -34,7 +35,8 @@ struct nstate {
 struct nfa {
     states []nstate
     start  i64
-    nslots i64 // 2 per group, the whole match (slots 0, 1) included
+    nslots i64  // 2 per group, the whole match (slots 0, 1) included
+    empty  bool // it can match the empty string
 }
 
 // nfrag is a compiled piece: its first state and the holes to patch to
@@ -55,9 +57,11 @@ struct unode {
 }
 
 struct ncomp {
-    n     nfa
-    cache map[string]i64 // a class's sparse states by their transitions
-    unc   []unode
+    n      nfa
+    rev    bool           // the reverse NFA: what the regexp matches, read backwards
+    rcache map[string]i64 // the reverse classes' range states by range and target
+    cache  map[string]i64 // a class's sparse states by their transitions
+    unc    []unode
 }
 
 // compileNFA builds the NFA of re (ncap groups): slots 0 and 1 hold the
@@ -73,6 +77,20 @@ func compileNFA(re node, ncap i64) nfa {
     c.n.states[b].next = m
     c.n.start = a
     c.n.nslots = 2 * (ncap + 1)
+    c.n.empty = body.empty
+    return take(mut c.n)
+}
+
+// compileReverse builds the NFA of re read backwards (the reverse DFA's:
+// from a match's end back to its start): concatenations and each rune's
+// bytes in reverse order, ^ and $ (\A and \z) swapped, no captures.
+func compileReverse(re node) nfa {
+    let mut c = ncomp{ rev: true }
+    let body = c.comp(re)
+    let m = c.add(nstate{ kind: nMatch })
+    c.patch(body.out, m)
+    c.n.start = body.i
+    c.n.empty = body.empty
     return take(mut c.n)
 }
 
@@ -112,7 +130,11 @@ func (c mut ncomp) comp(re node) nfrag {
                 return c.nop()
             }
             let mut f = nfrag{}
-            for k in 0..len(re.runes) {
+            for k0 in 0..len(re.runes) {
+                let mut k = k0
+                if c.rev {
+                    k = len(re.runes) - 1 - k0
+                }
                 let r = re.runes[k]
                 let mut g = nfrag{}
                 if re.flags & fFold != 0 {
@@ -122,7 +144,7 @@ func (c mut ncomp) comp(re node) nfrag {
                 } else {
                     g = c.runeBytes(r)
                 }
-                if k == 0 {
+                if k0 == 0 {
                     f = g
                 } else {
                     f = c.cat(f, g)
@@ -145,24 +167,27 @@ func (c mut ncomp) comp(re node) nfrag {
             return c.class([]i64{0, maxRune})
         }
         opBeginLine {
-            return c.look(eBeginLine)
+            return c.look(eBeginLine, eEndLine)
         }
         opEndLine {
-            return c.look(eEndLine)
+            return c.look(eEndLine, eBeginLine)
         }
         opBeginText {
-            return c.look(eBeginText)
+            return c.look(eBeginText, eEndText)
         }
         opEndText {
-            return c.look(eEndText)
+            return c.look(eEndText, eBeginText)
         }
         opWordB {
-            return c.look(eWordB)
+            return c.look(eWordB, eWordB)
         }
         opNoWordB {
-            return c.look(eNoWordB)
+            return c.look(eNoWordB, eNoWordB)
         }
         opCapture {
+            if c.rev {
+                return c.comp(re.sub[0])
+            }
             let a = c.add(nstate{ kind: nCap, lo: 2 * re.cap })
             let sub = c.comp(re.sub[0])
             let b = c.add(nstate{ kind: nCap, lo: 2 * re.cap + 1 })
@@ -186,10 +211,19 @@ func (c mut ncomp) comp(re node) nfrag {
             return c.repeat(re)
         }
         opConcat {
-            let mut f = c.comp(re.sub[0])
-            for k in 1..len(re.sub) {
+            let n = len(re.sub)
+            let mut f = nfrag{}
+            for k0 in 0..n {
+                let mut k = k0
+                if c.rev {
+                    k = n - 1 - k0
+                }
                 let g = c.comp(re.sub[k])
-                f = c.cat(f, g)
+                if k0 == 0 {
+                    f = g
+                } else {
+                    f = c.cat(f, g)
+                }
             }
             return f
         }
@@ -212,14 +246,22 @@ func (c mut ncomp) nop() nfrag {
     return nfrag{ i: i, out: []i64{i * 2}, empty: true }
 }
 
-func (c mut ncomp) look(cond i64) nfrag {
-    let i = c.add(nstate{ kind: nLook, lo: cond })
+// look is an empty-width condition: cond, or rcond in the reverse NFA.
+func (c mut ncomp) look(cond i64, rcond i64) nfrag {
+    let mut k = cond
+    if c.rev {
+        k = rcond
+    }
+    let i = c.add(nstate{ kind: nLook, lo: k })
     return nfrag{ i: i, out: []i64{i * 2}, empty: true }
 }
 
 // runeBytes is the chain of r's UTF-8 bytes.
 func (c mut ncomp) runeBytes(r i64) nfrag {
-    let bs = encodeRune(r)
+    let mut bs = encodeRune(r)
+    if c.rev {
+        slices.Reverse(mut bs)
+    }
     let mut f = c.single(nstate{ kind: nRange, lo: bs[0], hi: bs[0] })
     for k in 1..len(bs) {
         let g = c.single(nstate{ kind: nRange, lo: bs[k], hi: bs[k] })
@@ -355,6 +397,9 @@ func (c mut ncomp) class(rs []i64) nfrag {
         let i = c.add(nstate{ kind: nSparse, trans: t })
         return nfrag{ i: i, out: []i64{target * 2} }
     }
+    if c.rev {
+        return c.revClass(rs)
+    }
     let target = c.add(nstate{ kind: nEmpty })
     c.cache = map[string]i64{}
     c.unc = []unode{unode{}}
@@ -371,6 +416,45 @@ func (c mut ncomp) class(rs []i64) nfrag {
     let root = take(mut c.unc[0].trans)
     truncate(mut c.unc, 0)
     let start = c.ucompile(root)
+    return nfrag{ i: start, out: []i64{target * 2} }
+}
+
+// revClass is class for the reverse NFA: each UTF-8 sequence read
+// backwards is a chain to the target, chains sharing equal tails (range
+// states found by range and next), all of them alternatives of a split
+// chain (reversed sequences overlap, so no sparse state can hold them).
+func (c mut ncomp) revClass(rs []i64) nfrag {
+    let target = c.add(nstate{ kind: nEmpty })
+    c.rcache = map[string]i64{}
+    let mut seqs [][]i64
+    let mut k = 0
+    for k < len(rs) {
+        utf8Sequences(rs[k], rs[k + 1], mut seqs)
+        k += 2
+    }
+    let mut firsts []i64
+    for seq in seqs {
+        // read backwards: the first byte read is the sequence's last
+        let mut next = target
+        for j in 0..len(seq) / 2 {
+            let key = strconv.Itoa(seq[2 * j]) + "," + strconv.Itoa(seq[2 * j + 1]) + "," + strconv.Itoa(next)
+            let id, ok = c.rcache.get(key)
+            if ok {
+                next = id
+            } else {
+                let id2 = c.add(nstate{ kind: nRange, lo: seq[2 * j], hi: seq[2 * j + 1], next: next })
+                c.rcache.set(key, id2)
+                next = id2
+            }
+        }
+        if !slices.Contains(firsts, next) {
+            append(mut firsts, next)
+        }
+    }
+    let mut start = firsts[len(firsts) - 1]
+    for let mut j = len(firsts) - 2; j >= 0; j-- {
+        start = c.add(nstate{ kind: nSplit, next: firsts[j], alt: start })
+    }
     return nfrag{ i: start, out: []i64{target * 2} }
 }
 
