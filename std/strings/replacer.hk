@@ -1,0 +1,107 @@
+module strings
+
+import "io"
+
+// Replacer replaces a list of strings with replacements (NewReplacer).
+// It is safe to use from several goroutines: Replace only reads it.
+struct Replacer {
+    olds  []string
+    news  []string
+    first [256]bool // a byte some old string starts with
+    empty i64       // the index of the first empty old string, or -1
+}
+
+// NewReplacer makes a Replacer from old, new pairs. Replacements happen
+// in the order the matches appear in the target, without overlapping;
+// where several olds match at one position, the earliest pair wins (as
+// Go's). An empty old matches between every two runes and at both ends
+// (Go's between bytes, which would split a rune: a Honk string is UTF-8).
+// It panics given an odd number of arguments.
+func NewReplacer(oldnew ...string) Replacer {
+    if len(oldnew) % 2 == 1 {
+        panic("strings.NewReplacer: odd argument count")
+    }
+    let mut r = Replacer{ empty: -1 }
+    for i in 0..len(oldnew) / 2 {
+        let o = oldnew[2 * i]
+        if o == "" {
+            if r.empty < 0 {
+                r.empty = len(r.olds)
+            }
+        } else {
+            r.first[o[0]] = true
+        }
+        append(mut r.olds, o)
+        append(mut r.news, oldnew[2 * i + 1])
+    }
+    return r
+}
+
+// lookup is the index of the pair matching at s[i:], -1 for none; the
+// empty old is not looked at when noEmpty.
+func (r Replacer) lookup(s string, i i64, noEmpty bool) i64 {
+    if i < len(s) && r.first[s[i]] {
+        let rest = s[i:]
+        for k in 0..len(r.olds) {
+            if r.olds[k] == "" {
+                if !noEmpty {
+                    return k
+                }
+            } else if HasPrefix(rest, r.olds[k]) {
+                return k
+            }
+        }
+    }
+    if !noEmpty {
+        return r.empty
+    }
+    return -1
+}
+
+// Replace is s with all the replacements made.
+func (r Replacer) Replace(s string) string {
+    let mut out = ""
+    let mut last = 0
+    let mut prevEmpty = false
+    let mut changed = false
+    let mut i = 0
+    for i <= len(s) {
+        if r.empty < 0 && (i == len(s) || !r.first[s[i]]) {
+            i = nextRune(s, i)
+            continue
+        }
+        let k = r.lookup(s, i, prevEmpty)
+        prevEmpty = k >= 0 && r.olds[k] == ""
+        if k >= 0 {
+            append(mut out, s[last:i])
+            append(mut out, r.news[k])
+            i += len(r.olds[k])
+            last = i
+            changed = true
+            continue
+        }
+        i = nextRune(s, i)
+    }
+    if !changed {
+        return s
+    }
+    if last < len(s) {
+        append(mut out, s[last:])
+    }
+    return out
+}
+
+// nextRune is the start of the rune after the one at i (an old string
+// never starts inside a rune, so no match is skipped).
+func nextRune(s string, i i64) i64 {
+    let mut j = i + 1
+    for j < len(s) && s[j] & 0xC0 == 0x80 {
+        j++
+    }
+    return j
+}
+
+// WriteString writes s with the replacements made to w.
+func (r Replacer) WriteString(w mut io.Writer, s string) (i64, error) {
+    return io.WriteString(mut w, r.Replace(s))
+}

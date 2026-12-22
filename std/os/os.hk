@@ -216,6 +216,7 @@ struct FileInfo {
     size  i64
     mode  FileMode
     mtime time.Time
+    path  string // as given to Stat/Lstat (FileInfoToDirEntry)
 }
 
 // Name returns the last element of the path the info was taken from.
@@ -259,7 +260,7 @@ func Lstat(name string) (FileInfo, error) {
 
 func statFile(name string, follow bool) (FileInfo, error) {
     let size, mode, sec, nsec, ?err = stat_info(name, follow)
-    return FileInfo{ name: baseName(name), size: size, mode: modeOf(mode), mtime: time.Unix(sec, nsec) }, error.No
+    return FileInfo{ name: baseName(name), size: size, mode: modeOf(mode), mtime: time.Unix(sec, nsec), path: name }, error.No
 }
 
 // A FileMode is a file's type and permission bits, as Go's fs.FileMode.
@@ -384,6 +385,12 @@ func (e DirEntry) Name() string {
 
 func (e DirEntry) IsDir() bool {
     return e.dir
+}
+
+// FileInfoToDirEntry is a DirEntry describing info's file (Go's
+// fs.FileInfoToDirEntry).
+func FileInfoToDirEntry(info FileInfo) DirEntry {
+    return DirEntry{ name: info.name, dir: info.IsDir(), path: info.path }
 }
 
 // ReadDir returns the entries of a directory, sorted by name.

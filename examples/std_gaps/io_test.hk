@@ -1,0 +1,106 @@
+module main
+
+import "bytes"
+import "errors"
+import "io"
+import "strings"
+import "testing"
+import "thread"
+
+let errBoom = error("boom")
+
+struct failing {
+    after i64
+}
+
+func (f mut failing) Write(data []u8) (i64, error) {
+    if f.after <= 0 {
+        return 0, errBoom
+    }
+    f.after--
+    return len(data), error.No
+}
+
+func contents(w io.Writer) string {
+    if w is bytes.Buffer(b) {
+        return b.String()
+    }
+    return "?"
+}
+
+func text(b []u8) string {
+    let s, _ = string(b)
+    return s
+}
+
+func TestMultiWriter(t mut testing.T) {
+    let mut m = io.MultiWriter(bytes.Buffer{}, bytes.Buffer{})
+    let _, _ = io.WriteString(mut m, "one ")
+    let n, err = m.Write([]u8("two"))
+    if n != 3 || err != error.No || contents(m.W[0]) != "one two" || contents(m.W[1]) != "one two" {
+        t.Fatalf("got %v %v %q %q", n, err, contents(m.W[0]), contents(m.W[1]))
+    }
+    let mut f = io.MultiWriter(failing{ after: 1 }, bytes.Buffer{})
+    let _, _ = f.Write([]u8("a"))
+    let _, e2 = f.Write([]u8("b"))
+    if !errors.Is(e2, errBoom) || contents(f.W[1]) != "a" {
+        t.Fatalf("the first error stops the write: %v %q", e2, contents(f.W[1]))
+    }
+}
+
+func TestTeeReader(t mut testing.T) {
+    let mut tee = io.TeeReader(strings.NewReader("copied as read"), bytes.Buffer{})
+    let all, err = io.ReadAll(mut tee)
+    if err != error.No || text(all) != "copied as read" || contents(tee.W) != "copied as read" {
+        t.Fatalf("got %q %v, tee %q", all, err, contents(tee.W))
+    }
+    let mut bad = io.TeeReader(strings.NewReader("x"), failing{})
+    let mut buf = make([]u8, 4)
+    let _, e2 = bad.Read(mut buf)
+    if !errors.Is(e2, errBoom) {
+        t.Fatalf("a write error is the read's: %v", e2)
+    }
+}
+
+func writeAll(pw own io.PipeWriter, parts own []string, err own error) {
+    let mut w = pw
+    for p in parts {
+        let _, _ = w.Write([]u8(p))
+    }
+    let _ = w.CloseWithError(err)
+}
+
+func TestPipe(t mut testing.T) {
+    let p = thread.NewPool(1)
+    let mut r, w = io.Pipe()
+    p.Go(writeAll(w, []string{"hello, ", "pipe", strings.Repeat("x", 100)}, error.No))
+    let mut small = make([]u8, 3)
+    let n, _ = r.Read(mut small)
+    if n != 3 || text(small) != "hel" {
+        t.Fatalf("a short read: %v %q", n, small)
+    }
+    let rest, err = io.ReadAll(mut r)
+    if err != error.No || text(rest) != "lo, pipe" + strings.Repeat("x", 100) {
+        t.Fatalf("the rest: %q %v", rest, err)
+    }
+    let _, again = r.Read(mut small)
+    if !errors.Is(again, io.EOF) {
+        t.Fatalf("after the end: %v", again)
+    }
+
+    let mut r2, w2 = io.Pipe()
+    p.Go(writeAll(w2, []string{"a"}, errBoom))
+    let got, e2 = io.ReadAll(mut r2)
+    if text(got) != "a" || !errors.Is(e2, errBoom) {
+        t.Fatalf("CloseWithError: %q %v", got, e2)
+    }
+
+    let mut r3, w3x = io.Pipe()
+    let mut w3 = w3x
+    let _ = r3.Close()
+    let wn, e3 = w3.Write([]u8("nobody reads"))
+    let _, e4 = r3.Read(mut small)
+    if wn != 0 || !errors.Is(e3, io.ErrClosedPipe) || !errors.Is(e4, io.ErrClosedPipe) {
+        t.Fatalf("closed reader: %v %v %v", wn, e3, e4)
+    }
+}

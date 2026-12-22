@@ -1,0 +1,61 @@
+module main
+
+import "errors"
+import "os"
+import "os/exec"
+import "testing"
+import "time"
+
+// Kill stops a started command; Wait then reports the signal, and a
+// Kill after Wait is ErrProcessDone.
+func TestProcessKill(t mut testing.T) {
+    if os.GOOS() == "windows" {
+        t.Skip("sleep is a Unix command")
+    }
+    let begin = time.Now()
+    let mut c = exec.Command("sleep", "10")
+    let serr = c.Start()
+    if serr != error.No {
+        t.Fatalf("Start: %v", serr)
+    }
+    if c.Process.Pid <= 0 {
+        t.Fatalf("Pid %v", c.Process.Pid)
+    }
+    let p = c.Process
+    let kerr = p.Kill()
+    let werr = c.Wait()
+    if kerr != error.No || str(werr) != "signal: 9" || c.ExitCode() != -1 {
+        t.Fatalf("Kill %v, Wait %v, ExitCode %v", kerr, werr, c.ExitCode())
+    }
+    if time.Since(begin) > 5 * time.Second {
+        t.Fatalf("the command was not stopped: %v", time.Since(begin))
+    }
+    let again = p.Kill()
+    if !errors.Is(again, exec.ErrProcessDone) {
+        t.Fatalf("Kill after Wait: %v", again)
+    }
+    let none = exec.Command("true").Process.Kill()
+    if none == error.No {
+        t.Fatalf("Kill before Start")
+    }
+}
+
+// A command that exits by itself is waited for as before; Signal on it
+// afterwards is ErrProcessDone.
+func TestProcessExits(t mut testing.T) {
+    if os.GOOS() == "windows" {
+        t.Skip("sh is a Unix command")
+    }
+    let mut c = exec.Command("sh", "-c", "exit 3")
+    let serr = c.Start()
+    if serr != error.No {
+        t.Fatalf("Start: %v", serr)
+    }
+    let werr = c.Wait()
+    if str(werr) != "exit status 3" || c.ExitCode() != 3 {
+        t.Fatalf("Wait %v, ExitCode %v", werr, c.ExitCode())
+    }
+    if !errors.Is(c.Process.Signal(os.Interrupt), exec.ErrProcessDone) {
+        t.Fatalf("Signal after exit")
+    }
+}

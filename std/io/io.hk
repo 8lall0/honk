@@ -188,3 +188,156 @@ func (d mut Discard) Write(data []u8) (i64, error) {
 func (d mut Discard) WriteString(s string) (i64, error) {
     return len(s), error.No
 }
+
+// Fanout writes everything to each of W in turn (MultiWriter's result).
+struct Fanout {
+    W []Writer
+}
+
+// MultiWriter is a Writer that writes to all of writers, one after the
+// other, like a Unix tee; a write stops at the first error.
+func MultiWriter(writers own ...Writer) Fanout {
+    return Fanout{ W: writers }
+}
+
+func (f mut Fanout) Write(data []u8) (i64, error) {
+    for i in 0..len(f.W) {
+        let n, err = f.W[i].Write(data)
+        if err != error.No {
+            return n, err
+        }
+        if n != len(data) {
+            return n, ErrShortWrite
+        }
+    }
+    return len(data), error.No
+}
+
+// Tee reads from R and writes what it read to W (TeeReader's result).
+struct Tee {
+    R Reader
+    W Writer
+}
+
+// TeeReader is a Reader of r that writes to w all it reads; an error
+// writing is the read's error.
+func TeeReader(r own Reader, w own Writer) Tee {
+    return Tee{ R: r, W: w }
+}
+
+func (t mut Tee) Read(buf mut []u8) (i64, error) {
+    let n, err = t.R.Read(mut buf)
+    if n > 0 {
+        let wn, werr = t.W.Write(buf[0:n])
+        if werr != error.No {
+            return wn, werr
+        }
+    }
+    return n, err
+}
+
+// ErrClosedPipe is the error of a read or write on a closed side of a pipe.
+let ErrClosedPipe = error("io: read/write on closed pipe")
+
+// PipeReader is the read side of a Pipe.
+struct PipeReader {
+    data   chan []u8
+    counts chan i64
+    done   chan bool
+    werr   chan error
+    err    error // the writer's close error, once seen
+    ended  bool
+    closed bool
+}
+
+// PipeWriter is the write side of a Pipe.
+struct PipeWriter {
+    data   chan []u8
+    counts chan i64
+    done   chan bool
+    werr   chan error
+    closed bool
+}
+
+// Pipe is a synchronous in-memory pipe, as Go's: each Write blocks until
+// readers have read all of it; the two sides go to different goroutines.
+func Pipe() (PipeReader, PipeWriter) {
+    let data = make(chan []u8)
+    let counts = make(chan i64)
+    let done = make(chan bool)
+    let werr = make(chan error, 1)
+    return PipeReader{ data: data, counts: counts, done: done, werr: werr }, PipeWriter{ data: data, counts: counts, done: done, werr: werr }
+}
+
+func (r mut PipeReader) Read(buf mut []u8) (i64, error) {
+    if r.closed {
+        return 0, ErrClosedPipe
+    }
+    if r.ended {
+        return 0, clone(r.err)
+    }
+    let chunk, ok = recv(r.data)
+    if !ok {
+        r.ended = true
+        let e, _ = recv(r.werr)
+        r.err = e
+        return 0, clone(r.err)
+    }
+    let n = copy(mut buf, chunk)
+    send(r.counts, n)
+    return n, error.No
+}
+
+// Close closes the read side: writes then fail with ErrClosedPipe.
+func (r mut PipeReader) Close() error {
+    if !r.closed {
+        r.closed = true
+        close(r.done)
+    }
+    return error.No
+}
+
+func (w mut PipeWriter) Write(data []u8) (i64, error) {
+    if w.closed {
+        return 0, ErrClosedPipe
+    }
+    let mut at = 0
+    for {
+        let mut sent = false
+        select {
+            send(w.data, clone(data[at:])) {
+                sent = true
+            }
+            let _, _ = recv(w.done) {
+            }
+        }
+        if !sent {
+            return at, ErrClosedPipe
+        }
+        let n, _ = recv(w.counts)
+        at += n
+        if at >= len(data) {
+            return at, error.No
+        }
+    }
+}
+
+// Close closes the write side: reads then return EOF.
+func (w mut PipeWriter) Close() error {
+    return w.CloseWithError(error.No)
+}
+
+// CloseWithError closes the write side: reads then return err (EOF when
+// err is error.No).
+func (w mut PipeWriter) CloseWithError(err error) error {
+    if !w.closed {
+        w.closed = true
+        if err == error.No {
+            send(w.werr, EOF)
+        } else {
+            send(w.werr, clone(err))
+        }
+        close(w.data)
+    }
+    return error.No
+}

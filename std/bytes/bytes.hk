@@ -2,6 +2,7 @@
 module bytes
 
 import "io"
+import "unicode/utf8"
 
 // Equal reports whether a and b hold the same bytes.
 func Equal(a []u8, b []u8) bool {
@@ -121,6 +122,96 @@ func (b Buffer) String() string {
         return ""
     }
     return s
+}
+
+// WriteByte appends c.
+func (b mut Buffer) WriteByte(c u8) error {
+    append(mut b.data, c)
+    return error.No
+}
+
+// WriteRune appends r's UTF-8 encoding and returns its length.
+func (b mut Buffer) WriteRune(r rune) (i64, error) {
+    let n = len(b.data)
+    utf8.AppendRune(mut b.data, r)
+    return len(b.data) - n, error.No
+}
+
+// ReadByte reads the next byte (io.EOF when none is left).
+func (b mut Buffer) ReadByte() (u8, error) {
+    if b.pos >= len(b.data) {
+        return 0, io.EOF
+    }
+    b.pos++
+    return b.data[b.pos - 1], error.No
+}
+
+// ReadRune reads the next UTF-8 rune and its size (io.EOF when none is
+// left; an invalid byte reads as U+FFFD of size 1).
+func (b mut Buffer) ReadRune() (rune, i64, error) {
+    if b.pos >= len(b.data) {
+        return '\u{0}', 0, io.EOF
+    }
+    let r, w = utf8.DecodeRune(b.data[b.pos:])
+    b.pos += w
+    return r, w, error.No
+}
+
+// ReadBytes reads up to and including the first delim; without one, the
+// rest and io.EOF.
+func (b mut Buffer) ReadBytes(delim u8) ([]u8, error) {
+    let i = IndexByte(b.data[b.pos:], delim)
+    let mut end = len(b.data)
+    if i >= 0 {
+        end = b.pos + i + 1
+    }
+    let line = clone(b.data[b.pos:end])
+    b.pos = end
+    if i < 0 {
+        return line, io.EOF
+    }
+    return line, error.No
+}
+
+// ReadString is ReadBytes as a string (invalid UTF-8 becomes "", as in
+// String).
+func (b mut Buffer) ReadString(delim u8) (string, error) {
+    let line, err = b.ReadBytes(delim)
+    let s, bad = string(line)
+    if bad != error.No {
+        return "", err
+    }
+    return s, err
+}
+
+// Next returns (a copy of) the next n unread bytes, or all that are left,
+// and reads past them.
+func (b mut Buffer) Next(n i64) []u8 {
+    let end = min(b.pos + n, len(b.data))
+    let out = clone(b.data[b.pos:end])
+    b.pos = end
+    return out
+}
+
+// Truncate keeps the first n unread bytes; it panics past Len().
+func (b mut Buffer) Truncate(n i64) {
+    if n < 0 || n > b.Len() {
+        panic("bytes.Buffer: truncation out of range")
+    }
+    if n == 0 {
+        b.Reset()
+        return
+    }
+    truncate(mut b.data, b.pos + n)
+}
+
+// Grow makes room for n more bytes, so the next writes of n bytes do not
+// reallocate.
+func (b mut Buffer) Grow(n i64) {
+    if n < 0 {
+        panic("bytes.Buffer.Grow: negative count")
+    }
+    grow(mut b.data, n)
 }
 
 func (b mut Buffer) Reset() {

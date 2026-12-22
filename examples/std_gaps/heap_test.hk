@@ -1,0 +1,89 @@
+module main
+
+import "container/heap"
+import "testing"
+
+type IntHeap []i64
+
+func (h IntHeap) Len() i64 {
+    return len(h)
+}
+
+func (h IntHeap) Less(i i64, j i64) bool {
+    return h[i] < h[j]
+}
+
+func (h mut IntHeap) Swap(i i64, j i64) {
+    let x = h[i]
+    h[i] = h[j]
+    h[j] = x
+}
+
+func (h mut IntHeap) Push(x own any) {
+    if x is i64(v) {
+        append(mut h, v)
+    }
+}
+
+func (h mut IntHeap) Pop() any {
+    let x = h[len(h) - 1]
+    truncate(mut h, len(h) - 1)
+    return x
+}
+
+func popInt(h mut IntHeap) i64 {
+    let x = heap.Pop(mut h)
+    if x is i64(v) {
+        return v
+    }
+    return -1
+}
+
+// Go's IntHeap example: 2 1 5 then 3 pushed come out 1 2 3 5.
+func TestIntHeap(t mut testing.T) {
+    let mut h = IntHeap{2, 1, 5}
+    heap.Init(mut h)
+    heap.Push(mut h, 3)
+    if h[0] != 1 {
+        t.Fatalf("minimum %v", h[0])
+    }
+    let mut got []i64
+    for len(h) > 0 {
+        append(mut got, popInt(mut h))
+    }
+    if str(got) != "[1 2 3 5]" {
+        t.Fatalf("popped %v", got)
+    }
+}
+
+// Many values in a scrambled order, with Remove and Fix, come out sorted.
+func TestHeapOrder(t mut testing.T) {
+    let mut h IntHeap
+    for i in 0..500 {
+        heap.Push(mut h, (i * 7919) % 1009)
+    }
+    let removed = heap.Remove(mut h, 17)
+    let mut gone = -1
+    if removed is i64(v) {
+        gone = v
+    }
+    h[3] = -5
+    heap.Fix(mut h, 3)
+    h[10] = 5000
+    heap.Fix(mut h, 10)
+    let mut prev = -1000
+    let mut n = 0
+    let mut last = 0
+    for len(h) > 0 {
+        let v = popInt(mut h)
+        if v < prev {
+            t.Fatalf("out of order: %v after %v", v, prev)
+        }
+        prev = v
+        last = v
+        n++
+    }
+    if n != 499 || last != 5000 || gone < 0 {
+        t.Fatalf("n %v last %v removed %v", n, last, gone)
+    }
+}

@@ -1,0 +1,821 @@
+// Package filepath manipulates file paths the way the target OS writes
+// them, as Go's path/filepath: '/' on Unix; on Windows '\' (and '/'
+// accepted), drive letters and UNC volumes. Separator and ListSeparator
+// are functions here (a constant cannot depend on the OS).
+module filepath
+
+import "errors"
+import "os"
+import "strings"
+import "unicode/utf8"
+
+// ErrBadPattern is Match's error for a malformed pattern.
+let ErrBadPattern = error("syntax error in pattern")
+
+// SkipDir, returned by a WalkDir function, skips the directory (or the
+// rest of the directory holding a file).
+let SkipDir = error("skip this directory")
+
+// SkipAll, returned by a WalkDir function, ends the walk.
+let SkipAll = error("skip everything and stop the walk")
+
+func win() bool {
+    return os.GOOS() == "windows"
+}
+
+// Separator is the OS's path separator: '/' or '\'.
+func Separator() u8 {
+    return sepOf(win())
+}
+
+// ListSeparator separates paths in PATH-like lists: ':' or ';'.
+func ListSeparator() u8 {
+    if win() {
+        return ';'
+    }
+    return ':'
+}
+
+// IsPathSeparator reports whether c separates path elements.
+func IsPathSeparator(c u8) bool {
+    return isSep(c, win())
+}
+
+func sepOf(w bool) u8 {
+    if w {
+        return '\\'
+    }
+    return '/'
+}
+
+func isSep(c u8, w bool) bool {
+    return c == '/' || w && c == '\\'
+}
+
+func isLetter(c u8) bool {
+    return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// VolumeName is p's leading volume: "C:" or "\\host\share" on Windows,
+// "" elsewhere.
+func VolumeName(p string) string {
+    return fromSlash(p[0:volLen(p, win())], win())
+}
+
+// volLen is the length of p's volume name (0 off Windows).
+func volLen(p string, w bool) i64 {
+    if !w {
+        return 0
+    }
+    if len(p) >= 2 && p[1] == ':' && isLetter(p[0]) {
+        return 2
+    }
+    // \\host\share (UNC), \\.\device, \\?\path
+    if len(p) >= 4 && isSep(p[0], w) && p[1] == '?' && p[2] == '?' && isSep(p[3], w) {
+        // \??\X: an NT path, as \\?\X
+        return deviceLen(p, w)
+    }
+    if len(p) >= 2 && isSep(p[0], w) && isSep(p[1], w) {
+        if len(p) >= 3 && (p[2] == '.' || p[2] == '?') && (len(p) == 3 || isSep(p[3], w)) {
+            // \\.\X or \\?\X: the volume is \\.\X (or \\?\UNC\host\share)
+            if len(p) == 3 {
+                return 3
+            }
+            return deviceLen(p, w)
+        }
+        return uncLen(p, 2, w)
+    }
+    return 0
+}
+
+// deviceLen: p starts with \\.\, \\?\ or \??\; the volume is the next
+// element (or UNC\host\share).
+func deviceLen(p string, w bool) i64 {
+    if len(p) >= 8 && strings.EqualFold(p[4:7], "UNC") && isSep(p[7], w) {
+        return uncLen(p, 8, w)
+    }
+    let mut n = 4
+    for n < len(p) && !isSep(p[n], w) {
+        n++
+    }
+    return n
+}
+
+// uncLen: p[from:] is host\share...; the volume ends after share.
+func uncLen(p string, from i64, w bool) i64 {
+    let mut n = from
+    for n < len(p) && !isSep(p[n], w) {
+        n++
+    }
+    if n >= len(p) {
+        return len(p)
+    }
+    n++
+    for n < len(p) && !isSep(p[n], w) {
+        n++
+    }
+    return n
+}
+
+func isUNC(p string, w bool) bool {
+    return w && volLen(p, w) > 2
+}
+
+// FromSlash is p with each '/' replaced by the separator.
+func FromSlash(p string) string {
+    return fromSlash(p, win())
+}
+
+func fromSlash(p string, w bool) string {
+    if !w {
+        return clone(p)
+    }
+    return strings.ReplaceAll(p, "/", "\\")
+}
+
+// ToSlash is p with each separator replaced by '/'.
+func ToSlash(p string) string {
+    if !win() {
+        return clone(p)
+    }
+    return strings.ReplaceAll(p, "\\", "/")
+}
+
+// Clean returns the shortest equivalent path by Go's rules: one
+// separator between elements, no "." elements, no "x/..", no ".." at
+// the start of a rooted path; "." for an empty result.
+func Clean(p string) string {
+    return clean(p, win())
+}
+
+func clean(original string, w bool) string {
+    let vl = volLen(original, w)
+    let vol = original[0:vl]
+    let p = original[vl:]
+    if p == "" {
+        if vl > 1 && isSep(original[0], w) && isSep(original[1], w) {
+            return fromSlash(original, w)
+        }
+        return original + "."
+    }
+    let sep = sepOf(w)
+    let rooted = isSep(p[0], w)
+    let n = len(p)
+    let mut out []u8
+    let mut r = 0
+    let mut dotdot = 0
+    if rooted {
+        append(mut out, sep)
+        r = 1
+        dotdot = 1
+    }
+    for r < n {
+        if isSep(p[r], w) {
+            r++
+        } else if p[r] == '.' && (r + 1 == n || isSep(p[r + 1], w)) {
+            r++
+        } else if p[r] == '.' && p[r + 1] == '.' && (r + 2 == n || isSep(p[r + 2], w)) {
+            r += 2
+            if len(out) > dotdot {
+                let mut k = len(out) - 1
+                for k > dotdot && !isSep(out[k], w) {
+                    k--
+                }
+                truncate(mut out, k)
+            } else if !rooted {
+                if len(out) > 0 {
+                    append(mut out, sep)
+                }
+                append(mut out, '.', '.')
+                dotdot = len(out)
+            }
+        } else {
+            if rooted && len(out) != 1 || !rooted && len(out) != 0 {
+                append(mut out, sep)
+            }
+            for r < n && !isSep(p[r], w) {
+                append(mut out, p[r])
+                r++
+            }
+        }
+    }
+    if len(out) == 0 {
+        append(mut out, '.')
+    }
+    if w && vl == 0 && !samePrefix(out, p) {
+        out = postClean(out, w)
+    }
+    let s, _ = string(out)
+    return fromSlash(vol + s, w)
+}
+
+// samePrefix: out is p's first bytes as they were (Go's lazybuf kept no
+// copy, and postClean leaves those alone).
+func samePrefix(out []u8, p string) bool {
+    if len(out) > len(p) {
+        return false
+    }
+    for i in 0..len(out) {
+        if out[i] != p[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// postClean (Windows): a ':' in the first element gets ".\" before it
+// (a/../c: is not the volume c:), and \??\ gets \. (not a device path).
+func postClean(out own []u8, w bool) []u8 {
+    for c in out {
+        if isSep(c, w) {
+            break
+        }
+        if c == ':' {
+            let mut b = []u8{'.', '\\'}
+            append(mut b, out...)
+            return b
+        }
+    }
+    if len(out) >= 3 && isSep(out[0], w) && out[1] == '?' && out[2] == '?' {
+        let mut b = []u8{'\\', '.'}
+        append(mut b, out...)
+        return b
+    }
+    return out
+}
+
+// IsAbs reports whether p is absolute ("/x"; on Windows "C:\x" or a UNC
+// path, not "\x" nor "C:x").
+func IsAbs(p string) bool {
+    return isAbs(p, win())
+}
+
+func isAbs(p string, w bool) bool {
+    if !w {
+        return len(p) > 0 && p[0] == '/'
+    }
+    let l = volLen(p, w)
+    if l == 0 {
+        return false
+    }
+    if isSep(p[0], w) && (isSep(p[1], w) || p[1] == '?') {
+        return true
+    }
+    return len(p) > l && isSep(p[l], w)
+}
+
+// Join joins the non-empty elements with the separator and cleans the
+// result ("" if all are empty).
+func Join(elems ...string) string {
+    return join(elems, win())
+}
+
+func join(elems []string, w bool) string {
+    if !w {
+        let mut parts []string
+        for e in elems {
+            if e != "" {
+                append(mut parts, e)
+            }
+        }
+        if len(parts) == 0 {
+            return ""
+        }
+        return clean(strings.Join(parts, "/"), w)
+    }
+    let mut b = ""
+    let mut last = u8(0)
+    for e0 in elems {
+        let mut e = e0
+        if len(b) == 0 {
+        } else if isSep(last, w) {
+            // no "\\" (a UNC start) made of elements that are not
+            let mut k = 0
+            for k < len(e) && isSep(e[k], w) {
+                k++
+            }
+            e = clone(e[k:])
+            if len(b) == 1 && strings.HasPrefix(e, "??") && (len(e) == 2 || isSep(e[2], w)) {
+                b += ".\\"
+            }
+        } else if last == ':' {
+            // C: + f is C:f, relative to C:'s current directory
+        } else {
+            b += "\\"
+            last = '\\'
+        }
+        if len(e) > 0 {
+            b += e
+            last = e[len(e) - 1]
+        }
+    }
+    if b == "" {
+        return ""
+    }
+    return clean(b, w)
+}
+
+// Split splits p after its last separator: dir + file == p.
+func Split(p string) (string, string) {
+    return split(p, win())
+}
+
+func split(p string, w bool) (string, string) {
+    let vl = volLen(p, w)
+    let mut i = len(p) - 1
+    for i >= vl && !isSep(p[i], w) {
+        i--
+    }
+    return clone(p[0:i + 1]), clone(p[i + 1:])
+}
+
+// Base is p's last element, trailing separators ignored: "." for "", the
+// separator for a path of separators.
+func Base(p string) string {
+    return base(p, win())
+}
+
+func base(p0 string, w bool) string {
+    if p0 == "" {
+        return "."
+    }
+    let mut end = len(p0)
+    for end > 0 && isSep(p0[end - 1], w) {
+        end--
+    }
+    let p = p0[0:end]
+    let q = p[volLen(p, w):]
+    let mut i = len(q) - 1
+    for i >= 0 && !isSep(q[i], w) {
+        i--
+    }
+    let last = q[i + 1:]
+    if last == "" {
+        return str(rune(sepOf(w)))
+    }
+    return clone(last)
+}
+
+// Dir is all of p but its last element, cleaned.
+func Dir(p string) string {
+    return dir(p, win())
+}
+
+func dir(p string, w bool) string {
+    let vl = volLen(p, w)
+    let vol = p[0:vl]
+    let mut i = len(p) - 1
+    for i >= vl && !isSep(p[i], w) {
+        i--
+    }
+    let d = clean(p[vl:i + 1], w)
+    if d == "." && vl > 2 {
+        return fromSlash(vol, w)
+    }
+    return fromSlash(vol, w) + d
+}
+
+// Ext is the extension of p's last element, dot included, or "".
+func Ext(p string) string {
+    return ext(p, win())
+}
+
+func ext(p string, w bool) string {
+    for let mut i = len(p) - 1; i >= 0 && !isSep(p[i], w); i-- {
+        if p[i] == '.' {
+            return clone(p[i:])
+        }
+    }
+    return ""
+}
+
+// SplitList splits a PATH-like list (empty: no paths); on Windows
+// quoted parts may hold ';' and lose their quotes.
+func SplitList(p string) []string {
+    return splitList(p, win())
+}
+
+func splitList(p string, w bool) []string {
+    let mut list []string
+    if p == "" {
+        return list
+    }
+    if !w {
+        return strings.Split(p, ":")
+    }
+    let mut start = 0
+    let mut quoted = false
+    for i in 0..len(p) {
+        if p[i] == '"' {
+            quoted = !quoted
+        } else if p[i] == ';' && !quoted {
+            append(mut list, strings.ReplaceAll(p[start:i], "\"", ""))
+            start = i + 1
+        }
+    }
+    append(mut list, strings.ReplaceAll(p[start:], "\"", ""))
+    return list
+}
+
+// Abs is p made absolute against the working directory, cleaned.
+func Abs(p string) (string, error) {
+    if IsAbs(p) {
+        return Clean(p), error.No
+    }
+    let wd, ?err = os.Getwd()
+    return Join(wd, p), error.No
+}
+
+func sameWord(a string, b string, w bool) bool {
+    if w {
+        return strings.EqualFold(a, b)
+    }
+    return a == b
+}
+
+// Rel is a relative path that joined to basepath names targpath,
+// lexically (an error when there is none: one absolute and one not,
+// different volumes, or a ".." left in basepath).
+func Rel(basepath string, targpath string) (string, error) {
+    return rel(basepath, targpath, win())
+}
+
+func rel(basepath string, targpath string, w bool) (string, error) {
+    let baseVol = basepath[0:volLen(basepath, w)]
+    let targVol = targpath[0:volLen(targpath, w)]
+    let cb = clean(basepath, w)
+    let ct = clean(targpath, w)
+    if sameWord(ct, cb, w) {
+        return ".", error.No
+    }
+    let mut b = clone(cb[len(baseVol):])
+    let t = ct[len(targVol):]
+    let sep = sepOf(w)
+    if b == "." {
+        b = ""
+    } else if b == "" && volLen(baseVol, w) > 2 {
+        b = str(rune(sep))
+    }
+    let bs = len(b) > 0 && b[0] == sep
+    let ts = len(t) > 0 && t[0] == sep
+    if bs != ts || !sameWord(baseVol, targVol, w) {
+        return "", errors.New("Rel: can't make " + targpath + " relative to " + basepath)
+    }
+    let bl = len(b)
+    let tl = len(t)
+    let mut b0 = 0
+    let mut bi = 0
+    let mut t0 = 0
+    let mut ti = 0
+    for {
+        for bi < bl && b[bi] != sep {
+            bi++
+        }
+        for ti < tl && t[ti] != sep {
+            ti++
+        }
+        if !sameWord(t[t0:ti], b[b0:bi], w) {
+            break
+        }
+        if bi < bl {
+            bi++
+        }
+        if ti < tl {
+            ti++
+        }
+        b0 = bi
+        t0 = ti
+    }
+    if b[b0:bi] == ".." {
+        return "", errors.New("Rel: can't make " + targpath + " relative to " + basepath)
+    }
+    if b0 != bl {
+        let seps = strings.Count(b[b0:bl], str(rune(sep)))
+        let mut out = ".."
+        for _ in 0..seps {
+            out += str(rune(sep)) + ".."
+        }
+        if t0 != tl {
+            out += str(rune(sep)) + t[t0:]
+        }
+        return out, error.No
+    }
+    return clone(t[t0:]), error.No
+}
+
+// Match reports whether name matches the shell pattern: * (any run of
+// non-separators), ?, [range] ([^...] negated), and \ escaping (not on
+// Windows, where \ is the separator). The error is ErrBadPattern.
+func Match(pattern string, name string) (bool, error) {
+    return match(pattern, name, win())
+}
+
+func match(pattern0 string, name0 string, w bool) (bool, error) {
+    let mut pattern = clone(pattern0)
+    let mut name = clone(name0)
+    let sep = sepOf(w)
+    for len(pattern) > 0 {
+        let star, chunk, rest = scanChunk(pattern, w)
+        pattern = rest
+        if star && chunk == "" {
+            return strings.IndexByte(name, sep) < 0, error.No
+        }
+        let t, ok, ?err = matchChunk(chunk, name, w)
+        if ok && (len(t) == 0 || len(pattern) > 0) {
+            name = t
+            continue
+        }
+        let mut found = false
+        if star {
+            for let mut i = 0; i < len(name) && name[i] != sep; i++ {
+                let t2, ok2, ?err2 = matchChunk(chunk, name[i + 1:], w)
+                if ok2 {
+                    if len(pattern) == 0 && len(t2) > 0 {
+                        continue
+                    }
+                    name = t2
+                    found = true
+                    break
+                }
+            }
+        }
+        if found {
+            continue
+        }
+        for len(pattern) > 0 {
+            let _, c2, r2 = scanChunk(pattern, w)
+            pattern = r2
+            let _, _, ?err3 = matchChunk(c2, "", w)
+        }
+        return false, error.No
+    }
+    return len(name) == 0, error.No
+}
+
+func scanChunk(pattern0 string, w bool) (bool, string, string) {
+    let mut p = 0
+    let mut star = false
+    for p < len(pattern0) && pattern0[p] == '*' {
+        p++
+        star = true
+    }
+    let pattern = pattern0[p:]
+    let mut inrange = false
+    let mut i = 0
+    for i < len(pattern) {
+        let c = pattern[i]
+        if c == '\\' {
+            if !w && i + 1 < len(pattern) {
+                i++
+            }
+        } else if c == '[' {
+            inrange = true
+        } else if c == ']' {
+            inrange = false
+        } else if c == '*' && !inrange {
+            break
+        }
+        i++
+    }
+    return star, clone(pattern[0:i]), clone(pattern[i:])
+}
+
+func matchChunk(chunk0 string, s0 string, w bool) (string, bool, error) {
+    let mut chunk = clone(chunk0)
+    let mut s = clone(s0)
+    let mut failed = false
+    for len(chunk) > 0 {
+        if !failed && len(s) == 0 {
+            failed = true
+        }
+        let c = chunk[0]
+        if c == '[' {
+            let mut r = rune(0)
+            if !failed {
+                let r1, n = utf8.DecodeRuneInString(s)
+                r = r1
+                s = clone(s[n:])
+            }
+            chunk = clone(chunk[1:])
+            let mut negated = false
+            if len(chunk) > 0 && chunk[0] == '^' {
+                negated = true
+                chunk = clone(chunk[1:])
+            }
+            let mut matched = false
+            let mut nrange = 0
+            for {
+                if len(chunk) > 0 && chunk[0] == ']' && nrange > 0 {
+                    chunk = clone(chunk[1:])
+                    break
+                }
+                let lo, c1, ?err = getEsc(chunk, w)
+                chunk = c1
+                let mut hi = lo
+                if chunk[0] == '-' {
+                    let h, c2, ?err2 = getEsc(chunk[1:], w)
+                    hi = h
+                    chunk = c2
+                }
+                if lo <= r && r <= hi {
+                    matched = true
+                }
+                nrange++
+            }
+            if matched == negated {
+                failed = true
+            }
+        } else if c == '?' {
+            if !failed {
+                if s[0] == sepOf(w) {
+                    failed = true
+                }
+                let _, n = utf8.DecodeRuneInString(s)
+                s = clone(s[n:])
+            }
+            chunk = clone(chunk[1:])
+        } else {
+            if c == '\\' && !w {
+                chunk = clone(chunk[1:])
+                if len(chunk) == 0 {
+                    return "", false, ErrBadPattern
+                }
+            }
+            if !failed {
+                if chunk[0] != s[0] {
+                    failed = true
+                }
+                s = clone(s[1:])
+            }
+            chunk = clone(chunk[1:])
+        }
+    }
+    if failed {
+        return "", false, error.No
+    }
+    return s, true, error.No
+}
+
+func getEsc(chunk0 string, w bool) (rune, string, error) {
+    if len(chunk0) == 0 || chunk0[0] == '-' || chunk0[0] == ']' {
+        return rune(0), "", ErrBadPattern
+    }
+    let mut chunk = clone(chunk0)
+    if chunk[0] == '\\' && !w {
+        chunk = clone(chunk0[1:])
+        if len(chunk) == 0 {
+            return rune(0), "", ErrBadPattern
+        }
+    }
+    let r, n = utf8.DecodeRuneInString(chunk)
+    if r == '\u{FFFD}' && n == 1 {
+        return rune(0), "", ErrBadPattern
+    }
+    let rest = chunk[n:]
+    if len(rest) == 0 {
+        return rune(0), "", ErrBadPattern
+    }
+    return r, clone(rest), error.No
+}
+
+func hasMeta(p string, w bool) bool {
+    if w {
+        return strings.ContainsAny(p, "*?[")
+    }
+    return strings.ContainsAny(p, "*?[\\")
+}
+
+// Glob is the names of the files matching pattern (Match's syntax, also
+// in directories: a/*/b), in lexical order per directory; a pattern
+// without meta characters names the file if it exists. Errors reading
+// directories are ignored; the error is ErrBadPattern.
+func Glob(pattern string) ([]string, error) {
+    return glob(pattern, win())
+}
+
+func glob(pattern string, w bool) ([]string, error) {
+    let mut out []string
+    let _, ?err = match(pattern, "", w)
+    if !hasMeta(pattern, w) {
+        let _, lerr = os.Lstat(pattern)
+        if lerr == error.No {
+            append(mut out, clone(pattern))
+        }
+        return out, error.No
+    }
+    let d0, file = split(pattern, w)
+    let mut vl = 0
+    let mut d = ""
+    if w {
+        vl, d = cleanGlobPathWindows(d0, w)
+    } else {
+        d = cleanGlobPath(d0)
+    }
+    if !hasMeta(d[vl:], w) {
+        globDir(d, file, mut out, w)
+        return out, error.No
+    }
+    if d == pattern {
+        return out, ErrBadPattern
+    }
+    let dirs, ?err2 = glob(d, w)
+    for di in dirs {
+        globDir(di, file, mut out, w)
+    }
+    return out, error.No
+}
+
+func cleanGlobPath(p string) string {
+    if p == "" {
+        return "."
+    }
+    if p == "/" {
+        return "/"
+    }
+    return clone(p[0:len(p) - 1])
+}
+
+func cleanGlobPathWindows(p string, w bool) (i64, string) {
+    let vl = volLen(p, w)
+    if p == "" {
+        return 0, "."
+    }
+    if vl + 1 == len(p) && isSep(p[len(p) - 1], w) {
+        return vl + 1, clone(p)
+    }
+    if vl == len(p) && len(p) == 2 {
+        return vl, p + "."
+    }
+    let mut l = vl
+    if l >= len(p) {
+        l = len(p) - 1
+    }
+    return l, clone(p[0:len(p) - 1])
+}
+
+func globDir(d string, pattern string, out mut []string, w bool) {
+    let fi, err = os.Stat(d)
+    if err != error.No || !fi.IsDir() {
+        return
+    }
+    let entries, rerr = os.ReadDir(d)
+    if rerr != error.No {
+        return
+    }
+    for e in entries {
+        let ok, merr = match(pattern, e.Name(), w)
+        if merr == error.No && ok {
+            append(mut out, join([]string{d, e.Name()}, w))
+        }
+    }
+}
+
+// WalkDir calls fn for root and everything below it, in lexical order,
+// directories before their contents. fn's error stops the walk (WalkDir
+// returns it), except SkipDir (skip this directory, or the rest of a
+// file's directory) and SkipAll (stop, no error). A directory that cannot
+// be read is passed to fn a second time with the error; a root that
+// cannot be stat'ed is passed once, with a zero DirEntry.
+func WalkDir(root string, fn func(string, os.DirEntry, error) error) error {
+    let info, err = os.Lstat(root)
+    let mut r error
+    if err != error.No {
+        r = fn(root, os.DirEntry{}, err)
+    } else {
+        r = walkDir(root, os.FileInfoToDirEntry(info), fn)
+    }
+    if errors.Is(r, SkipDir) || errors.Is(r, SkipAll) {
+        return error.No
+    }
+    return r
+}
+
+func walkDir(p string, d os.DirEntry, fn func(string, os.DirEntry, error) error) error {
+    let err = fn(p, d, error.No)
+    if err != error.No || !d.IsDir() {
+        if errors.Is(err, SkipDir) && d.IsDir() {
+            return error.No
+        }
+        return err
+    }
+    let entries, rerr = os.ReadDir(p)
+    if rerr != error.No {
+        let e2 = fn(p, d, rerr)
+        if e2 != error.No {
+            if errors.Is(e2, SkipDir) && d.IsDir() {
+                return error.No
+            }
+            return e2
+        }
+    }
+    for e in entries {
+        let e3 = walkDir(Join(p, e.Name()), e, fn)
+        if e3 != error.No {
+            if errors.Is(e3, SkipDir) {
+                break
+            }
+            return e3
+        }
+    }
+    return error.No
+}

@@ -53,7 +53,7 @@ HONK_STRESS=1 ./honk run tests          # 100 us time slices (monitor ticks as o
 ./honk symbols dir             # what the checker knows, tab-separated, for editor completion
 ./honk lsp                     # a language server over stdio (diagnostics, definition, references, hover, symbols, call hierarchy)
 ./honk tokens|ast file... / ./honk ir goos dir...   # debugging dumps
-./honk run tests               # all examples, error cases, formatting (~40s, parallel)
+./honk run tests               # all examples, error cases, formatting (~5 min, parallel)
 ./honk run tests -update       # rewrite expected.out files
 ./honk run tests -run text -bootstrap -seed   # filter; self-build IR fixed point; the seed still builds HEAD
 ./honk run tests -update-seed  # regenerate seed/honk-{windows,linux,darwin}.ll from this compiler
@@ -152,7 +152,7 @@ made or changed, write its full entry there and its summary here.
   enums/arrays of those.
 - **Map get / entry / getClone**: `get` borrows a move-type entry,
   `m.entry(k)` borrows it mutably (inserting a zero value when
-  absent; it was `getMut` until 2026-11-29), `getClone` copies. Since
+  absent), `getClone` copies. Since
   2026-12-03 (Phase 2 stage 5) `get` returns `(&V, bool)` and `entry`
   `&mut V`: borrowing calls usable anywhere (`return m.get(k)`,
   `m.entry(k).n++`, `append(mut m.entry(k), x)`); `m.getMut(k)` returns
@@ -190,8 +190,8 @@ made or changed, write its full entry there and its summary here.
   Top() &T`, `&mut T`, `&string from a, b` / `from p.Right` when the
   source is not the receiver or the only borrowed parameter; `&` only in
   types (no `&x`); the caller's `let x = f()` borrows the source
-  arguments; a borrowing call is a place; verify.hk writes them `pending`
-  until stage L. "Not found" is `return _, false` (a static zero for
+  arguments; a borrowing call is a place. "Not found" is
+  `return _, false` (a static zero for
   `&T`, a slot of the caller's block for `&mut T`). Stage 3: `[]&T` and
   `&T` locals/parameters, used like `*T` (fields, methods, read args),
   generic code over them (`slices.SortFunc` with `func(a &Task, b &Task)`);
@@ -206,7 +206,7 @@ made or changed, write its full entry there and its summary here.
   `from c.words` through a `&` field borrows what it borrows. Stage L:
   L2a/L2b done (Lean judges borrowed results); L2c-1/2 (holders in the
   Lean checker and proof) and L2c-3 (verify.hk writes them) done: no
-  example function pending. Next: write sets in Lean. Stage
+  example function pending. Stage
   5: maps' get/entry are borrowing calls; a not-found `&mut` slot is the
   calling function's (passed on by `return f()`, never escaping
   otherwise); a borrowing call's result is "somewhere inside" its source
@@ -391,7 +391,9 @@ private state. The checker never holds the AST: every method takes
   - net/http ServeFile/FileServer: no Range requests (Accept-Ranges,
     206, multipart/byteranges), no If-None-Match/ETag.
   - os/signal on Windows (console control events) and os.Stat on macOS
-    (stat$INODE64 layout): compiled, never run.
+    (stat$INODE64 layout): compiled, never run; Windows stat (devices,
+    pipes, symlink reparse points) and exec's spawn/kill run only under
+    wine.
   - os: File.Stat is by name (a renamed open file); no Setenv, Getuid,
     Symlink/Readlink, Chtimes, Truncate, File.ReadAt/Sync.
   - log: no Lshortfile/Llongfile (no caller positions at run time).
@@ -405,9 +407,10 @@ private state. The checker never holds the AST: every method takes
     Huffman codes by halving counts, no Huffman-only blocks for
     match-poor input);
     gzip Header.Comment/Name only Latin-1 (as Go).
-  - testing: no t.Fatal/Fatalf (tests write Errorf then return: add them
-    and replace those pairs, user's call 2026-12-21, another session); no
-    t.Setenv, no t.Parallel; subtests do not take
+  - testing: no b.Fatal (benchmarks run on main: t.FailNow there, and
+    in fuzz inputs under libFuzzer, panics); a test's panic fails only
+    that test (Go ends the binary); test binaries always start a pool
+    (stop checks compiled in); no t.Setenv, no t.Parallel; subtests do not take
     -test.run patterns with /; benchmarks: no b.Run (sub-benchmarks), no
     -benchmem/ReportAllocs, -bench matches a substring (not a regexp),
     results print when the module's run ends.
@@ -439,10 +442,15 @@ private state. The checker never holds the AST: every method takes
     runtime does not retry); frames without DWARF (libc, runtime helpers)
     are left out, their time is the caller's; no pprof protobuf output.
   - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
-  - std still missing: bytes (Split/Join/Trim/Fields; Buffer
-    WriteByte/ReadString/Truncate), io.MultiWriter/TeeReader/Pipe,
-    container/heap, path/filepath (WalkDir, Glob, Abs, Rel), math extras
-    (hyperbolic, Cbrt, Expm1, Log1p...), exec Process/Kill,
-    strings.NewReplacer, os.FileMode on Windows beyond rw/ro.
+  - std gaps filled 2026-12-22 (examples/std_gaps, std/path/filepath's
+    tests: expected values generated by Go): path/filepath's Separator
+    and ListSeparator are functions (no per-OS constants); Windows Abs is
+    lexical (Getwd + Join; Go asks GetFullPathName); strings.Replacer's
+    empty old matches between runes (Go's between bytes, which would
+    split a rune) and has only Go's generic algorithm (no byte tables);
+    io.Pipe copies each Write into a channel; container/heap is Go's
+    `any` interface (no generic heap); exec's Process.Signal on Windows
+    can only Kill; math's Gamma/Lgamma are within 1e-14 of Go hosted
+    (libm under them).
 - Keep `Language Core Spec v0.1.md` in sync when a decision changes, and
   `docs/decisions.md` / `docs/implementation.md` with the code.

@@ -558,6 +558,25 @@ logs, then PASS/FAIL and exit 1. The test runner's `test` marker runs
 `honk test <args> dir` on an example, durations normalized
 (`noTimes`).
 
+**t.Fatal, FailNow, SkipNow** (2026-12-21, user's call: Go's API, and
+the Errorf+return pairs of the tests rewritten): each top-level test
+runs on a goroutine of a one-thread pool of M's (`runPlain`/`runErr`/
+`runFuzzF`, the generated main passes top-level functions, moved in);
+a `running` holder's drop sends the T back on a buffered channel, so it
+comes back whether the test returned or was unwound. Stopping is panic
+isolation without a message: the native `testing.goexit` calls
+`honk_panic_isolate("")`, the stop check after it unwinds the goroutine
+(drops and Cleanup run); a real panic in a test fails that test (its
+message, taken by the native `panic_msg`) and the next test runs (Go
+ends the whole binary). Subtests and fuzz inputs run on the current
+goroutine through the natives `call_stop`/`call_stop_input`: they call
+the closure (borrowed, as Go's t.Run, so subtests share the parent's
+fixtures) and, when it was stopped, clear the mark (field 26, the
+attention count back) once its frames have unwound, so only the subtest
+stops. On main or a thread (fuzz inputs under libFuzzer, benchmarks)
+goexit is false and FailNow panics with the last log line, which fails
+the input there. examples/testing_fatal.
+
 **Benchmarks** (2026-12-15, Go's): `BenchmarkXxx(b mut testing.B)`
 (one mut param, no result) → `m.Bench(name, f)`, generated after every
 test call. `B` embeds `T` (Error/Log/Fail... promoted), with `N`,
@@ -1595,6 +1614,49 @@ whose packets waited was closed); putBytes is one bulk append.
 `examples/http_stream`: duplex chunked HTTP/1, 100-continue both
 ways, keep-alive past an unread body, MaxBodyBytes, a late Read,
 trailers, 5 MB over h2, 10 MB over h3.
+
+## Processes (os/exec)
+
+A command is four natives (2026-12-22; one `run` before, which started
+and waited in one call, so nothing could be signaled): `spawn` starts
+it (posix_spawn, CreateProcessW) and returns the process (a pid, a
+handle on Windows), its pid and the parent's pipe ends; `wait` feeds
+stdin, drains stdout/stderr on helper threads and waits for the exit
+without reaping it (`waitid(WEXITED | WNOWAIT)`, flags per OS;
+WaitForSingleObject, the handle kept); `reap` takes the status
+(waitpid; GetExitCodeProcess + CloseHandle); `kill` sends a signal
+(kill; TerminateProcess). Run/Output call the four in a row. Start
+spawns at once (so `c.Process.Pid` exists) and a thread waits; Kill and
+the reap both run under the Process's `sync.Mutex[procState]`, so a
+signal never reaches a pid the system reused (Go before pidfds had that
+race). `CreateFileW` is declared in the Windows scheduler text, which
+every Windows program has, because both exec and stat use it (LLVM
+refuses a repeated declare).
+
+Windows stat follows Go: Stat opens the name (FILE_READ_ATTRIBUTES,
+backup semantics for directories) and reads its attributes by handle,
+GetFileType giving ModeCharDevice (NUL, CON) or ModeNamedPipe; Lstat
+reads the name's attributes, and a reparse point whose tag
+(WIN32_FIND_DATAW's dwReserved0) is IO_REPARSE_TAG_SYMLINK is
+ModeSymlink. Permissions are 0666 (0444 read-only), directories 0777
+(0555).
+
+## std gaps (2026-12-22)
+
+bytes (Split, Fields, Trim..., Buffer's byte and rune I/O), io
+(MultiWriter, TeeReader, Pipe), container/heap, path/filepath,
+math's hyperbolic, Cbrt, Expm1, Log1p, Erf, Gamma, Lgamma
+(std/math/special.hk), strings.NewReplacer. The tests compare with Go
+on cases Go generated: bytes 948, filepath 232 (Linux and, built for
+Windows, under wine; the Windows rules are reached on Linux through
+the internal functions' `w` flag), math 4116 by bit pattern (a few ulps:
+hosted Exp/Log/Sin/Pow are libm's), Replacer 117. Go's amd64 Log is
+wrong on subnormals (Log(1e-310) = -709.08, not -713.80), so Lgamma of
+a subnormal differs from Go's, and is right. A Honk string is valid
+UTF-8, so the Replacer's empty old matches between runes, where Go's
+splits a multi-byte rune. io.Pipe is three channels (data, counts,
+done) plus the writer's close error: a Write blocks until readers took
+all its bytes, as Go's.
 
 ## regexp engines
 

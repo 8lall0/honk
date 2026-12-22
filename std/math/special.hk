@@ -1,0 +1,828 @@
+module math
+
+// Go's portable sinh.go, tanh.go, asinh.go, acosh.go, atanh.go, cbrt.go,
+// expm1.go, log1p.go, erf.go, gamma.go and lgamma.go (FreeBSD's msun and
+// Cephes, as Go ported them), the same code on every target.
+
+// Sinh is the hyperbolic sine of x.
+func Sinh(x0 f64) f64 {
+    let p0 = -0.6307673640497716991184787251e+6
+    let p1 = -0.8991272022039509355398013511e+5
+    let p2 = -0.2894211355989563807284660366e+4
+    let p3 = -0.2630563213397497062819489e+2
+    let q0 = -0.6307673640497716991212077277e+6
+    let q1 = 0.1521517378790019070696485176e+5
+    let q2 = -0.173678953558233699533450911e+3
+    let mut x = x0
+    let sign = x < 0
+    if sign {
+        x = -x
+    }
+    let mut temp = 0.0
+    if x > 21 {
+        temp = Exp(x) * 0.5
+    } else if x > 0.5 {
+        let ex = Exp(x)
+        temp = (ex - 1 / ex) * 0.5
+    } else {
+        let sq = x * x
+        temp = (((p3 * sq + p2) * sq + p1) * sq + p0) * x
+        temp = temp / (((sq + q2) * sq + q1) * sq + q0)
+    }
+    if sign {
+        temp = -temp
+    }
+    return temp
+}
+
+// Cosh is the hyperbolic cosine of x.
+func Cosh(x0 f64) f64 {
+    let x = Abs(x0)
+    if x > 21 {
+        return Exp(x) * 0.5
+    }
+    let ex = Exp(x)
+    return (ex + 1 / ex) * 0.5
+}
+
+let tanhP = [3]f64{-9.64399179425052238628e-1, -9.92877231001918586564e1, -1.61468768441708447952e3}
+let tanhQ = [3]f64{1.12811678491632931402e2, 2.23548839060100448583e3, 4.84406305325125486048e3}
+
+// Tanh is the hyperbolic tangent of x.
+func Tanh(x f64) f64 {
+    let maxlog = 8.8029691931113054295988e+01
+    let mut z = Abs(x)
+    if z > 0.5 * maxlog {
+        if x < 0 {
+            return -1.0
+        }
+        return 1.0
+    } else if z >= 0.625 {
+        let s = Exp(2 * z)
+        z = 1 - 2 / (s + 1)
+        if x < 0 {
+            z = -z
+        }
+    } else {
+        if x == 0 {
+            return x
+        }
+        let s = x * x
+        z = x + x * s * ((tanhP[0] * s + tanhP[1]) * s + tanhP[2]) / (((s + tanhQ[0]) * s + tanhQ[1]) * s + tanhQ[2])
+    }
+    return z
+}
+
+let two28 = 268435456.0
+
+// Asinh is the inverse hyperbolic sine of x.
+func Asinh(x0 f64) f64 {
+    let ln2 = 6.93147180559945286227e-01
+    if IsNaN(x0) || IsInf(x0, 0) {
+        return x0
+    }
+    let mut x = x0
+    let sign = x < 0
+    if sign {
+        x = -x
+    }
+    let mut temp = 0.0
+    if x > two28 {
+        temp = Log(x) + ln2
+    } else if x > 2 {
+        temp = Log(2 * x + 1 / (Sqrt(x * x + 1) + x))
+    } else if x < 1 / two28 {
+        temp = x
+    } else {
+        temp = Log1p(x + x * x / (1 + Sqrt(1 + x * x)))
+    }
+    if sign {
+        temp = -temp
+    }
+    return temp
+}
+
+// Acosh is the inverse hyperbolic cosine of x (NaN below 1).
+func Acosh(x f64) f64 {
+    if x < 1 || IsNaN(x) {
+        return NaN()
+    }
+    if x == 1 {
+        return 0.0
+    }
+    if x >= two28 {
+        return Log(x) + Ln2
+    }
+    if x > 2 {
+        return Log(2 * x - 1 / (x + Sqrt(x * x - 1)))
+    }
+    let t = x - 1
+    return Log1p(t + Sqrt(2 * t + t * t))
+}
+
+// Atanh is the inverse hyperbolic tangent of x (NaN outside [-1, 1]).
+func Atanh(x0 f64) f64 {
+    if x0 < -1 || x0 > 1 || IsNaN(x0) {
+        return NaN()
+    }
+    if x0 == 1 {
+        return Inf(1)
+    }
+    if x0 == -1 {
+        return Inf(-1)
+    }
+    let mut x = x0
+    let sign = x < 0
+    if sign {
+        x = -x
+    }
+    let mut temp = 0.0
+    if x < 1 / two28 {
+        temp = x
+    } else if x < 0.5 {
+        temp = x + x
+        temp = 0.5 * Log1p(temp + temp * x / (1 - x))
+    } else {
+        temp = 0.5 * Log1p((x + x) / (1 - x))
+    }
+    if sign {
+        temp = -temp
+    }
+    return temp
+}
+
+// Cbrt is the cube root of x.
+func Cbrt(x0 f64) f64 {
+    let b1 u64 = 715094163
+    let b2 u64 = 696219795
+    let c = 5.42857142857142815906e-01
+    let d = -7.05306122448979611050e-01
+    let e = 1.41428571428571436819e+00
+    let f = 1.60714285714285720630e+00
+    let g = 3.57142857142857150787e-01
+    let smallestNormal = 2.22507385850720138309e-308
+    if x0 == 0 || IsNaN(x0) || IsInf(x0, 0) {
+        return x0
+    }
+    let mut x = x0
+    let sign = x < 0
+    if sign {
+        x = -x
+    }
+    let mut t = Float64frombits(Float64bits(x) / 3 + (b1 << 32))
+    if x < smallestNormal {
+        t = 18014398509481984.0 // 1 << 54
+        t *= x
+        t = Float64frombits(Float64bits(t) / 3 + (b2 << 32))
+    }
+    let mut r = t * t / x
+    let mut s = c + r * t
+    t *= g + f / (s + e + d / s)
+    t = Float64frombits((Float64bits(t) & (u64(0xFFFFFFFFC) << 28)) + (u64(1) << 30))
+    s = t * t
+    r = x / s
+    let w = t + t
+    r = (r - t) / (w + r)
+    t = t + t * r
+    if sign {
+        t = -t
+    }
+    return t
+}
+
+// addExp is f with k added to its binary exponent (Go's
+// Float64bits(y) + uint64(k)<<52, wrapping).
+func addExp(f f64, k i64) f64 {
+    if k >= 0 {
+        return Float64frombits(Float64bits(f) + (u64(k) << 52))
+    }
+    return Float64frombits(Float64bits(f) - (u64(-k) << 52))
+}
+
+// Expm1 is e**x - 1, accurate when x is near zero.
+func Expm1(x0 f64) f64 {
+    let othreshold = 7.09782712893383973096e+02
+    let ln2X56 = 3.88162421113569373274e+01
+    let ln2HalfX3 = 1.03972077083991796413e+00
+    let ln2Half = 3.46573590279972654709e-01
+    let invLn2 = 1.44269504088896338700e+00
+    let tiny = 1.0 / 18014398509481984.0
+    let q1 = -3.33333333333331316428e-02
+    let q2 = 1.58730158725481460165e-03
+    let q3 = -7.93650757867487942473e-05
+    let q4 = 4.00821782732936239552e-06
+    let q5 = -2.01099218183624371326e-07
+    if IsInf(x0, 1) || IsNaN(x0) {
+        return x0
+    }
+    if IsInf(x0, -1) {
+        return -1.0
+    }
+    let mut x = x0
+    let mut absx = x
+    let sign = x < 0
+    if sign {
+        absx = -absx
+    }
+    if absx >= ln2X56 {
+        if sign {
+            return -1.0
+        }
+        if absx >= othreshold {
+            return Inf(1)
+        }
+    }
+    let mut c = 0.0
+    let mut k = 0
+    if absx > ln2Half {
+        let mut hi = 0.0
+        let mut lo = 0.0
+        if absx < ln2HalfX3 {
+            if !sign {
+                hi = x - ln2Hi
+                lo = ln2Lo
+                k = 1
+            } else {
+                hi = x + ln2Hi
+                lo = -ln2Lo
+                k = -1
+            }
+        } else {
+            if !sign {
+                k = i64(invLn2 * x + 0.5)
+            } else {
+                k = i64(invLn2 * x - 0.5)
+            }
+            let t = f64(k)
+            hi = x - t * ln2Hi
+            lo = t * ln2Lo
+        }
+        x = hi - lo
+        c = (hi - x) - lo
+    } else if absx < tiny {
+        return x
+    }
+    let hfx = 0.5 * x
+    let hxs = x * hfx
+    let r1 = 1 + hxs * (q1 + hxs * (q2 + hxs * (q3 + hxs * (q4 + hxs * q5))))
+    let mut t = 3 - r1 * hfx
+    let mut e = hxs * ((r1 - t) / (6.0 - x * t))
+    if k == 0 {
+        return x - (x * e - hxs)
+    }
+    e = (x * (e - c) - c)
+    e -= hxs
+    if k == -1 {
+        return 0.5 * (x - e) - 0.5
+    }
+    if k == 1 {
+        if x < -0.25 {
+            return -2 * (e - (x + 0.5))
+        }
+        return 1 + 2 * (x - e)
+    }
+    if k <= -2 || k > 56 {
+        let y = 1 - (e - x)
+        return addExp(y, k) - 1
+    }
+    if k < 20 {
+        let t2 = Float64frombits(u64(0x3ff0000000000000) - (u64(0x20000000000000) >> u64(k)))
+        let y = t2 - (e - x)
+        return addExp(y, k)
+    }
+    t = Float64frombits(u64(1023 - k) << 52)
+    let mut y = x - (e + t)
+    y += 1
+    return addExp(y, k)
+}
+
+// Log1p is the natural logarithm of 1 + x, accurate when x is near zero.
+func Log1p(x f64) f64 {
+    let sqrt2M1 = 4.142135623730950488017e-01
+    let sqrt2HalfM1 = -2.928932188134524755992e-01
+    let small = 1.0 / 536870912.0
+    let tiny = 1.0 / 18014398509481984.0
+    let two53 = 9007199254740992.0
+    let lp1 = 6.666666666666735130e-01
+    let lp2 = 3.999999999940941908e-01
+    let lp3 = 2.857142874366239149e-01
+    let lp4 = 2.222219843214978396e-01
+    let lp5 = 1.818357216161805012e-01
+    let lp6 = 1.531383769920937332e-01
+    let lp7 = 1.479819860511658591e-01
+    if x < -1 || IsNaN(x) {
+        return NaN()
+    }
+    if x == -1 {
+        return Inf(-1)
+    }
+    if IsInf(x, 1) {
+        return Inf(1)
+    }
+    let absx = Abs(x)
+    let mut f = 0.0
+    let mut iu u64 = 0
+    let mut k = 1
+    if absx < sqrt2M1 {
+        if absx < small {
+            if absx < tiny {
+                return x
+            }
+            return x - x * x * 0.5
+        }
+        if x > sqrt2HalfM1 {
+            k = 0
+            f = x
+            iu = 1
+        }
+    }
+    let mut c = 0.0
+    if k != 0 {
+        let mut u = 0.0
+        if absx < two53 {
+            u = 1.0 + x
+            iu = Float64bits(u)
+            k = i64(iu >> 52) - 1023
+            if k > 0 {
+                c = 1.0 - (u - x)
+            } else {
+                c = x - (u - 1.0)
+            }
+            c /= u
+        } else {
+            u = x
+            iu = Float64bits(u)
+            k = i64(iu >> 52) - 1023
+            c = 0.0
+        }
+        iu &= 0x000fffffffffffff
+        if iu < 0x0006a09e667f3bcd {
+            u = Float64frombits(iu | 0x3ff0000000000000)
+        } else {
+            k++
+            u = Float64frombits(iu | 0x3fe0000000000000)
+            iu = (0x0010000000000000 - iu) >> 2
+        }
+        f = u - 1.0
+    }
+    let hfsq = 0.5 * f * f
+    let fk = f64(k)
+    if iu == 0 {
+        if f == 0 {
+            if k == 0 {
+                return 0.0
+            }
+            c += fk * ln2Lo
+            return fk * ln2Hi + c
+        }
+        let r = hfsq * (1.0 - 0.66666666666666666 * f)
+        if k == 0 {
+            return f - r
+        }
+        return fk * ln2Hi - ((r - (fk * ln2Lo + c)) - f)
+    }
+    let s = f / (2.0 + f)
+    let z = s * s
+    let r = z * (lp1 + z * (lp2 + z * (lp3 + z * (lp4 + z * (lp5 + z * (lp6 + z * lp7))))))
+    if k == 0 {
+        return f - (hfsq - s * (hfsq + r))
+    }
+    return fk * ln2Hi - ((hfsq - (s * (hfsq + r) + (fk * ln2Lo + c))) - f)
+}
+
+let erx = 8.45062911510467529297e-01
+let efx = 1.28379167095512586316e-01
+let efx8 = 1.02703333676410069053e+00
+let erfPP = [5]f64{1.28379167095512558561e-01, -3.25042107247001499370e-01, -2.84817495755985104766e-02, -5.77027029648944159157e-03, -2.37630166566501626084e-05}
+let erfQQ = [6]f64{0.0, 3.97917223959155352819e-01, 6.50222499887672944485e-02, 5.08130628187576562776e-03, 1.32494738004321644526e-04, -3.96022827877536812320e-06}
+let erfPA = [7]f64{-2.36211856075265944077e-03, 4.14856118683748331666e-01, -3.72207876035701323847e-01, 3.18346619901161753674e-01, -1.10894694282396677476e-01, 3.54783043256182359371e-02, -2.16637559486879084300e-03}
+let erfQA = [7]f64{0.0, 1.06420880400844228286e-01, 5.40397917702171048937e-01, 7.18286544141962662868e-02, 1.26171219808761642112e-01, 1.36370839120290507362e-02, 1.19844998467991074170e-02}
+let erfRA = [8]f64{-9.86494403484714822705e-03, -6.93858572707181764372e-01, -1.05586262253232909814e+01, -6.23753324503260060396e+01, -1.62396669462573470355e+02, -1.84605092906711035994e+02, -8.12874355063065934246e+01, -9.81432934416914548592e+00}
+let erfSA = [9]f64{0.0, 1.96512716674392571292e+01, 1.37657754143519042600e+02, 4.34565877475229228821e+02, 6.45387271733267880336e+02, 4.29008140027567833386e+02, 1.08635005541779435134e+02, 6.57024977031928170135e+00, -6.04244152148580987438e-02}
+let erfRB = [7]f64{-9.86494292470009928597e-03, -7.99283237680523006574e-01, -1.77579549177547519889e+01, -1.60636384855821916062e+02, -6.37566443368389627722e+02, -1.02509513161107724954e+03, -4.83519191608651397019e+02}
+let erfSB = [8]f64{0.0, 3.03380607434824582924e+01, 3.25792512996573918826e+02, 1.53672958608443695994e+03, 3.19985821950859553908e+03, 2.55305040643316442583e+03, 4.74528541206955367215e+02, -2.24409524465858183362e+01}
+
+// erfSmall: x*y of erf's |x| < 0.84375 rational form.
+func erfSmallY(x f64) f64 {
+    let z = x * x
+    let r = erfPP[0] + z * (erfPP[1] + z * (erfPP[2] + z * (erfPP[3] + z * erfPP[4])))
+    let s = 1 + z * (erfQQ[1] + z * (erfQQ[2] + z * (erfQQ[3] + z * (erfQQ[4] + z * erfQQ[5]))))
+    return r / s
+}
+
+// erfPQ: P/Q of erf's 0.84375 <= |x| < 1.25 form, s = |x| - 1.
+func erfPQ(s f64) f64 {
+    let p = erfPA[0] + s * (erfPA[1] + s * (erfPA[2] + s * (erfPA[3] + s * (erfPA[4] + s * (erfPA[5] + s * erfPA[6])))))
+    let q = 1 + s * (erfQA[1] + s * (erfQA[2] + s * (erfQA[3] + s * (erfQA[4] + s * (erfQA[5] + s * erfQA[6])))))
+    return p / q
+}
+
+// erfTail: r/x of erf's |x| >= 1.25 forms (Go's r := Exp(...) * Exp(...)).
+func erfTail(x f64) f64 {
+    let s = 1 / (x * x)
+    let mut r = 0.0
+    let mut q = 0.0
+    if x < 1 / 0.35 {
+        r = erfRA[0] + s * (erfRA[1] + s * (erfRA[2] + s * (erfRA[3] + s * (erfRA[4] + s * (erfRA[5] + s * (erfRA[6] + s * erfRA[7]))))))
+        q = 1 + s * (erfSA[1] + s * (erfSA[2] + s * (erfSA[3] + s * (erfSA[4] + s * (erfSA[5] + s * (erfSA[6] + s * (erfSA[7] + s * erfSA[8])))))))
+    } else {
+        r = erfRB[0] + s * (erfRB[1] + s * (erfRB[2] + s * (erfRB[3] + s * (erfRB[4] + s * (erfRB[5] + s * erfRB[6])))))
+        q = 1 + s * (erfSB[1] + s * (erfSB[2] + s * (erfSB[3] + s * (erfSB[4] + s * (erfSB[5] + s * (erfSB[6] + s * erfSB[7]))))))
+    }
+    let z = Float64frombits(Float64bits(x) & 0xffffffff00000000)
+    return Exp(-z * z - 0.5625) * Exp((z - x) * (z + x) + r / q) / x
+}
+
+// Erf is the error function of x.
+func Erf(x0 f64) f64 {
+    let veryTiny = 2.848094538889218e-306
+    if IsNaN(x0) {
+        return NaN()
+    }
+    if IsInf(x0, 1) {
+        return 1.0
+    }
+    if IsInf(x0, -1) {
+        return -1.0
+    }
+    let mut x = x0
+    let sign = x < 0
+    if sign {
+        x = -x
+    }
+    if x < 0.84375 {
+        let mut temp = 0.0
+        if x < 1 / two28 {
+            if x < veryTiny {
+                temp = 0.125 * (8.0 * x + efx8 * x)
+            } else {
+                temp = x + efx * x
+            }
+        } else {
+            temp = x + x * erfSmallY(x)
+        }
+        if sign {
+            return -temp
+        }
+        return temp
+    }
+    if x < 1.25 {
+        let pq = erfPQ(x - 1)
+        if sign {
+            return -erx - pq
+        }
+        return erx + pq
+    }
+    if x >= 6 {
+        if sign {
+            return -1.0
+        }
+        return 1.0
+    }
+    let rx = erfTail(x)
+    if sign {
+        return rx - 1
+    }
+    return 1 - rx
+}
+
+// Erfc is the complementary error function of x, 1 - Erf(x).
+func Erfc(x0 f64) f64 {
+    let tiny = 1.0 / 72057594037927936.0
+    if IsNaN(x0) {
+        return NaN()
+    }
+    if IsInf(x0, 1) {
+        return 0.0
+    }
+    if IsInf(x0, -1) {
+        return 2.0
+    }
+    let mut x = x0
+    let sign = x < 0
+    if sign {
+        x = -x
+    }
+    if x < 0.84375 {
+        let mut temp = 0.0
+        if x < tiny {
+            temp = x
+        } else {
+            let y = erfSmallY(x)
+            if x < 0.25 {
+                temp = x + x * y
+            } else {
+                temp = 0.5 + (x * y + (x - 0.5))
+            }
+        }
+        if sign {
+            return 1 + temp
+        }
+        return 1 - temp
+    }
+    if x < 1.25 {
+        let pq = erfPQ(x - 1)
+        if sign {
+            return 1 + erx + pq
+        }
+        return 1 - erx - pq
+    }
+    if x < 28 {
+        if sign && x > 6 && x >= 1 / 0.35 {
+            return 2.0
+        }
+        let rx = erfTail(x)
+        if sign {
+            return 2 - rx
+        }
+        return rx
+    }
+    if sign {
+        return 2.0
+    }
+    return 0.0
+}
+
+let gamP = [7]f64{1.60119522476751861407e-04, 1.19135147006586384913e-03, 1.04213797561761569935e-02, 4.76367800457137231464e-02, 2.07448227648435975150e-01, 4.94214826801497100753e-01, 9.99999999999999996796e-01}
+let gamQ = [8]f64{-2.31581873324120129819e-05, 5.39605580493303397842e-04, -4.45641913851797240494e-03, 1.18139785222060435552e-02, 3.58236398605498653373e-02, -2.34591795718243348568e-01, 7.14304917030273074085e-02, 1.00000000000000000320e+00}
+let gamS = [5]f64{7.87311395793093628397e-04, -2.29549961613378126380e-04, -2.68132617805781232825e-03, 3.47222221605458667310e-03, 8.33333333333482257126e-02}
+
+func stirling(x f64) (f64, f64) {
+    if x > 200 {
+        return Inf(1), 1.0
+    }
+    let sqrtTwoPi = 2.506628274631000502417
+    let maxStirling = 143.01608
+    let mut w = 1 / x
+    w = 1 + w * ((((gamS[0] * w + gamS[1]) * w + gamS[2]) * w + gamS[3]) * w + gamS[4])
+    let mut y1 = Exp(x)
+    let mut y2 = 1.0
+    if x > maxStirling {
+        let v = Pow(x, 0.5 * x - 0.25)
+        y2 = v / y1
+        y1 = v
+    } else {
+        y1 = Pow(x, x - 0.5) / y1
+    }
+    return y1, sqrtTwoPi * w * y2
+}
+
+func isNegInt(x f64) bool {
+    if x < 0 {
+        let _, xf = Modf(x)
+        return xf == 0
+    }
+    return false
+}
+
+// Gamma is the Gamma function of x.
+func Gamma(x0 f64) f64 {
+    let euler = 0.57721566490153286060651209008240243104215933593992
+    if isNegInt(x0) || IsInf(x0, -1) || IsNaN(x0) {
+        return NaN()
+    }
+    if IsInf(x0, 1) {
+        return Inf(1)
+    }
+    if x0 == 0 {
+        if Signbit(x0) {
+            return Inf(-1)
+        }
+        return Inf(1)
+    }
+    let mut x = x0
+    let mut q = Abs(x)
+    let mut p = Floor(q)
+    if q > 33 {
+        if x >= 0 {
+            let y1, y2 = stirling(x)
+            return y1 * y2
+        }
+        let mut signgam = 1
+        if i64(p) & 1 == 0 {
+            signgam = -1
+        }
+        let mut z = q - p
+        if z > 0.5 {
+            p = p + 1
+            z = q - p
+        }
+        z = q * Sin(Pi * z)
+        if z == 0 {
+            return Inf(signgam)
+        }
+        let sq1, sq2 = stirling(q)
+        let absz = Abs(z)
+        let d = absz * sq1 * sq2
+        if IsInf(d, 0) {
+            z = Pi / absz / sq1 / sq2
+        } else {
+            z = Pi / d
+        }
+        return f64(signgam) * z
+    }
+    let mut z = 1.0
+    for x >= 3 {
+        x = x - 1
+        z = z * x
+    }
+    let mut small = false
+    for x < 0 {
+        if x > -1e-09 {
+            small = true
+            break
+        }
+        z = z / x
+        x = x + 1
+    }
+    if !small {
+        for x < 2 {
+            if x < 1e-09 {
+                small = true
+                break
+            }
+            z = z / x
+            x = x + 1
+        }
+    }
+    if small {
+        if x == 0 {
+            return Inf(1)
+        }
+        return z / ((1 + euler * x) * x)
+    }
+    if x == 2 {
+        return z
+    }
+    x = x - 2
+    p = (((((x * gamP[0] + gamP[1]) * x + gamP[2]) * x + gamP[3]) * x + gamP[4]) * x + gamP[5]) * x + gamP[6]
+    q = ((((((x * gamQ[0] + gamQ[1]) * x + gamQ[2]) * x + gamQ[3]) * x + gamQ[4]) * x + gamQ[5]) * x + gamQ[6]) * x + gamQ[7]
+    return z * p / q
+}
+
+let lgamA = [12]f64{7.72156649015328655494e-02, 3.22467033424113591611e-01, 6.73523010531292681824e-02, 2.05808084325167332806e-02, 7.38555086081402883957e-03, 2.89051383673415629091e-03, 1.19270763183362067845e-03, 5.10069792153511336608e-04, 2.20862790713908385557e-04, 1.08011567247583939954e-04, 2.52144565451257326939e-05, 4.48640949618915160150e-05}
+let lgamR = [7]f64{1.0, 1.39200533467621045958e+00, 7.21935547567138069525e-01, 1.71933865632803078993e-01, 1.86459191715652901344e-02, 7.77942496381893596434e-04, 7.32668430744625636189e-06}
+let lgamS = [7]f64{-7.72156649015328655494e-02, 2.14982415960608852501e-01, 3.25778796408930981787e-01, 1.46350472652464452805e-01, 2.66422703033638609560e-02, 1.84028451407337715652e-03, 3.19475326584100867617e-05}
+let lgamT = [15]f64{4.83836122723810047042e-01, -1.47587722994593911752e-01, 6.46249402391333854778e-02, -3.27885410759859649565e-02, 1.79706750811820387126e-02, -1.03142241298341437450e-02, 6.10053870246291332635e-03, -3.68452016781138256760e-03, 2.25964780900612472250e-03, -1.40346469989232843813e-03, 8.81081882437654011382e-04, -5.38595305356740546715e-04, 3.15632070903625950361e-04, -3.12754168375120860518e-04, 3.35529192635519073543e-04}
+let lgamU = [6]f64{-7.72156649015328655494e-02, 6.32827064025093366517e-01, 1.45492250137234768737e+00, 9.77717527963372745603e-01, 2.28963728064692451092e-01, 1.33810918536787660377e-02}
+let lgamV = [6]f64{1.0, 2.45597793713041134822e+00, 2.12848976379893395361e+00, 7.69285150456672783825e-01, 1.04222645593369134254e-01, 3.21709242282423911810e-03}
+let lgamW = [7]f64{4.18938533204672725052e-01, 8.33333333333329678849e-02, -2.77777777728775536470e-03, 7.93650558643019558500e-04, -5.95187557450339963135e-04, 8.36339918996282139126e-04, -1.63092934096575273989e-03}
+
+let two52 = 4503599627370496.0
+
+// Lgamma is the natural logarithm and the sign (-1 or +1) of Gamma(x).
+func Lgamma(x0 f64) (f64, i64) {
+    let ymin = 1.461632144968362245
+    let two58 = 288230376151711744.0
+    let tiny = 1.0 / 1180591620717411303424.0
+    let tc = 1.46163214496836224576e+00
+    let tf = -1.21486290535849611461e-01
+    let tt = -3.63867699703950536541e-18
+    let mut sign = 1
+    if IsNaN(x0) || IsInf(x0, 0) {
+        return x0, sign
+    }
+    if x0 == 0 {
+        return Inf(1), sign
+    }
+    let mut x = x0
+    let neg = x < 0
+    if neg {
+        x = -x
+    }
+    if x < tiny {
+        if neg {
+            sign = -1
+        }
+        return -Log(x), sign
+    }
+    let mut nadj = 0.0
+    if neg {
+        if x >= two52 {
+            return Inf(1), sign
+        }
+        let t = sinPi(x)
+        if t == 0 {
+            return Inf(1), sign
+        }
+        nadj = Log(Pi / Abs(t * x))
+        if t < 0 {
+            sign = -1
+        }
+    }
+    let mut lg = 0.0
+    if x == 1 || x == 2 {
+        return 0.0, sign
+    } else if x < 2 {
+        let mut y = 0.0
+        let mut i = 0
+        if x <= 0.9 {
+            lg = -Log(x)
+            if x >= ymin - 1 + 0.27 {
+                y = 1 - x
+                i = 0
+            } else if x >= ymin - 1 - 0.27 {
+                y = x - (tc - 1)
+                i = 1
+            } else {
+                y = x
+                i = 2
+            }
+        } else {
+            lg = 0.0
+            if x >= ymin + 0.27 {
+                y = 2 - x
+                i = 0
+            } else if x >= ymin - 0.27 {
+                y = x - tc
+                i = 1
+            } else {
+                y = x - 1
+                i = 2
+            }
+        }
+        if i == 0 {
+            let z = y * y
+            let p1 = lgamA[0] + z * (lgamA[2] + z * (lgamA[4] + z * (lgamA[6] + z * (lgamA[8] + z * lgamA[10]))))
+            let p2 = z * (lgamA[1] + z * (lgamA[3] + z * (lgamA[5] + z * (lgamA[7] + z * (lgamA[9] + z * lgamA[11])))))
+            let p = y * p1 + p2
+            lg += (p - 0.5 * y)
+        } else if i == 1 {
+            let z = y * y
+            let w = z * y
+            let p1 = lgamT[0] + w * (lgamT[3] + w * (lgamT[6] + w * (lgamT[9] + w * lgamT[12])))
+            let p2 = lgamT[1] + w * (lgamT[4] + w * (lgamT[7] + w * (lgamT[10] + w * lgamT[13])))
+            let p3 = lgamT[2] + w * (lgamT[5] + w * (lgamT[8] + w * (lgamT[11] + w * lgamT[14])))
+            let p = z * p1 - (tt - w * (p2 + y * p3))
+            lg += (tf + p)
+        } else {
+            let p1 = y * (lgamU[0] + y * (lgamU[1] + y * (lgamU[2] + y * (lgamU[3] + y * (lgamU[4] + y * lgamU[5])))))
+            let p2 = 1 + y * (lgamV[1] + y * (lgamV[2] + y * (lgamV[3] + y * (lgamV[4] + y * lgamV[5]))))
+            lg += (-0.5 * y + p1 / p2)
+        }
+    } else if x < 8 {
+        let i = i64(x)
+        let y = x - f64(i)
+        let p = y * (lgamS[0] + y * (lgamS[1] + y * (lgamS[2] + y * (lgamS[3] + y * (lgamS[4] + y * (lgamS[5] + y * lgamS[6]))))))
+        let q = 1 + y * (lgamR[1] + y * (lgamR[2] + y * (lgamR[3] + y * (lgamR[4] + y * (lgamR[5] + y * lgamR[6])))))
+        lg = 0.5 * y + p / q
+        let mut z = 1.0
+        // Go's switch i with fallthrough: case 7 multiplies down to case 3
+        for k in 3..i + 1 {
+            z *= (y + f64(k - 1))
+        }
+        if i >= 3 {
+            lg += Log(z)
+        }
+    } else if x < two58 {
+        let t = Log(x)
+        let z = 1 / x
+        let y = z * z
+        let w = lgamW[0] + z * (lgamW[1] + y * (lgamW[2] + y * (lgamW[3] + y * (lgamW[4] + y * (lgamW[5] + y * lgamW[6])))))
+        lg = (x - 0.5) * (t - 1) + w
+    } else {
+        lg = x * (Log(x) - 1)
+    }
+    if neg {
+        lg = nadj - lg
+    }
+    return lg, sign
+}
+
+func sinPi(x0 f64) f64 {
+    let two53 = 9007199254740992.0
+    let mut x = x0
+    if x < 0.25 {
+        return -Sin(Pi * x)
+    }
+    let mut z = Floor(x)
+    let mut n = 0
+    if z != x {
+        x = Mod(x, 2)
+        n = i64(x * 4)
+    } else {
+        if x >= two53 {
+            x = 0.0
+            n = 0
+        } else {
+            if x < two52 {
+                z = x + two52
+            }
+            n = i64(1 & Float64bits(z))
+            x = f64(n)
+            n = n << 2
+        }
+    }
+    if n == 0 {
+        x = Sin(Pi * x)
+    } else if n == 1 || n == 2 {
+        x = Cos(Pi * (0.5 - x))
+    } else if n == 3 || n == 4 {
+        x = Sin(Pi * (1 - x))
+    } else if n == 5 || n == 6 {
+        x = -Cos(Pi * (x - 1.5))
+    } else {
+        x = Sin(Pi * (x - 2))
+    }
+    return -x
+}

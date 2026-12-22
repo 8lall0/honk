@@ -1,0 +1,90 @@
+// Package heap is Go's container/heap: heap operations on any type that
+// implements Interface, a min-heap by Less (the element at index 0 is
+// the least).
+module heap
+
+// Interface is what the heap functions need: Go's sort.Interface methods
+// (Len, Less, Swap) plus Push and Pop, which add at and remove from the
+// end (Len()-1). Call heap.Push and heap.Pop, not these.
+interface Interface {
+    Len() i64
+    Less(i i64, j i64) bool
+    mut Swap(i i64, j i64)
+    mut Push(x own any)
+    mut Pop() any
+}
+
+// Init establishes the heap order; O(n).
+func Init(h mut Interface) {
+    let n = h.Len()
+    for let mut i = n / 2 - 1; i >= 0; i-- {
+        down(mut h, i, n)
+    }
+}
+
+// Push adds x; O(log n).
+func Push(h mut Interface, x own any) {
+    h.Push(x)
+    up(mut h, h.Len() - 1)
+}
+
+// Pop removes and returns the least element; O(log n).
+func Pop(h mut Interface) any {
+    let n = h.Len() - 1
+    h.Swap(0, n)
+    down(mut h, 0, n)
+    return h.Pop()
+}
+
+// Remove removes and returns the element at index i; O(log n).
+func Remove(h mut Interface, i i64) any {
+    let n = h.Len() - 1
+    if n != i {
+        h.Swap(i, n)
+        if !down(mut h, i, n) {
+            up(mut h, i)
+        }
+    }
+    return h.Pop()
+}
+
+// Fix re-establishes the order after the element at index i changed;
+// cheaper than Remove then Push.
+func Fix(h mut Interface, i i64) {
+    if !down(mut h, i, h.Len()) {
+        up(mut h, i)
+    }
+}
+
+func up(h mut Interface, j0 i64) {
+    let mut j = j0
+    for j > 0 {
+        let i = (j - 1) / 2
+        if i == j || !h.Less(j, i) {
+            break
+        }
+        h.Swap(i, j)
+        j = i
+    }
+}
+
+func down(h mut Interface, i0 i64, n i64) bool {
+    let mut i = i0
+    for {
+        let j1 = 2 * i + 1
+        if j1 >= n || j1 < 0 {
+            break
+        }
+        let mut j = j1
+        let j2 = j1 + 1
+        if j2 < n && h.Less(j2, j1) {
+            j = j2
+        }
+        if !h.Less(j, i) {
+            break
+        }
+        h.Swap(i, j)
+        i = j
+    }
+    return i > i0
+}
