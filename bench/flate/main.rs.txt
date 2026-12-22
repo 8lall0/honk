@@ -1,0 +1,58 @@
+// The Rust twin of bench/flate/main.hk (scripts/vsgo.sh with VS=rust):
+// flate2 on miniz_oxide, its default backend.
+// cargo: flate2 = "1"
+// cargo: serde = { version = "1", features = ["derive"] }
+// cargo: serde_json = "1"
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
+use flate2::Compression;
+use serde::Serialize;
+use std::io::{Read, Write};
+use std::time::Instant;
+
+#[derive(Serialize)]
+struct Rec {
+    id: i64,
+    name: String,
+    email: String,
+    score: f64,
+    tags: Vec<String>,
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_micros() as f64 / 1000.0
+}
+
+fn main() {
+    let mut rs = Vec::new();
+    for i in 0..60000i64 {
+        let s = i.to_string();
+        rs.push(Rec { id: i * 7919 % 100003, name: format!("user {s}"), email: format!("u{s}@example.com"), score: i as f64 * 1.37, tags: vec!["a".into(), format!("b{s}")] });
+    }
+    let data = serde_json::to_vec(&rs).unwrap();
+    for lv in [1u32, 6, 9] {
+        let (mut best, mut dbest) = (1e18f64, 1e18f64);
+        let mut z = Vec::new();
+        for _ in 0..3 {
+            let t = Instant::now();
+            let mut w = DeflateEncoder::new(Vec::new(), Compression::new(lv));
+            w.write_all(&data).unwrap();
+            z = w.finish().unwrap();
+            best = best.min(ms(t));
+        }
+        for _ in 0..3 {
+            let t = Instant::now();
+            let mut back = Vec::new();
+            DeflateDecoder::new(&z[..]).read_to_end(&mut back).unwrap();
+            dbest = dbest.min(ms(t));
+            if back != data {
+                panic!("differs");
+            }
+        }
+        println!("deflate{lv} {best:.1} ms lower");
+        println!("deflate{lv}size {:.1} KB lower", z.len() as f64 / 1024.0);
+        if lv == 6 {
+            println!("inflate {dbest:.1} ms lower");
+        }
+    }
+}

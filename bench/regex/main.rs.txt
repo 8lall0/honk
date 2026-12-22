@@ -1,0 +1,46 @@
+// The Rust twin of bench/regex/main.hk (scripts/vsgo.sh with VS=rust).
+// cargo: regex = "1"
+use regex::Regex;
+use std::fmt::Write;
+use std::time::Instant;
+fn main() {
+    let mut text = String::new();
+    for i in 0..20000u64 {
+        writeln!(text, "2026-12-21 10:{:02}:{:02} INFO user{}@example.com GET /api/v1/items/{} took {}ms ünïcödé Ελλάδα", i % 60, i % 60, i, i * 7, i % 500).unwrap();
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let date = Regex::new(r"^\d{4}-\d{2}-\d{2}").unwrap();
+    let email = Regex::new(r"[a-z0-9]+@[a-z]+\.com").unwrap();
+    let caps = Regex::new(r"GET (/[a-z0-9/]+) took (\d+)ms").unwrap();
+    let miss = Regex::new(r"ERROR|FATAL|panic").unwrap();
+    let fold = Regex::new(r"(?i)get|post|delete").unwrap();
+    let greek = Regex::new(r"\p{Greek}+").unwrap();
+    let names = ["rx_match_lines", "rx_findall", "rx_submatch", "rx_scan_miss", "rx_replaceall", "rx_fold_findall", "rx_unicode_findall"];
+    let mut best = [u128::MAX; 7];
+    let mut n = 0usize;
+    for _ in 0..5 {
+        let t = Instant::now();
+        for l in &lines { if date.is_match(l) { n += 1; } }
+        best[0] = best[0].min(t.elapsed().as_nanos());
+        let t = Instant::now();
+        n += email.find_iter(&text).map(|m| m.as_str().to_string()).collect::<Vec<_>>().len();
+        best[1] = best[1].min(t.elapsed().as_nanos());
+        let t = Instant::now();
+        for l in &lines { if let Some(c) = caps.captures(l) { n += c.iter().map(|m| m.map(|m| m.as_str().to_string())).collect::<Vec<_>>().len(); } }
+        best[2] = best[2].min(t.elapsed().as_nanos());
+        let t = Instant::now();
+        if miss.is_match(&text) { n += 1; }
+        best[3] = best[3].min(t.elapsed().as_nanos());
+        let t = Instant::now();
+        n += email.replace_all(&text, "<email>").len();
+        best[4] = best[4].min(t.elapsed().as_nanos());
+        let t = Instant::now();
+        n += fold.find_iter(&text).map(|m| m.as_str().to_string()).collect::<Vec<_>>().len();
+        best[5] = best[5].min(t.elapsed().as_nanos());
+        let t = Instant::now();
+        n += greek.find_iter(&text).map(|m| m.as_str().to_string()).collect::<Vec<_>>().len();
+        best[6] = best[6].min(t.elapsed().as_nanos());
+    }
+    println!("rx_count {}", n);
+    for i in 0..7 { println!("{} {:.1} us lower", names[i], best[i] as f64 / 1e3); }
+}

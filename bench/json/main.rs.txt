@@ -1,0 +1,51 @@
+// The Rust twin of bench/json/main.hk (scripts/vsgo.sh with VS=rust).
+// cargo: serde = { version = "1", features = ["derive"] }
+// cargo: serde_json = "1"
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+
+#[derive(Serialize, Deserialize)]
+struct Address {
+    street: String,
+    city: String,
+    zip: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct User {
+    id: i64,
+    name: String,
+    email: String,
+    active: bool,
+    score: f64,
+    tags: Vec<String>,
+    address: Address,
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_micros() as f64 / 1000.0
+}
+
+fn main() {
+    let mut users = Vec::new();
+    for i in 0..100000i64 {
+        let s = i.to_string();
+        users.push(User { id: i, name: format!("user {s}"), email: format!("u{s}@example.com"), active: i % 3 == 0,
+            score: i as f64 * 1.5, tags: vec!["a".into(), format!("b{s}"), "c".into()],
+            address: Address { street: format!("{s} Main St"), city: "Springfield".into(), zip: format!("0{s}") } });
+    }
+    let (mut enc, mut dec) = (1e18f64, 1e18f64);
+    for _ in 0..3 {
+        let t = Instant::now();
+        let data = serde_json::to_vec(&users).unwrap();
+        enc = enc.min(ms(t));
+        let t = Instant::now();
+        let back: Vec<User> = serde_json::from_slice(&data).unwrap();
+        dec = dec.min(ms(t));
+        if serde_json::to_vec(&back).unwrap() != data {
+            panic!("json round trip differs");
+        }
+    }
+    println!("marshal100k {enc:.1} ms lower");
+    println!("unmarshal100k {dec:.1} ms lower");
+}

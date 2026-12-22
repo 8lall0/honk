@@ -8,6 +8,9 @@
 # BEFORE=<honk>: the other side is bench/<b> built by that compiler instead
 # of Go (a change measured against the previous commit's honk: "speed"
 # above 1 is faster now); also prints each side's total user/sys CPU.
+# VS=rust: the other side is bench/<b>/main.rs.txt, the Rust twin, built
+# with cargo --release --offline (its crates are its "// cargo:" lines,
+# from the cargo cache; the cached versions are used).
 set -eu
 export LC_ALL=C # times and awk read decimal points
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,15 +21,28 @@ export HONKROOT="$ROOT"
 cd "$ROOT"
 T=$(mktemp -d /tmp/honk-vsgo.XXXXXX)
 trap 'rm -rf "$T"' EXIT
+TWIN=main.go.txt
+[ "${VS:-}" = rust ] && TWIN=main.rs.txt
 if [ $# -eq 0 ]; then
-    set -- $(for d in bench/*/main.go.txt; do basename "$(dirname "$d")"; done)
+    set -- $(for d in bench/*/$TWIN; do basename "$(dirname "$d")"; done)
 fi
 OTHER=go
 [ -n "${BEFORE:-}" ] && OTHER=before
+[ "${VS:-}" = rust ] && OTHER=rust
 for b in "$@"; do
     "$HONK" build -o "$T/$b.honk" "bench/$b"
     if [ -n "${BEFORE:-}" ]; then
         "$BEFORE" build -o "$T/$b.go" "bench/$b"
+        continue
+    fi
+    if [ "$OTHER" = rust ]; then
+        mkdir -p "$T/rs_$b/src"
+        cp "bench/$b/main.rs.txt" "$T/rs_$b/src/main.rs"
+        { printf '[package]\nname = "vsrust"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n'
+          sed -n 's|^// cargo: ||p' "bench/$b/main.rs.txt"
+          printf '\n[profile.release]\nopt-level = 3\n'; } > "$T/rs_$b/Cargo.toml"
+        (cd "$T/rs_$b" && cargo build --release --offline -q) || exit 1
+        cp "$T/rs_$b/target/release/vsrust" "$T/$b.go" # the other side's slot
         continue
     fi
     mkdir -p "$T/go_$b"

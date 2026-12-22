@@ -1,0 +1,142 @@
+// The Rust twin of bench/runtime/main.hk (scripts/vsgo.sh with VS=rust),
+// std only. Rust has no goroutines: the ping-pongs run on OS threads with
+// std::sync::mpsc (what a std-only Rust program would do) and there is no
+// goroutines100k row. HashMap is std's default (SipHash).
+use std::collections::HashMap;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Instant;
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_micros() as f64 / 1000.0
+}
+
+struct Node {
+    l: Option<Box<Node>>,
+    r: Option<Box<Node>>,
+}
+
+fn build(d: u32) -> Box<Node> {
+    if d == 0 {
+        return Box::new(Node { l: None, r: None });
+    }
+    Box::new(Node { l: Some(build(d - 1)), r: Some(build(d - 1)) })
+}
+
+fn count(n: &Node) -> i64 {
+    match (&n.l, &n.r) {
+        (Some(l), Some(r)) => 1 + count(l) + count(r),
+        _ => 1,
+    }
+}
+
+fn trees() -> i64 {
+    let long = build(18);
+    let mut total = count(&long);
+    let mut d = 4;
+    while d <= 18 {
+        for _ in 0..(1u64 << (22 - d)) {
+            let t = build(d);
+            total += count(&t);
+        }
+        d += 2;
+    }
+    total
+}
+
+fn main() {
+    // splitmix64 for the random numbers (std has no generator)
+    let mut seed = 1u64;
+    let mut xs: Vec<i64> = Vec::new();
+    for _ in 0..5000000 {
+        seed = seed.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        xs.push((z ^ (z >> 31)) as i64);
+    }
+    let t = Instant::now();
+    xs.sort_unstable();
+    println!("sort5M {:.1} ms lower", ms(t));
+
+    let t = Instant::now();
+    let mut m: HashMap<i64, i64> = HashMap::new();
+    for i in 0..1000000i64 {
+        m.insert(i * 7, i);
+    }
+    let mut hit = 0;
+    for i in 0..2000000i64 {
+        if m.contains_key(&i) {
+            hit += 1;
+        }
+    }
+    println!("map1M {:.1} ms lower", ms(t));
+
+    // strings1M: owned parts, as Honk's strings.Split
+    let t = Instant::now();
+    let mut b = String::new();
+    for i in 0..1000000 {
+        b.push_str(&i.to_string());
+        b.push(',');
+    }
+    let parts: Vec<String> = b.split(',').map(String::from).collect();
+    println!("strings1M {:.1} ms lower", ms(t));
+
+    let t = Instant::now();
+    let total: usize = b.split(',').map(|p| p.len()).sum();
+    println!("splitseq1M {:.1} ms lower", ms(t));
+    assert_eq!(total, 5888890);
+
+    // splitref1M: borrowed parts (&str), as Honk's SplitRef
+    let t = Instant::now();
+    let mut b2 = String::new();
+    for i in 0..1000000 {
+        b2.push_str(&i.to_string());
+        b2.push(',');
+    }
+    let refs: Vec<&str> = b2.split(',').collect();
+    println!("splitref1M {:.1} ms lower", ms(t));
+    assert!(refs.len() == 1000001 && refs[999999] == "999999");
+
+    let t = Instant::now();
+    let nodes = trees();
+    println!("trees {:.1} ms lower", ms(t));
+
+    let rounds = 200000;
+    let (tin, rin) = mpsc::sync_channel::<i64>(0);
+    let (tout, rout) = mpsc::sync_channel::<i64>(0);
+    let echo = thread::spawn(move || {
+        for v in rin {
+            tout.send(v + 1).unwrap();
+        }
+    });
+    let t = Instant::now();
+    for i in 0..rounds {
+        tin.send(i).unwrap();
+        rout.recv().unwrap();
+    }
+    drop(tin);
+    echo.join().unwrap();
+    println!("chanpingpong {:.1} ns lower", t.elapsed().as_nanos() as f64 / rounds as f64);
+
+    let (tin2, rin2) = mpsc::sync_channel::<i64>(0);
+    let (tout2, rout2) = mpsc::sync_channel::<i64>(0);
+    let t = Instant::now();
+    let a = thread::spawn(move || {
+        for v in rin2 {
+            tout2.send(v + 1).unwrap();
+        }
+    });
+    let d = thread::spawn(move || {
+        for i in 0..rounds {
+            tin2.send(i).unwrap();
+            rout2.recv().unwrap();
+        }
+    });
+    d.join().unwrap();
+    a.join().unwrap();
+    println!("poolpingpong {:.1} ns lower", t.elapsed().as_nanos() as f64 / rounds as f64);
+    if hit == 0 || parts.is_empty() || nodes != 67283631 {
+        println!("unreachable");
+    }
+}

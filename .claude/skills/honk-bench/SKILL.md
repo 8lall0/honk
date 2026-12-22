@@ -9,6 +9,7 @@ description: Measure Honk performance honestly — the scoreboard against Go (sc
 
 ```
 BENCH_RUNS=7 scripts/vsgo.sh runtime        # Honk vs Go, best of N interleaved (bench/<b> with main.go.txt)
+VS=rust scripts/vsgo.sh regex json flate runtime   # vs Rust (main.rs.txt twins, cargo --offline)
 BEFORE=$S/honk_head BENCH_RUNS=7 scripts/vsgo.sh runtime   # vs another compiler; prints user/sys CPU too
 scripts/bench.sh [save]                     # vs bench/baseline.txt (>5% worse = exit 1)
 ./honk test -bench Name -benchtime 1s dir   # BenchmarkXxx; -bench is a SUBSTRING ('A|B' matches nothing)
@@ -17,7 +18,7 @@ HONK_CPUPROFILE=f ./prog                    # ...a built one; on `honk test` it 
 ```
 
 Benches: runtime (sort5M map1M strings1M trees chanpingpong poolpingpong
-goroutines100k), web (http1rps), crypto, xml, conns, hello.
+goroutines100k), web (http1rps), regex, json, flate, crypto, xml, conns, hello.
 
 ## A HEAD compiler for before/after
 
