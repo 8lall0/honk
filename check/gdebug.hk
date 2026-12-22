@@ -149,7 +149,8 @@ func (g mut Gen) dbgAttach(text string) string {
         append(mut out, "\n")
         let mut locs map[string]i64
         let mut cur = g.dbgNew(sp("!DILocation(line: 0, scope: !%d)", str(sub)))
-        let mut depth = 0 // open [ of an instruction spanning lines (a switch)
+        let mut tail = sp(", !dbg !%d", str(cur)) // what instructions get, for cur
+        let mut depth = 0                         // open [ of an instruction spanning lines (a switch)
         for j in i + 1..end {
             let l = lines[j]
             if strings.HasPrefix(l, "; dbg ") {
@@ -162,15 +163,16 @@ func (g mut Gen) dbgAttach(text string) string {
                     cur = g.dbgNew(sp("!DILocation(line: %s, column: %s, scope: !%d)", f[1], f[2], str(sub)))
                     locs.set(key, cur)
                 }
+                tail = sp(", !dbg !%d", str(cur))
                 continue
             }
-            let c = commentAt(l)
+            let c, br, blank = dbgLine(l)
             let inside = depth > 0
-            depth += brackets(clone(l[0:c]))
-            if (strings.HasPrefix(l, "  ") || inside) && depth == 0 && strings.TrimSpace(clone(l[0:c])) != "" {
-                append(mut out, clone(l[0:c]))
-                append(mut out, sp(", !dbg !%d", str(cur)))
-                append(mut out, clone(l[c:len(l)]))
+            depth += br
+            if (strings.HasPrefix(l, "  ") || inside) && depth == 0 && !blank {
+                append(mut out, l[0:c])
+                append(mut out, tail)
+                append(mut out, l[c:len(l)])
             } else {
                 append(mut out, l)
             }
@@ -184,38 +186,36 @@ func (g mut Gen) dbgAttach(text string) string {
     return out
 }
 
-// brackets is the number of [ minus ] in l, outside quotes.
-func brackets(l string) i64 {
+// dbgLine reads an instruction line in one pass: where its comment
+// starts (commentAt), the [ minus ] before it (brackets) and whether
+// nothing but spaces comes before it.
+func dbgLine(l string) (i64, i64, bool) {
     let mut quoted = false
     let mut n = 0
+    let mut blank = true
+    let mut c = len(l)
     for i in 0..len(l) {
-        if l[i] == '"' {
+        let b = l[i]
+        if b == '"' {
             quoted = !quoted
-        } else if !quoted && l[i] == '[' {
+        } else if quoted {
+            continue
+        } else if b == ';' {
+            c = i
+            break
+        } else if b == '[' {
             n++
-        } else if !quoted && l[i] == ']' {
+        } else if b == ']' {
             n--
         }
-    }
-    return n
-}
-
-// commentAt is where line l's comment starts (outside quotes), or its
-// end.
-func commentAt(l string) i64 {
-    let mut quoted = false
-    for i in 0..len(l) {
-        if l[i] == '"' {
-            quoted = !quoted
-        } else if l[i] == ';' && !quoted {
-            let mut k = i
-            for k > 0 && l[k - 1] == ' ' {
-                k--
-            }
-            return k
+        if b != ' ' {
+            blank = false
         }
     }
-    return len(l)
+    for c > 0 && c < len(l) && l[c - 1] == ' ' {
+        c--
+    }
+    return c, n, blank
 }
 
 // gdbScript is debug/honk-gdb.py: pretty-printers for gdb, embedded in

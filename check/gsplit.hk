@@ -26,8 +26,8 @@ struct irGlobal {
     dup  bool
 }
 
-// SplitIR splits the text of a module into units (one unit if it has too
-// few functions to gain from it).
+// SplitIR splits the text of a module into units, small programs too: the
+// build cache then reuses the runtime's and std's units across builds.
 func SplitIR(ir string) []string {
     let lines = strings.Split(ir, "\n")
     let mut types []string
@@ -81,7 +81,7 @@ func SplitIR(ir string) []string {
         }
         i++
     }
-    if len(funcs) < 200 {
+    if len(funcs) < 2 {
         let mut one []string
         append(mut one, ir)
         return one
@@ -110,7 +110,7 @@ func SplitIR(ir string) []string {
         }
         let s, _ = size.get(k)
         let mut u = k
-        if s < smallUnit {
+        if s < smallUnit && k != "user" { // the program's own code alone: it is what changes
             u = "misc." + str(i64(fnv(k) % 4))
         }
         if !unitOf.has(u) {
@@ -218,9 +218,15 @@ func funcBytes(lines []string, f irFunc) i64 {
 // unitText is the text of unit u ("" if it has no function).
 func unitText(lines []string, u i64, types []string, decls []string, named []string, meta map[i64]string, globals map[string]irGlobal,
     globalOrder []string, funcs []irFunc, fnAt map[string]i64, exported map[string]bool) string {
-    let mut body = ""
+    // The unit's text, with its private names renumbered in the order they
+    // first appear: the constants copied in (@.str.N, @.chk.N, @const.N...)
+    // and the metadata are numbered over the whole module, so without this
+    // one line more in main would change every unit, and the build cache
+    // (lld's ThinLTO cache) would reuse none. rn.line also collects the
+    // globals each line names (refs).
+    let mut rn = unitNames{}
     let mut refs map[string]bool
-    let mut mds map[i64]bool
+    let mut rbody = ""
     let mut any = false
     for f in funcs {
         if f.unit != u {
@@ -229,103 +235,93 @@ func unitText(lines []string, u i64, types []string, decls []string, named []str
         any = true
         for k in f.first..f.last + 1 {
             let l = lines[k]
-            if k == f.first {
-                if strings.HasPrefix(l, "define private ") && exported.has(f.name) {
-                    append(mut body, "define hidden " + clone(l[15:len(l)]))
-                } else {
-                    append(mut body, l)
-                }
+            if k == f.first && strings.HasPrefix(l, "define private ") && exported.has(f.name) {
+                append(mut rbody, rn.line("define hidden " + clone(l[15:len(l)]), globals, mut refs))
             } else {
-                append(mut body, l)
+                append(mut rbody, rn.line(l, globals, mut refs))
             }
-            append(mut body, "\n")
-            scanRefs(l, mut refs, mut mds)
+            append(mut rbody, "\n")
         }
-        append(mut body, "\n")
+        append(mut rbody, "\n")
     }
     if !any {
         return ""
     }
     // unit 0 defines the globals with an identity
-    let mut owned = ""
+    let mut rowned = ""
     if u == 0 {
         for name in globalOrder {
             let g, _ = globals.get(name)
             if g.dup {
                 continue
             }
-            append(mut owned, hiddenGlobal(g.line))
-            append(mut owned, "\n")
-            scanRefs(g.line, mut refs, mut mds)
+            append(mut rowned, rn.line(hiddenGlobal(g.line), globals, mut refs))
+            append(mut rowned, "\n")
         }
     }
-    // the constants copied in (and what they refer to), the others declared
+    let mut rnamed = ""
+    for l in named {
+        append(mut rnamed, rn.line(l, globals, mut refs))
+        append(mut rnamed, "\n")
+    }
+    // the constants copied in, in their new order (each may name more)
     let mut gtext = ""
-    let mut done map[string]bool
-    let mut work = refs.keys()
-    for len(work) > 0 {
-        let name = take(mut work[len(work) - 1])
-        truncate(mut work, len(work) - 1)
-        if done.has(name) || !globals.has(name) {
+    let mut gi = 0
+    for gi < len(rn.gorder) {
+        let old = rn.gorder[gi]
+        gi++
+        let g, _ = globals.get(old)
+        append(mut gtext, rn.line(g.line, globals, mut refs))
+        append(mut gtext, "\n")
+    }
+    // the metadata, likewise
+    let mut mtext = ""
+    let mut mi = 0
+    for mi < len(rn.morder) {
+        let old = rn.morder[mi]
+        mi++
+        if meta.has(old) {
+            let l, _ = meta.get(old)
+            append(mut mtext, rn.line(l, globals, mut refs))
+            append(mut mtext, "\n")
+        }
+    }
+    // the other globals declared (unit 0 defines them), functions defined in
+    // other units: sorted, so that the text does not depend on map order
+    let mut ext []string
+    let mut fdecls []string
+    for name in refs.keys() {
+        if fnAt.has(name) {
+            let j, _ = fnAt.get(name)
+            if funcs[j].unit != u {
+                append(mut fdecls, declOf(lines[funcs[j].first]))
+            }
             continue
         }
-        done.set(name, true)
+        if u == 0 || !globals.has(name) || strings.HasPrefix(name, "@llvm.") {
+            continue
+        }
         let g, _ = globals.get(name)
-        if g.dup {
-            append(mut gtext, g.line)
-            append(mut gtext, "\n")
-            let mut more map[string]bool
-            scanRefs(g.line, mut more, mut mds)
-            for m in more.keys() {
-                refs.set(m, true)
-                append(mut work, m)
-            }
-        } else if u != 0 && !strings.HasPrefix(name, "@llvm.") {
+        if !g.dup {
             let mut tls = ""
             if strings.Contains(g.line, " thread_local ") {
                 tls = "thread_local "
             }
-            append(mut gtext, name + " = external hidden " + tls + "global i8\n")
+            append(mut ext, name + " = external hidden " + tls + "global i8")
         }
     }
-    // functions defined in other units
-    let mut fdecls = ""
-    for name in refs.keys() {
-        if !fnAt.has(name) {
-            continue
-        }
-        let j, _ = fnAt.get(name)
-        if funcs[j].unit != u {
-            append(mut fdecls, declOf(lines[funcs[j].first]))
-            append(mut fdecls, "\n")
-        }
-    }
-    // the metadata the unit refers to, and what that refers to
-    for l in named {
-        let mut none map[string]bool
-        scanRefs(l, mut none, mut mds)
-    }
-    let mut mtext = ""
-    let mut seen map[i64]bool
-    let mut mwork = mds.keys()
-    for len(mwork) > 0 {
-        let n = mwork[len(mwork) - 1]
-        truncate(mut mwork, len(mwork) - 1)
-        if seen.has(n) || !meta.has(n) {
-            continue
-        }
-        seen.set(n, true)
-        let l, _ = meta.get(n)
-        append(mut mtext, l)
-        append(mut mtext, "\n")
-        let mut none map[string]bool
-        let mut more map[i64]bool
-        scanRefs(l, mut none, mut more)
-        for m in more.keys() {
-            append(mut mwork, m)
+    sortStrings(mut ext)
+    sortStrings(mut fdecls)
+    // a stable name, unique among the units: ThinLTO identifies private
+    // symbols by it (otherwise clang takes the temporary file's path)
+    let mut first = ""
+    for f in funcs {
+        if f.unit == u {
+            first = f.name
+            break
         }
     }
-    let mut text = "; generated by honk build (a unit)\n"
+    let mut text = "; generated by honk build (a unit)\nsource_filename = \"" + strings.Trim(first, "@\"") + "\"\n"
     for t in types {
         append(mut text, t)
         append(mut text, "\n")
@@ -334,16 +330,105 @@ func unitText(lines []string, u i64, types []string, decls []string, named []str
         append(mut text, d)
         append(mut text, "\n")
     }
-    append(mut text, fdecls)
-    append(mut text, owned)
-    append(mut text, gtext)
-    append(mut text, body)
-    for l in named {
-        append(mut text, l)
+    for d in fdecls {
+        append(mut text, d)
         append(mut text, "\n")
     }
+    append(mut text, rowned)
+    append(mut text, gtext)
+    for e in ext {
+        append(mut text, e)
+        append(mut text, "\n")
+    }
+    append(mut text, rbody)
+    append(mut text, rnamed)
     append(mut text, mtext)
     return text
+}
+
+// unitNames renumbers a unit's private names as they are met: the
+// constants copied into it (dup globals) become @.cK, metadata !K.
+struct unitNames {
+    gnew   map[string]string
+    gorder []string
+    mnew   map[i64]i64
+    morder []i64
+}
+
+// line is l with the unit's private names renumbered (strings untouched).
+func (rn mut unitNames) line(l string, globals map[string]irGlobal, refs mut map[string]bool) string {
+    let n = len(l)
+    let mut out = ""
+    let mut k = 0
+    let mut from = 0
+    let mut inStr = false
+    for k < n {
+        let c = l[k]
+        if c == '"' && (k == 0 || l[k - 1] != '@') {
+            inStr = !inStr
+            k++
+            continue
+        }
+        if inStr {
+            k++
+            continue
+        }
+        if c == '@' && k + 1 < n {
+            let mut e = k + 1
+            if l[k + 1] == '"' {
+                let end = strings.IndexByte(clone(l[k + 2:n]), '"')
+                if end < 0 {
+                    k++
+                    continue
+                }
+                e = k + 2 + end + 1
+            } else {
+                for e < n && isSymChar(l[e]) {
+                    e++
+                }
+            }
+            let name = clone(l[k:e])
+            refs.set(name, true)
+            if globals.has(name) {
+                let g, _ = globals.get(name)
+                if g.dup {
+                    if !rn.gnew.has(name) {
+                        rn.gnew.set(name, "@.c" + str(len(rn.gorder)))
+                        append(mut rn.gorder, name)
+                    }
+                    let nn, _ = rn.gnew.get(name)
+                    append(mut out, l[from:k])
+                    append(mut out, nn)
+                    from = e
+                }
+            }
+            k = e
+            continue
+        }
+        if c == '!' && k + 1 < n && l[k + 1] >= '0' && l[k + 1] <= '9' {
+            let v = mdNumber(l, k + 1)
+            let mut e = k + 1
+            for e < n && l[e] >= '0' && l[e] <= '9' {
+                e++
+            }
+            if !rn.mnew.has(v) {
+                rn.mnew.set(v, len(rn.morder))
+                append(mut rn.morder, v)
+            }
+            let nv, _ = rn.mnew.get(v)
+            append(mut out, l[from:k + 1])
+            append(mut out, str(nv))
+            from = e
+            k = e
+            continue
+        }
+        k++
+    }
+    if from == 0 {
+        return l
+    }
+    append(mut out, l[from:n])
+    return out
 }
 
 // unitKey is the group of a function by its name: the runtime and the

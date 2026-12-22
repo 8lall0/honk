@@ -1372,7 +1372,8 @@ each unit carries the metadata it refers to (its own copy of the CU).
 main.hk's clangUnits compiles them with -flto=thin in a pool of
 NumCPU goroutines, biggest first, and links with lld
 (--thinlto-jobs). Needs ld.lld on PATH; macOS (untested LTO linking)
-and programs under 200 functions stay one module. Results: HTTPS
+and programs under 200 functions stayed one module until the build cache
+(2026-12-22: now every program is split, so its runtime unit is reused). Results: HTTPS
 program 28 → 8 s, the compiler 65 → 11 s (after splitting
 check.Gen.builtin, an 11000-line function that alone held the link
 at 20 s: register coalescing and tail merging grow faster than
@@ -1391,6 +1392,43 @@ callee's is never inlined (no remark either: found with lld
 shr51: u128 by value) were 25 calls per field multiplication: 90 -> 54
 us (Go 46); the rest level. Pointers are opaque, so no type needs a
 name; the compiler's IR text grows 19%, its build ~2%.
+
+## Build cache
+
+**Build cache** (2026-12-22, user's request: "preventing honk to rebuild
+std every time"): builds keep compiled code in `~/.cache/honk/build`
+(`HONK_CACHE=dir` elsewhere, `HONK_CACHE=off` none). Two levels:
+- `units/<sha256>.o`: a unit's ThinLTO bitcode, keyed by its IR text, the
+  clang binary (path, size, time) and the target flags (main.hk
+  `unitHash`, `ccStamp`); a hit skips `clang -c`. Written to a temporary
+  name and renamed; kept under 1 GB, entries over a week old dropped
+  (`pruneUnits`; ages count from the write, not the last use: no
+  os.Chtimes).
+- `lto/`: lld's ThinLTO cache (`--thinlto-cache-dir`, pruned by lld: a
+  week, 2 GB), which reuses a unit's optimized code when its bitcode and
+  what it imports are unchanged. A cached link takes ~0.1 s.
+
+For hits, a unit's text must not depend on the rest of the program, so
+`SplitIR` renumbers each unit's private names in the order they appear
+(`unitNames`: the copied constants `@.str.N`/`@.chk.N`/`@const.N` become
+`@.cK`, metadata `!K`), sorts its declarations, names it
+`source_filename` after its first function (ThinLTO identifies private
+symbols by it; clang would take the temporary path), gives the
+program's own code a unit of its own however small, and splits every
+program, not only those over 200 functions (the runtime's unit is then
+reused too). The renumbering also collects each line's references, in
+the same pass. `dbgAttach` reads each instruction line once.
+
+Measured (12 cores; clean / same code again / one-line edit in main):
+hello 1.08 s before → 1.26 / 0.26 / 0.43 (cargo release 0.13 / 0.02 /
+0.10); bench/regex 1.85 → 2.26 / 0.55 / 1.27 (cargo 6.75 / 0.02 / 0.42);
+bench/json → 1.74 / 0.43 / 0.43 (cargo 4.62 / 0.03 / 0.64); bench/web
+7.0 → 8.8 / 1.9 / 1.9; the compiler 19.0 → 19.5 / 3.45 / 4.9. Run time
+unchanged (the Rust scoreboard). A rebuild after an edit is the front end
+(single-threaded: parse + check ~1 s, generate ~1.6 s, split ~0.45 s on
+the compiler), `clang -c` of the changed unit, and lld re-optimizing the
+units that import from it (regex: the engine inlined into main). mold
+instead of lld: same times (the LTO backend dominates; 0.1 s cached).
 
 ## Sanitizers and fuzzing
 

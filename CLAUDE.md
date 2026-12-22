@@ -45,6 +45,7 @@ HONK_STRESS=1 ./honk run tests          # 100 us time slices (monitor ticks as o
 ./honk check -arch arm64 examples/asm   # target for _arm64.hk files and asm registers (default: host)
 ./honk build -o native.exe examples/native   # native executable via LLVM IR + clang
 ./honk build -emit-llvm examples/native       # write the .ll instead
+HONK_CACHE=off ./honk build ...          # no build cache (default ~/.cache/honk/build: compiled units + lld ThinLTO cache)
 ./honk build -g -o app examples/native       # with DWARF debug info, at -O1 (gdb: break main.square)
 ./honk build -g -noopt -o app examples/native  # at -O0: every variable and parameter readable
 ./honk debugscript gdb|lldb    # the debugger scripts (debug/honk-gdb.py, debug/honk_lldb.py)
@@ -437,6 +438,10 @@ private state. The checker never holds the AST: every method takes
     `[]&string` cannot be printed through `fmt.Println` (interface values
     hold no borrows; `str(parts)` works); `&T` of other copy types is not
     read by operators (`==`, `+` on a `&i64`).
+  - Build cache: no-op builds are not detected (cargo returns at once;
+    honk always runs the front end: ~0.25 s hello, ~3.4 s the compiler);
+    entries age from when they were written (no os.Chtimes); macOS links
+    one module (no units, so no cache); the front end is single-threaded.
   - CPU profiler: Linux only; process-wide ITIMER_PROF (a SIGPROF on a
     thread blocked in epoll_wait/poll/nanosleep returns EINTR, which the
     runtime does not retry); frames without DWARF (libc, runtime helpers)

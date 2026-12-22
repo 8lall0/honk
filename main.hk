@@ -3,6 +3,7 @@
 module main
 
 import "check"
+import "crypto/sha256"
 import "os/exec"
 import "flag"
 import "fmt"
@@ -580,29 +581,79 @@ func compileUnits(todo chan i64, results chan bool, cc own string, target own []
     }
 }
 
+// buildCache is where builds keep compiled code between runs:
+// $HONK_CACHE, else ~/.cache/honk/build; "" when HONK_CACHE=off.
+func buildCache() string {
+    let c = os.Getenv("HONK_CACHE")
+    if c == "off" {
+        return ""
+    }
+    if c != "" {
+        return c
+    }
+    let mut home = os.Getenv("HOME")
+    if home == "" {
+        home = os.Getenv("USERPROFILE")
+    }
+    if home == "" {
+        return ""
+    }
+    return home + "/.cache/honk/build"
+}
+
 // clangUnits compiles the units of a split module (check.SplitIR) in
 // parallel, as ThinLTO bitcode, and links them with lld, which optimizes
 // them in parallel too, inlining across them.
 func clangUnits(parts []string, out string, cc string, target []string, linkFlags []string, libs []string) i64 {
     let gp = thread.NewPool(routine.NumCPU())
     let jobs = routine.NumCPU()
+    // a unit whose text was compiled before (same clang, same flags) is
+    // taken from the cache: ~/.cache/honk/build/units/<sha256>.o
+    let mut ucache = ""
+    let mut stamp = ""
+    let cache = buildCache()
+    if cache != "" && os.MkdirAll(cache + "/units") == error.No {
+        ucache = cache + "/units"
+        stamp = ccStamp(cc, target)
+    }
     let mut objs []string
     let mut lls []string
+    let mut cached []string // where a compiled unit goes in the cache ("" when not)
+    let mut todoN = 0
     for i in 0..len(parts) {
         let ll = fmt.Sprintf("%v.honk.%v.ll", out, i)
-        let werr = os.WriteFile(ll, []u8(parts[i]))
-        if werr != error.No {
-            eprintErr(werr)
-            return 1
+        let mut obj = fmt.Sprintf("%v.honk.%v.o", out, i)
+        let mut put = ""
+        let mut hit = false
+        if ucache != "" {
+            let p = ucache + "/" + unitHash(stamp, parts[i]) + ".o"
+            let _, serr = os.Stat(p)
+            if serr == error.No {
+                obj = p
+                hit = true
+            } else {
+                put = p
+            }
+        }
+        if !hit {
+            let werr = os.WriteFile(ll, []u8(parts[i]))
+            if werr != error.No {
+                eprintErr(werr)
+                return 1
+            }
+            todoN++
         }
         append(mut lls, ll)
-        append(mut objs, fmt.Sprintf("%v.honk.%v.o", out, i))
+        append(mut objs, obj)
+        append(mut cached, put)
     }
     // a pool of jobs workers, the biggest units first
     let todo = make(chan i64, len(parts))
     let mut order []i64
     for i in 0..len(parts) {
-        append(mut order, i)
+        if !strings.HasPrefix(objs[i], ucache + "/") || ucache == "" {
+            append(mut order, i)
+        }
     }
     slices.SortFunc(mut order, func(a i64, b i64) i64 {
         return len(parts[b]) - len(parts[a])
@@ -616,9 +667,21 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         gp.Go(compileUnits(todo, results, cc, clone(target), clone(lls), clone(objs)))
     }
     let mut failed = false
-    for _ in 0..len(parts) {
+    for _ in 0..todoN {
         let ok, _ = recv(results)
         failed = failed || !ok
+    }
+    if !failed {
+        let mut kept = false
+        for i in 0..len(parts) {
+            if cached[i] != "" {
+                keepUnit(objs[i], cached[i], out)
+                kept = true
+            }
+        }
+        if kept {
+            pruneUnits(ucache)
+        }
     }
     let mut code = 0
     if !failed {
@@ -626,6 +689,12 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         append(mut args, "-flto=thin")
         append(mut args, "-fuse-ld=lld")
         append(mut args, fmt.Sprintf("-Wl,--thinlto-jobs=%v", jobs))
+        // lld reuses a unit's optimized code when its bitcode and imports are unchanged
+        let cache = buildCache()
+        if cache != "" && os.MkdirAll(cache + "/lto") == error.No {
+            append(mut args, "-Wl,--thinlto-cache-dir=" + cache + "/lto")
+            append(mut args, "-Wl,--thinlto-cache-policy=prune_after=168h:cache_size_bytes=2g")
+        }
         for o in objs {
             append(mut args, o)
         }
@@ -649,10 +718,109 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         code = 1
     }
     for i in 0..len(lls) {
+        if ucache != "" && strings.HasPrefix(objs[i], ucache + "/") {
+            continue // the cache's copy
+        }
         let _ = os.Remove(lls[i])
         let _ = os.Remove(objs[i])
     }
     return code
+}
+
+// ccStamp identifies the compiler and flags a unit is compiled with: the
+// clang binary (path, size, time) and the target flags.
+func ccStamp(cc string, target []string) string {
+    let mut path, lerr = exec.LookPath(cc)
+    if lerr != error.No {
+        path = cc
+    }
+    let mut stamp = path
+    let fi, serr = os.Stat(path)
+    if serr == error.No {
+        stamp += fmt.Sprintf(" %v %v", fi.Size(), fi.ModTime().UnixNano())
+    }
+    for t in target {
+        stamp += "\0" + t
+    }
+    return stamp + "\0-flto=thin -c"
+}
+
+// unitHash is the cache key of a unit's text compiled under stamp.
+func unitHash(stamp string, text string) string {
+    let mut d = sha256.NewDigest()
+    let _, _ = d.Write([]u8(stamp + "\n"))
+    let _, _ = d.Write([]u8(text))
+    let mut b []u8
+    return fmt.Sprintf("%x", d.Sum(b))
+}
+
+// pruneUnits keeps the unit cache under 1 GB and drops entries older than
+// a week (lld prunes its own cache: --thinlto-cache-policy).
+// shortcut: ages count from when an entry was written, not last used (no
+// os.Chtimes to touch hits), so a busy std unit is recompiled once a week.
+func pruneUnits(dir string) {
+    let entries, err = os.ReadDir(dir)
+    if err != error.No {
+        return
+    }
+    let now = time.Now().UnixNano()
+    let week = i64(7 * 24 * 3600) * 1000000000
+    let mut names []string
+    let mut ages []i64
+    let mut sizes []i64
+    let mut total = 0
+    for e in entries {
+        let fi, ierr = e.Info()
+        if ierr != error.No {
+            continue
+        }
+        let at = fi.ModTime().UnixNano()
+        if now - at > week {
+            let _ = os.Remove(dir + "/" + e.Name())
+            continue
+        }
+        append(mut names, e.Name())
+        append(mut ages, at)
+        append(mut sizes, fi.Size())
+        total += fi.Size()
+    }
+    let limit = i64(1) << 30
+    if total <= limit {
+        return
+    }
+    // the oldest first, down to three quarters of the limit
+    let mut order []i64
+    for i in 0..len(names) {
+        append(mut order, i)
+    }
+    slices.SortFunc(mut order, func(a i64, b i64) i64 {
+        return ages[a] - ages[b]
+    })
+    for i in order {
+        if total <= limit / 4 * 3 {
+            break
+        }
+        if os.Remove(dir + "/" + names[i]) == error.No {
+            total -= sizes[i]
+        }
+    }
+}
+
+// keepUnit copies a compiled unit into the cache (a temporary name, then
+// renamed, so that a build running at the same time never sees half a file).
+func keepUnit(obj string, dst string, out string) {
+    let data, rerr = os.ReadFile(obj)
+    if rerr != error.No {
+        return
+    }
+    let tmp = dst + "." + path.Base(out) + ".tmp"
+    if os.WriteFile(tmp, data) != error.No {
+        let _ = os.Remove(tmp)
+        return
+    }
+    if os.Rename(tmp, dst) != error.No {
+        let _ = os.Remove(tmp)
+    }
 }
 
 // run builds the program in dir to a temporary executable and runs it with
