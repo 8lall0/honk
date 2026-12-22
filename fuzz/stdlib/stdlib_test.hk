@@ -46,13 +46,11 @@ func FuzzJSON(f mut testing.F) {
         }
         let m1, err1 = json.MarshalValue(v)
         if err1 != error.No {
-            t.Error("Marshal:", err1)
-            return
+            t.Fatal("Marshal:", err1)
         }
         let v2, err2 = json.Parse(m1)
         if err2 != error.No {
-            t.Error("Marshal's output does not parse:", err2, m1)
-            return
+            t.Fatal("Marshal's output does not parse:", err2, m1)
         }
         let m2, _ = json.MarshalValue(v2)
         if m1 != m2 {
@@ -83,8 +81,7 @@ func FuzzURL(f mut testing.F) {
         }
         let u2, err2 = url.Parse(s1)
         if err2 != error.No {
-            t.Error("String's output does not parse:", s1, err2)
-            return
+            t.Fatal("String's output does not parse:", s1, err2)
         }
         let s2 = u2.String()
         if s1 != s2 {
@@ -119,8 +116,7 @@ func FuzzQuery(f mut testing.F) {
         let e1 = v.Encode()
         let v2, err2 = url.ParseQuery(e1)
         if err2 != error.No {
-            t.Error("Encode's output does not parse:", e1, err2)
-            return
+            t.Fatal("Encode's output does not parse:", e1, err2)
         }
         let e2 = v2.Encode()
         if e1 != e2 {
@@ -167,14 +163,12 @@ func FuzzJSONStruct(f mut testing.F) {
         }
         let m1, err1 = json.Marshal(d)
         if err1 != error.No {
-            t.Error("Marshal after Unmarshal:", err1)
-            return
+            t.Fatal("Marshal after Unmarshal:", err1)
         }
         let mut d2 fzDoc
         let err2 = json.Unmarshal(m1, mut d2)
         if err2 != error.No {
-            t.Error("Unmarshal of Marshal's output:", err2)
-            return
+            t.Fatal("Unmarshal of Marshal's output:", err2)
         }
         let m2, _ = json.Marshal(d2)
         if !bytes.Equal(m1, m2) {
@@ -264,8 +258,7 @@ func FuzzXML(f mut testing.F) {
         let mut doc2 fzXDoc
         let err2 = xml.Unmarshal(m1, mut doc2)
         if err2 != error.No {
-            t.Error("Unmarshal of Marshal's output:", err2)
-            return
+            t.Fatal("Unmarshal of Marshal's output:", err2)
         }
         let m2, _ = xml.Marshal(doc2)
         if !bytes.Equal(m1, m2) {
@@ -375,8 +368,7 @@ func FuzzPEM(f mut testing.F) {
         let enc = pem.EncodeToMemory(b)
         let b2, _rest2, ok2 = pem.Decode(enc)
         if !ok2 {
-            t.Error("EncodeToMemory's output does not decode")
-            return
+            t.Fatal("EncodeToMemory's output does not decode")
         }
         if b2.Type != b.Type || !same(b2.Bytes, b.Bytes) {
             t.Error("round trip changed the block")
@@ -564,8 +556,7 @@ func FuzzTLSServerHello(f mut testing.F) {
     f.Fuzz(func(t mut testing.T, data []u8) {
         let mut q, err = tls.NewQUICClient(tls.Config{ ServerName: "example.com", NextProtos: []string{"h3"} }, []u8{})
         if err != error.No {
-            t.Error(err)
-            return
+            t.Fatal(err)
         }
         let _out = q.Out(tls.QUICInitial)
         let _e1 = q.Feed(tls.QUICInitial, data)
@@ -657,15 +648,13 @@ func FuzzGob(f mut testing.F) {
         }
         let m1, err1 = fzGobEncode(v)
         if err1 != error.No {
-            t.Error("Encode of a decoded value:", err1)
-            return
+            t.Fatal("Encode of a decoded value:", err1)
         }
         let mut d3 = fzGobDecoder(m1)
         let mut v2 fzG
         let err2 = d3.Decode(mut v2)
         if err2 != error.No {
-            t.Error("Decode of Encode's output:", err2, hex.EncodeToString(m1))
-            return
+            t.Fatal("Decode of Encode's output:", err2, hex.EncodeToString(m1))
         }
         let m2, _ = fzGobEncode(v2)
         if !bytes.Equal(m1, m2) {

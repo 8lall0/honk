@@ -26,12 +26,10 @@ func TestMulAsm(t mut testing.T) {
         let a = xs[i]
         let b = xs[(i * 7 + 3) % len(xs)]
         if mul(a, b) != mulGeneric(a, b) {
-            t.Errorf("mul %v %v: %v, want %v", a, b, mul(a, b), mulGeneric(a, b))
-            return
+            t.Fatalf("mul %v %v: %v, want %v", a, b, mul(a, b), mulGeneric(a, b))
         }
         if square(a) != squareGeneric(a) {
-            t.Errorf("square %v: %v, want %v", a, square(a), squareGeneric(a))
-            return
+            t.Fatalf("square %v: %v, want %v", a, square(a), squareGeneric(a))
         }
     }
 }
@@ -43,8 +41,7 @@ func TestRFC7748(t mut testing.T) {
     let r = ScalarMult(sc, u)
     let got = hex.EncodeToString(r[0:32])
     if got != "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552" {
-        t.Errorf("vector: %v", got)
-        return
+        t.Fatalf("vector: %v", got)
     }
     let mut k = Basepoint()
     let mut uu = Basepoint()
@@ -53,12 +50,10 @@ func TestRFC7748(t mut testing.T) {
         uu = k
         k = next
         if i == 0 && hex.EncodeToString(k[0:32]) != "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079" {
-            t.Errorf("1 iteration: %v", hex.EncodeToString(k[0:32]))
-            return
+            t.Fatalf("1 iteration: %v", hex.EncodeToString(k[0:32]))
         }
     }
     if hex.EncodeToString(k[0:32]) != "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51" {
-        t.Errorf("1000 iterations: %v", hex.EncodeToString(k[0:32]))
-        return
+        t.Fatalf("1000 iterations: %v", hex.EncodeToString(k[0:32]))
     }
 }

@@ -41,17 +41,14 @@ func TestP256MulAsm(t mut testing.T) {
         let a = xs[i]
         let b = xs[(i * 7 + 3) % len(xs)]
         if p256Mul(a, b) != p256MulGo(a, b) {
-            t.Errorf("p256Mul(%v, %v) = %v, want %v", a.l, b.l, p256Mul(a, b).l, p256MulGo(a, b).l)
-            return
+            t.Fatalf("p256Mul(%v, %v) = %v, want %v", a.l, b.l, p256Mul(a, b).l, p256MulGo(a, b).l)
         }
         if p256Sqr(a) != p256MulGo(a, a) {
-            t.Errorf("p256Sqr(%v) = %v, want %v", a.l, p256Sqr(a).l, p256MulGo(a, a).l)
-            return
+            t.Fatalf("p256Sqr(%v) = %v, want %v", a.l, p256Sqr(a).l, p256MulGo(a, a).l)
         }
         for c in []Elem{b, a, pm1, xs[0]} {
             if p256Add(a, c) != p256AddGo(a, c) || p256Sub(a, c) != p256SubGo(a, c) {
-                t.Errorf("p256Add/Sub(%v, %v) differ from the Honk code", a.l, c.l)
-                return
+                t.Fatalf("p256Add/Sub(%v, %v) differ from the Honk code", a.l, c.l)
             }
         }
     }
@@ -91,8 +88,7 @@ func TestMont4(t mut testing.T) {
         let a = xs[i]
         let b = xs[(i * 5 + 1) % len(xs)]
         if mont4(f, a, b) != mulN[4](f, a, b) {
-            t.Errorf("mont4(%v, %v) = %v, want %v", a.l, b.l, mont4(f, a, b).l, mulN[4](f, a, b).l)
-            return
+            t.Fatalf("mont4(%v, %v) = %v, want %v", a.l, b.l, mont4(f, a, b).l, mulN[4](f, a, b).l)
         }
     }
 }
@@ -105,8 +101,7 @@ func TestSqrInvert(t mut testing.T) {
     x.l[0] ^= 0x1234567
     for _ in 0..500 {
         if mont4Sqr(f, x) != mulN[4](f, x, x) {
-            t.Errorf("mont4Sqr(%v) = %v, want %v", x.l, mont4Sqr(f, x).l, mulN[4](f, x, x).l)
-            return
+            t.Fatalf("mont4Sqr(%v) = %v, want %v", x.l, mont4Sqr(f, x).l, mulN[4](f, x, x).l)
         }
         x = mulN[4](f, x, f.rr)
     }
@@ -116,8 +111,7 @@ func TestSqrInvert(t mut testing.T) {
         y.l[1] ^= 0xdeadbeef
         for _ in 0..20 {
             if g.Mul(y, g.Invert(y)) != g.one {
-                t.Errorf("%v·%v⁻¹ is not 1", y.l, y.l)
-                return
+                t.Fatalf("%v·%v⁻¹ is not 1", y.l, y.l)
             }
             y = g.Add(g.Square(y), g.one)
         }
@@ -136,8 +130,7 @@ func TestP256Invert(t mut testing.T) {
     y = f.one
     for _ in 0..300 {
         if p256Invert(y) != windowInvert(g, y) {
-            t.Errorf("p256Invert(%v) differs from the window", y.l)
-            return
+            t.Fatalf("p256Invert(%v) differs from the window", y.l)
         }
         y = f.Add(f.Square(y), f.one)
     }
@@ -153,8 +146,7 @@ func TestP256OrdInvert(t mut testing.T) {
     y = f.one
     for _ in 0..300 {
         if p256OrdInvert(f, y) != windowInvert(f, y) {
-            t.Errorf("p256OrdInvert(%v) differs from the window", y.l)
-            return
+            t.Fatalf("p256OrdInvert(%v) differs from the window", y.l)
         }
         y = f.Add(f.Square(y), f.one)
     }
@@ -195,8 +187,7 @@ func TestP256BaseMult(t mut testing.T) {
             }
             let got, gy, gok = c.Affine(p256BaseMult(c.f, k, avx2))
             if gok != wok || (wok && (got != want || gy != wy)) {
-                t.Errorf("k %v (avx2 %v): got %v, want %v", k, avx2, got.l, want.l)
-                return
+                t.Fatalf("k %v (avx2 %v): got %v, want %v", k, avx2, got.l, want.l)
             }
         }
     }
@@ -214,8 +205,7 @@ func TestP256Double(t mut testing.T) {
         let want = jacDouble(c.f, p)
         let got = pf.Double(p)
         if got != want {
-            t.Errorf("doubling %v: got %v, want %v", i, got.x.l, want.x.l)
-            return
+            t.Fatalf("doubling %v: got %v, want %v", i, got.x.l, want.x.l)
         }
         p = want
         if i % 7 == 3 {
@@ -252,8 +242,7 @@ func TestP256AddAsm(t mut testing.T) {
         let pairs = [][2]jac{[2]jac{a, b}, [2]jac{a, a}, [2]jac{a, na}, [2]jac{inf, b}, [2]jac{a, inf}}
         for pr in pairs {
             if !sameJac(f, pf.JacAdd(pr[0], pr[1]), jacAdd(f, pr[0], pr[1])) {
-                t.Errorf("JacAdd differs on pair %v", i)
-                return
+                t.Fatalf("JacAdd differs on pair %v", i)
             }
         }
         // b in affine form, and a + a, a - a in affine form
@@ -263,8 +252,7 @@ func TestP256AddAsm(t mut testing.T) {
         for q in cases {
             for base in []jac{a, inf} {
                 if !sameJac(f, pf.JacAddAffine(base, q[0], q[1]), jacAddAffine(f, base, q[0], q[1])) {
-                    t.Errorf("JacAddAffine differs on %v", i)
-                    return
+                    t.Fatalf("JacAddAffine differs on %v", i)
                 }
             }
         }
@@ -311,13 +299,11 @@ func TestCheckPublic(t mut testing.T) {
             let r = ord.FromBytesReduce(c.Field().Bytes(x))
             let rb = ord.Bytes(r)
             if !c.CheckPublic(u1, q, u2, rb) {
-                t.Errorf("%v case %v: the right r refused", c.Name(), i)
-                return
+                t.Fatalf("%v case %v: the right r refused", c.Name(), i)
             }
             let bad = ord.Bytes(ord.Add(r, ord.One()))
             if c.CheckPublic(u1, q, u2, bad) {
-                t.Errorf("%v case %v: r + 1 accepted", c.Name(), i)
-                return
+                t.Fatalf("%v case %v: r + 1 accepted", c.Name(), i)
             }
         }
     }

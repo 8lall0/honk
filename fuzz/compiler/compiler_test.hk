@@ -43,8 +43,7 @@ func FuzzFormat(f mut testing.F) {
         }
         let out2, d2, ok2 = syntax.Format(out)
         if !ok2 {
-            t.Error("formatted output does not format:", d2.Msg)
-            return
+            t.Fatal("formatted output does not format:", d2.Msg)
         }
         if out2 != out {
             t.Error("Format is not idempotent")
@@ -65,8 +64,7 @@ func FuzzCheck(f mut testing.F) {
     f.Fuzz(func(t mut testing.T, data []u8) {
         let ferr = os.WriteFile(dir + "/main.hk", data)
         if ferr != error.No {
-            t.Error(ferr)
-            return
+            t.Fatal(ferr)
         }
         let p, errs = load.Load(dir, "amd64")
         if len(errs) > 0 {

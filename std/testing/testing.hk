@@ -1,9 +1,11 @@
 // Package testing runs the tests of honk test, like Go's testing: a test
 // is a function func TestXxx(t mut testing.T) in a _test.hk file of the
-// module, and fails when it calls t.Error or t.Errorf (or t.Fail). A test
-// may also return error: any but error.No fails it, so ?err works in tests.
-// There is no t.Fatal (nothing can stop a function from outside it):
-// return after an error the rest cannot survive.
+// module, and fails when it calls t.Error or t.Errorf (or t.Fail); t.Fatal
+// and t.Fatalf (t.FailNow) also stop it, and t.Skip (t.SkipNow) stops it
+// skipped. A test may also return error: any but error.No fails it, so
+// ?err works in tests. Each test runs on a goroutine of its own (a pool
+// of the runner's): stopping it unwinds only that goroutine, running its
+// drops, and a panic in a test fails that test, the others still run.
 //
 // A fuzz test is func FuzzXxx(f mut testing.F): it adds seed inputs with
 // f.Add and gives f.Fuzz a target, func(t mut testing.T, data []u8), that
@@ -26,6 +28,7 @@ import "os"
 import "sort"
 import "strconv"
 import "strings"
+import "thread"
 import "time"
 
 // T is one running test: whether it failed, and what it logged.
@@ -39,6 +42,84 @@ struct T {
     cleanups []func() // Cleanup's, run last first
     temps    i64      // TempDir's count
 }
+
+// running is a test on its goroutine: its drop hands the T back, when the
+// test returns or when FailNow, SkipNow or a panic unwinds it.
+struct running {
+    t    T
+    done chan T
+}
+
+func (r mut running) drop() {
+    let msg = panic_msg()
+    if msg != "" {
+        r.t.failed = true
+        r.t.log("panic: " + msg)
+    }
+    send(r.done, take(mut r.t))
+}
+
+func runPlain(f own func(mut T), r own running) {
+    f(mut r.t)
+}
+
+func runErr(f own func(mut T) error, r own running) {
+    let err = f(mut r.t)
+    if err != error.No {
+        r.t.failed = true
+        r.t.log(fmt.Sprint(err))
+    }
+}
+
+func runFuzzF(f own func(mut F), fz own F, done chan F) {
+    let mut h = fuzzRunning{ f: fz, done: done }
+    f(mut h.f)
+}
+
+// fuzzRunning is running for a fuzz test's F.
+struct fuzzRunning {
+    f    F
+    done chan F
+}
+
+func (r mut fuzzRunning) drop() {
+    let msg = panic_msg()
+    if msg != "" {
+        r.f.t.failed = true
+        r.f.t.log("panic: " + msg)
+    }
+    send(r.done, take(mut r.f))
+}
+
+// call runs f(mut t) on this goroutine; when FailNow, SkipNow or a panic
+// stops it, only f's frames unwind (a panic fails t).
+func (t mut T) call(f func(mut T)) {
+    if call_stop(f, mut t) {
+        t.caught()
+    }
+}
+
+func (t mut T) caught() {
+    let msg = panic_msg()
+    if msg != "" {
+        t.failed = true
+        t.log("panic: " + msg)
+    }
+}
+
+// call_stop calls f(mut t): true if a goexit or a panic stopped it (its
+// frames unwound back to here; the goroutine goes on).
+func call_stop(f func(mut T), t mut T) bool
+
+func call_stop_input(f func(mut T, []u8), t mut T, data []u8) bool
+
+// goexit stops the running goroutine: it is marked, and the stop check
+// after this call unwinds it (its drops run), printing nothing. False on
+// main or a thread, which cannot stop alone.
+func goexit() bool
+
+// panic_msg is the message of the panic unwinding this goroutine, "" if none.
+func panic_msg() string
 
 // result is a finished (sub)test, for the report.
 struct result {
@@ -58,7 +139,7 @@ func (t mut T) Run(name string, f func(mut T)) bool {
     fmt.Println("=== RUN   " + full)
     let mut st = T{ name: full, verbose: t.verbose }
     let begin = time.Now()
-    f(mut st)
+    st.call(f)
     st.runCleanups()
     if st.failed {
         t.failed = true
@@ -132,6 +213,51 @@ func (t T) Name() string {
     return t.name
 }
 
+// FailNow marks the test failed and stops it (its goroutine unwinds,
+// running its drops; Cleanup functions still run).
+func (t mut T) FailNow() {
+    t.failed = true
+    t.stop()
+}
+
+// Fatal is Log then FailNow.
+func (t mut T) Fatal(args ...any) {
+    t.log(fmt.Sprintln(args...))
+    t.FailNow()
+}
+
+// Fatalf is Logf then FailNow.
+func (t mut T) Fatalf(tmpl string, args ...any) {
+    t.log(fmt.Sprintf(tmpl, args...))
+    t.FailNow()
+}
+
+// SkipNow marks the test skipped (unless it failed) and stops it.
+func (t mut T) SkipNow() {
+    t.skipped = true
+    t.stop()
+}
+
+// Skipf is Logf then SkipNow.
+func (t mut T) Skipf(tmpl string, args ...any) {
+    t.log(fmt.Sprintf(tmpl, args...))
+    t.SkipNow()
+}
+
+// stop unwinds the test's goroutine. A test called outside a runner's
+// goroutine (a fuzz input under libFuzzer, a benchmark) cannot stop alone:
+// it panics with what the test logged, which fails it there.
+func (t T) stop() {
+    if goexit() {
+        return
+    }
+    let mut msg = t.name + " stopped"
+    if len(t.lines) > 0 {
+        msg += ": " + t.lines[len(t.lines) - 1]
+    }
+    panic(msg)
+}
+
 // Fail marks the test failed and lets it go on.
 func (t mut T) Fail() {
     t.failed = true
@@ -164,11 +290,10 @@ func (t mut T) Logf(tmpl string, args ...any) {
     t.log(fmt.Sprintf(tmpl, args...))
 }
 
-// Skip logs its arguments and marks the test skipped (unless it fails);
-// the test goes on, so return after it.
+// Skip is Log then SkipNow.
 func (t mut T) Skip(args ...any) {
-    t.skipped = true
     t.log(fmt.Sprintln(args...))
+    t.SkipNow()
 }
 
 // Skipped reports whether Skip was called.
@@ -195,14 +320,15 @@ struct M {
     verbose   bool
     failed    i64
     ran       i64
-    fuzz      string // -test.fuzz=FuzzXxx: fuzz that test only
-    fuzzCache string // -test.fuzzcache=dir: where libFuzzer's corpus is
+    fuzz      string      // -test.fuzz=FuzzXxx: fuzz that test only
+    fuzzCache string      // -test.fuzzcache=dir: where libFuzzer's corpus is
+    pool      thread.Pool // the tests' goroutines
 }
 
 // NewM reads the options. When fuzzing, libFuzzer reads the same
 // arguments: options it does not know are single -name=value words.
 func NewM() M {
-    let mut m = M{ benchtime: time.Second, count: 1 }
+    let mut m = M{ benchtime: time.Second, count: 1, pool: thread.NewPool(1) }
     let args = os.Args()
     for let mut i = 1; i < len(args); i++ {
         if args[i] == "-test.v" {
@@ -240,42 +366,51 @@ func NewM() M {
 }
 
 // Run runs test f.
-func (m mut M) Run(name string, f func(mut T)) {
+func (m mut M) Run(name string, f own func(mut T)) {
     if m.fuzz != "" || !strings.Contains(name, m.run) {
         return
     }
-    let mut t = m.start(name)
+    let t = m.start(name)
+    let done = make(chan T, 1)
     let begin = time.Now()
-    f(mut t)
-    m.finish(mut t, time.Since(begin))
+    m.pool.Go(runPlain(f, running{ t: t, done: done }))
+    let mut got, _ = recv(done)
+    m.finish(mut got, time.Since(begin))
 }
 
 // RunErr runs test f, which fails if it returns an error.
-func (m mut M) RunErr(name string, f func(mut T) error) {
+func (m mut M) RunErr(name string, f own func(mut T) error) {
     if m.fuzz != "" || !strings.Contains(name, m.run) {
         return
     }
-    let mut t = m.start(name)
+    let t = m.start(name)
+    let done = make(chan T, 1)
     let begin = time.Now()
-    let err = f(mut t)
-    if err != error.No {
-        t.failed = true
-        t.log(fmt.Sprint(err))
-    }
-    m.finish(mut t, time.Since(begin))
+    m.pool.Go(runErr(f, running{ t: t, done: done }))
+    let mut got, _ = recv(done)
+    m.finish(mut got, time.Since(begin))
 }
 
 // Fuzz runs fuzz test f: its seeds and saved inputs, or libFuzzer's
 // inputs when it is the test -test.fuzz names.
-func (m mut M) Fuzz(name string, f func(mut F)) {
+func (m mut M) Fuzz(name string, f own func(mut F)) {
     if m.fuzz != "" && m.fuzz != name || m.fuzz == "" && !strings.Contains(name, m.run) {
         return
     }
     let t = m.start(name)
-    let mut fz = F{ t: t, fuzzing: m.fuzz == name, cache: m.fuzzCache }
+    let fz = F{ t: t, fuzzing: m.fuzz == name, cache: m.fuzzCache }
+    let done = make(chan F, 1)
     let begin = time.Now()
-    f(mut fz)
-    m.finish(mut fz.t, time.Since(begin))
+    if fz.fuzzing {
+        // libFuzzer's driver runs on main
+        let mut f2 = fz
+        f(mut f2)
+        m.finish(mut f2.t, time.Since(begin))
+        return
+    }
+    m.pool.Go(runFuzzF(f, fz, done))
+    let mut got, _ = recv(done)
+    m.finish(mut got.t, time.Since(begin))
 }
 
 // B is a running benchmark: N is how many times to run its loop. Its T
@@ -496,7 +631,9 @@ func (f mut F) Fuzz(target own func(mut T, []u8)) {
 // the input's label.
 func runInput(outer mut T, target func(mut T, []u8), data []u8, label string) {
     let mut t = T{ name: outer.name + "/" + label }
-    target(mut t, data)
+    if call_stop_input(target, mut t, data) {
+        t.caught()
+    }
     if t.failed {
         outer.failed = true
         outer.log("input " + label + " failed:")

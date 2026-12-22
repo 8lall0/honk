@@ -7068,6 +7068,7 @@ declare void @WakeConditionVariable(ptr)
 declare void @WakeAllConditionVariable(ptr)
 declare ptr @CreateThread(ptr, i64, ptr, ptr, i32, ptr)
 declare i32 @CloseHandle(ptr)
+declare ptr @CreateFileW(ptr, i32, i32, ptr, i32, i32, ptr)
 declare i32 @SwitchToThread()
 declare i32 @GetActiveProcessorCount(i16)
 
@@ -7645,13 +7646,13 @@ func execWindowsIR() string {
 declare i32 @MultiByteToWideChar(i32, i32, ptr, i32, ptr, i32)
 declare i32 @CreatePipe(ptr, ptr, ptr, i32)
 declare i32 @SetHandleInformation(ptr, i32, i32)
-declare ptr @CreateFileW(ptr, i32, i32, ptr, i32, i32, ptr)
 declare i32 @DuplicateHandle(ptr, ptr, ptr, ptr, i32, i32, i32)
 declare ptr @GetCurrentProcess()
 declare i64 @_get_osfhandle(i32)
 declare i32 @CreateProcessW(ptr, ptr, ptr, ptr, i32, i32, ptr, ptr, ptr, ptr)
 declare i32 @WaitForSingleObject(ptr, i32)
 declare i32 @GetExitCodeProcess(ptr, ptr)
+declare i32 @TerminateProcess(ptr, i32)
 declare i32 @GetLastError()
 declare i32 @ReadFile(ptr, ptr, i32, ptr, ptr)
 declare i32 @WriteFile(ptr, ptr, i32, ptr, ptr)
@@ -7899,15 +7900,15 @@ done:
   ret ptr %w
 }
 
-define private { i64, %slice, %slice, %err } @honk_exec_run(ptr %pathp, ptr %cmdp, ptr %argsp, ptr %dirp, ptr %envp, i1 %inherit, ptr %fdsp, ptr %inputp, i64 %notexist, i64 %perm) {
+; honk_exec_spawn starts the command: (process handle, pid, the parent's
+; pipe handles or -1, error)
+define private { i64, i64, i64, i64, i64, %err } @honk_exec_spawn(ptr %pathp, ptr %cmdp, ptr %argsp, ptr %dirp, ptr %envp, i1 %inherit, ptr %fdsp, i64 %notexist, i64 %perm) {
 entry:
   %sa = alloca { i32, ptr, i32 }
   %si = alloca [104 x i8]
   %pi = alloca { ptr, ptr, i32, i32 }
   %child = alloca [3 x ptr]
   %parent = alloca [3 x ptr]
-  %jobs = alloca [3 x %pjob]
-  %code = alloca i32
   store { i32, ptr, i32 } { i32 24, ptr null, i32 1 }, ptr %sa
   call void @llvm.memset.p0.i64(ptr %si, i8 0, i64 104, i1 false)
   store i32 104, ptr %si
@@ -7915,7 +7916,6 @@ entry:
   store i32 256, ptr %flagsp
   store [3 x ptr] zeroinitializer, ptr %child
   store [3 x ptr] zeroinitializer, ptr %parent
-  store [3 x %pjob] zeroinitializer, ptr %jobs
   store { ptr, ptr, i32, i32 } zeroinitializer, ptr %pi
   %path = load %str, ptr %pathp
   %wpath = call ptr @honk_wide_str(%str %path)
@@ -8015,19 +8015,51 @@ eother:
 report:
   %errno = phi i32 [ 2, %enoent ], [ 13, %eacces ], [ 22, %eother ]
   %fr = call { i64, %slice, %slice, %err } @honk_exec_fail(%str %path, i32 %errno, i64 %notexist, i64 %perm)
-  ret { i64, %slice, %slice, %err } %fr
+  %fe = extractvalue { i64, %slice, %slice, %err } %fr, 3
+  %fx = insertvalue { i64, i64, i64, i64, i64, %err } { i64 -1, i64 -1, i64 -1, i64 -1, i64 -1, %err zeroinitializer }, %err %fe, 5
+  ret { i64, i64, i64, i64, i64, %err } %fx
 run:
   %thp = getelementptr { ptr, ptr, i32, i32 }, ptr %pi, i32 0, i32 1
   %th = load ptr, ptr %thp
   %tc = call i32 @CloseHandle(ptr %th)
+  %hp = load ptr, ptr %pi
+  %h64 = ptrtoint ptr %hp to i64
+  %idp = getelementptr { ptr, ptr, i32, i32 }, ptr %pi, i32 0, i32 2
+  %id = load i32, ptr %idp
+  %id64 = zext i32 %id to i64
+  %p0 = load ptr, ptr %q0
+  %p0i = call i64 @honk_handle_or_none(ptr %p0)
+  %p1 = load ptr, ptr %q1
+  %p1i = call i64 @honk_handle_or_none(ptr %p1)
+  %p2 = load ptr, ptr %q2
+  %p2i = call i64 @honk_handle_or_none(ptr %p2)
+  %s0 = insertvalue { i64, i64, i64, i64, i64, %err } zeroinitializer, i64 %h64, 0
+  %s1 = insertvalue { i64, i64, i64, i64, i64, %err } %s0, i64 %id64, 1
+  %s2 = insertvalue { i64, i64, i64, i64, i64, %err } %s1, i64 %p0i, 2
+  %s3 = insertvalue { i64, i64, i64, i64, i64, %err } %s2, i64 %p1i, 3
+  %s4 = insertvalue { i64, i64, i64, i64, i64, %err } %s3, i64 %p2i, 4
+  ret { i64, i64, i64, i64, i64, %err } %s4
+}
+
+define private i64 @honk_handle_or_none(ptr %h) {
+  %none = icmp eq ptr %h, null
+  %i = ptrtoint ptr %h to i64
+  %r = select i1 %none, i64 -1, i64 %i
+  ret i64 %r
+}
+
+; honk_exec_wait feeds the input, drains the outputs and waits for the
+; process to exit; its handle stays open until reap
+define private { %slice, %slice } @honk_exec_wait(i64 %h, i64 %p0i, i64 %p1i, i64 %p2i, ptr %inputp) {
+entry:
+  %jobs = alloca [3 x %pjob]
+  store [3 x %pjob] zeroinitializer, ptr %jobs
   %j0 = getelementptr [3 x %pjob], ptr %jobs, i32 0, i32 0
   %j1 = getelementptr [3 x %pjob], ptr %jobs, i32 0, i32 1
   %j2 = getelementptr [3 x %pjob], ptr %jobs, i32 0, i32 2
-  %p0 = load ptr, ptr %q0
-  %has0 = icmp ne ptr %p0, null
+  %has0 = icmp ne i64 %p0i, -1
   br i1 %has0, label %feed, label %r1
 feed:
-  %p0i = ptrtoint ptr %p0 to i64
   store i64 %p0i, ptr %j0
   %input = load %slice, ptr %inputp
   %jd0 = getelementptr %pjob, ptr %j0, i32 0, i32 1
@@ -8035,20 +8067,16 @@ feed:
   call void @honk_job_start(ptr %j0, ptr @honk_job_write)
   br label %r1
 r1:
-  %p1 = load ptr, ptr %q1
-  %has1 = icmp ne ptr %p1, null
+  %has1 = icmp ne i64 %p1i, -1
   br i1 %has1, label %drain1, label %r2
 drain1:
-  %p1i = ptrtoint ptr %p1 to i64
   store i64 %p1i, ptr %j1
   call void @honk_job_start(ptr %j1, ptr @honk_job_read)
   br label %r2
 r2:
-  %p2 = load ptr, ptr %q2
-  %has2 = icmp ne ptr %p2, null
+  %has2 = icmp ne i64 %p2i, -1
   br i1 %has2, label %drain2, label %wait
 drain2:
-  %p2i = ptrtoint ptr %p2 to i64
   store i64 %p2i, ptr %j2
   call void @honk_job_start(ptr %j2, ptr @honk_job_read)
   br label %wait
@@ -8056,20 +8084,44 @@ wait:
   call void @honk_job_wait(ptr %j0)
   call void @honk_job_wait(ptr %j1)
   call void @honk_job_wait(ptr %j2)
-  %hp = load ptr, ptr %pi
+  %hp = inttoptr i64 %h to ptr
   %wr = call i32 @WaitForSingleObject(ptr %hp, i32 -1)
-  %gr = call i32 @GetExitCodeProcess(ptr %hp, ptr %code)
-  %hc = call i32 @CloseHandle(ptr %hp)
-  %c = load i32, ptr %code
-  %status = zext i32 %c to i64
   %jd1 = getelementptr %pjob, ptr %j1, i32 0, i32 1
   %out = load %slice, ptr %jd1
   %jd2 = getelementptr %pjob, ptr %j2, i32 0, i32 1
   %errout = load %slice, ptr %jd2
-  %res0 = insertvalue { i64, %slice, %slice, %err } zeroinitializer, i64 %status, 0
-  %res1 = insertvalue { i64, %slice, %slice, %err } %res0, %slice %out, 1
-  %res2 = insertvalue { i64, %slice, %slice, %err } %res1, %slice %errout, 2
-  ret { i64, %slice, %slice, %err } %res2
+  %o0 = insertvalue { %slice, %slice } zeroinitializer, %slice %out, 0
+  %o1 = insertvalue { %slice, %slice } %o0, %slice %errout, 1
+  ret { %slice, %slice } %o1
+}
+
+; honk_exec_reap is the exited process's exit code; its handle is closed
+define private i64 @honk_exec_reap(i64 %h) {
+entry:
+  %code = alloca i32
+  store i32 0, ptr %code
+  %hp = inttoptr i64 %h to ptr
+  %gr = call i32 @GetExitCodeProcess(ptr %hp, ptr %code)
+  %hc = call i32 @CloseHandle(ptr %hp)
+  %c = load i32, ptr %code
+  %status = zext i32 %c to i64
+  ret i64 %status
+}
+
+; honk_exec_kill terminates the process (Windows has no other signal it
+; can send): 0 or an errno-like code
+define private i64 @honk_exec_kill(i64 %h, i64 %sig) {
+entry:
+  %hp = inttoptr i64 %h to ptr
+  %r = call i32 @TerminateProcess(ptr %hp, i32 1)
+  %bad = icmp eq i32 %r, 0
+  br i1 %bad, label %err, label %ok
+ok:
+  ret i64 0
+err:
+  %e = call i32 @GetLastError()
+  %e64 = zext i32 %e to i64
+  ret i64 %e64
 }
 `
 }
@@ -8086,6 +8138,8 @@ declare i32 @posix_spawn_file_actions_addchdir_np(ptr, ptr)
 declare i32 @pipe(ptr)
 declare i32 @fcntl(i32, i32, ...)
 declare i32 @waitpid(i32, ptr, i32)
+declare i32 @waitid(i32, i32, ptr, i32)
+declare i32 @kill(i32, i32)
 declare i32 @access(ptr, i32)
 declare ptr @opendir(ptr)
 declare i32 @closedir(ptr)
@@ -8317,14 +8371,13 @@ done:
   ret void
 }
 
-define private { i64, %slice, %slice, %err } @honk_exec_run(ptr %pathp, ptr %cmdp, ptr %argsp, ptr %dirp, ptr %envp, i1 %inherit, ptr %fdsp, ptr %inputp, i64 %notexist, i64 %perm) {
+; honk_exec_spawn starts the command: (process, pid, the parent's ends of
+; the stdin/stdout/stderr pipes or -1, error)
+define private { i64, i64, i64, i64, i64, %err } @honk_exec_spawn(ptr %pathp, ptr %cmdp, ptr %argsp, ptr %dirp, ptr %envp, i1 %inherit, ptr %fdsp, i64 %notexist, i64 %perm) {
 entry:
   %fa = alloca [32 x i64]
   %ends = alloca [3 x [2 x i32]]
-  %jobs = alloca [3 x %pjob]
   %pid = alloca i32
-  %ws = alloca i32
-  store [3 x %pjob] zeroinitializer, ptr %jobs
   %path = load %str, ptr %pathp
   %cpath = call ptr @honk_cstr(%str %path)
   %argv = call ptr @honk_cstr_array(ptr %argsp)
@@ -8397,16 +8450,40 @@ fail:
   call void @honk_close_fd_if(ptr %q1)
   call void @honk_close_fd_if(ptr %q2)
   %fr = call { i64, %slice, %slice, %err } @honk_exec_fail(%str %path, i32 %rc, i64 %notexist, i64 %perm)
-  ret { i64, %slice, %slice, %err } %fr
+  %fe = extractvalue { i64, %slice, %slice, %err } %fr, 3
+  %fx = insertvalue { i64, i64, i64, i64, i64, %err } { i64 -1, i64 -1, i64 -1, i64 -1, i64 -1, %err zeroinitializer }, %err %fe, 5
+  ret { i64, i64, i64, i64, i64, %err } %fx
 run:
+  %pidv = load i32, ptr %pid
+  %pid64 = sext i32 %pidv to i64
+  %p0 = load i32, ptr %q0
+  %p0i = sext i32 %p0 to i64
+  %p1 = load i32, ptr %q1
+  %p1i = sext i32 %p1 to i64
+  %p2 = load i32, ptr %q2
+  %p2i = sext i32 %p2 to i64
+  %s0 = insertvalue { i64, i64, i64, i64, i64, %err } zeroinitializer, i64 %pid64, 0
+  %s1 = insertvalue { i64, i64, i64, i64, i64, %err } %s0, i64 %pid64, 1
+  %s2 = insertvalue { i64, i64, i64, i64, i64, %err } %s1, i64 %p0i, 2
+  %s3 = insertvalue { i64, i64, i64, i64, i64, %err } %s2, i64 %p1i, 3
+  %s4 = insertvalue { i64, i64, i64, i64, i64, %err } %s3, i64 %p2i, 4
+  ret { i64, i64, i64, i64, i64, %err } %s4
+}
+
+; honk_exec_wait feeds the input, drains the outputs and waits for the
+; process to exit, without reaping it (waitid WNOWAIT): until reap the pid
+; is not reused, so a kill cannot reach another process
+define private { %slice, %slice } @honk_exec_wait(i64 %pid, i64 %p0i, i64 %p1i, i64 %p2i, ptr %inputp) {
+entry:
+  %jobs = alloca [3 x %pjob]
+  %info = alloca [128 x i8]
+  store [3 x %pjob] zeroinitializer, ptr %jobs
   %j0 = getelementptr [3 x %pjob], ptr %jobs, i32 0, i32 0
   %j1 = getelementptr [3 x %pjob], ptr %jobs, i32 0, i32 1
   %j2 = getelementptr [3 x %pjob], ptr %jobs, i32 0, i32 2
-  %p0 = load i32, ptr %q0
-  %has0 = icmp sge i32 %p0, 0
+  %has0 = icmp sge i64 %p0i, 0
   br i1 %has0, label %feed, label %r1
 feed:
-  %p0i = sext i32 %p0 to i64
   store i64 %p0i, ptr %j0
   %input = load %slice, ptr %inputp
   %jd0 = getelementptr %pjob, ptr %j0, i32 0, i32 1
@@ -8414,20 +8491,16 @@ feed:
   call void @honk_job_start(ptr %j0, ptr @honk_job_write)
   br label %r1
 r1:
-  %p1 = load i32, ptr %q1
-  %has1 = icmp sge i32 %p1, 0
+  %has1 = icmp sge i64 %p1i, 0
   br i1 %has1, label %drain1, label %r2
 drain1:
-  %p1i = sext i32 %p1 to i64
   store i64 %p1i, ptr %j1
   call void @honk_job_start(ptr %j1, ptr @honk_job_read)
   br label %r2
 r2:
-  %p2 = load i32, ptr %q2
-  %has2 = icmp sge i32 %p2, 0
+  %has2 = icmp sge i64 %p2i, 0
   br i1 %has2, label %drain2, label %wait
 drain2:
-  %p2i = sext i32 %p2 to i64
   store i64 %p2i, ptr %j2
   call void @honk_job_start(ptr %j2, ptr @honk_job_read)
   br label %wait
@@ -8435,7 +8508,31 @@ wait:
   call void @honk_job_wait(ptr %j0)
   call void @honk_job_wait(ptr %j1)
   call void @honk_job_wait(ptr %j2)
-  %pidv = load i32, ptr %pid
+  %pid32 = trunc i64 %pid to i32
+  br label %park
+park:
+  %wr = call i32 @waitid(i32 1, i32 %pid32, ptr %info, i32 {{WAITFLAGS}})
+  %wbad = icmp slt i32 %wr, 0
+  br i1 %wbad, label %intr, label %done
+intr:
+  %we = call i32 @honk_errno()
+  %again = icmp eq i32 %we, 4
+  br i1 %again, label %park, label %done
+done:
+  %jd1 = getelementptr %pjob, ptr %j1, i32 0, i32 1
+  %out = load %slice, ptr %jd1
+  %jd2 = getelementptr %pjob, ptr %j2, i32 0, i32 1
+  %errout = load %slice, ptr %jd2
+  %o0 = insertvalue { %slice, %slice } zeroinitializer, %slice %out, 0
+  %o1 = insertvalue { %slice, %slice } %o0, %slice %errout, 1
+  ret { %slice, %slice } %o1
+}
+
+; honk_exec_reap reaps the exited process: its status (-N for signal N)
+define private i64 @honk_exec_reap(i64 %pid) {
+entry:
+  %ws = alloca i32
+  %pidv = trunc i64 %pid to i32
   br label %reap
 reap:
   %wr = call i32 @waitpid(i32 %pidv, ptr %ws, i32 0)
@@ -8454,14 +8551,23 @@ decode:
   %neg = sub i32 0, %sig
   %st32 = select i1 %exited, i32 %code, i32 %neg
   %status = sext i32 %st32 to i64
-  %jd1 = getelementptr %pjob, ptr %j1, i32 0, i32 1
-  %out = load %slice, ptr %jd1
-  %jd2 = getelementptr %pjob, ptr %j2, i32 0, i32 1
-  %errout = load %slice, ptr %jd2
-  %res0 = insertvalue { i64, %slice, %slice, %err } zeroinitializer, i64 %status, 0
-  %res1 = insertvalue { i64, %slice, %slice, %err } %res0, %slice %out, 1
-  %res2 = insertvalue { i64, %slice, %slice, %err } %res1, %slice %errout, 2
-  ret { i64, %slice, %slice, %err } %res2
+  ret i64 %status
+}
+
+; honk_exec_kill sends signal sig: 0 or the errno
+define private i64 @honk_exec_kill(i64 %pid, i64 %sig) {
+entry:
+  %p = trunc i64 %pid to i32
+  %g = trunc i64 %sig to i32
+  %r = call i32 @kill(i32 %p, i32 %g)
+  %bad = icmp slt i32 %r, 0
+  br i1 %bad, label %err, label %ok
+ok:
+  ret i64 0
+err:
+  %e = call i32 @honk_errno()
+  %e64 = sext i32 %e to i64
+  ret i64 %e64
 }
 
 define private void @honk_spawn_lock() {
@@ -8819,6 +8925,39 @@ held:
         return `
   %r = call i64 @honk_ncpu()
   ret i64 %r`, true
+    }
+    if key == "std/testing.goexit" {
+        // a quiet panic: the goroutine is marked (no message) and unwinds
+        // at the stop check after this call; false on main or a thread
+        return `
+  %r = call i1 @honk_panic_isolate(%str zeroinitializer)
+  ret i1 %r`, true
+    }
+    if key == "std/testing.panic_msg" {
+        // the message of the panic stopping this goroutine (field 27;
+        // empty: none, or goexit's), taken: the field is emptied
+        return `
+  %g = call ptr @honk_cur_g()
+  %mp = getelementptr %gr, ptr %g, i32 0, i32 27
+  %m = load %str, ptr %mp
+  store %str zeroinitializer, ptr %mp
+  ret %str %m`, true
+    }
+    if key == "std/testing.call_stop" {
+        // calls f(mut t); true if a goexit or a panic stopped it: its
+        // frames unwound back to here, and the goroutine goes on
+        return `
+  %code = extractvalue %fn %p0, 0
+  %env = extractvalue %fn %p0, 1
+  call void %code(ptr %env, ptr %p1)
+` + "  %g = call ptr @honk_cur_g()\n  %pnp = getelementptr %gr, ptr %g, i32 0, i32 26\n  %pn = load i64, ptr %pnp\n  %st = icmp ne i64 %pn, 0\n  br i1 %st, label %stopped, label %ran\nstopped:\n  ; the program ending stops everything: then on unwinding\n  %dead = call i1 @honk_is_dead()\n  br i1 %dead, label %ran, label %catch\ncatch:\n  ; the callee's frames are unwound: the goroutine goes on from here\n  store i64 0, ptr %pnp\n  %at = atomicrmw sub ptr @honk_attention, i64 1 monotonic, align 8\n  ret i1 true\nran:\n  ret i1 false", true
+    }
+    if key == "std/testing.call_stop_input" {
+        return `
+  %code = extractvalue %fn %p0, 0
+  %env = extractvalue %fn %p0, 1
+  call void %code(ptr %env, ptr %p1, ptr %p2)
+` + "  %g = call ptr @honk_cur_g()\n  %pnp = getelementptr %gr, ptr %g, i32 0, i32 26\n  %pn = load i64, ptr %pnp\n  %st = icmp ne i64 %pn, 0\n  br i1 %st, label %stopped, label %ran\nstopped:\n  ; the program ending stops everything: then on unwinding\n  %dead = call i1 @honk_is_dead()\n  br i1 %dead, label %ran, label %catch\ncatch:\n  ; the callee's frames are unwound: the goroutine goes on from here\n  store i64 0, ptr %pnp\n  %at = atomicrmw sub ptr @honk_attention, i64 1 monotonic, align 8\n  ret i1 true\nran:\n  ret i1 false", true
     }
     if key == "std/routine.Yield" {
         return `

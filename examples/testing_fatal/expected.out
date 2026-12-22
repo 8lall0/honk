@@ -1,0 +1,68 @@
+=== RUN   TestFatalStops
+dropped TestFatalStops' guard
+cleanup ran
+--- FAIL: TestFatalStops (0.00s)
+    half(3): odd, got 0
+=== RUN   TestFatalInHelper
+half 4 = 2
+dropped helper test's guard
+--- FAIL: TestFatalInHelper (0.00s)
+    deep in a helper: 5
+=== RUN   TestSkipStops
+--- SKIP: TestSkipStops (0.00s)
+    no network here
+=== RUN   TestSubtests
+=== RUN   TestSubtests/n=2
+subtest half 1
+=== RUN   TestSubtests/n=3
+=== RUN   TestSubtests/n=4
+subtest half 2
+the parent goes on after a failed subtest
+--- FAIL: TestSubtests (0.00s)
+    --- PASS: TestSubtests/n=2 (0.00s)
+    --- FAIL: TestSubtests/n=3 (0.00s)
+        deep in a helper: 3
+    --- PASS: TestSubtests/n=4 (0.00s)
+=== RUN   TestPanics
+dropped panicking test's guard
+--- FAIL: TestPanics (0.00s)
+    panic: index out of range: 5 with length 2
+=== RUN   TestStillRuns
+after the panic
+--- PASS: TestStillRuns (0.00s)
+=== RUN   TestFailNowAfterErrors
+--- FAIL: TestFailNowAfterErrors (0.00s)
+    first problem
+    second problem
+=== RUN   TestSubtestsShareAFixture
+=== RUN   TestSubtestsShareAFixture/n=6
+=== RUN   TestSubtestsShareAFixture/n=7
+=== RUN   TestSubtestsShareAFixture/panics
+the fixture outlives its subtests: shared fixture
+dropped shared fixture
+--- FAIL: TestSubtestsShareAFixture (0.00s)
+    --- PASS: TestSubtestsShareAFixture/n=6 (0.00s)
+        6 sees shared fixture
+    --- SKIP: TestSubtestsShareAFixture/n=7 (0.00s)
+        seven is skipped
+    --- FAIL: TestSubtestsShareAFixture/panics (0.00s)
+        panic: index out of range: 14 with length 0
+FAIL
+FAIL	examples/testing_fatal	0.00s
+--- stderr
+panic: index out of range: 5 with length 2
+    at fatal_test.hk:52:19
+    in main.TestPanics (called at std/testing/testing.hk:63:6)
+    in testing.runPlain (go at std/testing/testing.hk:376:14)
+    in goroutine 6 (runPlain)
+honk: the goroutine unwinds; the other goroutines go on
+panic: index out of range: 14 with length 0
+    at fatal_test.hk:78:18
+    in func literal at fatal_test.hk:76:21 (called at std/testing/testing.hk:97:17)
+    in testing.T.call (called at std/testing/testing.hk:142:12)
+    in testing.T.Run (called at fatal_test.hk:76:10)
+    in main.TestSubtestsShareAFixture (called at std/testing/testing.hk:63:6)
+    in testing.runPlain (go at std/testing/testing.hk:376:14)
+    in goroutine 9 (runPlain)
+honk: the goroutine unwinds; the other goroutines go on
+--- exit 1

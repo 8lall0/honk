@@ -34,20 +34,17 @@ func TestFused(t mut testing.T) {
         let a = fast.Seal([]u8{}, nonce, data[0:n], ad)
         let b = slow.Seal([]u8{}, nonce, data[0:n], ad)
         if hex.EncodeToString(a) != hex.EncodeToString(b) {
-            t.Errorf("length %v: AVX2 and portable differ", n)
-            return
+            t.Fatalf("length %v: AVX2 and portable differ", n)
         }
         let p, err = fast.Open([]u8{1, 2}, nonce, a, ad)
         if err != error.No || len(p) != n + 2 || hex.EncodeToString(p[2:]) != hex.EncodeToString(data[0:n]) {
-            t.Errorf("length %v: Open %v", n, err)
-            return
+            t.Fatalf("length %v: Open %v", n, err)
         }
         let mut bad = clone(a)
         bad[n / 2] ^= 1
         let _q, err2 = fast.Open([]u8{}, nonce, bad, ad)
         if err2 == error.No {
-            t.Errorf("length %v: a changed byte opened", n)
-            return
+            t.Fatalf("length %v: a changed byte opened", n)
         }
     }
 }
@@ -90,8 +87,7 @@ func TestKeyStream(t mut testing.T) {
     for i in 0..3000 {
         let blk = chacha20.Block(kw, u32(1 + i / 64), nw)
         if ct[i] != pt[i] ^ blk[i % 64] {
-            t.Errorf("byte %v differs from the portable key stream", i)
-            return
+            t.Fatalf("byte %v differs from the portable key stream", i)
         }
     }
 }

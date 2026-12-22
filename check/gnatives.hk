@@ -67,7 +67,7 @@ func (g Gen) hostedNeed(key string) string {
         }
         return ""
     }
-    if key == "std/os/exec.run" || key == "std/os/exec.is_executable" {
+    if strings.HasPrefix(key, "std/os/exec.") && key != "std/os/exec.windows" {
         return "processes"
     }
     if strings.HasPrefix(key, "std/os/signal.") {
@@ -97,7 +97,7 @@ func (g Gen) hasNative(key string) bool {
 }
 
 func isDynamicNative(key string) bool {
-    if key == "std/os/exec.run" || key == "std/os/exec.windows" || key == "std/fmt.error_from" || key == "std/errors.from_args" {
+    if key == "std/os/exec.spawn" || key == "std/os/exec.wait" || key == "std/os/exec.reap" || key == "std/os/exec.kill" || key == "std/os/exec.windows" || key == "std/fmt.error_from" || key == "std/errors.from_args" {
         return true
     }
     if key == "std/os.GOOS" || key == "std/os.GOARCH" || key == "std/os.mkdir" || key == "std/os.executable" {
@@ -251,11 +251,20 @@ func (g mut Gen) nativeBody(key string) string {
     if key == "std/os/exec.windows" {
         return sp("\n  ret i1 %t", boolStr(g.goos == "windows"))
     }
-    if key == "std/os/exec.run" {
-        g.schedUsed = true // waiting leaves the pool slot to others
+    if key == "std/os/exec.spawn" {
         let a = str(g.sentinelBits("std/os", "ErrNotExist"))
         let b = str(g.sentinelBits("std/os", "ErrPermission"))
-        return sp("\n  call void @honk_enter_native()\n  %%r = call { i64, %%slice, %%slice, %%err } @honk_exec_run(ptr %%p0, ptr %%p1, ptr %%p2, ptr %%p3, ptr %%p4, i1 %%p5, ptr %%p6, ptr %%p7, i64 %d, i64 %d)\n  call void @honk_leave_native()\n  ret { i64, %%slice, %%slice, %%err } %%r", a, b)
+        return sp("\n  %%r = call { i64, i64, i64, i64, i64, %%err } @honk_exec_spawn(ptr %%p0, ptr %%p1, ptr %%p2, ptr %%p3, ptr %%p4, i1 %%p5, ptr %%p6, i64 %d, i64 %d)\n  ret { i64, i64, i64, i64, i64, %%err } %%r", a, b)
+    }
+    if key == "std/os/exec.wait" {
+        g.schedUsed = true // waiting leaves the pool slot to others
+        return "\n  call void @honk_enter_native()\n  %r = call { %slice, %slice } @honk_exec_wait(i64 %p0, i64 %p1, i64 %p2, i64 %p3, ptr %p4)\n  call void @honk_leave_native()\n  ret { %slice, %slice } %r"
+    }
+    if key == "std/os/exec.reap" {
+        return "\n  %r = call i64 @honk_exec_reap(i64 %p0)\n  ret i64 %r"
+    }
+    if key == "std/os/exec.kill" {
+        return "\n  %r = call i64 @honk_exec_kill(i64 %p0, i64 %p1)\n  ret i64 %r"
     }
     if key == "std/os.open_fd" {
         let a = str(g.sentinelBits("std/os", "ErrNotExist"))
@@ -1283,18 +1292,129 @@ func (g Gen) osRuntime() string {
     return s + g.mkdirIR() + g.executableIR() + g.osDirIR() + g.fileOpsIR() + g.osInfoIR()
 }
 
+// windowsStatIR is honk_os_stat_info on Windows, Go's mode rules: Stat
+// opens the file (following links) and reads its attributes by handle, a
+// device as ModeCharDevice, a pipe as ModeNamedPipe; Lstat reads the
+// attributes of the name, a symbolic-link reparse point as ModeSymlink.
+// Directories are 0777 (0555 read-only), files 0666 (0444).
+func windowsStatIR(fail string, pack string) string {
+    return `declare i32 @GetFileAttributesExW(ptr, i32, ptr)
+declare i32 @GetFileType(ptr)
+declare i32 @GetFileInformationByHandle(ptr, ptr)
+
+define private { i64, i64, i64, i64, %err } @honk_os_stat_info(%str %name, i1 %follow, i64 %notexist, i64 %perm) {
+entry:
+  %buf = alloca [52 x i8], align 8
+  %fd = alloca [592 x i8], align 8
+  call void @llvm.memset.p0.i64(ptr %buf, i8 0, i64 52, i1 false)
+  %c = call ptr @honk_wide_str(%str %name)
+  br i1 %follow, label %open, label %attrs
+open:
+  ; FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, BACKUP_SEMANTICS (dirs)
+  %h = call ptr @CreateFileW(ptr %c, i32 128, i32 7, ptr null, i32 3, i32 33554432, ptr null)
+  %hi = ptrtoint ptr %h to i64
+  %hbad = icmp eq i64 %hi, -1
+  br i1 %hbad, label %fail, label %opened
+opened:
+  %ty = call i32 @GetFileType(ptr %h)
+  %gi = call i32 @GetFileInformationByHandle(ptr %h, ptr %buf)
+  %cl = call i32 @CloseHandle(ptr %h)
+  %isch = icmp eq i32 %ty, 2
+  %ispipe = icmp eq i32 %ty, 3
+  %hattrs = load i32, ptr %buf
+  %hlwp = getelementptr i8, ptr %buf, i64 20
+  %hlw = load i32, ptr %hlwp
+  %hhwp = getelementptr i8, ptr %buf, i64 24
+  %hhw = load i32, ptr %hhwp
+  %hshp = getelementptr i8, ptr %buf, i64 32
+  %hsh = load i32, ptr %hshp
+  %hslp = getelementptr i8, ptr %buf, i64 36
+  %hsl = load i32, ptr %hslp
+  br label %good
+attrs:
+  %ok = call i32 @GetFileAttributesExW(ptr %c, i32 0, ptr %buf)
+  %bad = icmp eq i32 %ok, 0
+  br i1 %bad, label %fail, label %named
+named:
+  %aattrs = load i32, ptr %buf
+  %alwp = getelementptr i8, ptr %buf, i64 20
+  %alw = load i32, ptr %alwp
+  %ahwp = getelementptr i8, ptr %buf, i64 24
+  %ahw = load i32, ptr %ahwp
+  %ashp = getelementptr i8, ptr %buf, i64 28
+  %ash = load i32, ptr %ashp
+  %aslp = getelementptr i8, ptr %buf, i64 32
+  %asl = load i32, ptr %aslp
+  %rpb = and i32 %aattrs, 1024
+  %rp = icmp ne i32 %rpb, 0
+  br i1 %rp, label %tag, label %good
+tag:
+  ; the reparse tag is WIN32_FIND_DATAW's dwReserved0
+  %fh = call ptr @FindFirstFileW(ptr %c, ptr %fd)
+  %fhi = ptrtoint ptr %fh to i64
+  %fbad = icmp eq i64 %fhi, -1
+  br i1 %fbad, label %good, label %tagread
+tagread:
+  %tp = getelementptr i8, ptr %fd, i64 36
+  %tg = load i32, ptr %tp
+  %fc = call i32 @FindClose(ptr %fh)
+  %islink = icmp eq i32 %tg, 2684354572
+  br label %good
+` + fail + `good:
+  %attrsv = phi i32 [ %hattrs, %opened ], [ %aattrs, %named ], [ %aattrs, %tag ], [ %aattrs, %tagread ]
+  %lw = phi i32 [ %hlw, %opened ], [ %alw, %named ], [ %alw, %tag ], [ %alw, %tagread ]
+  %hw = phi i32 [ %hhw, %opened ], [ %ahw, %named ], [ %ahw, %tag ], [ %ahw, %tagread ]
+  %sh = phi i32 [ %hsh, %opened ], [ %ash, %named ], [ %ash, %tag ], [ %ash, %tagread ]
+  %sl = phi i32 [ %hsl, %opened ], [ %asl, %named ], [ %asl, %tag ], [ %asl, %tagread ]
+  %chr = phi i1 [ %isch, %opened ], [ false, %named ], [ false, %tag ], [ false, %tagread ]
+  %pip = phi i1 [ %ispipe, %opened ], [ false, %named ], [ false, %tag ], [ false, %tagread ]
+  %lnk = phi i1 [ false, %opened ], [ false, %named ], [ false, %tag ], [ %islink, %tagread ]
+  call void @honk_sys_free(ptr %c)
+  %sh64 = zext i32 %sh to i64
+  %sl64 = zext i32 %sl to i64
+  %shs = shl i64 %sh64, 32
+  %size = or i64 %shs, %sl64
+  %lw64 = zext i32 %lw to i64
+  %hw64 = zext i32 %hw to i64
+  %hws = shl i64 %hw64, 32
+  %ft = or i64 %hws, %lw64
+  %ft1 = sub i64 %ft, 116444736000000000
+  %sec = sdiv i64 %ft1, 10000000
+  %rem = srem i64 %ft1, 10000000
+  %nsec = mul i64 %rem, 100
+  %dirb = and i32 %attrsv, 16
+  %isdir = icmp ne i32 %dirb, 0
+  %rob = and i32 %attrsv, 1
+  %ro = icmp ne i32 %rob, 0
+  ; POSIX st_mode bits, which modeOf reads
+  %fperm = select i1 %ro, i64 292, i64 438
+  %dperm = select i1 %ro, i64 365, i64 511
+  %freg = or i64 %fperm, 32768
+  %fdir = or i64 %dperm, 16384
+  %flnk = or i64 %fperm, 40960
+  %fchr = or i64 %fperm, 8192
+  %fpip = or i64 %fperm, 4096
+  %m1 = select i1 %isdir, i64 %fdir, i64 %freg
+  %m2 = select i1 %lnk, i64 %flnk, i64 %m1
+  %m3 = select i1 %chr, i64 %fchr, i64 %m2
+  %mode = select i1 %pip, i64 %fpip, i64 %m3
+` + pack + `}
+
+`
+}
+
 // osInfoIR: honk_os_stat_info (size, POSIX st_mode, modification time in
 // Unix seconds and nanoseconds; Windows' attributes made into a mode as
 // Go does), honk_os_chdir, honk_os_hostname, honk_os_getpid. Linux reads
 // statx (one layout on every architecture), macOS its 64-bit stat,
-// Windows GetFileAttributesExW.
+// Windows by handle or name (windowsStatIR).
 func (g Gen) osInfoIR() string {
     let fail = "fail:\n  %en = call i32 {{errno}}()\n  call void @honk_sys_free(ptr %c)\n  %sf = call { i1, %err } @honk_stat_fail(%str %name, i32 %en, i64 %notexist, i64 %perm)\n  %se = extractvalue { i1, %err } %sf, 1\n  %f = insertvalue { i64, i64, i64, i64, %err } zeroinitializer, %err %se, 4\n  ret { i64, i64, i64, i64, %err } %f\n"
     let pack = "  %r1 = insertvalue { i64, i64, i64, i64, %err } zeroinitializer, i64 %size, 0\n  %r2 = insertvalue { i64, i64, i64, i64, %err } %r1, i64 %mode, 1\n  %r3 = insertvalue { i64, i64, i64, i64, %err } %r2, i64 %sec, 2\n  %r4 = insertvalue { i64, i64, i64, i64, %err } %r3, i64 %nsec, 3\n  ret { i64, i64, i64, i64, %err } %r4\n"
     let mut stat = ""
     let mut more = ""
     if g.goos == "windows" {
-        stat = "declare i32 @GetFileAttributesExW(ptr, i32, ptr)\n\ndefine private { i64, i64, i64, i64, %err } @honk_os_stat_info(%str %name, i1 %follow, i64 %notexist, i64 %perm) {\nentry:\n  %buf = alloca [40 x i8], align 8\n  %c = call ptr @honk_wide_str(%str %name)\n  %ok = call i32 @GetFileAttributesExW(ptr %c, i32 0, ptr %buf)\n  %bad = icmp eq i32 %ok, 0\n  br i1 %bad, label %fail, label %good\n" + fail + "good:\n  call void @honk_sys_free(ptr %c)\n  %attrs = load i32, ptr %buf\n  %lwp = getelementptr i8, ptr %buf, i64 20\n  %lw = load i32, ptr %lwp\n  %hwp = getelementptr i8, ptr %buf, i64 24\n  %hw = load i32, ptr %hwp\n  %shp = getelementptr i8, ptr %buf, i64 28\n  %sh = load i32, ptr %shp\n  %slp = getelementptr i8, ptr %buf, i64 32\n  %sl = load i32, ptr %slp\n  %sh64 = zext i32 %sh to i64\n  %sl64 = zext i32 %sl to i64\n  %shs = shl i64 %sh64, 32\n  %size = or i64 %shs, %sl64\n  %lw64 = zext i32 %lw to i64\n  %hw64 = zext i32 %hw to i64\n  %hws = shl i64 %hw64, 32\n  %ft = or i64 %hws, %lw64\n  %ft1 = sub i64 %ft, 116444736000000000\n  %sec = sdiv i64 %ft1, 10000000\n  %rem = srem i64 %ft1, 10000000\n  %nsec = mul i64 %rem, 100\n  %dirb = and i32 %attrs, 16\n  %isdir = icmp ne i32 %dirb, 0\n  %rob = and i32 %attrs, 1\n  %ro = icmp ne i32 %rob, 0\n  %fmode = select i1 %ro, i64 33060, i64 33206\n  %mode = select i1 %isdir, i64 16895, i64 %fmode\n" + pack + "}\n\n"
+        stat = windowsStatIR(fail, pack)
         more = "declare i32 @_chdir(ptr)\ndeclare i32 @GetComputerNameA(ptr, ptr)\ndeclare i32 @GetCurrentProcessId()\n\ndefine private i64 @honk_os_getpid() {\n  %p = call i32 @GetCurrentProcessId()\n  %r = zext i32 %p to i64\n  ret i64 %r\n}\n\ndefine private %str @honk_os_hostname() {\n  %buf = alloca [256 x i8]\n  %np = alloca i32\n  store i32 256, ptr %np\n  %ok = call i32 @GetComputerNameA(ptr %buf, ptr %np)\n  %bad = icmp eq i32 %ok, 0\n  br i1 %bad, label %none, label %have\nnone:\n  ret %str zeroinitializer\nhave:\n  %n = load i32, ptr %np\n  %n64 = zext i32 %n to i64\n  %s = call %str @honk_static(ptr %buf, i64 %n64)\n  %r = call %str @honk_str_new_from(%str %s)\n  ret %str %r\n}\n\n@.op_chdir = private unnamed_addr constant [5 x i8] c\"chdir\"\n\ndefine private %err @honk_os_chdir(%str %name, i64 %notexist, i64 %perm) {\n  %c = call ptr @honk_cstr(%str %name)\n  %r = call i32 @_chdir(ptr %c)\n  call void @honk_sys_free(ptr %c)\n  %ok = icmp eq i32 %r, 0\n  br i1 %ok, label %good, label %bad\ngood:\n  ret %err zeroinitializer\nbad:\n  %en = call i32 @honk_errno()\n  %e = call %err @honk_os_error(ptr @.op_chdir, i64 5, %str %name, i32 %en, i64 %notexist, i64 0, i64 %perm)\n  ret %err %e\n}\n\n"
         stat = strings.ReplaceAll(stat, "{{errno}}", "@honk_win_errno")
     } else {
@@ -1586,7 +1706,12 @@ func (g Gen) execRuntime() string {
     if g.goos == "darwin" {
         environ = "declare ptr @_NSGetEnviron()\n\ndefine private ptr @honk_environ_ptr() {\n  %p = call ptr @_NSGetEnviron()\n  ret ptr %p\n}\n"
     }
-    return execCommonIR() + strings.ReplaceAll(execPosixIR(), "{{ENVIRON}}", environ)
+    // waitid's WEXITED | WNOWAIT
+    let mut waitFlags = "16777220"
+    if g.goos == "darwin" {
+        waitFlags = "36"
+    }
+    return execCommonIR() + strings.ReplaceAll(strings.ReplaceAll(execPosixIR(), "{{ENVIRON}}", environ), "{{WAITFLAGS}}", waitFlags)
 }
 
 // executableIR is honk_os_executable: the path of the running executable,

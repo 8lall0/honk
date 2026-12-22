@@ -1,0 +1,81 @@
+module main
+
+import "fmt"
+import "testing"
+
+func TestFatalStops(t mut testing.T) {
+    let _g = Guard{ name: "TestFatalStops' guard" }
+    t.Cleanup(func() {
+        fmt.Println("cleanup ran")
+    })
+    let h, ok = half(3)
+    if !ok {
+        t.Fatalf("half(3): odd, got %v", h)
+    }
+    fmt.Println("not reached")
+}
+
+func check(t mut testing.T, n i64) i64 {
+    let h, ok = half(n)
+    if !ok {
+        t.Fatal("deep in a helper:", n)
+    }
+    return h
+}
+
+func TestFatalInHelper(t mut testing.T) {
+    let _g = Guard{ name: "helper test's guard" }
+    fmt.Println("half 4 =", check(mut t, 4))
+    fmt.Println("half 5 =", check(mut t, 5))
+    fmt.Println("not reached")
+}
+
+func TestSkipStops(t mut testing.T) {
+    t.Skip("no network here")
+    fmt.Println("not reached")
+}
+
+func TestSubtests(t mut testing.T) {
+    for n in []i64{2, 3, 4} {
+        t.Run("n=" + str(n), func(st mut testing.T) {
+            let h = check(mut st, n)
+            fmt.Println("subtest half", h)
+        })
+    }
+    fmt.Println("the parent goes on after a failed subtest")
+}
+
+func TestPanics(t mut testing.T) {
+    let _g = Guard{ name: "panicking test's guard" }
+    let xs = []i64{1, 2}
+    let i = 5
+    fmt.Println(xs[i])
+}
+
+func TestStillRuns(t mut testing.T) {
+    fmt.Println("after the panic")
+}
+
+func TestFailNowAfterErrors(t mut testing.T) {
+    t.Errorf("first problem")
+    t.Errorf("second problem")
+    t.FailNow()
+    fmt.Println("not reached")
+}
+
+func TestSubtestsShareAFixture(t mut testing.T) {
+    let fixture = Guard{ name: "shared fixture" }
+    for n in []i64{6, 7} {
+        t.Run("n=" + str(n), func(st mut testing.T) {
+            if n == 7 {
+                st.Skip("seven is skipped")
+            }
+            st.Logf("%v sees %v", n, fixture.name)
+        })
+    }
+    t.Run("panics", func(st mut testing.T) {
+        let xs = []i64{}
+        st.Log(xs[len(fixture.name)])
+    })
+    fmt.Println("the fixture outlives its subtests:", fixture.name)
+}

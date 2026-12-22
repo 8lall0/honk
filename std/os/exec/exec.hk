@@ -20,6 +20,7 @@ import "os"
 import "path"
 import "strconv"
 import "strings"
+import "sync"
 import "thread"
 
 // ErrNotFound is the error of a command that LookPath cannot find.
@@ -38,6 +39,59 @@ struct Cmd {
     done   bool
     wait   chan result // the running command's, after Start
     waited bool
+    // Process is the running command, after Start (Pid, Kill, Signal).
+    Process Process
+}
+
+// Process is a command started by Cmd.Start: its process ID and the means
+// to stop it. Copies share it.
+struct Process {
+    Pid     i64
+    started bool
+    state   sync.Mutex[procState]
+}
+
+// procState is what Kill and the waiting goroutine share: the process (a
+// pid, or a handle on Windows), released once it has been reaped.
+struct procState {
+    h      i64
+    done   bool
+    status i64
+}
+
+// ErrProcessDone is Kill's or Signal's error once the process has exited
+// and been waited for.
+let ErrProcessDone = error("os: process already finished")
+
+// Kill stops the process at once (SIGKILL; TerminateProcess on Windows).
+func (p Process) Kill() error {
+    return p.Signal(os.Kill)
+}
+
+// Signal sends sig to the process. Windows can only Kill.
+func (p Process) Signal(sig os.Signal) error {
+    if !p.started {
+        return error("exec: not started")
+    }
+    if windows() && sig != os.Kill {
+        return error("os: unsupported signal type on windows")
+    }
+    let mut errno = 0
+    let mut finished = false
+    p.state.Lock(func(st mut procState) {
+        if st.done {
+            finished = true
+        } else {
+            errno = kill(st.h, i64(sig))
+        }
+    })
+    if finished {
+        return ErrProcessDone
+    }
+    if errno != 0 {
+        return error(format("os: signal %v: errno %v", sig, errno))
+    }
+    return error.No
 }
 
 // job is a prepared command: what the run native needs.
@@ -60,12 +114,19 @@ struct result {
     err    error
 }
 
-// native primitives. run starts the command and waits for it; a stream is
-// a file descriptor, -1 (a pipe: input for stdin, captured for the others),
-// -2 (the null device) or, for stderr, -3 (stdout's pipe). It returns the
-// exit status (-N for a signal N), the captured output and error output,
-// and the error that kept the command from starting.
-func run(path string, cmdline string, args []string, dir string, env []string, inherit bool, fds []i64, input []u8) (i64, []u8, []u8, error)
+// native primitives. spawn starts the command; a stream is a file
+// descriptor, -1 (a pipe: input for stdin, captured for the others), -2
+// (the null device) or, for stderr, -3 (stdout's pipe). It returns the
+// process (a pid, a handle on Windows), its pid, the parent's ends of the
+// three pipes (-1: none) and the error that kept the command from
+// starting. wait feeds input, collects the output and error output and
+// waits for the process to exit, without reaping it (so Kill cannot reach
+// a reused pid); reap then gives the exit status (-N for a signal N) and
+// releases the process. kill sends a signal: 0 or an errno.
+func spawn(path string, cmdline string, args []string, dir string, env []string, inherit bool, fds []i64) (i64, i64, i64, i64, i64, error)
+func wait(h i64, p0 i64, p1 i64, p2 i64, input []u8) ([]u8, []u8)
+func reap(h i64) i64
+func kill(h i64, sig i64) i64
 func is_executable(path string) bool
 func windows() bool
 
@@ -134,14 +195,16 @@ func (c Cmd) String() string {
     return s
 }
 
-// Start starts the command and returns at once; Wait waits for it to
-// exit. Output for a Writer that is not an os.File arrives at Wait. (The
-// command runs in a goroutine of this process, in the blocking call Run
-// uses; there is no Process to signal yet.)
+// Start starts the command and returns at once (c.Process names it);
+// Wait waits for it to exit. Output for a Writer that is not an os.File
+// arrives at Wait (a thread of this process collects it meanwhile).
 func (c mut Cmd) Start() error {
     let j, ?err = c.prepare(0)
+    let h, pid, p0, p1, p2, ?serr = spawn(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds)
+    let state = sync.NewMutex(procState{ h: h })
+    c.Process = Process{ Pid: pid, started: true, state: state }
     let done = make(chan result, 1)
-    thread.Spawn(runJob(j, done))
+    thread.Spawn(waitJob(h, p0, p1, p2, j.input, state, done))
     c.wait = done
     return error.No
 }
@@ -164,18 +227,32 @@ func (c mut Cmd) Wait() error {
     return err
 }
 
-func runJob(j own job, done chan result) {
-    let status, out, errOut, err = run(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds, j.input)
-    send(done, result{ status: status, out: out, errOut: errOut, err: err })
+// waitJob waits for a started command; it is reaped while Kill cannot run.
+func waitJob(h i64, p0 i64, p1 i64, p2 i64, input own []u8, state own sync.Mutex[procState], done chan result) {
+    let out, errOut = wait(h, p0, p1, p2, input)
+    state.Lock(func(st mut procState) {
+        st.done = true
+        st.status = reap(st.h)
+    })
+    let mut status = 0
+    state.Lock(func(st mut procState) {
+        status = st.status
+    })
+    send(done, result{ status: status, out: out, errOut: errOut })
 }
 
 // execute runs the command; capture 1 captures stdout, 2 stdout and
 // stderr together.
 func (c mut Cmd) execute(capture i64) ([]u8, error) {
     let j, ?err = c.prepare(capture)
-    let status, out, errOut, err = run(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds, j.input)
+    let h, _, p0, p1, p2, serr = spawn(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds)
     c.waited = true
-    return c.finish(result{ status: status, out: out, errOut: errOut, err: err }, capture)
+    if serr != error.No {
+        return c.finish(result{ err: serr }, capture)
+    }
+    let out, errOut = wait(h, p0, p1, p2, j.input)
+    let status = reap(h)
+    return c.finish(result{ status: status, out: out, errOut: errOut }, capture)
 }
 
 // prepare checks the command and gathers what run needs (reading a
