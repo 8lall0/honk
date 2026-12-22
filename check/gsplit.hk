@@ -9,7 +9,9 @@
 // globals as external; it carries the metadata its lines refer to.
 module check
 
+import "routine"
 import "strings"
+import "thread"
 
 // a function's text: lines first..last (its header to its closing brace)
 struct irFunc {
@@ -181,11 +183,32 @@ func SplitIR(ir string) []string {
             }
         }
     }
-    let mut out []string
+    // the units' texts, in parallel (each is independent of the others)
+    let shared = rc(splitIn{ lines: lines, types: types, decls: decls, named: named, meta: meta, globals: globals, globalOrder: globalOrder,
+        funcs: funcs, fnAt: fnAt, exported: exported })
+    let workers = min(routine.NumCPU(), nunits)
+    let pool = thread.NewPool(workers)
+    let todo = make(chan i64, nunits)
     for u in 0..nunits {
-        let text = unitText(lines, u, types, decls, named, meta, globals, globalOrder, funcs, fnAt, exported)
-        if text != "" {
-            append(mut out, text)
+        send(todo, u)
+    }
+    close(todo)
+    let done = make(chan unitOut, nunits)
+    for _ in 0..workers {
+        pool.Go(unitWorker(todo, done, shared))
+    }
+    let mut texts []string
+    for _ in 0..nunits {
+        append(mut texts, "")
+    }
+    for _ in 0..nunits {
+        let r, _ = recv(done)
+        texts[r.u] = r.text
+    }
+    let mut out []string
+    for t in texts {
+        if t != "" {
+            append(mut out, t)
         }
     }
     if len(asmLines) > 0 {
@@ -205,6 +228,38 @@ func SplitIR(ir string) []string {
 // past bigUnit bytes
 let smallUnit = 150000
 let bigUnit = 600000
+
+// the inputs of unitText, shared read-only by the workers (rc: readers at
+// once, no copies)
+struct splitIn {
+    lines       []string
+    types       []string
+    decls       []string
+    named       []string
+    meta        map[i64]string
+    globals     map[string]irGlobal
+    globalOrder []string
+    funcs       []irFunc
+    fnAt        map[string]i64
+    exported    map[string]bool
+}
+
+// a unit's text, from a worker
+struct unitOut {
+    u    i64
+    text string
+}
+
+// unitWorker makes the texts of the units it takes from todo.
+func unitWorker(todo chan i64, done chan unitOut, in rc splitIn) {
+    for u in todo {
+        let mut text = ""
+        in.read(func(s splitIn) {
+            text = unitText(s.lines, u, s.types, s.decls, s.named, s.meta, s.globals, s.globalOrder, s.funcs, s.fnAt, s.exported)
+        })
+        send(done, unitOut{ u: u, text: text })
+    }
+}
 
 // funcBytes is the size of a function's text.
 func funcBytes(lines []string, f irFunc) i64 {

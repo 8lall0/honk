@@ -438,10 +438,11 @@ private state. The checker never holds the AST: every method takes
     `[]&string` cannot be printed through `fmt.Println` (interface values
     hold no borrows; `str(parts)` works); `&T` of other copy types is not
     read by operators (`==`, `+` on a `&i64`).
-  - Build cache: no-op builds are not detected (cargo returns at once;
-    honk always runs the front end: ~0.25 s hello, ~3.4 s the compiler);
-    entries age from when they were written (no os.Chtimes); macOS links
-    one module (no units, so no cache); the front end is single-threaded.
+  - Build cache: no-op detection is off for programs that import embed
+    (embed paths are not tracked); entries age from when they were
+    written (no os.Chtimes); macOS links one module (no units, so no
+    cache); check and generate are single-threaded (an edit still costs
+    ~2.5 s of front end on the compiler).
   - CPU profiler: Linux only; process-wide ITIMER_PROF (a SIGPROF on a
     thread blocked in epoll_wait/poll/nanosleep returns EINTR, which the
     runtime does not retry); frames without DWARF (libc, runtime helpers)

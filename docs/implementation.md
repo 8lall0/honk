@@ -1430,6 +1430,28 @@ the compiler), `clang -c` of the changed unit, and lld re-optimizing the
 units that import from it (regex: the engine inlined into main). mold
 instead of lld: same times (the LTO backend dominates; 0.1 s cached).
 
+No-op builds (noop.hk): a successful `honk build`, `run` or `test` writes a stamp,
+`noop/<sha256>` keyed by the compiler (path, size, time), the clang, the
+working directory, the arguments, the HONK_ variables and the output;
+it lists every module directory (its entry names) and source file read
+(size and time), the root's honk.mod/honk.sum/trusted and the output.
+The next build with the same key returns at once (0.00 s) when nothing
+listed changed. std is listed when read from disk ($HONKROOT, the
+compiler's own tree); the embedded std is covered by the compiler's
+size and time. A program whose modules on disk import embed gets no
+stamp (embed paths are not tracked). Stamps are pruned like units.
+`honk run` and `honk test` keep their executable next to the stamp
+(`<stamp>.kept`, built there and renamed: /tmp is often another file
+system) and rerun it; run's key leaves out the program's own arguments,
+test's the -run/-v/-bench flags (`buildExe`, `keepExe`, `removeTemp`).
+Parsing: `load.parseAll` parses a module's files in parallel (4 or more):
+file k's node ids start at a bound past file k-1's (4 per source byte +
+64; parsing panics if a file passes it), so ids do not depend on which
+file finishes first (honk check of the compiler 1.23 -> 1.14 s).
+`SplitIR` builds the units' texts in parallel: its tables in an `rc`
+(readers at once, no copies), one worker per CPU (rebuild of the
+compiler after an edit 3.45 -> 3.1 s, web 1.9 -> 1.6 s).
+
 ## Sanitizers and fuzzing
 
 **Sanitizers and fuzzing** (2026-11-13, reliability plan phase 0/1):

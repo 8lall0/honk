@@ -147,12 +147,19 @@ func archFor(dir string, flagArch string) string {
 // compile loads, checks and generates the program in dir; it prints the
 // errors on stderr and returns false if there are any.
 func compile(dir string, arch string, goos string, gen bool, trace bool, debug bool) (string, bool) {
+    let ir, ok, _ = compileProgram(dir, arch, goos, gen, trace, debug)
+    return ir, ok
+}
+
+// compileProgram is compile that also returns the program loaded (for
+// the no-op stamp).
+func compileProgram(dir string, arch string, goos string, gen bool, trace bool, debug bool) (string, bool, load.Program) {
     let p, errs = loadFor(dir, arch, gen)
     if len(errs) > 0 {
         for i in 0..len(errs) {
             eprintln(load.FormatDiag(p.FileNames, errs[i]))
         }
-        return "", false
+        return "", false, p
     }
     let c = check.Check(p)
     let cerrs = c.Errors()
@@ -161,19 +168,19 @@ func compile(dir string, arch string, goos string, gen bool, trace bool, debug b
         for i in 0..len(cerrs) {
             eprintln(load.FormatDiag(names, cerrs[i]))
         }
-        return "", false
+        return "", false, p
     }
     if !gen {
-        return "", true
+        return "", true, p
     }
     let ir, unsupported = check.Generate(p, c, goos, trace, debug)
     if len(unsupported) > 0 {
         for i in 0..len(unsupported) {
             eprintln(unsupported[i])
         }
-        return "", false
+        return "", false, p
     }
-    return ir, true
+    return ir, true, p
 }
 
 // targetOS is the default target operating system: $HONK_OS, else the
@@ -350,10 +357,6 @@ func build(args []string) i64 {
         eprintln(fmt.Sprintf("honk build: unsupported -os %v (windows, linux, darwin, or none with a platform line in honk.mod)", goos))
         return usageError("build")
     }
-    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
-    if !ok {
-        return 1
-    }
     let emit = fs.GetBool("emit-llvm")
     let mut out = fs.GetString("o")
     if out == "" {
@@ -364,6 +367,18 @@ func build(args []string) i64 {
             append(mut out, ".exe")
         }
     }
+    // nothing changed since the last build of the same arguments: done
+    let mut stamp = ""
+    if !emit {
+        stamp = noopStamp(args, out, ccName(fs.GetString("cc")))
+        if stamp != "" && upToDate(stamp) {
+            return 0
+        }
+    }
+    let ir, ok, prog = compileProgram(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
+    if !ok {
+        return 1
+    }
     if emit {
         let err = os.WriteFile(out, []u8(ir))
         if err != error.No {
@@ -372,11 +387,17 @@ func build(args []string) i64 {
         }
         return 0
     }
+    let mut code = 0
     if goos == "none" {
-        return clangFreestanding(ir, out, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+        code = clangFreestanding(ir, out, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+    } else {
+        code = clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+            fs.GetInt("units"), fs.GetString("sanitize"))
     }
-    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
-        fs.GetInt("units"), fs.GetString("sanitize"))
+    if code == 0 && stamp != "" {
+        writeStamp(stamp, prog, out)
+    }
+    return code
 }
 
 // clangFreestanding compiles ir to the ELF image out for the board in
@@ -860,26 +881,36 @@ func run(args []string) i64 {
         eprintln("honk run: " + perr)
         return 2
     }
-    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
-    if !ok {
-        return 1
+    // the build's arguments (the program's own come after the directory):
+    // an unchanged program reruns its kept executable
+    let mut nprog = fs.NArg() - 1
+    if nprog < 0 {
+        nprog = 0
     }
-    let mut exe = path.Join(tempDir(), fmt.Sprintf("honk-run-%v-%v", dirName(dir), time.Now().UnixNano()))
-    if goos == "windows" {
-        append(mut exe, ".exe")
-    }
-    let mut code = 0
-    if goos == "none" {
-        code = clangFreestanding(ir, exe, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+    let stamp = noopStamp(args[0:len(args) - nprog], "run", ccName(fs.GetString("cc")))
+    let mut exe = ""
+    if stamp != "" && upToDate(stamp) {
+        exe = keptExe(stamp, goos)
     } else {
-        code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
-            fs.GetInt("units"), fs.GetString("sanitize"))
-    }
-    if code != 0 {
-        return code
+        let ir, ok, prog = compileProgram(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
+        if !ok {
+            return 1
+        }
+        exe = buildExe(stamp, fmt.Sprintf("honk-run-%v-%v", dirName(dir), time.Now().UnixNano()), goos)
+        let mut code = 0
+        if goos == "none" {
+            code = clangFreestanding(ir, exe, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+        } else {
+            code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+                fs.GetInt("units"), fs.GetString("sanitize"))
+        }
+        if code != 0 {
+            return code
+        }
+        exe = keepExe(stamp, exe, goos, prog)
     }
     if goos == "none" && os.Getenv("HONK_EXEC") == "" {
-        let _ = os.Remove(exe)
+        removeTemp(exe)
         eprintln("honk run: a freestanding image runs on its board or an emulator: set HONK_EXEC (for the QEMU virt board: scripts/qemu-virt.sh)")
         return 2
     }
@@ -897,7 +928,7 @@ func run(args []string) i64 {
     cmd.Stdout = os.Stdout()
     cmd.Stderr = os.Stderr()
     let err = cmd.Run()
-    let _ = os.Remove(exe)
+    removeTemp(exe)
     if err != error.No && cmd.ExitCode() < 0 {
         let mut stderr = os.Stderr()
         let _, _ = fmt.Fprintln(mut stderr, err)

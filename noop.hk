@@ -1,0 +1,233 @@
+module main
+
+import "load"
+import "os"
+import "path"
+import "slices"
+import "strings"
+
+// A build whose inputs did not change since its last success is skipped,
+// as make and cargo do: the stamp (in the build cache, keyed by the
+// compiler, the clang, the directory, the arguments, the HONK_ variables
+// and the output) lists every source file and module directory the build
+// read, and the output, with their size and time.
+
+// noopStamp is the stamp of a build with these arguments ("" when the
+// build cache is off).
+func noopStamp(args []string, out string, cc string) string {
+    let cache = buildCache()
+    if cache == "" {
+        return ""
+    }
+    let exe, eerr = os.Executable()
+    if eerr != error.No {
+        return ""
+    }
+    let wd, werr = os.Getwd()
+    if werr != error.No {
+        return ""
+    }
+    let mut key = ccStamp(exe, []string{}) + "\n" + ccStamp(cc, []string{}) + "\n" + wd + "\nout " + out
+    for a in args {
+        key += "\narg " + a
+    }
+    let mut env []string
+    for e in os.Environ() {
+        if strings.HasPrefix(e, "HONK") {
+            append(mut env, e)
+        }
+    }
+    slices.Sort(mut env)
+    for e in env {
+        key += "\nenv " + e
+    }
+    return cache + "/noop/" + unitHash("noop", key)
+}
+
+// isAbsDir reports whether d is an absolute path (/x, C:/x or C:\\x).
+func isAbsDir(d string) bool {
+    return strings.HasPrefix(d, "/") || strings.HasPrefix(d, "\\") || len(d) > 2 && d[1] == ':' && (d[2] == '/' || d[2] == '\\')
+}
+
+func isFile(p string) bool {
+    let fi, err = os.Stat(p)
+    return err == error.No && !fi.IsDir()
+}
+
+// fileSig is a file's size and time ("-" when it is not there).
+func fileSig(p string) string {
+    let fi, err = os.Stat(p)
+    if err != error.No {
+        return "-"
+    }
+    return str(fi.Size()) + " " + str(fi.ModTime().UnixNano())
+}
+
+// dirSig is a directory's entry names (a file added or removed changes it).
+func dirSig(d string) string {
+    let entries, err = os.ReadDir(d)
+    if err != error.No {
+        return "-"
+    }
+    let mut names []string
+    for e in entries {
+        append(mut names, e.Name())
+    }
+    slices.Sort(mut names)
+    return strings.Join(names, "/")
+}
+
+// upToDate reports whether nothing the stamp lists changed.
+func upToDate(stamp string) bool {
+    let data, err = os.ReadFile(stamp)
+    if err != error.No {
+        return false
+    }
+    let text, _ = string(data)
+    let mut out = false
+    for line in strings.Split(text, "\n") {
+        if line == "" {
+            continue
+        }
+        let tab = strings.LastIndex(line, "\t")
+        if tab < 2 {
+            return false
+        }
+        let p = clone(line[2:tab])
+        let sig = clone(line[tab + 1:len(line)])
+        match line[0] {
+            'F' {
+                if fileSig(p) != sig {
+                    return false
+                }
+            }
+            'O' {
+                if sig == "-" || fileSig(p) != sig {
+                    return false
+                }
+                out = true
+            }
+            'D' {
+                if dirSig(p) != sig {
+                    return false
+                }
+            }
+            else {
+                return false
+            }
+        }
+    }
+    return out
+}
+
+// writeStamp records what the build of p read and wrote. A program whose
+// modules on disk embed files gets none (embed.File/Dir paths are not
+// tracked); modules not on disk are the compiler's embedded std, which
+// the compiler's own size and time in the key cover.
+func writeStamp(stamp string, p load.Program, out string) {
+    let mut text = ""
+    // std's modules ("std/fmt") are read from disk with $HONKROOT set and in
+    // the compiler's own tree (as load does), else embedded in the compiler
+    let mut stdRoot = os.Getenv("HONKROOT")
+    if stdRoot == "" && isFile(path.Join(p.Root, "std/fmt/fmt.hk")) && isFile(path.Join(p.Root, "check/check.hk")) {
+        stdRoot = p.Root
+    }
+    for m in p.Modules {
+        let mut dir = m.Dir
+        if !isAbsDir(dir) {
+            if stdRoot == "" {
+                continue // the embedded std: the compiler's own size and time cover it
+            }
+            dir = path.Join(stdRoot, dir)
+        }
+        text += "D " + dir + "\t" + dirSig(dir) + "\n"
+        for f in m.Files {
+            for imp in f.Imports {
+                if imp.Path == "embed" {
+                    return
+                }
+            }
+            let full = path.Join(dir, path.Base(f.Path))
+            text += "F " + full + "\t" + fileSig(full) + "\n"
+        }
+    }
+    for n in strings.Split("honk.mod honk.sum trusted", " ") {
+        let f = path.Join(p.Root, n)
+        text += "F " + f + "\t" + fileSig(f) + "\n"
+    }
+    text += "O " + out + "\t" + fileSig(out) + "\n"
+    if os.MkdirAll(path.Dir(stamp)) != error.No {
+        return
+    }
+    let tmp = stamp + "." + str(os.Getpid()) + ".tmp"
+    if os.WriteFile(tmp, []u8(text)) != error.No {
+        let _ = os.Remove(tmp)
+        return
+    }
+    if os.Rename(tmp, stamp) != error.No {
+        let _ = os.Remove(tmp)
+    }
+    pruneUnits(path.Dir(stamp)) // stamps older than a week go too
+}
+
+// keptSuffix marks the executables honk run and honk test keep in the
+// cache for their next no-op run.
+let keptSuffix = ".kept"
+
+// keptExe is where a run or test build with this stamp keeps its
+// executable.
+func keptExe(stamp string, goos string) string {
+    if goos == "windows" {
+        return stamp + keptSuffix + ".exe"
+    }
+    return stamp + keptSuffix
+}
+
+// buildExe is where to build a run or test executable: next to the kept
+// one when there is a stamp (a rename across file systems fails), else in
+// the temporary directory under name.
+func buildExe(stamp string, name string, goos string) string {
+    let mut exe = path.Join(tempDir(), name)
+    if stamp != "" && os.MkdirAll(path.Dir(stamp)) == error.No {
+        exe = stamp + "." + str(os.Getpid()) + ".tmp"
+    }
+    if goos == "windows" {
+        append(mut exe, ".exe")
+    }
+    return exe
+}
+
+// keepExe moves the freshly built tmp to the stamp's kept executable and
+// writes the stamp; it returns the executable to run (tmp if it could not
+// be kept: no cache, or a rename refused).
+func keepExe(stamp string, tmp string, goos string, p load.Program) string {
+    if stamp == "" {
+        return tmp
+    }
+    let dst = keptExe(stamp, goos)
+    if os.Rename(tmp, dst) != error.No {
+        return tmp
+    }
+    writeStamp(stamp, p, dst)
+    return dst
+}
+
+// removeTemp removes a temporary executable after its run (a kept one stays).
+func removeTemp(exe string) {
+    if !strings.Contains(path.Base(exe), keptSuffix) {
+        let _ = os.Remove(exe)
+    }
+}
+
+// ccName is the clang a build uses, as clang() picks it (for stamps: a
+// different clang is another build).
+func ccName(explicit string) string {
+    if explicit != "" {
+        return explicit
+    }
+    let env = os.Getenv("HONK_CC")
+    if env != "" {
+        return env
+    }
+    return "clang"
+}
