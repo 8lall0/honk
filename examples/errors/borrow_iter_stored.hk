@@ -1,0 +1,28 @@
+// expect: p.All(...) is a borrow (&func(func(string) bool)): it can be read, passed on or bound by let, not moved or stored
+module main
+
+import "fmt"
+
+struct Plan {
+    names []string
+}
+
+func (p Plan) All() &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        for n in p.names {
+            if !yield(n) {
+                return
+            }
+        }
+    }
+}
+
+struct Keep {
+    it func(func(string) bool)
+}
+
+func main() {
+    let p = Plan{ names: []string{"a"} }
+    let k = Keep{ it: p.All() }
+    fmt.Println(k.it != k.it)
+}

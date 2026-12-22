@@ -228,6 +228,10 @@ func (c mut Checker) callLet(s syntax.LetStmt) bool {
 // the sources), or a call that itself returns a borrow.
 func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
     let elem = c.ts.elem(rt)
+    if c.ts.kind(elem) == KFunc {
+        c.returnClosure(p, v, rt)
+        return
+    }
     if v is syntax.EIdent(id) {
         if id.Name == "_" {
             // not found: a zero T owned by nothing the program sees (a
@@ -288,6 +292,69 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
     c.info.RetBorrows.set(exprId(v), true)
 }
 
+// returnClosure checks a value returned for a &func result: a function
+// literal, a borrowing closure whose environment the caller provides
+// (Info.BorrowLits, EnvSlots); own.hk's oreturnClosure checks its captures.
+func (c mut Checker) returnClosure(p load.Program, v syntax.Expr, rt i64) {
+    if c.ts.list[rt].Mut {
+        c.expr(p, v)
+        c.errorf(exprPos(v), "a borrowing closure is a &func, not a &mut func")
+        return
+    }
+    if v is syntax.EFunc(fl) {
+        let t = c.expr(p, v)
+        if c.valueOfType(v, t, c.ts.elem(rt), "return") == TInvalid {
+            return
+        }
+        c.info.BorrowLits.set(fl.Id, c.fn)
+        let caps, _ = c.info.Captures.getClone(fl.Id)
+        let n, _ = c.info.EnvSlots.getClone(c.fn)
+        if len(caps) >= n {
+            c.info.EnvSlots.set(c.fn, len(caps))
+        }
+        return
+    }
+    c.expr(p, v)
+    c.errorf(exprPos(v), fmt.Sprintf("%v cannot be returned as a &func: return a function literal (func(...) {...}), the borrowing closure itself", exprString(v)))
+}
+
+// oreturnClosure checks a borrowing closure returned for a &func result:
+// it may capture the function's sources (by address: they are the
+// caller's) and numbers (copied into the caller's env slot, so never
+// changed by the closure), nothing else (a local is gone when the function
+// returns).
+func (c mut Checker) oreturnClosure(fl syntax.FuncLit) {
+    let srcs, _ = c.info.Sources.getClone(c.oFn)
+    let psyms, _ = c.info.Params.getClone(c.oFn)
+    let mut names []string
+    for sr in srcs {
+        if sr.Param < len(psyms) {
+            append(mut names, c.syms[psyms[sr.Param]].Name)
+        }
+    }
+    let caps, _ = c.info.Captures.getClone(fl.Id)
+    let muts, _ = c.info.MutCaptures.getClone(fl.Id)
+    for s in caps {
+        if c.ts.numberLike(c.syms[s].Type) {
+            for m in muts {
+                if m == s {
+                    c.errorf(fl.Pos, fmt.Sprintf("the closure returned for a &func result changes %v, which it only has a copy of", c.syms[s].Name))
+                }
+            }
+            continue
+        }
+        let mut ok = false
+        for sr in srcs {
+            if sr.Param < len(psyms) && psyms[sr.Param] == s && sr.Path == "" {
+                ok = true
+            }
+        }
+        if !ok {
+            c.errorf(fl.Pos, fmt.Sprintf("the closure returned for a &func result captures %v, which is not one of the function's sources (%v): it would outlive the call", c.syms[s].Name, strings.Join(names, ", ")))
+        }
+    }
+}
+
 // SrcArg is an argument a borrowed result borrows from: the argument (or
 // receiver) expression, and the fields followed from it (BorrowSrc.Path).
 struct SrcArg {
@@ -322,6 +389,12 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
         }
         return out
     }
+    if ci.Func < 0 && (ci.Kind == CallValue || ci.Kind == CallIface) {
+        if c.ts.hasBorrow(ci.Results) {
+            out = c.dynSrcArgs(call, ci)
+        }
+        return out
+    }
     if ci.Func < 0 || !c.info.Sources.has(ci.Func) {
         return out
     }
@@ -339,6 +412,30 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
         }
         if i < len(call.Args) {
             append(mut out, SrcArg{ X: call.Args[i].X, Path: s.Path })
+        }
+    }
+    return out
+}
+
+// dynSrcArgs: a call through a function value or an interface cannot say
+// which argument its borrowed results come from, so they borrow every
+// argument they could: the receiver, and each read or mut argument that
+// is not a number (and what an argument holding borrows borrows).
+func (c Checker) dynSrcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
+    let mut out []SrcArg
+    if ci.Kind == CallIface {
+        if call.Fun is syntax.ESelector(sel) {
+            append(mut out, SrcArg{ X: sel.X, Path: "" })
+        }
+    }
+    for i in 0..min(len(call.Args), len(ci.Params)) {
+        let pt = ci.Params[i]
+        if pt.Mode == syntax.ModeOwn || c.ts.numberLike(pt.T) || ci.Variadic && i >= ci.VarStart {
+            continue
+        }
+        append(mut out, SrcArg{ X: call.Args[i].X, Path: "" })
+        if c.ts.holdsBorrow(pt.T) {
+            append(mut out, SrcArg{ X: call.Args[i].X, Path: ".&" })
         }
     }
     return out
@@ -382,6 +479,15 @@ func (c mut Checker) olockCall(s syntax.LetStmt, st mut OState) {
                     continue
                 }
                 c.olock(sym, sa.X, sa.Path + inside, mut st)
+                if c.ts.kind(c.ts.elem(ci.Results[i])) == KFunc {
+                    // a borrowing closure: calling it reads its sources
+                    let mut ch []i64
+                    let mut ls, _ = c.closureBorrows.getClone(sym)
+                    for l in c.resolveAll(spl.root, spl.path + sa.Path, mut ch) {
+                        append(mut ls, l)
+                    }
+                    c.closureBorrows.set(sym, ls)
+                }
             }
             c.olockSlot(sym, s.Value)
             st.st.set(sym, sOwned)
@@ -395,6 +501,10 @@ func (c mut Checker) olockCall(s syntax.LetStmt, st mut OState) {
 // lie inside one of the function's sources.
 func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
     if !c.info.Sources.has(c.oFn) || !c.info.Params.has(c.oFn) {
+        return
+    }
+    if v is syntax.EFunc(fl) {
+        c.oreturnClosure(fl)
         return
     }
     let srcs, _ = c.info.Sources.get(c.oFn)
@@ -524,7 +634,23 @@ func (c Checker) callSlotType(cid i64) i64 {
     if ci.Func >= 0 && c.info.AbsentSlots.has(ci.Func) {
         return c.slotType(ci.Func)
     }
+    if ci.Func < 0 && (ci.Kind == CallValue || ci.Kind == CallIface) {
+        return c.dynSlotType(ci.Results)
+    }
     return TInvalid
+}
+
+// dynSlotType: a call through a function value or an interface whose
+// borrowed result is &mut T (or a T holding a box) always passes a
+// not-found slot (the callee may take one); TInvalid otherwise.
+func (c Checker) dynSlotType(results []i64) i64 {
+    let mut t = TInvalid
+    for r in results {
+        if c.ts.kind(r) == KBorrow && (c.ts.list[r].Mut || c.holdsBox(c.ts.elem(r))) {
+            t = c.ts.elem(r)
+        }
+    }
+    return t
 }
 
 // slotType is the type of function fid's not-found slot (its borrowed
@@ -638,6 +764,48 @@ func (g Gen) srcParam(fid i64, i i64) bool {
     return false
 }
 
+// slotArg appends a call's not-found slot, if its callee takes one: a
+// slot of this frame, or this function's own when it returns the call as
+// it is.
+func (g mut Gen) slotArg(call syntax.CallExpr, ci CallInfo, args mut []string) {
+    let mut st = TInvalid
+    if ci.Func >= 0 && g.c.info.AbsentSlots.has(ci.Func) {
+        st = g.c.slotType(ci.Func)
+    } else if ci.Func < 0 && (ci.Kind == CallValue || ci.Kind == CallIface) {
+        st = g.c.dynSlotType(ci.Results)
+    }
+    if ci.Func >= 0 && g.c.info.EnvSlots.has(ci.Func) {
+        // a &func result: the closure and its env live in this frame
+        let n, _ = g.c.info.EnvSlots.get(ci.Func)
+        append(mut args, "ptr " + g.alloca(sp("[%d x i64]", str(envSlotWords(n)))))
+    }
+    if st == TInvalid {
+        return
+    }
+    if g.c.info.FwdCalls.has(call.Id) && g.c.info.AbsentSlots.has(g.fd) {
+        append(mut args, "ptr %absent") // returned as it is: the slot is this function's caller's
+    } else {
+        append(mut args, "ptr " + g.absentSlot(st, call.Pos))
+    }
+}
+
+// envSlotWords is the size in words of the slot a caller gives a function
+// returning a &func whose literals capture at most n variables: the
+// closure { code, env }, the env (refs, drop, clone, n pointers), then n
+// cells for the numbers it copies.
+func envSlotWords(n i64) i64 {
+    return 2 + 3 + n + n
+}
+
+// dynSrc reports whether parameter i of the function type or interface
+// method sig (the receiver is 0) is passed by address because sig returns a
+// borrow: any read parameter that is not a number may be its callee's
+// source (gclosure.hk fnValue, giface.hk thunk adapt to the callee).
+func (g Gen) dynSrc(sig i64, i i64) bool {
+    let pt = g.c.ts.list[sig].Params[i]
+    return pt.Mode == syntax.ModeRead && !g.c.ts.numberLike(pt.T) && g.c.ts.hasBorrow(g.c.ts.list[sig].Results)
+}
+
 // borrowCall reports whether call's single result is a borrow (&T): its
 // value is an address, read as a place.
 func (g Gen) borrowCall(call syntax.CallExpr) bool {
@@ -685,6 +853,14 @@ func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr, rt i64) string {
             return "%absent" // the caller's zeroed slot
         }
         return g.zeroStatic(g.c.ts.elem(rt))
+    }
+    if e is syntax.EFunc(fl) {
+        if g.c.info.BorrowLits.has(fl.Id) {
+            // a borrowing closure: built in the caller's slot, its address returned
+            let v, _, _ = g.funcLit(p, fl)
+            g.emit(sp("store %%fn %s, ptr %%envslot", v))
+            return "%envslot"
+        }
     }
     if g.c.ts.kind(g.c.typeOf(e)) == KBorrow {
         let v, _, _ = g.expr(p, e) // a borrow value: the address it holds

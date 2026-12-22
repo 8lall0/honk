@@ -1,0 +1,72 @@
+// Iterators over borrowed data: a method returns a closure that borrows
+// its receiver (&func), ranged over without copying anything.
+module main
+
+import "fmt"
+
+struct Task {
+    Name string
+    Cost i64
+    Deps []string
+}
+
+struct Plan {
+    tasks []Task
+}
+
+// All yields each task with its index.
+func (p Plan) All() &func(func(i64, &Task) bool) {
+    return func(yield func(i64, &Task) bool) {
+        for i in 0..len(p.tasks) {
+            if !yield(i, p.tasks[i]) {
+                return
+            }
+        }
+    }
+}
+
+// Over yields the tasks costing more than min (a number, copied into the
+// closure).
+func (p Plan) Over(min i64) &func(func(&Task) bool) {
+    return func(yield func(&Task) bool) {
+        for t in p.tasks {
+            if t.Cost > min && !yield(t) {
+                return
+            }
+        }
+    }
+}
+
+// Deps yields a task's dependencies.
+func (t Task) Each() &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        for d in t.Deps {
+            if !yield(d) {
+                return
+            }
+        }
+    }
+}
+
+func main() {
+    let p = Plan{ tasks: []Task{
+        Task{ Name: "fetch", Cost: 3 },
+        Task{ Name: "build", Cost: 10, Deps: []string{"fetch"} },
+        Task{ Name: "test", Cost: 7, Deps: []string{"build", "fetch"} },
+    } }
+    for i, t in p.All() {
+        fmt.Println(i, t.Name)
+    }
+    for t in p.Over(5) {
+        fmt.Println("over 5:", t.Name)
+        for d in t.Each() {
+            fmt.Println("  needs", d)
+        }
+    }
+    for i, t in p.All() {
+        if i == 1 {
+            fmt.Println("stop at", t.Name)
+            break
+        }
+    }
+}

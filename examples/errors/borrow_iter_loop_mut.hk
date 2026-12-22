@@ -1,0 +1,26 @@
+// expect: the loop: cannot borrow p (captured by the function literal) as mut while what the loop's iterator borrows is also borrowed in the same call
+module main
+
+import "fmt"
+
+struct Plan {
+    names []string
+}
+
+func (p Plan) All() &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        for n in p.names {
+            if !yield(n) {
+                return
+            }
+        }
+    }
+}
+
+func main() {
+    let mut p = Plan{ names: []string{"a"} }
+    for n in p.All() {
+        append(mut p.names, n)
+    }
+    fmt.Println(len(p.names))
+}

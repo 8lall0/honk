@@ -212,6 +212,11 @@ made or changed, write its full entry there and its summary here.
   calling function's (passed on by `return f()`, never escaping
   otherwise); a borrowing call's result is "somewhere inside" its source
   (`.?`) for holders.
+- **Borrows through function values and interfaces** (2026-12-22):
+  function types and interface methods may return `&T`; a dynamic call's
+  result borrows every borrowed argument (receiver included); `&func(...)`
+  results are borrowing closures built in the caller's frame (Go's
+  `for x in t.All()` iterators), capturing only sources and numbers.
 - **Partial moves**: a field of an owned local moves out; the whole is
   unusable until the field is assigned again. One mut or many read
   borrows per call; `xs[i]`/`xs[j]` with pure indexes checked at run time.
@@ -420,10 +425,11 @@ private state. The checker never holds the AST: every method takes
     listing of the clones they free.
   - min/max: not constant expressions (Go's min of constants is one), so
     not usable in a top-level `let`.
-  - Borrow values (Phase 2): functions returning borrows cannot be
-    function or method values, and interface methods / function types
-    cannot return `&T` (each would need the sources carried by the
-    function type); a call passing a holder mut makes it hold what every
+  - Borrow values (Phase 2): a dynamic call (function value, interface)
+    borrows every borrowed argument (false refusals); no method values
+    of borrowing methods, no function literals returning `&T`; `&func`
+    results only as a returned literal (no forwarding), not in function
+    types or interfaces; a call passing a holder mut makes it hold what every
     other argument borrows (a superset of what the callee may store);
     `m.get(k)` of a copy type V copies, so it cannot be returned as a
     `&V`; `honk check -verify` still writes `pending`

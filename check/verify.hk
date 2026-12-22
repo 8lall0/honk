@@ -709,6 +709,19 @@ func (c mut Checker) vretBorrow(p load.Program, v syntax.Expr) {
         return
     }
     c.vread(p, v)
+    if v is syntax.EFunc(fl) {
+        if c.info.BorrowLits.has(fl.Id) {
+            // a borrowing closure for a &func: it points to its captures
+            // (numbers are copied into the caller's slot: nothing escapes)
+            let caps, _ = c.info.Captures.getClone(fl.Id)
+            for s in caps {
+                if !c.ts.numberLike(c.syms[s].Type) {
+                    c.vretPlace(c.vsym(s), "", exprPos(v))
+                }
+            }
+            return
+        }
+    }
     let pl = c.placeOf(v)
     if !pl.isPlace || pl.root < 0 {
         c.vPending = true

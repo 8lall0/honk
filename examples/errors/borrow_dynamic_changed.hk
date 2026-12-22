@@ -1,0 +1,21 @@
+// expect: e borrows xs, which was changed at 19:16
+module main
+
+import "fmt"
+
+struct Entry {
+    Name string
+    Tags []string
+}
+
+func first(xs []Entry) &Entry {
+    return xs[0]
+}
+
+func main() {
+    let f = first
+    let mut xs = []Entry{Entry{ Name: "a" }}
+    let e = f(xs)
+    append(mut xs, Entry{ Name: "b" })
+    fmt.Println(e.Name)
+}

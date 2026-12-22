@@ -1,0 +1,96 @@
+// Borrows through function values, method values and interfaces: the
+// result of a dynamic call borrows every borrowed argument (the receiver
+// and the called value included).
+module main
+
+import "fmt"
+
+struct Entry {
+    Name string
+    Tags []string
+}
+
+// Store finds entries without copying them.
+interface Store {
+    Get(k string) (&Entry, bool)
+}
+
+// MapStore keeps entries by name.
+struct MapStore {
+    m map[string]Entry
+}
+
+func (s MapStore) Get(k string) (&Entry, bool) {
+    return s.m.get(k)
+}
+
+// ListStore searches a slice.
+struct ListStore {
+    xs []Entry
+}
+
+func (s ListStore) Get(k string) (&Entry, bool) {
+    for i in 0..len(s.xs) {
+        if s.xs[i].Name == k {
+            return s.xs[i], true
+        }
+    }
+    return _, false
+}
+
+// Editor changes entries in place; not found is the caller's zero slot.
+interface Editor {
+    mut Edit(k string) (&mut Entry, bool)
+}
+
+func (s mut ListStore) Edit(k string) (&mut Entry, bool) {
+    for i in 0..len(s.xs) {
+        if s.xs[i].Name == k {
+            return s.xs[i], true
+        }
+    }
+    return _, false
+}
+
+func show(s Store, k string) {
+    let e, ok = s.Get(k)
+    if ok {
+        fmt.Println(k, "->", e.Name, e.Tags)
+    } else {
+        fmt.Println(k, "missing")
+    }
+}
+
+func tag(s mut Editor, k string, t string) {
+    let e, ok = s.Edit(k)
+    if ok {
+        append(mut e.Tags, t)
+    }
+}
+
+func first(xs []Entry) &Entry {
+    return xs[0]
+}
+
+func last(xs []Entry) &Entry {
+    return xs[len(xs) - 1]
+}
+
+// apply calls a borrowing function value: e borrows xs.
+func apply(f func([]Entry) &Entry, xs []Entry) string {
+    let e = f(xs)
+    return e.Name
+}
+
+func main() {
+    let mut ms = MapStore{}
+    ms.m.set("a", Entry{ Name: "alpha", Tags: []string{"x"} })
+    let mut ls = ListStore{ xs: []Entry{Entry{ Name: "b" }, Entry{ Name: "c", Tags: []string{"y", "z"} }} }
+    show(ms, "a")
+    show(ms, "q")
+    show(ls, "c")
+    tag(mut ls, "b", "new")
+    tag(mut ls, "nope", "lost")
+    show(ls, "b")
+    fmt.Println(apply(first, ls.xs), apply(last, ls.xs))
+}

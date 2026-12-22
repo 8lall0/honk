@@ -1121,6 +1121,9 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     if g.c.info.AbsentSlots.has(fd.Id) {
         append(mut params, "ptr %absent") // return _: the caller's zeroed slot
     }
+    if g.c.info.EnvSlots.has(fd.Id) {
+        append(mut params, "ptr %envslot") // return func...: the caller's slot for the closure
+    }
     let mut fname = g.c.instName(fd.Id)
     if fname == "" {
         fname = funcName(fd)

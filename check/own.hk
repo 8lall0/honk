@@ -1440,7 +1440,15 @@ func (c Checker) closureCaps(lit i64) []i64 {
 // oclosureArg: a closure passed to a call (or called) borrows its
 // captures for the call: mut those it changes, read the others (copy
 // values read are copies, as for arguments).
-func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname string) {
+func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname0 string) {
+    let mut fname = fname0
+    if fname == ".it" {
+        fname = "the loop" // range over a function: its iterator (rangefunc.hk)
+    }
+    if c.isBorrowClosure(x) {
+        c.oborrowClosureArg(x, mut borrows)
+        return
+    }
     let lit = c.closureLit(x)
     if lit < 0 {
         return
@@ -1474,6 +1482,56 @@ func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname string
     }
     for b in mine {
         append(mut borrows, clone(b))
+    }
+}
+
+// isBorrowClosure reports whether e is a borrowing closure from a &func
+// result: the call itself, or a variable bound to one.
+func (c Checker) isBorrowClosure(e syntax.Expr) bool {
+    let ci, ok = c.borrowCallOf(e)
+    if ok {
+        return c.ts.kind(c.ts.elem(ci.Results[0])) == KFunc
+    }
+    let t = c.typeOf(e)
+    if c.ts.kind(t) == KBorrow && c.ts.kind(c.ts.elem(t)) == KFunc {
+        return true
+    }
+    if e is syntax.EIdent(id) {
+        return c.closureBorrows.has(c.useOf(id.Id))
+    }
+    return false
+}
+
+// oborrowClosureArg: a borrowing closure from a &func result (p.All(), or
+// a let of one) passed or called reads what it borrows for the call: its
+// sources (it cannot change them: they are read sources).
+func (c mut Checker) oborrowClosureArg(x syntax.Expr, borrows mut []BRec) {
+    let mut places []OLock
+    let mut ch []i64
+    let sas = c.exprSrcArgs(x)
+    if x is syntax.EIdent(id) {
+        places, _ = c.closureBorrows.getClone(c.useOf(id.Id))
+    } else if len(sas) > 0 {
+        for sa in sas {
+            let spl = c.placeOf(sa.X)
+            if spl.isPlace && spl.root >= 0 {
+                for l in c.resolveAll(spl.root, spl.path + sa.Path, mut ch) {
+                    append(mut places, l)
+                }
+            }
+        }
+    } else {
+        let pl = c.placeOf(x)
+        if pl.isPlace && pl.root >= 0 {
+            places = c.resolveAll(pl.root, pl.path, mut ch)
+        }
+    }
+    let mut desc = fmt.Sprintf("what %v borrows", exprString(x))
+    if exprString(x) == ".it" {
+        desc = "what the loop's iterator borrows"
+    }
+    for l in places {
+        append(mut borrows, BRec{ root: l.root, path: clone(l.path), mut_: false, desc: clone(desc), var: -1 })
     }
 }
 
@@ -1955,6 +2013,10 @@ func (c Checker) names(syms []i64) string {
 // kept, outliving them. Only owned function values (own closures, named
 // functions, function values that are owned) can be cloned.
 func (c mut Checker) ocloneFunc(e syntax.Expr) {
+    if c.isBorrowClosure(e) {
+        c.errorf(exprPos(e), fmt.Sprintf("cannot clone %v: it is a borrowing closure (&func), whose environment lives in this frame", exprString(e)))
+        return
+    }
     if c.ts.kind(c.typeOf(e)) != KFunc {
         return
     }

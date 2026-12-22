@@ -1032,7 +1032,36 @@ let b, _ = cur.Next()      // fine: a borrows text, not cur
 
 Values holding borrows cannot go into interface values, maps, channels, `rc` or boxes, be captured by a kept closure, or be passed to a goroutine. A function may store into a `mut` argument holding borrows what its other arguments borrow (a container's `Push`); the caller then counts the argument as holding those too.
 
-Not yet: `&` in interface methods and function types; functions with borrowed results as function values.
+Function types and interface methods may return borrows too, and a function with borrowed results can be a function value. A call through a function value or an interface value cannot see which argument the result comes from, so the result borrows every argument it could: the receiver and each read or `mut` argument that is not a number.
+
+```
+interface Store { Get(k string) (&Entry, bool) }
+
+func show(s Store) {
+    let e, ok = s.Get("a")      // e borrows s
+}
+
+func apply(f func([]Entry) &Entry, xs []Entry) string {
+    let e = f(xs)               // e borrows xs
+    return e.Name
+}
+```
+
+A result type `&func(...)` is a **borrowing closure**: the function returns a function literal that may capture the function's sources (and numbers, which it copies), and the caller's frame holds it. It is a borrow like any other: called, ranged over or passed as a read argument, never stored, cloned or sent, and what it borrows cannot change while it lives, the body of a loop over it included.
+
+```
+func (p Plan) All() &func(func(i64, &Task) bool) {
+    return func(yield func(i64, &Task) bool) {
+        for i in 0..len(p.tasks) {
+            if !yield(i, p.tasks[i]) { return }
+        }
+    }
+}
+
+for i, t in p.All() { fmt.Println(i, t.Name) }
+```
+
+Not yet: method values of methods returning borrows; function literals returning `&T`; `&func` in function types and interface methods.
 
 ### Temporaries
 

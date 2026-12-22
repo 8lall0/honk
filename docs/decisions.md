@@ -1320,6 +1320,51 @@ repeat `mut x`; a move into an own parameter is not marked (2026-11-25).
 Borrows are second-class: parameters and local bindings, never stored,
 returned, sent or passed own.
 
+## Borrows through function values, interfaces and borrowing closures
+
+**Borrows through function values and interfaces** (2026-12-22, user's
+call: "Both, as proposed", item 1 and 2 of the expressiveness list).
+- Function types and interface methods may return `&T` / `&mut T`
+  (`func([]Entry) &Entry`, `interface { Get(k string) (&Entry, bool) }`),
+  and a function returning borrows can be a function value (`apply(first,
+  xs)`). A call through a function value or an interface cannot see which
+  argument the result comes from, so it borrows **every** argument it
+  could: the receiver and each read or mut argument that is not a number
+  (plus what an argument holding borrows borrows). No annotation; some
+  false refusals (a `key` argument stays locked too). borrows.hk
+  `dynSrcArgs` (from `srcArgs`, so own.hk, vholders.hk and verify.hk follow).
+  A `&mut` result (or one holding a box) always passes a not-found slot
+  (`dynSlotType`, `slotArg`).
+- Backend: for such a function type every read non-number parameter goes
+  by address, the original (`dynSrc`); the `.fv` thunk and the interface
+  method thunk adapt to the callee (`dynParam`: the address where the
+  callee takes one, else a load; `dynSlotParam`: the slot passed on only
+  to a callee in `Info.AbsentSlots`).
+- **Borrowing closures `&func`**: a result type `&func(...)` is a closure
+  that borrows (Go's `for i, x in t.All()` iterators): the function returns
+  a function literal (returnClosure, `Info.BorrowLits`), which may capture
+  the function's sources (by address: the caller's originals) and numbers
+  (copied: never changed by it); anything else is refused (own.hk
+  `oreturnClosure`). The closure and its env live in a slot of the
+  caller's frame, `envSlotWords(n)` words for at most n captures
+  (`Info.EnvSlots`, a trailing `ptr %envslot` parameter): `{code, env}`,
+  the env (refs, drop, clone, pointers), then a cell per copied number. The
+  result is a borrow of the sources: second-class (not stored, cloned,
+  sent); called or ranged over, it reads its sources for the call
+  (`oborrowClosureArg`, own.hk `closureBorrows` for a let of one, as the
+  range rewrite's `.it`), so a loop body cannot change what it iterates.
+- Refused (limits): `&func` in function types and interface results (the
+  caller could not size the slot), `&mut func`, returning a `&func` other
+  than as a literal (no forwarding), method values of borrowing methods
+  (their closure literal would return a borrow of its capture), function
+  literals returning `&T`.
+- Verifier: no Lean change. verify.hk writes dynamic calls with the
+  `dynSrcArgs` sources and a `&func` return as a `retborrow` of each
+  non-number capture; honkverify refuses the bad cases on its own.
+  examples/borrow_dynamic, examples/borrow_iter (ASan-clean),
+  examples/errors/borrow_dynamic_changed, borrow_iter_{stored,clone,local,
+  functype,loop_mut}.
+
 ## Local borrows
 
 **Local borrows** (decided 2026-10-30): `let t = place` of a non-copy

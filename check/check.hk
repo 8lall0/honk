@@ -108,6 +108,8 @@ struct Info {
     AbsentSlots   map[i64]bool        // FuncDecl returning _ for a &mut T (or boxed) result: a hidden slot parameter
     FwdCalls      map[i64]i64         // a borrowing call returned as it is (return f(), return m.get(k)) → the function returning it
     SlotCalls     map[i64]i64         // a call given a slot of the caller's frame for its not-found result → the slot's pseudo-symbol
+    BorrowLits    map[i64]i64         // FuncLit returned for a &func result (a borrowing closure) → the FuncDecl returning it
+    EnvSlots      map[i64]i64         // FuncDecl returning a &func → the most captures of its literals (its caller's env slot)
     TakeBorrows   map[i64]i64         // a place (or borrowing call) where a &T is expected → that &T: its address is the value
     BoxBorrows    map[i64]bool        // a *T place taken (or returned) as a &T: what the box holds is borrowed
     GetMutKeys    map[i64]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
@@ -229,6 +231,7 @@ struct Checker {
     vInBuiltin      bool              // verify.hk: likewise, for the IR
     holderWhy       map[i64]string    // own.hk: a holder whose value locks were invalidated → what changed
     slotSyms        map[i64]bool      // own.hk: the pseudo-variables of not-found slots (Info.SlotCalls)
+    closureBorrows  map[i64][]OLock   // own.hk: a variable bound to a &func result → what the closure borrows
     specLets        map[i64]bool      // let n = place of a counted copy type: a borrow if nothing forbids it
     specLetSym      map[i64]i64       // this run: a speculative borrow binding → its let id
     specMoveSyms    map[i64][]i64     // this run: a local → its speculative moves (expression ids)
@@ -1026,7 +1029,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n i64, id syntax.InterfaceDecl, vi
         let variadic = c.paramTypes(p, id.Methods[i].Params, m, f, mut ps)
         let mut rs []i64
         for let mut j = 0; j < len(id.Methods[i].Results); j++ {
-            append(mut rs, c.resolveNoBorrow(p, id.Methods[i].Results[j], m, f, "an interface method's result (not yet)"))
+            append(mut rs, c.dynResult(p, id.Methods[i].Results[j], m, f, "an interface method's result"))
         }
         let sig = c.ts.function(ps, rs, variadic)
         if id.Methods[i].Name == "drop" || id.Methods[i].Name == "clone" {
@@ -1098,6 +1101,18 @@ func (c Checker) declLoc(p load.Program, n i64) Loc {
         }
     }
     return Loc{ Mod: m, File: f, Idx: -1 }
+}
+
+// dynResult resolves a result of a function type or interface method: a
+// &T is fine (the result borrows every borrowed argument of the call), a
+// &func is not (its environment would live in a caller that cannot size it).
+func (c mut Checker) dynResult(p load.Program, te syntax.TypeExpr, m i64, f i64, where string) i64 {
+    let t = c.resolveType(p, te, m, f)
+    if te is syntax.TBorrow(bt) && c.ts.kind(t) == KBorrow && c.ts.kind(c.ts.elem(t)) == KFunc {
+        c.errorf(bt.Pos, fmt.Sprintf("&func is not allowed in %v (a borrowing closure's environment lives in its caller)", where))
+        return TInvalid
+    }
+    return t
 }
 
 // resolveNoBorrow is resolveType where a &T is not allowed (why says where).
@@ -1194,7 +1209,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i6
             }
             let mut rs []i64
             for i in 0..len(ft.Results) {
-                append(mut rs, c.resolveNoBorrow(p, ft.Results[i], m, f, "a function type's result (not yet)"))
+                append(mut rs, c.dynResult(p, ft.Results[i], m, f, "a function type's result"))
             }
             return c.ts.function(ps, rs, variadic)
         }

@@ -1,0 +1,28 @@
+// expect: cannot clone p.All(...): it is a borrowing closure (&func), whose environment lives in this frame
+module main
+
+import "fmt"
+
+struct Plan {
+    names []string
+}
+
+func (p Plan) All() &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        for n in p.names {
+            if !yield(n) {
+                return
+            }
+        }
+    }
+}
+
+struct Keep {
+    it func(func(string) bool)
+}
+
+func main() {
+    let p = Plan{ names: []string{"a"} }
+    let k = Keep{ it: clone(p.All()) }
+    fmt.Println(k.it != k.it)
+}

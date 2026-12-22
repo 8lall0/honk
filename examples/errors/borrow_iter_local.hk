@@ -1,0 +1,20 @@
+// expect: the closure returned for a &func result captures names, which is not one of the function's sources (p): it would outlive the call
+module main
+
+import "fmt"
+
+struct Plan {
+    names []string
+}
+
+func (p Plan) Count() &func() i64 {
+    let names = clone(p.names)
+    return func() i64 {
+        return len(names)
+    }
+}
+
+func main() {
+    let p = Plan{}
+    fmt.Println(p.Count()())
+}

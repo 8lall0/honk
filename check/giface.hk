@@ -110,7 +110,7 @@ func (g mut Gen) thunk(t i64, fd i64, mname string, sig i64, pos syntax.Pos) str
     append(mut params, "ptr %self")
     let mut h = Helper{}
     let recv = g.c.ts.list[sig].Params[0]
-    if recv.Mode == syntax.ModeMut || (recv.Mode == syntax.ModeRead && g.byPtr(t)) {
+    if recv.Mode == syntax.ModeMut || (recv.Mode == syntax.ModeRead && (g.byPtr(t) || g.srcParam(fd, 0))) {
         append(mut args, "ptr %self")
     } else {
         let v = h.t()
@@ -118,10 +118,9 @@ func (g mut Gen) thunk(t i64, fd i64, mname string, sig i64, pos syntax.Pos) str
         append(mut args, sp("%s %s", g.typeOf(t, pos), v))
     }
     for let mut i = 1; i < len(g.c.ts.list[sig].Params); i++ {
-        let a = sp("%s %%a%d", g.paramType(g.c.ts.list[sig].Params[i], pos), str(i - 1))
-        append(mut params, a)
-        append(mut args, a)
+        g.dynParam(sig, fd, i, sp("%%a%d", str(i - 1)), mut h, mut params, mut args, pos)
     }
+    g.dynSlotParam(sig, fd, mut params, mut args)
     let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), pos)
     g.dynRef = true
     let callee = g.fnNameById(fd)
@@ -225,6 +224,12 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
         nfixed = ci.VarStart
     }
     for i in 0..nfixed {
+        if g.dynSrc(sig, i + 1) {
+            // a borrowed result may point into it: the original, by address
+            let a, _ = g.subject(p, call.Args[i].X)
+            append(mut args, "ptr " + a)
+            continue
+        }
         append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
     }
     let mut borrowed = ""
@@ -233,6 +238,7 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
         borrowed = b
         append(mut args, a)
     }
+    g.slotArg(call, ci, mut args)
     let results = clone(g.c.ts.list[sig].Results)
     let mut v = ""
     g.markCall(call.Pos)

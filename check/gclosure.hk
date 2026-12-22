@@ -20,23 +20,58 @@ func (g mut Gen) fnValue(fd i64, sig i64) string {
         let mut args []string
         append(mut params, "ptr %env")
         let n = len(g.c.ts.list[sig].Params)
+        let mut h = Helper{}
         for i in 0..n {
-            let pt = g.paramType(g.c.ts.list[sig].Params[i], syntax.Pos{})
-            append(mut params, sp("%s %%p%d", pt, str(i)))
-            append(mut args, sp("%s %%p%d", pt, str(i)))
+            g.dynParam(sig, fd, i, sp("%%p%d", str(i)), mut h, mut params, mut args, syntax.Pos{})
         }
+        g.dynSlotParam(sig, fd, mut params, mut args)
         let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), syntax.Pos{})
-        let mut body = ""
+        let mut body = h.sb
         if rt == "void" {
-            body = sp("  call void %s(%s)\n  ret void", name, strings.Join(args, ", "))
+            append(mut body, sp("  call void %s(%s)\n  ret void", name, strings.Join(args, ", ")))
         } else {
-            body = sp("  %%r = call %s %s(%s)\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt)
+            append(mut body, sp("  %%r = call %s %s(%s)\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt))
         }
         append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n%s\n}\n\n", rt, thunk, strings.Join(params, ", "), body))
         let mut fname, _ = g.fnNames.getClone(fd)
         append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", thunk, g.strConst(fname)))
     }
     return sp("{ ptr %s, ptr null }", thunk)
+}
+
+// dynParam declares parameter i of a thunk for fd behind the function
+// type or interface method sig, and passes it on: a parameter sig passes by
+// address because it returns a borrow (dynSrc) goes on as an address where
+// fd takes one (its source, or a large value), else loaded.
+func (g mut Gen) dynParam(sig i64, fd i64, i i64, name string, h mut Helper, params mut []string, args mut []string, pos syntax.Pos) {
+    let pt = g.c.ts.list[sig].Params[i]
+    if !g.dynSrc(sig, i) {
+        let a = sp("%s %s", g.paramType(pt, pos), name)
+        append(mut params, a)
+        append(mut args, a)
+        return
+    }
+    append(mut params, "ptr " + name)
+    if g.srcParam(fd, i) || g.byPtr(pt.T) {
+        append(mut args, "ptr " + name)
+        return
+    }
+    let v = h.t()
+    let lt = g.typeOf(pt.T, pos)
+    h.line(sp("%s = load %s, ptr %s", v, lt, name))
+    append(mut args, sp("%s %s", lt, v))
+}
+
+// dynSlotParam: a thunk behind a function type or interface method that
+// passes a not-found slot takes it, and passes it on if fd takes one.
+func (g mut Gen) dynSlotParam(sig i64, fd i64, params mut []string, args mut []string) {
+    if g.c.dynSlotType(g.c.ts.list[sig].Results) == TInvalid {
+        return
+    }
+    append(mut params, "ptr %absent")
+    if g.c.info.AbsentSlots.has(fd) {
+        append(mut args, "ptr %absent")
+    }
 }
 
 // fnNameTable emits honk_fn_name, which names the function whose code a
@@ -158,6 +193,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         for i in 0..len(caps) {
             anyDrop = anyDrop || g.needsDrop(g.c.syms[caps[i]].Type)
         }
+        let mut cells = ""
         if g.c.ownLit(fl) {
             if anyDrop {
                 dropName = sp("@\"lit.%d.drop\"", str(g.lits))
@@ -165,6 +201,15 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
             env = g.newTmp()
             g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", env, g.sizeOf(envT)))
             g.emit(sp("store i64 1, ptr %s", env))
+        } else if g.c.info.BorrowLits.has(fl.Id) {
+            // returned for a &func: the env is in the caller's slot (after the
+            // closure), the numbers it copies after the env (envSlotWords)
+            let n, _ = g.c.info.EnvSlots.get(g.fd)
+            env = g.newTmp()
+            g.emit(sp("%s = getelementptr i64, ptr %%envslot, i64 2", env))
+            cells = g.newTmp()
+            g.emit(sp("%s = getelementptr i64, ptr %%envslot, i64 %d", cells, str(5 + n)))
+            g.emit(sp("store i64 -4611686018427387904, ptr %s", env))
         } else {
             env = g.alloca(envT)
             g.emit(sp("store i64 -4611686018427387904, ptr %s", env))
@@ -185,6 +230,17 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
             let t = g.c.syms[caps[i]].Type
             let fp = g.newTmp()
             g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, envT, env, str(i + 3)))
+            if cells != "" && g.c.ts.numberLike(t) {
+                // a number: copied into its cell (the original is gone after the return)
+                let lt = g.typeOf(t, fl.Pos)
+                let cell = g.newTmp()
+                let v = g.newTmp()
+                g.emit(sp("%s = getelementptr i64, ptr %s, i64 %d", cell, cells, str(i)))
+                g.emit(sp("%s = load %s, ptr %s", v, lt, c.addr))
+                g.emit(sp("store %s %s, ptr %s", lt, v, cell))
+                g.emit(sp("store ptr %s, ptr %s", cell, fp))
+                continue
+            }
             if !g.c.ownLit(fl) {
                 g.emit(sp("store ptr %s, ptr %s", c.addr, fp))
                 continue

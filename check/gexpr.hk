@@ -2119,7 +2119,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         if ci.HasRecv {
             si = i + 1
         }
-        if ci.Params[i].Mode == syntax.ModeRead && g.srcParam(ci.Func, si) {
+        if ci.Params[i].Mode == syntax.ModeRead && (g.srcParam(ci.Func, si) || ci.Kind == CallValue && g.dynSrc(sig, i)) {
             // a borrowed result may point into it: the original, by address
             let a, _ = g.subject(p, call.Args[i].X)
             append(mut args, "ptr " + a)
@@ -2137,13 +2137,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         borrowed = b
         append(mut args, a)
     }
-    if ci.Func >= 0 && g.c.info.AbsentSlots.has(ci.Func) {
-        if g.c.info.FwdCalls.has(call.Id) && g.c.info.AbsentSlots.has(g.fd) {
-            append(mut args, "ptr %absent") // returned as it is: the slot is this function's caller's
-        } else {
-            append(mut args, "ptr " + g.absentSlot(g.c.slotType(ci.Func), call.Pos))
-        }
-    }
+    g.slotArg(call, ci, mut args)
     let results = clone(g.c.ts.list[sig].Results)
     let rt = g.resultTypeOf(results, call.Pos)
     let mut v = ""
