@@ -15,6 +15,7 @@ module check
 
 import "fmt"
 import "load"
+import "os"
 import "slices"
 import "strconv"
 import "strings"
@@ -41,6 +42,12 @@ func (c mut Checker) VerifyIR(p load.Program) []string {
     }
     for let mut k = 0; k < len(c.insts); k++ {
         let fd = clone(c.insts[k])
+        if c.instInfo[k].Archetype && fd.TypeMatch {
+            // a match type template reached through an archetype: never
+            // checked nor compiled (its real instances are)
+            c.vemit(fmt.Sprintf("extern %v", fd.Id))
+            continue
+        }
         c.fn = fd.Id
         c.vfunc(p, fd)
     }
@@ -55,6 +62,11 @@ func (c mut Checker) vfacts(p load.Program) {
     for m in 0..len(p.Modules) {
         for f in 0..len(p.Modules[m].Files) {
             for fd in p.Modules[m].Files[f].Funcs {
+                if !fd.HasBody {
+                    // a native or C function: no body to judge (trusted,
+                    // listed by honk check -verify); calls of it link to nothing
+                    c.vemit(fmt.Sprintf("extern %v", fd.Id))
+                }
                 if fd.HasBody || !isStdPath(c.modPaths[m]) || fillsOnly(fmt.Sprintf("%v.%v", c.modPaths[m], fd.Name)) {
                     continue
                 }
@@ -196,6 +208,7 @@ func (c mut Checker) vfuncPass(p load.Program, fd syntax.FuncDecl, start i64) {
     let mut notarget map[i64][]VCand
     c.vtarget = notarget
     truncate(mut c.vdecls, 0)
+    c.vsrcsFact(fd)
     c.vemit(fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
     let mut ps, _ = c.info.Params.getClone(fd.Id)
     let vsig, _ = c.info.Sigs.get(fd.Id)
@@ -940,6 +953,79 @@ func (c mut Checker) vretForward(p load.Program, v syntax.Expr) {
     }
 }
 
+// vsrcsFact writes fd's sources (the parameters its borrowed results may
+// point into) as a fact, `srcs <fid> <idx>=<path>...`, indexed as its param
+// lines (r: the receiver): honkverify links each call's callsrc to them.
+func (c mut Checker) vsrcsFact(fd syntax.FuncDecl) {
+    if !c.info.Sources.has(fd.Id) || !c.info.Params.has(fd.Id) {
+        return
+    }
+    let srcs, _ = c.info.Sources.get(fd.Id)
+    let ps, _ = c.info.Params.get(fd.Id)
+    let mut list = ""
+    for sr in srcs {
+        if sr.Param >= len(ps) || ps[sr.Param] < 0 {
+            continue // a capture (literals are not called by id)
+        }
+        let mut idx = "r"
+        if c.paramOf.has(ps[sr.Param]) {
+            let r, _ = c.paramOf.get(ps[sr.Param])
+            idx = str(r.Idx)
+        }
+        append(mut list, fmt.Sprintf(" %v=%v", idx, vpath(sr.Path)))
+    }
+    c.vemit(fmt.Sprintf("srcs %v%v", fd.Id, list))
+}
+
+// vcallSrcs writes callsrc in a call's block: what its borrowed results
+// borrow as the caller locks them (srcArgs), by argument index as the arg
+// lines name them (r the receiver, f the function value) and path relative
+// to the parameter. honkverify links them to the callee's srcs (S4).
+func (c mut Checker) vcallSrcs(call syntax.CallExpr, ci CallInfo) {
+    if ci.Kind == CallBuiltin || ci.Kind == CallMapMethod {
+        return
+    }
+    let mut borrows = c.ts.hasBorrow(ci.Results) // a &T result, or one holding borrows ([]&T, a borrowing struct)
+    for t in ci.Results {
+        borrows = borrows || c.ts.holdsBorrow(t)
+    }
+    if !borrows {
+        return
+    }
+    let mut mutant = os.Getenv("HONK_VERIFY_MUTATE") == "srcs" // debug: drop the first (verify.sh)
+    let mut list = ""
+    let recv = recvFun(call.Fun)
+    for sa in c.srcArgs(call, ci) {
+        let id = exprId(sa.X)
+        let mut idx = ""
+        let mut path = clone(sa.Path)
+        if ci.Kind == CallValue && id == exprId(call.Fun) {
+            idx = "f"
+        } else if recv is syntax.ESelector(sel) {
+            if (ci.HasRecv || ci.Kind == CallIface) && exprId(sel.X) == id {
+                idx = "r"
+            }
+        }
+        for i in 0..len(call.Args) {
+            if idx == "" && exprId(call.Args[i].X) == id {
+                idx = str(i)
+                if strings.HasPrefix(path, ".&") && ci.Kind != CallValue && ci.Kind != CallIface && i < len(ci.Params) && c.ts.kind(ci.Params[i].T) == KBorrow {
+                    path = clone(path[2:]) // a & field lent to a &T parameter: the parameter is what it points at
+                }
+            }
+        }
+        if idx == "" {
+            continue // not an argument: the callee's source finds no match (refused)
+        }
+        if mutant {
+            mutant = false
+            continue
+        }
+        append(mut list, fmt.Sprintf(" %v=%v", idx, vpath(path)))
+    }
+    c.vemit("callsrc" + list)
+}
+
 // vfn is the function or literal whose body is being written.
 func (c Checker) vfn() i64 {
     if len(c.vlitIds) > 0 {
@@ -1375,6 +1461,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         c.varg(p, call.Args[i].X, mode, fmt.Sprintf("%v", i))
         c.vConv = ""
     }
+    c.vcallSrcs(call, ci)
     c.vInBuiltin = builtin0
     c.vCallee = callee0
     c.vclose()
@@ -1518,7 +1605,12 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string) 
         }
         let k, paths = c.wSummary(c.vCallee, widx)
         wknown = k
+        let mut mutant = os.Getenv("HONK_VERIFY_MUTATE") == "writes" // debug: drop the first (verify.sh)
         for q in paths {
+            if mutant {
+                mutant = false
+                continue
+            }
             append(mut wpaths, " " + vpath(q))
         }
     }

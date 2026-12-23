@@ -1,4 +1,5 @@
 import HonkProof.VerifySimple
+import HonkProof.VerifyLink
 open Honk.Verify
 
 /-- honkverify FILE: judges each function of an ownership IR file (written
@@ -18,7 +19,7 @@ def main (args : List String) : IO UInt32 := do
     return 2
   | .ok (fns, facts) =>
     let mut bad := 0
-    let verrs := checkViews fns facts
+    let verrs := checkViews fns facts ++ checkLinks lines fns facts
     for f in fns do
       let errs := checkFn f ++ (verrs.filter (·.1 == f.header)).map (·.2)
       if !errs.isEmpty then

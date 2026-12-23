@@ -1655,8 +1655,32 @@ with the suite and scripts/verify.sh green:
     generation). No per-function cache: not worth it at these numbers.
   - scripts/verify.sh: a use after move with own.hk's rule silenced
     (HONK_OWN_MUTATE) must fail the build, and build with HONK_VERIFY=0.
-- S4: the paper reductions mechanized in Lean (interfaces and dynamic
-  calls, generics, maps).
+- S4 (done 2026-12-23, user's scope: a link check and its lemmas, the
+  whole-program composition stays prose): honkverify links every call to
+  its callee (proof/HonkProof/VerifyLink.lean, `checkLinks`).
+  - What was trusted: each function is judged given what it assumes of
+    its callees (a mut argument's write set, where a borrowed result
+    points), and nothing compared those assumptions with the callees'.
+  - The IR: each function writes its sources once (`srcs fid idx=path`),
+    each call whose result borrows writes what it locks (`callsrc`, from
+    the same srcArgs list as its locks), every body-less function is
+    `extern`. Match type templates reached only through archetypes
+    (never checked nor compiled) are no longer written as empty functions
+    with no param lines (their callers linked to nothing): they are
+    `extern`.
+  - The check: a call's `argw` write set must subsume the callee's
+    (`pathSub`: `covered` only means "may overlap", and is not
+    transitive), the callee's sources must be inside the caller's
+    `callsrc`, an interface call is linked to every implementation, a
+    function value's call locks every argument it lends, and a call of a
+    function neither written nor `extern` is refused. Refusals go to the
+    caller, so they fail the build (S3b).
+  - Lemmas: `link_writes`, `link_srcs`, `dyn_covered` (and `pathSub_covered`,
+    `prefix_or_dropLast`); no Verify.lean event or VerifySound change: the
+    parser skips `callsrc` for checkFn and reads `srcs`/`extern` as facts.
+  - Tests: proof/tests/verify/*_link_*.ir (8); verify.sh drops a write-set
+    path or a source at every call site (HONK_VERIFY_MUTATE=writes|srcs,
+    debug only): the compiler is refused (1168 and 43 functions).
 - S5: the runtime modeled (TLA+ for the scheduler), fewer hand-written IR
   lines, a table of std natives with their safety arguments.
 - S6: translation validation of the backend (check/gvalidate.hk: bounds

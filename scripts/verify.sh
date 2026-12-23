@@ -15,7 +15,9 @@
 #   - proof/tests/verify/*.ir: hand-written IR, ok_* accepted, bad_*
 #     refused;
 #   - honk build runs the verifier (S3b): a hole planted in own.hk fails
-#     the build.
+#     the build;
+#   - calls are linked to their callees (S4): write sets and sources
+#     dropped from call sites (HONK_VERIFY_MUTATE) are refused.
 # Usage: scripts/verify.sh [honk] (exit 1 on any disagreement)
 set -u
 cd "$(dirname "$0")/.."
@@ -95,6 +97,17 @@ elif ! HONK_OWN_MUTATE="$M" HONK_VERIFY=0 "$HONK" build -o "$W/s3b/x" "$W/s3b" >
 else
     echo "verify: builds run the verifier (a planted hole fails the build)"
 fi
+# S4: every call is linked to its callee; with a write-set path or a
+# source dropped from the call sites (HONK_VERIFY_MUTATE), the compiler
+# must be refused
+for m in writes srcs; do
+    if HONK_VERIFY_MUTATE=$m HONK_VERIFIER=$V "$HONK" check -verify . > "$W/link-$m.out" 2>&1; then
+        echo "verify: HONK_VERIFY_MUTATE=$m: the link check missed it"; fail=1
+    elif ! grep -q "not within the caller's\|not among what the caller locks" "$W/link-$m.out"; then
+        echo "verify: HONK_VERIFY_MUTATE=$m: refused for another reason:"; grep -m5 '^    ' "$W/link-$m.out"; fail=1
+    fi
+done
+echo "verify: calls linked to their callees (planted write-set and source drops refused)"
 HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix" > "$W/matrix.out" || fail=1
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees

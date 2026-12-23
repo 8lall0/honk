@@ -20,6 +20,7 @@ milestone paragraphs for the area you touch before changing it.
 | `HonkProof/Verify.lean` | the checker: `Ev` (l.43), the parser `parseEv`/`parseFns` (l.95-), places (l.243), `Ctx` states (l.286-), `evLeaf` (l.440), `checkFn` (l.615), views (l.619-) | ~710 |
 | `HonkProof/VerifySound.lean` | the machine `Own` (l.368), `Leaf` (l.471), `leafStep` (l.522), `RunE` (l.584), borrows/kills (l.702-), calls (l.1042-), call end (l.1242-, `endCall_sound`), `leaf_sound` (l.1350), joins, loops, `checkFn_sound` (l.2825) | ~2830 |
 | `HonkProof/VerifySimple.lean` | `simpleL` (the Bool premise) and `checkFn_sound'` | ~130 |
+| `HonkProof/VerifyLink.lean` | calls linked to callees (S4): `checkLinks` over the raw lines (`argw`, `callsrc` vs `srcs`/param write sets, `impl`, `extern`); `link_writes`, `link_srcs`, `dyn_covered` | ~250 |
 | `HonkProof/VerifyViews.lean` | views: `checkViews`, `checkViews_sound` | ~250 |
 | `VerifyMain.lean` | `honkverify`: parses, judges, prints refused / outside / pending counts | ~35 |
 

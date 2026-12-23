@@ -242,7 +242,7 @@ views programs agree on every verdict (about a third and a half
 rejected; 517 of those really fault on the model's machines). The local
 CI's linux job runs 1000 of each.
 
-## Generics and interfaces: by reduction
+## Generics and interfaces: by reduction (see also "Linking calls")
 
 - **Generics** are monomorphized, and own.hk runs on every instance
   after substitution (`check.hk`: `c.insts`), as on ordinary code; a
@@ -258,6 +258,53 @@ CI's linux job runs 1000 of each.
   declared mode (modes must match). Views reach interface methods through
   every implementation (closed world), which fragment 10's closed G
   covers.
+
+## Linking calls (`HonkProof/VerifyLink.lean`, memory safety plan S4)
+
+`checkFn_sound` proves each function given what it assumes of its
+callees; honkverify now checks those assumptions against the callees
+(`checkLinks`), so composing the per-function theorems needs no trust in
+the IR writer's view of who is called and how:
+
+- **Write sets.** A call's `argw ... idx ws` (the paths the callee may
+  change) must subsume the callee's write set for that parameter (its
+  param line, which its own check enforces with `wOk`): `writesLinked`,
+  by `pathSub` (each segment the same, or `[*]` for any index), not by
+  `covered`, which only says two places may overlap (`[*]` overlaps `[1]`,
+  but a callee changing `[*]` may change `[2]`: `bad_link_star.ir`).
+  **`link_writes`**: whatever change the callee's write set allows, the
+  caller's covers.
+- **Sources.** A call whose result borrows writes `callsrc idx=path ...`:
+  what the caller locks, from the same list its locks are taken from
+  (`srcArgs`); each function writes its own sources once (`srcs fid
+  idx=path ...`), against which its `retborrow`s are checked (`retOk`).
+  `srcsLinked`: each callee source is inside one the caller locked.
+  **`link_srcs`**: whatever the callee may return (`inSrc`, `retOk`'s rule
+  by parameter index, the `&` case included), the caller locked.
+- **Dynamic calls.** An interface method call is linked to every
+  implementation (`impl` facts); a function value's `callsrc` must lock
+  every argument it lends. **`dyn_covered`**: a caller locking the whole
+  of every lent argument is linked to any callee whose sources are among
+  them: every implementation and every function a value may hold.
+- **Every callee given.** A call of a function the IR does not contain
+  must name one declared `extern` (natives, C functions, and match type
+  templates reached only through archetypes, which are never checked nor
+  compiled: their real instances are); anything else is refused.
+- **Generics** need no lemma: every instance is written and judged as a
+  function of its own, and calls name the instance.
+- **Maps** are events, not calls (fragment 9's model): `m.get`,
+  `m.entry`, `m.getMut` borrow `m[*]` (a slot of the caller's when the
+  key is absent), `m.set` and `m.del` change `m`; ownmatrix's map rows
+  run under the verifier.
+
+The composition itself (a run of the whole program, each call running
+its callee) stays the argument above: each function is proven not to
+fault given its callees' contracts, and the link check plus these
+lemmas give each caller exactly the contract it assumed.
+
+Planted bugs: `proof/tests/verify/*_link_*.ir`, and scripts/verify.sh
+drops a write-set path or a source from every call site
+(`HONK_VERIFY_MUTATE=writes|srcs`): the compiler is refused.
 
 ## The link to the compiler: `scripts/modeldiff.py`
 

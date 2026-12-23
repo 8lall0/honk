@@ -122,6 +122,13 @@ structure Facts where
   /-- functions written as `pending` (forms the verifier does not judge
   yet: own.hk's verdict stands), with their headers -/
   pending : List String := []
+  /-- each function's sources (`srcs fid idx=path...`): the parameters its
+  borrowed results may point into; VerifyLink.lean links calls to them -/
+  srcs : List (String × List (String × Path)) := []
+  /-- functions with no body here (natives, C functions, match type
+  templates reached only through archetypes): a call of one links to
+  nothing -/
+  externs : List String := []
 
 /-! ## Reading the IR -/
 
@@ -194,6 +201,7 @@ mutual
   partial def parseEvs (ls : List (List String)) (acc : List Ev) : Except String (List Ev × List (List String)) :=
     match ls with
     | ["}"] :: rest => .ok (acc.reverse, rest)
+    | ("callsrc" :: _) :: rest => parseEvs rest acc -- for the link check (VerifyLink.lean)
     | [] => .error "a block is not closed"
     | l :: rest => do
       let (e, rest') ← parseEv l rest
@@ -264,12 +272,20 @@ mutual
 end
 
 
+/-- `idx=path` of a srcs or callsrc line -/
+def parseSrcIdx (t : String) : String × Path :=
+  match t.splitOn "=" with
+  | [i, p] => (i, parsePath p)
+  | _ => (t, [])
+
 /-- the functions of an IR file, and its facts -/
 partial def parseFns (ls : List (List String)) (acc : List Fn) (facts : Facts := {}) : Except String (List Fn × Facts) :=
   match ls with
   | [] => .ok (acc.reverse, facts)
   | ("native" :: f :: idxs) :: rest => parseFns rest acc { facts with natives := (f, idxs) :: facts.natives }
   | ["impl", ik, f] :: rest => parseFns rest acc { facts with impls := (ik, f) :: facts.impls }
+  | ["extern", f] :: rest => parseFns rest acc { facts with externs := f :: facts.externs }
+  | ("srcs" :: f :: ss) :: rest => parseFns rest acc { facts with srcs := (f, ss.map parseSrcIdx) :: facts.srcs }
   | ("value" :: f :: idxs) :: rest => parseFns rest acc { facts with values := (f, idxs) :: facts.values }
   | ("pending" :: _ :: h) :: rest => parseFns rest acc { facts with pending := " ".intercalate h :: facts.pending }
   | ("fn" :: fid :: h) :: rest => do
