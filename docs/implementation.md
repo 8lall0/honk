@@ -1403,7 +1403,10 @@ std every time"): builds keep compiled code in `~/.cache/honk/build`
   `unitHash`, `ccStamp`); a hit skips `clang -c`. Written to a temporary
   name and renamed; kept under 1 GB, entries over a week old dropped
   (`pruneUnits`; ages count from the write, not the last use: no
-  os.Chtimes).
+  os.Chtimes). A hit is copied to the build's own object file before the
+  link (2026-12-23): linked in place, another build's prune could remove
+  it first (parallel test runs failed with a missing .o); a failed copy
+  is a miss.
 - `lto/`: lld's ThinLTO cache (`--thinlto-cache-dir`, pruned by lld: a
   week, 2 GB), which reuses a unit's optimized code when its bitcode and
   what it imports are unchanged. A cached link takes ~0.1 s.

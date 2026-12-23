@@ -1122,14 +1122,14 @@ func (f mut File) Close() error {
 
 **The claim.** A program `honk build` accepts is memory-safe and free of data races, decided at compile time, with no annotation beyond the language's own (`mut`, `own`, `&T`, `from`): no use after free, no double free, no read outside an allocation or of uninitialized memory, no two threads touching one location at once with one writing. What the language does not rule out statically is defined at run time: an index or view out of bounds, integer overflow, a zero interface called, an `rc` conflict, a send on a closed channel and running out of memory **panic**, unwinding the goroutine and dropping what it owned; stack overflow stops the program with a message. Leaks are possible (`rc` cycles, `os.Exit`, values of a panicking thread) and are not unsafe.
 
-**What it rests on.** The ownership checker (`check/own.hk`, `check/views.hk`) runs on every build. `honk check -verify` judges its verdicts again, function by function, with a checker written in Lean whose soundness is proven (`checkFn_sound`), and prints the trusted code the program calls. Trusted, not proven:
+**What it rests on.** The ownership checker (`check/own.hk`, `check/views.hk`) runs on every build. `honk check -verify` judges its verdicts again, every function, with a checker written in Lean whose soundness is proven (`checkFn_sound`), and prints the trusted code the program calls. Trusted, not proven:
 - the backend: the LLVM IR the compiler writes means what was checked;
 - the hand-written runtime IR (allocator wrappers, scheduler, channels, `rc`), modeled in TLA+ for channels;
 - the std natives and std asm, listed by name by `honk check -verify`;
 - LLVM, libc and the operating system;
 - a program's own trusted modules, `asm` blocks and C functions (also listed): outside the claim, they must keep the contracts stated below.
 
-The plan to shrink this base (every function judged by the proven checker on every build, the reductions for maps, generics and interfaces proven in Lean, the runtime modeled, the backend's output validated) is in `docs/decisions.md`, "Memory safety plan".
+The plan to shrink this base (the proven checker on every build, the reductions for maps, generics and interfaces proven in Lean, the runtime modeled, the backend's output validated) is in `docs/decisions.md`, "Memory safety plan".
 
 ### Soundness argument
 

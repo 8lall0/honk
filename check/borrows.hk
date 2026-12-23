@@ -933,7 +933,10 @@ func (g Gen) srcParam(fid i64, i i64) bool {
     let srcs, _ = g.c.info.Sources.get(fid)
     for s in srcs {
         if s.Param == i {
-            return true
+            // a &string is a view of the bytes, passed by value: what is
+            // returned from it is a view too, never the parameter's slot
+            let ps, _ = g.c.info.Params.get(fid)
+            return !(i < len(ps) && ps[i] >= 0 && g.c.ts.isStrView(g.c.syms[ps[i]].Type))
         }
     }
     return false

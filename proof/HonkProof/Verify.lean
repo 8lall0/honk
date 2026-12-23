@@ -591,7 +591,11 @@ def evLeaf0 (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
     ({ c with locks := c.locks ++ [{ sym := b.id, root := r, path := q }] }, v.set b.id .owned)
   | .bad why pos => (err c pos s!"refused by rule: {why}", v)
   | .capmove s pos =>
-    let c := if captured c s.id then err c pos s!"{s.id} is moved into an own closure out of a closure capturing it" else c
+    -- a holder still holding borrows cannot go into a kept closure: the
+    -- closure would carry them past what they point to
+    let c := if captured c s.id || v.hv.any (fun (k, _) => k.1 == s.id) then
+      err c pos (if captured c s.id then s!"{s.id} is moved into an own closure out of a closure capturing it"
+        else s!"holder {s.id} is moved into a kept closure, which would carry its borrows past what they point to") else c
     let c := ouse c s pos v
     let v := hvKill false c.locks s.id [] (changeSym c.locks s.id (-1) v)
     (c, if s.kind == 'o' then v.set s.id .moved else v)

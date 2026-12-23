@@ -28,7 +28,7 @@ struct VDecl {
 // vlocalHolder reports whether s is a local variable holding borrows
 // (not a parameter, not a borrow binding: those are locks).
 func (c Checker) vlocalHolder(s i64) bool {
-    return s >= 0 && c.syms[s].Kind == SymVar && c.ts.holdsBorrow(c.syms[s].Type) && !c.syms[s].Borrow && !c.vIsParam(s)
+    return s >= 0 && c.syms[s].Kind == SymVar && (c.ts.holdsBorrow(c.syms[s].Type) && !c.syms[s].Borrow || c.vcloHolders.has(s)) && !c.vIsParam(s)
 }
 
 // vcallBinding: a name a borrowing call's result is bound to (let x =
@@ -174,7 +174,7 @@ func (c mut Checker) vflow(h i64, e syntax.Expr, pos syntax.Pos) {
                 }
                 let sas = c.srcArgs(call, ci)
                 if len(sas) == 0 {
-                    c.vPending = true // a holder result with no sources known
+                    c.vpend("holder-result-no-sources") // a holder result with no sources known
                 }
                 for sa in sas {
                     c.vholdFrom(h, sa.X, sa.Path, true, pos)
@@ -340,7 +340,7 @@ func (c mut Checker) vcallFlows(call syntax.CallExpr, ci CallInfo) {
 // inside the sources.
 func (c mut Checker) vretHolder(p load.Program, v syntax.Expr) {
     if !c.info.Sources.has(c.vfn()) || !c.info.Params.has(c.vfn()) {
-        c.vPending = true
+        c.vpend("ret-holder-no-sources")
         return
     }
     c.vmove(p, v)
@@ -359,7 +359,7 @@ func (c mut Checker) vretHolder(p load.Program, v syntax.Expr) {
     let mut list = ""
     for sr in srcs {
         if sr.Param >= len(ps) {
-            c.vPending = true
+            c.vpend("ret-holder-source-past-params")
             return
         }
         append(mut list, fmt.Sprintf(" %v=%v", ps[sr.Param], vpath(sr.Path)))
@@ -509,7 +509,7 @@ func (c mut Checker) vholderEvent(line string) bool {
             out[0] = "change" // a write through the holder
         }
         if strings.Contains(cd.path, inside) && ts[0] != "use" && ts[0] != "borrow" && !(ts[0] == "arg" && ts[1] == "read") {
-            c.vPending = true // a write through a holder of somewhere inside: not judged yet
+            c.vpend("write-through-inside") // a write through a holder of somewhere inside
         }
         out[at] = clone(cd.root)
         out[at + 1] = vpath(cd.path + rest)

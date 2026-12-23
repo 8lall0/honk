@@ -272,6 +272,9 @@ struct Checker {
     vtarget         map[i64][]VCand   // ... a borrow binding → the places it points at, resolved
     vhasHolders     bool              // ... the function has holder flows (a second pass finds candidates)
     vretTmps        map[i64]i64       // ... a returned holder value (node id) → the holder standing for it (one per return, every pass)
+    vtmps           map[i64]i64       // ... a temporary a borrowing call reads (node id) → the local standing for it (every pass)
+    vstmtTemps      []i64             // ... the temporaries of the statements being written (they end with theirs)
+    vcloHolders     map[i64]bool      // ... a let-bound closure capturing holders: a holder of what they hold
     vargCall        i64               // ... the borrowing call being written as a read argument (its sources are the argument's)
     vcallNames      map[i64]bool      // ... names bound to a borrowing call's result (vcallLet)
     vgrew           bool              // ... a candidate was added (the passes go on)
@@ -296,7 +299,8 @@ struct Checker {
     oFn             i64                // own.hk: the function being checked (-1 in none)
     capRets         map[i64]syntax.Pos // own.hk: a literal returning a borrow of a capture → where
     oResults        []i64              // ... its results (empty inside a function literal)
-    vPending        bool               // verify.hk: the function uses borrowed results (not judged yet)
+    vPending        bool               // verify.hk: the function uses a form the IR cannot express (an internal error)
+    vPendSite       string             // ... where (written in its bad line)
     valLocks        []OLock            // own.hk: what holders of borrow values (&T, []&T) point to, for the whole function
     inPlace         bool               // own.hk: the change being recorded keeps the place where it is (an assignment, a mut argument)
     oScopes         []map[i64]bool     // own.hk: the variables of each block being walked, innermost last

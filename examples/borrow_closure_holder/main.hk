@@ -1,0 +1,69 @@
+// Closures that read holders (values holding borrows): a closure over a
+// []&string reads what the holder points to each time it runs, so the
+// strings it points into must not change while the closure is around.
+module main
+
+import "fmt"
+import "slices"
+import "strings"
+
+func each(n i64, f func(i64)) {
+    for i in 0..n {
+        f(i)
+    }
+}
+
+// longer picks the longer of two views: it borrows from both.
+func longer(a &string, b &string) &string from a, b {
+    if len(a) >= len(b) {
+        return a
+    }
+    return b
+}
+
+func main() {
+    let text = "the quick brown fox jumps"
+    let words = strings.FieldsRef(text)
+
+    // a let-bound closure over the holder, called several times
+    let show = func(i i64) {
+        fmt.Println(i, words[i])
+    }
+    show(0)
+    show(4)
+
+    // passed to a function that calls it
+    let mut total = 0
+    each(len(words), func(i i64) {
+        total += len(words[i])
+    })
+    fmt.Println("letters:", total)
+
+    // a comparison closure reading another holder while sorting indexes
+    let mut order []i64
+    for i in 0..len(words) {
+        append(mut order, i)
+    }
+    slices.SortFunc(mut order, func(a i64, b i64) i64 {
+        return strings.Compare(str(words[a]), str(words[b]))
+    })
+    for i in order {
+        fmt.Print(words[i], " ")
+    }
+    fmt.Println()
+
+    // a borrowing call with two sources, passed as an argument
+    fmt.Println(longer(words[1], words[2]))
+
+    // a closure over a holder declared in a loop starts afresh each time
+    for round in 0..2 {
+        let mut name = "round" + str(round)
+        let mut hs []&string
+        append(mut hs, name)
+        let say = func() {
+            fmt.Println(hs)
+        }
+        say()
+        name = "done" // say is not used after this
+    }
+}

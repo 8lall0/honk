@@ -1,0 +1,14 @@
+// expect: this closure changes xs, and hs (also captured) holds borrows into it: a later call could read what the change freed
+module main
+import "fmt"
+func each(n i64, f func()) { for _ in 0..n { f() } }
+func reset(xs mut []string) { xs = []string{} }
+func main() {
+    let mut xs = []string{"a" + "1", "b" + "2"}
+    let mut hs []&string
+    append(mut hs, xs[0])
+    each(2, func() {
+        fmt.Println(hs)
+        reset(mut xs)
+    })
+}

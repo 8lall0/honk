@@ -258,12 +258,14 @@ made or changed, write its full entry there and its summary here.
   so a borrow of `c.ts` survives `c.errorf()` writing `c.errs`; the Lean
   verifier judges them (`argw`, write sets in param lines).
 - **honk check -verify**: own.hk's verdicts re-judged by the Lean checker
-  (proven sound: `checkFn_sound`); verify.sh requires every function inside;
+  (proven sound: `checkFn_sound`), every function (none pending since S3);
+  verify.sh requires every function inside;
   then the trusted code the program calls (check/trust.hk).
 - **Memory safety plan** (2026-12-22): the claim in the spec's *Memory
-  safety* section; phases S1 (claim + trust report) and S2 (hole hunting:
-  mutation testing, generators) done, S3 (verifier everywhere) to S6
-  (backend validation) in decisions.md.
+  safety* section; phases S1 (claim + trust report), S2 (hole hunting:
+  mutation testing, generators) and S3 (every function judged: no
+  `pending`) done, S3b (verifier on every build) to S6 (backend
+  validation) in decisions.md.
 
 **Compile-time reflection** (no runtime reflect)
 - **match type** `T { pattern {..} }`: the one type switch.
@@ -456,10 +458,7 @@ private state. The checker never holds the AST: every method takes
     largest borrowing closure (stack cost); a call passing a holder mut makes it hold what every
     other argument borrows (a superset of what the callee may store);
     `m.get(k)` of a copy type V copies, so it cannot be returned as a
-    `&V`; `honk check -verify` still writes `pending`
-    for a closure capturing a holder, a write through a holder of a
-    borrowing call's result, and a borrowing call whose source is another
-    borrowing call's result.
+    `&V`.
   - Holders in containers (item 3): rc/weak, chans, kept closures and
     interfaces still refuse them; a map whose absent value would hold a
     &T (not a &string) has no get/getMut/getClone/del/entry (range over

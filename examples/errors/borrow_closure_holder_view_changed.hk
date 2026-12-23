@@ -1,0 +1,11 @@
+// expect: f holds borrows of part of text, which was changed at 9:5 (the change may have dropped what they point to)
+module main
+import "fmt"
+import "strings"
+func main() {
+    let mut text = "a b c" + " d"
+    let hs = strings.FieldsRef(text)
+    let f = func() { fmt.Println(hs) }
+    text = "zz" + "yy"
+    f()
+}

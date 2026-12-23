@@ -1,0 +1,1 @@
+module borrow_closure_holder

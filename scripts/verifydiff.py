@@ -131,6 +131,13 @@ func (s S) All() &func(func(string) bool) {
 func show(v any) {
     fmt.Println(v)
 }
+
+func longer2(a &string, b &string) &string from a, b {
+    if len(a) >= len(b) {
+        return a
+    }
+    return b
+}
 '''
 
 IDX = ["0", "0", "1", "0x0", "0b1"]
@@ -206,7 +213,7 @@ class Gen:
         r = self.r
         I = "    " * ind
         self._ind = I
-        k = r.randrange(43)
+        k = r.randrange(46)
         strs, slices = self.strPlaces(sc), self.slicePlaces(sc)
         if k <= 2:  # a new owned local
             t = r.randrange(3)
@@ -362,6 +369,19 @@ class Gen:
             place = self.pick(strs)
             out = [f"{I}let mut {hm} map[&string]i64", f"{I}{hm}.set({place}, 1)"] + self.change(sc, place)
             return out + [f"{I}for {kk}, _ in {hm} {{", f"{I}    use1({kk})", f"{I}}}"]
+        # (memory safety plan S3) closures over holders, several sources,
+        # temporaries
+        if k == 36 and strs:  # a closure reading a holder, called after a change
+            hs, f = self.fresh("hs"), self.fresh("f")
+            place = self.pick(strs)
+            return [f"{I}let mut {hs} []&string", f"{I}append(mut {hs}, {place})",
+                    f"{I}let {f} = func() {{", f"{I}    show({hs})", f"{I}}}"] + self.change(sc, place) + [f"{I}{f}()"]
+        if k == 37 and len(strs) >= 2:  # a call borrowing two places, as an argument
+            a, b = self.pick(strs), self.pick(strs)
+            return [f"{I}use1(longer2({a}, {b}))"]
+        if k == 38 and r.random() < 0.3:  # a borrow of a temporary, kept past its statement (refused)
+            t, ok = self.fresh("t"), self.fresh("ok")
+            return [f'{I}let {t}, {ok} = firstOf([]string{{"q" + "1"}})', f"{I}if {ok} {{", f"{I}    use1({t})", f"{I}}}"]
         return []
 
     def change(self, sc, place):

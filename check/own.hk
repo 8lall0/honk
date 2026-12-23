@@ -598,6 +598,18 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
             for i in 0..len(caps) {
                 c.olockSym(f, caps[i], mut st)
             }
+            let mut fresh = false
+            for k in caps {
+                if c.ts.holdsBorrow(c.syms[k].Type) {
+                    // f reads what k holds: a change to its targets ends f too
+                    if !fresh {
+                        c.onewGen(f, s.Id, mut st) // (a let in a loop starts afresh)
+                        fresh = true
+                    }
+                    let mut ch []i64
+                    c.oaddVals(f, c.resolveAll(k, ".&", mut ch), s.Value, mut st)
+                }
+            }
             c.closureSyms.set(f, fl.Id)
         } else {
             c.olock(f, s.Value, "", mut st)
@@ -912,6 +924,22 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
             c.ochangeSym(s, fl.Pos, -1, mut st)
             st.st.set(s, sMoved)
             st.at.set(s, fl.Pos)
+        }
+    }
+    let mut muts0, _ = c.info.MutCaptures.getClone(fl.Id)
+    for h in caps {
+        if !c.ts.holdsBorrow(c.syms[h].Type) {
+            continue
+        }
+        let mut ch []i64
+        for l in c.resolveAll(h, ".&", mut ch) {
+            for m in muts0 {
+                let mut ch2 []i64
+                let mr, mp = c.resolve(m, "", mut ch2)
+                if l.root == mr && pathsOverlap(l.path, mp) {
+                    c.errorf(fl.Pos, fmt.Sprintf("this closure changes %v, and %v (also captured) holds borrows into it: a later call could read what the change freed", c.syms[m].Name, c.syms[h].Name))
+                }
+            }
         }
     }
     let mut set map[i64]bool
@@ -1512,6 +1540,19 @@ func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname0 strin
             }
         }
         append(mut mine, BRec{ root: root, path: path, mut_: isMut, desc: desc, var: -1 })
+        if c.ts.holdsBorrow(c.syms[s].Type) {
+            // what s holds is read by every call of the closure
+            let mut ch2 []i64
+            for l in c.resolveAll(s, ".&", mut ch2) {
+                let d2 = fmt.Sprintf("what %v holds (captured by %v)", c.syms[s].Name, closureName(x))
+                for i in 0..n {
+                    if borrows[i].root == l.root && pathsOverlap(borrows[i].path, l.path) && borrows[i].mut_ {
+                        c.errorf(exprPos(x), fmt.Sprintf("%v: cannot borrow %v as read while %v is also borrowed in the same call (one mut borrow, or many read borrows)", fname, d2, borrows[i].desc))
+                    }
+                }
+                append(mut mine, BRec{ root: l.root, path: l.path, mut_: false, desc: d2, var: -1 })
+            }
+        }
     }
     for b in mine {
         append(mut borrows, clone(b))

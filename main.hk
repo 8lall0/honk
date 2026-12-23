@@ -643,6 +643,7 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
     let mut objs []string
     let mut lls []string
     let mut cached []string // where a compiled unit goes in the cache ("" when not)
+    let mut hits []bool
     let mut todoN = 0
     for i in 0..len(parts) {
         let ll = fmt.Sprintf("%v.honk.%v.ll", out, i)
@@ -651,9 +652,11 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         let mut hit = false
         if ucache != "" {
             let p = ucache + "/" + unitHash(stamp, parts[i]) + ".o"
-            let _, serr = os.Stat(p)
-            if serr == error.No {
-                obj = p
+            // copied out, not linked in place: another build's pruneUnits
+            // may remove it before this one links (hits do not refresh
+            // its age); a failed copy is a miss
+            let data, rerr = os.ReadFile(p)
+            if rerr == error.No && os.WriteFile(obj, data) == error.No {
                 hit = true
             } else {
                 put = p
@@ -670,12 +673,13 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         append(mut lls, ll)
         append(mut objs, obj)
         append(mut cached, put)
+        append(mut hits, hit)
     }
     // a pool of jobs workers, the biggest units first
     let todo = make(chan i64, len(parts))
     let mut order []i64
     for i in 0..len(parts) {
-        if !strings.HasPrefix(objs[i], ucache + "/") || ucache == "" {
+        if !hits[i] {
             append(mut order, i)
         }
     }
@@ -742,9 +746,6 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         code = 1
     }
     for i in 0..len(lls) {
-        if ucache != "" && strings.HasPrefix(objs[i], ucache + "/") {
-            continue // the cache's copy
-        }
         let _ = os.Remove(lls[i])
         let _ = os.Remove(objs[i])
     }

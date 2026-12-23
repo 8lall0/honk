@@ -2024,7 +2024,7 @@ theorem leaf_sound0 (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : 
     exact argclo_sound hap hlk hok
   | capmove s pos =>
     simp only [evLeaf0] at hok ⊢
-    by_cases hcap : captured c s.id = true
+    by_cases hcap : (captured c s.id || v.hv.any (fun (k, _) => k.1 == s.id)) = true
     · simp only [hcap, ↓reduceIte] at hok
       exact (ouse_keeps _ s pos v (err_ne _ _ _) hok).elim
     · simp only [hcap, Bool.false_eq_true, ↓reduceIte] at hok ⊢

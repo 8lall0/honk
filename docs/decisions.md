@@ -1597,8 +1597,47 @@ with the suite and scripts/verify.sh green:
     (examples/borrow_slices).
   - callmatrix.py is unchanged: its oracle is about two indexed arguments
     of one call; verifydiff covers the new forms.
-- S3: the verifier judges every function (the `pending` forms taught to
-  verify.hk and Verify.lean, checkFn_sound kept).
+- S3 (done 2026-12-23): the verifier judges every function; verify.hk
+  writes no `pending` line any more.
+  - Probing first found three use-after-free holes in own.hk, all with a
+    borrowing closure capturing a holder; the verifier had left those
+    functions pending, so only own.hk judged them. Fixed in own.hk:
+    - a let-bound closure holds what its captured holders hold (`olet`
+      `oaddVals`), so changing their targets ends it;
+    - a closure may not change what a holder it captures points into
+      (`ofuncLit`): a second call would read freed memory;
+    - a closure argument borrows its captured holders' targets for the
+      call (`oclosureArg`), so a later `mut` of the source conflicts.
+
+    Error cases: borrow_closure_holder_view_changed,
+    _source_changed, borrow_closure_changes_holder_source,
+    borrow_closure_holder_arg_mut_source.
+  - Temporaries: a borrowing call's source that is not a place (`f(mk())`,
+    `mk().First()`, `return name(mk())`) gets a local standing for it
+    (`vtempPlace`). It is written `let` where the call reads it, and
+    `change` + `dies` when its statement ends (`vstmt`), so a borrow kept
+    past the statement, or returned (not a source), is refused by Lean.
+  - Borrowing closures capturing holders are holders of what those hold
+    (`holds f h`, every use a `huse`; `Checker.vcloHolders`). A closure
+    argument writes an `arg read` for each place its holders may point
+    at.
+  - Kept closures capturing a holder: Verify.lean's `capmove` refuses a
+    moved symbol that still holds borrows. VerifySound's case splits on
+    the wider condition; checkFn_sound is otherwise unchanged. IR tests:
+    bad_capmove_holder, ok_capmove_empty_holder.
+  - The other 13 sites were reached by no example, std test, error case or
+    3000 random programs. They are internal errors now: the function is
+    written as `bad internal-<site>`, so honk check -verify fails loudly,
+    and verify.sh fails on one. The holders' fixed point is bounded at 64
+    rounds instead of 8.
+  - verifydiff.py writes closures over holders called after a change,
+    calls borrowing two places as arguments, and borrows of temporaries.
+  - Found on the way:
+    - a `&string` source parameter was passed by address while its callee
+      read a value (invalid IR): `srcParam` is false for views, which are
+      passed by value (examples/borrow_closure_holder);
+    - build cache hits were linked in place while parallel builds pruned
+      them: they are copied out now (implementation.md, Build cache).
 - S3b: the verifier on every build by default, overlapped with code
   generation and cached per function; without honkverify a one-line note.
 - S4: the paper reductions mechanized in Lean (interfaces and dynamic

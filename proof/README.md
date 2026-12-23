@@ -672,10 +672,19 @@ path ending in `&` (`x.f.&`, what x.f borrows) covers a place under
 `x.f` reached through a borrow (`x.f[*].&`, an element's target), as
 own.hk's `srcCovers` (`checkFn_sound` unchanged). A local holder's
 borrows flowing into a parameter holder are written as a `holdp` per
-candidate place (with a `huse` of the local one). Still `pending`: a closure
-capturing a holder, a write through a holder of somewhere inside (own.hk
-exempts the holder written through; the IR cannot say so yet), a
-borrowing call whose source is itself a borrowing call's result.
+candidate place (with a `huse` of the local one).
+
+Every function (2026-12-23, memory safety plan S3): verify.hk writes no
+`pending` line. A borrowing call's source that is a temporary is a local
+of its own (`let`, then `change` and `dies` when its statement ends), so
+a borrow of it kept or returned is refused with the existing events. A
+borrowing closure capturing a holder is a holder of what it holds
+(`holds`, `huse` at each use). One rule is new: `capmove` of a symbol
+that still holds borrows is refused, because a kept closure would carry
+them past their targets. In `VerifySound.lean` the capmove case splits on
+the wider condition, and the rest of its proof is unchanged. A form
+verify.hk cannot express is an internal error, written `bad
+internal-<site>`; no known program reaches one.
 
 Keeps (2026-12-23, item 5's interface arguments holding borrows): a
 value holding borrows may be converted to an interface only as a read

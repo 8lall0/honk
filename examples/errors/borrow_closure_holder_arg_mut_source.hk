@@ -1,0 +1,13 @@
+// expect: run: cannot borrow xs as mut while what hs holds (captured by the function literal) is also borrowed in the same call (one mut borrow, or many read borrows)
+module main
+import "fmt"
+func run(f func(), xs mut []string) {
+    xs = []string{}
+    f()
+}
+func main() {
+    let mut xs = []string{"a" + "1", "b" + "2"}
+    let mut hs []&string
+    append(mut hs, xs[0])
+    run(func() { fmt.Println(hs) }, mut xs)
+}
