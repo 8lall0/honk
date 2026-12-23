@@ -1,253 +1,216 @@
-# honk
+# Honk
 
-The compiler for the **Honk** language, written in Honk. It implements the
-[Honk Core Spec v0.1](Language%20Core%20Spec%20v0.1.md) except the parts
-listed under *Not yet* below, and compiles to native executables through
-LLVM IR and clang.
+**A small language with Go's syntax and Rust's memory safety: single
+ownership, no garbage collector, no lifetime annotations.**
+
+Honk compiles to native code through LLVM. The compiler is written in Honk
+itself. It ships with a Go-like standard library, from `strings` to
+`net/http` over HTTP/3. A Lean proof backs the ownership rules, and
+`honk check -verify` re-checks a whole program against that proof.
+
+```go
+module main
+
+import "fmt"
+import "strings"
+
+struct Inventory {
+    items []string
+}
+
+// add takes the item: the caller cannot use it afterwards.
+func (inv mut Inventory) add(item own string) {
+    append(mut inv.items, item)
+}
+
+// longest borrows from inv: no copy, and inv cannot change while it is used.
+func (inv Inventory) longest() (&string, bool) {
+    let mut best = -1
+    for i, it in inv.items {
+        if best < 0 || len(it) > len(inv.items[best]) {
+            best = i
+        }
+    }
+    if best < 0 {
+        return _, false
+    }
+    return inv.items[best], true
+}
+
+func main() {
+    let mut inv Inventory
+    for w in strings.FieldsRef("lamp rope lantern tent") {
+        inv.add(str(w))
+    }
+    let l, ok = inv.longest()
+    if ok {
+        fmt.Println("longest:", l)    // longest: lantern
+    }
+}
+```
+
+Change `inv` while `l` still borrows from it, and the program does not compile:
 
 ```
-./honk init hello                 # start a project: hello/honk.mod and hello/main.hk
-./honk run hello                  # build the main module in a directory and run it
-./honk run examples/eval          # another one
-./honk run mytool in.txt out.txt  # arguments after the directory go to the program
-./honk check examples/modules     # type-check and ownership-check only
-./honk test ./...                 # run the tests (_test.hk files) of every module below .
-./honk test -fuzz FuzzX -fuzztime 1m dir  # fuzz a fuzz test (libFuzzer + ASan; Linux)
-./honk build -sanitize address -o app dir # an AddressSanitizer build (also run and test; Linux)
-./honk check -arch arm64 examples/asm  # target: amd64 or arm64 (default: the host's)
-./honk build -o app.exe examples/native   # native executable
-./honk build -emit-llvm examples/native   # the LLVM IR (.ll) instead
-./honk build -g -o app examples/native    # with debug info for gdb/lldb (break main.f, step by line, info locals)
-./honk debugscript lldb > honk_lldb.py    # lldb formatters for Honk values (gdb's are inside Linux executables)
-./honk fmt -w .                   # format every .hk file below .
-./honk help run                   # a command's help (honk help: the overview)
-./honk run tests                  # all examples and rejection cases (see Tests)
+main.hk:37:33: l borrows inv, which was changed at 36:9 (the change may have dropped what l points to)
 ```
 
-Exit codes: `0` success, `1` compile error or `main` returned an error
-(`error: <message>` on stderr), `2` runtime panic (message and position on
-stderr). Integer overflow is a runtime panic: arithmetic, negation,
-`MIN / -1` and out-of-range conversions all stop the program.
+## Why Honk
 
-## Editor support
+- **Memory safe without a GC.** Values have one owner and are dropped
+  when it goes away. Parameters are borrowed unless they say `mut` or
+  `own`. Borrows are checked flow-sensitively, and nothing needs lifetime
+  annotations. What is ruled out, what panics and what is trusted is
+  spelled out in the spec's *Memory safety* section.
+- **Familiar.** If you read Go, you read Honk. It has packages as modules,
+  interfaces, generics, errors as values, `for x in xs`, `select` and
+  channels.
+- **Defined behaviour.** Integer overflow, out-of-range indexes and
+  division by zero panic with a position. Nothing is undefined.
+- **Concurrency.** Goroutines are scheduled M:N on thread pools that the
+  program creates (`pool.Go(f(x))`). When `main` ends they are stopped
+  and unwound, dropping what they own.
+- **Low level when you need it.** Inline `asm` and C functions are
+  allowed in modules marked trusted. Portable SIMD lives in `std/simd`.
+  `-os none` builds freestanding programs (arm64, tested on QEMU).
+- **Batteries included.** A formatter, test runner, fuzzer (libFuzzer +
+  ASan), benchmarks, CPU profiler, DWARF debug info, a language server and
+  a module system with versioned dependencies.
 
-`editors/vscode` is a VS Code extension: highlighting, `honk check`'s errors
-as you save, formatting with `honk fmt`. See its README to install it.
+## Getting started
 
-## Building from source
+You need **clang 15 or newer**. On Windows Honk targets MinGW, so a
+Scoop/LLVM clang plus MinGW is enough. `seed/` holds the compiler as
+LLVM IR, so clang alone can build a first `honk`, which then builds the
+current one:
 
-honk needs `clang` 15 or newer (`-cc path`, or `HONK_CC`, else `clang` on PATH, or the newest `clang-NN` when `clang` is older; on
-Windows it targets MinGW, so a Scoop/LLVM clang plus MinGW is enough).
-With a honk binary, rebuild it with itself:
-
-```
-./honk build -o honk.new . && mv honk.new honk
-```
-
-The standard library is embedded in the honk executable (`embed.Dir`), so
-the binary works anywhere. To work on `std/`, set `HONKROOT` to the
-repository: honk then reads `$HONKROOT/std` instead, without a rebuild.
-
-From scratch, with only clang: `seed/` holds the compiler compiled to LLVM
-IR (one file per OS, standard library included). clang turns it into a
-first honk, which builds the current one:
-
-```
-clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0      # Linux
-clang -O2 -Wno-override-module -pthread -lm seed/honk-darwin.ll -o honk0     # macOS
-clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows.ll -o honk0.exe
+```sh
+clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0    # macOS: seed/honk-darwin.ll
+# Windows: clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows.ll -o honk0.exe
 ./honk0 build -o honk .
 ```
 
-`./honk run tests -seed` checks that the seed still builds the compiler;
-when it no longer can (the compiler started using something newer),
-`./honk run tests -update-seed` regenerates it from the current compiler.
+Then:
 
-## Goroutines
-
-Goroutines start on a thread pool the program creates and sizes:
-`let pool = thread.NewPool(routine.NumCPU())`, then `pool.Go(f(args))`
-(there is no `go` keyword and no default pool). They are scheduled M:N,
-like Go's: each is a coroutine with its own stack, run by the worker
-threads of its pool, so a program can have many thousands of them; a busy
-one is preempted so it cannot starve the others. Every goroutine has an id
-(`main` is 1). A deadlock (every goroutine blocked) panics. Channel
-handles are reference-counted: when the last handle is dropped, values
-still buffered in the channel are dropped as well.
-
-`thread.Spawn(f(args))` runs a function on an OS thread of its own
-instead: no scheduler is involved (a program with threads only has none),
-blocking blocks the thread, and the thread ends with the process.
-
-When `main` returns (or panics), the other goroutines are
-stopped at their next loop iteration, call or channel wait. Each unwinds and
-drops what it owns, including a value it was blocked sending, before the
-program exits.
-
-## Standard library
-
-In `std/`, imported like Go's: `import "strings"`. It
-mirrors Go's packages where Honk can express them; see `examples/stdlib`.
-
-```
-os        Args, Getenv, Exit, Stdin/Stdout/Stderr, Open, Create, File.Read/Write/Seek/Close, ReadFile, WriteFile, Remove, Rename, Chmod, MkdirAll, Stat, ReadDir, Environ, GOOS, GOARCH
-io        Reader, Writer, Closer, ReadWriter, ...; Copy, ReadAll, WriteString; EOF
-fmt       Println, Printf("%d items", n), Sprint, Sprintf, Errorf, Fprintln(mut w, ...), Stringer
-bufio     Scanner (lines or words) over any io.Reader, Writer over any io.Writer
-strings   Contains, Index, Split, Fields, Join, Trim*, Replace, ToUpper, Builder, Reader, ...
-bytes     Buffer (a Reader and a Writer), Equal, Index, Contains
-strconv   Atoi, Itoa, ParseInt, ParseFloat, FormatFloat, ParseBool, Quote
-math      Pi, MaxInt..., Sqrt, Pow, Floor, Sin, Inf, NaN, ...
-time      Now, Since, Sleep, Unix, Time.Format, Second/Millisecond/...
-unicode   IsLetter, IsDigit, IsSpace, ToUpper, ...
-slices    Sort, SortFunc, SortStableFunc, IsSorted, BinarySearch, Contains, Index, Equal, Reverse, Max, Min (generic)
-sort      Ints, Strings, Floats, *Func, SearchInts
-path      Join, Base, Dir, Ext, Clean, Split
-errors    New, Is
-thread    Pool: NewPool(n), New(), Default(); p.Go(f(args)), Size, Resize
-routine   ID, Name, Count, Yield, SetMaxThreads
-sync      Mutex[T] (Lock lends the value), Map[K, V], WaitGroup
-os/exec   Command, Cmd.Run/Output/CombinedOutput/Start/Wait, LookPath
-flag      FlagSet: String/Bool/Int/Float/Duration, Parse, Get*
-math/big  Int: arbitrary-precision integers
-math/bits Mul64, Add64, Sub64, LeadingZeros, OnesCount, RotateLeft, ... (Go's, natively)
-simd      portable vectors: U32x4, U8x16, F64x2, U32x8, ... (Add, Xor, RotateLeft, Load, Store, Sum, ...)
-math/rand Rand: New(seed1, seed2), IntN, Float64, Perm, Shuffle, ... (Go's math/rand/v2, PCG)
-encoding/json  Value (Null, Bool, Number, String, Array, Object): Parse, Marshal, MarshalIndent, Get, AsInt, ...
-context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err
-net       TCP and UDP: Listen, Accept, Dial(Timeout), DialUDP, ListenUDP (ReadFrom, WriteTo), Conn (an io.Reader and Writer), SetDeadline, SplitHostPort, ParseIP, LookupHost
-net/quic  QUIC v1 client and server (Dial, Listen, streams), for HTTP/3
-mime      ParseMediaType, FormatMediaType; mime/multipart: Reader, Writer, ReadForm
-net/url   Parse, URL (String, Query, ResolveReference, ...), Values, QueryEscape, PathEscape (Go's)
-net/http  ServeMux (Go 1.22 patterns), ListenAndServe(TLS|HTTP3), Server (graceful shutdown), ResponseWriter, cookies, multipart forms; Get, Post, Query, Client (HTTP/1.1, HTTP/2, HTTP/3, https); servers over HTTP/1.1, HTTP/2 and HTTP/3
-crypto    sha256, sha512, hmac, hkdf, subtle, rand, aes, cipher (GCM), chacha20, chacha20poly1305, ecdh, ecdsa, rsa (signatures), x509, tls (1.3 and 1.2, clients and servers, client certificates, resumption); hash, encoding/hex, encoding/base64, encoding/pem
-embed     File, Dir: project files compiled into the program
+```sh
+./honk init hello && ./honk run hello   # a new project: honk.mod + main.hk
+./honk run examples/eval                # one of the ~200 examples
 ```
 
-Errors are tested like in Go: sentinel errors are top-level constants made
-with `error("...")` (`io.EOF`, `os.ErrNotExist`, or your own), and
-`errors.Is(err, os.ErrNotExist)` sees through `wrap`.
+The standard library is embedded in the binary, so `honk` works from
+anywhere. When working on `std/`, set `HONKROOT` to the repository to use
+it from disk without rebuilding.
 
-Differences from Go come from the language: a duration is an `int` of
-nanoseconds, `fmt.Print*` return nothing (errors cannot go unused),
-and a dropped `bufio.Writer` flushes itself. Most of the library is Honk;
-functions declared without a body (allowed only in trusted modules) are
-native: the compiler emits their bodies in LLVM IR (`check/gnatives.hk`, `check/irtext.hk`).
+## The `honk` command
 
-The language also has Go-style interfaces (implicit, owned or borrowed,
-type tests with `is`), `any`, variadic parameters (`args ...any`, spread
-with `xs...`), thread pools (`thread.NewPool(4).Go(work(x))`), fixed
-arrays `[N]T`, views `xs[lo:hi]` (borrowed parts of slices, arrays and
-strings), and shared values `rc T` with `weak T` handles; see
-`examples/interfaces`, `examples/variadics`, `examples/threads` and
-`examples/stdlib_io`.
+| Command | What it does |
+| --- | --- |
+| `honk run dir [args]` | build and run the main module in `dir` |
+| `honk build -o app dir` | a native executable (`-g` debug info, `-emit-llvm` the IR, `-sanitize address`) |
+| `honk check dir` | type and ownership checks only; `-verify` re-judges ownership with the Lean checker |
+| `honk test [-run x] ./...` | the `_test.hk` tests; `-fuzz FuzzX` fuzzes, `-bench .` benchmarks |
+| `honk fmt -w .` | format the code |
+| `honk doc [pkg] [Name]` | documentation from doc comments |
+| `honk get path@version` | add a dependency (git tags, `honk.sum`, minimal version selection) |
+| `honk mod tidy\|vendor\|verify` | manage dependencies |
+| `honk lsp` | the language server |
+| `honk help [command]` | everything else |
 
-## Projects and modules
+Exit codes: `0` for success; `1` for a compile error or an error returned
+by `main` (printed on stderr); `2` for a panic (message and position on
+stderr).
 
-A project has a `honk.mod` at its root (`module <project name>`); `honk init`
-writes one. Every
-directory of `.hk` files is one module; all files in it must declare the
-same `module` name, which must match the directory's last segment. Imports
-are relative to the root, as in Go:
+## Projects
+
+A project has a `honk.mod` at its root. Each directory of `.hk` files is
+one module, and imports are paths from the root, as in Go:
 
 ```
 myapp/
-    honk.mod                 module myapp
+    honk.mod               module myapp
     main.hk                module main
     geometry/shape.hk      module geometry
-    geometry/area.hk       module geometry
-    util/text/text.hk      module text        import "util/text"
+    util/text/text.hk      module text      (import "util/text")
 ```
 
-`honk run <dir>` runs the module in `<dir>`, which must be `module main`.
+- `name_amd64.hk` and `name_arm64.hk` are built only for that target.
+- Modules listed in a `trusted` file may use `asm`, whose text is checked
+  against the registers and memory it declares.
+- A trusted module may also declare bodyless functions, which are C
+  functions. `link` lines in `honk.mod` add libraries.
 
-A file named `name_amd64.hk` or `name_arm64.hk` belongs to its module
-only when building for that target (`-arch`). `asm` blocks are allowed only
-in modules listed in a `trusted` file at the root (one root-relative path
-per line, `.` for the root directory). They compile to LLVM inline
-assembly, and their text is checked to touch only the registers they
-declare and the memory of the slices, arrays and strings they are given
-(`in x: "rsi"` passes the address, `mut x: "rdi"` a writable one). See
-`examples/asm`.
+See `examples/asm` and `examples/ffi`.
 
-In a trusted project module, a function without a body is a C function
-of the same name (scalars, strings, byte buffers, plain structs by
-address or by value, callbacks to named functions, variadic functions
-such as `snprintf`); `link <lib>` lines in `honk.mod`
-add libraries. See `examples/ffi`.
+## Standard library
 
-## How it works
+Imported as in Go (`import "strings"`) and modelled on Go's packages:
 
-```
-main.hk          the honk command: build, run, check (and token/AST/IR dumps)
-syntax/          lexer (Go-style automatic statement terminators), AST,
-                 recursive-descent parser
-load/            find honk.mod, load each directory as a module, resolve
-                 imports, detect cycles
-check/           type checker (types.hk, check.hk, stmt.hk, expr.hk, call.hk,
-                 builtins.hk, place.hk), ownership checker (own.hk), and the
-                 LLVM IR backend (gen*.hk, g*.hk; irtext.hk: the runtime in IR)
-std/             the standard library, in Honk
-tests/           the test runner
-seed/            the compiler as LLVM IR, to build honk from scratch with clang
-```
+| Area | Packages |
+| --- | --- |
+| Basics | `fmt` `strings` `strconv` `bytes` `unicode` `errors` `sort` `slices` `cmp` `math` `math/big` `math/bits` `math/rand` |
+| I/O and OS | `io` `bufio` `os` `os/exec` `os/signal` `path` `path/filepath` `flag` `log` `time` `embed` |
+| Concurrency | `thread` `routine` `sync` `context` |
+| Encoding | `encoding/json` `xml` `binary` `gob` `asn1` `base64` `hex` `pem` |
+| Compression | `compress/flate` `gzip` `zlib` `brotli` |
+| Networking | `net` `net/url` `net/http` (HTTP/1.1, 2, 3; client and server) `net/quic` `mime/multipart` |
+| Crypto | `sha256` `sha512` `hmac` `hkdf` `aes` `cipher` `chacha20poly1305` `ecdh` `ecdsa` `rsa` `x509` `tls` (1.2, 1.3) |
+| Other | `regexp` `simd` `reflect` (compile time) `testing` |
 
-The ownership checker is flow-sensitive (moved / maybe-moved states over
-branches, loops, `?err` handlers and `select` arms) and checks borrow
-conflicts within a call. The backend runs only on programs that passed both
-checkers, so the code it emits keeps no checks beyond what the spec defines
-as panics (overflow, index or view out of range, division by zero, closed
-channels, conflicting `rc` access, deadlock).
+`honk doc std` lists them all. A few differences from Go come from the
+language: there is no global state (no global `rand` or `flag` set), and
+`fmt.Print*` return nothing.
 
-## Tests
+## Editors
 
-`./honk run tests` (from the repository root) runs:
+- **VS Code**: `editors/vscode`, a client for `honk lsp`.
+- **Zed**: `editors/zed`, a Tree-sitter grammar plus the language server.
 
-- `examples/<name>/`: programs with golden output in `expected.out`
-  (stdout, stderr and exit code; `-update` rewrites them). An `args` file
-  gives the arguments (one per line), a `stdin` file the input, a
-  `check-only` file makes it a type-check for each target, a `test` file
-  runs `honk test` on it instead (the `args` file then holds its flags).
-- `examples/errors/`: programs that must fail. A file `x.hk` runs as a
-  one-file project; a directory is a project of its own. The first line of
-  the (main) file is `// expect: <message>`; a second line `// skip: <why>`
-  skips it, or `// arch: amd64` checks it for that target.
-- `fuzz/<module>/`: fuzz tests of the standard library and the compiler
-  (`honk test` on their seeds and on the inputs that once failed,
-  `testdata/fuzz/FuzzXxx`).
-- a check that every source file is formatted (`honk fmt -l`).
+Both give diagnostics, go to definition, references, hover, completion and
+formatting. See each editor's README to install it.
 
-`-run text` filters by name, `-j n` sets the parallelism, `-bootstrap`
-also checks that the compiler built by honk emits the same IR for itself,
-`-seed` that the seed still builds the compiler, and `-update-seed`
-regenerates the seed. `-sanitize address` builds the examples with
-AddressSanitizer (with `ASAN_OPTIONS=detect_leaks=1`, LeakSanitizer too).
+## How it is tested
 
-The longer checks (Linux; `scripts/nightly.sh` runs them all, see
-`scripts/nightly/README` for a systemd timer):
+- `./honk run tests` runs every example against its expected output, every
+  must-fail program in `examples/errors` against its expected message, and
+  the formatter check. `-bootstrap -seed` also checks that the compiler
+  rebuilds itself to the same IR and that the seed still builds it.
+- `scripts/verify.sh` re-judges the ownership checker's verdicts with the
+  Lean checker (`proof/`, proven sound) on the compiler, the examples, std,
+  and random and exhaustive borrow programs.
+- `scripts/diffexec.py` builds random programs six ways (optimized, `-O0`,
+  `-g`, ASan, arm64 under QEMU...), and all builds must agree.
+  `scripts/interpdiff.py` compares them with a reference interpreter
+  written in Lean.
+- `scripts/fuzz.sh`, `scripts/interop.sh` (TLS/HTTP against curl, OpenSSL
+  and Go), `scripts/bench.sh`, and TLA+ models of the channel protocol.
+  `scripts/nightly.sh` runs all of these.
 
-- `scripts/fuzz.sh [seconds] [jobs]`: every fuzz test under `fuzz/` with
-  libFuzzer; a failing input lands in its `testdata/fuzz`.
-- `scripts/diffexec.py ./honk [n]`: random programs (`scripts/progen.py`)
-  built six ways (-O2, one unit, -O0, -g, ASan, arm64 under qemu) must
-  print the same and end the same way.
-- `scripts/interop.sh`: the TLS and HTTP stacks against curl (HTTP/1.1,
-  2, 3), OpenSSL and Go, both directions, ECDSA and RSA keys.
-- `scripts/bench.sh [save]`: benchmarks (crypto, runtime, HTTP, build
-  times, sizes) against `bench/baseline.txt`.
-- `scripts/modeldiff.py`, `scripts/ownmatrix.py`: the ownership checker
-  against the proven model and every borrow/change combination.
+## Repository layout
 
-## Not yet
+| Path | |
+| --- | --- |
+| `main.hk` | the `honk` command |
+| `syntax/` | lexer, parser, formatter |
+| `load/` | modules, imports, dependencies |
+| `check/` | type checker, ownership checker (`own.hk`) and the LLVM backend |
+| `std/` | the standard library, in Honk |
+| `lsp/` | the language server |
+| `proof/` | the Lean proof, the verifier and the reference interpreter |
+| `seed/` | the compiler as LLVM IR, to bootstrap with clang |
+| `examples/`, `tests/` | example programs and the test runner |
 
-- macOS builds are only assembled in CI, never run (Linux x86-64 and
-  arm64, and Windows, run every test).
-- A panic inside the runtime (a slice view out of range, out of memory,
-  an `rc` conflict) still ends the program; one in a goroutine's code
-  stops only that goroutine, running its drops.
-- A call may borrow `xs[i]` and `xs[j]` (non-constant indices) at once
-  only when its arguments run nothing (no call, no closure literal): it
-  then checks at run time that the indices differ and panics otherwise.
-  An index computed by a call, or elements reached through different
-  variables, still count as the same element (compute the index first).
-  Constant indices (also named constants) are compared at compile time.
+## Documentation
+
+- [Language Core Spec v0.1](docs/Language%20Core%20Spec%20v0.1.md): the
+  language.
+- [docs/decisions.md](docs/decisions.md): every design decision and why it
+  was made. These are newer than the spec where the two differ.
+- [docs/implementation.md](docs/implementation.md): runtime, backend and
+  standard library internals.
+- [proof/README.md](proof/README.md): what is proven, and how.
+
+## Status
+
+Linux (x86-64, arm64) and Windows run the whole test suite. macOS builds
+in CI but is never run. Freestanding builds are arm64 only. Known gaps are
+listed in `CLAUDE.md` under *Limits to address later*.

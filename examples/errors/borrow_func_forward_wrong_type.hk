@@ -1,0 +1,9 @@
+// expect: cannot return s.all(...) (func(func(i64) bool)) as &func(func(string) bool)
+module main
+import "fmt"
+struct S { name string; xs []i64; n i64 }
+func (s S) all() &func(func(i64) bool) {
+    return func(y func(i64) bool) { y(s.n) }
+}
+func (s S) other() &func(func(string) bool) { return s.all() }
+func main() { fmt.Println(S{}.n) }

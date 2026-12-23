@@ -70,7 +70,7 @@ for f in examples/errors/*.hk; do
     echo "module test" > "$d/honk.mod"
     HONKROOT=$ROOT "$HONK" check -verify-ir "$d/ir" "$d" > /dev/null 2> "$d/err" && continue
     [ -s "$d/ir" ] || continue # a type error: no ownership pass
-    if grep -qE 'which owns its own copy of it|which cannot be cloned' "$d/err"; then
+    if grep -qE 'which owns its own copy of it|which cannot be cloned|which it only has a copy of' "$d/err"; then
         continue # rules about what a closure means, not memory safety: not the verifier's
     fi
     if "$V" "$d/ir" > "$d/out"; then

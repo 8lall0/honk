@@ -90,6 +90,47 @@ func setw(v mut []string) {
 func usef(f func()) {
     f()
 }
+
+func keepf(f own func()) {
+    f()
+}
+
+struct H {
+    w &string
+}
+
+interface Getter {
+    Get() &string
+}
+
+struct Box1 {
+    v string
+}
+
+func (b Box1) Get() &string {
+    return b.v
+}
+
+func firstOf(xs []string) (&string, bool) {
+    if len(xs) > 0 {
+        return xs[0], true
+    }
+    return _, false
+}
+
+func (s S) All() &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        for x in s.b {
+            if !yield(x) {
+                return
+            }
+        }
+    }
+}
+
+func show(v any) {
+    fmt.Println(v)
+}
 '''
 
 IDX = ["0", "0", "1", "0x0", "0b1"]
@@ -164,7 +205,8 @@ class Gen:
     def stmt1(self, sc, depth, ind, inLoop, mut):
         r = self.r
         I = "    " * ind
-        k = r.randrange(36)
+        self._ind = I
+        k = r.randrange(43)
         strs, slices = self.strPlaces(sc), self.slicePlaces(sc)
         if k <= 2:  # a new owned local
             t = r.randrange(3)
@@ -215,7 +257,7 @@ class Gen:
                 cands = strs  # elements: refused
             if not cands:
                 return []
-            return [f"{I}sink(own {self.pick(cands)})"]
+            return [f"{I}sink({self.pick(cands)})"]
         if k <= 17 and (strs or slices):  # read uses
             if strs and r.random() < 0.6:
                 return [f"{I}use1({self.pick(strs)})"]
@@ -225,7 +267,7 @@ class Gen:
         if k == 18 and strs and wslices:  # a call borrowing two things
             s, x = self.pick(strs), self.pick(wslices)
             return [f"{I}" + self.pick([f"use2({s}, gi(mut {x}))", f"twom(mut {x}, {s})",
-                                        f"two({s}, own {self.pick(strs)})"])]
+                                        f"two({s}, {self.pick(strs)})"])]
         if k == 19 and wps:
             p = self.pick(wps)
             return [f"{I}" + self.pick([f"gs(mut {p})", f"{p} = {self.newS(sc)}", f"{p}.b = {self.newSlice(sc)}",
@@ -256,7 +298,9 @@ class Gen:
             inner = {kk: (list(v) if isinstance(v, list) else v) for kk, v in sc.items()}
             inner["b"] = []
             body = self.stmts(inner, 0, 1 + r.randrange(2), ind + 1, False, mut)
-            out = [f"{I}let {f} = {'own ' if own else ''}func() {{"] + body + [f"{I}}}"]
+            out = [f"{I}let {f} = func() {{"] + body + [f"{I}}}"]
+            if own:
+                return out + [f"{I}keepf({f})"]  # a kept closure: it owns its captures
             out += [f"{I}{self.pick([f + '()', 'usef(' + f + ')'])}"]
             if r.random() < 0.5:
                 out += [f"{I}{f}()"]
@@ -283,6 +327,56 @@ class Gen:
             return out
         if k == 29 and depth > 0:
             return [f"{I}{{"] + self.block(sc, depth - 1, ind + 1, inLoop, mut) + [f"{I}}}"]
+        # values holding borrows (memory safety plan S2): each borrows,
+        # sometimes changes what it borrows (refused), then uses it
+        if k == 30 and slices:  # a borrowing call through a function value
+            x, f, t, ok = self.pick(slices), self.fresh("f"), self.fresh("t"), self.fresh("ok")
+            return [f"{I}let {f} = firstOf", f"{I}let {t}, {ok} = {f}({x})"] + self.change(sc, x) + \
+                [f"{I}if {ok} {{", f"{I}    use1({t})", f"{I}}}"]
+        if k == 31:  # an interface method returning a borrow
+            g, t = self.fresh("g"), self.fresh("t")
+            out = [f"{I}let mut {g} Getter = Box1{{ v: {self.newStr(sc)} }}", f"{I}let {t} = {g}.Get()"]
+            if r.random() < 0.3:
+                out.append(f'{I}{g} = Box1{{ v: "z" }}')
+            return out + [f"{I}use1({t})"]
+        if k == 32 and sc["p"]:  # ranging over a borrowing closure
+            pp, x = self.pick(sc["p"]), self.fresh("x")
+            body = [f"{I}    use1({x})"]
+            if r.random() < 0.3 and pp in wps:
+                body.append(f'{I}    append(mut {pp}.b, "z")')
+            return [f"{I}for {x} in {pp}.All() {{"] + body + [f"{I}}}"]
+        if k == 33 and strs:  # a []&string holder
+            hs, h = self.fresh("hs"), self.fresh("h")
+            place = self.pick(strs)
+            out = [f"{I}let mut {hs} []&string", f"{I}append(mut {hs}, {place})"] + self.change(sc, place)
+            if r.random() < 0.4:
+                return out + [f"{I}show({hs})"]
+            return out + [f"{I}for {h} in {hs} {{", f"{I}    use1({h})", f"{I}}}"]
+        if k == 34 and strs:  # a borrowing struct
+            h = self.fresh("h")
+            place = self.pick(strs)
+            out = [f"{I}let {h} = H{{ w: {place} }}"] + self.change(sc, place)
+            return out + [f"{I}" + self.pick([f"use1({h}.w)", f"show({h})"])]
+        if k == 35 and strs:  # a map keyed by borrows
+            hm, kk = self.fresh("hm"), self.fresh("k")
+            place = self.pick(strs)
+            out = [f"{I}let mut {hm} map[&string]i64", f"{I}{hm}.set({place}, 1)"] + self.change(sc, place)
+            return out + [f"{I}for {kk}, _ in {hm} {{", f"{I}    use1({kk})", f"{I}}}"]
+        return []
+
+    def change(self, sc, place):
+        """sometimes a change of what place (or something else) holds"""
+        r = self.r
+        if r.random() > 0.3:
+            return []
+        I = ""  # indented by the caller's first line
+        root = place.split("[")[0].split(".")[0]
+        ws = [p for p in self.strPlaces(sc, True) if p.split("[")[0].split(".")[0] == root]
+        xs = [x for x in self.slicePlaces(sc, True) if x.split(".")[0] == root]
+        if xs and r.random() < 0.5:
+            return [self._ind + self.pick([f'append(mut {self.pick(xs)}, "z")', f"truncate(mut {self.pick(xs)}, 0)"])]
+        if ws:
+            return [self._ind + f"{self.pick(ws)} = {self.newStr(sc)}"]
         return []
 
     def cond(self, sc):

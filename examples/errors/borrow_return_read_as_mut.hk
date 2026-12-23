@@ -1,0 +1,11 @@
+// expect: s.get returns a read borrow (&i64), but this function returns &mut i64
+module main
+import "fmt"
+struct S { xs []i64 }
+func (s S) get() &i64 { return s.xs[0] }
+func (s mut S) first() &mut i64 { return s.get() }
+func main() {
+    let mut s = S{ xs: []i64{1} }
+    s.first() = 3
+    fmt.Println(s.xs)
+}

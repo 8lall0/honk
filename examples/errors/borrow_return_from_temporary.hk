@@ -1,0 +1,8 @@
+// expect: name(...) borrows from mk(...), a temporary: it cannot be returned
+module main
+import "fmt"
+struct S { name string; xs []i64; n i64 }
+func mk() S { return S{ name: "a" + "b" } }
+func name(t S) &string { return t.name }
+func (s S) get() &string { return name(mk()) }
+func main() { fmt.Println(S{}.get()) }

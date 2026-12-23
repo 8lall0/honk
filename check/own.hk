@@ -582,6 +582,14 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
             c.onewGen(hs, s.Id, mut st) // (a let in a loop starts afresh each time)
             c.oaddVals(hs, c.origins(s.Value), s.Value, mut st)
         }
+    } else if isNone(s.Value) {
+        // a zero value holds nothing (in a loop: not what the last turn's held)
+        for n in s.Names {
+            let hs = c.defOf(n.Id)
+            if !n.Check && hs >= 0 && c.ts.holdsBorrow(c.syms[hs].Type) {
+                c.onewGen(hs, s.Id, mut st)
+            }
+        }
     }
     if borrow {
         let f = c.defOf(s.Names[0].Id)
@@ -1030,7 +1038,7 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
             c.specChanged = true
             c.specSeen = true
         } else if !c.ownLit(fl) && len(caps) > 0 {
-            c.errorf(fl.Pos, fmt.Sprintf("this closure borrows %v: it can be called or passed to a function, not stored or returned; write own func(...) to move its captures in", c.names(caps)))
+            c.errorf(fl.Pos, fmt.Sprintf("this closure borrows %v: it can be called or passed to a function, not stored or returned (a kept closure owns its captures: clone what is still used after it)", c.names(caps)))
         }
     } else if known && c.ts.kind(t) == KFunc && pl.isPlace && pl.direct && pl.root >= 0 && c.syms[pl.root].Kind == SymVar && c.syms[pl.root].Borrow {
         if !c.promoteClosure(pl.root) {

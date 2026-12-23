@@ -6,7 +6,7 @@ is its compiler, written in Honk (self-hosted since 2026-10-30), compiling
 to LLVM IR + clang; `seed/` holds the compiler itself as LLVM IR, to build it
 from scratch with clang alone (the original Go implementation is in the git
 history, up to commit 7953829). The language spec is the
-**Honk Core Spec v0.1**: `Language Core Spec v0.1.md` in this repo (also at
+**Honk Core Spec v0.1**: `docs/Language Core Spec v0.1.md` in this repo (also at
 https://claude.ai/artifact/EC43EcjBohyJjNrQpLyYbr). Where the spec and the
 decisions (below, in full in `docs/decisions.md`) disagree, the decisions are newer.
 
@@ -35,6 +35,7 @@ python3 scripts/interpdiff.py ./honk [n] [seed] [size]   # random programs vs th
 scripts/verify.sh                 # -verify on the compiler, examples, std; refusals agree on errors/, ownmatrix, callmatrix, verifydiff
 python3 scripts/callmatrix.py ./honk dir   # two borrows in one call x every form pair: oracle verdict, ASan runs (HONK_VERIFIER: Lean agrees)
 python3 scripts/verifydiff.py ./honk [n] [seed] [size]   # random ownership programs: own.hk vs the verifier (ASAN=n: run some under ASan)
+python3 scripts/ownmutate.py ./honk [filter] [--deep]   # mutation testing: each refusal of own/borrows/views/keeps.hk silenced in turn (HONK_OWN_MUTATE), the tests must notice
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
 scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
 python3 scripts/bare.py ./honk          # every example freestanding on QEMU's aarch64 virt (examples/bare_virt/board); scripts/bare-ok.txt must still run
@@ -260,8 +261,9 @@ made or changed, write its full entry there and its summary here.
   (proven sound: `checkFn_sound`); verify.sh requires every function inside;
   then the trusted code the program calls (check/trust.hk).
 - **Memory safety plan** (2026-12-22): the claim in the spec's *Memory
-  safety* section; phases S1 (claim + trust report, done) to S6 (backend
-  validation) in decisions.md.
+  safety* section; phases S1 (claim + trust report) and S2 (hole hunting:
+  mutation testing, generators) done, S3 (verifier everywhere) to S6
+  (backend validation) in decisions.md.
 
 **Compile-time reflection** (no runtime reflect)
 - **match type** `T { pattern {..} }`: the one type switch.
@@ -469,6 +471,9 @@ private state. The checker never holds the AST: every method takes
     call through a function value counts as keeping; an interface method
     call keeps when any method of that name and parameters does, and a
     generic type's method always counts as keeping.
+  - Mutation testing (S2): own.hk's "this closure borrows" refusal (a kept
+    closure escapeLit misses, seen only on the retry without speculation)
+    has no test reaching it; scripts/ownmutate.py is not in nightly.sh.
   - fmt: no %p, %[n].
   - `&string` views: a returned `[]&T` is judged by what it holds so far,
     so an early `return parts` of the still-empty slice is refused as a
@@ -495,5 +500,5 @@ private state. The checker never holds the AST: every method takes
     `any` interface (no generic heap); exec's Process.Signal on Windows
     can only Kill; math's Gamma/Lgamma are within 1e-14 of Go hosted
     (libm under them).
-- Keep `Language Core Spec v0.1.md` in sync when a decision changes, and
+- Keep `docs/Language Core Spec v0.1.md` in sync when a decision changes, and
   `docs/decisions.md` / `docs/implementation.md` with the code.

@@ -1,0 +1,17 @@
+// expect: the closure returned for a &func result changes k, which it only has a copy of
+module main
+import "fmt"
+struct S { name string; xs []i64; n i64 }
+func (s S) upto(n i64) &func(func(i64) bool) {
+    let mut k = n
+    return func(y func(i64) bool) {
+        k++
+        y(k + s.n)
+    }
+}
+func main() {
+    let s S
+    for x in s.upto(1) {
+        fmt.Println(x)
+    }
+}

@@ -6,6 +6,7 @@ import "fmt"
 import "math/big"
 import "load"
 import "strconv"
+import "os"
 import "strings"
 import "syntax"
 import "unicode"
@@ -343,12 +344,42 @@ func (c Checker) RedundantText() string {
 }
 
 func (c mut Checker) errorf(pos syntax.Pos, msg own string) {
+    // mutation testing (scripts/ownmutate.py, debug only): the refusals
+    // whose message holds $HONK_OWN_MUTATE are not reported, as if that
+    // rule were gone; the tests must notice
+    let mutant = os.Getenv("HONK_OWN_MUTATE")
+    if mutant != "" && mutantMatch(msg, mutant) {
+        return
+    }
     let key = fmt.Sprintf("%v:%v:%v|%v", pos.File, pos.Line, pos.Col, msg)
     if c.errSeen.has(key) {
         return
     }
     c.errSeen.set(key, true)
     append(mut c.errs, syntax.Diag{ Pos: pos, Msg: msg })
+}
+
+// mutantMatch: msg is an instance of the template whose literal pieces
+// (between its verbs) are mutant's, separated by \x1f: it starts with the
+// first, ends with the last, and holds the others in order.
+func mutantMatch(msg string, mutant string) bool {
+    let ps = strings.Split(mutant, "\u{1f}")
+    if len(ps) == 1 {
+        return msg == ps[0]
+    }
+    let last = ps[len(ps) - 1]
+    if !strings.HasPrefix(msg, ps[0]) || !strings.HasSuffix(msg, last) || len(msg) < len(ps[0]) + len(last) {
+        return false
+    }
+    let mut at = len(ps[0])
+    for i in 1..len(ps) - 1 {
+        let k = strings.Index(msg[at:len(msg)], ps[i])
+        if k < 0 {
+            return false
+        }
+        at += k + len(ps[i])
+    }
+    return at <= len(msg) - len(last)
 }
 
 // posText writes a position as Go's Pos.String does.

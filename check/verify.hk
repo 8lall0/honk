@@ -699,6 +699,14 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
             c.vemit(fmt.Sprintf("hnew %v %v", c.vsym(hs), vpos(s.Pos)))
             c.vflow(hs, s.Value, s.Pos)
         }
+    } else if isNone(s.Value) {
+        // a zero value holds nothing (in a loop: not what the last turn's held)
+        for n in s.Names {
+            let hs = c.defOf(n.Id)
+            if !n.Check && c.vlocalHolder(hs) {
+                c.vemit(fmt.Sprintf("hnew %v %v", c.vsym(hs), vpos(s.Pos)))
+            }
+        }
     }
 }
 

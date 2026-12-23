@@ -3,7 +3,7 @@
 The settled language decisions, in full: what was decided, when, on whose
 call, and how the compiler implements it. `CLAUDE.md` holds a one-line
 summary of each; read the entry here before changing that area. Where the
-spec (`Language Core Spec v0.1.md`) and these disagree, these are newer.
+spec (`docs/Language Core Spec v0.1.md`) and these disagree, these are newer.
 Don't change a decision without asking the user.
 
 ## Syntax
@@ -1568,11 +1568,35 @@ with the suite and scripts/verify.sh green:
   (check/trust.hk `TrustReport`: std natives and std functions with asm
   by module, the program's C functions and asm functions; callees of any
   call in the loaded modules, an over-approximation).
-- S2: hole hunting: the generators (callmatrix.py, verifydiff.py) extended
-  to function values, interfaces, &func iterators, holders and borrowing
-  structs, run under ASan; mutation testing of own.hk/views.hk
-  (`HONK_OWN_MUTATE=n` disables one refusal; scripts/ownmutate.py reports
-  the ones no test catches).
+- S2 (done 2026-12-23): hole hunting.
+  - Mutation testing: `HONK_OWN_MUTATE` (the literal pieces of one
+    message template, joined by U+001F) silences the refusals with that
+    message (check.hk `errorf`/`mutantMatch`). `scripts/ownmutate.py
+    ./honk [filter] [--deep]` silences each template of own.hk,
+    borrows.hk, views.hk and keeps.hk in turn. A rule counts as caught
+    when a must-fail program of examples/errors is then accepted; else
+    ownmatrix and callmatrix run. First run: 27 of 73 uncaught. Now 72
+    of 73, after 26 new error cases (move_out_of_box_field, from_*,
+    borrow_return_*, borrow_func_*, ...).
+  - What those cases showed with their rule gone: 5 still refused by
+    another rule, 2 refused by the verifier, the rest harmless or a
+    defined panic. One real use-after-free: borrow_return_from_temporary,
+    where the verifier writes `pending` and own.hk's rule is the only
+    defence.
+  - Left: own.hk's "this closure borrows" is a backstop for a kept
+    position escapeLit misses. It fires only on the retry without
+    speculation, and no test reaches it.
+  - verifydiff.py writes function values, interface methods returning
+    &string, ranging &func iterators, []&string holders (also passed to
+    any), borrowing structs and map[&string]i64. Its programs now
+    type-check (a third or more did not, from obsolete `own` spellings).
+    2000 programs: no hole, 100 ASan runs clean.
+  - It found a zero-value holder in a loop (`let mut hs []&string`)
+    keeping what the last iteration held, in verify.hk (no hnew) and
+    own.hk (no new generation): false refusals in both, fixed
+    (examples/borrow_slices).
+  - callmatrix.py is unchanged: its oracle is about two indexed arguments
+    of one call; verifydiff covers the new forms.
 - S3: the verifier judges every function (the `pending` forms taught to
   verify.hk and Verify.lean, checkFn_sound kept).
 - S3b: the verifier on every build by default, overlapped with code

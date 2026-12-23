@@ -1,0 +1,1 @@
+module native_borrow_result

@@ -1,0 +1,16 @@
+// expect: _ is a not-found result, which only a function with one &mut T result can return (it has one slot, given by the caller)
+module main
+import "fmt"
+struct S { name string; xs []i64; n i64 }
+func (s mut S) two(t mut S) (&mut i64, &mut i64, bool) {
+    if s.n > 0 {
+        return s.n, t.n, true
+    }
+    return _, _, false
+}
+func main() {
+    let mut a S
+    let mut b S
+    let x, y, ok = a.two(mut b)
+    fmt.Println(x, y, ok)
+}

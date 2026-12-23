@@ -21,7 +21,7 @@ python3 .claude/tools/commit.py -m "MESSAGE" PATHS...       # stage, check, comm
 - Before: the full gate passed (honk-verify), `honk.old`/`honk_new` are
   deleted, the docs are in step: `docs/decisions.md` (full entry) +
   CLAUDE.md (one-line summary) for a language decision, the limits list for
-  new limits, `Language Core Spec v0.1.md` when the language changed.
+  new limits, `docs/Language Core Spec v0.1.md` when the language changed.
 
 Message style (see `git log`): one long line, `what (plan phase): the
 details; the examples added; seed regenerated` when it was.
