@@ -665,21 +665,33 @@ func (c Checker) typeParamAt(fn i64, i i64) bool {
 func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, mt i64) i64 {
     let key = c.ts.list[mt].Elem
     let val = c.ts.list[mt].Val
+    let mut lk = key
+    if c.ts.isStrView(key) {
+        lk = TString // a lookup compares bytes: any string will do
+    }
     let mut recvMode = syntax.ModeRead
     let mut ps []PType
     let mut rs []i64
     append(mut ps, PType{ Mode: syntax.ModeRead, T: mt }) // the receiver, replaced below
+    if f.Name == "get" || f.Name == "getMut" || f.Name == "getClone" || f.Name == "del" || f.Name == "entry" {
+        // an absent key gives a zero value: a borrow has none (a &T value
+        // read through get/del points to a static zero T)
+        let ptrOk = c.ts.kind(val) == KBorrow && !c.ts.list[val].Mut && !c.deepZeroBorrow(c.ts.elem(val)) && (f.Name == "get" || f.Name == "del")
+        if !ptrOk && c.deepZeroBorrow(val) {
+            c.errorf(f.Pos, fmt.Sprintf("m.%v gives a zero %v when the key is absent, which would hold a borrow (a borrow has no zero value): range over the map, or use m.get with a &T value", f.Name, c.ts.str(val)))
+        }
+    }
     match f.Name {
         "has" {
-            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: lk })
             append(mut rs, TBool)
         }
         "get" {
             // (&V, bool): a borrow of the entry (a zero value when absent);
             // a copy of a copy value
-            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
-            if c.isCopy(val) {
-                append(mut rs, val)
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: lk })
+            if c.isCopy(val) || c.ts.kind(val) == KBorrow {
+                append(mut rs, val) // (a borrow value is copied, as a copy value)
             } else {
                 append(mut rs, c.ts.borrowOf(val, false))
             }
@@ -691,7 +703,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             if r != "" {
                 c.errorf(f.Pos, fmt.Sprintf("m.getClone copies the value, but %v; borrow it with let v, ok = m.get(k), or use m.del and m.set", r))
             }
-            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: lk })
             append(mut rs, val)
             append(mut rs, TBool)
         }
@@ -699,7 +711,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             // (&mut V, bool): a mutable borrow of k's entry, never inserted
             // (absent: false and a zero value nothing keeps, apps/LOG.md E6)
             recvMode = syntax.ModeMut
-            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: lk })
             append(mut rs, c.ts.borrowOf(val, true))
             append(mut rs, TBool)
         }
@@ -708,7 +720,10 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             // zero value if absent (counts: let n = m.entry(w) then n++)
             recvMode = syntax.ModeMut
             if len(call.Args) == 1 {
-                let kc = c.rCall("clone", c.rCopy(call.Args[0].X), call.Pos)
+                let mut kc = c.rCall("clone", c.rCopy(call.Args[0].X), call.Pos)
+                if c.ts.kind(key) == KBorrow {
+                    kc = c.rCopy(call.Args[0].X) // a borrow key is copied as it is
+                }
                 c.valueOf(p, kc, key, "m.entry")
                 let z = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: call.Pos, Fun: new(c.rId(".zero", call.Pos)) })
                 c.valueOf(p, z, val, "m.entry")
@@ -725,12 +740,15 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
         }
         "del" {
             recvMode = syntax.ModeMut
-            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: lk })
             append(mut rs, val)
             append(mut rs, TBool)
         }
         "keys" {
-            let r = c.clonable(key)
+            let mut r = c.clonable(key)
+            if c.ts.kind(key) == KBorrow {
+                r = "" // borrows are copied
+            }
             if r != "" {
                 c.errorf(f.Pos, r)
             }

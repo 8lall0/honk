@@ -1,0 +1,23 @@
+// expect: e borrows f, which was changed at
+module main
+
+import "fmt"
+
+struct Store {
+    items []string
+}
+
+func (s Store) Get(i i64) &string {
+    return s.items[i]
+}
+
+func make(s own Store) func(i64) &string {
+    return s.Get
+}
+
+func main() {
+    let mut f = make(Store{ items: []string{"a"} })
+    let e = f(0)
+    f = make(Store{ items: []string{"b"} })
+    fmt.Println(e)
+}

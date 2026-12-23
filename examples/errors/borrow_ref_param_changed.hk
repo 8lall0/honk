@@ -1,0 +1,61 @@
+// expect: r borrows part of ts, which was changed at 59:16 (the change may have dropped what r points to)
+module main
+
+import "fmt"
+
+struct Task {
+    n i64
+}
+
+func name(t &Task) i64 {
+    return t.n
+}
+
+func size(xs &[]i64) i64 {
+    return len(xs)
+}
+
+func firstOf(xs &[]Task) &Task from xs {
+    return xs[0]
+}
+
+func main() {
+    bad()
+    return
+
+    let t = Task{ n: 7 }
+    fmt.Println(name(t))
+    let xs = []i64{1, 2, 3}
+    fmt.Println(size(xs))
+    let ts = []Task{Task{ n: 4 }}
+    let f = firstOf(ts)
+    fmt.Println(f.n)
+    extra()
+}
+
+struct Box {
+    items &[]Task
+}
+
+func outer(xs &[]Task) &Task from xs {
+    return firstOf(xs)
+}
+
+func viaBox(b Box) &Task from b.items {
+    return firstOf(b.items)
+}
+
+func extra() {
+    let ts = []Task{Task{ n: 5 }, Task{ n: 6 }}
+    fmt.Println(outer(ts).n)
+    let b = Box{ items: ts }
+    fmt.Println(viaBox(b).n, firstOf(b.items).n)
+}
+
+func bad() {
+    let mut ts = []Task{Task{ n: 5 }}
+    let b = Box{ items: ts }
+    let r = viaBox(b)
+    append(mut ts, Task{ n: 9 })
+    fmt.Println(r.n)
+}

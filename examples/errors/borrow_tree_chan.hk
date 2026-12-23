@@ -1,0 +1,24 @@
+// expect: a channel cannot carry borrows
+module main
+
+import "fmt"
+
+enum Expr {
+    Num(i64)
+    Name(&string)
+    Add(*Expr, *Expr)
+}
+
+func size(e Expr) i64 {
+    if e is Add(a, b) {
+        return size(a) + size(b)
+    }
+    return 1
+}
+
+func main() {
+    let src = "a"
+    let ch = make(chan *Expr, 1)
+    ch < -new(Expr.Name(src))
+    fmt.Println(len(ch))
+}

@@ -1,0 +1,28 @@
+// expect: it borrows all, which was changed at
+module main
+
+import "fmt"
+
+struct Shelf {
+    books []string
+}
+
+func (s Shelf) All() &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        for b in s.books {
+            if !yield(b) {
+                return
+            }
+        }
+    }
+}
+
+func main() {
+    let mut sh = Shelf{ books: []string{"a"} }
+    let all = sh.All
+    let it = all()
+    sh.books = []string{"b"}
+    for x in it {
+        fmt.Println(x)
+    }
+}

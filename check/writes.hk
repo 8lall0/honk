@@ -28,6 +28,7 @@ let wMaxPaths = 12
 // itself, as before 2026-12-03).
 func (c mut Checker) writeSummaries(p load.Program) {
     if os.Getenv("HONK_WRITESETS") == "0" {
+        c.kAll = true // no summary passes: any interface parameter may be kept (keeps.hk)
         return
     }
     c.wPass = true
@@ -53,6 +54,7 @@ func (c mut Checker) writeSummaries(p load.Program) {
         }
     }
     c.wPass = false
+    c.kAll = c.wChanged
     c.wReady = !c.wChanged // not converged (never seen): no refinement at all
 }
 

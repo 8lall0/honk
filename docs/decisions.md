@@ -1355,15 +1355,206 @@ call: "Both, as proposed", item 1 and 2 of the expressiveness list).
   range rewrite's `.it`), so a loop body cannot change what it iterates.
 - Refused (limits): `&func` in function types and interface results (the
   caller could not size the slot), `&mut func`, returning a `&func` other
-  than as a literal (no forwarding), method values of borrowing methods
-  (their closure literal would return a borrow of its capture), function
-  literals returning `&T`.
+  than as a literal (no forwarding). The first and last were lifted on
+  2026-12-23 (below); `&mut func` and a literal's own `&func` result stay
+  refused.
+- **Function literals returning `&T`** (2026-12-22, after the above):
+  `func(q Pair) &Entry { return q.a }`. A literal is only ever called
+  through a function value, so its sources are what such a call assumes:
+  every parameter that is not own or a number (borrows.hk `litSources`);
+  it can return a borrow of a parameter, never of a capture or a local.
+  A `&mut` result comes from a `mut` parameter, so for one the dynamic rule
+  is narrower, for named functions too: a call whose results include a
+  `&mut` borrows only its mut arguments (and a mut receiver), not
+  `find(mut es, name)`'s `name`. A literal whose type passes a not-found
+  slot takes it (`ptr %absent`, `Info.AbsentSlots` on the FuncLit id; Gen
+  `slotFd`), so `return _, false` and forwarding `return find(mut xs, n)`
+  work; own.hk and verify.hk judge the literal's returns against its own
+  sources (`c.lits`, `oFn`/`vfn` set to the literal). `&func` results stay
+  refused in literals.
+- **A call through a function value borrows the function value too**
+  (2026-12-23, user's call: "add the rule"), so a closure's result may
+  point into what it captures, and **method values of borrowing methods**
+  work (`let get = st.Get; let e = get(1)`; `return s.Get` from a function
+  taking `s own`). `dynSrcArgs` adds `call.Fun` as a source; a literal's
+  sources include its non-number captures, numbered after its parameters
+  (`srcSyms`). `let e = f(k)` keeps `f`, and through it what `f`
+  captures, locked while `e` lives: changing the captured receiver,
+  replacing or moving an owned `f`, or a second `&mut` result of the same
+  `f` is refused; `let e = make(s)(0)` is refused (the function value is
+  a temporary). A literal that returns a borrow of a capture cannot change
+  its captures (own.hk `capRets` against `MutCaptures`: a later call
+  could free what an earlier result points into). verify.hk: a write
+  through a result of one place and function values writes through that
+  place (`vfuncCand`: it lands in what the value holds exclusively);
+  borrowing calls as operands and returned forwarding calls of several
+  sources are judged (`voperand`, `vretForward`).
 - Verifier: no Lean change. verify.hk writes dynamic calls with the
   `dynSrcArgs` sources and a `&func` return as a `retborrow` of each
   non-number capture; honkverify refuses the bad cases on its own.
   examples/borrow_dynamic, examples/borrow_iter (ASan-clean),
   examples/errors/borrow_dynamic_changed, borrow_iter_{stored,clone,local,
   functype,loop_mut}.
+- **`&func` forwarding, in function types and in interfaces**
+  (2026-12-23, user's call: next planned item). `return t.inner.All()`,
+  a call returning a `&func`, is returned as it is: the call gets this
+  function's own `%envslot` (`Info.EnvFwds`, call id → the function), and
+  the function's slot is at least its callee's (borrows.hk `envSlots`, a
+  fixed point after checking, recursion included). own.hk judges the call
+  as any returned borrowing call (its sources must be the function's).
+  Function types and interface methods may return `&func` (`dynResult`
+  refuses it only in literals, and `&mut func`); whole-program
+  compilation knows every function returning one, so a call through a
+  function value or interface gets a slot of the largest (Gen
+  `dynEnvWords`), and a function forwarding such a call gets that size
+  too. Thunks (`.fv`, interface thunks: `dynEnvParam`) and literals whose
+  type returns a `&func` take the caller's slot and pass it on, so method
+  values of `&func` methods (`let all = sh.All`, `q.All` of an interface)
+  work: their literal forwards the call. A named function returning
+  `&func` is an ordinary function value. verify.hk sends a returned
+  borrowing call of several sources (`return f(s)`: `s` and `f`) through
+  `vretForward`. Parser: `from` after a func type result starts the from
+  clause when an identifier follows (`&func(func(string) bool) from s, f`).
+  examples/borrow_iter (forwarding), borrow_iter_dynamic (interfaces,
+  function values, method values, a forwarded dynamic call; ASan-clean,
+  honkverify 0 pending), errors/borrow_iter_{forward_local,forward_from,
+  method_value_changed}; errors/borrow_iter_functype removed.
+
+## Borrows in boxes, recursive enums and maps
+
+**Borrows in boxes, recursive enums and maps** (2026-12-23, item 3 of the
+expressiveness list, "implicit regions / origins as hidden generics";
+user's call: boxes and maps, not rc/weak, chans or kept closures). Most of
+item 3 already existed: a holder's origins are tracked per value (value
+locks), a returned holder gets them from the &T elision rule
+(`borrowSources`), generic code over borrows works. What was refused is
+holders inside containers; boxes and maps now are holders like slices:
+- Boxes: `*T` of a holder (check.hk `resolveType`, builtins `new`), and
+  `holdsStep`/`holdsB` walk a box's element (borrows.hk), so recursive
+  enums over borrowed text work (`enum Expr { Name(&string), Add(*Expr,
+  *Expr) }`). `borrowInContainer` still refuses chan, rc, weak.
+- Maps: key and value may hold borrows (`resolveType`; `holdsStep` walks
+  key and value); a read `&string` is a key (`mapKeyOK`, `Types.strKey`:
+  kept as the %str view, cap -1, which the map never frees or clones;
+  lookups `has/get/getClone/getMut/del` take a `string`). `m.set(k, v)`
+  and `m.entry(k)` flow k's and v's origins into the map
+  (`mapHolderStore`, own.hk and verify.hk, like append). A borrow value
+  copied out of a map holding borrows (`get`/`del` of a `&T` value,
+  `keys()`, a range loop's `.key`/`.val`) borrows what the map holds
+  (`srcArgs`: the map with `.&`), and a borrow V is returned by `get` as a
+  value, not as a borrow of the entry (call.hk, gexpr.hk).
+- Zero values (holes found, all pre-existing): `zeroBorrow` now looks into
+  struct fields, an enum's first variant and a box's element (a lazy box
+  reads a zero value), so `let h H` and `let b *H` of a struct with a &T
+  field are refused (they made null borrows: segfault), and a struct
+  literal leaving such a field out is refused (`structLitOf`). Inside a
+  value a read `&string` has a zero (the empty string: `deepZeroBorrow`).
+  A map whose absent value would hold another &T refuses
+  get/getMut/getClone/del/entry; with a `&T` value, an absent get/del
+  points to a static zero T (`mapValueOrStart`), as `return _, false`;
+  `return _, false` of a type whose zero would hold a borrow is refused.
+- Other holes fixed on the way (pre-existing): a write through a local
+  borrow (an `is` binding, `let w = mut h.x`) storing a borrow into a
+  holder did not flow into the holder (own.hk `oflowTo`, verify.hk
+  `vflowTo` resolve the target; ASan: heap-use-after-free through a mut
+  parameter); `origins` of a name bound to a borrow added a second `.&`
+  (`let kk = k` of a range key outlived the map's source); `words()` sized
+  a read `&string` as one word, so an enum variant holding one overflowed
+  its payload (ASan: heap-buffer-overflow).
+- `from p.toks` where `p.toks` holds borrows (`.toks.&`) covers a place
+  under `p.toks` reached through a borrow (an element's target,
+  `.toks[*].&`), in own.hk (`srcCovers`) and Lean (`retOk`, the same
+  widening; `checkFn_sound` unchanged, no sorry).
+- verify.hk: a local holder's borrows flowing into a parameter holder are
+  written as a `holdp` per candidate place (was `pending`).
+- `m.entry(k)++` and `m.entry(k) += n` work (compoundAssign bound the
+  `&mut` call result with `let mut`).
+- strings.FieldsRef has Go's ASCII fast path (same output as Go's Fields
+  on 406 inputs): wordcount1M (bench/runtime, `map[&string]i64` over
+  FieldsRef) 47 -> 31 ms (Go 29, Rust 28), wordcopy1M (`map[string]i64`
+  over Fields) 90 -> 72 ms (Go 43, Rust 39).
+- examples/borrow_tree (parser over FieldsRef tokens, boxed tree),
+  examples/borrow_maps (word counts, an index, trees by name, a parameter
+  map filled); errors borrow_tree_{src_changed,unbox_changed,param_local,
+  chan,rc}, borrow_is_binding_param_local, borrow_map_{text_changed,
+  param_local,chan,get_zero,get_source_changed,keys_source_changed,
+  range_key_copied}, borrow_zero_{field,literal_field,absent}; removed:
+  borrow_struct_boxed, borrow_in_map_type, borrow_struct_in_map.
+
+## Interface arguments holding borrows
+
+**Interface arguments holding borrows** (2026-12-23, item 5 of the
+expressiveness list; user's call: arguments only, no interface variables
+holding borrows: an interface type cannot say whether what it holds
+borrows, so every struct with an interface field would become a possible
+holder). A value holding borrows converted to an interface is accepted
+only as a read argument of a static call that does not keep that
+parameter and whose results hold no borrows (they could come from the
+temporary): `fmt.Println(parts)` of a `[]&string`, `fmt.Printf("%v",
+sh)`, `show(sh)` with `func show(c Counted)`. The interface value is a
+temporary of the call; its origins are the holder's (the argument `sh`
+is read for the call as before, so `both(sh, mut t)` conflicts and a
+later use after `t` changed is refused); typed views inside the callee
+(`v is Shelf(s)`) are holders under the usual rules, so a borrow copied
+out of one into a `mut` holder parameter flows to the caller.
+- check/expr.hk `valueOfType` records the conversion
+  (`borrowIfaces`) instead of refusing it; own.hk's argument loop judges
+  it (keeps.hk `kJudge`); `kReport` refuses the rest after the ownership
+  pass, with why: "it is passed own", "a call through a function value
+  may keep it", "a method Show of the program may keep it", "Errorf may keep it past the call",
+  "the call's result may borrow from it", "only a read argument of a
+  call can be one".
+- Keep summaries (keeps.hk): for each function, which read interface
+  parameters (or `...any`) it may keep, recorded during the write-set
+  passes (`kNote`, the same fixed point; `kAll` when they did not
+  converge or `HONK_WRITESETS=0`): a parameter is kept when, resolved
+  through local borrows, it is passed own, to a function value or
+  interface method, to a native or C function (except fmt's
+  `str_value`/`type_name`), or to a parameter its callee keeps.
+  Interface values cannot be cloned, so that is every way out. In std
+  only `fmt.Errorf` keeps (its native `error_from`).
+- No backend or verifier change: the interface box copies the holder's
+  pointers; honkverify judges the programs as before (0 pending on the
+  compiler, bench/json, examples/borrow_iface).
+- examples/borrow_iface; errors borrow_iface_{errorf,funcvalue,var,
+  append,mapset,peek,changed,after,view_flow}; removed:
+  borrow_in_interface_value (now legal).
+- Limits fixed the same day: `%s`/`%q` of a `[]&string` (printf.hk
+  `stringSlices`, fmt `eachView`); the result rule refuses only when the
+  call's result borrows from the converted argument (`srcArgs`), so
+  `first(parts, sh)` returning `from words` is fine; an interface method
+  call keeps a parameter only if a method of that name and parameters
+  in the program does (`ifaceKeeps`; a generic type's method counts as
+  keeping); function values still count as keeping.
+- Holes found and fixed (pre-existing): honkverify accepted a read
+  holder argument with a `mut` argument of what it holds in one call
+  (`both(sh, mut t)`, own.hk refused it): vholders.hk now writes a read
+  holder argument's candidate places as read arguments too (no Lean
+  change; 0 new refusals on the compiler). A `&T` source parameter
+  (`func firstOf(xs &[]Task) &Task from xs`) was miscompiled: the
+  parameter, the target's address, was used as the borrow's slot (one
+  load too many: an index out of range, or `str(w)` running out of
+  memory); gen.hk gives it a slot. A `&` field passed to a `&T`
+  parameter (`firstOf(b.items)`) is a source through the field
+  (`b.items.&`, srcArgs), so `from b.items` accepts it.
+- The verifier judges the keep rule too (same day): verify.hk marks
+  read interface parameters (`param s i si` lines: `i`), writes a
+  conversion as a read argument of index `k<i>` marked `view`, and `bad
+  iface-own/iface-src/iface-held` for one passed own, one a borrowed
+  result comes from, one not an argument; natives' keeps (std natives'
+  interface parameters, but fmt's str_value/type_name; generic methods
+  implementing an interface: all) are `native f k<i>` facts. Lean reads
+  keeps into the growth summary with `k` indexes (Verify.lean
+  `callGrowth`, `growthOf`, `keepSyms`: moved, passed own, captured by
+  an owned closure, given to `b:clone` or a function value, passed on to
+  a callee's parameter, through borrows of the parameter), and
+  `checkViews` refuses a `k` view to a parameter that may keep it:
+  fragment 10's closed-summary proof (`checkViews_sound`) covers it, a
+  kept parameter read as one that grows. proof/tests/verify
+  {ok,bad}_keep_chain.ir, bad_keep_value.ir; verify.sh no longer
+  exempts these errors.
+- examples/borrow_ref_param; errors borrow_holder_arg_mut_source,
+  borrow_iface_method_keeps, borrow_ref_param_changed.
 
 ## Local borrows
 

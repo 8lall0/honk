@@ -1,0 +1,28 @@
+// expect: _ is a not-found result: a zero Ref, which would hold a borrow
+module main
+
+import "fmt"
+
+struct Entry {
+    Name string
+}
+
+struct Ref {
+    e &Entry
+}
+
+func find(rs []Ref, n string) (&Ref, bool) from rs {
+    for r in rs {
+        if r.e.Name == n {
+            return r, true
+        }
+    }
+    return _, false
+}
+
+func main() {
+    let es = []Entry{Entry{ Name: "a" }}
+    let rs = []Ref{Ref{ e: es[0] }}
+    let r, ok = find(rs, "b")
+    fmt.Println(ok, r.e.Name)
+}

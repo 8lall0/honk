@@ -148,11 +148,11 @@ theorem growFix_mem (g : Growth) (impls : List (String × String)) :
 /-- what an accepted program's views go to does not grow -/
 theorem views_clean {g : Growth} {grows : List Pair}
     (h : (g.views.filterMap fun (callee, idx, pos, hdr) =>
-      if callee == "v" then some (hdr, s!"{pos}: a view is passed as mut to a function value")
+      if callee == "v" then some (hdr, s!"{pos}: {viewWhat idx} to a function value")
       else if callee.startsWith "b:" && callee != "b:copy" && callee != "b:swap" then
-        some (hdr, s!"{pos}: a view is passed as mut to {callee.drop 2}, which grows it")
+        some (hdr, s!"{pos}: {viewWhat idx} to {callee.drop 2}, which {growWhat idx}s it")
       else if grows.contains (callee, idx) then
-        some (hdr, s!"{pos}: a view is passed as mut argument {idx} of {callee}, which may grow it")
+        some (hdr, s!"{pos}: {viewWhat idx} as argument {idx} of {callee}, which may {growWhat idx} it")
       else none) = []) :
     ∀ q ∈ viewTargets g, q ∉ grows := by
   intro q hq

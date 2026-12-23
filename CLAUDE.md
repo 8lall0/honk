@@ -214,9 +214,26 @@ made or changed, write its full entry there and its summary here.
   (`.?`) for holders.
 - **Borrows through function values and interfaces** (2026-12-22):
   function types and interface methods may return `&T`; a dynamic call's
-  result borrows every borrowed argument (receiver included); `&func(...)`
+  result borrows every borrowed argument (receiver included; only the mut
+  ones for a `&mut` result) and the function value itself; function
+  literals may return `&T` of their parameters and captures, so method
+  values of borrowing methods work; `&func(...)`
   results are borrowing closures built in the caller's frame (Go's
-  `for x in t.All()` iterators), capturing only sources and numbers.
+  `for x in t.All()` iterators), capturing only sources and numbers;
+  forwarded (`return t.inner.All()`) and allowed in function types and
+  interfaces (2026-12-23: a dynamic call's slot fits the program's
+  largest closure).
+- **Borrows in boxes, recursive enums and maps** (2026-12-23, item 3):
+  boxes and maps holding borrows are holders (`enum Expr { Name(&string),
+  Add(*Expr, *Expr) }`, `map[&string]i64` keyed by views, lookups take a
+  string); a borrow has no zero value, nested ones included (a read
+  `&string` inside a value has: ""); chans, rc/weak, kept closures,
+  interfaces still refuse holders.
+- **Interface arguments holding borrows** (2026-12-23, item 5): a holder
+  converts to an interface only as a read argument of a call that does
+  not keep it (keep summaries, check/keeps.hk; `fmt.Println(parts)`
+  works, `fmt.Errorf` keeps; interface methods: the union of the
+  program's methods) and whose results do not borrow from it.
 - **Partial moves**: a field of an owned local moves out; the whole is
   unusable until the field is assigned again. One mut or many read
   borrows per call; `xs[i]`/`xs[j]` with pure indexes checked at run time.
@@ -426,23 +443,33 @@ private state. The checker never holds the AST: every method takes
   - min/max: not constant expressions (Go's min of constants is one), so
     not usable in a top-level `let`.
   - Borrow values (Phase 2): a dynamic call (function value, interface)
-    borrows every borrowed argument (false refusals); no method values
-    of borrowing methods, no function literals returning `&T`; `&func`
-    results only as a returned literal (no forwarding), not in function
-    types or interfaces; a call passing a holder mut makes it hold what every
+    borrows every borrowed argument and the function value (false
+    refusals; `make(s)(0)` cannot be let-bound); no `&func` result in a
+    function literal (method values' synthesized ones only forward), no
+    `&mut func`; a dynamic `&func` call's slot is sized for the program's
+    largest borrowing closure (stack cost); a call passing a holder mut makes it hold what every
     other argument borrows (a superset of what the callee may store);
     `m.get(k)` of a copy type V copies, so it cannot be returned as a
     `&V`; `honk check -verify` still writes `pending`
     for a closure capturing a holder, a write through a holder of a
     borrowing call's result, and a borrowing call whose source is another
     borrowing call's result.
+  - Holders in containers (item 3): rc/weak, chans, kept closures and
+    interfaces still refuse them; a map whose absent value would hold a
+    &T (not a &string) has no get/getMut/getClone/del/entry (range over
+    it); only read `&string` borrow keys; no way to reserve a `[]&T`'s
+    capacity (make refuses zero borrows), so FieldsRef grows by appending;
+    wordcount1M 31 ms vs Go 29 / Rust 28, wordcopy1M 72 vs 43 / 39.
+  - Interface arguments holding borrows (item 5): no interface variables,
+    fields, containers or results holding borrows (the user's scope); a
+    call through a function value counts as keeping; an interface method
+    call keeps when any method of that name and parameters does, and a
+    generic type's method always counts as keeping.
   - fmt: no %p, %[n].
   - `&string` views: a returned `[]&T` is judged by what it holds so far,
     so an early `return parts` of the still-empty slice is refused as a
     local escaping (std's SplitNRef returns once, at the end); `clone(p)`
-    and `string(p)` of a `&string` are refused (`str(p)` copies); a
-    `[]&string` cannot be printed through `fmt.Println` (interface values
-    hold no borrows; `str(parts)` works); `&T` of other copy types is not
+    and `string(p)` of a `&string` are refused (`str(p)` copies); `&T` of other copy types is not
     read by operators (`==`, `+` on a `&i64`).
   - Build cache: no-op detection is off for programs that import embed
     (embed paths are not tracked); entries age from when they were

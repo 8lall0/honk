@@ -25,6 +25,7 @@ func (g mut Gen) fnValue(fd i64, sig i64) string {
             g.dynParam(sig, fd, i, sp("%%p%d", str(i)), mut h, mut params, mut args, syntax.Pos{})
         }
         g.dynSlotParam(sig, fd, mut params, mut args)
+        g.dynEnvParam(sig, fd, mut params, mut args)
         let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), syntax.Pos{})
         let mut body = h.sb
         if rt == "void" {
@@ -74,6 +75,19 @@ func (g mut Gen) dynSlotParam(sig i64, fd i64, params mut []string, args mut []s
     }
 }
 
+// dynEnvParam: a thunk behind a function type or interface method
+// returning a &func takes the caller's env slot (dynEnvWords) and passes it
+// on to fd, which builds its closure there.
+func (g mut Gen) dynEnvParam(sig i64, fd i64, params mut []string, args mut []string) {
+    if !g.c.ts.borrowsFunc(g.c.ts.list[sig].Results) {
+        return
+    }
+    append(mut params, "ptr %envslot")
+    if g.c.info.EnvSlots.has(fd) {
+        append(mut args, "ptr %envslot")
+    }
+}
+
 // fnNameTable emits honk_fn_name, which names the function whose code a
 // function value holds (a goroutine started through one is named after it):
 // a table of every named function used as a value and every literal.
@@ -110,6 +124,7 @@ none:
 // literal's own function is emitted.
 struct genFn {
     fd        i64
+    litFd     i64
     results   []i64
     tmp       i64
     label     i64
@@ -132,7 +147,7 @@ struct genFn {
 }
 
 func (g mut Gen) saveFn() genFn {
-    return genFn{ fd: g.fd, results: take(mut g.results), tmp: g.tmp, label: g.label, locals: take(mut g.locals),
+    return genFn{ fd: g.fd, litFd: g.litFd, results: take(mut g.results), tmp: g.tmp, label: g.label, locals: take(mut g.locals),
         scopes: take(mut g.scopes), temps: take(mut g.temps), loops: take(mut g.loops), term: g.term,
         cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), condDepth: g.condDepth, dbgSP: g.dbgSP,
         exitVars: take(mut g.exitVars), retSlot: take(mut g.retSlot), retExit: g.retExit, stopExit: g.stopExit,
@@ -142,6 +157,7 @@ func (g mut Gen) saveFn() genFn {
 func (g mut Gen) restoreFn(s own genFn) {
     let mut st = s
     g.fd = st.fd
+    g.litFd = st.litFd
     g.results = take(mut st.results)
     g.tmp = st.tmp
     g.label = st.label
@@ -265,6 +281,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     // the literal's code
     let saved = g.saveFn()
     g.fd = -1
+    g.litFd = fl.Id
     g.results = clone(g.c.ts.list[sig].Results)
     g.tmp = 0
     g.label = 0
@@ -282,7 +299,17 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     let np = len(g.c.ts.list[sig].Params)
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
+        if g.dynSrc(sig, i) {
+            append(mut params, sp("ptr %%p%d", str(i))) // a borrowed result may point into it
+            continue
+        }
         append(mut params, sp("%s %%p%d", g.paramType(pt, fl.Pos), str(i)))
+    }
+    if g.c.info.AbsentSlots.has(fl.Id) {
+        append(mut params, "ptr %absent") // the caller's not-found slot (dynSlotParam)
+    }
+    if g.c.ts.borrowsFunc(g.c.ts.list[sig].Results) {
+        append(mut params, "ptr %envslot") // the caller's env slot (dynEnvParam): a method value's call forwards it
     }
     let mut dbgRef = ""
     g.dbgSP = 0
@@ -314,7 +341,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     let mut syms, _ = g.c.info.Params.getClone(fl.Id)
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
-        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) {
+        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) || g.dynSrc(sig, i) {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T })
             g.dbgBorrow(syms[i], sp("%%p%d", str(i)), pt.T, i + 2)
             continue

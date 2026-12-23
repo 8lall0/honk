@@ -1,0 +1,36 @@
+// expect: cannot use sh (Shelf) as any in argument 1 to Shower.Show: an interface value cannot hold borrows (a method Show of the program may keep it past the call)
+module main
+
+import "fmt"
+import "strings"
+
+struct Shelf {
+    books []&string
+}
+
+interface Shower {
+    Show(v any)
+}
+
+struct Plain {}
+
+func (p Plain) Show(v any) {
+    fmt.Println(v)
+}
+
+// Keeper keeps what it shows: an error made from it
+struct Keeper {
+    errs []error
+}
+
+func (k Keeper) Show(v any) {
+    let e = fmt.Errorf("%v", v)
+    fmt.Println(e)
+}
+
+func main() {
+    let t = "a b"
+    let sh = Shelf{ books: strings.FieldsRef(t) }
+    let ss = []Shower{Plain{}, Keeper{}}
+    ss[0].Show(sh)
+}

@@ -1,0 +1,77 @@
+// Function literals returning borrows (&T, &mut T): as any function value,
+// the result borrows every borrowed argument of the call.
+module main
+
+import "fmt"
+
+struct Entry {
+    name  string
+    count i64
+}
+
+struct Pair {
+    a Entry
+    b Entry
+}
+
+func pick(p Pair, f func(Pair) &Entry) string {
+    let e = f(p)
+    return e.name
+}
+
+func main() {
+    let p = Pair{ a: Entry{ name: "left", count: 1 }, b: Entry{ name: "right", count: 2 } }
+    let first = func(q Pair) &Entry {
+        return q.a
+    }
+    let second = func(q Pair) &Entry {
+        return q.b
+    }
+    fmt.Println(pick(p, first), pick(p, second))
+    let e = second(p)
+    fmt.Println(e.name, e.count)
+
+    // a &string view of a parameter
+    let word = func(s string, i i64) &string {
+        let mut start = 0
+        let mut n = 0
+        for j in 0..len(s) {
+            if s[j] == ' ' {
+                if n == i {
+                    return s[start:j]
+                }
+                n++
+                start = j + 1
+            }
+        }
+        return s[start:len(s)]
+    }
+    let line = "alpha beta gamma"
+    fmt.Println(word(line, 1), word(line, 2))
+
+    // &mut results and not-found slots
+    let mut es = []Entry{Entry{ name: "x", count: 0 }, Entry{ name: "y", count: 0 }}
+    let find = func(xs mut []Entry, name string) (&mut Entry, bool) {
+        for i in 0..len(xs) {
+            if xs[i].name == name {
+                return xs[i], true
+            }
+        }
+        return _, false
+    }
+    let y, ok = find(mut es, "y")
+    if ok {
+        y.count += 5
+    }
+    let z, zok = find(mut es, "z")
+    z.count = 99 // the caller's slot: a zero Entry nobody else sees
+    fmt.Println(es[0].count, es[1].count, zok, z.count)
+
+    // forwarding a call through another literal
+    let again = func(xs mut []Entry, name string) (&mut Entry, bool) {
+        return find(mut xs, name)
+    }
+    let x, xok = again(mut es, "x")
+    x.count = 7
+    fmt.Println(es[0].count, xok)
+}

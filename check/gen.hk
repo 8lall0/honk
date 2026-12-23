@@ -162,6 +162,7 @@ struct Gen {
     fnNames       map[i64]string // FuncDecl id → funcName
     lits          i64            // function literals emitted
     litBodies     []syntax.Block // the bodies of the literals being emitted (for ?err handlers)
+    litFd         i64            // the FuncLit id being emitted (with fd -1)
     condDepth     i64
 
     // the function being emitted
@@ -1140,7 +1141,9 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         strings.Join(params, ", "), g.probeAttr(), dbgRef)
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
-        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) || g.srcParam(fd.Id, i) {
+        // a &T source parameter is the borrow itself (the place's address): a slot holds it, as any &T
+        let srcPtr = g.srcParam(fd.Id, i) && g.c.ts.kind(pt.T) != KBorrow
+        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) || srcPtr {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T }) // a borrow
             g.dbgBorrow(syms[i], sp("%%p%d", str(i)), pt.T, i + 1)
             continue

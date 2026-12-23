@@ -1,0 +1,92 @@
+// Values holding borrows passed as interface arguments: for the call
+// only, to a function that does not keep them (fmt's printing, a
+// function taking an interface).
+module main
+
+import "fmt"
+import "strings"
+
+struct Shelf {
+    books []&string
+}
+
+func (s Shelf) String() string {
+    return "shelf of " + str(len(s.books)) + ": " + strings.Join(names(s), ", ")
+}
+
+func names(s Shelf) []string {
+    let mut out []string
+    for b in s.books {
+        append(mut out, str(b))
+    }
+    return out
+}
+
+interface Counted {
+    Count() i64
+}
+
+func (s Shelf) Count() i64 {
+    return len(s.books)
+}
+
+func show(c Counted) {
+    fmt.Println("count:", c.Count())
+}
+
+// both reads its arguments only.
+func both(label string, args ...any) {
+    fmt.Println(label, fmt.Sprint(args...))
+}
+
+// Shower shows values; every implementation only reads them, so a
+// call through the interface takes values holding borrows too.
+interface Shower {
+    Show(v any)
+}
+
+struct Plain {
+    prefix string
+}
+
+func (p Plain) Show(v any) {
+    fmt.Println(p.prefix, v)
+}
+
+struct Quoted {}
+
+func (q Quoted) Show(v any) {
+    fmt.Printf("%q\n", str(v))
+}
+
+func showAll(ss []Shower, v any) {
+    for s in ss {
+        s.Show(v)
+    }
+}
+
+// first returns a borrow of its first argument: the second is only read.
+func first(words &[]&string, c Counted) (&string, bool) from words {
+    if c.Count() > 0 && len(words) > 0 {
+        return words[0], true
+    }
+    return _, false
+}
+
+func main() {
+    let text = "Dune Emma Ulysses"
+    let parts = strings.FieldsRef(text)
+    fmt.Println(parts)
+    fmt.Printf("%v %q %d\n", parts, parts[1], len(parts))
+    let sh = Shelf{ books: strings.FieldsRef(text) }
+    fmt.Println(sh)
+    show(sh)
+    both("both:", sh, parts[0])
+    fmt.Println(fmt.Sprintf("%s|%v", parts[2], sh))
+    fmt.Printf("%s %q\n", parts, parts)
+    let w, ok = first(parts, sh)
+    fmt.Println(w, ok)
+    let ss = []Shower{Plain{ prefix: ">" }, Quoted{}}
+    ss[0].Show(sh)
+    showAll(ss, parts)
+}

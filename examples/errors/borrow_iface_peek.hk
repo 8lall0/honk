@@ -1,0 +1,33 @@
+// expect: cannot use sh (Shelf) as any in argument 1 to peek: an interface value cannot hold borrows (the call's result may borrow from it)
+module main
+
+import "fmt"
+import "strings"
+
+struct Shelf {
+    books []&string
+}
+
+func (s Shelf) Count() i64 {
+    return len(s.books)
+}
+
+interface Counted {
+    Count() i64
+}
+
+func peek(v any) (&string, bool) {
+    if v is Shelf(s) {
+        if len(s.books) > 0 {
+            return s.books[0], true
+        }
+    }
+    return _, false
+}
+
+func main() {
+    let t = "a b"
+    let sh = Shelf{ books: strings.FieldsRef(t) }
+    let w, _ = peek(sh)
+    fmt.Println(w)
+}

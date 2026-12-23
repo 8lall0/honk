@@ -1,0 +1,121 @@
+// A tree over borrowed text: the parser's nodes hold views of the source's
+// tokens in boxes, with nothing copied; the tree lives while the source
+// does.
+module main
+
+import "fmt"
+import "strconv"
+import "strings"
+
+enum Expr {
+    Num(i64)
+    Name(&string)
+    Add(*Expr, *Expr)
+    Mul(*Expr, *Expr)
+}
+
+struct Parser {
+    toks []&string
+    pos  i64
+}
+
+func (p Parser) peek() string {
+    if p.pos < len(p.toks) {
+        return str(p.toks[p.pos])
+    }
+    return ""
+}
+
+// sum: term ("+" term)*
+func (p mut Parser) sum() Expr from p.toks {
+    let mut e = p.term()
+    for p.peek() == "+" {
+        p.pos++
+        let r = p.term()
+        e = Expr.Add(new(e), new(r))
+    }
+    return e
+}
+
+// term: atom ("*" atom)*
+func (p mut Parser) term() Expr from p.toks {
+    let mut e = p.atom()
+    for p.peek() == "*" {
+        p.pos++
+        let r = p.atom()
+        e = Expr.Mul(new(e), new(r))
+    }
+    return e
+}
+
+func (p mut Parser) atom() Expr from p.toks {
+    let t = p.toks[p.pos]
+    p.pos++
+    let n, err = strconv.ParseInt(str(t), 10)
+    if err == error.No {
+        return Expr.Num(n)
+    }
+    return Expr.Name(t)
+}
+
+// Parse builds the tree of src: its names are views of src.
+func Parse(src string) Expr {
+    let mut p = Parser{ toks: strings.FieldsRef(src) }
+    return p.sum()
+}
+
+func eval(e Expr, env map[string]i64) i64 {
+    if e is Num(n) {
+        return n
+    } else if e is Name(s) {
+        let v, _ = env.get(str(s))
+        return v
+    } else if e is Add(a, b) {
+        return eval(a, env) + eval(b, env)
+    } else if e is Mul(a, b) {
+        return eval(a, env) * eval(b, env)
+    }
+    return 0
+}
+
+func show(e Expr) string {
+    if e is Num(n) {
+        return str(n)
+    } else if e is Name(s) {
+        return str(s)
+    } else if e is Add(a, b) {
+        return "(" + show(a) + " + " + show(b) + ")"
+    } else if e is Mul(a, b) {
+        return show(a) + "*" + show(b)
+    }
+    return "?"
+}
+
+// names lists the views the tree holds.
+func names(e Expr, out mut []&string) {
+    if e is Name(s) {
+        append(mut out, s)
+    } else if e is Add(a, b) {
+        names(a, mut out)
+        names(b, mut out)
+    } else if e is Mul(a, b) {
+        names(a, mut out)
+        names(b, mut out)
+    } else {
+    }
+}
+
+func main() {
+    let src = "x * 2 + y * y + 1"
+    let tree = Parse(src)
+    fmt.Println(show(tree))
+    let env = map[string]i64{ "x": 5, "y": 3 }
+    fmt.Println(eval(tree, env))
+    let mut ns []&string
+    names(tree, mut ns)
+    fmt.Println(len(ns), str(ns))
+    // a tree replaced and rebuilt: the old boxes are freed, the source stays
+    let mut t = Parse(src)
+    t = Expr.Add(new(t), new(Expr.Num(10)))
+    fmt.Println(show(t), eval(t, env))
+}

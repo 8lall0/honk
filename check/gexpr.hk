@@ -415,7 +415,7 @@ func (g mut Gen) entryPlace(p load.Program, call syntax.CallExpr) (string, i64, 
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, et, e))
         return kp, key, false
     }
-    return e, key, g.c.ts.u(key) != TString
+    return e, key, !g.c.ts.strKey(key)
 }
 
 // genVariant is a generic enum's variant used as a value (None, None[i64]).
@@ -2238,6 +2238,9 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos 
 // rune, an enum's tag) or a %str. A string key is moved if own is set.
 func (g mut Gen) mapKey(p load.Program, x syntax.Expr, mt i64, own_ bool) (string, string) {
     let key = g.c.ts.list[mt].Elem
+    if g.c.ts.isStrView(key) {
+        return "0", g.value(p, x) // a view: stored as it is, never freed by the map
+    }
     if g.c.ts.u(key) == TString {
         let mut sk = ""
         if own_ {
@@ -2329,9 +2332,14 @@ func (g mut Gen) mapValueAt(m string, idx string, es string, et string) string {
 }
 
 // mapValueOrStart opens valueOr: the out slot and the hit block.
-func (g mut Gen) mapValueOrStart(found string, vt string) (string, string) {
+func (g mut Gen) mapValueOrStart(found string, vt string, val i64) (string, string) {
     let out = g.alloca(vt)
-    g.emit(sp("store %s zeroinitializer, ptr %s", vt, out))
+    if g.c.ts.kind(val) == KBorrow && !g.c.ts.isStrView(val) {
+        // absent: a &T value points to a static zero T (as return _, false)
+        g.emit(sp("store ptr %s, ptr %s", g.zeroStatic(g.c.ts.elem(val)), out))
+    } else {
+        g.emit(sp("store %s zeroinitializer, ptr %s", vt, out))
+    }
     let yes = g.newLabel("map.hit")
     let end = g.newLabel("map.end")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s", found, yes, end))
@@ -2549,7 +2557,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             return found, clone(ci.Results)
         }
         "get", "getClone", "getMut" {
-            if g.c.ts.kind(ci.Results[0]) == KBorrow {
+            if g.c.ts.kind(ci.Results[0]) == KBorrow && ci.Results[0] != val {
                 // (&V, bool), (&mut V, bool): the entry, or a zero value nothing keeps
                 let at, found = g.mapBorrow(p, call.Args[0].X, addr, mt, g.notFound(call, val, name == "getMut"))
                 let rt = g.resultTypeOf(ci.Results, pos)
@@ -2560,10 +2568,14 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
                 return r, clone(ci.Results)
             }
             let m, idx, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
-            let out, end = g.mapValueOrStart(found, vt)
+            let out, end = g.mapValueOrStart(found, vt, val)
             let v = g.newTmp()
             let at = g.mapValueAt(m, idx, es, et)
-            g.emit(sp("%s = call %s %s(ptr %s)", v, vt, g.cloneFn(val), at))
+            if g.c.ts.kind(val) == KBorrow {
+                g.emit(sp("%s = load %s, ptr %s", v, vt, at)) // a borrow value: copied
+            } else {
+                g.emit(sp("%s = call %s %s(ptr %s)", v, vt, g.cloneFn(val), at))
+            }
             return g.mapValueOrEnd(out, end, v, found, vt, ci.Results, pos), clone(ci.Results)
         }
         "entry" {
@@ -2588,7 +2600,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
         }
         "del" {
             let m, idx, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
-            let out, end = g.mapValueOrStart(found, vt)
+            let out, end = g.mapValueOrStart(found, vt, val)
             let v = g.newTmp()
             let at = g.mapValueAt(m, idx, es, et)
             g.emit(sp("%s = load %s, ptr %s", v, vt, at))
@@ -2633,7 +2645,9 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             let mut k = g.newTmp()
             let kp = g.newTmp()
             g.emit(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, i, es))
-            if g.c.ts.u(key) == TString {
+            if g.c.ts.isStrView(key) {
+                g.emit(sp("%s = load %%str, ptr %s", k, e)) // a view: copied as it is
+            } else if g.c.ts.u(key) == TString {
                 g.emit(sp("%s = call %%str @honk_str_clone_at(ptr %s)", k, e))
             } else if enc {
                 let kp0 = g.newTmp()

@@ -1,0 +1,30 @@
+// expect: cannot store new(...) into e: it borrows a local of this function
+module main
+
+import "fmt"
+
+enum Expr {
+    Num(i64)
+    Name(&string)
+    Add(*Expr, *Expr)
+}
+
+func size(e Expr) i64 {
+    if e is Add(a, b) {
+        return size(a) + size(b)
+    }
+    return 1
+}
+
+func graft(e mut Expr) {
+    let s = "local"
+    if e is Add(a, _) {
+        a = new(Expr.Name(s))
+    }
+}
+func main() {
+    let src = "a"
+    let mut e = Expr.Add(new(Expr.Name(src)), new(Expr.Num(1)))
+    graft(mut e)
+    fmt.Println(size(e))
+}

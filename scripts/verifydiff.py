@@ -19,7 +19,7 @@ own parameters: safe and unsafe programs, in about equal numbers.
 With ASAN=n, n programs both accept are also built with -sanitize address
 and run: a fault there is a hole in both (the IR's classification, or a
 rule both share). Exit status 1 on any disagreement or fault."""
-import os, random, subprocess, sys, tempfile
+import os, random, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 PRELUDE = '''module main
@@ -407,6 +407,8 @@ def main():
             print(f"--- p{i}: accepted by both, faults:")
             print("\n".join([l for l in e.splitlines() if "ERROR" in l or "SUMMARY" in l][:3]))
         bad += len(faults)
+    if not bad:
+        shutil.rmtree(work, ignore_errors=True)  # kept only when something to look at
     sys.exit(1 if bad else 0)
 
 

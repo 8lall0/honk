@@ -1,0 +1,114 @@
+// Borrowing closures (&func) through function values and interfaces: a
+// call through either borrows every argument and the function value, and
+// builds the closure in this frame's env slot.
+module main
+
+import "fmt"
+
+struct Shelf {
+    books []string
+}
+
+func (s Shelf) All() &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        for b in s.books {
+            if !yield(b) {
+                return
+            }
+        }
+    }
+}
+
+// Long yields the titles longer than n: two captures, a bigger env.
+func (s Shelf) Long(n i64) &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        for b in s.books {
+            if len(b) > n && !yield(b) {
+                return
+            }
+        }
+    }
+}
+
+struct Pair {
+    a string
+    b string
+}
+
+func (p Pair) All() &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        if yield(p.a) {
+            let _ = yield(p.b)
+        }
+    }
+}
+
+// Seq is anything ranged over by a borrowing closure.
+interface Seq {
+    All() &func(func(string) bool)
+}
+
+func show(s Seq) {
+    for x in s.All() {
+        fmt.Println("  ", x)
+    }
+}
+
+func first(s Shelf) string {
+    return s.books[0]
+}
+
+func each(s Shelf, f func(Shelf) &func(func(string) bool)) {
+    for x in f(s) {
+        fmt.Println("  ", x)
+    }
+}
+
+func longs(s Shelf) &func(func(string) bool) {
+    return s.Long(5)
+}
+
+// fwd forwards a call through a function value: its slot is the
+// program's largest.
+func fwd(s Shelf, f func(Shelf) &func(func(string) bool)) &func(func(string) bool) from s, f {
+    return f(s)
+}
+
+func main() {
+    let sh = Shelf{ books: []string{"Dune", "Emma", "Ulysses", "Beloved"} }
+    fmt.Println("shelf:")
+    show(sh)
+    fmt.Println("pair:")
+    show(Pair{ a: "left", b: "right" })
+    let mut seqs []Seq
+    append(mut seqs, clone(sh))
+    append(mut seqs, Pair{ a: "x", b: "y" })
+    for s in seqs {
+        let it = s.All()
+        let mut n = 0
+        for _ in it {
+            n++
+        }
+        fmt.Println("count", n)
+    }
+    fmt.Println("through a function value:")
+    each(sh, longs)
+    let f = longs
+    for x in f(sh) {
+        fmt.Println("  long", x)
+    }
+    fmt.Println("method values:")
+    let l = sh.Long
+    for x in l(4) {
+        fmt.Println("  ", x)
+    }
+    let q Seq = Pair{ a: "m", b: "n" }
+    let qa = q.All
+    for x in qa() {
+        fmt.Println("  ", x)
+    }
+    for x in fwd(sh, f) {
+        fmt.Println("  fwd", x)
+    }
+    fmt.Println(first(sh))
+}

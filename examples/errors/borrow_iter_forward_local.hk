@@ -1,0 +1,30 @@
+// expect: q.All(...) cannot be returned as a borrow: it is (part of) a local variable
+module main
+
+import "fmt"
+
+struct Plan {
+    names []string
+}
+
+func (p Plan) All() &func(func(string) bool) {
+    return func(yield func(string) bool) {
+        for n in p.names {
+            if !yield(n) {
+                return
+            }
+        }
+    }
+}
+
+func (p Plan) Copy() &func(func(string) bool) {
+    let q = Plan{ names: clone(p.names) }
+    return q.All()
+}
+
+func main() {
+    let p = Plan{ names: []string{"a"} }
+    for n in p.Copy() {
+        fmt.Println(n)
+    }
+}

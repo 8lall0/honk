@@ -1,0 +1,20 @@
+// expect: m.get gives a zero Ref when the key is absent, which would hold a borrow
+module main
+
+import "fmt"
+
+struct Entry {
+    Name string
+}
+
+struct Ref {
+    e &Entry
+}
+
+func main() {
+    let es = []Entry{Entry{ Name: "a" }}
+    let mut m map[string]Ref
+    m.set("a", Ref{ e: es[0] })
+    let r, _ = m.get("b")
+    fmt.Println(r.e.Name)
+}

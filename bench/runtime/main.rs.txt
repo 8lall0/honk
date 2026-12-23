@@ -98,6 +98,27 @@ fn main() {
     println!("splitref1M {:.1} ms lower", ms(t));
     assert!(refs.len() == 1000001 && refs[999999] == "999999");
 
+    // word counts: &str keys, then owned String keys
+    let mut words = String::new();
+    for i in 0..1000000 {
+        words.push('w');
+        words.push_str(&(i as i64 * 7919 % 1000).to_string());
+        words.push(' ');
+    }
+    let t = Instant::now();
+    let mut wc: HashMap<&str, i64> = HashMap::new();
+    for w in words.split_whitespace() {
+        *wc.entry(w).or_insert(0) += 1;
+    }
+    println!("wordcount1M {:.1} ms lower", ms(t));
+    let t = Instant::now();
+    let mut wc2: HashMap<String, i64> = HashMap::new();
+    for w in words.split_whitespace() {
+        *wc2.entry(w.to_string()).or_insert(0) += 1;
+    }
+    println!("wordcopy1M {:.1} ms lower", ms(t));
+    assert!(wc.len() == 1000 && wc["w7"] == 1000 && wc2["w7"] == 1000);
+
     let t = Instant::now();
     let nodes = trees();
     println!("trees {:.1} ms lower", ms(t));

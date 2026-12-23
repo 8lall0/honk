@@ -538,7 +538,9 @@ func (c mut Checker) compoundAssign(p load.Program, s syntax.AssignStmt, v synta
     let name = ".c " + exprString(s.Target) + " " + s.Compound
     let op = clone(s.Compound[0:len(s.Compound) - 1])
     let mut stmts []syntax.Stmt
-    append(mut stmts, c.rLet(name, false, c.rCopy(s.Target), true, pos))
+    // (a borrowing call, m.entry(k)++: its &mut result is the borrow already)
+    let isCall = s.Target is syntax.ECall(_)
+    append(mut stmts, c.rLet(name, false, c.rCopy(s.Target), !isCall, pos))
     append(mut stmts, syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(name, pos), Value: c.rBin(op, c.rId(name, pos),
         c.rCopy(v), pos), Compound: s.Compound }))
     let x = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts })

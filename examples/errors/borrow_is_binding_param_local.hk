@@ -1,0 +1,29 @@
+// expect: cannot store s into e: it borrows a local of this function
+module main
+
+import "fmt"
+
+struct W {
+    name &string
+}
+
+enum E {
+    One(W)
+    Zero
+}
+
+func graft(e mut E) {
+    let s = "local" + str(len(fmt.Sprint(1)))
+    if e is One(w) {
+        w.name = s
+    }
+}
+
+func main() {
+    let src = "a"
+    let mut e = E.One(W{ name: src })
+    graft(mut e)
+    if e is One(w) {
+        fmt.Println(w.name)
+    }
+}

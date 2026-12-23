@@ -1,0 +1,22 @@
+// expect: rc: Expr holds borrows, which cannot be shared
+module main
+
+import "fmt"
+
+enum Expr {
+    Num(i64)
+    Name(&string)
+    Add(*Expr, *Expr)
+}
+
+func size(e Expr) i64 {
+    if e is Add(a, b) {
+        return size(a) + size(b)
+    }
+    return 1
+}
+
+func main() {
+    let src = "a"
+    let _r = rc(Expr.Add(new(Expr.Name(src)), new(Expr.Num(1))))
+}

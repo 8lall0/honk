@@ -332,6 +332,7 @@ func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
         return
     }
     c.wStart(fd)
+    c.kStart(fd)
     truncate(mut c.ownLoops, 0)
     c.oFn = fd.Id
     truncate(mut c.valLocks, 0)
@@ -914,7 +915,18 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
     append(mut c.ownLitBodies, clone(fl.Body))
     let savedLoops = take(mut c.ownLoops)
     let savedRes = take(mut c.oResults) // a literal's returns are its own
+    let savedFn = c.oFn
+    let lsig, _ = c.info.Sigs.get(fl.Id)
+    c.oResults = clone(c.ts.list[lsig].Results)
+    c.oFn = fl.Id
     let _ = c.oblock(p, fl.Body, OState{})
+    c.oFn = savedFn
+    if c.capRets.has(fl.Id) && c.info.MutCaptures.has(fl.Id) {
+        // a later call could free what an earlier result points into
+        let at, _ = c.capRets.get(fl.Id)
+        let muts, _ = c.info.MutCaptures.getClone(fl.Id)
+        c.errorf(at, fmt.Sprintf("the function literal returns a borrow of what it captures, so it cannot change its captures (it changes %v)", c.names(muts)))
+    }
     c.ownLoops = savedLoops
     c.oResults = savedRes
     if c.ownLit(fl) {
@@ -993,7 +1005,11 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     if bcall {
         c.oread(p, e, mut st)
         if known && t != TInvalid && !c.isCopy(t) {
-            c.errorf(exprPos(e), fmt.Sprintf("%v is a borrow (&%v): it can be read, passed on or bound by let, not moved or stored; clone(%v) makes a %v of its own", exprString(e), c.ts.str(t), exprString(e), c.ts.str(t)))
+            let mut hint = fmt.Sprintf("; clone(%v) makes a %v of its own", exprString(e), c.ts.str(t))
+            if c.ts.kind(t) == KFunc {
+                hint = " (a borrowing closure cannot be cloned: range over it or call it here)"
+            }
+            c.errorf(exprPos(e), fmt.Sprintf("%v is a borrow (&%v): it can be read, passed on or bound by let, not moved or stored%v", exprString(e), c.ts.str(t), hint))
         }
         return
     }
@@ -1166,6 +1182,8 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
             callee = ci.Func
         }
         c.oBuiltin = ci.Kind == CallBuiltin
+        c.kNote(p, call, ci, i, mode)
+        c.kJudge(p, call, ci, i, mode)
         c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name, callee, i)
         c.otempLocks(borrows, mut temps, mut st)
     }
@@ -1175,6 +1193,13 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         // holds t's (ys's) too
         for i in 1..len(call.Args) {
             c.oflowTo(call.Args[0].X, call.Args[i].X, mut st)
+        }
+    } else if c.mapHolderStore(call, ci) {
+        // m.set(k, v), m.entry(k) where m holds borrows: m holds k's and v's too
+        if call.Fun is syntax.ESelector(sel) {
+            for a in call.Args {
+                c.oflowTo(sel.X, a.X, mut st)
+            }
         }
     } else if ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod {
         c.ocallFlows(call, ci, mut st)

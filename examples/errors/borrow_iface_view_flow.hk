@@ -1,0 +1,24 @@
+// expect: out holds borrows of part of t, which was changed at 22:5 (the change may have dropped what they point to)
+module main
+
+import "fmt"
+import "strings"
+
+struct Shelf {
+    books []&string
+}
+
+func keep(v any, out mut []&string) {
+    if v is Shelf(s) {
+        append(mut out, s.books[0])
+    }
+}
+
+func main() {
+    let mut t = "a b"
+    let sh = Shelf{ books: strings.FieldsRef(t) }
+    let mut out []&string
+    keep(sh, mut out)
+    t = "zz"
+    fmt.Println(str(out[0]), len(out))
+}

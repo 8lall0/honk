@@ -214,6 +214,9 @@ func formatArg(v any, r rune, sp spec) string {
                 if v is []string(xs) {
                     return eachText(xs, 'q', sp)
                 }
+                if v is []&string(xs) {
+                    return eachView(xs, 'q', sp)
+                }
                 if v is [][]string(xss) {
                     return eachTexts(xss, 'q', sp)
                 }
@@ -247,6 +250,9 @@ func formatArg(v any, r rune, sp spec) string {
             }
             if v is []string(xs) {
                 return eachText(xs, 's', sp)
+            }
+            if v is []&string(xs) {
+                return eachView(xs, 's', sp)
             }
             if v is [][]string(xss) {
                 return eachTexts(xss, 's', sp)
@@ -465,6 +471,18 @@ func fmtFloat(f f64, is32 bool, r rune, sp spec) string {
 
 // eachText: a []string with %q or %s on each element, as Go: ["a" "b"].
 func eachText(xs []string, r rune, sp spec) string {
+    let mut out = "["
+    for i in 0..len(xs) {
+        if i > 0 {
+            out += " "
+        }
+        out += fmtText(xs[i], r, sp)
+    }
+    return out + "]"
+}
+
+// eachView: eachText over views (strings.FieldsRef's parts).
+func eachView(xs []&string, r rune, sp spec) string {
     let mut out = "["
     for i in 0..len(xs) {
         if i > 0 {

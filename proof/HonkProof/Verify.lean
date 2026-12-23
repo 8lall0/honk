@@ -108,6 +108,8 @@ structure Fn where
   /-- each mut parameter's write set (paths it may change; [] all of it),
   when known -/
   writes : List (Int × List Path) := []
+  /-- its read interface parameters (sym id, k<index>), for the keep summary -/
+  iparams : List (Int × String) := []
 
 /-- what no body shows: std natives' []T parameters (they may grow), and
 the methods implementing an interface method -/
@@ -281,10 +283,12 @@ partial def parseFns (ls : List (List String)) (acc : List Fn) (facts : Facts :=
         let (e, r') ← parseEv l r
         body r' (e :: acc)
     let (b, rest2) ← body rest1 []
-    let params := ps.map fun l => (parseSym (l.getD 1 "0c"), l.getD 2 "r", l.getD 3 "-" == "s")
+    let params := ps.map fun l => (parseSym (l.getD 1 "0c"), l.getD 2 "r", (l.getD 3 "-").startsWith "s")
+    let iparams := ps.filterMap fun l =>
+      if ((l.getD 3 "-").toList.contains 'i') then some ((parseSym (l.getD 1 "0c")).id, "k" ++ l.getD 2 "r") else none
     let writes := ps.filterMap fun l =>
       if l.getD 4 "" == "w" then some ((parseSym (l.getD 1 "0c")).id, (l.drop 5).map parsePath) else none
-    parseFns rest2 ({ id := fid, header := " ".intercalate h, params, body := b, writes } :: acc) facts
+    parseFns rest2 ({ id := fid, header := " ".intercalate h, params, body := b, writes, iparams } :: acc) facts
   | [] :: rest => parseFns rest acc facts
   | l :: _ => .error s!"expected fn, got {" ".intercalate l}"
 
@@ -532,9 +536,12 @@ read: an overlapping mut one) -/
 def conflicts (fr : Frame) (r : Int) (q : Path) (isMut : Bool) : Bool :=
   fr.any fun (r', q', m', _) => r' == r && overlap q' q && (isMut || m')
 
-/-- a returned borrow's storage r.q lies inside one of the sources -/
+/-- a returned borrow's storage r.q lies inside one of the sources: below
+it, or for a source through borrows (x.f.&, what x.f borrows) anywhere
+under x.f reached through a borrow (an element's target, x.f[*].&) -/
 def retOk (r : Int) (q : Path) (srcs : List (Int × Path)) : Bool :=
-  srcs.any fun (r', q') => r' == r && (q'.isPrefixOf q || (q' == [.fld "&"] && q.contains (.fld "&")))
+  srcs.any fun (r', q') => r' == r && (q'.isPrefixOf q ||
+    (q'.getLast? == some (.fld "&") && q'.dropLast.isPrefixOf q && (q.drop q'.dropLast.length).contains (.fld "&")))
 
 /-! ## The checker
 
@@ -819,6 +826,20 @@ def callGrowth (f : Fn) (sp : List (Int × String)) (callee : String) (g : Growt
       else { g with edges := ((f.id, i), (callee, idx)) :: g.edges }
     | none => g
   | .arg true _ _ idx true pos => { g with views := (callee, idx, pos, f.header) :: g.views }
+  -- an interface value holding borrows (index k<i>): judged as a view
+  -- against the keep summary
+  | .arg false _ _ idx true pos =>
+    if idx.startsWith "k" then { g with views := (callee, idx, pos, f.header) :: g.views } else g
+  -- a read interface parameter (k<i>) passed on: kept if the callee keeps
+  -- it (clone, a function value), or if its parameter is kept
+  | .arg false s _ idx false _ =>
+    match idxOf s with
+    | some i =>
+      if !i.startsWith "k" then g
+      else if callee == "v" || callee == "b:clone" then { g with grows := (f.id, i) :: g.grows }
+      else if callee.startsWith "b:" then g
+      else { g with edges := ((f.id, i), (callee, "k" ++ idx)) :: g.edges }
+    | none => g
   -- a mut argument with a write set: as any mut argument here
   | .argw s [] idx false _ _ =>
     match idxOf s with
@@ -840,8 +861,15 @@ def growthOf (f : Fn) (sp : List (Int × String)) : Nat → Growth → List Ev �
     let grow (g : Growth) (s : Sym) := match idxOf s with
       | some i => { g with grows := (f.id, i) :: g.grows }
       | none => g
+    -- a read interface parameter moved, passed own or captured by an
+    -- owned closure is kept
+    let keep (g : Growth) (s : Sym) := match idxOf s with
+      | some i => if i.startsWith "k" then { g with grows := (f.id, i) :: g.grows } else g
+      | none => g
     let g := match e with
       | .assign s [] _ | .mutborrow s _ => grow g s
+      | .argown s _ _ | .move s _ _ _ | .capmove s _ => keep g s
+      | .argclo caps _ => caps.foldl (fun g c => keep g c.2) g
       | .fnlit _ muts body => growthOf f sp n (muts.foldl grow g) body
       | .call callee body _ => growthOf f sp n (body.foldl (callGrowth f sp callee) g) body
       | .block b => growthOf f sp n g b
@@ -863,15 +891,43 @@ def growFix (g : Growth) (impls : List (String × String)) : Nat → List (Strin
     let gs' := growStep g impls gs
     if gs'.length == gs.length then gs else growFix g impls n gs'
 
+/-- the borrows a body takes (borrow b s: b of s), nested ones included -/
+def borrowPairs : Nat → List Ev → List (Int × Int)
+  | 0, _ => []
+  | _ + 1, [] => []
+  | n + 1, e :: es => (match e with
+    | .borrow b s _ _ => [(b.id, s.id)]
+    | .call _ b _ | .block b | .fnlit _ _ b => borrowPairs n b
+    | .ite a b _ => borrowPairs n a ++ borrowPairs n b
+    | .loop _ _ c b p _ => borrowPairs n c ++ borrowPairs n b ++ borrowPairs n p
+    | .choice arms _ => arms.flatMap (borrowPairs n)
+    | _ => []) ++ borrowPairs n es
+
+/-- the read interface parameters and the borrows of them (let w = v:
+w passed on is v passed on), to a depth of three -/
+def keepSyms (f : Fn) : List (Int × String) :=
+  let bs := borrowPairs bigFuel f.body
+  let step (ks : List (Int × String)) :=
+    ks ++ bs.filterMap fun (b, s) => (ks.find? (·.1 == s)).map fun k => (b, k.2)
+  step (step (step f.iparams))
+
 /-- every function's events read -/
 def growthAll (fns : List Fn) : Growth :=
   fns.foldl (fun g f =>
     let sp := (f.params.filter fun (_, i, sl) => sl && i != "r").map fun (s, i, _) => (s.id, i)
-    growthOf f sp bigFuel g f.body) {}
+    -- keeps first: a read ...any parameter is both, and only its keeps matter (it cannot grow)
+    growthOf f (keepSyms f ++ sp) bigFuel g f.body) {}
 
 /-- what grows before the fixed point: directly, and the natives' -/
 def startGrows (g : Growth) (facts : Facts) : List (String × String) :=
   g.grows ++ facts.natives.flatMap fun (f, is) => is.map (f, ·)
+
+/-- what a refused view is: a view passed as mut, or (index k<i>) an
+interface value holding borrows passed to a parameter that may keep it -/
+def viewWhat (idx : String) : String :=
+  if idx.startsWith "k" then "an interface value holding borrows is passed" else "a view is passed as mut"
+
+def growWhat (idx : String) : String := if idx.startsWith "k" then "keep" else "grow"
 
 /-- the views passed as mut to a parameter that may grow -/
 def checkViews (fns : List Fn) (facts : Facts) : List (String × String) :=
@@ -881,11 +937,11 @@ def checkViews (fns : List Fn) (facts : Facts) : List (String × String) :=
   (if (growStep g facts.impls grows).length == grows.length then []
    else [("", "the growth summary did not reach a fixed point")]) ++
   (g.views.filterMap fun (callee, idx, pos, hdr) =>
-    if callee == "v" then some (hdr, s!"{pos}: a view is passed as mut to a function value")
+    if callee == "v" then some (hdr, s!"{pos}: {viewWhat idx} to a function value")
     else if callee.startsWith "b:" && callee != "b:copy" && callee != "b:swap" then
-      some (hdr, s!"{pos}: a view is passed as mut to {callee.drop 2}, which grows it")
+      some (hdr, s!"{pos}: {viewWhat idx} to {callee.drop 2}, which {growWhat idx}s it")
     else if grows.contains (callee, idx) then
-      some (hdr, s!"{pos}: a view is passed as mut argument {idx} of {callee}, which may grow it")
+      some (hdr, s!"{pos}: {viewWhat idx} as argument {idx} of {callee}, which may {growWhat idx} it")
     else none) ++
   facts.values.flatMap fun (f, idxs) => idxs.filterMap fun i =>
     if grows.contains (f, i) then some ("", s!"{f}: replaces its interface parameter {i} and is used as a function value")

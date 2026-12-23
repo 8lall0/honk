@@ -112,11 +112,19 @@ func (c mut Checker) vhold(h i64, root i64, path string, pos syntax.Pos) {
 // vholds writes that holder h now holds what local holder g holds.
 func (c mut Checker) vholds(h i64, g i64, pos syntax.Pos) {
     c.vhasHolders = true
+    let gc, _ = c.vcands.getClone(g)
     if c.vparamHolder(h) {
-        c.vPending = true // a local holder's borrows into a parameter: not judged yet
+        // into a parameter holder: each place g may point at must lie in
+        // a parameter (holdp per candidate, as vholdThrough expands)
+        c.vemit(fmt.Sprintf("huse %v %v", c.vsym(g), vpos(pos)))
+        for cd in gc {
+            let r = c.vsymId(cd.root)
+            if r >= 0 {
+                c.vhold(h, r, cd.path, pos)
+            }
+        }
         return
     }
-    let gc, _ = c.vcands.getClone(g)
     c.vaddCands(h, gc)
     c.vemit(fmt.Sprintf("holds %v %v %v", c.vsym(h), c.vsym(g), vpos(pos)))
 }
@@ -266,6 +274,14 @@ func (c mut Checker) vflowTo(target syntax.Expr, e syntax.Expr, whole bool, pos 
         return
     }
     if !c.vlocalHolder(tpl.root) && !c.vparamHolder(tpl.root) {
+        // through a local borrow (an is binding, let w = mut h.x): into
+        // the holder it points into (own.hk oflowTo)
+        for cd in c.vresolve(tpl.root, tpl.path) {
+            let r = c.vsymId(cd.root)
+            if r >= 0 && r != tpl.root && (c.vlocalHolder(r) || c.vparamHolder(r)) {
+                c.vflow(r, e, pos)
+            }
+        }
         return
     }
     if whole && tpl.direct && c.vlocalHolder(tpl.root) {
@@ -323,7 +339,7 @@ func (c mut Checker) vcallFlows(call syntax.CallExpr, ci CallInfo) {
 // holder result): a holder of its own gets what it holds, which must lie
 // inside the sources.
 func (c mut Checker) vretHolder(p load.Program, v syntax.Expr) {
-    if !c.info.Sources.has(c.fn) || !c.info.Params.has(c.fn) {
+    if !c.info.Sources.has(c.vfn()) || !c.info.Params.has(c.vfn()) {
         c.vPending = true
         return
     }
@@ -338,8 +354,8 @@ func (c mut Checker) vretHolder(p load.Program, v syntax.Expr) {
     }
     c.vemit(fmt.Sprintf("let %v %v", c.vsym(tmp), vpos(exprPos(v))))
     c.vflow(tmp, v, exprPos(v))
-    let srcs, _ = c.info.Sources.get(c.fn)
-    let ps, _ = c.info.Params.get(c.fn)
+    let srcs, _ = c.info.Sources.get(c.vfn())
+    let ps = c.srcSyms(c.vfn())
     let mut list = ""
     for sr in srcs {
         if sr.Param >= len(ps) {
@@ -470,6 +486,17 @@ func (c mut Checker) vholderEvent(line string) bool {
     append(mut c.vlines, fmt.Sprintf("huse %v %v", ts[at], pos))
     let path = ts[at + 1]
     let k = strings.Index(path, ".&")
+    if k < 0 && ts[0] == "arg" && ts[1] == "read" && c.vlocalHolder(h) {
+        // a holder read by a call: what it holds is read for the call too
+        // (a mut argument of it in the same call conflicts, as in own.hk)
+        let cs, _ = c.vcands.getClone(h)
+        for cd in cs {
+            let mut out = clone(ts)
+            out[at] = clone(cd.root)
+            out[at + 1] = vpath(cd.path)
+            append(mut c.vlines, strings.Join(out, " "))
+        }
+    }
     if k < 0 || !c.vlocalHolder(h) {
         return false // the holder itself (its storage), or a parameter's (as written)
     }

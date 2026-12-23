@@ -1,0 +1,25 @@
+// expect: m2 borrows f, which was changed at
+module main
+
+import "fmt"
+
+struct Store {
+    items []string
+}
+
+func (s mut Store) At(i i64) &mut string {
+    return s.items[i]
+}
+
+func make(s own Store) func(i64) &mut string {
+    return s.At
+}
+
+func main() {
+    let f = make(Store{ items: []string{"a"} })
+    let m1 = f(0)
+    let m2 = f(0)
+    m1 = "x"
+    m2 = "y"
+    fmt.Println(m1, m2)
+}

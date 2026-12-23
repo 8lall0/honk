@@ -1,0 +1,53 @@
+// Method values of borrowing methods: a call through a function value
+// borrows the function value too (what a closure captures, here the
+// receiver), so the result lives while the method value does.
+module main
+
+import "fmt"
+
+struct Entry {
+    name  string
+    count i64
+}
+
+struct Store {
+    items []Entry
+}
+
+func (s Store) Get(i i64) &Entry {
+    return s.items[i]
+}
+
+func (s mut Store) At(i i64) &mut Entry {
+    return s.items[i]
+}
+
+func show(f func(i64) &Entry, i i64) string {
+    let e = f(i)
+    return e.name
+}
+
+func getter(s own Store) func(i64) &Entry {
+    return s.Get
+}
+
+func main() {
+    let mut st = Store{ items: []Entry{Entry{ name: "a", count: 1 }, Entry{ name: "b", count: 2 }} }
+    let get = st.Get
+    let e = get(1)
+    fmt.Println(e.name, show(get, 0), show(st.Get, 1))
+    let words = []string{"x", "y"}
+    let pick = func(i i64) &string {
+        return words[i]
+    }
+    fmt.Println(pick(1), pick(0))
+    let kept = getter(Store{ items: []Entry{Entry{ name: "kept", count: 0 }} })
+    let k = kept(0)
+    fmt.Println(k.name)
+    {
+        let at = st.At
+        let m = at(0)
+        m.count = 42
+    }
+    fmt.Println(st.items[0].count)
+}

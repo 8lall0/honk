@@ -81,7 +81,10 @@ func (c mut Checker) valueOfType(e syntax.Expr, t i64, want i64, ctx string) i64
             }
         } else if c.ts.isIface(want) {
             if c.ts.holdsBorrow(t) {
-                c.errorf(exprPos(e), fmt.Sprintf("cannot use %v (%v) as %v in %v: an interface value cannot hold borrows", exprString(e), c.ts.str(t), c.ts.str(want), ctx))
+                // judged by the ownership pass: only a read argument of a call not keeping it (keeps.hk)
+                c.borrowIfaces.set(exprId(e), fmt.Sprintf("cannot use %v (%v) as %v in %v", exprString(e), c.ts.str(t), c.ts.str(want), ctx))
+                c.borrowIfacePos.set(exprId(e), exprPos(e))
+                c.borrowIfaceFn.set(exprId(e), c.fn)
             }
             c.noteHeld(t)
         }
@@ -575,12 +578,6 @@ func (c mut Checker) symValue(p load.Program, sym i64, pos syntax.Pos, id i64) i
         return c.constType(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx])
     } else if k == SymFunc {
         let t, _ = c.info.Sigs.get(c.syms[sym].Func)
-        for r in c.ts.list[t].Results {
-            if c.ts.kind(r) == KBorrow && c.ts.kind(c.ts.elem(r)) == KFunc {
-                c.errorf(pos, fmt.Sprintf("%v returns a borrowing closure (&func), so it cannot be used as a function value: call it", c.syms[sym].Name))
-                return TInvalid
-            }
-        }
         return t
     } else if k == SymVariant {
         let none []i64
@@ -842,6 +839,12 @@ func (c mut Checker) structLitOf(p load.Program, e syntax.StructLit, t i64) i64 
             c.errorf(e.Fields[i].Pos, fmt.Sprintf("field %v of %v is not exported; outside its module it starts at its zero value", name, c.ts.str(t)))
         }
         c.valueOf(p, e.Fields[i].Value, c.ts.named[n].Fields[fi], "field " + name)
+    }
+    for i in 0..len(c.ts.named[n].FieldNames) {
+        let fname = c.ts.named[n].FieldNames[i]
+        if !set.has(fname) && c.zeroBorrow(c.ts.named[n].Fields[i]) {
+            c.errorf(e.Pos, fmt.Sprintf("%v leaves field %v (%v) at its zero value, and a borrow has none: set it", c.ts.str(t), fname, c.ts.str(c.ts.named[n].Fields[i])))
+        }
     }
     return t
 }
@@ -1206,7 +1209,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) i64 {
     }
     let mut rs []i64
     for i in 0..len(fl.Results) {
-        append(mut rs, c.resolveNoBorrow(p, fl.Results[i], c.mod, c.file, "a function literal's result (not yet)"))
+        append(mut rs, c.dynResult(p, fl.Results[i], c.mod, c.file, "a function literal's result", true))
     }
     let sig = c.ts.function(clone(ps), clone(rs), false)
     c.info.Sigs.set(fl.Id, sig)
@@ -1227,7 +1230,9 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) i64 {
         append(mut syms, c.addParam(fl.Params[i].Name, fl.Params[i].Pos, ps[i]))
     }
     c.info.Params.set(fl.Id, syms)
+    append(mut c.lits, fl.Id)
     c.blockIn(p, fl.Body)
+    truncate(mut c.lits, len(c.lits) - 1)
     if nr > 0 && !c.alwaysReturns(fl.Body) {
         c.errorf(fl.Pos, "missing return: the function literal does not return a value on every path")
     }
@@ -1253,6 +1258,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) i64 {
         }
     }
     c.info.Captures.set(fl.Id, caps)
+    c.litSources(fl, ps, rs)
     c.litPos.set(fl.Id, fl.Pos)
     if fl.Own {
         c.writtenOwn.set(fl.Id, true)

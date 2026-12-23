@@ -254,6 +254,12 @@ func (ts mut Types) rcOf(elem i64) i64 {
 // isStrView reports whether t is a read borrow of a string: a string view
 // value (its bytes, cap -1), not a pointer to a place, so a view s[a:b]
 // can be one.
+// strKey: a map key kept as a %str (a string, or a &string view of one,
+// which the map neither frees nor clones).
+func (ts Types) strKey(t i64) bool {
+    return ts.u(t) == TString || ts.isStrView(t)
+}
+
 func (ts Types) isStrView(t i64) bool {
     return ts.list[t].Kind == KBorrow && !ts.list[t].Mut && ts.u(ts.list[t].Elem) == TString
 }
@@ -675,6 +681,9 @@ func (ts Types) payloadFree(n i64) bool {
 // string, or a struct or enum made only of those (no floats, so == is
 // equality of the bits, which the backend's key encoding relies on).
 func (ts Types) mapKeyOK(t i64) bool {
+    if ts.isStrView(t) {
+        return true // hashed and compared as the string's bytes
+    }
     if ts.list[t].Kind == KBasic {
         return ts.list[t].IsInt || ts.u(t) == TBool || ts.u(t) == TRune || ts.u(t) == TString
     }

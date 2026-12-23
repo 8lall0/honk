@@ -1,0 +1,24 @@
+// expect: e holds borrows of part of src, which was changed at
+module main
+
+import "fmt"
+
+enum Expr {
+    Num(i64)
+    Name(&string)
+    Add(*Expr, *Expr)
+}
+
+func size(e Expr) i64 {
+    if e is Add(a, b) {
+        return size(a) + size(b)
+    }
+    return 1
+}
+
+func main() {
+    let mut src = "a"
+    let e = Expr.Add(new(Expr.Name(src)), new(Expr.Num(1)))
+    src = "b"
+    fmt.Println(size(e), src)
+}

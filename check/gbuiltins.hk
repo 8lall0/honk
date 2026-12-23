@@ -129,6 +129,10 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
             g.emit(sp("%s = load i64, ptr %s", v, addr)) // an integer-like key, stored as an i64
             return g.keyFrom(v, t, pos), oneT(t)
         }
+        if g.c.ts.isStrView(t) {
+            g.emit(sp("%s = load %%str, ptr %s", v, addr)) // a view key: copied as it is
+            return v, oneT(t)
+        }
         g.emit(sp("%s = call %s %s(ptr %s)", v, g.typeOf(t, pos), g.cloneFn(t), addr))
         return v, oneT(t)
     }

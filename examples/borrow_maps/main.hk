@@ -1,0 +1,86 @@
+// Maps holding borrows: word counts keyed by views of the text, an index
+// of entries by name, trees by name; nothing copied, the map lives while
+// what it borrows does.
+module main
+
+import "fmt"
+import "slices"
+import "strings"
+
+struct Entry {
+    Name string
+    Size i64
+}
+
+enum Expr {
+    Word(&string)
+    Pair(*Expr, *Expr)
+}
+
+// count counts the words of text: the keys are views of it.
+func count(text string) map[&string]i64 {
+    let mut m map[&string]i64
+    for w in strings.FieldsRef(text) {
+        m.entry(w)++
+    }
+    return m
+}
+
+// index maps each entry's name to the entry.
+func index(es []Entry) map[string]&Entry {
+    let mut m map[string]&Entry
+    for e in es {
+        m.set(e.Name, e)
+    }
+    return m
+}
+
+// addAll puts src's words into out (both are the caller's).
+func addAll(out mut map[&string]i64, src string) {
+    for w in strings.FieldsRef(src) {
+        out.entry(w) += 10
+    }
+}
+
+func show(e Expr) string {
+    if e is Word(w) {
+        return str(w)
+    } else if e is Pair(a, b) {
+        return "(" + show(a) + " " + show(b) + ")"
+    }
+    return "?"
+}
+
+func main() {
+    let text = "the cat and the dog and the bird"
+    let counts = count(text)
+    let mut keys []string
+    for k, n in counts {
+        append(mut keys, str(k) + "=" + str(n))
+    }
+    slices.Sort(mut keys)
+    fmt.Println(strings.Join(keys, " "))
+    let n, ok = counts.get("the")
+    fmt.Println("the:", n, ok, counts.has("cow"))
+
+    let es = []Entry{Entry{ Name: "a.txt", Size: 10 }, Entry{ Name: "b.txt", Size: 20 }}
+    let ix = index(es)
+    let e, found = ix.get("b.txt")
+    fmt.Println(found, e.Name, e.Size)
+
+    let more = "cat cat fish"
+    let mut all map[&string]i64
+    addAll(mut all, text)
+    addAll(mut all, more)
+    let c, _ = all.get("cat")
+    fmt.Println("cat:", c, len(all))
+
+    let words = strings.FieldsRef(text)
+    let mut trees map[string]Expr
+    trees.set("first", Expr.Pair(new(Expr.Word(words[0])), new(Expr.Word(words[1]))))
+    trees.set("last", Expr.Word(words[len(words) - 1]))
+    let t, _ = trees.get("first")
+    fmt.Println(show(t), len(trees))
+    trees.del("last")
+    fmt.Println(len(trees))
+}

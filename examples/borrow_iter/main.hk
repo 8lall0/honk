@@ -48,6 +48,36 @@ func (t Task) Each() &func(func(string) bool) {
     }
 }
 
+// Project forwards its plan's iterators: the closure is built in the
+// caller's frame by the method returned as it is (&func forwarding).
+struct Project {
+    name string
+    plan Plan
+}
+
+func (pr Project) All() &func(func(i64, &Task) bool) {
+    return pr.plan.All()
+}
+
+// Pick forwards one of two iterators, or returns one of its own.
+func (pr Project) Pick(min i64) &func(func(&Task) bool) {
+    if min > 0 {
+        return pr.plan.Over(min)
+    }
+    return func(yield func(&Task) bool) {
+        for t in pr.plan.tasks {
+            if !yield(t) {
+                return
+            }
+        }
+    }
+}
+
+// Twice forwards a forwarding method.
+func Twice(pr Project) &func(func(i64, &Task) bool) {
+    return pr.All()
+}
+
 func main() {
     let p = Plan{ tasks: []Task{
         Task{ Name: "fetch", Cost: 3 },
@@ -68,5 +98,18 @@ func main() {
             fmt.Println("stop at", t.Name)
             break
         }
+    }
+    let pr = Project{ name: "web", plan: p }
+    for i, t in pr.All() {
+        fmt.Println(pr.name, i, t.Name)
+    }
+    for t in pr.Pick(5) {
+        fmt.Println("pick 5:", t.Name)
+    }
+    for t in pr.Pick(0) {
+        fmt.Println("pick 0:", t.Name)
+    }
+    for i, t in Twice(pr) {
+        fmt.Println("twice", i, t.Name)
     }
 }

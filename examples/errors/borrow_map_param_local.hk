@@ -1,0 +1,19 @@
+// expect: cannot store w into out: it borrows a local of this function
+module main
+
+import "fmt"
+import "strings"
+
+func fill(out mut map[&string]i64, src string) {
+    let s = src + "!"
+    for w in strings.FieldsRef(s) {
+        out.set(w, 1)
+    }
+}
+
+func main() {
+    let t = "a b"
+    let mut m map[&string]i64
+    fill(mut m, t)
+    fmt.Println(len(m))
+}

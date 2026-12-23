@@ -401,6 +401,9 @@ func (ps mut parser) results() []TypeExpr {
     if ps.isOp("{") || ps.isSemi() || ps.isOp(")") || ps.isOp(",") || ps.isOp("}") || ps.isOp("]") {
         return rs
     }
+    if ps.kind() == TokIdent && ps.text() == "from" && ps.kindAt(1) == TokIdent {
+        return rs // a function's from clause after a func type result (from a, b), not a type named from
+    }
     if ps.isOp("(") {
         ps.advance()
         for ps.until(")") {

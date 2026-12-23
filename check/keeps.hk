@@ -1,0 +1,216 @@
+// Interface arguments holding borrows (item 5 of the expressiveness list):
+// a value holding borrows may be converted to an interface only as a read
+// argument of a function that does not keep that parameter, for the call.
+// Keep summaries say which read interface parameters a function may keep:
+// recorded by the ownership walk (kNote, in ocall's argument loop) during
+// writeSummaries' passes, to the same fixed point (closed world). A
+// parameter is kept when something rooted in it, still an interface (or a
+// slice of them: a variadic ...any), is cloned, passed own, passed to a
+// function value or interface method, to a native or C function (but the
+// fmt natives that only format), or to a parameter its callee keeps.
+// Typed views of it (v is T(x), match held) are holders of their type,
+// under the usual holder rules.
+module check
+
+import "fmt"
+import "load"
+import "syntax"
+
+// hasIface: t is an interface, or a slice or array of them (a variadic
+// parameter's type).
+func (c Checker) hasIface(t i64) bool {
+    if t < 0 {
+        return false
+    }
+    if c.ts.isIface(t) {
+        return true
+    }
+    let k = c.ts.kind(t)
+    if k == KSlice || k == KArray {
+        return c.ts.isIface(c.ts.elem(t))
+    }
+    return false
+}
+
+// kStart notes fd's read interface parameters (their argument index: the
+// receiver is not one), about to be walked.
+func (c mut Checker) kStart(fd syntax.FuncDecl) {
+    c.kParams = map[i64]i64{}
+    if !c.info.Params.has(fd.Id) || !c.info.Sigs.has(fd.Id) {
+        return
+    }
+    let syms, _ = c.info.Params.getClone(fd.Id)
+    let sig, _ = c.info.Sigs.get(fd.Id)
+    let ps = clone(c.ts.list[sig].Params)
+    let mut first = 0
+    if fd.HasRecv {
+        first = 1
+    }
+    for i in first..len(syms) {
+        if i < len(ps) && ps[i].Mode == syntax.ModeRead && syms[i] >= 0 && c.hasIface(ps[i].T) {
+            c.kParams.set(syms[i], i - first)
+        }
+    }
+}
+
+// kArgIndex is the callee's parameter index of argument i (a variadic's
+// extra arguments are its last parameter's).
+func kArgIndex(ci CallInfo, i i64) i64 {
+    if ci.Variadic && len(ci.Params) > 0 && i >= len(ci.Params) - 1 {
+        return len(ci.Params) - 1
+    }
+    return i
+}
+
+// keepsAt reports whether argument i of call (described by ci), passed
+// with mode, may be kept by the callee past the call.
+func (c Checker) keepsAt(p load.Program, ci CallInfo, i i64, mode i64) bool {
+    if mode == syntax.ModeOwn {
+        return true
+    }
+    if ci.Kind == CallValue {
+        return true // not known which function: any could
+    }
+    if ci.Kind == CallIface {
+        return c.ifaceKeeps(p, ci, kArgIndex(ci, i))
+    }
+    if ci.Kind == CallBuiltin {
+        return ci.Name == "clone"
+    }
+    if ci.Kind != CallFunc && ci.Kind != CallMethod && ci.Kind != CallTypeMethod {
+        return false // read by the built-in method or the variant (an own one is above)
+    }
+    if ci.Func < 0 {
+        return true
+    }
+    let loc, ok = c.funcLoc.get(ci.Func)
+    if ok && loc.Idx >= 0 && !p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].HasBody {
+        // a native or C function: kept, but for fmt's formatting natives
+        let name = p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].Name
+        return !(p.Modules[loc.Mod].Trusted && p.Modules[loc.Mod].Path == "std/fmt" && (name == "str_value" || name == "type_name"))
+    }
+    if c.kAll {
+        return true // the summaries did not converge: assume the worst
+    }
+    return c.keeps.has(fmt.Sprintf("%v|%v", ci.Func, kArgIndex(ci, i)))
+}
+
+// ifaceKeeps: a call of interface method ci.Name keeps parameter idx if
+// any method of that name and parameter types in the program may (closed
+// world). A generic type's method counts as keeping: its instances are
+// not walked under the declaration's id.
+func (c Checker) ifaceKeeps(p load.Program, ci CallInfo, idx i64) bool {
+    if c.kAll {
+        return true
+    }
+    for n in 0..len(c.ts.named) {
+        if !c.ts.named[n].Methods.has(ci.Name) || !c.ts.named[n].MSigs.has(ci.Name) {
+            continue
+        }
+        let sig, _ = c.ts.named[n].MSigs.get(ci.Name)
+        let ps = c.ts.list[sig].Params
+        if len(ps) != len(ci.Params) + 1 {
+            continue
+        }
+        let mut same = true
+        for j in 0..len(ci.Params) {
+            if ps[j + 1].T != ci.Params[j].T || ps[j + 1].Mode != ci.Params[j].Mode {
+                same = false
+            }
+        }
+        if !same {
+            continue
+        }
+        let fd, _ = c.ts.named[n].Methods.get(ci.Name)
+        if c.isGeneric(fd) {
+            return true
+        }
+        let loc, ok = c.funcLoc.get(fd)
+        if ok && loc.Idx >= 0 && !p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].HasBody {
+            return true // a native method
+        }
+        if c.keeps.has(fmt.Sprintf("%v|%v", fd, idx)) {
+            return true
+        }
+    }
+    return false
+}
+
+// kNote: in a summary pass, argument i of call may be kept by its callee:
+// if it is rooted in a read interface parameter of the function being
+// walked, that parameter is kept too.
+func (c mut Checker) kNote(p load.Program, call syntax.CallExpr, ci CallInfo, i i64, mode i64) {
+    if !c.wPass || len(c.kParams) == 0 {
+        return
+    }
+    let x = call.Args[i].X
+    if !c.hasIface(c.typeOf(x)) {
+        return
+    }
+    let pl = c.placeOf(x)
+    if !pl.isPlace || pl.root < 0 {
+        return
+    }
+    let mut chain []i64
+    let root, _ = c.resolve(pl.root, pl.path, mut chain)
+    if !c.kParams.has(root) || !c.keepsAt(p, ci, i, mode) {
+        return
+    }
+    let idx, _ = c.kParams.get(root)
+    let key = fmt.Sprintf("%v|%v", c.fn, idx)
+    if !c.keeps.has(key) {
+        c.keeps.set(key, true)
+        c.wChanged = true
+    }
+}
+
+// kJudge: argument i of call is a value holding borrows converted to an
+// interface: fine for the call when read and not kept (Info.IfaceOK);
+// otherwise kReport refuses it, saying why.
+func (c mut Checker) kJudge(p load.Program, call syntax.CallExpr, ci CallInfo, i i64, mode i64) {
+    let id = exprId(call.Args[i].X)
+    if c.wPass || !c.borrowIfaces.has(id) {
+        return
+    }
+    if mode != syntax.ModeRead {
+        c.kWhy.set(id, "it is passed own")
+        return
+    }
+    // the result could be (or hold) what the temporary interface value holds
+    for sa in c.srcArgs(call, ci) {
+        if exprId(sa.X) == id {
+            c.kWhy.set(id, "the call's result may borrow from it")
+            return
+        }
+    }
+    if !c.keepsAt(p, ci, i, mode) {
+        c.ifaceOK.set(id, true)
+        return
+    }
+    if ci.Kind == CallValue {
+        c.kWhy.set(id, "a call through a function value may keep it")
+    } else if ci.Kind == CallIface {
+        c.kWhy.set(id, fmt.Sprintf("a method %v of the program may keep it past the call", ci.Name))
+    } else if ci.Func >= 0 {
+        c.kWhy.set(id, fmt.Sprintf("%v may keep it past the call", c.funcNameOf(p, ci.Func)))
+    } else {
+        c.kWhy.set(id, "the callee may keep it past the call")
+    }
+}
+
+// kReport refuses every conversion of a value holding borrows to an
+// interface that is not a read argument of a call that does not keep it.
+func (c mut Checker) kReport() {
+    for id in c.borrowIfaces.keys() {
+        if c.ifaceOK.has(id) {
+            continue
+        }
+        let msg, _ = c.borrowIfaces.get(id)
+        let pos, _ = c.borrowIfacePos.get(id)
+        let mut why, ok = c.kWhy.getClone(id)
+        if !ok {
+            why = "only a read argument of a call can be one, for the call"
+        }
+        c.errorf(pos, fmt.Sprintf("%v: an interface value cannot hold borrows (%v)", msg, why))
+    }
+}

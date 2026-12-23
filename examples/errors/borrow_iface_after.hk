@@ -1,0 +1,29 @@
+// expect: sh holds borrows of part of t, which was changed at 26:5 (the change may have dropped what they point to)
+module main
+
+import "fmt"
+import "strings"
+
+struct Shelf {
+    books []&string
+}
+
+func (s Shelf) Count() i64 {
+    return len(s.books)
+}
+
+interface Counted {
+    Count() i64
+}
+
+func show(c Counted) {
+    fmt.Println(c.Count())
+}
+
+func main() {
+    let mut t = "a b"
+    let sh = Shelf{ books: strings.FieldsRef(t) }
+    t = "c"
+    show(sh)
+    fmt.Println(t)
+}

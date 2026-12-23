@@ -388,6 +388,20 @@ func FieldsRef(s string) []&string from s {
     let mut parts []&string
     let mut start = -1
     for let mut i = 0; i < len(s); {
+        let b = s[i]
+        if b < 0x80 {
+            // ASCII (Go's fast path): IsSpace is these six bytes
+            if b == ' ' || b >= '\t' && b <= '\r' {
+                if start >= 0 {
+                    append(mut parts, s[start:i])
+                    start = -1
+                }
+            } else if start < 0 {
+                start = i
+            }
+            i++
+            continue
+        }
         let r, size = decode_rune(s, i)
         if unicode.IsSpace(r) {
             if start >= 0 {

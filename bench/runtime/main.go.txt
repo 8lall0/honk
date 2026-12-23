@@ -130,6 +130,30 @@ func main() {
 		panic("splitref1M: wrong parts")
 	}
 
+	// word counts (Go's Fields shares the text's bytes: both rows the same)
+	var wb strings.Builder
+	for i := 0; i < 1000000; i++ {
+		wb.WriteString("w")
+		wb.WriteString(strconv.Itoa(i * 7919 % 1000))
+		wb.WriteString(" ")
+	}
+	words := wb.String()
+	t = time.Now()
+	wc := map[string]int64{}
+	for _, w := range strings.Fields(words) {
+		wc[w]++
+	}
+	report("wordcount1M", ms(time.Since(t)), "ms", "lower")
+	t = time.Now()
+	wc2 := map[string]int64{}
+	for _, w := range strings.Fields(words) {
+		wc2[strings.Clone(w)]++
+	}
+	report("wordcopy1M", ms(time.Since(t)), "ms", "lower")
+	if len(wc) != 1000 || wc["w7"] != 1000 || wc2["w7"] != 1000 {
+		panic("wordcount1M: wrong counts")
+	}
+
 	t = time.Now()
 	nodes := trees()
 	report("trees", ms(time.Since(t)), "ms", "lower")

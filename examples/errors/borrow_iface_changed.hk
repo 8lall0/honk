@@ -1,0 +1,28 @@
+// expect: both: cannot borrow t as mut while sh is also borrowed in the same call (one mut borrow, or many read borrows)
+module main
+
+import "fmt"
+import "strings"
+
+struct Shelf {
+    books []&string
+}
+
+func (s Shelf) Count() i64 {
+    return len(s.books)
+}
+
+interface Counted {
+    Count() i64
+}
+
+func both(c Counted, s mut string) {
+    s += "x"
+    fmt.Println(c.Count())
+}
+
+func main() {
+    let mut t = "a b"
+    let sh = Shelf{ books: strings.FieldsRef(t) }
+    both(sh, mut t)
+}

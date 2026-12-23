@@ -64,7 +64,7 @@ func (g mut Gen) llType(t i64) string {
 // %str for string keys), then the value.
 func (g mut Gen) mapEntryType(mt i64) string {
     let mut k = "i64"
-    if g.c.ts.u(g.c.ts.list[mt].Elem) == TString {
+    if g.c.ts.strKey(g.c.ts.list[mt].Elem) {
         k = "%str"
     }
     if g.encodedKey(mt) {
@@ -92,7 +92,7 @@ func (g Gen) encodedKey(mt i64) bool {
 // mapArgs are the entry size (a constant) and whether keys are strings.
 func (g mut Gen) mapArgs(mt i64) (string, string) {
     let es = sp("ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64)", g.mapEntryType(mt))
-    return es, boolStr(g.c.ts.u(g.c.ts.list[mt].Elem) == TString || g.encodedKey(mt))
+    return es, boolStr(g.c.ts.strKey(g.c.ts.list[mt].Elem) || g.encodedKey(mt))
 }
 
 func (g mut Gen) typeOf(t i64, pos syntax.Pos) string {
@@ -171,8 +171,8 @@ func (g Gen) words(t i64) i64 {
         }
         return 1
     }
-    if k == KSlice {
-        return 3
+    if k == KSlice || g.c.ts.isStrView(t) {
+        return 3 // (a read &string is a view: the string's three words)
     }
     if k == KFunc {
         return 2 // %fn: code and env (it was 1: a closure in a variant overwrote the next word)
@@ -540,7 +540,8 @@ func (g mut Gen) dropFn(t i64) string {
         let val = g.c.ts.list[t].Val
         let enc = g.encodedKey(t)
         if g.c.ts.u(key) == TString || enc || g.needsDrop(val) {
-            // last inserted first, like slices, fields and locals
+            // last inserted first, like slices, fields and locals (a view
+            // key is not freed: what it views is someone else's)
             let e, i, i1, loop, done = g.eachEntryBack(mut h, t, m)
             if g.c.ts.u(key) == TString || enc {
                 h.line(sp("call void @honk_str_free(ptr %s)", e))

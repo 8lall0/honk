@@ -1,0 +1,28 @@
+// expect: cannot use sh (Shelf) as Counted in argument 1 to f: an interface value cannot hold borrows (a call through a function value may keep it)
+module main
+
+import "fmt"
+import "strings"
+
+struct Shelf {
+    books []&string
+}
+
+func (s Shelf) Count() i64 {
+    return len(s.books)
+}
+
+interface Counted {
+    Count() i64
+}
+
+func show(c Counted) {
+    fmt.Println(c.Count())
+}
+
+func main() {
+    let t = "a b"
+    let sh = Shelf{ books: strings.FieldsRef(t) }
+    let f = show
+    f(sh)
+}

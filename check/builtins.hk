@@ -199,10 +199,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     c.hint = c.ts.elem(c.want) // new(None) for a *Option[i64]
                 }
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeOwn, -1)
-                if c.ts.holdsBorrow(t) {
-                    c.errorf(call.Pos, fmt.Sprintf("new: %v holds borrows, which cannot go into a box", c.ts.str(t)))
-                }
-                return done(mut ci, mut c.ts, one(c.ts.pointer(t)))
+                return done(mut ci, mut c.ts, one(c.ts.pointer(t))) // (a box of a holder is a holder: origins are its contents')
             }
         }
         "rc" {

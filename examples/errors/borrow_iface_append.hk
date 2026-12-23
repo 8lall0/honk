@@ -1,0 +1,25 @@
+// expect: cannot use sh (Shelf) as Counted in argument 2 to append: an interface value cannot hold borrows (it is passed own)
+module main
+
+import "fmt"
+import "strings"
+
+struct Shelf {
+    books []&string
+}
+
+func (s Shelf) Count() i64 {
+    return len(s.books)
+}
+
+interface Counted {
+    Count() i64
+}
+
+func main() {
+    let t = "a b"
+    let sh = Shelf{ books: strings.FieldsRef(t) }
+    let mut xs []Counted
+    append(mut xs, sh)
+    fmt.Println(len(xs))
+}

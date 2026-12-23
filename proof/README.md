@@ -667,10 +667,29 @@ slot (changed by each call). An event through a local holder (`.&` in
 its path) is written on each place the holder may point at: candidates
 from a first pass over the function (repeated until they stop growing;
 a superset, so no less is judged). `retOk` also accepts a source behind
-a parameter's pointer (`&`), as own.hk does. Still `pending`: a closure
+a parameter's pointer (`&`), as own.hk does; since 2026-12-23 any source
+path ending in `&` (`x.f.&`, what x.f borrows) covers a place under
+`x.f` reached through a borrow (`x.f[*].&`, an element's target), as
+own.hk's `srcCovers` (`checkFn_sound` unchanged). A local holder's
+borrows flowing into a parameter holder are written as a `holdp` per
+candidate place (with a `huse` of the local one). Still `pending`: a closure
 capturing a holder, a write through a holder of somewhere inside (own.hk
 exempts the holder written through; the IR cannot say so yet), a
 borrowing call whose source is itself a borrowing call's result.
+
+Keeps (2026-12-23, item 5's interface arguments holding borrows): a
+value holding borrows may be converted to an interface only as a read
+argument of a parameter that is never kept. The keeps are read into
+the views' growth summary under indexes `k<i>` (they never meet slice
+indexes): a read interface parameter (`i` on its param line) is kept
+when moved, passed own, captured by an owned closure, given to clone or
+a function value, or passed on to a kept parameter (edges; interface
+methods through `impl`, natives as facts); a conversion is an `arg
+read ... k<i> view`, judged as a view against the closed summary. So
+`checkViews_sound` covers it without a new theorem, a kept parameter
+read as fragment 10's growing one (the abstract effect that breaks what
+is lent); the reading of events into the summary is the model's link,
+as for views.
 
 Write sets (2026-12-03, the Lean side of the simplification plan's Phase
 1): a mut argument to a known function changes only what the callee may

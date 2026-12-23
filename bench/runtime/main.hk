@@ -140,6 +140,33 @@ func main() {
         panic("splitref1M: wrong parts")
     }
 
+    // word counts: keys as views of the text (map[&string]i64), then as
+    // copies (map[string]i64); 1M words, 1000 distinct
+    let mut wb = strings.Builder{}
+    for i in 0..1000000 {
+        wb.WriteString("w")
+        wb.WriteString(strconv.Itoa(i * 7919 % 1000))
+        wb.WriteString(" ")
+    }
+    let words = wb.String()
+    t = time.Now()
+    let mut wc map[&string]i64
+    for w in strings.FieldsRef(words) {
+        wc.entry(w)++
+    }
+    report("wordcount1M", ms(time.Since(t)), "ms", "lower")
+    t = time.Now()
+    let mut wc2 map[string]i64
+    for w in strings.Fields(words) {
+        wc2.entry(w)++
+    }
+    report("wordcopy1M", ms(time.Since(t)), "ms", "lower")
+    let n1, _ = wc.get("w7")
+    let n2, _ = wc2.get("w7")
+    if len(wc) != 1000 || n1 != 1000 || n2 != 1000 {
+        panic("wordcount1M: wrong counts")
+    }
+
     t = time.Now()
     let nodes = trees()
     report("trees", ms(time.Since(t)), "ms", "lower")

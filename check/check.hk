@@ -109,7 +109,8 @@ struct Info {
     FwdCalls      map[i64]i64         // a borrowing call returned as it is (return f(), return m.get(k)) → the function returning it
     SlotCalls     map[i64]i64         // a call given a slot of the caller's frame for its not-found result → the slot's pseudo-symbol
     BorrowLits    map[i64]i64         // FuncLit returned for a &func result (a borrowing closure) → the FuncDecl returning it
-    EnvSlots      map[i64]i64         // FuncDecl returning a &func → the most captures of its literals (its caller's env slot)
+    EnvSlots      map[i64]i64         // FuncDecl returning a &func → the most captures of its literals and forwarded callees' (its caller's env slot)
+    EnvFwds       map[i64]i64         // a call of a &func function returned as it is → the FuncDecl returning it (the slot passed on)
     TakeBorrows   map[i64]i64         // a place (or borrowing call) where a &T is expected → that &T: its address is the value
     BoxBorrows    map[i64]bool        // a *T place taken (or returned) as a &T: what the box holds is borrowed
     GetMutKeys    map[i64]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
@@ -177,7 +178,8 @@ struct Checker {
     // current context
     mod  i64
     file i64
-    fn   i64 // FuncDecl id, -1 outside functions
+    fn   i64   // FuncDecl id, -1 outside functions
+    lits []i64 // the function literals being checked, innermost last
     // mutable views (views.hk): which mut []T parameters may grow
     paramOf         map[i64]ParamRef    // parameter symbol → its function and index
     grows           map[string]bool     // ParamRef key → may grow or be replaced
@@ -191,6 +193,16 @@ struct Checker {
     wChanged        bool                // a summary grew in this pass
     wReady          bool                // the summaries are complete: calls use them
     wBodies         map[i64]bool        // the functions with a body (the others: natives, C)
+    keeps           map[string]bool     // "fd|param" → that read interface parameter may be kept past the call (keeps.hk)
+    kParams         map[i64]i64         // the function being checked: its read interface parameters' symbols → their index
+    kAll            bool                // the keep summaries did not converge: every parameter may be kept
+    borrowIfaces    map[i64]string      // conversions of values holding borrows to an interface: expr id → what (keeps.hk)
+    borrowIfacePos  map[i64]syntax.Pos  // ... and where
+    ifaceOK         map[i64]bool        // ... the ones that are read arguments of calls not keeping them
+    kWhy            map[i64]string      // ... why the others are refused
+    borrowIfaceFn   map[i64]i64         // ... the function each is in (verify.hk: bad iface-held for those not arguments)
+    vConv           string              // verify.hk: the argument being written is such a conversion: its index k<i> ("" none)
+    vConvSeen       map[i64]bool        // verify.hk: the conversions written as arguments
     cVarArgs        []CVarArg           // variadic arguments, checked for C variadic functions (ffi.hk)
     argRaw          i64                 // the type of the last argument checked, before an untyped constant got its final one
     argCallee       i64                 // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
@@ -251,6 +263,7 @@ struct Checker {
     vlines          []string          // honk check -verify: the ownership IR being written (verify.hk)
     vclos           map[i64]i64       // ... a let-bound closure that borrows → its FuncLit id
     vlitBodies      []syntax.Block    // ... the bodies of the closures being walked
+    vlitIds         []i64             // their FuncLit ids
     vmulti          map[i64][]VCand   // ... a borrow of one of several places (a result with several sources) → those places
     vslots          map[i64]bool      // ... the not-found slots (Info.SlotCalls) the function being written uses: locals from its start
     vcands          map[i64][]VCand   // ... a local holder → the places it may point at (vholders.hk, flow-insensitive)
@@ -279,6 +292,7 @@ struct Checker {
     directTypes     map[i64]i64        // a type expression an expansion made → the type it names
     borrowWhy       string             // resolveType: where a &T is not allowed ("" : it is)
     oFn             i64                // own.hk: the function being checked (-1 in none)
+    capRets         map[i64]syntax.Pos // own.hk: a literal returning a borrow of a capture → where
     oResults        []i64              // ... its results (empty inside a function literal)
     vPending        bool               // verify.hk: the function uses borrowed results (not judged yet)
     valLocks        []OLock            // own.hk: what holders of borrow values (&T, []&T) point to, for the whole function
@@ -446,6 +460,7 @@ func Check(p load.Program) Checker {
             }
         }
         c.absentSlots(p)    // which functions pass a not-found slot on, which calls get one of their caller (borrows.hk)
+        c.envSlots()        // env slot sizes through forwarded &func calls (borrows.hk)
         c.writeSummaries(p) // what each function may change of its mut parameters (writes.hk)
         for let mut m = 0; m < len(p.Modules); m++ {
             for let mut f = 0; f < len(p.Modules[m].Files); f++ {
@@ -464,6 +479,7 @@ func Check(p load.Program) Checker {
         }
         c.checkViewArgs()
         c.checkLitCaptures()
+        c.kReport()
     }
     c.sortErrors()
     return c
@@ -1029,7 +1045,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n i64, id syntax.InterfaceDecl, vi
         let variadic = c.paramTypes(p, id.Methods[i].Params, m, f, mut ps)
         let mut rs []i64
         for let mut j = 0; j < len(id.Methods[i].Results); j++ {
-            append(mut rs, c.dynResult(p, id.Methods[i].Results[j], m, f, "an interface method's result"))
+            append(mut rs, c.dynResult(p, id.Methods[i].Results[j], m, f, "an interface method's result", false))
         }
         let sig = c.ts.function(ps, rs, variadic)
         if id.Methods[i].Name == "drop" || id.Methods[i].Name == "clone" {
@@ -1103,14 +1119,23 @@ func (c Checker) declLoc(p load.Program, n i64) Loc {
     return Loc{ Mod: m, File: f, Idx: -1 }
 }
 
-// dynResult resolves a result of a function type or interface method: a
-// &T is fine (the result borrows every borrowed argument of the call), a
-// &func is not (its environment would live in a caller that cannot size it).
-func (c mut Checker) dynResult(p load.Program, te syntax.TypeExpr, m i64, f i64, where string) i64 {
+// dynResult resolves a result of a function type, interface method or
+// function literal: a &T is fine (the result borrows every borrowed argument
+// of the call). A &func is too, but not in a literal (lit: its closure would
+// be built in its caller's frame, which a literal does not have) and not as
+// a &mut func; a dynamic call gives the largest env slot of the program
+// (closed world: Gen dynEnvWords).
+func (c mut Checker) dynResult(p load.Program, te syntax.TypeExpr, m i64, f i64, where string, lit bool) i64 {
     let t = c.resolveType(p, te, m, f)
     if te is syntax.TBorrow(bt) && c.ts.kind(t) == KBorrow && c.ts.kind(c.ts.elem(t)) == KFunc {
-        c.errorf(bt.Pos, fmt.Sprintf("&func is not allowed in %v (a borrowing closure's environment lives in its caller)", where))
-        return TInvalid
+        if lit {
+            c.errorf(bt.Pos, fmt.Sprintf("&func is not allowed in %v (a borrowing closure's environment lives in its caller)", where))
+            return TInvalid
+        }
+        if c.ts.list[t].Mut {
+            c.errorf(bt.Pos, "a borrowing closure is a &func, not a &mut func")
+            return TInvalid
+        }
     }
     return t
 }
@@ -1145,7 +1170,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i6
             return c.resolveNamedType(p, nt, m, f)
         }
         syntax.TPtr(pt) {
-            let e = c.resolveNoBorrow(p, pt.Elem, m, f, "a box (*T)")
+            let e = c.resolveType(p, pt.Elem, m, f) // a box holding borrows is a holder
             return c.ts.pointer(e)
         }
         syntax.TSlice(st) {
@@ -1161,15 +1186,13 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i6
             return c.ts.array(n, e)
         }
         syntax.TMap(mt) {
-            let k = c.resolveNoBorrow(p, mt.Key, m, f, "a map")
+            // (a map holding borrows is a holder: what its keys and values borrow)
+            let k = c.resolveType(p, mt.Key, m, f)
             if k != TInvalid {
                 // checked once every type's fields are resolved
                 append(mut c.mapKeys, MapKeyUse{ T: k, Pos: mt.Pos })
             }
-            let v = c.resolveNoBorrow(p, mt.Val, m, f, "a map")
-            if c.ts.holdsBorrow(k) || c.ts.holdsBorrow(v) {
-                c.errorf(mt.Pos, "a map cannot hold borrows (a type with a & field)")
-            }
+            let v = c.resolveType(p, mt.Val, m, f)
             return c.ts.mapOf(k, v)
         }
         syntax.TChan(ct) {
@@ -1209,7 +1232,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i6
             }
             let mut rs []i64
             for i in 0..len(ft.Results) {
-                append(mut rs, c.dynResult(p, ft.Results[i], m, f, "a function type's result"))
+                append(mut rs, c.dynResult(p, ft.Results[i], m, f, "a function type's result", false))
             }
             return c.ts.function(ps, rs, variadic)
         }

@@ -54,6 +54,17 @@ func (ts Types) borrowMut(rs []i64) bool {
     return false
 }
 
+// borrowsFunc reports whether rs has a &func: a borrowing closure, built
+// in an env slot its caller gives.
+func (ts Types) borrowsFunc(rs []i64) bool {
+    for r in rs {
+        if ts.list[r].Kind == KBorrow && ts.kind(ts.elem(r)) == KFunc {
+            return true
+        }
+    }
+    return false
+}
+
 // numberLike: an integer, float, bool or rune (not a string): never the
 // implicit source of a borrowed result.
 func (ts Types) numberLike(t i64) bool {
@@ -237,6 +248,9 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
             // not found: a zero T owned by nothing the program sees (a
             // static one for &T, a slot of the caller's frame for &mut T)
             c.info.AbsentRets.set(id.Id, true)
+            if c.deepZeroBorrow(elem) {
+                c.errorf(id.Pos, fmt.Sprintf("_ is a not-found result: a zero %v, which would hold a borrow (a borrow has no zero value)", c.ts.str(elem)))
+            }
             if c.ts.list[rt].Mut || c.holdsBox(elem) {
                 let mut n = 0
                 for r in c.results {
@@ -247,7 +261,7 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
                 if n > 1 {
                     c.errorf(id.Pos, "_ is a not-found result, which only a function with one &mut T result can return (it has one slot, given by the caller)")
                 }
-                c.info.AbsentSlots.set(c.fn, true)
+                c.info.AbsentSlots.set(c.slotFn(), true)
             }
             return
         }
@@ -272,7 +286,10 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
                 if c.ts.list[rt].Mut && !c.ts.list[ci.Results[0]].Mut {
                     c.errorf(call.Pos, fmt.Sprintf("%v returns a read borrow (&%v), but this function returns &mut %v", exprString(call.Fun), c.ts.str(elem), c.ts.str(elem)))
                 }
-                c.info.FwdCalls.set(call.Id, c.fn) // its not-found slot is this function's caller's
+                if len(c.lits) == 0 || c.dynSlotType(c.results) != TInvalid {
+                    // (a literal has a slot only when its type passes one)
+                    c.info.FwdCalls.set(call.Id, c.slotFn()) // its not-found slot is this function's caller's
+                }
                 return
             }
         }
@@ -290,6 +307,87 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
         c.info.BoxBorrows.set(exprId(v), true)
     }
     c.info.RetBorrows.set(exprId(v), true)
+}
+
+// srcCovers reports whether a source path covers a returned place's path:
+// below it, or for a source through borrows (x.f.&: what x.f borrows) any
+// place under x.f reached through a borrow (an element's target,
+// .f[*].&).
+func srcCovers(src string, path string) bool {
+    if strings.HasPrefix(path, src) {
+        return true
+    }
+    if !strings.HasSuffix(src, ".&") {
+        return false
+    }
+    let base = src[0:len(src) - 2]
+    return strings.HasPrefix(path, base) && strings.Contains(path[len(base):], ".&")
+}
+
+// srcSyms are the symbols Info.Sources indexes for fid: its parameters,
+// then for a literal its captures.
+func (c Checker) srcSyms(fid i64) []i64 {
+    let mut out, _ = c.info.Params.getClone(fid)
+    if c.info.Captures.has(fid) {
+        let caps, _ = c.info.Captures.get(fid)
+        for s in caps {
+            append(mut out, s)
+        }
+    }
+    return out
+}
+
+// nParams is the number of fid's parameters (its receiver included).
+func (c Checker) nParams(fid i64) i64 {
+    let ps, _ = c.info.Params.get(fid)
+    return len(ps)
+}
+
+// slotFn is the function (or literal) a return being checked belongs to.
+func (c Checker) slotFn() i64 {
+    if len(c.lits) > 0 {
+        return c.lits[len(c.lits) - 1]
+    }
+    return c.fn
+}
+
+// litSources records where a function literal's borrowed results come
+// from: as for any call through a function value (dynSrcArgs), every
+// parameter that is not own or a number (for a &mut result, every mut
+// one), and its captures that are not numbers (the call borrows the
+// function value too; own.hk refuses a literal that returns one and
+// changes its captures). Captures are numbered after the parameters
+// (srcSyms). Its type passes a not-found slot when it returns &mut T (or
+// a T holding a box): the literal takes it (Info.AbsentSlots).
+func (c mut Checker) litSources(fl syntax.FuncLit, ps []PType, rs []i64) {
+    if !c.ts.hasBorrow(rs) {
+        return
+    }
+    let wantMut = c.ts.borrowMut(rs)
+    let mut srcs []BorrowSrc
+    for i in 0..len(ps) {
+        if ps[i].Mode != syntax.ModeOwn && !c.ts.numberLike(ps[i].T) && (!wantMut || ps[i].Mode == syntax.ModeMut) {
+            append(mut srcs, BorrowSrc{ Param: i, Path: "" })
+        }
+    }
+    let caps, _ = c.info.Captures.getClone(fl.Id)
+    for j in 0..len(caps) {
+        if !c.ts.numberLike(c.syms[caps[j]].Type) {
+            append(mut srcs, BorrowSrc{ Param: len(ps) + j, Path: "" })
+        }
+    }
+    if len(srcs) == 0 {
+        let mut what = "borrowed"
+        if wantMut {
+            what = "mut"
+        }
+        c.errorf(fl.Pos, fmt.Sprintf("the function literal returns a borrow (&T), but has no %v parameter or capture for it to borrow from", what))
+        return
+    }
+    c.info.Sources.set(fl.Id, srcs)
+    if c.dynSlotType(rs) != TInvalid {
+        c.info.AbsentSlots.set(fl.Id, true)
+    }
 }
 
 // returnClosure checks a value returned for a &func result: a function
@@ -314,8 +412,58 @@ func (c mut Checker) returnClosure(p load.Program, v syntax.Expr, rt i64) {
         }
         return
     }
-    c.expr(p, v)
-    c.errorf(exprPos(v), fmt.Sprintf("%v cannot be returned as a &func: return a function literal (func(...) {...}), the borrowing closure itself", exprString(v)))
+    let t = c.expr(p, v)
+    if v is syntax.ECall(call) {
+        let ci, ok = c.borrowCallOf(v)
+        let dyn = ci.Func < 0 && (ci.Kind == CallValue || ci.Kind == CallIface)
+        if ok && (ci.Func >= 0 || dyn) && c.ts.kind(c.ts.elem(ci.Results[0])) == KFunc {
+            // forwarded: the callee builds the closure in this function's caller's slot
+            if t != c.ts.elem(rt) {
+                c.errorf(exprPos(v), fmt.Sprintf("cannot return %v (%v) as %v", exprString(v), c.ts.str(t), c.ts.str(rt)))
+                return
+            }
+            c.info.EnvFwds.set(call.Id, c.slotFn())
+            if len(c.lits) == 0 && !c.info.EnvSlots.has(c.fn) {
+                // (a literal, a method value's, always takes its caller's
+                // slot, sized for any function: dynEnvWords)
+                c.info.EnvSlots.set(c.fn, 0)
+            }
+            return
+        }
+    }
+    c.errorf(exprPos(v), fmt.Sprintf("%v cannot be returned as a &func: return a function literal (func(...) {...}) or a call returning one", exprString(v)))
+}
+
+// envSlots settles, once every body is checked, the env slot of each
+// function forwarding a &func call: at least its callee's, the largest of
+// the program for a call through a function value or interface (a fixed
+// point, recursion included).
+func (c mut Checker) envSlots() {
+    let mut changed = true
+    for changed {
+        changed = false
+        let mut most = 0
+        for fid in c.info.EnvSlots.keys() {
+            let k, _ = c.info.EnvSlots.get(fid)
+            most = max(most, k)
+        }
+        for cid in c.info.EnvFwds.keys() {
+            let fid, _ = c.info.EnvFwds.get(cid)
+            if !c.info.EnvSlots.has(fid) {
+                continue // a literal's
+            }
+            let ci, _ = c.info.Calls.getClone(cid)
+            let mut n = most
+            if ci.Func >= 0 {
+                n, _ = c.info.EnvSlots.getClone(ci.Func)
+            }
+            let mine, _ = c.info.EnvSlots.getClone(fid)
+            if n > mine {
+                c.info.EnvSlots.set(fid, n)
+                changed = true
+            }
+        }
+    }
 }
 
 // oreturnClosure checks a borrowing closure returned for a &func result:
@@ -381,10 +529,16 @@ func (c Checker) borrowCallOf(e syntax.Expr) (CallInfo, bool) {
 func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
     let mut out []SrcArg
     if ci.Kind == CallMapMethod {
-        // m.get(k), m.entry(k): an entry of the map
+        // m.get(k), m.entry(k): an entry of the map; a borrow value copied
+        // out of a map holding borrows (get/del of a &T value, keys()):
+        // what the map holds
         if call.Fun is syntax.ESelector(sel) {
-            if c.ts.hasBorrow(ci.Results) {
+            let mt = c.ts.derefAll(c.typeOf(sel.X))
+            let copied = c.ts.kind(mt) == KMap && len(ci.Results) > 0 && ci.Results[0] == c.ts.list[mt].Val && c.ts.kind(ci.Results[0]) == KBorrow
+            if c.ts.hasBorrow(ci.Results) && !copied {
                 append(mut out, SrcArg{ X: sel.X, Path: "[*]" })
+            } else if copied || c.ts.holdsBorrow(c.typeOf(sel.X)) && c.ts.holdsBorrow(ci.Results[0]) {
+                append(mut out, SrcArg{ X: sel.X, Path: ".&" })
             }
         }
         return out
@@ -393,6 +547,12 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
         if c.ts.hasBorrow(ci.Results) {
             out = c.dynSrcArgs(call, ci)
         }
+        return out
+    }
+    if ci.Kind == CallBuiltin && (ci.Name == ".key" || ci.Name == ".val") && len(call.Args) > 0 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
+        // a range loop's key or value copied out of a map holding borrows:
+        // what the map holds
+        append(mut out, SrcArg{ X: call.Args[0].X, Path: ".&" })
         return out
     }
     if ci.Func < 0 || !c.info.Sources.has(ci.Func) {
@@ -411,7 +571,12 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
             i--
         }
         if i < len(call.Args) {
-            append(mut out, SrcArg{ X: call.Args[i].X, Path: s.Path })
+            let mut sp_ = s.Path
+            if call.Args[i].X is syntax.ESelector(_) && i < len(ci.Params) && c.ts.kind(ci.Params[i].T) == KBorrow && c.ts.kind(c.typeOf(call.Args[i].X)) == KBorrow {
+                // a & field passed to a &T parameter: the callee gets what it borrows
+                sp_ = ".&" + s.Path
+            }
+            append(mut out, SrcArg{ X: call.Args[i].X, Path: sp_ })
         }
     }
     return out
@@ -423,14 +588,21 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
 // is not a number (and what an argument holding borrows borrows).
 func (c Checker) dynSrcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
     let mut out []SrcArg
-    if ci.Kind == CallIface {
+    // a &mut result comes from a mut argument (borrowSources, litSources)
+    let wantMut = c.ts.borrowMut(ci.Results)
+    if ci.Kind == CallIface && (!wantMut || ci.Recv.Mode == syntax.ModeMut) {
         if call.Fun is syntax.ESelector(sel) {
             append(mut out, SrcArg{ X: sel.X, Path: "" })
         }
     }
+    if ci.Kind == CallValue {
+        // the function value: a closure's result may point into what it
+        // captures (a method value's receiver)
+        append(mut out, SrcArg{ X: call.Fun, Path: "" })
+    }
     for i in 0..min(len(call.Args), len(ci.Params)) {
         let pt = ci.Params[i]
-        if pt.Mode == syntax.ModeOwn || c.ts.numberLike(pt.T) || ci.Variadic && i >= ci.VarStart {
+        if pt.Mode == syntax.ModeOwn || c.ts.numberLike(pt.T) || ci.Variadic && i >= ci.VarStart || wantMut && pt.Mode != syntax.ModeMut {
             continue
         }
         append(mut out, SrcArg{ X: call.Args[i].X, Path: "" })
@@ -508,7 +680,7 @@ func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
         return
     }
     let srcs, _ = c.info.Sources.get(c.oFn)
-    let psyms, _ = c.info.Params.get(c.oFn)
+    let psyms = c.srcSyms(c.oFn)
     let mut places []OLock
     let sas = c.exprSrcArgs(v)
     if c.ts.holdsBorrow(c.typeOf(v)) {
@@ -550,8 +722,11 @@ func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
         for s in srcs {
             // (a source behind a parameter, .&: anything that parameter's
             // borrows reach)
-            if s.Param < len(psyms) && psyms[s.Param] == l.root && (strings.HasPrefix(l.path, s.Path) || s.Path == ".&" && strings.Contains(l.path, ".&")) {
+            if s.Param < len(psyms) && psyms[s.Param] == l.root && srcCovers(s.Path, l.path) {
                 ok = true
+                if c.info.Captures.has(c.oFn) && s.Param >= c.nParams(c.oFn) && !c.capRets.has(c.oFn) {
+                    c.capRets.set(c.oFn, exprPos(v))
+                }
             }
         }
         if !ok {
@@ -774,19 +949,42 @@ func (g mut Gen) slotArg(call syntax.CallExpr, ci CallInfo, args mut []string) {
     } else if ci.Func < 0 && (ci.Kind == CallValue || ci.Kind == CallIface) {
         st = g.c.dynSlotType(ci.Results)
     }
-    if ci.Func >= 0 && g.c.info.EnvSlots.has(ci.Func) {
+    if st != TInvalid {
+        if g.c.info.FwdCalls.has(call.Id) && g.c.info.AbsentSlots.has(g.slotFd()) {
+            append(mut args, "ptr %absent") // returned as it is: the slot is this function's caller's
+        } else {
+            append(mut args, "ptr " + g.absentSlot(st, call.Pos))
+        }
+    }
+    if g.c.info.EnvFwds.has(call.Id) {
+        append(mut args, "ptr %envslot") // returned as it is: the closure lives in this function's caller's slot
+    } else if ci.Func >= 0 && g.c.info.EnvSlots.has(ci.Func) {
         // a &func result: the closure and its env live in this frame
         let n, _ = g.c.info.EnvSlots.get(ci.Func)
         append(mut args, "ptr " + g.alloca(sp("[%d x i64]", str(envSlotWords(n)))))
+    } else if ci.Func < 0 && (ci.Kind == CallValue || ci.Kind == CallIface) && g.c.ts.borrowsFunc(ci.Results) {
+        append(mut args, "ptr " + g.alloca(sp("[%d x i64]", str(g.dynEnvWords()))))
     }
-    if st == TInvalid {
-        return
+}
+
+// dynEnvWords is the env slot a call through a function value or interface
+// returning a &func gives: room for any function of the program's (closed
+// world).
+func (g Gen) dynEnvWords() i64 {
+    let mut n = 0
+    for fid in g.c.info.EnvSlots.keys() {
+        let k, _ = g.c.info.EnvSlots.get(fid)
+        n = max(n, k)
     }
-    if g.c.info.FwdCalls.has(call.Id) && g.c.info.AbsentSlots.has(g.fd) {
-        append(mut args, "ptr %absent") // returned as it is: the slot is this function's caller's
-    } else {
-        append(mut args, "ptr " + g.absentSlot(st, call.Pos))
+    return envSlotWords(n)
+}
+
+// slotFd is the function or literal being emitted (its not-found slot).
+func (g Gen) slotFd() i64 {
+    if g.fd < 0 {
+        return g.litFd
     }
+    return g.fd
 }
 
 // envSlotWords is the size in words of the slot a caller gives a function
@@ -849,7 +1047,7 @@ func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr, rt i64) string {
         if g.c.ts.isStrView(rt) {
             return "zeroinitializer" // an empty string
         }
-        if g.c.info.AbsentSlots.has(g.fd) {
+        if g.c.info.AbsentSlots.has(g.slotFd()) {
             return "%absent" // the caller's zeroed slot
         }
         return g.zeroStatic(g.c.ts.elem(rt))
@@ -923,7 +1121,7 @@ func (g mut Gen) notFound(call syntax.CallExpr, t i64, mutable bool) string {
     if !mutable && !g.c.holdsBox(t) {
         return g.zeroStatic(t)
     }
-    if g.c.info.FwdCalls.has(call.Id) && g.c.info.AbsentSlots.has(g.fd) {
+    if g.c.info.FwdCalls.has(call.Id) && g.c.info.AbsentSlots.has(g.slotFd()) {
         return "%absent"
     }
     return g.absentSlot(t, call.Pos)
@@ -978,7 +1176,7 @@ func (ts Types) holdsMutBorrow(t i64) bool {
 // and a walk per question cost 16% of checking the compiler. A fixed point
 // of what each type reaches (0 nothing, 1 a &T, 2 a &mut T), as holdsB's
 // walk: through elements, fields and variants, not into a borrow's target,
-// an interface or a box. Types made later are walked as before.
+// an interface (a box's contents count). Types made later are walked as before.
 func (ts mut Types) fillHolds() {
     let n = len(ts.list)
     let mut h []u8
@@ -1012,10 +1210,14 @@ func (ts Types) holdsStep(t i64, h []u8) u8 {
         return 1
     }
     let mut v u8 = 0
-    if k == KSlice || k == KArray {
+    if k == KSlice || k == KArray || k == KPointer || k == KMap {
         let e = ts.list[t].Elem
         if e >= 0 && e < len(h) {
             v = h[e]
+        }
+        let mv = ts.list[t].Val
+        if k == KMap && mv >= 0 && mv < len(h) && h[mv] > v {
+            v = h[mv]
         }
         return v
     }
@@ -1049,8 +1251,11 @@ func (ts Types) holdsB(t i64, wantMut bool, busy mut map[i64]bool) bool {
     if k == KBorrow {
         return !wantMut || ts.list[t].Mut
     }
-    if k == KSlice || k == KArray {
+    if k == KSlice || k == KArray || k == KPointer {
         return ts.holdsB(ts.list[t].Elem, wantMut, mut busy)
+    }
+    if k == KMap {
+        return ts.holdsB(ts.list[t].Elem, wantMut, mut busy) || ts.holdsB(ts.list[t].Val, wantMut, mut busy)
     }
     if k != KNamed {
         return false
@@ -1164,6 +1369,14 @@ func (c Checker) origins(e syntax.Expr) []OLock {
     }
     if !c.ts.holdsBorrow(c.typeOf(e)) {
         return out
+    }
+    if e is syntax.EIdent(id) {
+        // a name bound to a borrow (let k = .key(m, i), let e = m.get(k)):
+        // its value is the place it borrows, not a pointer stored there
+        let s = c.useOf(id.Id)
+        if s >= 0 && c.ts.kind(c.typeOf(e)) == KBorrow && c.lockOf(s) >= 0 {
+            return c.resolveAll(s, "", mut ch)
+        }
     }
     let pl = c.placeOf(e)
     if pl.isPlace && pl.root >= 0 {
@@ -1291,7 +1504,15 @@ func (c mut Checker) oflowTo(target syntax.Expr, e syntax.Expr, st mut OState) {
         // set whole: what it held before is gone (on this path)
         c.onewGen(tpl.root, exprId(target), mut st)
     }
-    c.oaddVals(tpl.root, c.origins(e), e, mut st)
+    let ls = c.origins(e)
+    c.oaddVals(tpl.root, ls, e, mut st)
+    // through a local borrow (an is binding, let w = mut h.x): the holder
+    // it points into holds them too
+    let mut ch []i64
+    let r, _ = c.resolve(tpl.root, tpl.path, mut ch)
+    if r >= 0 && r != tpl.root {
+        c.oaddVals(r, ls, e, mut st)
+    }
 }
 
 // onewGen starts a new generation of holder sym's value locks (set whole
@@ -1354,12 +1575,52 @@ func (c mut Checker) borrowValue(e syntax.Expr, t i64, want i64, ctx string) i64
 // or an array of them): a borrow has no zero value (a null pointer would be
 // read through), so nothing may make one. A zero slice is empty: fine.
 func (c Checker) zeroBorrow(t i64) bool {
+    let mut busy map[i64]bool
+    return c.zeroB(t, mut busy, true)
+}
+
+// deepZeroBorrow: zeroBorrow of a value made zero inside something else
+// (a map's absent entry): a &T in it, other than a read &string.
+func (c Checker) deepZeroBorrow(t i64) bool {
+    let mut busy map[i64]bool
+    return c.zeroB(t, mut busy, false)
+}
+
+// zeroB: zeroBorrow through a struct's fields, an enum's first variant
+// (its zero value), and a box's contents (a zero box is read as a zero
+// value). Below the top, a read &string is fine: its zero bits are the
+// empty string.
+func (c Checker) zeroB(t i64, busy mut map[i64]bool, top bool) bool {
+    if t < 0 || busy.has(t) {
+        return false
+    }
+    busy.set(t, true)
     let k = c.ts.kind(t)
     if k == KBorrow {
-        return true
+        return top || !c.ts.isStrView(t)
     }
-    if k == KArray && c.ts.list[t].Len > 0 && c.ts.elem(t) != t {
-        return c.zeroBorrow(c.ts.elem(t))
+    if k == KArray && c.ts.list[t].Len > 0 {
+        return c.zeroB(c.ts.elem(t), mut busy, top)
+    }
+    if k == KPointer {
+        return c.zeroB(c.ts.elem(t), mut busy, false)
+    }
+    let n = c.ts.namedOf(t)
+    if k != KNamed || n < 0 || !c.ts.holdsBorrow(t) {
+        return false
+    }
+    if c.ts.named[n].Kind == NStruct {
+        for f in c.ts.named[n].Fields {
+            if c.zeroB(f, mut busy, false) {
+                return true
+            }
+        }
+    } else if c.ts.named[n].Kind == NEnum && len(c.ts.named[n].VFields) > 0 {
+        for f in c.ts.named[n].VFields[0] {
+            if c.zeroB(f, mut busy, false) {
+                return true
+            }
+        }
     }
     return false
 }
@@ -1493,6 +1754,18 @@ func (c mut Checker) ocallFlows(call syntax.CallExpr, ci CallInfo, st mut OState
     }
 }
 
+// mapHolderStore reports whether call stores its arguments into a map
+// holding borrows (m.set(k, v), m.entry(k) inserting k).
+func (c Checker) mapHolderStore(call syntax.CallExpr, ci CallInfo) bool {
+    if ci.Kind != CallMapMethod || ci.Name != "set" && ci.Name != "entry" {
+        return false
+    }
+    if call.Fun is syntax.ESelector(sel) {
+        return c.ts.holdsBorrow(c.typeOf(sel.X))
+    }
+    return false
+}
+
 // mutHolderArg reports whether a mut argument (or receiver) of call
 // holds borrows, the only case ocallFlows records anything for.
 func (c Checker) mutHolderArg(call syntax.CallExpr, ci CallInfo) bool {
@@ -1543,18 +1816,15 @@ func (c Checker) borrowInContainer(t i64, depth i64) string {
     }
     let k = c.ts.kind(t)
     if k == KMap {
-        if c.ts.holdsBorrow(c.ts.list[t].Elem) || c.ts.holdsBorrow(c.ts.list[t].Val) {
-            return "a map"
-        }
         return c.borrowInContainer(c.ts.list[t].Val, depth + 1)
     }
-    if k == KChan || k == KRc || k == KWeak || k == KPointer {
+    if k == KChan || k == KRc || k == KWeak {
         if c.ts.holdsBorrow(c.ts.elem(t)) {
-            return "a chan, rc or box"
+            return "a chan or rc"
         }
         return c.borrowInContainer(c.ts.elem(t), depth + 1)
     }
-    if k == KSlice || k == KArray {
+    if k == KSlice || k == KArray || k == KPointer {
         return c.borrowInContainer(c.ts.elem(t), depth + 1)
     }
     return ""
