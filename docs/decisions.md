@@ -1556,6 +1556,35 @@ out of one into a `mut` holder parameter flows to the caller.
 - examples/borrow_ref_param; errors borrow_holder_arg_mut_source,
   borrow_iface_method_keeps, borrow_ref_param_changed.
 
+## Memory safety plan
+
+**Memory safety plan** (user's call 2026-12-22: "memory safe at all while
+keeping simple syntax", decided at compile time, no run-time generational
+checks; C functions and asm out of scope). The claim and what it rests on
+are in the spec's *Memory safety* section. Phases, in order, each ending
+with the suite and scripts/verify.sh green:
+- S1 (done 2026-12-23): the claim in the spec; `honk check -verify`
+  prints, after the verifier's counts, the trusted code the program calls
+  (check/trust.hk `TrustReport`: std natives and std functions with asm
+  by module, the program's C functions and asm functions; callees of any
+  call in the loaded modules, an over-approximation).
+- S2: hole hunting: the generators (callmatrix.py, verifydiff.py) extended
+  to function values, interfaces, &func iterators, holders and borrowing
+  structs, run under ASan; mutation testing of own.hk/views.hk
+  (`HONK_OWN_MUTATE=n` disables one refusal; scripts/ownmutate.py reports
+  the ones no test catches).
+- S3: the verifier judges every function (the `pending` forms taught to
+  verify.hk and Verify.lean, checkFn_sound kept).
+- S3b: the verifier on every build by default, overlapped with code
+  generation and cached per function; without honkverify a one-line note.
+- S4: the paper reductions mechanized in Lean (interfaces and dynamic
+  calls, generics, maps).
+- S5: the runtime modeled (TLA+ for the scheduler), fewer hand-written IR
+  lines, a table of std natives with their safety arguments.
+- S6: translation validation of the backend (check/gvalidate.hk: bounds
+  checks dominate buffer accesses, drops once per path, returned borrows
+  from parameters).
+
 ## Local borrows
 
 **Local borrows** (decided 2026-10-30): `let t = place` of a non-copy

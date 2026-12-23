@@ -1,0 +1,92 @@
+// TrustReport: the trusted code a checked program calls, which the memory
+// safety claim rests on besides the checker, the backend, the runtime,
+// LLVM, libc and the OS (spec, Memory safety): std natives, std functions
+// holding asm, and the program's own C functions and asm (its trusted
+// modules). Printed by honk check -verify after the verifier's counts.
+module check
+
+import "fmt"
+import "load"
+import "sort"
+import "strings"
+
+func (c Checker) TrustReport(p load.Program) []string {
+    let mut natives = map[string][]string{} // module path → names
+    let mut stdAsm = map[string][]string{}
+    let mut cfns []string
+    let mut progAsm []string
+    let mut seen = map[i64]bool{}
+    for id in c.info.Calls.keys() {
+        let ci, _ = c.info.Calls.get(id)
+        if ci.Func < 0 || seen.has(ci.Func) {
+            continue
+        }
+        seen.set(ci.Func, true)
+        let loc, ok = c.funcLoc.get(ci.Func)
+        if !ok || loc.Idx < 0 {
+            continue
+        }
+        let mpath = p.Modules[loc.Mod].Path
+        let fd = p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx]
+        let name = funcName(fd)
+        let std = isStdPath(mpath)
+        if !fd.HasBody {
+            if std {
+                let mut ns, _ = natives.getClone(mpath[4:len(mpath)])
+                append(mut ns, name)
+                natives.set(clone(mpath[4:len(mpath)]), ns)
+            } else {
+                append(mut cfns, fmt.Sprintf("%v.%v", p.Modules[loc.Mod].Name, name))
+            }
+        } else if c.asmFns.has(ci.Func) {
+            if std {
+                let mut ns, _ = stdAsm.getClone(mpath[4:len(mpath)])
+                append(mut ns, name)
+                stdAsm.set(clone(mpath[4:len(mpath)]), ns)
+            } else {
+                append(mut progAsm, fmt.Sprintf("%v.%v", p.Modules[loc.Mod].Name, name))
+            }
+        }
+    }
+    let nn = countAll(natives)
+    let na = countAll(stdAsm)
+    let mut out []string
+    append(mut out, fmt.Sprintf("trusted code called: %v std natives in %v modules, %v std functions with asm, %v C functions and %v functions with asm of the program",
+        nn, len(natives), na, len(cfns), len(progAsm)))
+    if nn > 0 {
+        append(mut out, "  std natives: " + groups(natives))
+    }
+    if na > 0 {
+        append(mut out, "  std asm: " + groups(stdAsm))
+    }
+    if len(cfns) > 0 {
+        sort.Strings(mut cfns)
+        append(mut out, "  C functions: " + strings.Join(cfns, ", "))
+    }
+    if len(progAsm) > 0 {
+        sort.Strings(mut progAsm)
+        append(mut out, "  asm: " + strings.Join(progAsm, ", "))
+    }
+    return out
+}
+
+func countAll(m map[string][]string) i64 {
+    let mut n = 0
+    for _, v in m {
+        n += len(v)
+    }
+    return n
+}
+
+// groups: "fmt (str_value, type_name); os (...)", modules and names sorted.
+func groups(m map[string][]string) string {
+    let mut ks = m.keys()
+    sort.Strings(mut ks)
+    let mut parts []string
+    for k in ks {
+        let mut vs, _ = m.getClone(k)
+        sort.Strings(mut vs)
+        append(mut parts, fmt.Sprintf("%v (%v)", k, strings.Join(vs, ", ")))
+    }
+    return strings.Join(parts, "; ")
+}

@@ -1118,9 +1118,22 @@ func (f mut File) Close() error {
 
 **Trade-off:** no data structure can hold a pointer into another one. Use indices into a `[]T` (e.g. a graph as `[]Node` with `i64` edges), move values in and out, or share a value through `rc T` handles, whose access is checked at run time.
 
+### Memory safety
+
+**The claim.** A program `honk build` accepts is memory-safe and free of data races, decided at compile time, with no annotation beyond the language's own (`mut`, `own`, `&T`, `from`): no use after free, no double free, no read outside an allocation or of uninitialized memory, no two threads touching one location at once with one writing. What the language does not rule out statically is defined at run time: an index or view out of bounds, integer overflow, a zero interface called, an `rc` conflict, a send on a closed channel and running out of memory **panic**, unwinding the goroutine and dropping what it owned; stack overflow stops the program with a message. Leaks are possible (`rc` cycles, `os.Exit`, values of a panicking thread) and are not unsafe.
+
+**What it rests on.** The ownership checker (`check/own.hk`, `check/views.hk`) runs on every build. `honk check -verify` judges its verdicts again, function by function, with a checker written in Lean whose soundness is proven (`checkFn_sound`), and prints the trusted code the program calls. Trusted, not proven:
+- the backend: the LLVM IR the compiler writes means what was checked;
+- the hand-written runtime IR (allocator wrappers, scheduler, channels, `rc`), modeled in TLA+ for channels;
+- the std natives and std asm, listed by name by `honk check -verify`;
+- LLVM, libc and the operating system;
+- a program's own trusted modules, `asm` blocks and C functions (also listed): outside the claim, they must keep the contracts stated below.
+
+The plan to shrink this base (every function judged by the proven checker on every build, the reductions for maps, generics and interfaces proven in Lean, the runtime modeled, the backend's output validated) is in `docs/decisions.md`, "Memory safety plan".
+
 ### Soundness argument
 
-This is the argument that the rules above make a checked program memory-safe and free of data races, stated as invariants the checker maintains. It is the blueprint of the machine-checked proof (Lean 4, in progress: see *Status* below), which proves it for a core calculus.
+This is the argument that the rules above make a checked program memory-safe and free of data races, stated as invariants the checker maintains. It is the blueprint of the machine-checked proof (Lean 4: see *Status* below), which proves it for a core calculus; `honk check -verify` re-judges each function of a real program with a checker proven sound in it.
 
 **Theorem (intended).** Let `P` be a program the checker accepts, whose trusted modules (asm, C functions) keep the contracts below. Then no execution of `P` reads or writes memory that is freed, frees memory twice, reads memory outside an allocation, reads uninitialized memory, or has two threads access the same memory location at once with at least one writing (outside the runtime's own synchronized structures). Every execution either runs on, ends, or stops with a defined panic (bounds, overflow, a zero interface, an `rc` conflict, a closed channel). Leaks are not excluded: `rc` cycles, `os.Exit`, panics and threads cut off at the end of the program leak by design.
 

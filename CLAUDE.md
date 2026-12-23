@@ -257,7 +257,11 @@ made or changed, write its full entry there and its summary here.
   so a borrow of `c.ts` survives `c.errorf()` writing `c.errs`; the Lean
   verifier judges them (`argw`, write sets in param lines).
 - **honk check -verify**: own.hk's verdicts re-judged by the Lean checker
-  (proven sound: `checkFn_sound`); verify.sh requires every function inside.
+  (proven sound: `checkFn_sound`); verify.sh requires every function inside;
+  then the trusted code the program calls (check/trust.hk).
+- **Memory safety plan** (2026-12-22): the claim in the spec's *Memory
+  safety* section; phases S1 (claim + trust report, done) to S6 (backend
+  validation) in decisions.md.
 
 **Compile-time reflection** (no runtime reflect)
 - **match type** `T { pattern {..} }`: the one type switch.
