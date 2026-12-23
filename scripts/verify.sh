@@ -13,7 +13,9 @@
 #   - scripts/verifydiff.py: random ownership programs, both checkers
 #     agree, and some programs both accept run clean under ASan;
 #   - proof/tests/verify/*.ir: hand-written IR, ok_* accepted, bad_*
-#     refused.
+#     refused;
+#   - honk build runs the verifier (S3b): a hole planted in own.hk fails
+#     the build.
 # Usage: scripts/verify.sh [honk] (exit 1 on any disagreement)
 set -u
 cd "$(dirname "$0")/.."
@@ -80,6 +82,19 @@ for f in examples/errors/*.hk; do
     fi
 done
 echo "verify: $agree ownership errors refused by both"
+# S3b: builds run the verifier; with own.hk's move rule silenced, a use
+# after move gets past own.hk and must fail the build (and build without it)
+mkdir -p "$W/s3b" && cp examples/errors/use_after_move.hk "$W/s3b/main.hk" && echo "module main" > "$W/s3b/honk.mod"
+M=$(printf 'use of moved value \x1f (moved at \x1f)')
+if HONK_OWN_MUTATE="$M" HONK_VERIFIER=$V "$HONK" build -o "$W/s3b/x" "$W/s3b" > "$W/s3b.out" 2>&1; then
+    echo "verify: a build ran with a use after move the verifier refuses"; fail=1
+elif ! grep -q "ownership verifier refused" "$W/s3b.out"; then
+    echo "verify: the planted build failed for another reason:"; cat "$W/s3b.out"; fail=1
+elif ! HONK_OWN_MUTATE="$M" HONK_VERIFY=0 "$HONK" build -o "$W/s3b/x" "$W/s3b" > /dev/null 2>&1; then
+    echo "verify: the planted build failed with HONK_VERIFY=0"; fail=1
+else
+    echo "verify: builds run the verifier (a planted hole fails the build)"
+fi
 HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix" > "$W/matrix.out" || fail=1
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees

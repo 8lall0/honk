@@ -3,7 +3,7 @@
 How the runtime, backend and standard library are built, with the history
 of each piece (dates, measurements, what was tried and dropped). Moved out
 of `CLAUDE.md`; read the entry for an area before changing it. The language
-decisions are in `docs/decisions.md`; the open limits stay in `CLAUDE.md`.
+decisions are in `docs/decisions.md`; the open limits are in `docs/limits.md`.
 
 # Self-hosting (done 2026-10-30)
 

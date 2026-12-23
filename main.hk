@@ -161,7 +161,7 @@ func compileProgram(dir string, arch string, goos string, gen bool, trace bool, 
         }
         return "", false, p
     }
-    let c = check.Check(p)
+    let mut c = check.Check(p)
     let cerrs = c.Errors()
     if len(cerrs) > 0 {
         let names = c.FileNames()
@@ -173,7 +173,11 @@ func compileProgram(dir string, arch string, goos string, gen bool, trace bool, 
     if !gen {
         return "", true, p
     }
+    let verdict = startVerify(p, mut c, buildVerifier())
     let ir, unsupported = check.Generate(p, c, goos, trace, debug)
+    if !waitVerify(verdict) {
+        return "", false, p
+    }
     if len(unsupported) > 0 {
         for i in 0..len(unsupported) {
             eprintln(unsupported[i])
@@ -221,6 +225,7 @@ func checkCmd(args []string) i64 {
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.Bool("verify", false, "judge each function's ownership again with the checker written in Lean (honkverify)")
     fs.String("verify-ir", "", "write the ownership IR -verify judges to this file")
+    fs.String("func", "", "print the ownership IR of the functions of this name (Name, Type.Name or a suffix after a dot)")
     let pe = parseFlags("check", mut fs, args)
     if pe >= 0 {
         return pe
@@ -233,8 +238,8 @@ func checkCmd(args []string) i64 {
     if fs.NArg() == 1 {
         dir = fs.Arg(0)
     }
-    if fs.GetBool("verify") || fs.GetString("verify-ir") != "" {
-        return verifyCheck(dir, archFor(dir, fs.GetString("arch")), fs.GetString("verify-ir"))
+    if fs.GetBool("verify") || fs.GetString("verify-ir") != "" || fs.GetString("func") != "" {
+        return verifyCheck(dir, archFor(dir, fs.GetString("arch")), fs.GetString("verify-ir"), fs.GetString("func"))
     }
     let _, ok = compile(dir, archFor(dir, fs.GetString("arch")), targetOS(), false, false, false)
     if !ok {
@@ -248,7 +253,7 @@ func checkCmd(args []string) i64 {
 // Lean (proof/HonkProof/Verify.lean: `lake build honkverify` in proof/,
 // found as $HONK_VERIFIER or honkverify on PATH). -verify-ir writes the IR
 // to a file instead.
-func verifyCheck(dir string, arch string, irOut string) i64 {
+func verifyCheck(dir string, arch string, irOut string, only string) i64 {
     let p, errs = loadFor(dir, arch, false)
     if len(errs) > 0 {
         for e in errs {
@@ -273,7 +278,7 @@ func verifyCheck(dir string, arch string, irOut string) i64 {
         for e in cerrs {
             eprintln(load.FormatDiag(names, e))
         }
-        if irOut == "" || !c.Typed() {
+        if (irOut == "" && only == "") || !c.Typed() {
             return 1
         }
         // the IR of a program own.hk refused: for testing that the
@@ -281,6 +286,13 @@ func verifyCheck(dir string, arch string, irOut string) i64 {
     }
     let lines = c.VerifyIR(p)
     let text = strings.Join(lines, "\n") + "\n"
+    if only != "" {
+        let r = printFuncs(text, only, false)
+        if len(cerrs) > 0 {
+            return 1 // shown for a program own.hk refused too
+        }
+        return r
+    }
     if irOut != "" {
         let werr = os.WriteFile(irOut, []u8(text))
         if werr != error.No {
@@ -292,14 +304,10 @@ func verifyCheck(dir string, arch string, irOut string) i64 {
         }
         return 0
     }
-    let mut verifier = os.Getenv("HONK_VERIFIER")
+    let verifier = findVerifier()
     if verifier == "" {
-        let found, lerr = exec.LookPath("honkverify")
-        if lerr != error.No {
-            eprintln("honk check -verify: no verifier: build it with `lake build honkverify` in the repository's proof/ (Lean 4), then put proof/.lake/build/bin on PATH or set HONK_VERIFIER")
-            return 1
-        }
-        verifier = found
+        eprintln("honk check -verify: no verifier: build it with `lake build honkverify` in the repository's proof/ (Lean 4), then put proof/.lake/build/bin on PATH, next to honk, or set HONK_VERIFIER")
+        return 1
     }
     let file = path.Join(tempDir(), fmt.Sprintf("honk-verify-%v.ir", time.Now().UnixNano()))
     let werr = os.WriteFile(file, []u8(text))
@@ -321,6 +329,44 @@ func verifyCheck(dir string, arch string, irOut string) i64 {
     return 0
 }
 
+// printFuncs is -func: the functions of an IR text named name, or whose
+// name ends in "." + name, each from its first line to its last (ll:
+// LLVM's define to "}", else the ownership IR's fn to end).
+func printFuncs(text string, name string, ll bool) i64 {
+    let mut on = false
+    let mut n = 0
+    for l in strings.Split(text, "\n") {
+        if !on {
+            let mut fname = ""
+            if ll && strings.HasPrefix(l, "define ") {
+                let at = strings.Index(l, "@")
+                let paren = strings.Index(l, "(")
+                if at >= 0 && paren > at {
+                    fname = strings.Trim(clone(l[at + 1:paren]), "\"")
+                }
+            } else if !ll && strings.HasPrefix(l, "fn ") {
+                let f = strings.Fields(l)
+                if len(f) >= 4 {
+                    fname = f[3]
+                }
+            }
+            on = fname != "" && (fname == name || strings.HasSuffix(fname, "." + name))
+            if on {
+                n++
+            }
+        }
+        if on {
+            fmt.Println(l)
+            on = !(ll && l == "}") && !(!ll && l == "end")
+        }
+    }
+    if n == 0 {
+        eprintln(fmt.Sprintf("honk: no function %v in the IR", name))
+        return 1
+    }
+    return 0
+}
+
 // build compiles the main module of a directory to a native executable
 // with clang and returns the exit code.
 func build(args []string) i64 {
@@ -329,6 +375,7 @@ func build(args []string) i64 {
     fs.String("o", "", "the executable to write (default: the directory's name)")
     fs.String("os", targetOS(), "target operating system: windows, linux or darwin")
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
+    fs.String("func", "", "with -emit-llvm: print the LLVM IR of the functions of this name to stdout (Name, Type.Name or a suffix after a dot)")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (no line tables: a smaller executable, a faster build)")
     fs.Int("units", 0, "1: compile one module (no parallel units: slower to build, sometimes faster to run)")
@@ -381,6 +428,12 @@ func build(args []string) i64 {
     let ir, ok, prog = compileProgram(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
     if !ok {
         return 1
+    }
+    if os.Getenv("HONK_VERIFY") != "0" && findVerifier() == "" {
+        eprintln("honk build: ownership not judged again by the Lean verifier (no honkverify; HONK_VERIFY=0 hides this)")
+    }
+    if emit && fs.GetString("func") != "" {
+        return printFuncs(ir, fs.GetString("func"), true)
     }
     if emit {
         let err = os.WriteFile(out, []u8(ir))

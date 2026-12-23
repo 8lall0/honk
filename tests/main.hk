@@ -679,6 +679,20 @@ func checkDocs(honk string) string {
     if len(bad) > 0 {
         return "modules without a doc comment starting \"Package <name>\": " + strings.Join(bad, ", ")
     }
+    // one function's source, ownership IR and LLVM IR (what Claude reads
+    // instead of whole files)
+    let src, se, sc = honkRun(honk, []string{"doc", "-u", "-src", "strings", "nextRune"}, "")
+    if sc != 0 || !strings.HasPrefix(src, "// std/strings/") || !strings.Contains(src, "\nfunc nextRune(") || !strings.HasSuffix(src, "\n}\n") {
+        return fmt.Sprintf("honk doc -u -src strings nextRune: exit %v\n%v%v", sc, src, se)
+    }
+    let vir, oe, oc = honkRun(honk, []string{"check", "-func", "Expr.eval", "examples/eval"}, "")
+    if oc != 0 || !strings.HasPrefix(vir, "fn ") || !strings.HasSuffix(vir, "\nend\n") {
+        return fmt.Sprintf("honk check -func Expr.eval: exit %v\n%v%v", oc, vir, oe)
+    }
+    let ll, le, lc = honkRun(honk, []string{"build", "-emit-llvm", "-func", "eval", "examples/eval"}, "")
+    if lc != 0 || !strings.HasPrefix(ll, "define ") || !strings.Contains(ll, "@\"main.Expr.eval\"") || !strings.HasSuffix(ll, "\n}\n") {
+        return fmt.Sprintf("honk build -emit-llvm -func eval: exit %v\n%v%v", lc, ll, le)
+    }
     return ""
 }
 

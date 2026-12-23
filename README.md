@@ -213,4 +213,4 @@ formatting. See each editor's README to install it.
 
 Linux (x86-64, arm64) and Windows run the whole test suite. macOS builds
 in CI but is never run. Freestanding builds are arm64 only. Known gaps are
-listed in `CLAUDE.md` under *Limits to address later*.
+listed in `docs/limits.md`.

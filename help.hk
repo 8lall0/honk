@@ -93,18 +93,26 @@ Examples:
     honk run mytool in.txt out.txt pass two arguments to it
 `
 
-let helpBuild = `Usage: honk build [-os o] [-arch amd64|arm64] [-cpu c] [-o file] [-emit-llvm] [-cc clang] [-notrace] [-g] [-noopt] [dir]
+let helpBuild = `Usage: honk build [-os o] [-arch amd64|arm64] [-cpu c] [-o file] [-emit-llvm [-func name]] [-cc clang] [-notrace] [-g] [-noopt] [dir]
 
 Build compiles the program whose main module is in dir (default: the current
 directory) to a native executable. It emits LLVM IR and runs clang on it; on
 Windows the target is MinGW (x86_64-w64-windows-gnu), so a clang with the
 MinGW libraries is enough (no Visual Studio).
 
+When the Lean ownership verifier is installed (honkverify: $HONK_VERIFIER,
+on PATH or next to honk), build, run and test judge every function's
+ownership again with it while code is generated, and a function it
+refuses fails the build; HONK_VERIFY=0 turns it off. Without it, build
+says so in one line.
+
 Flags:
 
     -o file     the file to write (default: the directory's name, plus .exe
                 on Windows, or .ll with -emit-llvm)
     -emit-llvm  write the LLVM IR (.ll) instead of an executable
+    -func name  with -emit-llvm: print only the functions named name (or
+                Type.name, mod.Type.name: any suffix after a dot) to stdout
     -os o       the target operating system: windows, linux or darwin (default:
                 the host's); an executable for another one needs a clang
                 that can link for it, the IR does not
@@ -140,7 +148,7 @@ Examples:
     honk build -o . -emit-llvm         just the IR
 `
 
-let helpCheck = `Usage: honk check [-arch amd64|arm64] [-verify | -verify-ir file] [dir]
+let helpCheck = `Usage: honk check [-arch amd64|arm64] [-verify | -verify-ir file | -func name] [dir]
 
 Check loads the module in dir (default: the current directory) and the
 modules it imports, and runs the type checker and the ownership checker on
@@ -155,10 +163,12 @@ Flags:
                 it picks the _amd64.hk or _arm64.hk files of each module
     -verify     then judge every function's ownership again with the checker
                 written in Lean (honkverify: built by lake build honkverify in
-                the repository's proof/, found as $HONK_VERIFIER or on PATH);
+                the repository's proof/, found as $HONK_VERIFIER, on PATH or next to honk);
                 a function it refuses is reported, exit code 1
     -verify-ir f  write the ownership IR -verify judges to file f (also
                 for a program the ownership checker refused)
+    -func name  print the ownership IR of the functions named name (or
+                Type.name: any suffix after a dot) to stdout
 `
 
 let helpFmt = `Usage: honk fmt [-l] [-w] [path...]
@@ -258,7 +268,7 @@ Examples:
     honk init -name app src
 `
 
-let helpDoc = `Usage: honk doc [-all] [module] [Name[.Method]]
+let helpDoc = `Usage: honk doc [-all] [-u] [-src] [module] [Name[.Method]]
 
 Doc shows documentation from the source, as go doc: a module's doc comment
 (the comments right above its 'module' line) and its exported
@@ -275,6 +285,10 @@ change in incompatible ways. honk doc marks them.
 Flags:
 
     -all    every exported declaration with its doc comment
+    -u      unexported declarations, fields and methods too
+    -src    the whole source of the declaration, after its file:line; a
+            bare name that is no function or type shows the methods of
+            that name (honk doc -u -src check olet)
 
 Examples:
 
@@ -283,6 +297,7 @@ Examples:
     honk doc net/http Client
     honk doc net/http.Client.Do
     honk doc -all strings
+    honk doc -u -src check Checker.olet
 `
 
 let helpGet = `Usage: honk get path[@version]...

@@ -295,7 +295,7 @@ func buildTest(dir string, cc string, san string, kind string) (string, bool) {
         fmt.Println(fmt.Sprintf("?   \t%v\t[no test files]", dir))
         return "none", false
     }
-    let c = check.Check(p)
+    let mut c = check.Check(p)
     let cerrs = c.Errors()
     if len(cerrs) > 0 {
         let names = c.FileNames()
@@ -305,7 +305,12 @@ func buildTest(dir string, cc string, san string, kind string) (string, bool) {
         fmt.Println(fmt.Sprintf("FAIL\t%v [build failed]", dir))
         return "", false
     }
+    let verdict = startVerify(p, mut c, buildVerifier())
     let ir, unsupported = check.Generate(p, c, goos, true, false)
+    if !waitVerify(verdict) {
+        fmt.Println(fmt.Sprintf("FAIL\t%v [build failed]", dir))
+        return "", false
+    }
     if len(unsupported) > 0 {
         for i in 0..len(unsupported) {
             eprintln(unsupported[i])

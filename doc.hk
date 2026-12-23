@@ -8,6 +8,7 @@ module main
 import "flag"
 import "fmt"
 import "load"
+import "strconv"
 import "strings"
 import "syntax"
 
@@ -19,6 +20,8 @@ struct docItem {
     sig   string
     doc   []string
     exper bool
+    at    string // file:line (shown with -src)
+    src   string // the whole declaration (-src)
 }
 
 // docModule is what honk doc knows of a module.
@@ -33,6 +36,8 @@ struct docModule {
 func docCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("doc")
     fs.Bool("all", false, "every exported declaration with its documentation")
+    fs.Bool("u", false, "unexported declarations, fields and methods too")
+    fs.Bool("src", false, "the whole source of the declaration shown, with its file:line")
     let pe = parseFlags("doc", mut fs, args)
     if pe >= 0 {
         return pe
@@ -69,16 +74,21 @@ func docCmd(args []string) i64 {
         eprintln("honk doc: " + str(err))
         return 1
     }
-    let m = readDoc(shown, files)
+    let m = readDocU(shown, files, fs.GetBool("u"))
     if sym == "" {
         printModule(m, all)
         return 0
     }
-    return printSymbol(m, sym)
+    return printSymbol(m, sym, fs.GetBool("src"))
 }
 
 // readDoc gathers a module's documentation from its files.
 func readDoc(shown string, files []load.Source) docModule {
+    return readDocU(shown, files, false)
+}
+
+// readDocU is readDoc; with u, unexported declarations too.
+func readDocU(shown string, files []load.Source, u bool) docModule {
     let mut m = docModule{ path: shown }
     let mut best = -1
     for fi in 0..len(files) {
@@ -102,57 +112,64 @@ func readDoc(shown string, files []load.Source) docModule {
             m.doc = pdoc
             best = rank
         }
+        let first = len(m.items)
         for c in f.Consts {
-            if exported(c.Name) {
+            if u || exported(c.Name) {
                 let mut s = strings.TrimSpace(lines[c.Pos.Line - 1])
                 if !strings.HasPrefix(s, "let ") {
                     s = "let " + s
                 }
-                append(mut m.items, item("const", c.Name, "", s, docAbove(lines, c.Pos.Line)))
+                append(mut m.items, item("const", c.Name, "", s, docAbove(lines, c.Pos.Line), c.Pos.Line))
             }
         }
         for t in f.Types {
-            if exported(t.Name) {
-                append(mut m.items, item("type", t.Name, "", strings.TrimSpace(lines[t.Pos.Line - 1]), docAbove(lines, t.Pos.Line)))
+            if u || exported(t.Name) {
+                append(mut m.items, item("type", t.Name, "", strings.TrimSpace(lines[t.Pos.Line - 1]), docAbove(lines, t.Pos.Line), t.Pos.Line))
             }
         }
         for s in f.Structs {
-            if exported(s.Name) {
-                append(mut m.items, item("struct", s.Name, "", block(lines, s.Pos.Line), docAbove(lines, s.Pos.Line)))
+            if u || exported(s.Name) {
+                append(mut m.items, item("struct", s.Name, "", block(lines, s.Pos.Line, u), docAbove(lines, s.Pos.Line), s.Pos.Line))
             }
         }
         for e in f.Enums {
-            if exported(e.Name) {
-                append(mut m.items, item("enum", e.Name, "", block(lines, e.Pos.Line), docAbove(lines, e.Pos.Line)))
+            if u || exported(e.Name) {
+                append(mut m.items, item("enum", e.Name, "", block(lines, e.Pos.Line, u), docAbove(lines, e.Pos.Line), e.Pos.Line))
             }
         }
         for i in f.Interfaces {
-            if exported(i.Name) {
-                append(mut m.items, item("interface", i.Name, "", block(lines, i.Pos.Line), docAbove(lines, i.Pos.Line)))
+            if u || exported(i.Name) {
+                append(mut m.items, item("interface", i.Name, "", block(lines, i.Pos.Line, u), docAbove(lines, i.Pos.Line), i.Pos.Line))
             }
         }
         for fn in f.Funcs {
-            if !exported(fn.Name) {
+            if !u && !exported(fn.Name) {
                 continue
             }
             let sig = signature(lines, fn.Pos.Line, fn.HasBody)
             if fn.HasRecv {
                 let r = recvType(sig)
-                if exported(r) {
-                    append(mut m.items, item("method", fn.Name, r, sig, docAbove(lines, fn.Pos.Line)))
+                if u || exported(r) {
+                    append(mut m.items, item("method", fn.Name, r, sig, docAbove(lines, fn.Pos.Line), fn.Pos.Line))
                 }
             } else {
-                append(mut m.items, item("func", fn.Name, "", sig, docAbove(lines, fn.Pos.Line)))
+                append(mut m.items, item("func", fn.Name, "", sig, docAbove(lines, fn.Pos.Line), fn.Pos.Line))
             }
+        }
+        // where each declaration of this file is, and its whole text
+        for k in first..len(m.items) {
+            let line, _ = strconv.Atoi(m.items[k].at)
+            m.items[k].at = fmt.Sprintf("%v:%v", files[fi].Name, line)
+            m.items[k].src = whole(lines, line)
         }
     }
     m.exper = isExperimental(m.doc)
     return m
 }
 
-func item(kind string, name string, recv string, sig own string, doc own []string) docItem {
+func item(kind string, name string, recv string, sig own string, doc own []string, line i64) docItem {
     let e = isExperimental(doc)
-    return docItem{ kind: kind, name: name, recv: recv, sig: sig, doc: doc, exper: e }
+    return docItem{ kind: kind, name: name, recv: recv, sig: sig, doc: doc, exper: e, at: str(line) }
 }
 
 // isExperimental: a doc comment with a paragraph starting "Experimental".
@@ -190,6 +207,25 @@ func docAbove(lines []string, line i64) []string {
     return out
 }
 
+// whole is a declaration from its line to the first line holding only
+// "}" (the formatter puts a top-level closing brace in column 0), or the
+// line alone when it ends the declaration itself.
+func whole(lines []string, line i64) string {
+    let first = strings.TrimRight(lines[line - 1], " \t")
+    if !strings.HasSuffix(first, "{") && !strings.HasSuffix(first, "(") {
+        return first // a one-line declaration (or a native function)
+    }
+    let mut out = first
+    for let mut i = line; i < len(lines); i++ {
+        let raw = strings.TrimRight(lines[i], " \t")
+        out += "\n" + raw
+        if raw == "}" || raw == ")" {
+            break
+        }
+    }
+    return out
+}
+
 // signature is a function's header: from its line to its body's '{'.
 func signature(lines []string, line i64, body bool) string {
     let mut s = ""
@@ -208,7 +244,7 @@ func signature(lines []string, line i64, body bool) string {
 
 // block is a struct, enum or interface declaration up to its closing
 // brace, without unexported fields and methods.
-func block(lines []string, line i64) string {
+func block(lines []string, line i64, u bool) string {
     let first = strings.TrimRight(lines[line - 1], " \t")
     if strings.HasSuffix(first, "}") {
         return first
@@ -233,7 +269,7 @@ func block(lines []string, line i64) string {
             }
             name = clone(t[k:e])
         }
-        if name != "" && !exported(name) {
+        if !u && name != "" && !exported(name) {
             hidden = true
             continue
         }
@@ -351,26 +387,50 @@ func printModule(m docModule, all bool) {
     }
 }
 
-func printSymbol(m docModule, sym string) i64 {
+func printSymbol(m docModule, sym string, src bool) i64 {
     let dot = strings.Index(sym, ".")
+    // a bare name that is no function or type: the methods of that name
+    let mut bare = dot < 0
+    for it in m.items {
+        if it.kind != "method" && it.name == sym {
+            bare = false
+        }
+    }
     let mut found = false
     for it in m.items {
         let mut match0 = false
         if dot >= 0 {
             match0 = it.kind == "method" && it.recv == sym[:dot] && it.name == sym[dot + 1:]
+        } else if bare {
+            match0 = it.kind == "method" && it.name == sym
         } else {
             match0 = it.kind != "method" && it.name == sym
         }
         if !match0 {
             continue
         }
+        if found && src {
+            fmt.Println("")
+        }
         found = true
         if it.exper || m.exper {
             fmt.Println("// EXPERIMENTAL")
         }
+        if src {
+            fmt.Println("// " + it.at)
+            for l in it.doc {
+                if l == "" {
+                    fmt.Println("//")
+                } else {
+                    fmt.Println("// " + l)
+                }
+            }
+            fmt.Println(it.src)
+            continue
+        }
         fmt.Println(it.sig)
         printDoc(it.doc, "    ")
-        if dot < 0 {
+        if dot < 0 && !bare {
             let mut first = true
             for mt in m.items {
                 if mt.kind == "method" && mt.recv == it.name {
@@ -384,7 +444,7 @@ func printSymbol(m docModule, sym string) i64 {
         }
     }
     if !found {
-        eprintln(fmt.Sprintf("honk doc: no exported %v in module %v", sym, m.path))
+        eprintln(fmt.Sprintf("honk doc: no %v in module %v (unexported ones need -u)", sym, m.path))
         return 1
     }
     return 0

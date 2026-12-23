@@ -1,8 +1,9 @@
 # Honk — language decisions
 
 The settled language decisions, in full: what was decided, when, on whose
-call, and how the compiler implements it. `CLAUDE.md` holds a one-line
-summary of each; read the entry here before changing that area. Where the
+call, and how the compiler implements it. `CLAUDE.md` holds the rules worth
+knowing every session; read the entry here before changing that area
+(`.claude/tools/doc.sh decisions <heading>` prints one). Where the
 spec (`docs/Language Core Spec v0.1.md`) and these disagree, these are newer.
 Don't change a decision without asking the user.
 
@@ -1638,8 +1639,22 @@ with the suite and scripts/verify.sh green:
       passed by value (examples/borrow_closure_holder);
     - build cache hits were linked in place while parallel builds pruned
       them: they are copied out now (implementation.md, Build cache).
-- S3b: the verifier on every build by default, overlapped with code
-  generation and cached per function; without honkverify a one-line note.
+- S3b (done 2026-12-23): the verifier on every build. honk build, run
+  and test write the ownership IR after the check and judge it with
+  honkverify on another thread while code is generated (verifyrun.hk:
+  startVerify, waitVerify); a function it refuses fails the build before
+  clang, with its refusal ("the ownership verifier refused (own.hk
+  accepted: a checker bug, please report it)"). The verifier is
+  $HONK_VERIFIER, else honkverify on PATH, else next to the honk
+  executable; HONK_VERIFY=0 turns it off. Without one nothing is written
+  or run, and honk build (not run or test, whose output is the program's)
+  says so in one line.
+  - Cost: the generated IR is byte-identical with and without it; on the
+    compiler itself +0.18 s (2.82 to 3.00 s to the IR: writing the IR,
+    0.2 s, is on the critical path; the Lean side, 0.4 s, overlaps code
+    generation). No per-function cache: not worth it at these numbers.
+  - scripts/verify.sh: a use after move with own.hk's rule silenced
+    (HONK_OWN_MUTATE) must fail the build, and build with HONK_VERIFY=0.
 - S4: the paper reductions mechanized in Lean (interfaces and dynamic
   calls, generics, maps).
 - S5: the runtime modeled (TLA+ for the scheduler), fewer hand-written IR

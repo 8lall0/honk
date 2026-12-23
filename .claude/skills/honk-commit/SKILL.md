@@ -20,7 +20,8 @@ python3 .claude/tools/commit.py -m "MESSAGE" PATHS...       # stage, check, comm
 - The Co-Authored-By trailer is added when missing.
 - Before: the full gate passed (honk-verify), `honk.old`/`honk_new` are
   deleted, the docs are in step: `docs/decisions.md` (full entry) +
-  CLAUDE.md (one-line summary) for a language decision, the limits list for
+  CLAUDE.md (a line, only for a rule worth knowing every session) for a
+  language decision, `docs/limits.md` for
   new limits, `docs/Language Core Spec v0.1.md` when the language changed.
 
 Message style (see `git log`): one long line, `what (plan phase): the

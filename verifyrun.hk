@@ -1,0 +1,102 @@
+// The Lean verifier on every build (memory safety plan S3b): own.hk's
+// verdicts judged again by honkverify while code is generated; a function
+// it refuses fails the build. Without a verifier nothing is written or run.
+module main
+
+import "check"
+import "fmt"
+import "load"
+import "os"
+import "os/exec"
+import "path"
+import "strings"
+import "thread"
+import "time"
+
+// findVerifier is honkverify: $HONK_VERIFIER, else on PATH, else next to
+// the honk executable; "" when there is none.
+func findVerifier() string {
+    let env = os.Getenv("HONK_VERIFIER")
+    if env != "" {
+        return env
+    }
+    let found, lerr = exec.LookPath("honkverify")
+    if lerr == error.No {
+        return found
+    }
+    let self, serr = os.Executable()
+    if serr == error.No {
+        let mut beside = path.Join(path.Dir(self), "honkverify")
+        if os.GOOS() == "windows" {
+            append(mut beside, ".exe")
+        }
+        let _, err = os.Stat(beside)
+        if err == error.No {
+            return beside
+        }
+    }
+    return ""
+}
+
+// buildVerifier is the verifier builds run: findVerifier's, "" when
+// HONK_VERIFY=0 turns it off.
+func buildVerifier() string {
+    if os.Getenv("HONK_VERIFY") == "0" {
+        return ""
+    }
+    return findVerifier()
+}
+
+// startVerify writes the program's ownership IR and judges it on another
+// thread; waitVerify takes the verdict. "" (no verifier): nothing done.
+func startVerify(p load.Program, c mut check.Checker, verifier string) chan string {
+    let done = make(chan string, 1)
+    if verifier == "" {
+        send(done, "")
+        return done
+    }
+    let text = strings.Join(c.VerifyIR(p), "\n") + "\n"
+    let file = path.Join(tempDir(), fmt.Sprintf("honk-verify-%v.ir", time.Now().UnixNano()))
+    let werr = os.WriteFile(file, []u8(text))
+    if werr != error.No {
+        send(done, fmt.Sprintf("honk: verifier: %v", werr))
+        return done
+    }
+    thread.Spawn(runVerifier(verifier, file, done))
+    return done
+}
+
+// runVerifier runs honkverify on file: "" when it accepts every
+// function, else what it said.
+func runVerifier(verifier string, file string, done chan string) {
+    let mut cmd = exec.Command(verifier, file)
+    let out, err = cmd.CombinedOutput()
+    let _ = os.Remove(file)
+    if err == error.No {
+        send(done, "")
+        return
+    }
+    let text, _ = string(out)
+    // its refusals; the summary line only when nothing else explains
+    let mut lines []string
+    for l in strings.Split(strings.TrimSpace(text), "\n") {
+        if !strings.HasPrefix(l, "honkverify: ") {
+            append(mut lines, l)
+        }
+    }
+    if len(lines) == 0 {
+        append(mut lines, fmt.Sprintf("honk: verifier %v: %v %v", verifier, err, strings.TrimSpace(text)))
+    }
+    send(done, "honk: the ownership verifier refused (own.hk accepted: a checker bug, please report it):\n" + strings.Join(lines, "\n"))
+}
+
+// waitVerify is the verdict of startVerify: true when accepted, else
+// false with the refusals on stderr.
+func waitVerify(done chan string) bool {
+    let msg, _ = recv(done)
+    if msg == "" {
+        return true
+    }
+    eprintln(msg)
+    return false
+}

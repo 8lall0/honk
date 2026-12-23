@@ -1,0 +1,137 @@
+# Known limits
+
+The limits of the language, std and tools to address later (user's call,
+2026-11-19: keep this list current; remove an item when it is done; a new
+limit of new work is added here). One item per area.
+
+## encoding/json
+
+Go's nil slices/maps encode as null, Honk's empty ones as []/{} (no nil in the language); no `json:",inline"`; a `match held` (an interface value being encoded) instantiates the encoder for every type the program boxes, which grows code in big programs using json with interfaces.
+
+## errors
+
+As needs a clonable T (no interface targets); a value whose type misses Error() reports the constraint twice (the call, then From's body).
+
+## Freestanding (-os none)
+
+arm64 only; no OS threads (thread.Spawn, time.AfterFunc refused); goroutines: fixed 256 KB stacks, main's stack unchecked, leaf functions not stack-checked (a leaf frame over 16 KB could pass the bound), pools' sizes ignored (Size() 1), preemption only with a board timer interrupt, a real deadlock hangs (waits for an interrupt) when the board has an irq handler, std/interrupt events are u64 only and Raise drops them when the buffer is full; errors from platformSetup have no position; panics have no stack traces; no .data copy from flash (images run from RAM); _start stays the compiler's (a board cannot write its own reset code: no top-level asm); exception handlers only for the current EL (lower ELs' slots panic), not nested; export funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first through a method table and only later directly may be judged before the direct reference is seen (then it panics instead of an error); os.Executable/Getpid/Hostname refused rather than given a value; the QEMU board has no randomness (no virtio-rng driver).
+
+## math
+
+hosted Sin, Exp, Log, Pow... are libm's (about 1 ulp from Go on 3-67% of random inputs, by function); -os none uses Go's algorithms (std/math/port.hk), identical to Go's portable code.
+
+## encoding/gob
+
+streams decode both ways with Go's but differ in bytes (Go numbers types per process and names them where first seen); types of modules other than main are named mod.T (Go's names carry the import path); decoding a struct compares field names per field (O(fields²) per value); interface decoding instantiates the conversion for every type the program boxes (like json's held).
+
+## encoding/asn1
+
+NullRawValue is a function and NullBytes an array (no slice constants).
+
+## fmt scanning
+
+a Scanner reads only its operand's token (Go's sees the rest of the input); defined types (time.Duration...) cannot be scanned into ("can't scan type": Go scans them by kind).
+
+## cmp.DeepEqual
+
+two channels are equal only when both are absent (Go compares them by identity; Honk has no == on chans); cyclic rc graphs recurse without end (Go tracks visited pointers).
+
+## encoding/xml
+
+no Decoder.CharsetReader (UTF-8 input only); enums are not encoded.
+
+## Embedding
+
+encoding/xml and gob encode an embedded struct as a nested element/field (Go flattens xml); json's same-depth conflicts keep the first name (Go drops both); promoted generic methods (methods with type parameters of their own) are not promoted; honk doc does not list promoted methods.
+
+## Method values
+
+none for variadic methods (function literals cannot be variadic), none for a receiver that is not a path.
+
+## Templates (text/template, html/template)
+
+set aside by the user (2026-11-26); the open choice is compile-time checked templates (code generated from fields/match type) or Go's runtime ones over a read-only `dyn` view (descriptors for the types converted to it).
+
+## regexp
+
+no CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex; replaceall ~1.2x Rust's time (no Teddy or multi-literal prefilters; the inner literal strategy only when P cannot read L's bytes); AVX2 only through asm on amd64 (Honk cannot compile one function for another CPU level).
+
+## simd
+
+a struct holding a vector type (simd.U8x16...) as a field makes invalid IR when the whole struct is copied (clang: insertvalue operand must be aggregate); std/regexp keeps [16]u8 instead.
+
+## net/http ServeFile/FileServer
+
+no Range requests (Accept-Ranges, 206, multipart/byteranges), no If-None-Match/ETag.
+
+## os/signal on Windows, os.Stat on macOS
+
+os/signal on Windows (console control events) and os.Stat on macOS (stat$INODE64 layout): compiled, never run; Windows stat (devices, pipes, symlink reparse points) and exec's spawn/kill run only under wine.
+
+## os
+
+File.Stat is by name (a renamed open file); no Setenv, Getuid, Symlink/Readlink, Chtimes, Truncate, File.ReadAt/Sync.
+
+## log
+
+no Lshortfile/Llongfile (no caller positions at run time).
+
+## compress/brotli
+
+the encoder makes ~10% bigger output than the reference at quality 5 and ~11% at 11 (no block splitting, context modeling, static dictionary words or optimal parsing; quality only changes the match search); windows 18/20 bits only (any decoded).
+
+## compress/flate
+
+no zlib preset dictionaries; the block writer is not Go's (tokens are Go's at every level but 9's gain test, which uses the real distance code; streams differ by a few bytes: Huffman codes by halving counts, no Huffman-only blocks for match-poor input); gzip Header.Comment/Name only Latin-1 (as Go).
+
+## testing
+
+no b.Fatal (benchmarks run on main: t.FailNow there, and in fuzz inputs under libFuzzer, panics); a test's panic fails only that test (Go ends the binary); test binaries always start a pool (stop checks compiled in); no t.Setenv, no t.Parallel; subtests do not take -test.run patterns with /; benchmarks: no b.Run (sub-benchmarks), no -benchmem/ReportAllocs, -bench matches a substring (not a regexp), results print when the module's run ends.
+
+## Write sets
+
+the summary passes add ~50% to honk check of the compiler (1.04 s → 1.58 s; a worklist was slower); no HONK_REDUNDANT listing of the clones they free.
+
+## min/max
+
+not constant expressions (Go's min of constants is one), so not usable in a top-level `let`.
+
+## Borrow values (Phase 2)
+
+a dynamic call (function value, interface) borrows every borrowed argument and the function value (false refusals; `make(s)(0)` cannot be let-bound); no `&func` result in a function literal (method values' synthesized ones only forward), no `&mut func`; a dynamic `&func` call's slot is sized for the program's largest borrowing closure (stack cost); a call passing a holder mut makes it hold what every other argument borrows (a superset of what the callee may store); `m.get(k)` of a copy type V copies, so it cannot be returned as a `&V`.
+
+## Holders in containers (item 3)
+
+rc/weak, chans, kept closures and interfaces still refuse them; a map whose absent value would hold a &T (not a &string) has no get/getMut/getClone/del/entry (range over it); only read `&string` borrow keys; no way to reserve a `[]&T`'s capacity (make refuses zero borrows), so FieldsRef grows by appending; wordcount1M 31 ms vs Go 29 / Rust 28, wordcopy1M 72 vs 43 / 39.
+
+## Interface arguments holding borrows (item 5)
+
+no interface variables, fields, containers or results holding borrows (the user's scope); a call through a function value counts as keeping; an interface method call keeps when any method of that name and parameters does, and a generic type's method always counts as keeping.
+
+## Mutation testing (S2)
+
+own.hk's "this closure borrows" refusal (a kept closure escapeLit misses, seen only on the retry without speculation) has no test reaching it; scripts/ownmutate.py is not in nightly.sh.
+
+## fmt
+
+no %p, %[n].
+
+## `&string` views
+
+a returned `[]&T` is judged by what it holds so far, so an early `return parts` of the still-empty slice is refused as a local escaping (std's SplitNRef returns once, at the end); `clone(p)` and `string(p)` of a `&string` are refused (`str(p)` copies); `&T` of other copy types is not read by operators (`==`, `+` on a `&i64`).
+
+## Build cache
+
+no-op detection is off for programs that import embed (embed paths are not tracked); entries age from when they were written (no os.Chtimes); macOS links one module (no units, so no cache); check and generate are single-threaded (an edit still costs ~2.5 s of front end on the compiler).
+
+## CPU profiler
+
+Linux only; process-wide ITIMER_PROF (a SIGPROF on a thread blocked in epoll_wait/poll/nanosleep returns EINTR, which the runtime does not retry); frames without DWARF (libc, runtime helpers) are left out, their time is the caller's; no pprof protobuf output.
+
+## utf16
+
+surrogate halves are u16 (a Honk rune is never a surrogate).
+
+## std gaps filled 2026-12-22
+
+(examples/std_gaps, std/path/filepath's tests: expected values generated by Go): path/filepath's Separator and ListSeparator are functions (no per-OS constants); Windows Abs is lexical (Getwd + Join; Go asks GetFullPathName); strings.Replacer's empty old matches between runes (Go's between bytes, which would split a rune) and has only Go's generic algorithm (no byte tables); io.Pipe copies each Write into a channel; container/heap is Go's `any` interface (no generic heap); exec's Process.Signal on Windows can only Kill; math's Gamma/Lgamma are within 1e-14 of Go hosted (libm under them).
