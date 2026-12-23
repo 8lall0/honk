@@ -1678,7 +1678,11 @@ with the suite and scripts/verify.sh green:
   - Lemmas: `link_writes`, `link_srcs`, `dyn_covered` (and `pathSub_covered`,
     `prefix_or_dropLast`); no Verify.lean event or VerifySound change: the
     parser skips `callsrc` for checkFn and reads `srcs`/`extern` as facts.
-  - Tests: proof/tests/verify/*_link_*.ir (8); verify.sh drops a write-set
+  - The caller's word checked too: a result bound right after its call
+    (`let`/`hold`/`borrow` lines) must lock every place its `callsrc`
+    declares (`locksMatch`), so `callsrc` is what the caller locks, not
+    only what it says (bad_link_lock.ir).
+  - Tests: proof/tests/verify/*_link_*.ir (10); verify.sh drops a write-set
     path or a source at every call site (HONK_VERIFY_MUTATE=writes|srcs,
     debug only): the compiler is refused (1168 and 43 functions).
 - S5: the runtime modeled (TLA+ for the scheduler), fewer hand-written IR

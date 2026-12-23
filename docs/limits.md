@@ -138,4 +138,4 @@ surrogate halves are u16 (a Honk rune is never a surrogate).
 
 ## Linking calls (S4)
 
-The whole-program composition (each call running its callee) is argued in proof/README, not mechanized: VerifyLink.lean proves that a linked call gives the caller the contract it assumed, and checkFn_sound each function given its contracts. A caller's `borrow`/`holds` events after a call are taken from the same srcArgs list as its `callsrc`, but honkverify does not check that they match (the IR writer's word). Externs (std natives, C functions) are trusted, as before.
+The whole-program composition (each call running its callee) is argued in proof/README, not mechanized: VerifyLink.lean proves that a linked call gives the caller the contract it assumed, and checkFn_sound each function given its contracts. A result bound right after its call must lock what its `callsrc` declares (`locksMatch`); a result returned (`retborrow`), passed on as an argument or dropped takes no lock there and is judged where it is used, so `callsrc` is matched only for the bound shape. Externs (std natives, C functions) are trusted, as before.

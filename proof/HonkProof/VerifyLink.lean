@@ -157,22 +157,37 @@ structure Site where
   srcs : Option (List (String × Path)) := none
   /-- the arguments it lends (read or mut borrows), by index -/
   lent : List String := []
+  /-- each lent argument's place: index, symbol, path -/
+  places : List (String × String × Path) := []
+  /-- the locks taken right after the call (`borrow`/`hold` of a binding of
+  its result): source symbol and path -/
+  locks : List (String × Path) := []
 
-/-- the call sites of an IR file's lines, innermost call owning each line -/
+/-- the call sites of an IR file's lines, innermost call owning each line;
+a call's site stays open after its block while the lines binding its
+result follow (`let`, `assign`, `hnew`, `borrow`, `hold`) -/
 partial def sitesOf (ls : List (List String)) : List Site := Id.run do
   let mut out : List Site := []
   let mut header := ""
   let mut pending : Option Site := none
   let mut stack : List (Option Site) := []
+  let mut last : Option Site := none
   for l0 in ls do
     let l := noPos l0
+    -- the closed call's binding lines; any other line ends them
+    match last, l with
+    | some s, ["borrow", _, src, p] => last := some { s with locks := (src, parsePath p) :: s.locks }; continue
+    | some s, ["hold", _, src, p] => last := some { s with locks := (src, parsePath p) :: s.locks }; continue
+    | some _, ("let" :: _) | some _, ("assign" :: _) | some _, ("hnew" :: _) => continue
+    | some s, _ => out := s :: out; last := none
+    | none, _ => pure ()
     match l with
     | "fn" :: _ :: h => header := " ".intercalate h; stack := []
     | ["call", callee] => pending := some { caller := header, callee, pos := posOf l0 }
     | ["{"] => stack := pending :: stack; pending := none
     | ["}"] =>
       match stack with
-      | some s :: rest => out := s :: out; stack := rest
+      | some s :: rest => last := some s; stack := rest
       | _ :: rest => stack := rest
       | [] => pure ()
     | _ =>
@@ -184,12 +199,37 @@ partial def sitesOf (ls : List (List String)) : List Site := Id.run do
           | none :: r => none :: go r
         go st
       match l with
-      | "argw" :: _ :: _ :: i :: _ :: ws =>
-        stack := add (fun s => { s with argws := (i, ws.map parsePath) :: s.argws, lent := i :: s.lent }) stack
-      | ["arg", _, _, _, i, _] => stack := add (fun s => { s with lent := i :: s.lent }) stack
+      | "argw" :: s :: p :: i :: _ :: ws =>
+        let f := fun (st : Site) => { st with argws := (i, ws.map parsePath) :: st.argws, lent := i :: st.lent, places := (i, s, parsePath p) :: st.places }
+        stack := add f stack
+      | ["arg", _, s, p, i, _] => stack := add (fun st => { st with lent := i :: st.lent, places := (i, s, parsePath p) :: st.places }) stack
       | "callsrc" :: ss => stack := add (fun s => { s with srcs := some (ss.map parseSrcIdx) }) stack
       | _ => pure ()
+  if let some s := last then out := s :: out
   return out.reverse
+
+/-- lock path l covers place x: l is a prefix of it, or l is somewhere
+inside (`.?`) a prefix of it -/
+def lockCovers (l x : Path) : Bool :=
+  l.isPrefixOf x || (l.getLast? == some .inside && l.dropLast.isPrefixOf x)
+
+/-- the locks bound right after a call cover every place its `callsrc`
+declares (argument i's place plus the path; through a `&` field lent to a
+`&T` parameter, what it points to): `callsrc` is what the caller locks, not
+only what it says. A result not bound (returned, passed on, dropped) takes
+no lock here: its uses are judged where they are. -/
+def locksMatch (st : Site) : List String :=
+  match st.srcs with
+  | none => []
+  | some cs =>
+    if st.locks.isEmpty then [] else
+    cs.filterMap fun (i, q) =>
+      match st.places.find? (·.1 == i) with
+      | none => none
+      | some (_, s, p) =>
+        if st.locks.any (fun (s', l) => s' == s && (lockCovers l (p ++ q) || lockCovers l (p ++ [.fld "&"] ++ q)))
+        then none
+        else some s!"{st.pos}: the call's result is bound without locking argument {i} ({s}), which callsrc says it borrows"
 
 /-- the callee's write set for parameter idx: its param line's (`none`:
 the whole of it, unknown) -/
@@ -233,6 +273,6 @@ def checkLinks (ls : List (List String)) (fns : List Fn) (facts : Facts) : List 
       else if st.callee.startsWith "i" then
         (facts.impls.filter (·.1 == st.callee)).flatMap fun (_, fid) => linkTo fns facts st fid
       else linkTo fns facts st st.callee
-    errs.map (st.caller, ·)
+    (errs ++ locksMatch st).map (st.caller, ·)
 
 end Honk.Verify

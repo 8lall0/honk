@@ -278,7 +278,10 @@ the IR writer's view of who is called and how:
   what the caller locks, from the same list its locks are taken from
   (`srcArgs`); each function writes its own sources once (`srcs fid
   idx=path ...`), against which its `retborrow`s are checked (`retOk`).
-  `srcsLinked`: each callee source is inside one the caller locked.
+  `srcsLinked`: each callee source is inside one the caller locked. And
+  `callsrc` is checked against the locks themselves: a result bound right
+  after its call must lock every place `callsrc` names (`locksMatch`);
+  a result returned, passed on or dropped is judged where it is used.
   **`link_srcs`**: whatever the callee may return (`inSrc`, `retOk`'s rule
   by parameter index, the `&` case included), the caller locked.
 - **Dynamic calls.** An interface method call is linked to every
