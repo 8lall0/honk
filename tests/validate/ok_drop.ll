@@ -22,11 +22,11 @@ loop:
   br i1 %c, label %loop, label %exit
 exit:
   %l = load i1, ptr %f
-  br i1 %l, label %drop, label %dropped
-drop:
+  br i1 %l, label %drop.1, label %dropped.1
+drop.1:
   call void @honk_str_free(ptr %a)
   store i1 false, ptr %f
-  br label %dropped
-dropped:
+  br label %dropped.1
+dropped.1:
   ret void
 }

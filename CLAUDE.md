@@ -82,7 +82,7 @@ a line here, the spec in step.
   **Freestanding programs** (`-os none`, arm64).
 - **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 done (check/gvalidate.hk judges bounds, drops and borrowed results in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds require honkverify:
   $HONK_VERIFIER, PATH, beside honk, $HONKROOT; HONK_VERIFY=0 off, outside the claim; calls linked to
-  callees, VerifyLink.lean); next: the absolute memory safety plan (decisions.md heading; A1 flowsweep done, A2 honkverify required: scripts/install-verifier.sh from seed/honkverify + vendor/ submodules, scripts/seed-verifier.sh after proof/ changes; next A3);
+  callees, VerifyLink.lean); next: the absolute memory safety plan (decisions.md heading; A1 flowsweep done, A2 honkverify required: scripts/install-verifier.sh from seed/honkverify + vendor/ submodules, scripts/seed-verifier.sh after proof/ changes; A2b racesweep + -sanitize thread (OS threads; pools A6); next A3);
   **honk check -verify** judges every function.
 
 ## Code map

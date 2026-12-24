@@ -6,7 +6,10 @@
 // switch hooks (honk_san_*, empty otherwise) bodies that tell ASan the
 // stack changes (__sanitizer_start/finish_switch_fiber), so goroutines'
 // own stacks do not confuse it. -sanitize fuzzer adds libFuzzer's
-// coverage (honk test -fuzz).
+// coverage (honk test -fuzz). -sanitize thread compiles with
+// ThreadSanitizer: every function, the runtime's too, marked
+// sanitize_thread, so its atomics give TSan the order between threads;
+// the hooks stay empty (goroutines sharing a worker are one thread to it).
 //
 // std/testing's F.Fuzz drives a target through two natives:
 // testing.fuzz_drive(own f func()) runs libFuzzer's driver
@@ -100,7 +103,7 @@ define private void @honk_san_back() noinline {
   ret void
 }
 
-define private void @honk_san_leave_g() noinline {
+define private void @honk_san_leave_g(ptr %g) noinline {
   %b = load ptr, ptr @honk_san_wbot
   %z = load i64, ptr @honk_san_wsize
   call void @__sanitizer_start_switch_fiber(ptr null, ptr %b, i64 %z)
@@ -109,6 +112,10 @@ define private void @honk_san_leave_g() noinline {
 
 define private void @honk_san_resume_g() noinline {
   call void @__sanitizer_finish_switch_fiber(ptr null, ptr @honk_san_wbot, ptr @honk_san_wsize)
+  ret void
+}
+
+define private void @honk_san_free_g(ptr %g) noinline {
   ret void
 }
 
@@ -126,10 +133,114 @@ define ptr @__asan_default_options() {
 }
 `
 
+// tsanHooks: each goroutine is a TSan fiber (made when it first runs, in
+// its record's field 31, destroyed when it finishes); a worker's own fiber
+// is thread-local, taken when it enters a goroutine, or made when the
+// thread's own fiber runs a goroutine (main) that leaves. A switch is a
+// release then an acquire on the goroutine's record around a no-sync
+// switch (a syncing switch into a new fiber crashes TSan, LLVM 23), so a
+// worker and the goroutine it runs are ordered: shortcut: goroutines
+// taking turns on one worker are ordered too (through the worker), so
+// races between them are missed, only those across threads found; upgrade
+// by annotating the runtime's handoffs instead.
+let tsanHooks = `
+@honk_tsan_wf = internal thread_local global ptr null
+declare ptr @__tsan_get_current_fiber()
+declare ptr @__tsan_create_fiber(i32)
+declare void @__tsan_destroy_fiber(ptr)
+declare void @__tsan_switch_to_fiber(ptr, i32)
+declare void @__tsan_release(ptr)
+declare void @__tsan_acquire(ptr)
+
+define private void @honk_san_enter_g(ptr %g) noinline {
+entry:
+  %cur = call ptr @__tsan_get_current_fiber()
+  store ptr %cur, ptr @honk_tsan_wf
+  %fp = getelementptr %gr, ptr %g, i32 0, i32 31
+  %f = load ptr, ptr %fp
+  %none = icmp eq ptr %f, null
+  br i1 %none, label %make, label %go
+make:
+  %nf = call ptr @__tsan_create_fiber(i32 0)
+  store ptr %nf, ptr %fp
+  br label %go
+go:
+  %to = load ptr, ptr %fp
+  call void @__tsan_release(ptr %g)
+  call void @__tsan_switch_to_fiber(ptr %to, i32 1)
+  call void @__tsan_acquire(ptr %g)
+  ret void
+}
+
+define private void @honk_san_leave_g(ptr %g) noinline {
+entry:
+  %wf = load ptr, ptr @honk_tsan_wf
+  %none = icmp eq ptr %wf, null
+  br i1 %none, label %own, label %go
+own:
+  %cur = call ptr @__tsan_get_current_fiber()
+  %fp = getelementptr %gr, ptr %g, i32 0, i32 31
+  store ptr %cur, ptr %fp
+  %nw = call ptr @__tsan_create_fiber(i32 0)
+  store ptr %nw, ptr @honk_tsan_wf
+  br label %go
+go:
+  %to = load ptr, ptr @honk_tsan_wf
+  call void @__tsan_release(ptr %g)
+  call void @__tsan_switch_to_fiber(ptr %to, i32 1)
+  call void @__tsan_acquire(ptr %g)
+  ret void
+}
+
+define private void @honk_san_free_g(ptr %g) noinline {
+entry:
+  %fp = getelementptr %gr, ptr %g, i32 0, i32 31
+  %f = load ptr, ptr %fp
+  %has = icmp ne ptr %f, null
+  br i1 %has, label %free, label %done
+free:
+  call void @__tsan_destroy_fiber(ptr %f)
+  store ptr null, ptr %fp
+  br label %done
+done:
+  ret void
+}
+
+define private void @honk_san_back() noinline {
+  ret void
+}
+
+define private void @honk_san_resume_g() noinline {
+  ret void
+}
+`
+
 // SanitizeIR prepares a module for a sanitizer build: every function is
 // marked sanitize_address, and the hooks (honk_san_*, empty) get their
-// bodies.
-func SanitizeIR(ir string) string {
+// bodies; for thread (ThreadSanitizer) sanitize_thread and tsanHooks.
+func SanitizeIR(ir string, thread bool) string {
+    if thread {
+        let mut hooked = false
+        let mut kept []string
+        let mut skipping = false
+        for line in strings.Split(ir, "\n") {
+            if skipping {
+                skipping = line != "}"
+                continue
+            }
+            if strings.HasPrefix(line, "define private void @honk_san_") && !strings.HasPrefix(line, "define private void @honk_san_main_end") {
+                skipping = true
+                hooked = true
+                continue
+            }
+            append(mut kept, line)
+        }
+        let mut out = markFuncs(strings.Join(kept, "\n"), " sanitize_thread")
+        if hooked {
+            out += tsanHooks
+        }
+        return out
+    }
     let mut out = ""
     let mut skipping = false
     let mut hooked = false
@@ -165,6 +276,25 @@ func SanitizeIR(ir string) string {
         out += sanHooks
     } else {
         out += sanHooks[strings.Index(sanHooks, "; ASan's defaults"):len(sanHooks)]
+    }
+    return out
+}
+
+// markFuncs adds attr to every function defined in ir.
+func markFuncs(ir string, attr string) string {
+    let mut out = ""
+    for line in strings.Split(ir, "\n") {
+        if strings.HasPrefix(line, "define ") && strings.HasSuffix(line, " {") {
+            let head = line[0:len(line) - 2]
+            let at = strings.Index(head, " !dbg ")
+            if at >= 0 {
+                out += head[0:at] + attr + head[at:len(head)] + " {\n"
+            } else {
+                out += head + attr + " {\n"
+            }
+        } else {
+            out += line + "\n"
+        }
     }
     return out
 }

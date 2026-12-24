@@ -1367,7 +1367,10 @@ func (v vFn) drops() []string {
             k, _ = slots.get(a)
             let b = v.ins[i].blk
             let ps = v.pred[b]
-            if len(ps) == 1 && v.cond[ps[0]] != "" && v.tdest[ps[0]] == b && v.fdest[ps[0]] != b && loadOf.has(v.cond[ps[0]]) {
+            // a flag guards only Gen's own drop blocks (dropVar's drop.N): a
+            // drop of a temporary inside the user's `if b { ... }` is not
+            // guarded by b
+            if strings.HasPrefix(v.labels[b], "drop.") && len(ps) == 1 && v.cond[ps[0]] != "" && v.tdest[ps[0]] == b && v.fdest[ps[0]] != b && loadOf.has(v.cond[ps[0]]) {
                 let f, _ = loadOf.get(v.cond[ps[0]])
                 if flagOf[k] == "" {
                     flagOf[k] = clone(f)
@@ -1390,6 +1393,9 @@ func (v vFn) drops() []string {
     }
     for i in 0..len(v.ins) {
         let t = v.ins[i].text
+        if on[i] >= 0 && v.shellFree(i, flagOf[on[i]]) {
+            on[i] = -1 // the shell of a value moved out: not a drop of the slot
+        }
         if on[i] >= 0 {
             act[i] = 1
         } else if strings.HasPrefix(t, "store i1 true, ptr ") || strings.HasPrefix(t, "store i1 false, ptr ") {
@@ -1537,11 +1543,46 @@ func (v vFn) dropStep(b i64, in []i64, act []i64, on []i64, errs mut []string, r
     }
     for k in 0..len(st) {
         if report && st[k] & 4 != 0 {
-            append(mut errs, sp("a drop flag left set over a dropped value: block %s", v.labels[b]))
+            append(mut errs, sp("a drop flag left set over a dropped value: block %s, slot %s", v.labels[b], v.slotName(k, on)))
             break
         }
     }
     return st
+}
+
+// shellFree reports whether instruction i, honk_sys_free(ptr %x) of a
+// buffer loaded from a slot, frees the shell of a value moved out of it
+// (a box unboxed): the slot's flag f is cleared between the load (which
+// dominates the free) and the free, in Gen's straight-line order (a null
+// check may branch around the copy out). The move is the flag's clear.
+func (v vFn) shellFree(i i64, f string) bool {
+    let t = v.ins[i].text
+    if f == "" || !strings.HasPrefix(t, "call void @honk_sys_free(ptr %") {
+        return false
+    }
+    let x = t[len("call void @honk_sys_free(ptr "):len(t) - 1]
+    let mut cleared = false
+    let mut j = i - 1
+    for j >= 0 {
+        if v.ins[j].def == x {
+            return cleared
+        }
+        if v.ins[j].text == "store i1 false, ptr " + f {
+            cleared = true
+        }
+        j--
+    }
+    return false
+}
+
+// slotName is the alloca of slot k (the first instruction on it).
+func (v vFn) slotName(k i64, on []i64) string {
+    for i in 0..len(on) {
+        if on[i] == k {
+            return vShow(v.ins[i])
+        }
+    }
+    return "?"
 }
 
 // vDropped is the slot a drop instruction drops, or "".

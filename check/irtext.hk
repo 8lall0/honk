@@ -2740,8 +2740,9 @@ func schedIR() string {
 ; frames for stack traces, function, environment, sleep deadline, running
 ; without blocking since (0: blocked), started at, warned by the watchdog,
 ; and where it waits (for a deadlock report): the operation, the position;
-; ... and its index in @honk_gs (field 28)
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str, i64, [8 x i64], i64 }
+; ... and its index in @honk_gs (field 28); its ThreadSanitizer fiber (field
+; 31, -sanitize thread only)
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str, i64, [8 x i64], i64, ptr }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call, threads spinning for work, goroutines
 ; waiting in workers' next slots, its lock (guarding all of these, its
@@ -4148,6 +4149,7 @@ enter:
   switch i64 %st, label %release [ i64 2, label %finished  i64 3, label %again  i64 5, label %parkrel ]
 finished:
   ; the stack back to this worker's cache now, the record later
+  call void @honk_san_free_g(ptr %ge)
   call void @honk_coro_free(ptr %ge)
   %deadp = getelementptr %wk, ptr %w, i32 0, i32 6
   %old = load ptr, ptr %deadp
@@ -4191,15 +4193,19 @@ define private void @honk_to_sched_raw(ptr %g) noinline {
   %gcp = getelementptr %gr, ptr %g, i32 0, i32 7
   %wcp = getelementptr %wk, ptr %w, i32 0, i32 1
   %to = load ptr, ptr %wcp
-  call void @honk_san_leave_g()
+  call void @honk_san_leave_g(ptr %g)
   call void @honk_ctx_switch(ptr %gcp, ptr %to)
   call void @honk_san_resume_g()
   ret void
 }
 
 ; sanitizer hooks around the stack switches: nothing here (inlined away);
-; check.SanitizeIR gives them bodies telling ASan the stacks change
+; check.SanitizeIR gives them bodies telling ASan or TSan the stacks change
 define private void @honk_san_enter_g(ptr %g) alwaysinline {
+  ret void
+}
+
+define private void @honk_san_free_g(ptr %g) alwaysinline {
   ret void
 }
 
@@ -4207,7 +4213,7 @@ define private void @honk_san_back() alwaysinline {
   ret void
 }
 
-define private void @honk_san_leave_g() alwaysinline {
+define private void @honk_san_leave_g(ptr %g) alwaysinline {
   ret void
 }
 
@@ -5468,6 +5474,7 @@ switch:
   %st = load i64, ptr %stp
   switch i64 %st, label %release [ i64 2, label %finished  i64 3, label %again  i64 5, label %parkrel ]
 finished:
+  call void @honk_san_free_g(ptr %g)
   call void @honk_coro_free(ptr %g)
   %deadp = getelementptr %wk, ptr %w, i32 0, i32 6
   %old = load ptr, ptr %deadp

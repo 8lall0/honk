@@ -1817,7 +1817,7 @@ The data is part of the executable as static strings, so it costs nothing at run
 
 ### Testing
 
-`honk test [-run text] [-v] [-sanitize address] [dir... | dir/...]` runs a module's tests, as `go test` does, in the module's directory. Tests live in `_test.hk` files of the module itself, so they can use its private names; every other command except `honk check` leaves those files out.
+`honk test [-run text] [-v] [-sanitize address|thread] [dir... | dir/...]` runs a module's tests, as `go test` does, in the module's directory. Tests live in `_test.hk` files of the module itself, so they can use its private names; every other command except `honk check` leaves those files out.
 
 ```
 // wordcount_test.hk
@@ -1845,7 +1845,7 @@ func TestParse(t mut testing.T) error {   // fails if it returns an error
 - A panic ends the module's run, naming the test that was running.
 - In the compiler's tree, `honk test std/x` tests a standard library module itself, as `go test net/http` does: its `_test.hk` files see its private names, and the program uses that tree's `std/`.
 - **Fuzz tests** (as Go's): `func FuzzXxx(f mut testing.F)` adds seed inputs with `f.Add(data []u8)` and gives `f.Fuzz` a target, `func(t mut testing.T, data []u8)`, that must not fail or panic on any input. `honk test` runs the target on the seeds and on each file of `testdata/fuzz/FuzzXxx` (raw bytes, one input per file: Go's files have a header, Honk's do not). `honk test -fuzz FuzzXxx [-fuzztime 30s] dir` (Linux) builds the module with AddressSanitizer and libFuzzer's coverage and runs the target on generated inputs (its corpus in `~/.cache/honk/fuzz`) until the time is up or an input makes it fail, panic, leak, or touch memory it must not; libFuzzer then saves that input in `testdata/fuzz/FuzzXxx`, so `honk test` runs it from then on.
-- `-sanitize address` (also on `build` and `run`; Linux) builds with AddressSanitizer, which reports a use after free, an overflow or a double free in trusted code (natives, FFI, `asm`, the runtime), and leaks when `main` returns normally (`os.Exit` and panics run no drops, by design). Safe Honk code cannot cause these: the sanitizer checks the parts the compiler trusts. It costs nothing in normal builds.
+- `-sanitize address` (also on `build` and `run`; Linux) builds with AddressSanitizer, which reports a use after free, an overflow or a double free in trusted code (natives, FFI, `asm`, the runtime), and leaks when `main` returns normally (`os.Exit` and panics run no drops, by design). Safe Honk code cannot cause these: the sanitizer checks the parts the compiler trusts. It costs nothing in normal builds. `-sanitize thread` builds with ThreadSanitizer instead, which reports two threads touching one location at once with one writing: safe Honk cannot do that either, and the race sweep (`scripts/racesweep.py`) uses it to check that what the checker accepts does not race; goroutines on pools are not checked yet (OS threads are).
 
 ## Grammar sketch
 

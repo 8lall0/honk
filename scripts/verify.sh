@@ -12,6 +12,11 @@
 #     is refused, an accepted program runs clean under ASan; with -lean it
 #     lists what the Lean verifier does not refuse by itself (absolute
 #     memory safety plan A1; the list A3 empties);
+#   - scripts/racesweep.py: every way a value reaches another thread x
+#     every borrowing source x six value types, the source overwritten
+#     while the thread reads: sharing is refused, an accepted program
+#     runs clean under ThreadSanitizer (-sanitize thread), a planted race
+#     is caught; -lean lists what Lean does not refuse by itself (A2b);
 #   - scripts/callmatrix.py: two borrows in one call (checked indexes
 #     too): both checkers give the oracle's verdict, and the accepted
 #     ones run under ASan (equal checked indexes must panic);
@@ -148,6 +153,8 @@ tail -2 "$W/matrix.out"
 HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/callmatrix.py "$HONK" "$W/calls" > "$W/calls.out" || fail=1
 HONKROOT=$ROOT python3 scripts/flowsweep.py -lean "$V" "$HONK" "$W/flow" > "$W/flow.out" || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
 grep "^flowsweep" "$W/flow.out"
+HONKROOT=$ROOT python3 scripts/racesweep.py -lean "$V" "$HONK" "$W/race" > "$W/race.out" || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }
+grep "^racesweep" "$W/race.out"
 tail -1 "$W/calls.out"
 # random ownership programs: both checkers, and ASan on some both accept
 SEED=${VERIFY_SEED:-$(date +%j)}

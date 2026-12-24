@@ -13,7 +13,7 @@ import "strconv"
 import "strings"
 import "time"
 
-let helpTest = `Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address] [-cpuprofile file] [-cc clang] [dir... | dir/...]
+let helpTest = `Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address|thread] [-cpuprofile file] [-cc clang] [dir... | dir/...]
        honk test -fuzz FuzzXxx [-fuzztime d] [dir]
 
 Test builds the module in each dir (default: the current directory) with
@@ -87,7 +87,7 @@ Flags:
     -benchtime d   how long each benchmark runs (default 1s), or Nx: exactly
                    N iterations
     -count n       run each benchmark n times
-    -sanitize m    address: build with AddressSanitizer (Linux)
+    -sanitize m    address or thread: build with AddressSanitizer or ThreadSanitizer (Linux)
     -cpuprofile f  write a CPU profile of the tests to f, folded stacks to
                    f.folded (one directory; Linux; see honk help run)
     -fuzz name     fuzz the fuzz test named name (one directory)
@@ -104,7 +104,7 @@ func testCmd(args []string) i64 {
     fs.String("run", "", "run only the tests whose names contain this text")
     fs.Bool("v", false, "report every test")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
-    fs.String("sanitize", "", "address: build with AddressSanitizer (Linux)")
+    fs.String("sanitize", "", "address or thread: build with AddressSanitizer or ThreadSanitizer (Linux)")
     fs.String("fuzz", "", "fuzz this fuzz test (one directory)")
     fs.Duration("fuzztime", time.Duration(0), "how long to fuzz (default: until stopped)")
     fs.String("cpuprofile", "", "write a CPU profile of the tests to this file (one directory; Linux)")

@@ -1843,6 +1843,45 @@ value sent or spawned.
   on the compiler's IR, 0.83 s against 0.74 s there (2x slower without
   mimalloc). verify.sh checks both. honkdev.sh fromseed installs it when
   missing.
+- A2b (done): data races, a net. `-sanitize thread` (build, run, test):
+  every function, the runtime's too, marked sanitize_thread, so its
+  atomics order threads for TSan; each pool goroutine a TSan fiber (in its
+  record's new field 31, made when it first runs, destroyed when it
+  finishes), switched by no-sync switches between a release and an
+  acquire on the record (a syncing switch into a new fiber crashes TSan,
+  clang 23); a worker's fiber thread-local. User's call (option 3): the
+  sweep on OS threads now, pools under TSan with A6, because the runtime
+  hands its locks across stack switches (taken by a goroutine, released by
+  its worker: "unlock of an unlocked mutex" to TSan) and some programs
+  with pools still crash TSan when a new goroutine starts.
+  scripts/racesweep.py crosses 6 ways a value reaches a thread.Spawn
+  thread (read argument, own argument, a captured variable, a send, a
+  []&T or map[string]&T holder captured) with 10 sources (flowsweep's
+  and the place itself) and 6 value types, the main thread overwriting
+  the source while the thread reads: 333 programs, 279 refused, 54
+  accepted (moves, string copies, the rc control group) clean under TSan;
+  a planted race (a refusal silenced, the verifier off) must be reported.
+  -lean: 46 refusals Lean does not make by itself, every borrowed
+  argument of thread.Spawn (A3's thread-boundary events). Run by
+  verify.sh.
+  - Two S6 faults its gate found (no backend bug): the unit cache's stamp
+    said "validated" without naming the validator, so units cached under
+    stage 1 were never judged by stages 2 and 3 (found when the sanitizer
+    builds pushed them out: 8 tests failed on std.time.parse); a cached
+    unit now has a .v marker naming the compiler that judged it, and one
+    judged by another is judged again, not compiled again (about 1 s on
+    the compiler's first warm build after a rebuild). And the drop rule
+    took a user's bool as a drop flag: a temporary dropped inside `if b
+    { ... }` (a `_` string result) made b its flag, and every `b = true`
+    then "set the flag over a dropped value"; a flag now guards only
+    Gen's own drop.N blocks (dropVar), tests/validate ok_drop_guard, and
+    the drop tests use Gen's labels. And unboxing (a box's pointer
+    loaded, its flag cleared: the move, the contents copied out, the
+    shell freed) counted the shell's free as a drop of the moved-out
+    slot (examples/boxes, backend_gaps): a honk_sys_free of a buffer
+    loaded from a slot whose flag is cleared between the load and the
+    free is the move's, not a drop (tests/validate ok_drop_unbox,
+    bad_drop_shell).
 
 ## Local borrows
 

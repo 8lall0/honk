@@ -9,10 +9,10 @@ start:
   store %str %s, ptr %a
   store i1 true, ptr %f
   %l = load i1, ptr %f
-  br i1 %l, label %drop, label %dropped
-drop:
+  br i1 %l, label %drop.1, label %dropped.1
+drop.1:
   call void @"drop.T"(ptr %a)
-  br label %dropped
-dropped:
+  br label %dropped.1
+dropped.1:
   ret void
 }

@@ -401,7 +401,7 @@ func build(args []string) i64 {
     fs.String("cpu", "", "the processor to compile for (clang's -march: x86-64-v3, armv8.2-a, native...; default: the architecture's baseline)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
-    fs.String("sanitize", "", "address: build with AddressSanitizer (Linux; for testing, not for shipping)")
+    fs.String("sanitize", "", "address or thread: build with AddressSanitizer or ThreadSanitizer (Linux; for testing, not for shipping)")
     let pe = parseFlags("build", mut fs, args)
     if pe >= 0 {
         return pe
@@ -537,7 +537,8 @@ func optLevel(debug bool, noopt bool) string {
     return "-O2"
 }
 
-// san is a sanitizer build: "address" (AddressSanitizer) or "fuzzer"
+// san is a sanitizer build: "address" (AddressSanitizer), "thread"
+// (ThreadSanitizer) or "fuzzer"
 // (ASan and libFuzzer's coverage, for honk test -fuzz), on Linux; one
 // module (no parallel units: build speed is not the point).
 func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units i64, san string) i64 {
@@ -548,8 +549,8 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     if cc == "" {
         cc = defaultClang()
     }
-    if san != "" && san != "address" && san != "fuzzer" {
-        eprintln(fmt.Sprintf("honk build: unknown -sanitize %v (address)", san))
+    if san != "" && san != "address" && san != "thread" && san != "fuzzer" {
+        eprintln(fmt.Sprintf("honk build: unknown -sanitize %v (address or thread)", san))
         return 2
     }
     if san != "" && goos != "linux" {
@@ -591,8 +592,11 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     }
     let mut sanIR = ""
     if san != "" {
-        sanIR = check.SanitizeIR(ir)
+        sanIR = check.SanitizeIR(ir, san == "thread")
         let mut fl = "-fsanitize=address"
+        if san == "thread" {
+            fl = "-fsanitize=thread"
+        }
         if san == "fuzzer" {
             fl = "-fsanitize=fuzzer-no-link,address"
             let rt, rerr = exec.Command(cc, "-print-runtime-dir").Output()
@@ -661,8 +665,8 @@ func compileUnits(todo chan i64, results chan bool, cc own string, target own []
     for i in todo {
         if judge {
             // translation validation of the unit, before clang: the
-            // workers judge the units in parallel; hits were judged when
-            // compiled (the stamp says so)
+            // workers judge the units in parallel; a hit was judged by
+            // this compiler (its .v marker), or is judged again first
             let data, rerr = os.ReadFile(lls[i])
             let text, _ = string(data)
             if rerr != error.No || !validated(text) {
@@ -719,12 +723,20 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
     // taken from the cache: ~/.cache/honk/build/units/<sha256>.o
     let mut ucache = ""
     let mut stamp = ""
+    let mut judge = "" // the validator a hit must have been judged by (its .v marker)
     let cache = buildCache()
     if cache != "" && os.MkdirAll(cache + "/units") == error.No {
         ucache = cache + "/units"
         stamp = ccStamp(cc, target)
         if validating() {
-            stamp += " validated" // a hit then was judged when compiled
+            stamp += " validated"
+            // this compiler: a hit judged by another (an older validator)
+            // is judged again, not compiled again
+            let exe, eerr = os.Executable()
+            judge = ccStamp(exe, []string{})
+            if eerr != error.No {
+                judge = "?"
+            }
         }
     }
     let mut objs []string
@@ -745,6 +757,16 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
             let data, rerr = os.ReadFile(p)
             if rerr == error.No && os.WriteFile(obj, data) == error.No {
                 hit = true
+                if judge != "" {
+                    let mark, merr = os.ReadFile(p + ".v")
+                    let by, _ = string(mark)
+                    if merr != error.No || by != judge {
+                        if !validated(parts[i]) {
+                            return 1
+                        }
+                        let _ = os.WriteFile(p + ".v", []u8(judge))
+                    }
+                }
             } else {
                 put = p
             }
@@ -791,6 +813,9 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         for i in 0..len(parts) {
             if cached[i] != "" {
                 keepUnit(objs[i], cached[i], out)
+                if judge != "" {
+                    let _ = os.WriteFile(cached[i] + ".v", []u8(judge)) // judged in its worker
+                }
                 kept = true
             }
         }
@@ -947,7 +972,7 @@ func run(args []string) i64 {
     fs.String("cpu", "", "the processor to compile for (clang's -march: x86-64-v3, armv8.2-a, native...; default: the architecture's baseline)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
-    fs.String("sanitize", "", "address: build with AddressSanitizer (Linux; for testing, not for shipping)")
+    fs.String("sanitize", "", "address or thread: build with AddressSanitizer or ThreadSanitizer (Linux; for testing, not for shipping)")
     fs.Duration("max-run", 10 * time.Second, "warn about goroutines running longer than this without blocking (0: off)")
     fs.String("cpuprofile", "", "write a CPU profile to this file (and folded stacks to file.folded; Linux)")
     let pe = parseFlags("run", mut fs, args)
