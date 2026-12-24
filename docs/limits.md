@@ -142,6 +142,10 @@ The whole-program composition (each call running its callee) is argued in proof/
 
 ## Runtime models (S5)
 
+- The runtime IR (about 14,600 lines) stays trusted: nothing in it moved
+  to checked Honk (implementation.md "Runtime IR"). A string capacity
+  builtin would let strings.Repeat move at the IR's speed (and help
+  Builder, Join and padding): not decided.
 - The TLA+ models (proof/tla) run with sequentially consistent atomics:
   the IR's Dekker pairs are seq_cst on both sides (park_rel's state 5 and
   dead, the walk's dead and state, a goroutine's end: the count and dead),

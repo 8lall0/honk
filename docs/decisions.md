@@ -1714,7 +1714,12 @@ with the suite and scripts/verify.sh green:
     so a goroutine could park after the shutdown walk passed it and main
     waited forever (it reads dead again after state 5, both seq_cst; the
     walk's state load seq_cst).
-  - Stage 3: pure IR behind std natives moved into checked Honk.
+  - Stage 3 (done 2026-12-24, user's call to keep Repeat native): the
+    runtime IR read group by group for pure code to move into checked
+    Honk. None moved: the groups need the value layouts, the ABI, atomics
+    or context switches. strings.Repeat in Honk was 3x slower, since a
+    Honk string cannot reserve capacity, so it stays. Each group's reason,
+    invariant and checks: implementation.md "Runtime IR".
 - S6: translation validation of the backend (check/gvalidate.hk: bounds
   checks dominate buffer accesses, drops once per path, returned borrows
   from parameters).

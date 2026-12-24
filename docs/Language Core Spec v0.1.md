@@ -1124,7 +1124,7 @@ func (f mut File) Close() error {
 
 **What it rests on.** The ownership checker (`check/own.hk`, `check/views.hk`) runs on every build. When the Lean verifier (honkverify) is installed, every build also judges its verdicts again, every function, with a checker written in Lean whose soundness is proven (`checkFn_sound`), and a function it refuses fails the build (it also links every call to its callee: the write sets and borrowed-result sources the caller assumes must cover what the callee's own check allows, through every implementation of an interface method); `honk check -verify` does the same and prints the trusted code the program calls. Trusted, not proven:
 - the backend: the LLVM IR the compiler writes means what was checked;
-- the hand-written runtime IR (allocator wrappers, scheduler, channels, `rc`), modeled in TLA+ (proof/tla: channels, park/wake, run queues, main hosting, the poller and timers as wakers, a pool's bound and fairness, the program's end);
+- the hand-written runtime IR (allocator wrappers, scheduler, channels, `rc`), modeled in TLA+ (proof/tla: channels, park/wake, run queues, main hosting, the poller and timers as wakers, a pool's bound and fairness, the program's end), each group with its invariant in `docs/implementation.md` ("Runtime IR");
 - the std natives and std asm, listed by name by `honk check -verify`; each native's safety argument is in `docs/natives.md`;
 - LLVM, libc and the operating system;
 - a program's own trusted modules, `asm` blocks and C functions (also listed): outside the claim, they must keep the contracts stated below.

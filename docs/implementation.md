@@ -42,6 +42,37 @@ borrows; most others are real conflicts with `g mut` methods).
 
 # Runtime, backend and std
 
+## Runtime IR
+
+(2026-12-24, memory safety plan S5 stage 3.) The runtime is about 14,600
+lines of hand-written LLVM IR, which neither own.hk nor the verifier checks:
+check/irtext.hk 9,082 lines and 352 functions; gnatives.hk 3,534 and 101;
+gnet.hk 1,647 and 53; gsignal.hk 306 and 12. It was read group by group to
+move what Honk can express into checked std. None of it moved:
+
+| Group (irtext.hk section) | Why it is IR | Invariant | Checked by |
+| --- | --- | --- | --- |
+| strings, slices, UTF-8, str_base, quoting | the `%str`/`%slice` layout; called by generated code (`for i, r in s`, `+`, `append`, `%q`) | every write lies below len ≤ cap; a static string (cap 0) is never written or freed | examples string_plus, strings_seq, str_rune_append, fmt_port; ASan suite runs |
+| strings.Repeat | one exact-size allocation | n ≥ 0 and len·n ≤ 2^31−1 are checked before the allocation | strings tests |
+| maps | the hash table layout behind `m.get/set/...` | entries are reached through the live table only; a borrow taken from `getMut` ends before the next resize (own.hk) | examples native_maps, map_*; fuzz.sh |
+| interfaces | method tables and type descriptors | a call goes through the descriptor stored with the value | examples interfaces |
+| errors | the `%err` value and its node chain (`errors.Is/As/From`, Unwrap, values) | every node is owned once: each clone takes a fresh copy, each drop frees it | examples errors, error_data, error_join |
+| output and panics, stack overflows (gnatives.hk) | runs where no Honk code can: before main, in the signal handler on its alternate stack | it writes from fixed-size buffers and allocates nothing | examples goroutine_panic; `honk test` panic isolation |
+| unicode tables | constant tables built at compile time (unicodeTableText) | the binary search stays inside the table | examples native_unicode |
+| os, time | the syscall and libc ABI per OS | buffers are bounded by len (docs/natives.md) | examples native_os, time_port |
+| goroutines and channels, pools and workers, timers | context switches, thread-locals, atomics, the global lock | the TLA+ models: Chan/ChanFull (channels, select, close), Park (park/wake), RunQ (run queues, steals), Host (main hosting), Wake (poller, sleepers, timers), Pool (bound, fairness, preemption), Shutdown (the walk, park_rel) | scripts/tla.sh (80 runs); examples native_chans, select_race, pool_fair, chan_drop, goroutines_many; HONK_STRESS=1 |
+| C callbacks | the C ABI thunk, c_depth | Honk code runs only on a thread Honk started, inside a call to C | examples ffi |
+| exec | argv/envp as C `char**` (honk_cstr_list/array) | the arrays are NULL-terminated and freed after the spawn | examples native_exec |
+| net poller, sockets (gnet.hk) | epoll/kqueue/IOCP and sockaddr layouts | a stale poll record (an older generation) never readies a goroutine (Wake.tla) | examples net_*; the network poller entry below |
+| std natives (gnatives.hk, natives.hk) | each needs the ABI or the runtime | one row each in docs/natives.md, which the suite checks | the tests named in each section of docs/natives.md |
+
+Tried: strings.Repeat written in Honk was 15% slower on short results and
+3× slower on a 16 MB one (8 vs 2.6 ms), since a Honk string cannot reserve
+its capacity (appending reallocates; `string(bs)` validates and copies).
+The move was reverted: removing 40 bounded lines does not justify a new
+builtin. math and math/bits are LLVM intrinsics and libm calls on plain
+numbers, with no memory to get wrong.
+
 ## Panics in goroutines
 
 A goroutine that panics in compiled code unwinds alone (panic isolation, below); one
