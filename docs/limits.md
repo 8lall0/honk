@@ -171,6 +171,9 @@ The whole-program composition (each call running its callee) is argued in proof/
   event for is accepted by the Lean verifier whatever own.hk does (the
   tuple assignment of borrowed results until 2026-12-24). The proof
   covers the IR, not the translation.
+- What Lean does not refuse by itself (scripts/flowsweep.py -lean, in
+  verify.sh): `let mut` bindings of a borrowed result (35 programs), left
+  to the type checker alone; A3 of the absolute memory safety plan.
 
 ## Runtime models (S5)
 

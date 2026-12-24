@@ -128,6 +128,10 @@ func (s S) All() &func(func(string) bool) {
     }
 }
 
+func firstSl(p S) (&[]string, bool) {
+    return p.b, true
+}
+
 func show(v any) {
     fmt.Println(v)
 }
@@ -382,6 +386,20 @@ class Gen:
         if k == 38 and r.random() < 0.3:  # a borrow of a temporary, kept past its statement (refused)
             t, ok = self.fresh("t"), self.fresh("ok")
             return [f'{I}let {t}, {ok} = firstOf([]string{{"q" + "1"}})', f"{I}if {ok} {{", f"{I}    use1({t})", f"{I}}}"]
+        # (absolute memory safety plan A1) a borrowed result of a move type:
+        # tuple-assigned into an owned slice (refused), or bound by let and
+        # used after its source changes
+        if k == 39 and sc["p"]:
+            p = self.pick(sc["p"])
+            ok = self.fresh("ok")
+            if sc["xs"] and r.random() < 0.5:
+                x = self.pick(sc["xs"])
+                return [f"{I}let mut {ok} = false", f"{I}{x}, {ok} = firstSl({p})", f"{I}fmt.Println(len({x}), {ok})"]
+            t = self.fresh("t")
+            out = [f"{I}let {t}, {ok} = firstSl({p})"]
+            if r.random() < 0.5 and p not in sc.get("ro", []):
+                out += [f"{I}{p}.b = {self.newSlice(sc)}"]
+            return out + [f"{I}fmt.Println(len({t}), {ok})"]
         return []
 
     def change(self, sc, place):

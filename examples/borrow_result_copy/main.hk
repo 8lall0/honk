@@ -1,0 +1,25 @@
+module main
+
+import "fmt"
+
+// a, b = f() with a borrowed result of a copy type copies the value it
+// points to, as x = f() does: it once stored the borrow itself (a pointer
+// in a string's slot, freed at its drop; a view kept into the map; an
+// address as an i64), found by scripts/flowsweep.py
+func main() {
+    let mut m map[string]string
+    m.set("a", "ab" + "cd")
+    let mut s = "x" + "y"
+    let mut ok = false
+    s, ok = m.getMut("a")
+    let mut v = "x" + "y"
+    v, _ = m.get("a")
+    m.set("a", "zz" + "zz")
+    fmt.Println(s, v, ok)
+    let mut n map[string]i64
+    n.set("k", 41)
+    let mut i = 0
+    i, ok = n.getMut("k")
+    n.set("k", 1)
+    fmt.Println(i + 1, ok)
+}

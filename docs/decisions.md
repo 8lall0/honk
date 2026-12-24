@@ -1783,6 +1783,42 @@ with the suite and scripts/verify.sh green:
     unproven translation into the verifier's IR, is the weakest link of
     the claim: a form it writes nothing for is accepted by Lean.
 
+## Absolute memory safety plan
+
+(2026-12-24, after S6; user: "i want to achieve memory safety
+absolutely", LLVM, libc and the OS trusted.) S6's stage 3 found a checker
+hole that own.hk and the Lean verifier both missed, because verify.hk
+wrote no event for its form. The plan: A1 a flow sweep as a net; A2
+honkverify mandatory, the proven Lean code shipped as Lean-generated C
+built from seed/ (user's call: no Honk port, which would lose the proof);
+A3 the IR carries value origins, Lean refuses a borrow reaching an owned
+place itself, verify.hk one type-driven flow table with exhaustive
+matches; A4 an independent witness on the LLVM IR (every dropped value
+has an owned origin); A5 the translation proven in Lean, core forms first
+(user's call: staged); A6 the validator's rules, natives and runtime
+proved, each planned on its own. Commit per stage.
+
+- A1 (done): scripts/flowsweep.py crosses 14 places a value flows into
+  (let mut, assignment, tuple assignment with and without `_`, field,
+  element, own argument, append, m.set, struct and slice literals, send,
+  new, a closure's result, return, range) with 8 borrowing sources (map
+  get/getMut/entry, &T, &mut T and (&T, bool) results, local borrows,
+  views) and 6 value types (slice, string, map, box, struct with an owned
+  field, payload enum): 452 programs, each refused or, accepted, run
+  under ASan after its sources are overwritten and its target read
+  again. With -lean each refusal is silenced (HONK_OWN_MUTATE) and the
+  build judged by honkverify alone: 35 refusals Lean does not make by
+  itself, all `let mut` bindings of a borrowed result (A3's list). Run by
+  verify.sh (so nightly). ownmatrix gains a borrow through a (&T, bool)
+  result and a tuple-assignment change; verifydiff a tuple assignment of
+  a borrowing (&[]string, bool) call into an owned slice.
+  - A backend hole it found: `a, b = f()` stored a borrowed result of a
+    copy type as the borrow itself (Gen's multiAssign): a &mut string
+    put a pointer into a string's slot (a bad free at its drop), a
+    &string kept a view into the map, a &mut i64 an address. It now
+    copies the value pointed to, as a single assignment does
+    (examples/borrow_result_copy).
+
 ## Local borrows
 
 **Local borrows** (decided 2026-10-30): `let t = place` of a non-copy

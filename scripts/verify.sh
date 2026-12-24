@@ -7,6 +7,11 @@
 #     by it too (examples/errors);
 #   - scripts/ownmatrix.py's programs: both checkers give the expected
 #     verdict;
+#   - scripts/flowsweep.py: every place a value flows into x every
+#     borrowing source x six value types; a borrow reaching an owned place
+#     is refused, an accepted program runs clean under ASan; with -lean it
+#     lists what the Lean verifier does not refuse by itself (absolute
+#     memory safety plan A1; the list A3 empties);
 #   - scripts/callmatrix.py: two borrows in one call (checked indexes
 #     too): both checkers give the oracle's verdict, and the accepted
 #     ones run under ASan (equal checked indexes must panic);
@@ -129,6 +134,8 @@ HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix"
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees
 HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/callmatrix.py "$HONK" "$W/calls" > "$W/calls.out" || fail=1
+HONKROOT=$ROOT python3 scripts/flowsweep.py -lean "$V" "$HONK" "$W/flow" > "$W/flow.out" || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
+grep "^flowsweep" "$W/flow.out"
 tail -1 "$W/calls.out"
 # random ownership programs: both checkers, and ASan on some both accept
 SEED=${VERIFY_SEED:-$(date +%j)}

@@ -1,0 +1,1 @@
+module borrow_result_copy

@@ -29,6 +29,7 @@ struct Val { v []string }
 func mk(s string) Val { return Val{ v: []string{s} } }
 struct S { items []Val, name Val, other []Val }
 func (s mut S) clear() { truncate(mut s.items, 0) }
+func (s S) findName() (&Val, bool) { return s.name, true }
 func (s mut S) rename() { s.name = mk("r") }
 enum E { A(Val), B }
 func gmut(v mut []Val) { truncate(mut v, 0) }
@@ -80,6 +81,7 @@ BASES = {
             "fieldelem": ("let t = s.items[0]", "str", "s.items[*]"),
             "field": ("let t = s.name", "str", "s.name"),
             "mutfield": ("let t = mut s.name", "mutstr", "s.name"),
+            "found": ("let t, _ = s.findName()", "str", "s"),  # no from clause: the whole receiver
             "closure": ("let t = func() { fmt.Println(s.name) }", "func", "s"),
         },
         {
@@ -96,6 +98,7 @@ BASES = {
             "movefield": ("sink(own s.items)", "s.items"),
             "closure": ("_h()", "s"),
             "other": ('append(mut s.other, mk("z"))', "s.other"),
+            "multi": ('s.name, s.other = mk("x"), []Val{}', "s.name"),
         },
     ),
     "enum": (

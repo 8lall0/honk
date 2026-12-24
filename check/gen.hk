@@ -2198,12 +2198,32 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
     if len(s.Values) == 1 && len(s.Targets) > 1 {
         if s.Values[0] is syntax.ECall(call) {
             let agg, rts = g.call(p, call)
+            types = clone(rts)
             for i in 0..len(rts) {
-                let x = g.newTmp()
+                let mut x = g.newTmp()
                 g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(rts, s.Pos), agg, str(i)))
+                let rt = rts[i]
+                if i < len(s.Targets) && !isBlank(s.Targets[i]) && g.c.ts.kind(rt) == KBorrow && !g.c.ts.holdsBorrow(g.c.typeOf(s.Targets[i])) {
+                    // a borrowed result into an owned place: a copy of the
+                    // value it points to (the checker refuses it for a move
+                    // type), as a single assignment does; storing the borrow
+                    // itself put a pointer into a string's slot (A1's sweep)
+                    let el = g.c.ts.elem(rt)
+                    let mut at = x
+                    if g.c.ts.isStrView(rt) {
+                        at = g.alloca("%str") // a view: copied into a buffer of its own
+                        g.emit(sp("store %%str %s, ptr %s", x, at))
+                    }
+                    x = g.newTmp()
+                    if g.plainCopy(el) {
+                        g.emit(sp("%s = load %s, ptr %s", x, g.typeOf(el, s.Pos), at))
+                    } else {
+                        g.emit(sp("%s = call %s %s(ptr %s)", x, g.typeOf(el, s.Pos), g.cloneFn(el), at))
+                    }
+                    types[i] = el
+                }
                 append(mut vals, x)
             }
-            types = rts
         }
     } else {
         for i in 0..len(s.Values) {
