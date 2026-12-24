@@ -80,7 +80,7 @@ a line here, the spec in step.
 - **Modules**: honk.mod, a dir = a module, capitalized exports, std imports
   unprefixed; **asm** and **Native functions** in trusted std only;
   **Freestanding programs** (`-os none`, arm64).
-- **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 stage 1 (check/gvalidate.hk judges bounds in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds run honkverify when found:
+- **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 stages 1-2 (check/gvalidate.hk judges bounds and drops in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds run honkverify when found:
   $HONK_VERIFIER, PATH, beside honk; HONK_VERIFY=0 off; calls linked to
   callees, VerifyLink.lean), next S6;
   **honk check -verify** judges every function.
@@ -92,7 +92,7 @@ a line here, the spec in step.
 | `main.hk`, `help.hk`, `test.hk`, `doc.hk`, `verifyrun.hk` | the `honk` command, its help texts, the verifier on builds |
 | `syntax/` | lexer, ast, parser, format.hk (token-based formatter) |
 | `load/` | honk.mod, module loading, imports, `_arch` files |
-| `check/` | types.hk, check.hk (state, `Info`), stmt/expr/call/builtins/place, generics; ownership: own.hk, borrows.hk, views.hk, keeps.hk, writes.hk; verify.hk (-verify's IR); backend g*.hk, irtext.hk (runtime IR), gnet.hk, gdebug.hk; lsp.hk, symbols.hk |
+| `check/` | types.hk, check.hk (state, `Info`), stmt/expr/call/builtins/place, generics; ownership: own.hk, borrows.hk, views.hk, keeps.hk, writes.hk; verify.hk (-verify's IR); backend g*.hk, gvalidate.hk (judges the generated IR), irtext.hk (runtime IR), gnet.hk, gdebug.hk; lsp.hk, symbols.hk |
 | `lsp/`, `editors/vscode/`, `editors/zed/` | language server; editor extensions |
 | `std/<pkg>/` | the standard library, in Honk |
 | `tests/` | the runner; `examples/<name>/` (+ expected.out, args, stdin, check-only, test); `examples/errors/` must-fail (`// expect: msg`) |

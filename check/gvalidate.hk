@@ -23,6 +23,8 @@
 //   runtime's contract);
 // - a header's length stored in place (truncate) needs to be at most a
 //   length loaded from the same header.
+//
+// Drops (stage 2): see drops.
 module check
 
 import "strings"
@@ -97,6 +99,9 @@ func ValidateIR(ir string) []string {
             continue
         }
         for e in v.bounds(globals) {
+            append(mut errs, sp("%s: %s", name, e))
+        }
+        for e in v.drops() {
             append(mut errs, sp("%s: %s", name, e))
         }
     }
@@ -1284,4 +1289,248 @@ func (v vFn) cap(c string, count string, at i64) string {
         return ""
     }
     return "a header's capacity not proven inside its buffer"
+}
+
+// Drops (stage 2): a slot is an alloca Gen drops somewhere (drop.T,
+// honk_str_free, honk_err_free of it, honk_sys_free of the buffer loaded
+// from it); its flag is the i1 slot whose load guards the drop. Over every
+// path the slot's state is a set of (flag, held) pairs: a drop needs the
+// value held (no double drop, no drop of a value moved out), a load needs it
+// not gone (no use after drop), and no block ends with the flag set over a
+// dropped value (a later guarded drop would free it again). Clearing the
+// flag ends the value (a move or a drop). Bits: 1 (false, gone),
+// 2 (false, held), 4 (true, gone), 8 (true, held).
+func (v vFn) drops() []string {
+    let mut errs []string
+    let mut allocas map[string]bool
+    let mut loadOf map[string]string // %b = load i1|ptr, ptr %a
+    for x in v.ins {
+        if strings.HasPrefix(x.text, "alloca ") {
+            allocas.set(clone(x.def), true)
+        } else if strings.HasPrefix(x.text, "load i1, ptr %") || strings.HasPrefix(x.text, "load ptr, ptr %") {
+            let _, a, _ = strings.Cut(x.text, ", ptr ")
+            loadOf.set(clone(x.def), clone(a))
+        }
+    }
+    let mut slots map[string]i64
+    let mut names []string
+    let mut flagOf []string
+    let mut act []i64 // per instruction: 0 none, 1 drop, 2 flag true, 3 flag false, 4 store, 5 load
+    let mut on []i64  // its slot
+    for i in 0..len(v.ins) {
+        let a = vDropped(v.ins[i].text, allocas, loadOf)
+        let mut k = -1
+        if a != "" {
+            if !slots.has(a) {
+                slots.set(clone(a), len(names))
+                append(mut names, clone(a))
+                append(mut flagOf, "")
+            }
+            k, _ = slots.get(a)
+            let b = v.ins[i].blk
+            let ps = v.pred[b]
+            if len(ps) == 1 && v.cond[ps[0]] != "" && v.tdest[ps[0]] == b && v.fdest[ps[0]] != b && loadOf.has(v.cond[ps[0]]) {
+                let f, _ = loadOf.get(v.cond[ps[0]])
+                if flagOf[k] == "" {
+                    flagOf[k] = clone(f)
+                } else if flagOf[k] != f {
+                    append(mut errs, sp("a slot dropped under two flags: %s", vShow(v.ins[i])))
+                }
+            }
+        }
+        append(mut act, 0)
+        append(mut on, k)
+    }
+    if len(names) == 0 {
+        return errs
+    }
+    let mut flags map[string]i64
+    for k in 0..len(names) {
+        if flagOf[k] != "" {
+            flags.set(clone(flagOf[k]), k)
+        }
+    }
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
+        if on[i] >= 0 {
+            act[i] = 1
+        } else if strings.HasPrefix(t, "store i1 true, ptr ") || strings.HasPrefix(t, "store i1 false, ptr ") {
+            let _, f, _ = strings.Cut(t, ", ptr ")
+            if flags.has(f) {
+                on[i], _ = flags.get(f)
+                act[i] = 2
+                if strings.HasPrefix(t, "store i1 false") {
+                    act[i] = 3
+                }
+            }
+        }
+        if act[i] == 0 && (strings.HasPrefix(t, "store ") || strings.HasPrefix(t, "load ")) {
+            let at = strings.LastIndex(t, ", ptr ")
+            if at > 0 {
+                let a = clone(t[at + len(", ptr "):len(t)])
+                if slots.has(a) {
+                    on[i], _ = slots.get(a)
+                    act[i] = 4
+                    if strings.HasPrefix(t, "load ") {
+                        act[i] = 5
+                    }
+                }
+            }
+        }
+    }
+    // the flag a block's branch tests, or -1
+    let nb = len(v.labels)
+    let mut tests []i64
+    for b in 0..nb {
+        let mut k = -1
+        if v.cond[b] != "" && v.tdest[b] != v.fdest[b] && loadOf.has(v.cond[b]) {
+            let f, _ = loadOf.get(v.cond[b])
+            if flags.has(f) {
+                k, _ = flags.get(f)
+            }
+        }
+        append(mut tests, k)
+    }
+    let n = len(names)
+    let mut states [][]i64 // per block, its state on entry ([]: not reached)
+    for _ in 0..nb {
+        let none []i64
+        append(mut states, none)
+    }
+    for _ in 0..n {
+        append(mut states[0], 1)
+    }
+    let mut work = []i64{0}
+    let mut none []string
+    for len(work) > 0 {
+        let b = work[len(work) - 1]
+        work = clone(work[0:len(work) - 1])
+        let out = v.dropStep(b, states[b], act, on, mut none, false)
+        for s in v.succ[b] {
+            let mut st = clone(out)
+            if tests[b] >= 0 {
+                if s == v.tdest[b] {
+                    st[tests[b]] = st[tests[b]] & 12
+                } else {
+                    st[tests[b]] = st[tests[b]] & 3
+                }
+            }
+            let mut grew = len(states[s]) == 0
+            if grew {
+                states[s] = st
+            } else {
+                for k in 0..n {
+                    let u = states[s][k] | st[k]
+                    if u != states[s][k] {
+                        states[s][k] = u
+                        grew = true
+                    }
+                }
+            }
+            if grew {
+                append(mut work, s)
+            }
+        }
+    }
+    for b in 0..nb {
+        if len(states[b]) > 0 {
+            let _ = v.dropStep(b, states[b], act, on, mut errs, true)
+        }
+    }
+    return errs
+}
+
+// dropStep runs block b's instructions over the slots' states.
+func (v vFn) dropStep(b i64, in []i64, act []i64, on []i64, errs mut []string, report bool) []i64 {
+    let mut st = clone(in)
+    let mut last = len(v.ins)
+    if b + 1 < len(v.first) {
+        last = v.first[b + 1]
+    }
+    for i in v.first[b]..last {
+        let k = on[i]
+        if k < 0 || act[i] == 0 {
+            continue
+        }
+        let s = st[k]
+        let mut why = ""
+        match act[i] {
+            1 {
+                if s & 5 != 0 {
+                    why = "a drop of a value maybe dropped, moved out or never set"
+                }
+                st[k] = (s & 10) >> 1
+            }
+            2 {
+                if s & 5 != 0 {
+                    why = "a drop flag set over no value"
+                }
+                let mut u = 0
+                if s & 10 != 0 {
+                    u = 8
+                }
+                if s & 5 != 0 {
+                    u = u | 4
+                }
+                st[k] = u
+            }
+            3 {
+                st[k] = 1
+            }
+            4 {
+                let mut u = 0
+                if s & 12 != 0 {
+                    u = 8
+                }
+                if s & 3 != 0 {
+                    u = u | 2
+                }
+                st[k] = u
+            }
+            else {
+                if s & 5 != 0 {
+                    why = "a load of a value maybe dropped"
+                }
+            }
+        }
+        if report && why != "" {
+            append(mut errs, sp("%s: %s", why, vShow(v.ins[i])))
+        }
+    }
+    for k in 0..len(st) {
+        if report && st[k] & 4 != 0 {
+            append(mut errs, sp("a drop flag left set over a dropped value: block %s", v.labels[b]))
+            break
+        }
+    }
+    return st
+}
+
+// vDropped is the slot a drop instruction drops, or "".
+func vDropped(t string, allocas map[string]bool, loadOf map[string]string) string {
+    if !strings.HasPrefix(t, "call void @") || !strings.HasSuffix(t, ")") {
+        return ""
+    }
+    let open = strings.Index(t, "(ptr %")
+    if open < 0 {
+        return ""
+    }
+    let callee = t[len("call void "):open]
+    let arg = clone(t[open + len("(ptr "):len(t) - 1])
+    if strings.Contains(arg, ",") {
+        return ""
+    }
+    if callee == "@honk_sys_free" {
+        if loadOf.has(arg) {
+            let a, _ = loadOf.get(arg)
+            if allocas.has(a) {
+                return a
+            }
+        }
+        return ""
+    }
+    if (callee == "@honk_str_free" || callee == "@honk_err_free" || strings.HasPrefix(callee, "@\"drop.")) && allocas.has(arg) {
+        return arg
+    }
+    return ""
 }

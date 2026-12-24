@@ -128,6 +128,21 @@ rule, the suite runs them). HONK_GEN_MUTATE=bounds (debug) makes
 boundsCheck emit no check: verify.sh requires the compiler's build to be
 refused.
 
+Drops (stage 2, `drops`): a slot is an alloca dropped somewhere
+(`drop.T`, `honk_str_free`, `honk_err_free` of it; `honk_sys_free` of the
+buffer loaded from it: pendBuf), its flag the i1 alloca whose load guards
+the drop's block (dropVar: `load F; br; drop; store false F`). A forward
+dataflow keeps per slot a set of (flag, held) pairs (4 bits), branches on
+the flag's load filtering it: a value store makes it held, a drop gone
+(needs held), `store i1 true` keeps held/gone, `store i1 false` makes it
+gone (a move or a drop), a load needs not gone, a block may not end with
+(true, gone). Unflagged temporaries (dropTemp) are slots without a flag.
+The transfer maps each pair on its own, so the fixpoint is monotone (an
+earlier version picking one state per set refused 37k blocks of correct
+IR). Cost: the validator 0.93 s over the compiler's IR (0.71 s with
+bounds alone). HONK_GEN_MUTATE=drops makes dropVar leave the flag set:
+refused.
+
 ## Panics in goroutines
 
 A goroutine that panics in compiled code unwinds alone (panic isolation, below); one

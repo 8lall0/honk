@@ -1383,7 +1383,9 @@ func (g mut Gen) dropVar(c cvar) {
     g.terminate(sp("br i1 %s, label %%%s, label %%%s", live, yes, no))
     g.startBlock(yes)
     g.emitDrop(c.addr, c.t)
-    g.emit(sp("store i1 false, ptr %s", c.flag))
+    if g.mutate != "drops" { // debug: a dropped value left flagged (verify.sh)
+        g.emit(sp("store i1 false, ptr %s", c.flag))
+    }
     g.terminate(sp("br label %%%s", no))
     g.startBlock(no)
 }

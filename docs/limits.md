@@ -142,8 +142,13 @@ The whole-program composition (each call running its callee) is argued in proof/
 
 ## Translation validation (S6)
 
-- Only bounds are judged (stage 1): drops (at most once per path) and
-  borrowed results (from parameters) are not yet (stages 2, 3).
+- Bounds and drops are judged (stages 1, 2): borrowed results (from
+  parameters) are not yet (stage 3).
+- Drops: only slots (allocas) are followed, not values dropped through a
+  field's or element's address (drop.T's bodies, a struct local's field);
+  that a load of a slot is a move (and so must clear its flag) is the
+  checker's, not judged; a call given the slot's address is taken to keep
+  its value (append in place), not to free it.
 - Types are trusted: that an object of an address's type lies at it
   (struct fields, a header's element size against the buffer's) is not
   checked, only indexing; a header's data pointer is untyped, so a fresh

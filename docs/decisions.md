@@ -1744,8 +1744,18 @@ with the suite and scripts/verify.sh green:
     tests/validate (ok_/bad_*.ll, run by the suite), verify.sh's
     HONK_GEN_MUTATE=bounds (Gen leaves its bounds checks out: the
     compiler's build is refused).
-  - Stage 2: drops at most once per path. Stage 3: borrowed results
-    from parameters.
+  - Stage 2 (drops, done): every slot Gen drops (drop.T, honk_str_free,
+    honk_err_free of an alloca, honk_sys_free of the buffer loaded from
+    one) is followed over every path as a set of (flag, held) states, its
+    flag the i1 slot whose load guards the drop: a drop needs the value
+    held (no double drop, no drop after a move), a load needs it not gone
+    (no use after drop), no block ends with the flag set over a dropped
+    value. Moves are the checker's: a load of the slot is not judged a
+    move or a borrow, only a flag clear ends the value. No backend bug
+    found; the compiler's IR, the examples and the suite pass unchanged.
+    Tests: tests/validate ok_drop, bad_drop_{twice,flag,use,moved};
+    verify.sh's HONK_GEN_MUTATE=drops (dropVar leaves the flag set).
+  - Stage 3: borrowed results from parameters.
 
 ## Local borrows
 
