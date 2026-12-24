@@ -172,8 +172,10 @@ The whole-program composition (each call running its callee) is argued in proof/
 - verify.hk, which writes the ownership IR honkverify judges, is
   unproven Honk code written per statement form: a form it writes no
   event for is accepted by the Lean verifier whatever own.hk does (the
-  tuple assignment of borrowed results until 2026-12-24). The proof
-  covers the IR, not the translation.
+  tuple assignment of borrowed results until 2026-12-24). Since A3 the
+  statement and expression walkers are exhaustive (a new form needs a
+  case to compile) and flows are classified in one place, but each case
+  is still unproven: the proof covers the IR, not the translation (A5).
 - scripts/install-verifier.sh builds honkverify on Linux only (libuv's
   Linux sources, -lrt): on macOS and Windows builds need HONK_VERIFY=0,
   outside the claim, or a lake-built honkverify (HONK_VERIFIER).

@@ -543,7 +543,7 @@ func (c mut Checker) vstmt0(p load.Program, s syntax.Stmt) {
             if len(m.Values) == 1 {
                 for i in 0..len(m.Targets) {
                     if c.borrowResultMoved(m.Values[0], i, m.Targets[i]) {
-                        c.vemit("flow own borrow " + vpos(m.Pos))
+                        c.vflowEv("own", "borrow", m.Pos)
                     }
                 }
             }
@@ -665,8 +665,12 @@ func (c mut Checker) vstmt0(p load.Program, s syntax.Stmt) {
             }
             c.vclose()
         }
-        else {
+        // no else: a statement form added to syntax.Stmt must get a case
+        // here (A3), or the compiler does not compile
+        syntax.SHandler {
             // a handler runs where each ?err uses it (vlet)
+        }
+        syntax.SNone {
         }
     }
 }
@@ -1278,7 +1282,14 @@ func (c mut Checker) vread(p load.Program, e syntax.Expr) {
         syntax.EFunc(fl) {
             c.vfuncLit(p, fl)
         }
-        else {
+        // no else: an expression form added to syntax.Expr must get a case
+        // here (A3). Constants and types own nothing and borrow nothing; an
+        // instantiation f[T] names a function, a constant
+        syntax.EInt, syntax.EFloat, syntax.EString, syntax.ERune, syntax.EBool, syntax.ENil {
+        }
+        syntax.ETypeArg, syntax.EInst {
+        }
+        syntax.ENone {
         }
     }
 }
@@ -1376,7 +1387,7 @@ func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
     }
     let _, bcall = c.borrowCallOf(e)
     if bcall && known && t != TInvalid && !c.isCopy(t) {
-        c.vemit("flow own borrow " + vpos(pos)) // own.hk omove's refusal, judged again by Lean
+        c.vflowEv("own", "borrow", pos) // own.hk omove's refusal, judged again by Lean
     }
     let specMove = c.info.SpecMoves.has(id) && pl.isPlace && pl.direct
     if !specMove && (!pl.isPlace || pl.root < 0 || !known || c.isCopy(t) || pl.stringByte || pl.constant) {
@@ -1781,7 +1792,7 @@ func (c mut Checker) vletFlows(s syntax.LetStmt) {
         let ci, _ = c.info.Calls.getClone(call.Id)
         for i in 0..len(s.Names) {
             if s.Names[i].Name != "_" && i < len(ci.Results) && c.ts.kind(ci.Results[i]) == KBorrow {
-                c.vemit("flow own borrow " + vpos(s.Pos))
+                c.vflowEv("own", "borrow", s.Pos)
             }
         }
     }
@@ -1810,17 +1821,36 @@ func (c mut Checker) vthreadFlows(call syntax.CallExpr) {
             append(mut pts, pt)
         }
         for pt in pts {
-            let mut src = "owned"
-            if c.ts.holdsBorrow(pt.T) {
-                src = "holder"
-            } else if pt.Mode == syntax.ModeMut {
-                src = "borrow"
-            } else if pt.Mode == syntax.ModeRead && (!c.isCopy(pt.T) || c.ts.kind(pt.T) == KFunc) {
-                src = "borrow"
-            } else if pt.Mode == syntax.ModeRead {
-                src = "copy"
-            }
-            c.vemit(fmt.Sprintf("flow thread %v %v", src, vpos(call.Pos)))
+            c.vflowEv("thread", c.vflowSrc(pt), call.Pos)
         }
     }
+}
+
+// The flow table (A3): every `flow DST SRC` line is written here (vflowEv), and what
+// a value is (SRC) is decided by vflowSrc from types and modes alone.
+// Lean (Verify.lean flowEv) holds the verdicts: a borrow or a holder of
+// borrows into an owned slot or another thread is refused, any other row
+// accepted, an unknown name refused.
+func (c mut Checker) vflowEv(dst string, src string, pos syntax.Pos) {
+    c.vemit("flow " + dst + " " + src + " " + vpos(pos))
+}
+
+// vflowSrc: what a parameter of this mode and type receives from its
+// caller: a value holding borrows (holder); a borrow of the caller's place
+// (mut, or read of a type that is not a copy, or of a function); a copy
+// (read of a copy type); otherwise a value of its own (own).
+func (c mut Checker) vflowSrc(pt PType) string {
+    if c.ts.holdsBorrow(pt.T) {
+        return "holder"
+    }
+    if pt.Mode == syntax.ModeMut {
+        return "borrow"
+    }
+    if pt.Mode == syntax.ModeRead {
+        if !c.isCopy(pt.T) || c.ts.kind(pt.T) == KFunc {
+            return "borrow"
+        }
+        return "copy"
+    }
+    return "owned"
 }

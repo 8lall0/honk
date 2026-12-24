@@ -1893,8 +1893,15 @@ value sent or spawned.
   change (a refusal is sound, an accepted flow an empty block). Lean now
   refuses by itself what only own.hk and the type checker did: flowsweep
   -lean 35 -> 0, racesweep -lean 46 -> 0. proof/tests/verify ok_flow,
-  bad_flow_{own,thread,holder,unknown}. Next: every form through one
-  table, exhaustive matches.
+  bad_flow_{own,thread,holder,unknown}.
+- A3, step 2 (done): one table, exhaustive walkers. Every flow line is
+  written by vflowEv, and what a parameter receives by vflowSrc (types
+  and modes only); vstmt0 and vread match every syntax.Stmt and
+  syntax.Expr variant with no else, so a new form does not compile until
+  it is given a case (constants, types and handlers get explicit empty
+  ones). The other value flows (assign, return, append, set, send,
+  literals, captures) stay judged through the events they already write
+  (move, borrow, hold, capmove...): flowsweep -lean refuses all 386.
 
 ## Local borrows
 

@@ -785,6 +785,8 @@ who decides: before, these were own.hk's (or the type checker's) alone,
 and with that check silenced honkverify accepted them (scripts/flowsweep.py
 -lean: 35 `let mut` bindings of borrowed results; scripts/racesweep.py
 -lean: 46 borrowed arguments of thread.Spawn); now both lists are empty.
-The writer still classifies (verify.hk's translation is trusted): A3's
-next step routes every form through one table with exhaustive matches.
+The writer still classifies (verify.hk's translation is trusted), now in
+one place (vflowEv, vflowSrc), and its statement and expression walkers
+match every variant with no default, so a new form cannot be skipped
+silently.
 Tests: `ok_flow`, `bad_flow_{own,thread,holder,unknown}`.
