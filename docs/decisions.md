@@ -1959,6 +1959,28 @@ value sent or spawned.
   std.net.http's clients, which the gate found) is owned. tests/validate
   bad_drop_heap, ok_drop_unbox_fresh, bad_drop_box_copy,
   ok_drop_upgrade.
+- A5, steps 1-3 (done; plan mode, user's calls: a new total core
+  semantics, Interp.lean staying the executable oracle; verify.hk kept
+  hand-written and compared with the Lean translation forever). The core
+  fragment (proof/HonkProof/Core.lean): i64, []i64 and a struct W with
+  one []i64 field; let, let mut, local borrows of a field, assignment,
+  field assignment, calls with read, mut and own arguments (helpers
+  grow, take, inner, pick, mk with fixed contracts), a borrowed result
+  and a (&[]i64, bool) one bound by let, the tuple-assignment hole's
+  form, if/else, return. Its semantics is total (structural recursion,
+  fuel for statements; running out is not a fault): a heap of cells and
+  slots that hold a value or nothing once moved; reading a moved slot,
+  touching a freed cell or freeing one twice is the fault. CoreTrans.lean
+  writes the IR verify.hk writes for each form, and prints it as
+  `honk check -verify-ir` does; CoreGen.lean generates fragment programs
+  (`honkdiff core`), and scripts/transdiff.py compares verify.hk's IR
+  with the Lean one, normalised: 2000 programs the same, 0 refused; the
+  plants HONK_VERIFY_MUTATE=srcs and =writes found (80 and 26 of 100).
+  Learned on the way, and now pinned by the diff: `let x = y` of a whole
+  variable moves it (only a field, `let x = w.s`, is borrowed), and read
+  parameters are borrows (kind r) whatever their type. Run by verify.sh
+  (300 and the srcs plant) and nightly.sh (2000). Next, step 4: the
+  proof that the Lean translation is sound (CoreSound.lean).
 
 ## Local borrows
 

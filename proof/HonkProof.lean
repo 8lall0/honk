@@ -17,3 +17,6 @@ import HonkProof.VerifyLink
 import HonkProof.Floats
 import HonkProof.Interp
 import HonkProof.InterpGen
+import HonkProof.Core
+import HonkProof.CoreTrans
+import HonkProof.CoreGen

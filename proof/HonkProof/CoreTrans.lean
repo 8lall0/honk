@@ -1,0 +1,142 @@
+/-
+A5: the translation of Core (Core.lean) into the ownership IR that
+honkverify judges (Verify.lean), written in Lean, and a printer of the IR
+in the text `honk check -verify-ir` writes, so scripts/transdiff.py can
+compare it with check/verify.hk's on generated programs. The rules mirror
+verify.hk's for these forms (vstmt0, vread, vmove, vletFlows, vcall).
+-/
+import HonkProof.Core
+import HonkProof.Verify
+
+namespace Honk.Core
+open Honk.Verify (Ev Sym Seg Path)
+
+/-- a variable's type and its symbol kind (o owned, r a borrow or a read
+parameter, c a copy) -/
+structure VInfo where
+  ty : Ty
+  kind : Char
+  deriving Inhabited
+
+def kindOf (t : Ty) : Char :=
+  match t with
+  | .sl | .w => 'o'
+  | .ref => 'r'
+  | .int => 'c'
+
+/-- the variables a function declares: parameters (read ones are borrows,
+whatever their type), then each `let` in order -/
+def declsOf : List St → List (Nat × VInfo)
+  | [] => []
+  | st :: rest =>
+    let here : List (Nat × VInfo) := match st with
+      | .let_ x t _ _ => [(x, ⟨t, kindOf t⟩)]
+      | .letB x _ _ => [(x, ⟨.ref, 'r'⟩)]
+      | .letPick r ok _ => [(r, ⟨.ref, 'r'⟩), (ok, ⟨.int, 'c'⟩)]
+      | .ite _ a b => declsOf a ++ declsOf b
+      | _ => []
+    here ++ declsOf rest
+
+def paramInfo (i : Nat) (p : Ty × Mode) : Nat × VInfo :=
+  (i, ⟨p.1, if p.2 == .own then kindOf p.1 else 'r'⟩)
+
+def infos (f : Fn) : List (Nat × VInfo) :=
+  ((List.range f.params.length).zip f.params).map (fun (i, p) => paramInfo i p) ++ declsOf f.body
+
+def symOf (vs : List (Nat × VInfo)) (x : Nat) : Sym :=
+  { id := x, kind := ((vs.find? (·.1 == x)).map (·.2.kind)).getD 'c' }
+
+def tyOf (vs : List (Nat × VInfo)) (x : Nat) : Ty :=
+  ((vs.find? (·.1 == x)).map (·.2.ty)).getD .int
+
+def fldS : Path := [.fld "s"]
+
+/-- an expression's events, where its value is taken -/
+def ex (vs : List (Nat × VInfo)) : Ex → List Ev
+  | .lit _ => []
+  | .var x =>
+    match tyOf vs x with
+    | .sl | .w => [.move (symOf vs x) [] true ""]
+    | _ => [.use (symOf vs x) [] ""]
+  | .fld x => [.move (symOf vs x) fldS true ""]
+  | .len x => [.call "b:len" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""]
+  | .clone x => [.call "b:clone" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""]
+  | .mkW x => [.move (symOf vs x) [] true ""]
+  | .add a b => ex vs a ++ ex vs b
+  | .grow x n => [.call "grow" ([.use (symOf vs x) [] "", .argw (symOf vs x) [] "0" false [[]] ""] ++ ex vs n) ""]
+  | .take e =>
+    match e with
+    | .var x => [.call "take" [.argown (symOf vs x) [] "", .move (symOf vs x) [] true ""] ""]
+    | .fld x => [.call "take" [.argown (symOf vs x) fldS "", .move (symOf vs x) fldS true ""] ""]
+    | e => [.call "take" (ex vs e) ""]
+  | .inner x => [.call "inner" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""]
+  | .mk n => [.call "mk" (ex vs n) ""]
+
+def pickCall (vs : List (Nat × VInfo)) (x : Nat) : Ev :=
+  .call "pick" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""
+
+mutual
+def sts (vs : List (Nat × VInfo)) : List St → List Ev
+  | [] => []
+  | st :: rest => stm vs st ++ sts vs rest
+
+def stm (vs : List (Nat × VInfo)) : St → List Ev
+  | .let_ x _ _ e =>
+    ex vs e ++ [.let_ (symOf vs x) ""] ++
+      (match e with
+       | .inner y => [.borrow (symOf vs x) (symOf vs y) fldS ""]
+       | _ => [])
+  | .letB x y fld =>
+    let p : Path := if fld then fldS else []
+    [.use (symOf vs y) p "", .borrow (symOf vs x) (symOf vs y) p ""]
+  | .set x e => ex vs e ++ [.assign (symOf vs x) [] ""]
+  | .setF x e => ex vs e ++ [.assign (symOf vs x) fldS ""]
+  | .letPick r ok x =>
+    [pickCall vs x, .let_ (symOf vs r) "", .let_ (symOf vs ok) "", .borrow (symOf vs r) (symOf vs x) fldS ""]
+  | .tupPick y ok x =>
+    -- the borrowed result into an owned y: verify.hk's flow own borrow
+    [pickCall vs x, .bad "borrow-into-own" "", .assign (symOf vs y) [] "", .assign (symOf vs ok) [] ""]
+  | .expr e => ex vs e
+  | .ite c a b =>
+    [.block (ex vs c ++ [.ite [.block (sts vs a)] (if b.isEmpty then [] else [.block (sts vs b)]) ""])]
+  | .ret e => ex vs e ++ [.ret ""]
+end
+
+/-- the translation: the function verify.hk would write for f -/
+def translate (f : Fn) : Honk.Verify.Fn :=
+  let vs := infos f
+  { id := "f", header := "f",
+    params := ((List.range f.params.length).zip f.params).map fun (i, p) =>
+      (symOf vs i, toString i, p.1 == .sl),
+    body := sts vs f.body }
+
+/-! ## Printing, as `honk check -verify-ir` writes (positions left out) -/
+
+def showSym (s : Sym) : String := s!"{s.id}{s.kind}"
+def showP (p : Path) : String := if p.isEmpty then "-" else Honk.Verify.showPath p
+
+/-- the callees whose call lines carry a link fact (their sources) -/
+def callsrcOf : String → List String
+  | "inner" | "pick" => ["callsrc 0=.s"]
+  | _ => []
+
+partial def showEv : Ev → List String
+  | .use s p _ => [s!"use {showSym s} {showP p}"]
+  | .move s p df _ => [s!"move {showSym s} {showP p} {if df then 1 else 0}"]
+  | .assign s p _ => [s!"assign {showSym s} {showP p}"]
+  | .let_ s _ => [s!"let {showSym s}"]
+  | .borrow b s p _ => [s!"borrow {showSym b} {showSym s} {showP p}"]
+  | .arg m s p i v _ => [s!"arg {if m then "mut" else "read"} {showSym s} {showP p} {i} {if v then "view" else "-"}"]
+  | .argw s p i v ws _ => [s!"argw {showSym s} {showP p} {i} {if v then "view" else "-"} {" ".intercalate (ws.map showP)}"]
+  | .argown s p _ => [s!"argown {showSym s} {showP p}"]
+  | .call c body _ => [s!"call {c}", "{"] ++ (body.flatMap showEv) ++ callsrcOf c ++ ["}"]
+  | .block body => ["block", "{"] ++ (body.flatMap showEv) ++ ["}"]
+  | .ite a b _ => ["if", "{"] ++ (a.flatMap showEv) ++ ["}", "{"] ++ (b.flatMap showEv) ++ ["}"]
+  | .ret _ => ["return"]
+  | .bad w _ => if w == "borrow-into-own" then ["flow own borrow"] else [s!"bad {w}"]
+  | _ => ["?"]
+
+def showFn (f : Honk.Verify.Fn) : List String :=
+  (f.params.map fun (s, i, g) => s!"param {showSym s} {i} {if g then "s" else "-"}") ++ (f.body.flatMap showEv)
+
+end Honk.Core

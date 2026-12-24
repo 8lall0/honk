@@ -790,3 +790,30 @@ one place (vflowEv, vflowSrc), and its statement and expression walkers
 match every variant with no default, so a new form cannot be skipped
 silently.
 Tests: `ok_flow`, `bad_flow_{own,thread,holder,unknown}`.
+
+## The translation of a core fragment (`HonkProof/Core.lean`, `CoreTrans.lean`, `CoreGen.lean`; absolute memory safety plan A5)
+
+`checkFn_sound` proves what honkverify accepts safe, but over the IR
+check/verify.hk writes: a form it translates wrongly is accepted whatever
+the program does. A5 writes that translation in Lean for a core fragment
+and will prove it. `Core.lean` is the fragment and its semantics: i64,
+`[]i64` and a struct `W { s []i64 }`; let and let mut, a local borrow of
+a field, assignment and field assignment, calls of fixed helpers with
+read, mut and own arguments (`grow`, `take`, `inner` returning `&[]i64
+from w.s`, `pick` returning `(&[]i64, bool)`, `mk`), the tuple
+assignment of a borrowed result to an owned variable (the hole S6 stage
+3 found), if/else and return. The semantics is total (no `partial`:
+structural recursion, fuel for statements, running out being `stop`, not
+a fault), over a heap of cells and slots holding a value or nothing once
+moved away: reading such a slot, touching a freed cell or freeing one
+twice is `fault`. `CoreTrans.lean` is the translation into Verify.lean's
+events and a printer of them as `honk check -verify-ir` writes;
+`CoreGen.lean` generates fragment programs printed as Honk (`lake exe
+honkdiff core N SEED SIZE`), and `scripts/transdiff.py HONK N SEED SIZE`
+compares verify.hk's IR with the Lean one, normalised (positions dropped,
+symbols renumbered in order of first appearance, callee ids named): 2000
+the same, none refused; a fault planted in verify.hk (link facts or
+write-set paths dropped) is found. Next: `CoreSound.lean`, every run of
+a fragment program simulated by a run of its translation on
+VerifySound's machine, so `checkFn_sound` covers the program.
+

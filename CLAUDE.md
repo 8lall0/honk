@@ -82,7 +82,7 @@ a line here, the spec in step.
   **Freestanding programs** (`-os none`, arm64).
 - **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 done (check/gvalidate.hk judges bounds, drops and borrowed results in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds require honkverify:
   $HONK_VERIFIER, PATH, beside honk, $HONKROOT; HONK_VERIFY=0 off, outside the claim; calls linked to
-  callees, VerifyLink.lean); next: the absolute memory safety plan (decisions.md heading; A1 flowsweep done, A2 honkverify required: scripts/install-verifier.sh from seed/honkverify + vendor/ submodules, scripts/seed-verifier.sh after proof/ changes; A2b racesweep + -sanitize thread (OS threads; pools A6); A3 flow events + one table, exhaustive walkers (sweeps' Lean gaps 0); A4 owned origins of dropped slots, sends and spawns (gvalidate, "; byref", HONK_GEN_MUTATE=clones); next A5, plan mode first);
+  callees, VerifyLink.lean); next: the absolute memory safety plan (decisions.md heading; A1 flowsweep done, A2 honkverify required: scripts/install-verifier.sh from seed/honkverify + vendor/ submodules, scripts/seed-verifier.sh after proof/ changes; A2b racesweep + -sanitize thread (OS threads; pools A6); A3 flow events + one table, exhaustive walkers (sweeps' Lean gaps 0); A4 owned origins of dropped slots, sends and spawns (gvalidate, "; byref", HONK_GEN_MUTATE=clones); A5 steps 1-3: proof/HonkProof/Core*.lean, scripts/transdiff.py; next A5 step 4 the proof);
   **honk check -verify** judges every function.
 
 ## Code map

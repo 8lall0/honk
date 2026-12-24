@@ -1,5 +1,6 @@
 import HonkProof.Diff
 import HonkProof.InterpGen
+import HonkProof.CoreGen
 open Honk.Diff Honk.Borrows
 
 /-- honkdiff N SEED SIZE: N random programs; each is a header line
@@ -67,8 +68,26 @@ def interpMain (args : List String) : IO Unit := do
     IO.println "@@src"
     IO.println src
 
+/-- honkdiff core N SEED SIZE: N random Core programs (A5), each `@@core`,
+the IR the Lean translation gives it (CoreTrans.lean), `@@src`, then its
+Honk source (scripts/transdiff.py). -/
+def coreMain (args : List String) : IO Unit := do
+  let n := (args.getD 0 "100").toNat!
+  let seed := (args.getD 1 "1").toNat!
+  let size := (args.getD 2 "8").toNat!
+  let mut st := (seed, 0)
+  for _ in [0:n] do
+    let ((f, src), st') := (Honk.CoreGen.genProgram size).run st
+    st := (st'.1, 0)
+    IO.println "@@core"
+    for l in Honk.Core.showFn (Honk.Core.translate f) do
+      IO.println l
+    IO.println "@@src"
+    IO.println src
+
 def main (args : List String) : IO Unit := do
   if args.head? == some "interp" then interpMain args.tail else
+  if args.head? == some "core" then coreMain args.tail else
   if args.head? == some "conc" then concMain args.tail else
   if args.head? == some "nested" then nestedMain args.tail else
   if args.head? == some "views" then viewsMain args.tail else

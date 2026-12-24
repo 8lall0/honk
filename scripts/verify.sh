@@ -7,6 +7,10 @@
 #     by it too (examples/errors);
 #   - scripts/ownmatrix.py's programs: both checkers give the expected
 #     verdict;
+#   - scripts/transdiff.py: check/verify.hk's IR on random programs of
+#     the core fragment equals the Lean translation's (CoreTrans.lean,
+#     A5), and a planted fault in verify.hk (HONK_VERIFY_MUTATE=srcs) is
+#     found;
 #   - scripts/flowsweep.py: every place a value flows into x every
 #     borrowing source x six value types; a borrow reaching an owned place
 #     is refused, an accepted program runs clean under ASan; with -lean it
@@ -44,7 +48,7 @@ set -u
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 HONK=$(realpath "${1:-./honk}")
-(cd proof && lake build honkverify > /dev/null) || { echo "verify: lake build honkverify failed"; exit 1; }
+(cd proof && lake build honkverify honkdiff > /dev/null) || { echo "verify: lake build honkverify honkdiff failed"; exit 1; }
 V=$ROOT/proof/.lake/build/bin/honkverify
 W=$(mktemp -d /tmp/honk-verify.XXXXXX)
 fail=0
@@ -165,6 +169,12 @@ HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix"
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees
 HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/callmatrix.py "$HONK" "$W/calls" > "$W/calls.out" || fail=1
+# A5: verify.hk against the Lean translation of the core fragment
+python3 scripts/transdiff.py "$HONK" 300 "$(date +%j)" 10 > "$W/trans.out" || { fail=1; cat "$W/trans.out"; }
+tail -1 "$W/trans.out"
+if HONK_VERIFY_MUTATE=srcs python3 scripts/transdiff.py "$HONK" 30 1 8 > /dev/null 2>&1; then
+    echo "verify: transdiff missed a planted fault in verify.hk"; fail=1
+fi
 HONKROOT=$ROOT python3 scripts/flowsweep.py -lean "$V" "$HONK" "$W/flow" > "$W/flow.out" || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
 grep "^flowsweep" "$W/flow.out"
 HONKROOT=$ROOT python3 scripts/racesweep.py -lean "$V" "$HONK" "$W/race" > "$W/race.out" || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }

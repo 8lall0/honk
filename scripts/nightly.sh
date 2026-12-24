@@ -57,6 +57,8 @@ model() {
         # (proof/HonkProof/Interp.lean), optimized and at -O0
         python3 scripts/interpdiff.py ./honk 1000 "$(date +%j)" 12 || return 1
         FLAGS=-noopt python3 scripts/interpdiff.py ./honk 300 "$(date +%j)" 12 || return 1
+        # verify.hk against the Lean translation of the core fragment (A5)
+        python3 scripts/transdiff.py ./honk 2000 "$(date +%j)" 12 || return 1
         # honk check -verify on everything, and its agreement on refusals
         scripts/verify.sh ./honk || return 1
     fi

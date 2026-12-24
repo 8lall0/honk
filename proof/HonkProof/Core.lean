@@ -1,0 +1,352 @@
+/-
+The core fragment of Honk for the absolute memory safety plan's A5: a
+total semantics that a proof can reason about (Interp.lean, with its
+`partial` evaluators, stays the executable oracle).
+
+Types: `i64` (a copy), `[]i64` (an owned heap value) and `W` (a struct
+holding one `[]i64` field `s`). Functions are the generated one (`f`)
+and fixed helpers with known contracts:
+
+  grow(xs mut []i64, n i64)        appends n
+  take(xs own []i64) i64           frees xs, returns its length
+  inner(w W) &[]i64 from w.s       a borrow of w's field
+  mk(n i64) []i64                  a fresh slice
+
+The machine: a heap of cells (`none`: freed), and an environment binding
+each variable to a slot holding a value, or nothing once moved away.
+Reading a slot that holds nothing, touching a freed cell or freeing one
+twice is the `fault` outcome: a use after free, a use after move (whose
+memory now belongs to another owner) or a double free.
+-/
+namespace Honk.Core
+
+inductive Ty where
+  | int
+  | sl
+  | w
+  /-- a borrow of a `[]i64` (`let r = inner(w)`) -/
+  | ref
+  deriving DecidableEq, Repr, Inhabited
+
+inductive Mode where
+  | rd
+  | mt
+  | own
+  deriving DecidableEq, Repr, Inhabited
+
+/-- expressions; variables are numbered in the function -/
+inductive Ex where
+  | lit (n : Int)
+  /-- a variable: read (a copy, or a borrow's target) or moved (an owned
+  value where a value is taken) -/
+  | var (x : Nat)
+  /-- `x.s`: moved out of a `W` (a partial move) -/
+  | fld (x : Nat)
+  | len (x : Nat)
+  | clone (x : Nat)
+  /-- `W{ s: x }`: moves x in -/
+  | mkW (x : Nat)
+  | add (a b : Ex)
+  /-- `grow(mut x, n)`: appends n (its value: 0) -/
+  | grow (x : Nat) (n : Ex)
+  /-- `take(e)`: e moved in (an own argument), freed; its length -/
+  | take (e : Ex)
+  /-- `inner(x)`: a borrow of x's field (x a `W`, read) -/
+  | inner (x : Nat)
+  /-- `mk(n)`: a fresh slice -/
+  | mk (n : Ex)
+  deriving Repr, Inhabited
+
+inductive St where
+  /-- `let [mut] x = e`: a value of its own (a `let mut` of a place moves) -/
+  | let_ (x : Nat) (t : Ty) (isMut : Bool) (e : Ex)
+  /-- `let x = y` (`fld`: `y.s`): a local borrow of a slice place -/
+  | letB (x y : Nat) (fld : Bool)
+  | set (x : Nat) (e : Ex)
+  /-- `x.s = e` -/
+  | setF (x : Nat) (e : Ex)
+  /-- `let r, ok = pick(x)`: a borrowed result and a flag bound by let -/
+  | letPick (r ok x : Nat)
+  /-- `y, ok = pick(x)`: the borrowed result assigned to an owned y (the
+  tuple-assignment hole: freed by y and by x) -/
+  | tupPick (y ok x : Nat)
+  | expr (e : Ex)
+  | ite (c : Ex) (a b : List St)
+  | ret (e : Ex)
+  deriving Repr, Inhabited
+
+structure Fn where
+  params : List (Ty × Mode)
+  res : Ty
+  body : List St
+  deriving Repr, Inhabited
+
+/-! ## The machine -/
+
+/-- a value: an int, a slice (its cell), a W (its field's cell, or none
+once moved out), a borrow of a cell -/
+inductive Val where
+  | i (n : Int)
+  | sl (c : Nat)
+  | w (c : Option Nat)
+  | ref (c : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+structure St8 where
+  heap : List (Option (List Int))
+  /-- variable → its slot (none: moved away); the newest binding first -/
+  env : List (Nat × Option Val)
+  /-- the variables each open block declared (to drop at its end) -/
+  scopes : List (List Nat)
+  deriving Inhabited
+
+inductive Out where
+  | ok (s : St8)
+  | ret (v : Val) (s : St8)
+  | fault
+  /-- out of fuel: not a fault -/
+  | stop
+  deriving Inhabited
+
+def St8.cell (s : St8) (c : Nat) : Option (List Int) := (s.heap.getD c none)
+
+def St8.slot (s : St8) (x : Nat) : Option (Option Val) := (s.env.find? (·.1 == x)).map (·.2)
+
+def St8.setSlot (s : St8) (x : Nat) (v : Option Val) : St8 :=
+  { s with env := s.env.map fun p => if p.1 == x then (x, v) else p }
+
+def St8.alloc (s : St8) (xs : List Int) : Nat × St8 :=
+  (s.heap.length, { s with heap := s.heap ++ [some xs] })
+
+/-- free a cell: a freed one is a double free -/
+def St8.free (s : St8) (c : Nat) : Option St8 :=
+  match s.cell c with
+  | some _ => some { s with heap := s.heap.set c none }
+  | none => none
+
+/-- the cells a value owns -/
+def Val.owned : Val → List Nat
+  | .sl c => [c]
+  | .w (some c) => [c]
+  | _ => []
+
+/-- drop a value: free what it owns -/
+def St8.dropVal (s : St8) (v : Val) : Option St8 :=
+  v.owned.foldl (fun acc c => acc.bind (·.free c)) (some s)
+
+/-- read a variable's value (fault: moved away, or its cell freed) -/
+def St8.read (s : St8) (x : Nat) : Option Val :=
+  match s.slot x with
+  | some (some v) =>
+    match v with
+    | .sl c | .ref c => (s.cell c).map fun _ => v
+    | .w (some c) => (s.cell c).map fun _ => v
+    | .w none => some v
+    | .i _ => some v
+  | _ => none
+
+/-- the cell of a slice-like value (a slice or a borrow of one) -/
+def Val.cellOf : Val → Option Nat
+  | .sl c | .ref c => some c
+  | _ => none
+
+/-- evaluate an expression; `none` is a fault. Moves empty their source. -/
+def eval (s : St8) : Ex → Option (Val × St8)
+  | .lit n => some (.i n, s)
+  | .var x => do
+    let v ← s.read x
+    match v with
+    | .sl _ | .w _ => some (v, s.setSlot x none)  -- an owned value: moved
+    | _ => some (v, s)
+  | .fld x => do
+    match ← s.read x with
+    | .w (some c) => some (.sl c, s.setSlot x (some (.w none)))
+    | _ => none
+  | .len x => do
+    let c ← (← s.read x).cellOf
+    let xs ← s.cell c
+    some (.i xs.length, s)
+  | .clone x => do
+    let c ← (← s.read x).cellOf
+    let xs ← s.cell c
+    let (c', s') := s.alloc xs
+    some (.sl c', s')
+  | .mkW x => do
+    match ← s.read x with
+    | .sl c => some (.w (some c), s.setSlot x none)
+    | _ => none
+  | .add a b => do
+    let (va, s1) ← eval s a
+    let (vb, s2) ← eval s1 b
+    match va, vb with
+    | .i m, .i n => some (.i (m + n), s2)
+    | _, _ => none
+  | .grow x n => do
+    let c ← (← s.read x).cellOf
+    let (vn, s1) ← eval s n
+    let xs ← s1.cell c
+    match vn with
+    | .i k => some (.i 0, { s1 with heap := s1.heap.set c (some (xs ++ [k])) })
+    | _ => none
+  | .take e => do
+    let (v, s1) ← eval s e
+    let c ← v.cellOf
+    let xs ← s1.cell c
+    let s2 ← s1.free c
+    some (.i xs.length, s2)
+  | .inner x => do
+    match ← s.read x with
+    | .w (some c) => some (.ref c, s)
+    | _ => none
+  | .mk n => do
+    let (vn, s1) ← eval s n
+    match vn with
+    | .i k => let (c, s2) := s1.alloc [k]; some (.sl c, s2)
+    | _ => none
+
+/-! ## Statements -/
+
+/-- drop the variables a block declared that still hold a value (newest
+first) and remove them -/
+def St8.endScope (s : St8) : Option St8 :=
+  match s.scopes with
+  | [] => some s
+  | xs :: rest =>
+    let s0 : St8 := { s with scopes := rest }
+    let s1 := xs.foldl (fun acc x => acc.bind fun t =>
+      match t.slot x with
+      | some (some v) => t.dropVal v
+      | _ => some t) (some s0)
+    s1.map fun t => { t with env := t.env.filter fun p => !(xs.contains p.1) }
+
+/-- bind a new variable in the innermost block -/
+def St8.bind (s : St8) (x : Nat) (v : Val) : St8 :=
+  { s with env := (x, some v) :: s.env,
+           scopes := match s.scopes with
+             | [] => [[x]]
+             | xs :: rest => (x :: xs) :: rest }
+
+/-- end every open block (a return) -/
+def St8.endAll (s : St8) : Nat → Option St8
+  | 0 => some s
+  | n + 1 => s.endScope.bind (·.endAll n)
+
+def isOwned : Val → Bool
+  | .sl _ | .w _ => true
+  | _ => false
+
+mutual
+/-- run a block's statements (fuel: each statement costs one) -/
+def execs (fuel : Nat) (s : St8) : List St → Out
+  | [] => .ok s
+  | st :: rest =>
+    match fuel with
+    | 0 => .stop
+    | n + 1 =>
+      match exec n s st with
+      | .ok s' => execs n s' rest
+      | o => o
+
+def exec (fuel : Nat) (s : St8) : St → Out
+  | .let_ x _ _ e =>
+    match eval s e with
+    | some (v, s') => .ok (s'.bind x v)
+    | none => .fault
+  | .set x e =>
+    match eval s e with
+    | some (v, s1) =>
+      -- the old value dropped after the new one is made
+      match s1.slot x with
+      | some old =>
+        let s2 := match old with
+          | some ov => s1.dropVal ov
+          | none => some s1
+        match s2 with
+        | some s3 => .ok (s3.setSlot x (some v))
+        | none => .fault
+      | none => .fault
+    | none => .fault
+  | .letB x y fld =>
+    match s.read y, fld with
+    | some (.w (some c)), true => .ok (s.bind x (.ref c))
+    | some v, false =>
+      match v.cellOf with
+      | some c => .ok (s.bind x (.ref c))
+      | none => .fault
+    | _, _ => .fault
+  | .setF x e =>
+    match eval s e with
+    | some (.sl c, s1) =>
+      match s1.slot x with
+      | some (some (.w old)) =>
+        let s2 := match old with
+          | some oc => s1.free oc
+          | none => some s1
+        match s2 with
+        | some s3 => .ok (s3.setSlot x (some (.w (some c))))
+        | none => .fault
+      | _ => .fault
+    | _ => .fault
+  | .letPick r ok x =>
+    match s.read x with
+    | some (.w (some c)) => .ok ((s.bind r (.ref c)).bind ok (.i 1))
+    | _ => .fault
+  | .tupPick y ok x =>
+    match s.read x with
+    | some (.w (some c)) =>
+      let s1 := s.setSlot ok (some (.i 1))
+      match s1.slot y with
+      | some old =>
+        let s2 := match old with
+          | some ov => s1.dropVal ov
+          | none => some s1
+        match s2 with
+        | some s3 => .ok (s3.setSlot y (some (.sl c)))
+        | none => .fault
+      | none => .fault
+    | _ => .fault
+  | .expr e =>
+    match eval s e with
+    | some (v, s1) =>
+      -- a statement's value is a temporary: dropped at its end
+      match s1.dropVal v with
+      | some s2 => .ok s2
+      | none => .fault
+    | none => .fault
+  | .ite c a b =>
+    match eval s c with
+    | some (.i k, s1) =>
+      let arm := if k > 0 then a else b
+      match fuel with
+      | 0 => .stop
+      | n + 1 =>
+        match execs n { s1 with scopes := [] :: s1.scopes } arm with
+        | .ok s2 =>
+          match s2.endScope with
+          | some s3 => .ok s3
+          | none => .fault
+        | o => o
+    | some _ => .fault
+    | none => .fault
+  | .ret e =>
+    match eval s e with
+    | some (v, s1) =>
+      match s1.endAll s1.scopes.length with
+      | some s2 => .ret v s2
+      | none => .fault
+    | none => .fault
+end
+
+/-- run a function on argument values (owned arguments bound in its
+outer block) -/
+def run (fuel : Nat) (f : Fn) (args : List Val) (heap : List (Option (List Int))) : Out :=
+  let s0 : St8 := { heap := heap, env := [], scopes := [[]] }
+  let s1 := (List.range args.length).zip args |>.foldl (fun acc (i, v) => acc.bind i v) s0
+  match execs fuel s1 f.body with
+  | .ok s2 =>
+    match s2.endAll s2.scopes.length with
+    | some s3 => .ok s3
+    | none => .fault
+  | o => o
+
+end Honk.Core
