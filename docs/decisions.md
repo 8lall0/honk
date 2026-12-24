@@ -1796,7 +1796,12 @@ place itself, verify.hk one type-driven flow table with exhaustive
 matches; A4 an independent witness on the LLVM IR (every dropped value
 has an owned origin); A5 the translation proven in Lean, core forms first
 (user's call: staged); A6 the validator's rules, natives and runtime
-proved, each planned on its own. Commit per stage.
+proved, each planned on its own. Commit per stage. Data races too (user,
+2026-12-24): A2b a race sweep under ThreadSanitizer (`-sanitize thread`,
+scripts/racesweep.py); A3 adds thread-boundary events (spawn, send,
+captures moved across) that Lean refuses a borrow crossing, linking
+fragment 5's race freedom to honkverify; A4 an owned origin for every
+value sent or spawned.
 
 - A1 (done): scripts/flowsweep.py crosses 14 places a value flows into
   (let mut, assignment, tuple assignment with and without `_`, field,
@@ -1818,6 +1823,26 @@ proved, each planned on its own. Commit per stage.
     &string kept a view into the map, a &mut i64 an address. It now
     copies the value pointed to, as a single assignment does
     (examples/borrow_result_copy).
+- A2 (done): honkverify is required. A build with no verifier fails
+  (startVerify), unless HONK_VERIFY=0, which builds outside the claim; it
+  is also looked for in $HONKROOT, where the suite's and the bootstrap's
+  compilers find it. User's calls on the shape: external sources as git
+  submodules pinned at their tag, never copied in (vendor/lean4 v4.35.0,
+  shallow and sparse: src/runtime, src/include, src/util, src/initialize;
+  vendor/mimalloc v3.4.5; vendor/libuv v1.48.0), and the C for Lean's
+  Init library (whose generation needs the lean binary) generated once
+  and committed with ours: seed/honkverify (658 files, 34 MB: proof/'s
+  modules honkverify links, all of Init, version.h, MANIFEST), written by
+  scripts/seed-verifier.sh (elan; deterministic; -check: exit 1 when
+  proof/'s C or the toolchain moved). scripts/install-verifier.sh fetches
+  the submodules and builds honkverify with clang/clang++ (about 40 s,
+  once): the runtime as lean4's CMake builds it for Linux (C++20,
+  LEAN_MULTI_THREAD), mimalloc in one unit with the runtime's allocation
+  entry, Lean's own mpn for big numbers (no gmp), OpenSSL stubbed (unused).
+  It gives the lake build's output on every proof/tests/verify/*.ir and
+  on the compiler's IR, 0.83 s against 0.74 s there (2x slower without
+  mimalloc). verify.sh checks both. honkdev.sh fromseed installs it when
+  missing.
 
 ## Local borrows
 

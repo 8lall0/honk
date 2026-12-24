@@ -61,3 +61,7 @@ parameters, struct, enum, interface, type); bodies are a permissive
 sequence of tokens and brackets with calls, method names and fields
 picked out, so programs the compiler accepts parse without errors. After
 changing `grammar.js`, regenerate (step 1) and update `rev`.
+
+`honk lsp` needs no verifier; `honk run` and `honk build` (in Zed's
+terminal or tasks) need honkverify on PATH, next to honk or in
+`HONK_VERIFIER` (`scripts/install-verifier.sh` builds it).

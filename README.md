@@ -82,9 +82,13 @@ main.hk:37:33: l borrows inv, which was changed at 36:9 (the change may have dro
 You need **clang 15 or newer**. On Windows Honk targets MinGW, so a
 Scoop/LLVM clang plus MinGW is enough. `seed/` holds the compiler as
 LLVM IR, so clang alone can build a first `honk`, which then builds the
-current one:
+current one. Builds need honkverify, the Lean ownership verifier memory
+safety rests on: `scripts/install-verifier.sh` builds it with git and clang
+from `seed/honkverify` (the C Lean wrote for it) and the submodules in
+`vendor/` (Linux for now; elsewhere `HONK_VERIFY=0` builds without it):
 
 ```sh
+scripts/install-verifier.sh                                                 # ./honkverify
 clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0    # macOS: seed/honk-darwin.ll
 # Windows: clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows.ll -o honk0.exe
 ./honk0 build -o honk .
@@ -196,7 +200,8 @@ formatting. See each editor's README to install it.
 | `std/` | the standard library, in Honk |
 | `lsp/` | the language server |
 | `proof/` | the Lean proof, the verifier and the reference interpreter |
-| `seed/` | the compiler as LLVM IR, to bootstrap with clang |
+| `seed/` | the compiler as LLVM IR, to bootstrap with clang; `seed/honkverify`, the Lean verifier as C |
+| `vendor/` | honkverify's dependencies as git submodules (lean4 runtime, mimalloc, libuv) |
 | `examples/`, `tests/` | example programs and the test runner |
 
 ## Documentation

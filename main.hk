@@ -325,7 +325,7 @@ func verifyCheck(dir string, arch string, irOut string, only string) i64 {
     }
     let verifier = findVerifier()
     if verifier == "" {
-        eprintln("honk check -verify: no verifier: build it with `lake build honkverify` in the repository's proof/ (Lean 4), then put proof/.lake/build/bin on PATH, next to honk, or set HONK_VERIFIER")
+        eprintln("honk check -verify: " + noVerifier)
         return 1
     }
     let file = path.Join(tempDir(), fmt.Sprintf("honk-verify-%v.ir", time.Now().UnixNano()))
@@ -447,9 +447,6 @@ func build(args []string) i64 {
     let ir, ok, prog = compileProgram(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
     if !ok {
         return 1
-    }
-    if os.Getenv("HONK_VERIFY") != "0" && findVerifier() == "" {
-        eprintln("honk build: ownership not judged again by the Lean verifier (no honkverify; HONK_VERIFY=0 hides this)")
     }
     if emit && fs.GetString("func") != "" {
         return printFuncs(ir, fs.GetString("func"), true)

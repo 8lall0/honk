@@ -87,4 +87,7 @@ may be pending: counted apart); 0 MISSED (every must-fail program own.hk
 refuses, the verifier refuses too, unless pending); ownmatrix and
 callmatrix "verifier: ... 0 differ"; verifydiff all agree. Update
 `proof/README.md` (a paragraph per milestone, as the others) and
-`docs/decisions.md`.
+`docs/decisions.md`. Then regenerate the shipped verifier: `sh
+scripts/seed-verifier.sh` (seed/honkverify, committed with the change;
+verify.sh fails while it is stale) and `sh scripts/install-verifier.sh`
+(./honkverify, the one builds use).

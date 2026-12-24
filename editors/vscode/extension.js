@@ -49,6 +49,11 @@ function honkEnv() {
     if (clang) {
         env.HONK_CC = clang;
     }
+    const verifier = config().get('verifier');
+    if (verifier) {
+        const ws = vscode.workspace.workspaceFolders;
+        env.HONK_VERIFIER = verifier.startsWith('./') && ws && ws.length > 0 ? path.join(ws[0].uri.fsPath, verifier) : verifier;
+    }
     return env;
 }
 

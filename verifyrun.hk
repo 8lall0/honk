@@ -1,6 +1,7 @@
 // The Lean verifier on every build (memory safety plan S3b): own.hk's
 // verdicts judged again by honkverify while code is generated; a function
-// it refuses fails the build. Without a verifier nothing is written or run.
+// it refuses fails the build, and so does a missing verifier (absolute
+// memory safety plan A2): HONK_VERIFY=0 builds without it, outside the claim.
 module main
 
 import "check"
@@ -14,7 +15,8 @@ import "thread"
 import "time"
 
 // findVerifier is honkverify: $HONK_VERIFIER, else on PATH, else next to
-// the honk executable; "" when there is none.
+// the honk executable, else in $HONKROOT (where scripts/install-verifier.sh
+// puts it); "" when there is none.
 func findVerifier() string {
     let env = os.Getenv("HONK_VERIFIER")
     if env != "" {
@@ -35,8 +37,19 @@ func findVerifier() string {
             return beside
         }
     }
+    let root = os.Getenv("HONKROOT")
+    if root != "" {
+        let inRoot = path.Join(root, "honkverify")
+        let _, err = os.Stat(inRoot)
+        if err == error.No {
+            return inRoot
+        }
+    }
     return ""
 }
+
+// noVerifier is the error when there is no honkverify.
+let noVerifier = "no honkverify, the Lean ownership verifier memory safety rests on: build it with scripts/install-verifier.sh in the Honk repository (git and clang), then keep it next to honk, on PATH, or in HONK_VERIFIER; HONK_VERIFY=0 builds without it, outside the claim"
 
 // buildVerifier is the verifier builds run: findVerifier's, "" when
 // HONK_VERIFY=0 turns it off.
@@ -48,11 +61,16 @@ func buildVerifier() string {
 }
 
 // startVerify writes the program's ownership IR and judges it on another
-// thread; waitVerify takes the verdict. "" (no verifier): nothing done.
+// thread; waitVerify takes the verdict. "" (no verifier): refused, unless
+// HONK_VERIFY=0.
 func startVerify(p load.Program, c mut check.Checker, verifier string) chan string {
     let done = make(chan string, 1)
     if verifier == "" {
-        send(done, "")
+        if os.Getenv("HONK_VERIFY") == "0" {
+            send(done, "")
+        } else {
+            send(done, "honk: " + noVerifier)
+        }
         return done
     }
     let text = strings.Join(c.VerifyIR(p), "\n") + "\n"

@@ -30,6 +30,7 @@ It needs the `honk` compiler: on PATH, or set `honk.path`.
 | `honk.path` | `honk` | the compiler: a path, or a command on PATH |
 | `honk.checkOnSave` | `true` | check on open and save |
 | `honk.clang` | (empty) | the clang for *Run* (sets `HONK_CC`) |
+| `honk.verifier` | (empty) | honkverify, which *Run* requires (sets `HONK_VERIFIER`); empty: on PATH or next to honk (`scripts/install-verifier.sh` builds it) |
 
 To format on save:
 

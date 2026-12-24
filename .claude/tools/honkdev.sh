@@ -7,6 +7,7 @@
 #   twostep            for a change that std or the compiler itself starts
 #                      using: the old compiler builds honk_new, which builds honk
 #   fromseed           clang seed/honk-linux.ll -> honk0 -> honk_new -> honk
+#                      (installs honkverify first when missing)
 #                      (when ./honk is broken or after a revert)
 #   quick FILTER...    lint + the tests whose name contains a FILTER (a
 #                      substring, no regex: one run per FILTER)
@@ -46,8 +47,9 @@ lint() {
 self_build() { cp honk honk.old && ./honk build -o honk_new . && mv honk_new honk; }
 two_step() { cp honk honk.old && ./honk build -o honk_new . && ./honk_new build -o honk . && rm -f honk_new; }
 from_seed() {
+    { [ -x honkverify ] || sh scripts/install-verifier.sh; } &&
     "$CC" -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o "$LOG/honk0" &&
-        "$LOG/honk0" build -o honk_new . && ./honk_new build -o honk . && rm -f honk_new
+        HONK_VERIFIER=$PWD/honkverify "$LOG/honk0" build -o honk_new . && ./honk_new build -o honk . && rm -f honk_new
 }
 bare() {
     if ! command -v qemu-system-aarch64 >/dev/null; then echo "skipped: no qemu"; return 0; fi

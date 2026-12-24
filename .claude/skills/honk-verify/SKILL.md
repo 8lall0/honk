@@ -38,7 +38,7 @@ diff: `./honk run tests -run NAME -update`, then `git diff examples/NAME`.
 ```
 python3 scripts/ownmatrix.py ./honk /tmp/honkdev/om      # 0 accepted wrongly, 0 rejected wrongly
 python3 scripts/callmatrix.py ./honk /tmp/honkdev/cm     # 0 mismatches
-HONK_VERIFIER=$PWD/proof/.lake/build/bin/honkverify ./honk check -verify .
+./honk check -verify .   # honkverify: ./honkverify (scripts/install-verifier.sh), or HONK_VERIFIER=$PWD/proof/.lake/build/bin/honkverify after a proof/ change
 scripts/verify.sh                            # the whole -verify sweep
 ```
 

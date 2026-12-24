@@ -26,7 +26,11 @@
 #   - builds judge the generated IR (S6, check/gvalidate.hk): with the
 #     bounds checks left out (HONK_GEN_MUTATE=bounds), dropped values
 #     left flagged (=drops) or a local's address returned as a borrow
-#     (=borrows), the compiler's build is refused, without it accepted.
+#     (=borrows), the compiler's build is refused, without it accepted;
+#   - the verifier builds use (absolute memory safety plan A2):
+#     seed/honkverify is proof/'s C (scripts/seed-verifier.sh -check), and
+#     honkverify built from it (scripts/install-verifier.sh) gives lake's
+#     verdicts on every proof/tests/verify/*.ir.
 # Usage: scripts/verify.sh [honk] (exit 1 on any disagreement)
 set -u
 cd "$(dirname "$0")/.."
@@ -36,6 +40,14 @@ HONK=$(realpath "${1:-./honk}")
 V=$ROOT/proof/.lake/build/bin/honkverify
 W=$(mktemp -d /tmp/honk-verify.XXXXXX)
 fail=0
+sh scripts/seed-verifier.sh -check || fail=1
+if sh scripts/install-verifier.sh "$W/hvseed" > "$W/hvseed.out" 2>&1; then
+    for f in proof/tests/verify/*.ir; do
+        [ "$("$V" "$f" 2>&1; echo $?)" = "$("$W/hvseed" "$f" 2>&1; echo $?)" ] || { echo "verify: the seed's honkverify and lake's differ on $f"; fail=1; }
+    done
+else
+    echo "verify: scripts/install-verifier.sh failed (in $W/hvseed.out)"; fail=1
+fi
 irok=0
 for f in proof/tests/verify/*.ir; do
     n=$(basename "$f" .ir)

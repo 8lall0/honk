@@ -80,9 +80,9 @@ a line here, the spec in step.
 - **Modules**: honk.mod, a dir = a module, capitalized exports, std imports
   unprefixed; **asm** and **Native functions** in trusted std only;
   **Freestanding programs** (`-os none`, arm64).
-- **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 done (check/gvalidate.hk judges bounds, drops and borrowed results in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds run honkverify when found:
-  $HONK_VERIFIER, PATH, beside honk; HONK_VERIFY=0 off; calls linked to
-  callees, VerifyLink.lean); next: the absolute memory safety plan (decisions.md heading; A1 flowsweep done, next A2);
+- **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 done (check/gvalidate.hk judges bounds, drops and borrowed results in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds require honkverify:
+  $HONK_VERIFIER, PATH, beside honk, $HONKROOT; HONK_VERIFY=0 off, outside the claim; calls linked to
+  callees, VerifyLink.lean); next: the absolute memory safety plan (decisions.md heading; A1 flowsweep done, A2 honkverify required: scripts/install-verifier.sh from seed/honkverify + vendor/ submodules, scripts/seed-verifier.sh after proof/ changes; next A3);
   **honk check -verify** judges every function.
 
 ## Code map
