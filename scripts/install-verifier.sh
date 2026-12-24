@@ -12,6 +12,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-$ROOT/honkverify}
 S=$ROOT/seed/honkverify L=$ROOT/vendor/lean4 M=$ROOT/vendor/mimalloc U=$ROOT/vendor/libuv
 CC=${CC:-clang} CXX=${CXX:-clang++}
+PM="-ffile-prefix-map=$ROOT/="   # no build paths in the binary (the runtime's assertion messages)
 J=$(nproc 2>/dev/null || echo 4)
 cd "$ROOT"
 
@@ -51,7 +52,7 @@ namespace lean { void initialize_openssl() {} void finalize_openssl() {} }
 extern "C" LEAN_EXPORT lean_obj_res lean_openssl_version(lean_obj_arg o) { return lean_box(0); }
 EOF
 INC="-I$B/include -I$L/src/include -I$L/src -I$U/include"
-CXXF="-O3 -std=c++20 -DNDEBUG -DLEAN_MULTI_THREAD -DLEAN_EXPORTING -DLEAN_BUILD_TYPE=\"Release\" -w"
+CXXF="$PM -O3 -std=c++20 -DNDEBUG -DLEAN_MULTI_THREAD -DLEAN_EXPORTING -DLEAN_BUILD_TYPE=\"Release\" -w"
 
 # one compile per line: OUTPUT COMPILER ARGS...
 {
@@ -60,7 +61,7 @@ CXXF="-O3 -std=c++20 -DNDEBUG -DLEAN_MULTI_THREAD -DLEAN_EXPORTING -DLEAN_BUILD_
         unix/getnameinfo unix/loop-watcher unix/loop unix/pipe unix/poll unix/process \
         unix/random-devurandom unix/signal unix/stream unix/tcp unix/thread unix/tty unix/udp \
         unix/proctitle unix/linux unix/procfs-exepath unix/random-getrandom unix/random-sysctl-linux; do
-        echo "uv_$(echo $f | tr / _).o $CC -O2 -w -D_GNU_SOURCE -D_POSIX_C_SOURCE=200112 -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -I$U/include -I$U/src -c $U/src/$f.c"
+        echo "uv_$(echo $f | tr / _).o $CC $PM -O2 -w -D_GNU_SOURCE -D_POSIX_C_SOURCE=200112 -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -I$U/include -I$U/src -c $U/src/$f.c"
     done
     for f in debug thread mpz utf8 object apply exception interrupt memory stackinfo compact \
         init_module io hash byteslice platform alloc allocprof sharecommon stack_overflow process \
@@ -72,7 +73,7 @@ CXXF="-O3 -std=c++20 -DNDEBUG -DLEAN_MULTI_THREAD -DLEAN_EXPORTING -DLEAN_BUILD_
     # mimalloc as lean builds it: all of it in one unit with the runtime's allocation entry
     echo "rt_mimalloc.o $CXX $CXXF -DMI_SHARED_LIB -DMI_SHARED_LIB_EXPORT -DMI_MAX_ALIGN_SIZE=8 -DMI_SECURE=0 -I$M/include -I$M/src $INC -c $L/src/runtime/mimalloc.cpp"
     for f in "$S"/c/*.c; do
-        echo "c_$(basename "$f" .c).o $CC -O3 -w -fwrapv -fno-strict-aliasing $INC -c $f"
+        echo "c_$(basename "$f" .c).o $CC $PM -O3 -w -fwrapv -fno-strict-aliasing $INC -c $f"
     done
 } > "$B/jobs"
 # shellcheck disable=SC2016
