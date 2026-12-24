@@ -80,9 +80,9 @@ a line here, the spec in step.
 - **Modules**: honk.mod, a dir = a module, capitalized exports, std imports
   unprefixed; **asm** and **Native functions** in trusted std only;
   **Freestanding programs** (`-os none`, arm64).
-- **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 stages 1-2 (check/gvalidate.hk judges bounds and drops in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds run honkverify when found:
+- **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 done (check/gvalidate.hk judges bounds, drops and borrowed results in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds run honkverify when found:
   $HONK_VERIFIER, PATH, beside honk; HONK_VERIFY=0 off; calls linked to
-  callees, VerifyLink.lean), next S6;
+  callees, VerifyLink.lean); next: proving the trusted base (plan first);
   **honk check -verify** judges every function.
 
 ## Code map
@@ -96,8 +96,8 @@ a line here, the spec in step.
 | `lsp/`, `editors/vscode/`, `editors/zed/` | language server; editor extensions |
 | `std/<pkg>/` | the standard library, in Honk |
 | `tests/` | the runner; `examples/<name>/` (+ expected.out, args, stdin, check-only, test); `examples/errors/` must-fail (`// expect: msg`) |
-| `docs/` | decisions.md, implementation.md (runtime/backend/std internals), limits.md, the spec |
-| `proof/` | Lean 4: soundness (`check_sound`), Verify.lean (honkverify), Interp.lean; `tla/` channel protocol |
+| `docs/` | decisions.md, implementation.md (runtime/backend/std internals), limits.md, natives.md (each std native's safety argument; the suite checks every key has a row), the spec |
+| `proof/` | Lean 4: soundness (`check_sound`), Verify.lean (honkverify), Interp.lean; `tla/` runtime protocols (channels, park/wake, run queues, hosting, wakers, pools, shutdown) |
 | `seed/` | the compiler as LLVM IR per OS |
 
 The backend lives in the checker's module to read its private state. The

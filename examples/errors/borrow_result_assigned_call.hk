@@ -1,0 +1,20 @@
+// expect: result 1 of s.Find(...) is a borrow
+module main
+
+import "fmt"
+
+struct S {
+    a []i64
+}
+
+func (s S) Find() (&[]i64, bool) {
+    return s.a, true
+}
+
+func main() {
+    let s = S{ a: []i64{1, 2, 3} }
+    let mut xs []i64
+    let mut ok = false
+    xs, ok = s.Find()
+    fmt.Println(len(xs), ok, len(s.a))
+}

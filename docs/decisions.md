@@ -1755,7 +1755,33 @@ with the suite and scripts/verify.sh green:
     found; the compiler's IR, the examples and the suite pass unchanged.
     Tests: tests/validate ok_drop, bad_drop_{twice,flag,use,moved};
     verify.sh's HONK_GEN_MUTATE=drops (dropVar leaves the flag set).
-  - Stage 3: borrowed results from parameters.
+  - Stage 3 (borrowed results, done; the plan's last step): Gen writes
+    `; borrows R from I...` before a function with &T results (the
+    result positions, the indices of the source parameters the checker
+    settled, %absent, %envslot; SplitIR keeps it, and puts it before the
+    declaration of a callee in another unit); each returned value at
+    those positions is traced back (insertvalue/extractvalue paths,
+    allocas through every store, phis, selects, GEPs, loads through a
+    source) to a source or a constant; a call's result is traced through
+    its own sources when the callee is marked, honk_map_entry through its
+    map, a function value through its pointer arguments; anything else (a
+    local's address, another parameter, a fresh value) is refused. No
+    backend bug found. Tests: tests/validate ok_borrow,
+    bad_borrow_{local,param,fresh}; verify.sh's HONK_GEN_MUTATE=borrows
+    (borrowAddr returns a local's address).
+  - A checker hole found writing stage 3 (the validator crashed on its
+    own new line): `a, b = f()` with f returning a borrow of a move type
+    (`xs, ok = m.get(k)`, `xs, ok = s.Find()` with `(&[]i64, bool)`)
+    stored the borrow in an owned variable, unchecked by own.hk and by
+    honkverify (verify.hk wrote nothing for it): the map's slice was freed
+    by xs too (a bad free under ASan). own.hk now refuses it like the
+    single assignment ("result 1 of m.get(...) is a borrow"), and
+    verify.hk writes `bad borrow-result-moved` for both forms, so the
+    Lean verifier refuses them without own.hk (the single form was own.hk's
+    alone until now); examples/errors/borrow_result_assigned{,_call}.hk.
+    The lesson (user, 2026-12-24: "we are not safe"): verify.hk, the
+    unproven translation into the verifier's IR, is the weakest link of
+    the claim: a form it writes nothing for is accepted by Lean.
 
 ## Local borrows
 

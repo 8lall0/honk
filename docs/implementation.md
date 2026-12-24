@@ -143,6 +143,24 @@ IR). Cost: the validator 0.93 s over the compiler's IR (0.71 s with
 bounds alone). HONK_GEN_MUTATE=drops makes dropVar leave the flag set:
 refused.
 
+Borrowed results (stage 3, `borrows`): Gen's `borrowsMark` writes
+`; borrows R from I...` before a function with &T results (result
+positions; indices of its source parameters, then %absent and %envslot
+when it has them); SplitIR keeps the line before the function and before
+its declaration in other units, so a caller's unit knows a callee's
+sources. Each `ret` value at R (field R of an aggregate, then field 0 of
+a `%str` view) is traced: insertvalue/extractvalue as a path, an alloca
+through every store into it (a call given it, or an address of it other
+than a field GEP only loaded, is a refusal), phis and selects on every
+way in, a GEP to its base, a load through an address to that address
+(what a source's memory holds is the source's), a marked call to its
+source arguments, honk_map_entry to its map, a function value to its
+pointer arguments. Roots: the source parameters and constants. Found no
+backend bug, but writing it crashed the validator on `srcs, _ =
+v.callees.get(name)`: a checker hole (decisions.md, S6).
+HONK_GEN_MUTATE=borrows makes borrowAddr return a local's address:
+refused.
+
 ## Panics in goroutines
 
 A goroutine that panics in compiled code unwinds alone (panic isolation, below); one

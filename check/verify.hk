@@ -540,6 +540,13 @@ func (c mut Checker) vstmt0(p load.Program, s syntax.Stmt) {
             for v in m.Values {
                 c.vmove(p, v)
             }
+            if len(m.Values) == 1 {
+                for i in 0..len(m.Targets) {
+                    if c.borrowResultMoved(m.Values[0], i, m.Targets[i]) {
+                        c.vemit("bad borrow-result-moved " + vpos(m.Pos))
+                    }
+                }
+            }
             for t in m.Targets {
                 if !isBlank(t) {
                     c.vassignTo(p, t, m.Pos)
@@ -1365,6 +1372,10 @@ func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
     }
     if known && !c.isCopy(t) && c.tempFieldOf(e) && !c.noDropOnPath(e) {
         c.vemit("bad field-of-dropped-temporary " + vpos(pos))
+    }
+    let _, bcall = c.borrowCallOf(e)
+    if bcall && known && t != TInvalid && !c.isCopy(t) {
+        c.vemit("bad borrow-result-moved " + vpos(pos)) // own.hk omove's refusal, judged again
     }
     let specMove = c.info.SpecMoves.has(id) && pl.isPlace && pl.direct
     if !specMove && (!pl.isPlace || pl.root < 0 || !known || c.isCopy(t) || pl.stringByte || pl.constant) {

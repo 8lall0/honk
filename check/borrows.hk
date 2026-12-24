@@ -510,6 +510,25 @@ struct SrcArg {
     Path string
 }
 
+// borrowResultMoved reports whether result i of call v (a, b = f()), a
+// borrow of a move-type value, would be moved into target t: the borrow
+// would end up owned (the S6 hole: xs, ok = m.get(k) dropped the map's
+// slice).
+func (c mut Checker) borrowResultMoved(v syntax.Expr, i i64, t syntax.Expr) bool {
+    if isBlank(t) {
+        return false
+    }
+    if v is syntax.ECall(call) {
+        if c.info.Calls.has(call.Id) {
+            let ci, _ = c.info.Calls.getClone(call.Id)
+            if i < len(ci.Results) && c.ts.list[ci.Results[i]].Kind == KBorrow {
+                return !c.isCopy(c.ts.list[ci.Results[i]].Elem) && !c.ts.holdsBorrow(c.typeOf(t))
+            }
+        }
+    }
+    return false
+}
+
 // borrowCallOf reports whether e is a call whose single result is a borrow
 // (&T), with its CallInfo.
 func (c Checker) borrowCallOf(e syntax.Expr) (CallInfo, bool) {
@@ -1075,6 +1094,9 @@ func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr, rt i64) string {
     a = g.boxBorrowAt(e, a, rt)
     if g.c.ts.isStrView(rt) {
         return g.strViewAt(a)
+    }
+    if g.mutate == "borrows" {
+        return g.alloca("i64") // debug: a local's address returned (verify.sh)
     }
     return a
 }

@@ -142,8 +142,11 @@ The whole-program composition (each call running its callee) is argued in proof/
 
 ## Translation validation (S6)
 
-- Bounds and drops are judged (stages 1, 2): borrowed results (from
-  parameters) are not yet (stage 3).
+- Borrowed results: a function value's result is taken to point into
+  its pointer arguments (which ones the checker settled is not in the
+  IR); honk_map_entry's into its map (the runtime's contract).
+- The validator judges the backend against what the checker accepted:
+  a checker hole (2026-12-24, `xs, ok = m.get(k)`) passes it.
 - Drops: only slots (allocas) are followed, not values dropped through a
   field's or element's address (drop.T's bodies, a struct local's field);
   that a load of a slot is a move (and so must clear its flag) is the
@@ -160,6 +163,14 @@ The whole-program composition (each call running its callee) is argued in proof/
   not change that header is assumed (only stores through it or calls
   given it could).
 - The rules are Honk code, not proven (a Lean port is later).
+
+## The verifier's input (verify.hk)
+
+- verify.hk, which writes the ownership IR honkverify judges, is
+  unproven Honk code written per statement form: a form it writes no
+  event for is accepted by the Lean verifier whatever own.hk does (the
+  tuple assignment of borrowed results until 2026-12-24). The proof
+  covers the IR, not the translation.
 
 ## Runtime models (S5)
 

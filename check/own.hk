@@ -392,6 +392,13 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             for v in m.Values {
                 c.omove(p, v, mut st)
             }
+            if len(m.Values) == 1 {
+                for i in 0..len(m.Targets) {
+                    if c.borrowResultMoved(m.Values[0], i, m.Targets[i]) {
+                        c.errorf(exprPos(m.Values[0]), fmt.Sprintf("result %v of %v is a borrow: it can be read, passed on or bound by let, not moved or stored; bind it with let, or clone it", i + 1, exprString(m.Values[0])))
+                    }
+                }
+            }
             for t in m.Targets {
                 if !isBlank(t) {
                     c.oassignTo(p, t, m.Pos, mut st)

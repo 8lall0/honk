@@ -1,0 +1,15 @@
+// expect: result 1 of m.get(...) is a borrow
+module main
+
+import "fmt"
+
+// a, b = f() moving a borrowed result into an owned variable: the map's
+// slice would be freed by xs too (found by S6's validator, 2026-12-24)
+func main() {
+    let mut m map[string][]i64
+    m.set("a", []i64{1, 2, 3})
+    let mut xs []i64
+    let mut ok = false
+    xs, ok = m.get("a")
+    fmt.Println(len(xs), ok)
+}

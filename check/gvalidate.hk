@@ -24,7 +24,7 @@
 // - a header's length stored in place (truncate) needs to be at most a
 //   length loaded from the same header.
 //
-// Drops (stage 2): see drops.
+// Drops (stage 2): see drops. Borrowed results (stage 3): see borrows.
 module check
 
 import "strings"
@@ -37,20 +37,22 @@ struct vIns {
 }
 
 struct vFn {
-    name   string
-    ins    []vIns
-    labels []string
-    first  []i64
-    succ   [][]i64
-    pred   [][]i64
-    idom   []i64
-    cond   []string // a block's conditional branch's condition, or ""
-    tdest  []i64
-    fdest  []i64
-    effs   []i64 // the stores and calls in each block
-    defAt  map[string]i64
-    views  []i64 // the view checks
-    err    string
+    name    string
+    ins     []vIns
+    labels  []string
+    first   []i64
+    succ    [][]i64
+    pred    [][]i64
+    idom    []i64
+    cond    []string // a block's conditional branch's condition, or ""
+    tdest   []i64
+    fdest   []i64
+    effs    []i64 // the stores and calls in each block
+    defAt   map[string]i64
+    views   []i64 // the view checks
+    err     string
+    from    []string         // borrows: the sources' names
+    callees map[string][]i64 // borrows: each marked function's source parameter indices
 }
 
 struct vFact {
@@ -64,6 +66,18 @@ func ValidateIR(ir string) []string {
     let mut errs []string
     let mut globals map[string]i64
     let lines = strings.Split(ir, "\n")
+    let mut callees map[string][]i64
+    for k in 1..len(lines) {
+        if strings.HasPrefix(lines[k - 1], "; borrows ") {
+            let _, srcs, _ = strings.Cut(lines[k - 1], " from ")
+            let mut idx []i64
+            for f in strings.Fields(srcs) {
+                let n, _ = vInt(f)
+                append(mut idx, n)
+            }
+            callees.set(vFnName(lines[k]), idx)
+        }
+    }
     for line in lines {
         if strings.HasPrefix(line, "@") {
             let n, ok = vGlobalLen(line)
@@ -81,6 +95,10 @@ func ValidateIR(ir string) []string {
             continue
         }
         let native = i > 0 && lines[i - 1] == "; native"
+        let mut mark = ""
+        if i > 0 && strings.HasPrefix(lines[i - 1], "; borrows ") {
+            mark = clone(lines[i - 1][len("; borrows "):len(lines[i - 1])])
+        }
         let name = vFnName(line)
         let mut body []string
         i++
@@ -93,7 +111,7 @@ func ValidateIR(ir string) []string {
         if native || strings.HasPrefix(name, "honk_") || !strings.Contains(line, "@\"") {
             continue
         }
-        let v = vParse(name, body)
+        let mut v = vParse(name, body)
         if v.err != "" {
             append(mut errs, sp("%s: %s", name, v.err))
             continue
@@ -103,6 +121,26 @@ func ValidateIR(ir string) []string {
         }
         for e in v.drops() {
             append(mut errs, sp("%s: %s", name, e))
+        }
+        if mark != "" {
+            // "; borrows 0,2 from %p0 %absent" (Gen's borrowsMark)
+            let rs, _, _ = strings.Cut(mark, " from ")
+            let mut at []i64
+            for r in strings.Split(rs, ",") {
+                let n, _ = vInt(r)
+                append(mut at, n)
+            }
+            let names = vParamNames(line)
+            let idx, _ = callees.get(name)
+            for k in idx {
+                if k >= 0 && k < len(names) {
+                    append(mut v.from, clone(names[k]))
+                }
+            }
+            v.callees = clone(callees)
+            for e in v.borrows(at) {
+                append(mut errs, sp("%s: %s", name, e))
+            }
         }
     }
     return errs
@@ -1533,4 +1571,316 @@ func vDropped(t string, allocas map[string]bool, loadOf map[string]string) strin
         return arg
     }
     return ""
+}
+
+// Borrowed results (stage 3): a function Gen marks "; borrows R from S"
+// returns, at each result position in R, a pointer into one of the
+// parameters S (the sources the checker settled, %absent, %envslot) or a
+// constant. Each returned value is traced back through insertvalue and
+// extractvalue, allocas (every store into the slot), phis and selects,
+// address arithmetic, and loads through a source (what lies in a source's
+// memory belongs to it); an alloca's address, another parameter or a
+// call's result is a refusal.
+func (v vFn) borrows(at []i64) []string {
+    let mut errs []string
+    for x in v.ins {
+        if !strings.HasPrefix(x.text, "ret ") || x.text == "ret void" {
+            continue
+        }
+        let rt, val = vTyped(clone(x.text[len("ret "):len(x.text)]))
+        for r in at {
+            let mut path []i64
+            let mut ft = rt
+            if strings.HasPrefix(rt, "{") {
+                append(mut path, r) // a result of several: field r
+                ft = vFieldType(rt, str(r))
+            }
+            if ft == "%str" {
+                append(mut path, 0) // a &string view: its bytes
+            }
+            let mut seen map[string]bool
+            let why = v.traced(val, path, mut seen)
+            if why != "" {
+                append(mut errs, sp("a borrowed result not traced to a source (%s): %s", why, vShow(x)))
+            }
+        }
+    }
+    return errs
+}
+
+// traced reports why the value at path inside x may not point into a
+// source ("" when it does).
+func (v vFn) traced(x string, path []i64, seen mut map[string]bool) string {
+    let mut key = clone(x)
+    for k in path {
+        key = key + "/" + str(k)
+    }
+    if seen.has(key) {
+        return "" // a cycle through a phi: judged on its other way in
+    }
+    seen.set(key, true)
+    for s in v.from {
+        if x == s {
+            return ""
+        }
+    }
+    if !strings.HasPrefix(x, "%") {
+        // a constant: a global, null, zero, undef, a number, a literal aggregate
+        if strings.HasPrefix(x, "{") || strings.HasPrefix(x, "<") {
+            return v.tracedConst(x, path, mut seen)
+        }
+        return ""
+    }
+    if !v.defAt.has(x) {
+        return sp("%s is a parameter not named a source", x)
+    }
+    let i, _ = v.defAt.get(x)
+    let t = v.ins[i].text
+    if strings.HasPrefix(t, "alloca ") {
+        if len(path) > 0 {
+            return ""
+        }
+        return sp("%s is a local's address", x)
+    }
+    if strings.HasPrefix(t, "insertvalue ") {
+        let ps = vSplit(clone(t[len("insertvalue "):len(t)]))
+        if len(ps) != 3 {
+            return sp("%s: an insertvalue not understood", x)
+        }
+        let _, agg = vTyped(ps[0])
+        let _, el = vTyped(ps[1])
+        let k, ok = vInt(ps[2])
+        if !ok {
+            return sp("%s: an insertvalue not understood", x)
+        }
+        if len(path) == 0 {
+            // the whole aggregate: each part it was built from
+            let why = v.traced(el, path, mut seen)
+            if why != "" {
+                return why
+            }
+            return v.traced(agg, path, mut seen)
+        }
+        if path[0] == k {
+            return v.traced(el, clone(path[1:len(path)]), mut seen)
+        }
+        return v.traced(agg, path, mut seen)
+    }
+    if strings.HasPrefix(t, "extractvalue ") {
+        let ps = vSplit(clone(t[len("extractvalue "):len(t)]))
+        let _, agg = vTyped(ps[0])
+        let mut p2 []i64
+        for k in 1..len(ps) {
+            let n, ok = vInt(ps[k])
+            if !ok {
+                return sp("%s: an extractvalue not understood", x)
+            }
+            append(mut p2, n)
+        }
+        for k in path {
+            append(mut p2, k)
+        }
+        return v.traced(agg, p2, mut seen)
+    }
+    if strings.HasPrefix(t, "getelementptr ") {
+        let ps = vSplit(clone(t[len("getelementptr "):len(t)]))
+        if len(ps) < 2 {
+            return sp("%s: an address not understood", x)
+        }
+        let _, base = vTyped(ps[1])
+        return v.tracedAddr(base, mut seen)
+    }
+    if strings.HasPrefix(t, "load ") {
+        let a = strings.LastIndex(t, ", ptr ")
+        if a < 0 {
+            return sp("%s: a load not understood", x)
+        }
+        let mut p = clone(t[a + len(", ptr "):len(t)])
+        let sp0 = strings.Index(p, " ")
+        if sp0 > 0 {
+            p = clone(p[0:sp0])
+        }
+        if v.defAt.has(p) {
+            let pi, _ = v.defAt.get(p)
+            if strings.HasPrefix(v.ins[pi].text, "alloca ") {
+                // a local slot: every value stored into it
+                for y in v.ins {
+                    if strings.HasPrefix(y.text, "store ") && strings.HasSuffix(y.text, ", ptr " + p) {
+                        let ps = vSplit(clone(y.text[len("store "):len(y.text)]))
+                        let _, sv = vTyped(ps[0])
+                        let why = v.traced(sv, path, mut seen)
+                        if why != "" {
+                            return why
+                        }
+                    } else if y.def == "" && vUses(y.text, p) && !strings.HasPrefix(y.text, "store ") {
+                        return sp("%s is written by %s", p, vShow(y))
+                    } else if y.def != "" && !strings.HasPrefix(y.text, "load ") && vUses(y.text, p) && !(strings.HasPrefix(y.text, "getelementptr ") && v.onlyLoaded(y.def)) {
+                        return sp("%s escapes into %s", p, vShow(y))
+                    }
+                }
+                return ""
+            }
+        }
+        // read through an address: what lies there belongs to its source
+        return v.tracedAddr(p, mut seen)
+    }
+    if strings.HasPrefix(t, "phi ") {
+        let mut at = 0
+        for {
+            let o = strings.Index(clone(t[at:len(t)]), "[ ")
+            if o < 0 {
+                break
+            }
+            let s0 = at + o + 2
+            let c = strings.Index(clone(t[s0:len(t)]), ", ")
+            if c < 0 {
+                return sp("%s: a phi not understood", x)
+            }
+            let why = v.traced(clone(t[s0:s0 + c]), path, mut seen)
+            if why != "" {
+                return why
+            }
+            at = s0 + c
+        }
+        return ""
+    }
+    if strings.HasPrefix(t, "select ") {
+        let ps = vSplit(clone(t[len("select "):len(t)]))
+        if len(ps) != 3 {
+            return sp("%s: a select not understood", x)
+        }
+        let _, a = vTyped(ps[1])
+        let _, b = vTyped(ps[2])
+        let why = v.traced(a, path, mut seen)
+        if why != "" {
+            return why
+        }
+        return v.traced(b, path, mut seen)
+    }
+    if strings.HasPrefix(t, "call ") {
+        return v.tracedCall(x, t, mut seen)
+    }
+    if len(path) > 0 {
+        return ""
+    }
+    return sp("%s comes from %s", x, t)
+}
+
+// tracedCall judges a call's result: a function marked borrowing points
+// into its source arguments (its own body judged in turn), honk_map_entry
+// into its map; a function value's result into its pointer arguments.
+func (v vFn) tracedCall(x string, t string, seen mut map[string]bool) string {
+    let _, rest = vTyped(clone(t[len("call "):len(t)]))
+    let open = strings.Index(rest, "(")
+    if open < 0 {
+        return sp("%s: a call not understood", x)
+    }
+    let callee = clone(rest[0:open])
+    let mut depth = 0
+    let mut close = -1
+    for k in open..len(rest) {
+        if rest[k] == '(' {
+            depth++
+        } else if rest[k] == ')' {
+            depth--
+            if depth == 0 {
+                close = k
+                break
+            }
+        }
+    }
+    if close < 0 {
+        return sp("%s: a call not understood", x)
+    }
+    let args = vSplit(clone(rest[open + 1:close]))
+    let mut srcs []i64
+    if callee == "@honk_map_entry" {
+        append(mut srcs, 0)
+    } else if strings.HasPrefix(callee, "@") {
+        let name = vFnName(callee)
+        if !v.callees.has(name) {
+            return sp("%s comes from %s, not a borrowing function", x, callee)
+        }
+        srcs, _ = v.callees.getClone(name)
+    } else {
+        for k in 0..len(args) {
+            if strings.HasPrefix(args[k], "ptr ") || strings.HasPrefix(args[k], "%str ") {
+                append(mut srcs, k)
+            }
+        }
+    }
+    for k in srcs {
+        if k >= len(args) {
+            return sp("%s: a source argument missing", x)
+        }
+        let at, a = vTyped(args[k])
+        let mut path []i64
+        if at == "%str" {
+            append(mut path, 0)
+        }
+        let why = v.traced(a, path, mut seen)
+        if why != "" {
+            return why
+        }
+    }
+    return ""
+}
+
+// onlyLoaded reports whether every use of d loads through it.
+func (v vFn) onlyLoaded(d string) bool {
+    for y in v.ins {
+        if vUses(y.text, d) && !(strings.HasPrefix(y.text, "load ") && strings.HasSuffix(y.text, ", ptr " + d)) {
+            return false
+        }
+    }
+    return true
+}
+
+// vParamNames is the names of a define's parameters, in order.
+func vParamNames(line string) []string {
+    let mut names []string
+    // after the quoted name (an instance's name may hold parentheses)
+    let q = strings.Index(line, "\"(")
+    if q < 0 {
+        return names
+    }
+    let at = q + 1
+    let end = strings.Index(clone(line[at:len(line)]), ")")
+    if end < 0 {
+        return names
+    }
+    for p in vSplit(clone(line[at + 1:at + end])) {
+        let f = strings.Fields(p)
+        if len(f) > 0 {
+            append(mut names, clone(f[len(f) - 1]))
+        }
+    }
+    return names
+}
+
+// tracedAddr reports why address p may not lie inside a source.
+func (v vFn) tracedAddr(p string, seen mut map[string]bool) string {
+    let none []i64
+    return v.traced(p, none, mut seen)
+}
+
+// tracedConst judges the part at path of a literal aggregate.
+func (v vFn) tracedConst(x string, path []i64, seen mut map[string]bool) string {
+    let inner = strings.TrimSpace(clone(x[1:len(x) - 1]))
+    let parts = vSplit(inner)
+    if len(path) == 0 {
+        for p in parts {
+            let _, e = vTyped(p)
+            let why = v.traced(e, path, mut seen)
+            if why != "" {
+                return why
+            }
+        }
+        return ""
+    }
+    if path[0] < 0 || path[0] >= len(parts) {
+        return sp("%s: no field %d", x, str(path[0]))
+    }
+    let _, e = vTyped(parts[path[0]])
+    return v.traced(e, clone(path[1:len(path)]), mut seen)
 }

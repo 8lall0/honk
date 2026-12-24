@@ -1145,8 +1145,9 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     }
     // no tail calls: recursion stays recursion, so runaway recursion
     // overflows the stack instead of looping forever
-    let header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fd.Pos), g.fnName(p, fd.Id),
+    let mut header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fd.Pos), g.fnName(p, fd.Id),
         strings.Join(params, ", "), g.probeAttr(), dbgRef)
+    header = g.borrowsMark(fd.Id, np) + header
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
         // a &T source parameter is the borrow itself (the place's address): a slot holds it, as any &T
@@ -1181,6 +1182,37 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     }
     return sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.stackCheck(traceName(g.fnName(p, fd.Id)), fd.Pos),
         bigAggregates(g.body))
+}
+
+// borrowsMark is the line ValidateIR (gvalidate.hk) reads before a
+// function with borrowed results: their positions, then the indices of the
+// parameters they may point into ("; borrows 0 from 0 2"); "" for none.
+func (g Gen) borrowsMark(fid i64, np i64) string {
+    let mut at []string
+    for i in 0..len(g.results) {
+        if g.c.ts.kind(g.results[i]) == KBorrow {
+            append(mut at, str(i))
+        }
+    }
+    if len(at) == 0 {
+        return ""
+    }
+    let mut from []string
+    if g.c.info.Sources.has(fid) {
+        let srcs, _ = g.c.info.Sources.get(fid)
+        for s in srcs {
+            append(mut from, str(s.Param))
+        }
+    }
+    let mut hidden = np
+    if g.c.info.AbsentSlots.has(fid) {
+        append(mut from, str(hidden)) // %absent
+        hidden++
+    }
+    if g.c.info.EnvSlots.has(fid) {
+        append(mut from, str(hidden)) // %envslot
+    }
+    return sp("; borrows %s from %s\n", strings.Join(at, ","), strings.Join(from, " "))
 }
 
 // isBitsNative reports whether callee is a math/bits or std/simd native:
