@@ -1720,9 +1720,32 @@ with the suite and scripts/verify.sh green:
     or context switches. strings.Repeat in Honk was 3x slower, since a
     Honk string cannot reserve capacity, so it stays. Each group's reason,
     invariant and checks: implementation.md "Runtime IR".
-- S6: translation validation of the backend (check/gvalidate.hk: bounds
-  checks dominate buffer accesses, drops once per path, returned borrows
-  from parameters).
+- S6 (user's choices 2026-12-24: all three properties, staged; the
+  validator in Honk inside the compiler, a Lean port later; on by default
+  if cheap): translation validation of the backend, check/gvalidate.hk
+  judging the generated LLVM IR before clang.
+  - Stage 1 (bounds, done): every address computed with an index into a
+    buffer is proven inside it, and every slice or string header built
+    fits its buffer; each fact is derived again from the IR (dominating
+    branches, counted loops, view checks, checked allocation sizes), a
+    form the validator does not know is a refusal. Judged: what Gen
+    writes from Honk code and its helpers; not judged: the runtime and
+    the natives' bodies (marked `; native`). On in every build (units
+    missing the build cache, judged by the clang workers: no measurable
+    cost on the compiler's cold build, none on a cached one), off with
+    HONK_VALIDATE=0. Found on the way: `make([]T, n)` and `keys()`
+    multiplied n by the element size unchecked, so a huge n wrapped to a
+    small buffer under a header of n elements and `xs[i]` wrote past it
+    (n = 2^61+1 segfaulted): now `allocCount`, a checked multiply
+    (examples/make_overflow).
+    Fixed arrays, their views, array helpers and closure env slots now
+    carry their type in their addresses (`getelementptr [N x T], ptr p,
+    i64 0, i64 i`), so a parameter's length is in the IR. Tests:
+    tests/validate (ok_/bad_*.ll, run by the suite), verify.sh's
+    HONK_GEN_MUTATE=bounds (Gen leaves its bounds checks out: the
+    compiler's build is refused).
+  - Stage 2: drops at most once per path. Stage 3: borrowed results
+    from parameters.
 
 ## Local borrows
 

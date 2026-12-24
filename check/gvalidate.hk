@@ -1,0 +1,1287 @@
+// Translation validation of the backend (memory safety plan S6): the
+// LLVM IR Gen writes is judged before clang, so that a backend bug cannot
+// break what the checker relied on. Each fact is derived again from the
+// IR text; a form the validator does not know is a refusal, never a pass.
+//
+// Judged: the functions Gen compiles from Honk code and the helpers it
+// writes (drop., clone., text., closures, thunks). Not judged: the
+// hand-written runtime (@honk_*, docs/implementation.md "Runtime IR") and
+// the natives' bodies (marked "; native", docs/natives.md).
+//
+// Bounds (stage 1): an address computed with an index into a buffer must
+// lie inside it, and a slice or string header built must fit its buffer:
+// - a buffer's element count is a header's length (its data pointer and
+//   length read from one header value, or loaded from one header address
+//   with no store or call between), a fresh allocation's count
+//   (honk_alloc of n * sizeof(T), honk_slice_extend), an array type's N,
+//   a global's [N x T];
+// - an index is proven below a count by a dominating branch (icmp
+//   uge/ult/ugt/ule, slt/sgt with the index non-negative), a counted loop
+//   (phi 0, +1 under i < n; phi n, -1 under i > t >= 0) or constants;
+// - a view's header (data + lo, hi - lo) needs a dominating view check
+//   (honk_view_check / honk_str_view_check: 0 <= lo <= hi <= len, the
+//   runtime's contract);
+// - a header's length stored in place (truncate) needs to be at most a
+//   length loaded from the same header.
+module check
+
+import "strings"
+
+struct vIns {
+    def  string
+    text string
+    blk  i64
+    eff  i64 // the stores and calls before it in its block
+}
+
+struct vFn {
+    name   string
+    ins    []vIns
+    labels []string
+    first  []i64
+    succ   [][]i64
+    pred   [][]i64
+    idom   []i64
+    cond   []string // a block's conditional branch's condition, or ""
+    tdest  []i64
+    fdest  []i64
+    effs   []i64 // the stores and calls in each block
+    defAt  map[string]i64
+    views  []i64 // the view checks
+    err    string
+}
+
+struct vFact {
+    c   string
+    val bool
+}
+
+// ValidateIR judges the generated functions of a module; each refusal is
+// one line naming the function, the rule and the instruction.
+func ValidateIR(ir string) []string {
+    let mut errs []string
+    let mut globals map[string]i64
+    let lines = strings.Split(ir, "\n")
+    for line in lines {
+        if strings.HasPrefix(line, "@") {
+            let n, ok = vGlobalLen(line)
+            if ok {
+                let name, _, _ = strings.Cut(line, " ")
+                globals.set(name, n)
+            }
+        }
+    }
+    let mut i = 0
+    for i < len(lines) {
+        let line = lines[i]
+        if !strings.HasPrefix(line, "define ") || !strings.HasSuffix(line, "{") {
+            i++
+            continue
+        }
+        let native = i > 0 && lines[i - 1] == "; native"
+        let name = vFnName(line)
+        let mut body []string
+        i++
+        for i < len(lines) && lines[i] != "}" {
+            append(mut body, clone(lines[i]))
+            i++
+        }
+        // Gen quotes the names it gives (mod.func, drop.T, lit.N...); the
+        // runtime's (honk_*, main, the freestanding libc) are bare
+        if native || strings.HasPrefix(name, "honk_") || !strings.Contains(line, "@\"") {
+            continue
+        }
+        let v = vParse(name, body)
+        if v.err != "" {
+            append(mut errs, sp("%s: %s", name, v.err))
+            continue
+        }
+        for e in v.bounds(globals) {
+            append(mut errs, sp("%s: %s", name, e))
+        }
+    }
+    return errs
+}
+
+// vGlobalLen is the element count of a global array (@x = ... [N x T] ...).
+func vGlobalLen(line string) (i64, bool) {
+    let at = strings.Index(line, " constant [")
+    let at2 = strings.Index(line, " global [")
+    let mut k = at + len(" constant [")
+    if at < 0 {
+        if at2 < 0 {
+            return 0, false
+        }
+        k = at2 + len(" global [")
+    }
+    let rest = clone(line[k:len(line)])
+    let x = strings.Index(rest, " x ")
+    if x < 0 {
+        return 0, false
+    }
+    return vInt(clone(rest[0:x]))
+}
+
+func vFnName(line string) string {
+    let at = strings.Index(line, "@")
+    if at < 0 {
+        return ""
+    }
+    let rest = clone(line[at + 1:len(line)])
+    if strings.HasPrefix(rest, "\"") {
+        let end = strings.Index(clone(rest[1:len(rest)]), "\"")
+        return clone(rest[1:end + 1])
+    }
+    let end = strings.Index(rest, "(")
+    if end < 0 {
+        return rest
+    }
+    return clone(rest[0:end])
+}
+
+// vInt parses a decimal integer.
+func vInt(s string) (i64, bool) {
+    if len(s) == 0 || len(s) > 18 {
+        return 0, false
+    }
+    let mut neg = false
+    let mut i = 0
+    if s[0] == '-' {
+        neg = true
+        i = 1
+        if len(s) == 1 {
+            return 0, false
+        }
+    }
+    let mut n = 0
+    for i < len(s) {
+        let c = s[i]
+        if c < '0' || c > '9' {
+            return 0, false
+        }
+        n = n * 10 + i64(c - '0')
+        i++
+    }
+    if neg {
+        return -n, true
+    }
+    return n, true
+}
+
+// vSplit splits an operand list at the commas outside brackets, braces,
+// parentheses and quotes, trimming each part.
+func vSplit(s string) []string {
+    let mut out []string
+    let mut depth = 0
+    let mut quoted = false
+    let mut start = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if quoted {
+            if c == '"' {
+                quoted = false
+            }
+            continue
+        }
+        if c == '"' {
+            quoted = true
+        } else if c == '[' || c == '{' || c == '(' || c == '<' {
+            depth++
+        } else if c == ']' || c == '}' || c == ')' || c == '>' {
+            depth--
+        } else if c == ',' && depth == 0 {
+            append(mut out, clone(s[start:i]))
+            start = i + 1
+            for start < len(s) && s[start] == ' ' {
+                start++
+            }
+        }
+    }
+    append(mut out, clone(s[start:len(s)]))
+    return out
+}
+
+// vTyped splits "T v" (T may be a literal struct or array type) into T, v.
+func vTyped(s string) (string, string) {
+    if len(s) == 0 {
+        return "", ""
+    }
+    let mut depth = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == '[' || c == '{' || c == '<' {
+            depth++
+        } else if c == ']' || c == '}' || c == '>' {
+            depth--
+        } else if c == ' ' && depth == 0 {
+            return clone(s[0:i]), strings.TrimSpace(clone(s[i + 1:len(s)]))
+        }
+    }
+    return clone(s), ""
+}
+
+func vIsEffect(t string) bool {
+    if strings.HasPrefix(t, "store ") {
+        return true
+    }
+    let at = strings.Index(t, "call ")
+    if at != 0 && !strings.HasPrefix(t, "tail call ") {
+        return false
+    }
+    // the checks and the overflow intrinsics write no memory
+    return !strings.Contains(t, "@honk_view_check(") && !strings.Contains(t, "@honk_str_view_check(") &&
+        !strings.Contains(t, ".with.overflow.")
+}
+
+// vParse reads a function's body into blocks, their successors and
+// dominators.
+func vParse(name string, body []string) vFn {
+    let mut v = vFn{ name: clone(name) }
+    let mut eff = 0
+    for line in body {
+        if len(line) == 0 {
+            continue
+        }
+        if line[0] != ' ' {
+            if strings.HasSuffix(line, ":") {
+                if len(v.labels) > 0 {
+                    append(mut v.effs, eff)
+                }
+                append(mut v.labels, clone(line[0:len(line) - 1]))
+                append(mut v.first, len(v.ins))
+                eff = 0
+            }
+            continue
+        }
+        let mut k0 = 0
+        for k0 < len(line) && line[k0] == ' ' {
+            k0++
+        }
+        let mut t = clone(line[k0:len(line)])
+        if strings.HasPrefix(t, ";") {
+            continue
+        }
+        let md = strings.Index(t, ", !")
+        if md >= 0 {
+            t = clone(t[0:md])
+        }
+        if len(v.labels) == 0 {
+            append(mut v.labels, "entry")
+            append(mut v.first, 0)
+        }
+        let mut def = ""
+        let mut text = t
+        if strings.HasPrefix(t, "%") {
+            let eq = strings.Index(t, " = ")
+            if eq > 0 {
+                def = clone(t[0:eq])
+                text = clone(t[eq + 3:len(t)])
+            }
+        }
+        if def != "" {
+            v.defAt.set(clone(def), len(v.ins))
+        }
+        let e = vIsEffect(text)
+        let blk = len(v.labels) - 1
+        if strings.HasPrefix(text, "call void @honk_view_check(") || strings.HasPrefix(text, "call void @honk_str_view_check(") {
+            append(mut v.views, len(v.ins))
+        }
+        append(mut v.ins, vIns{ def: def, text: text, blk: blk, eff: eff })
+        if e {
+            eff++
+        }
+    }
+    append(mut v.effs, eff)
+    let nb = len(v.labels)
+    let mut index map[string]i64
+    for b in 0..nb {
+        index.set(clone(v.labels[b]), b)
+        let none []i64
+        append(mut v.succ, none)
+        let none2 []i64
+        append(mut v.pred, none2)
+        append(mut v.cond, "")
+        append(mut v.tdest, -1)
+        append(mut v.fdest, -1)
+    }
+    for b in 0..nb {
+        let mut last = len(v.ins) - 1
+        if b + 1 < nb {
+            last = v.first[b + 1] - 1
+        }
+        if last < v.first[b] {
+            v.err = sp("block %s is empty", v.labels[b])
+            return v
+        }
+        let t = clone(v.ins[last].text)
+        let mut succs []i64
+        let mut at = 0
+        for {
+            let k = strings.Index(clone(t[at:len(t)]), "label %")
+            if k < 0 {
+                break
+            }
+            let s0 = at + k + len("label %")
+            let mut e = s0
+            for e < len(t) && t[e] != ',' && t[e] != ' ' && t[e] != ']' {
+                e++
+            }
+            let l = clone(t[s0:e])
+            if !index.has(l) {
+                v.err = sp("a branch to an unknown label %s", l)
+                return v
+            }
+            let li, _ = index.get(l)
+            append(mut succs, li)
+            at = e
+        }
+        if strings.HasPrefix(t, "br i1 ") && len(succs) == 2 {
+            let parts = vSplit(clone(t[len("br i1 "):len(t)]))
+            v.cond[b] = clone(parts[0])
+            v.tdest[b] = succs[0]
+            v.fdest[b] = succs[1]
+        } else if !strings.HasPrefix(t, "br ") && !strings.HasPrefix(t, "ret") && t != "unreachable" && !strings.HasPrefix(t, "switch ") {
+            v.err = sp("block %s does not end in a branch: %s", v.labels[b], t)
+            return v
+        }
+        for s in succs {
+            append(mut v.succ[b], s)
+            append(mut v.pred[s], b)
+        }
+    }
+    v.dominators()
+    return v
+}
+
+// dominators sets idom (Cooper, Harvey and Kennedy; -1: unreachable).
+func (v mut vFn) dominators() {
+    let nb = len(v.labels)
+    let mut order []i64 // postorder
+    let mut seen []bool
+    let mut next []i64
+    for _ in 0..nb {
+        append(mut seen, false)
+        append(mut next, 0)
+        append(mut v.idom, -1)
+    }
+    let mut stack []i64
+    append(mut stack, 0)
+    seen[0] = true
+    for len(stack) > 0 {
+        let n = stack[len(stack) - 1]
+        if next[n] < len(v.succ[n]) {
+            let s = v.succ[n][next[n]]
+            next[n]++
+            if !seen[s] {
+                seen[s] = true
+                append(mut stack, s)
+            }
+        } else {
+            append(mut order, n)
+            truncate(mut stack, len(stack) - 1)
+        }
+    }
+    let mut po []i64 // each block's postorder number
+    for _ in 0..nb {
+        append(mut po, -1)
+    }
+    for i in 0..len(order) {
+        po[order[i]] = i
+    }
+    v.idom[0] = 0
+    let mut changed = true
+    for changed {
+        changed = false
+        for let mut k = len(order) - 1; k >= 0; k-- {
+            let b = order[k]
+            if b == 0 {
+                continue
+            }
+            let mut nd = -1
+            for p in v.pred[b] {
+                if v.idom[p] < 0 {
+                    continue
+                }
+                if nd < 0 {
+                    nd = p
+                    continue
+                }
+                let mut x = p
+                let mut y = nd
+                for x != y {
+                    for po[x] < po[y] {
+                        x = v.idom[x]
+                    }
+                    for po[y] < po[x] {
+                        y = v.idom[y]
+                    }
+                }
+                nd = x
+            }
+            if nd >= 0 && v.idom[b] != nd {
+                v.idom[b] = nd
+                changed = true
+            }
+        }
+    }
+}
+
+// dominates reports whether instruction a comes before b on every path.
+func (v vFn) dominates(a i64, b i64) bool {
+    let ba = v.ins[a].blk
+    let mut x = v.ins[b].blk
+    if ba == x {
+        return a < b
+    }
+    for {
+        if x == ba {
+            return true
+        }
+        if x <= 0 || v.idom[x] == x || v.idom[x] < 0 {
+            return x == ba
+        }
+        x = v.idom[x]
+    }
+}
+
+// facts are the branch conditions known at instruction at: the edges into
+// the blocks dominating it that are their blocks' only way in.
+func (v vFn) facts(at i64) []vFact {
+    let mut out []vFact
+    let mut x = v.ins[at].blk
+    for _ in 0..100000 {
+        if len(v.pred[x]) == 1 {
+            let p = v.pred[x][0]
+            if v.cond[p] != "" && v.tdest[p] != v.fdest[p] {
+                append(mut out, vFact{ c: clone(v.cond[p]), val: x == v.tdest[p] })
+            }
+        }
+        if x == 0 || v.idom[x] < 0 || v.idom[x] == x {
+            break
+        }
+        x = v.idom[x]
+    }
+    return out
+}
+
+func (v vFn) defOf(x string) string {
+    if !v.defAt.has(x) {
+        return ""
+    }
+    let i, _ = v.defAt.get(x)
+    return clone(v.ins[i].text)
+}
+
+func (v vFn) defIndex(x string) i64 {
+    if !v.defAt.has(x) {
+        return -1
+    }
+    let i, _ = v.defAt.get(x)
+    return i
+}
+
+// snap names the memory state at instruction i: the head of its chain of
+// single-predecessor blocks and the stores and calls since that head.
+func (v vFn) snap(i i64) string {
+    let mut b = v.ins[i].blk
+    let mut e = v.ins[i].eff
+    for _ in 0..64 {
+        if b == 0 || len(v.pred[b]) != 1 || v.pred[b][0] == b {
+            break
+        }
+        b = v.pred[b][0]
+        e += v.effs[b]
+    }
+    return sp("%d:%d", str(b), str(e))
+}
+
+// hdrField is (P, k) when g is the address of field k of the header at P.
+func (v vFn) hdrField(g string) (string, i64) {
+    let t = v.defOf(g)
+    for pre in []string{"getelementptr %slice, ptr ", "getelementptr %str, ptr "} {
+        if strings.HasPrefix(t, pre) {
+            let parts = vSplit(clone(t[len(pre):len(t)]))
+            if len(parts) == 3 && parts[1] == "i32 0" {
+                let k, ok = vInt(clone(parts[2][len("i32 "):len(parts[2])]))
+                if ok {
+                    return clone(parts[0]), k
+                }
+            }
+        }
+    }
+    return "", -1
+}
+
+// fieldKey names the header x's field k comes from ("" if x is not a
+// header field): v:<value> for a header value, m:<address>:<snap> for one
+// loaded from memory.
+func (v vFn) fieldKey(x string, k i64) string {
+    let t = v.defOf(x)
+    if strings.HasPrefix(t, "extractvalue %slice ") || strings.HasPrefix(t, "extractvalue %str ") {
+        let parts = vSplit(clone(t[len("extractvalue "):len(t)]))
+        if len(parts) == 2 && parts[1] == str(k) {
+            let _, agg = vTyped(parts[0])
+            return "v:" + agg
+        }
+        return ""
+    }
+    let mut pre = "load i64, ptr "
+    if k == 0 {
+        pre = "load ptr, ptr "
+    }
+    if strings.HasPrefix(t, pre) {
+        let g = clone(t[len(pre):len(t)])
+        let p, f = v.hdrField(g)
+        if p != "" && f == k {
+            return sp("m:%s:%s", p, v.snap(v.defIndex(x)))
+        }
+    }
+    return ""
+}
+
+// bound is how a count is compared: the header it is the length of, or
+// the value itself.
+func (v vFn) bound(x string) string {
+    let k = v.fieldKey(x, 1)
+    if k != "" {
+        return k
+    }
+    return clone(x)
+}
+
+func vIcmp(t string) (string, string, string) {
+    if !strings.HasPrefix(t, "icmp ") {
+        return "", "", ""
+    }
+    let rest = clone(t[len("icmp "):len(t)])
+    let op, r2, _ = strings.Cut(rest, " ")
+    let parts = vSplit(r2)
+    if len(parts) != 2 {
+        return "", "", ""
+    }
+    let _, a = vTyped(parts[0])
+    return op, a, clone(parts[1])
+}
+
+// vBin parses "op i64 a, b".
+func vBin(t string, op string) (string, string, bool) {
+    let pre = op + " i64 "
+    let mut rest = ""
+    if strings.HasPrefix(t, pre) {
+        rest = clone(t[len(pre):len(t)])
+    } else if strings.HasPrefix(t, op + " nsw i64 ") || strings.HasPrefix(t, op + " nuw i64 ") {
+        rest = clone(t[len(op) + 9:len(t)])
+    } else {
+        return "", "", false
+    }
+    let parts = vSplit(rest)
+    if len(parts) != 2 {
+        return "", "", false
+    }
+    return clone(parts[0]), clone(parts[1]), true
+}
+
+// vPhi parses "phi i64 [ a, %x ], [ b, %y ]" into its two values.
+func vPhi(t string) (string, string, bool) {
+    if !strings.HasPrefix(t, "phi i64 ") {
+        return "", "", false
+    }
+    let parts = vSplit(clone(t[len("phi i64 "):len(t)]))
+    if len(parts) != 2 {
+        return "", "", false
+    }
+    let a = vSplit(strings.Trim(parts[0], "[] "))
+    let b = vSplit(strings.Trim(parts[1], "[] "))
+    return clone(a[0]), clone(b[0]), true
+}
+
+// nonneg proves x >= 0 at instruction at.
+func (v vFn) nonneg(x string, at i64, d i64) bool {
+    if d > 8 {
+        return false
+    }
+    let n, isc = vInt(x)
+    if isc {
+        return n >= 0
+    }
+    if v.fieldKey(x, 1) != "" {
+        return true // a length
+    }
+    let t = v.defOf(x)
+    let a, b, isphi = vPhi(t)
+    if isphi {
+        // counting up from 0, the step under x < n
+        let mut step = b
+        if a != "0" {
+            if b != "0" {
+                return false
+            }
+            step = a
+        }
+        let s1, s2, isadd = vBin(v.defOf(step), "add")
+        if isadd && s1 == x && s2 == "1" {
+            for f in v.facts(v.defIndex(step)) {
+                let op, l, _ = vIcmp(v.defOf(f.c))
+                if l == x && ((op == "slt" && f.val) || (op == "ult" && f.val) || (op == "uge" && !f.val)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    let hi, lo, issub = vBin(t, "sub")
+    if issub {
+        let di = v.defIndex(x)
+        return v.le(lo, v.bound(hi), di, d + 1) || v.viewHas(lo, hi, di)
+    }
+    for f in v.facts(at) {
+        let ct = v.defOf(f.c)
+        // a count multiplied without overflow and allocated (allocCount):
+        // honk_alloc fails from 2^63 bytes on
+        let ur, one = vExtract(ct)
+        if one == "1" && !f.val && strings.HasPrefix(v.defOf(ur), "call { i64, i1 } @llvm.umul.with.overflow.i64(") &&
+            (strings.HasSuffix(v.defOf(ur), ", i64 " + x + ")")) {
+            return true
+        }
+        let op, l, r = vIcmp(ct)
+        if l == x && ((op == "slt" && r == "0" && !f.val) || (op == "sge" && r == "0" && f.val) || (op == "sgt" && r == "-1" && f.val)) {
+            return true
+        }
+        if l == x && ((op == "ult" && f.val) || (op == "uge" && !f.val)) && v.nonneg(r, at, d + 1) {
+            return true
+        }
+        if strings.HasPrefix(ct, "or i1 ") && !f.val {
+            for c in vSplit(clone(ct[len("or i1 "):len(ct)])) {
+                let op2, l2, r2 = vIcmp(v.defOf(c))
+                if op2 == "slt" && l2 == x && r2 == "0" {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
+// viewHas reports whether a view check before at has lo and hi as its
+// bounds (so 0 <= lo <= hi).
+func (v vFn) viewHas(lo string, hi string, at i64) bool {
+    for i in v.views {
+        if !v.dominates(i, at) {
+            continue
+        }
+        let vl, vh, _, _ = v.viewArgs(i)
+        if vl == lo && vh == hi {
+            return true
+        }
+    }
+    return false
+}
+
+// viewArgs is (lo, hi, len, data) of a view check ("" data for slices).
+func (v vFn) viewArgs(i i64) (string, string, string, string) {
+    let t = v.ins[i].text
+    let open = strings.Index(t, "(")
+    let args = vSplit(clone(t[open + 1:len(t) - 1]))
+    let mut vals []string
+    for a in args {
+        let _, x = vTyped(a)
+        append(mut vals, x)
+    }
+    if strings.Contains(t, "@honk_str_view_check(") {
+        return clone(vals[1]), clone(vals[2]), clone(vals[3]), clone(vals[0])
+    }
+    return clone(vals[0]), clone(vals[1]), clone(vals[2]), ""
+}
+
+// lt proves 0 <= i < the count named by b (a bound) at instruction at.
+func (v vFn) lt(i string, b string, at i64, d i64) bool {
+    if d > 8 {
+        return false
+    }
+    let n, isc = vInt(i)
+    let m, bc = vInt(b)
+    if isc && bc {
+        return n >= 0 && n < m
+    }
+    for f in v.facts(at) {
+        let op, l, r = vIcmp(v.defOf(f.c))
+        if op == "" {
+            continue
+        }
+        if l == i && v.bound(r) == b && ((op == "uge" && !f.val) || (op == "ult" && f.val)) {
+            return true
+        }
+        if r == i && v.bound(l) == b && ((op == "ule" && !f.val) || (op == "ugt" && f.val)) {
+            return true
+        }
+        if l == i && v.bound(r) == b && op == "slt" && f.val && v.nonneg(i, at, d + 1) {
+            return true
+        }
+        if r == i && v.bound(l) == b && op == "sgt" && f.val && v.nonneg(i, at, d + 1) {
+            return true
+        }
+    }
+    // counting down in an array: i = c - x, c < the count, 0 <= x <= c
+    let c0, x0, isrev = vBin(v.defOf(i), "sub")
+    let cv, cc = vInt(c0)
+    if isrev && cc && bc && cv < m && cv >= 0 && v.lt(x0, str(cv + 1), at, d + 1) {
+        return true
+    }
+    // counting down: i = p - 1, p = phi [ n0, _ ], [ i, _ ], under p > t >= 0
+    let p, one, issub = vBin(v.defOf(i), "sub")
+    if issub && one == "1" {
+        let a, c, isphi = vPhi(v.defOf(p))
+        let mut n0 = ""
+        if isphi && c == i {
+            n0 = a
+        } else if isphi && a == i {
+            n0 = c
+        }
+        if n0 != "" && v.le(n0, b, v.defIndex(p), d + 1) {
+            for f in v.facts(at) {
+                let op, l, r = vIcmp(v.defOf(f.c))
+                if op == "sgt" && l == p && f.val && v.nonneg(r, at, d + 1) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
+// le proves 0 <= x <= the count named by b at instruction at.
+func (v vFn) le(x string, b string, at i64, d i64) bool {
+    if d > 8 {
+        return false
+    }
+    if v.bound(x) == b && (strings.HasPrefix(b, "v:") || strings.HasPrefix(b, "m:") || v.nonneg(x, at, d + 1)) {
+        return true
+    }
+    let n, isc = vInt(x)
+    let m, bc = vInt(b)
+    if isc && bc {
+        return n >= 0 && n <= m
+    }
+    for i in v.views {
+        if !v.dominates(i, at) {
+            continue
+        }
+        let lo, hi, ln, _ = v.viewArgs(i)
+        if v.bound(ln) == b && (x == lo || x == hi) {
+            return true
+        }
+    }
+    for f in v.facts(at) {
+        let ct = v.defOf(f.c)
+        if strings.HasPrefix(ct, "or i1 ") && !f.val {
+            let cs = vSplit(clone(ct[len("or i1 "):len(ct)]))
+            if len(cs) == 2 {
+                let o1, l1, r1 = vIcmp(v.defOf(cs[0]))
+                let o2, l2, r2 = vIcmp(v.defOf(cs[1]))
+                if o1 == "slt" && l1 == x && r1 == "0" && o2 == "sgt" && l2 == x && v.bound(r2) == b {
+                    return true
+                }
+            }
+            continue
+        }
+        let op, l, r = vIcmp(ct)
+        if l == x && v.bound(r) == b && ((op == "ugt" && !f.val) || (op == "ule" && f.val)) {
+            return true
+        }
+        if l == x && v.bound(r) == b && ((op == "sgt" && !f.val) || (op == "sle" && f.val)) && v.nonneg(x, at, d + 1) {
+            return true
+        }
+    }
+    return v.lt(x, b, at, d + 1)
+}
+
+// sizeofType is T when x is sizeof(T) (ptrtoint of getelementptr T, ptr
+// null, i64 1), or "".
+func (v vFn) sizeofType(x string) string {
+    let mut g = ""
+    let t = v.defOf(x)
+    if strings.HasPrefix(t, "ptrtoint ptr ") && strings.HasSuffix(t, " to i64") {
+        g = v.defOf(clone(t[len("ptrtoint ptr "):len(t) - len(" to i64")]))
+    } else if strings.HasPrefix(x, "ptrtoint (ptr getelementptr (") {
+        g = "getelementptr " + clone(x[len("ptrtoint (ptr getelementptr ("):len(x)])
+        g = strings.TrimSuffix(g, ") to i64)")
+    }
+    if strings.HasPrefix(g, "getelementptr ") && strings.HasSuffix(g, ", ptr null, i64 1") {
+        return clone(g[len("getelementptr "):len(g) - len(", ptr null, i64 1")])
+    }
+    return ""
+}
+
+// count is the bound of what p points to as elements of type t ("" if
+// unknown).
+func (v vFn) count(p string, t string, globals map[string]i64) string {
+    let k = v.fieldKey(p, 0)
+    if k != "" {
+        return k
+    }
+    let d = v.defOf(p)
+    if strings.HasPrefix(d, "call ptr @honk_alloc(i64 ") {
+        return v.fresh(p, t)
+    }
+    if strings.HasPrefix(d, "call ptr @honk_slice_extend(") {
+        let args = vSplit(clone(d[len("call ptr @honk_slice_extend("):len(d) - 1]))
+        if len(args) == 3 {
+            let _, kk = vTyped(args[1])
+            let _, sz = vTyped(args[2])
+            if v.sizeofType(sz) == t {
+                return v.bound(kk)
+            }
+        }
+        return ""
+    }
+    if strings.HasPrefix(d, "alloca [") {
+        let n, e = vArrayType(clone(d[len("alloca "):len(d)]))
+        if e == t {
+            return str(n)
+        }
+        return ""
+    }
+    if strings.HasPrefix(p, "@") && globals.has(p) {
+        let n, _ = globals.get(p)
+        return str(n)
+    }
+    return ""
+}
+
+// fresh is the element count of a buffer honk_alloc made at p, of
+// elements of type t ("" any): n * sizeof(T) with the product checked
+// (allocCount), or n a header's length or a small constant (the product
+// cannot wrap), or sizeof([N x T]).
+func (v vFn) fresh(p string, t string) string {
+    let d = v.defOf(p)
+    let s = clone(d[len("call ptr @honk_alloc(i64 "):len(d) - 1])
+    let st = v.sizeofType(s)
+    let n0, e0 = vArrayType(st)
+    if n0 >= 0 && (t == "" || e0 == t) {
+        return str(n0)
+    }
+    let sd = v.defOf(s)
+    let mut a = ""
+    let mut b = ""
+    let mut checked = false
+    let r, zero = vExtract(sd)
+    if zero == "0" {
+        let rd = v.defOf(r)
+        let pre = "call { i64, i1 } @llvm.umul.with.overflow.i64("
+        if !strings.HasPrefix(rd, pre) {
+            return ""
+        }
+        let args = vSplit(clone(rd[len(pre):len(rd) - 1]))
+        if len(args) != 2 {
+            return ""
+        }
+        let _, x = vTyped(args[0])
+        let _, y = vTyped(args[1])
+        a = x
+        b = y
+        // the overflow bit is false here
+        for f in v.facts(v.defIndex(p)) {
+            let fr, one = vExtract(v.defOf(f.c))
+            if fr == r && one == "1" && !f.val {
+                checked = true
+            }
+        }
+        if !checked {
+            return ""
+        }
+    } else {
+        let x, y, ismul = vBin(sd, "mul")
+        if !ismul {
+            return ""
+        }
+        a = x
+        b = y
+    }
+    let mut n = ""
+    let ta = v.sizeofType(a)
+    let tb = v.sizeofType(b)
+    if ta != "" && (t == "" || ta == t) {
+        n = b
+    } else if tb != "" && (t == "" || tb == t) {
+        n = a
+    } else {
+        return ""
+    }
+    let k, isc = vInt(n)
+    if checked || v.fieldKey(n, 1) != "" || (isc && k >= 0 && k <= 4294967296) {
+        return v.bound(n)
+    }
+    return ""
+}
+
+// vExtract parses "extractvalue { i64, i1 } r, k" into r and k.
+func vExtract(t string) (string, string) {
+    let pre = "extractvalue { i64, i1 } "
+    if !strings.HasPrefix(t, pre) {
+        return "", ""
+    }
+    let parts = vSplit(clone(t[len(pre):len(t)]))
+    if len(parts) != 2 {
+        return "", ""
+    }
+    return clone(parts[0]), clone(parts[1])
+}
+
+// vArrayType parses "[N x T]" into N and T.
+func vArrayType(t string) (i64, string) {
+    if !strings.HasPrefix(t, "[") || !strings.HasSuffix(t, "]") {
+        return -1, ""
+    }
+    let inner = clone(t[1:len(t) - 1])
+    let n, e, ok = strings.Cut(inner, " x ")
+    if !ok {
+        return -1, ""
+    }
+    let k, isn = vInt(n)
+    if !isn {
+        return -1, ""
+    }
+    return k, e
+}
+
+// bounds judges every address computation and header of the function.
+func (v vFn) bounds(globals map[string]i64) []string {
+    let mut errs []string
+    for i in 0..len(v.ins) {
+        if v.idom[v.ins[i].blk] < 0 {
+            continue // unreachable
+        }
+        let t = v.ins[i].text
+        let why = v.boundsAt(i, t, globals)
+        if why != "" {
+            append(mut errs, sp("%s: %s", why, vShow(v.ins[i])))
+        }
+    }
+    return errs
+}
+
+func vShow(x vIns) string {
+    if x.def == "" {
+        return clone(x.text)
+    }
+    return sp("%s = %s", x.def, x.text)
+}
+
+func (v vFn) boundsAt(i i64, t string, globals map[string]i64) string {
+    let why = v.constHeaders(t, globals)
+    if why != "" {
+        return why
+    }
+    if strings.HasPrefix(t, "getelementptr ") {
+        return v.gep(i, t, globals)
+    }
+    if strings.HasPrefix(t, "insertvalue %slice ") || strings.HasPrefix(t, "insertvalue %str ") {
+        return v.header(i, globals)
+    }
+    if strings.HasPrefix(t, "store ") {
+        let parts = vSplit(clone(t[len("store "):len(t)]))
+        if len(parts) == 2 {
+            let _, addr = vTyped(parts[1])
+            let p, k = v.hdrField(addr)
+            if p != "" {
+                if k != 1 {
+                    return "a header's data or capacity stored in place"
+                }
+                let _, n = vTyped(parts[0])
+                if !v.storedLen(n, p, i) {
+                    return "a header's length stored in place, not proven at most its length"
+                }
+            }
+        }
+    }
+    return ""
+}
+
+// storedLen proves a length stored into the header at p at most a length
+// loaded from that header (truncate).
+func (v vFn) storedLen(n string, p string, at i64) bool {
+    for f in v.facts(at) {
+        let ct = v.defOf(f.c)
+        if !strings.HasPrefix(ct, "or i1 ") || f.val {
+            continue
+        }
+        let cs = vSplit(clone(ct[len("or i1 "):len(ct)]))
+        if len(cs) != 2 {
+            continue
+        }
+        let o1, l1, r1 = vIcmp(v.defOf(cs[0]))
+        let o2, l2, r2 = vIcmp(v.defOf(cs[1]))
+        if o1 == "slt" && l1 == n && r1 == "0" && o2 == "sgt" && l2 == n && strings.HasPrefix(v.bound(r2), "m:" + p + ":") {
+            return true
+        }
+    }
+    return false
+}
+
+// constHeaders checks the constant headers in an instruction: { ptr @g,
+// i64 n, i64 c } needs n at most @g's length.
+func (v vFn) constHeaders(t string, globals map[string]i64) string {
+    let mut at = 0
+    for {
+        let k = strings.Index(clone(t[at:len(t)]), "{ ptr @")
+        if k < 0 {
+            return ""
+        }
+        let s0 = at + k
+        let end = strings.Index(clone(t[s0:len(t)]), "}")
+        if end < 0 {
+            return ""
+        }
+        let parts = vSplit(clone(t[s0 + 2:s0 + end]))
+        at = s0 + end
+        if len(parts) != 3 || !strings.HasPrefix(parts[1], "i64 ") {
+            continue
+        }
+        let _, g = vTyped(parts[0])
+        let n, isn = vInt(clone(parts[1][4:len(parts[1])]))
+        if !isn || !globals.has(g) {
+            continue
+        }
+        let gl, _ = globals.get(g)
+        if n > gl {
+            return sp("a constant header longer than %s", g)
+        }
+    }
+}
+
+// gep judges an address computation.
+func (v vFn) gep(i i64, t0 string, globals map[string]i64) string {
+    let mut t = clone(t0[len("getelementptr "):len(t0)])
+    t = strings.TrimPrefix(t, "inbounds ")
+    let parts = vSplit(t)
+    if len(parts) < 3 || !strings.HasPrefix(parts[1], "ptr ") {
+        return "an address computation not understood"
+    }
+    let ty = clone(parts[0])
+    let base = clone(parts[1][len("ptr "):len(parts[1])])
+    let _, first = vTyped(parts[2])
+    if base == "null" && len(parts) == 3 && first == "1" {
+        return "" // sizeof
+    }
+    if first != "0" {
+        // an element of a buffer
+        let b = v.count(base, ty, globals)
+        if b == "" {
+            return "an element address off a buffer of unknown size"
+        }
+        if !v.lt(first, b, i, 0) && !v.viewBase(i) {
+            return "an index not proven inside its buffer"
+        }
+    }
+    // the indices into the pointee: constants into structs, proven ones
+    // into arrays
+    let mut cur = ty
+    for k in 3..len(parts) {
+        let _, ix = vTyped(parts[k])
+        let n, e = vArrayType(cur)
+        if n >= 0 {
+            if !v.lt(ix, str(n), i, 0) && !(k == 3 && len(parts) == 4 && first == "0" && v.viewBase(i)) {
+                return "an array index not proven inside its array"
+            }
+            cur = e
+            continue
+        }
+        let _, isc = vInt(ix)
+        if !isc {
+            return "a variable index into a struct"
+        }
+        if k + 1 < len(parts) {
+            cur = vFieldType(cur, ix)
+        }
+    }
+    return ""
+}
+
+// vFieldType is the type of field k of a literal struct type ("" if the
+// type is named or not a struct).
+func vFieldType(t string, k string) string {
+    if !strings.HasPrefix(t, "{") || !strings.HasSuffix(t, "}") {
+        return ""
+    }
+    let fields = vSplit(clone(t[1:len(t) - 1]))
+    let n, _ = vInt(k)
+    if n < 0 || n >= len(fields) {
+        return ""
+    }
+    return clone(fields[n])
+}
+
+// viewBase reports whether the address defined at i only starts views:
+// every use is as the data of a header (judged by header).
+func (v vFn) viewBase(i i64) bool {
+    let d = v.ins[i].def
+    if d == "" {
+        return false
+    }
+    let mut used = false
+    for j in 0..len(v.ins) {
+        if !vUses(v.ins[j].text, d) {
+            continue
+        }
+        let t = v.ins[j].text
+        if !(strings.HasPrefix(t, "insertvalue %slice ") || strings.HasPrefix(t, "insertvalue %str ")) || !strings.HasSuffix(t, ", ptr " + d + ", 0") {
+            return false
+        }
+        used = true
+    }
+    return used
+}
+
+// vUses reports whether t uses the value x.
+func vUses(t string, x string) bool {
+    let mut at = 0
+    for {
+        let k = strings.Index(clone(t[at:len(t)]), x)
+        if k < 0 {
+            return false
+        }
+        let e = at + k + len(x)
+        if e >= len(t) || !vNameByte(t[e]) {
+            return true
+        }
+        at = e
+    }
+}
+
+func vNameByte(c u8) bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '$'
+}
+
+// header judges a header built by insertvalue: the outermost of a chain,
+// whose data, length and capacity must fit together.
+func (v vFn) header(i i64, globals map[string]i64) string {
+    let d = v.ins[i].def
+    // only the chain's last insertvalue is judged
+    for j in i + 1..len(v.ins) {
+        let t = v.ins[j].text
+        if (strings.HasPrefix(t, "insertvalue %slice " + d + ",") || strings.HasPrefix(t, "insertvalue %str " + d + ",")) {
+            return ""
+        }
+    }
+    let mut fields []string
+    for _ in 0..3 {
+        append(mut fields, "")
+    }
+    let mut x = clone(d)
+    let mut base = ""
+    for _ in 0..8 {
+        let t = v.defOf(x)
+        if !(strings.HasPrefix(t, "insertvalue %slice ") || strings.HasPrefix(t, "insertvalue %str ")) {
+            base = x
+            break
+        }
+        let parts = vSplit(clone(t[len("insertvalue "):len(t)]))
+        if len(parts) != 3 {
+            return "a header not understood"
+        }
+        let k, _ = vInt(parts[2])
+        let _, val = vTyped(parts[1])
+        if k >= 0 && k < 3 && fields[k] == "" {
+            fields[k] = val
+        }
+        let _, h = vTyped(parts[0])
+        x = h
+    }
+    if base == "" {
+        return "a header chain too long"
+    }
+    let fresh = base == "undef" || base == "zeroinitializer"
+    if fields[0] == "" {
+        if fresh {
+            if fields[1] != "" && fields[1] != "0" {
+                return "a header with no data and a length"
+            }
+            return ""
+        }
+        // the data kept: the length at most the old one
+        if fields[1] != "" && !v.le(fields[1], "v:" + base, i, 0) {
+            return "a header's length changed, not proven at most its old one"
+        }
+        return ""
+    }
+    let p = fields[0]
+    let mut n = fields[1]
+    let mut c = fields[2]
+    if n == "" {
+        if !fresh {
+            return "a header's data changed, its length kept"
+        }
+        n = "0"
+    }
+    if c == "" {
+        c = "0"
+        if !fresh {
+            c = "?"
+        }
+    }
+    // a view: p = data + lo, n = hi - lo under a view check
+    let pd = v.defOf(p)
+    if strings.HasPrefix(pd, "getelementptr ") {
+        let gp = vSplit(strings.TrimPrefix(clone(pd[len("getelementptr "):len(pd)]), "inbounds "))
+        let an, _ = vArrayType(gp[0])
+        if (len(gp) == 3 || (len(gp) == 4 && an >= 0 && gp[2] == "i64 0")) && strings.HasPrefix(gp[1], "ptr ") {
+            let data = clone(gp[1][len("ptr "):len(gp[1])])
+            let _, lo = vTyped(gp[len(gp) - 1])
+            // the data's count: a header's length, or an array's N
+            let mut k = v.fieldKey(data, 0)
+            if len(gp) == 4 {
+                k = str(an)
+            }
+            let hi, lo2, issub = vBin(v.defOf(n), "sub")
+            if k != "" && issub && lo2 == lo {
+                for vi in v.views {
+                    if !v.dominates(vi, i) {
+                        continue
+                    }
+                    let vl, vh, ln, _ = v.viewArgs(vi)
+                    if vl == lo && vh == hi && v.bound(ln) == k {
+                        return v.cap(c, "0", i)
+                    }
+                }
+                return "a view not under a view check of its bounds"
+            }
+        }
+    }
+    if p == "null" {
+        if n != "0" {
+            return "a null header with a length"
+        }
+        return ""
+    }
+    let k = v.fieldKey(p, 0)
+    if k != "" {
+        if !v.le(n, k, i, 0) {
+            return "a header's length not proven inside its data's"
+        }
+        if c != "0" && c != "-1" && v.fieldKey(c, 2) != k {
+            return "a header's capacity not its data's"
+        }
+        return ""
+    }
+    let mut count = ""
+    if strings.HasPrefix(p, "@") && globals.has(p) {
+        let gl, _ = globals.get(p)
+        count = str(gl)
+    } else {
+        count = v.fresh(p, "")
+    }
+    if count == "" {
+        return "a header over a buffer of unknown size"
+    }
+    if !v.le(n, count, i, 0) {
+        return "a header's length not proven inside its buffer"
+    }
+    return v.cap(c, count, i)
+}
+
+func (v vFn) cap(c string, count string, at i64) string {
+    if c == "0" || c == "-1" || v.le(c, count, at, 0) {
+        return ""
+    }
+    return "a header's capacity not proven inside its buffer"
+}

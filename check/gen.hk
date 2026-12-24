@@ -4,6 +4,7 @@ module check
 
 import "load"
 import "math"
+import "os"
 import "slices"
 import "sort"
 import "strconv"
@@ -101,6 +102,7 @@ struct Gen {
     strs          map[string]string
     types         map[i64]string // named index → LLVM type name
     helpers       map[string]bool
+    mutate        string // HONK_GEN_MUTATE (debug, verify.sh): a planted backend bug ValidateIR must refuse
     dropMemo      map[i64]bool
     zeroStatics   map[i64]string // zeroStatic: a type → its static zero value
     errs          []string
@@ -209,7 +211,8 @@ func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool
 // back, to generate again).
 func generate(p load.Program, c own Checker, goos string, trace bool, debug bool, forceGo bool, known map[string]bool) (string, []string, bool, Checker,
     map[string]bool, bool) {
-    let mut g = Gen{ c: c, goos: goos, arch: p.Arch, fd: -1, trace: trace, debug: debug, knownLeafs: clone(known) }
+    let mut g = Gen{ c: c, goos: goos, arch: p.Arch, fd: -1, trace: trace, debug: debug, knownLeafs: clone(known),
+        mutate: os.Getenv("HONK_GEN_MUTATE") }
     g.fpValue = stdFuncId(p, "std/internal/fp", "Value")
     if goos == "none" {
         g.platformSetup(p)
@@ -1080,7 +1083,12 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     }
     let sig, _ = g.c.info.Sigs.get(fd.Id)
     if !fd.HasBody {
-        return g.nativeFunction(p, fd, sig)
+        // hand-written: not judged by ValidateIR (gvalidate.hk)
+        let nf = g.nativeFunction(p, fd, sig)
+        if nf == "" {
+            return ""
+        }
+        return "; native\n" + nf
     }
     g.fd = fd.Id
     g.lastPos = fd.Pos

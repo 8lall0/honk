@@ -86,6 +86,25 @@ func main() {
             dumpAST(rest[i])
         }
         return
+    } else if cmd == "validate" && len(rest) > 0 {
+        // translation validation of an IR file (tests/validate)
+        let mut bad = 0
+        for f in rest {
+            let data, err = os.ReadFile(f)
+            if err != error.No {
+                eprintErr(err)
+                os.Exit(1)
+            }
+            let text, _ = string(data)
+            for e in check.ValidateIR(text) {
+                fmt.Println(e)
+                bad++
+            }
+        }
+        if bad > 0 {
+            os.Exit(1)
+        }
+        return
     } else if cmd == "ir" && len(rest) >= 2 {
         for i in 1..len(rest) {
             dumpIR(rest[i], rest[0])
@@ -602,6 +621,9 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
             }
         }
     }
+    if validating() && !validated(ir) {
+        return 1
+    }
     let llPath = out + ".honk.ll"
     let mut werr error = error.No
     if san != "" {
@@ -638,7 +660,19 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
 // compileUnits compiles the units numbered in todo (lls[i] to objs[i]),
 // sending whether each worked.
 func compileUnits(todo chan i64, results chan bool, cc own string, target own []string, lls own []string, objs own []string) {
+    let judge = validating()
     for i in todo {
+        if judge {
+            // translation validation of the unit, before clang: the
+            // workers judge the units in parallel; hits were judged when
+            // compiled (the stamp says so)
+            let data, rerr = os.ReadFile(lls[i])
+            let text, _ = string(data)
+            if rerr != error.No || !validated(text) {
+                send(results, false)
+                continue
+            }
+        }
         let mut args = clone(target)
         append(mut args, "-flto=thin")
         // a wrapper's linker flags are no use here (not a warning)
@@ -692,6 +726,9 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
     if cache != "" && os.MkdirAll(cache + "/units") == error.No {
         ucache = cache + "/units"
         stamp = ccStamp(cc, target)
+        if validating() {
+            stamp += " validated" // a hit then was judged when compiled
+        }
     }
     let mut objs []string
     let mut lls []string

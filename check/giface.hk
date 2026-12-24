@@ -381,9 +381,9 @@ func (g mut Gen) textFn(t i64) string {
         h.line(sp("%s = load %%slice, ptr %%p", s))
         h.line(sp("%s = extractvalue %%slice %s, 0", buf, s))
         h.line(sp("%s = extractvalue %%slice %s, 1", n, s))
-        g.elemsText(mut h, g.c.ts.elem(t), buf, n)
+        g.elemsText(mut h, g.c.ts.elem(t), buf, n, "")
     } else if k == KArray {
-        g.elemsText(mut h, g.c.ts.elem(t), "%p", str(g.c.ts.list[t].Len))
+        g.elemsText(mut h, g.c.ts.elem(t), "%p", str(g.c.ts.list[t].Len), g.llType(t))
     } else if k == KMap {
         g.mapText(mut h, t)
     } else if k == KPointer {
@@ -466,8 +466,9 @@ func appendOwned(h mut Helper, s string) {
 }
 
 // elemsText appends [e0 e1 ...] for the n elements of type elemT at buf
-// (a slice's buffer or an array).
-func (g mut Gen) elemsText(h mut Helper, elemT i64, buf string, n string) {
+// (a slice's buffer, or an array of type arrT: its addresses then carry
+// its length, gvalidate.hk).
+func (g mut Gen) elemsText(h mut Helper, elemT i64, buf string, n string, arrT string) {
     let et = g.llType(elemT)
     g.text(mut h, "[")
     let pre = h.label("pre")
@@ -495,7 +496,11 @@ func (g mut Gen) elemsText(h mut Helper, elemT i64, buf string, n string) {
     h.line(sp("br label %%%s", elem))
     h.put(sp("%s:\n", elem))
     let ep = h.t()
-    h.line(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, et, buf, i))
+    if arrT != "" {
+        h.line(sp("%s = getelementptr %s, ptr %s, i64 0, i64 %s", ep, arrT, buf, i))
+    } else {
+        h.line(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, et, buf, i))
+    }
     g.child(mut h, ep, elemT)
     h.line(sp("%s = add i64 %s, 1", i1, i))
     h.line(sp("br label %%%s", loop))

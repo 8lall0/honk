@@ -140,6 +140,22 @@ surrogate halves are u16 (a Honk rune is never a surrogate).
 
 The whole-program composition (each call running its callee) is argued in proof/README, not mechanized: VerifyLink.lean proves that a linked call gives the caller the contract it assumed, and checkFn_sound each function given its contracts. A result bound right after its call must lock what its `callsrc` declares (`locksMatch`); a result returned (`retborrow`), passed on as an argument or dropped takes no lock there and is judged where it is used, so `callsrc` is matched only for the bound shape. Externs (std natives, C functions) are trusted, as before.
 
+## Translation validation (S6)
+
+- Only bounds are judged (stage 1): drops (at most once per path) and
+  borrowed results (from parameters) are not yet (stages 2, 3).
+- Types are trusted: that an object of an address's type lies at it
+  (struct fields, a header's element size against the buffer's) is not
+  checked, only indexing; a header's data pointer is untyped, so a fresh
+  buffer's count is taken in the elements of the allocation's sizeof.
+- Headers in memory and from the runtime are trusted (the induction);
+  pointers passed to asm, natives and C are not followed.
+- A length stored in place (truncate) is compared with a length loaded
+  from the same header address, any snapshot: that a call between does
+  not change that header is assumed (only stores through it or calls
+  given it could).
+- The rules are Honk code, not proven (a Lean port is later).
+
 ## Runtime models (S5)
 
 - The runtime IR (about 14,600 lines) stays trusted: nothing in it moved

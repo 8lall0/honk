@@ -15,10 +15,11 @@ import "thread"
 
 // a function's text: lines first..last (its header to its closing brace)
 struct irFunc {
-    name  string
-    first i64
-    last  i64
-    unit  i64
+    name   string
+    first  i64
+    last   i64
+    unit   i64
+    native bool // after a "; native" line, kept for ValidateIR (gvalidate.hk)
 }
 
 // a global's line; dup: a constant without identity, copied into each
@@ -51,7 +52,7 @@ func SplitIR(ir string) []string {
             }
             let name = defineName(l)
             fnAt.set(name, len(funcs))
-            append(mut funcs, irFunc{ name: name, first: i, last: end })
+            append(mut funcs, irFunc{ name: name, first: i, last: end, native: i > 0 && lines[i - 1] == "; native" })
             i = end + 1
             continue
         }
@@ -288,6 +289,9 @@ func unitText(lines []string, u i64, types []string, decls []string, named []str
             continue
         }
         any = true
+        if f.native {
+            append(mut rbody, "; native\n")
+        }
         for k in f.first..f.last + 1 {
             let l = lines[k]
             if k == f.first && strings.HasPrefix(l, "define private ") && exported.has(f.name) {

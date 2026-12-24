@@ -73,6 +73,61 @@ The move was reverted: removing 40 bounded lines does not justify a new
 builtin. math and math/bits are LLVM intrinsics and libm calls on plain
 numbers, with no memory to get wrong.
 
+## Translation validation
+
+(2026-12-24, memory safety plan S6.) `check.ValidateIR` (gvalidate.hk)
+judges the LLVM IR Gen writes, before clang: the functions compiled
+from Honk code and Gen's helpers (quoted names: `"mod.f"`, `"drop.T"`,
+`"lit.N"`...), not the runtime (bare names: `honk_*`, `main`, the
+freestanding libc) nor the natives' bodies (a `; native` line before
+their `define`, which SplitIR keeps). It parses each function into
+blocks, builds dominators (Cooper-Harvey-Kennedy) and checks bounds:
+
+- An address `getelementptr T, ptr p, i64 i` with i not 0 needs p's
+  element count and a proof that 0 <= i < count. Counts: a header's
+  length, when the data pointer and the length come from one header
+  value (`extractvalue` 0 and 1 of it) or are loaded from one header
+  address with no store or call between (the snapshot key: the head of
+  the chain of single-predecessor blocks and the stores and calls since);
+  `honk_alloc(n * sizeof(T))` (T the address's type) when the product is
+  checked (`allocCount`: `umul.with.overflow`, its overflow bit false
+  there) or n is a header's length or a small constant; `honk_alloc
+  (sizeof([N x T]))`; `honk_slice_extend(sp, k, sizeof(T))`; an
+  `alloca [N x T]`; a global `[N x T]`.
+- Indices into the pointee: constants into structs, proven ones into
+  arrays (`[N x T]`, its N in the type: Gen writes fixed arrays' element
+  addresses so, a parameter's included).
+- Proofs (0 <= i < n): a dominating branch edge that is its block's only
+  way in (`icmp uge i, n` false, `ult` true, `slt` true with i >= 0...);
+  counting up (`phi [0], [i+1]`, the step under `i < n`); counting down
+  (`i = p - 1`, `p = phi [n0], [i]` under `p > t >= 0`, n0 <= n; in
+  arrays `i = c - x`, c < N); constants. i >= 0: constants, lengths,
+  those loops, `sub hi, lo` under lo <= hi, facts (`slt i, 0` false...),
+  a count multiplied without overflow (honk_alloc fails from 2^63 bytes).
+- Headers built by `insertvalue`: the chain's last one is judged; a view
+  (`data + lo`, length `hi - lo`) needs a dominating `honk_view_check` /
+  `honk_str_view_check` of (lo, hi, the data's length): the runtime's
+  contract 0 <= lo <= hi <= len; other data needs length (and capacity, 0
+  or -1 for views and static strings) at most its count; constant headers
+  `{ ptr @g, i64 n, i64 c }` need n <= @g's length; a length stored in
+  place (truncate) needs `or(n < 0, n > len)` false with len loaded from
+  that header.
+- Headers loaded from memory or returned by the runtime are trusted: the
+  induction is that every header generated code builds is judged, and the
+  runtime keeps them (docs/implementation.md, "Runtime IR").
+
+Run: in clang (main.hk), the split path's workers judge each unit that
+missed the build cache before compiling it (the cache stamp says
+"validated", so a hit was judged when it was compiled); the one-unit path
+(darwin, sanitizers, no lld) judges the module. Cost on the compiler: the
+validator alone 0.71 s over its 63 MB of IR (1.25 s before trimming
+`TrimSpace` and lazy struct field types); a cold build 22.4-24.5 s with
+it, 22.4-24.5 s without (noise), a cached one the same. `honk validate
+FILE.ll` (hidden) judges a file: tests/validate's ok_/bad_ cases (one per
+rule, the suite runs them). HONK_GEN_MUTATE=bounds (debug) makes
+boundsCheck emit no check: verify.sh requires the compiler's build to be
+refused.
+
 ## Panics in goroutines
 
 A goroutine that panics in compiled code unwinds alone (panic isolation, below); one

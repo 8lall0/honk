@@ -17,7 +17,10 @@
 #   - honk build runs the verifier (S3b): a hole planted in own.hk fails
 #     the build;
 #   - calls are linked to their callees (S4): write sets and sources
-#     dropped from call sites (HONK_VERIFY_MUTATE) are refused.
+#     dropped from call sites (HONK_VERIFY_MUTATE) are refused;
+#   - builds judge the generated IR (S6, check/gvalidate.hk): with the
+#     bounds checks left out (HONK_GEN_MUTATE=bounds), the compiler's
+#     build is refused, without it accepted.
 # Usage: scripts/verify.sh [honk] (exit 1 on any disagreement)
 set -u
 cd "$(dirname "$0")/.."
@@ -108,6 +111,19 @@ for m in writes srcs; do
     fi
 done
 echo "verify: calls linked to their callees (planted write-set and source drops refused)"
+# S6: translation validation; a backend leaving out its checks is refused
+mkdir -p "$W/s6"
+for m in bounds; do
+    if HONK_GEN_MUTATE=$m HONK_VERIFY=0 HONK_CACHE=off "$HONK" build -o "$W/s6/x" . > "$W/s6/$m.out" 2>&1; then
+        echo "verify: HONK_GEN_MUTATE=$m: the validator missed it"; fail=1
+    elif ! grep -q "breaks a rule of translation validation" "$W/s6/$m.out"; then
+        echo "verify: HONK_GEN_MUTATE=$m: refused for another reason:"; head -5 "$W/s6/$m.out"; fail=1
+    fi
+done
+if ! HONK_VERIFY=0 "$HONK" build -o "$W/s6/x" . > "$W/s6/ok.out" 2>&1; then
+    echo "verify: the compiler's build was refused by the validator:"; head -5 "$W/s6/ok.out"; fail=1
+fi
+echo "verify: builds judge their IR (planted missing bounds checks refused)"
 HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix" > "$W/matrix.out" || fail=1
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees

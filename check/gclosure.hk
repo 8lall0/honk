@@ -209,7 +209,8 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         for i in 0..len(caps) {
             anyDrop = anyDrop || g.needsDrop(g.c.syms[caps[i]].Type)
         }
-        let mut cells = ""
+        let mut slot = "" // the caller's env slot's type, its cells from word cellAt
+        let mut cellAt = 0
         if g.c.ownLit(fl) {
             if anyDrop {
                 dropName = sp("@\"lit.%d.drop\"", str(g.lits))
@@ -221,10 +222,11 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
             // returned for a &func: the env is in the caller's slot (after the
             // closure), the numbers it copies after the env (envSlotWords)
             let n, _ = g.c.info.EnvSlots.get(g.fd)
+            // the slot's type in the addresses (gvalidate.hk)
+            slot = sp("[%d x i64]", str(envSlotWords(n)))
+            cellAt = 5 + n
             env = g.newTmp()
-            g.emit(sp("%s = getelementptr i64, ptr %%envslot, i64 2", env))
-            cells = g.newTmp()
-            g.emit(sp("%s = getelementptr i64, ptr %%envslot, i64 %d", cells, str(5 + n)))
+            g.emit(sp("%s = getelementptr %s, ptr %%envslot, i64 0, i64 2", env, slot))
             g.emit(sp("store i64 -4611686018427387904, ptr %s", env))
         } else {
             env = g.alloca(envT)
@@ -246,12 +248,12 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
             let t = g.c.syms[caps[i]].Type
             let fp = g.newTmp()
             g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, envT, env, str(i + 3)))
-            if cells != "" && g.c.ts.numberLike(t) {
+            if slot != "" && g.c.ts.numberLike(t) {
                 // a number: copied into its cell (the original is gone after the return)
                 let lt = g.typeOf(t, fl.Pos)
                 let cell = g.newTmp()
                 let v = g.newTmp()
-                g.emit(sp("%s = getelementptr i64, ptr %s, i64 %d", cell, cells, str(i)))
+                g.emit(sp("%s = getelementptr %s, ptr %%envslot, i64 0, i64 %d", cell, slot, str(cellAt + i)))
                 g.emit(sp("%s = load %s, ptr %s", v, lt, c.addr))
                 g.emit(sp("store %s %s, ptr %s", lt, v, cell))
                 g.emit(sp("store ptr %s, ptr %s", cell, fp))

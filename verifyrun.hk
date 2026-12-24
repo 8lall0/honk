@@ -100,3 +100,18 @@ func waitVerify(done chan string) bool {
     eprintln(msg)
     return false
 }
+
+// validating reports whether builds judge their IR (check.ValidateIR,
+// translation validation): on, HONK_VALIDATE=0 off.
+func validating() bool {
+    return os.Getenv("HONK_VALIDATE") != "0"
+}
+
+// validated judges a module or unit's IR; a refusal is the backend's bug.
+func validated(ir string) bool {
+    let errs = check.ValidateIR(ir)
+    for e in errs {
+        eprintln("honk build: internal error: the generated IR breaks a rule of translation validation: " + e)
+    }
+    return len(errs) == 0
+}

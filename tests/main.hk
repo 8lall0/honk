@@ -87,6 +87,11 @@ func main() error {
         fmt.Println(fmt.Sprintf("FAIL natives: %v", unlisted))
         failed++
     }
+    let misjudged = checkValidate(honk)
+    if misjudged != "" {
+        fmt.Println(fmt.Sprintf("FAIL validate: %v", misjudged))
+        failed++
+    }
 
     let mut jobs, ?err = listJobs(filter)
     let skip = fs.GetString("skip")
@@ -700,6 +705,52 @@ func checkDocs(honk string) string {
         return fmt.Sprintf("honk build -emit-llvm -func eval: exit %v\n%v%v", lc, ll, le)
     }
     return ""
+}
+
+// checkValidate runs the translation validator on tests/validate: each
+// ok_*.ll must pass, each bad_*.ll must be refused with the reason its
+// "; expect: " line gives.
+func checkValidate(honk string) string {
+    let entries, derr = os.ReadDir("tests/validate")
+    if derr != error.No {
+        return fmt.Sprintf("tests/validate: %v", derr)
+    }
+    let mut bad []string
+    let mut n = 0
+    for e in entries {
+        let name = e.Name()
+        if !strings.HasSuffix(name, ".ll") {
+            continue
+        }
+        n++
+        let file = "tests/validate/" + name
+        let out, errs, code = honkRun(honk, []string{"validate", file}, "")
+        if strings.HasPrefix(name, "ok_") {
+            if code != 0 {
+                append(mut bad, fmt.Sprintf("%v refused:\n%v%v", name, out, errs))
+            }
+            continue
+        }
+        let data, rerr = os.ReadFile(file)
+        if rerr != error.No {
+            return fmt.Sprintf("%v: %v", file, rerr)
+        }
+        let text, _ = string(data)
+        let mut expect = ""
+        for line in strings.Split(text, "\n") {
+            if strings.HasPrefix(line, "; expect: ") {
+                expect = clone(line[len("; expect: "):])
+                break
+            }
+        }
+        if expect == "" || code == 0 || !strings.Contains(out, expect) {
+            append(mut bad, fmt.Sprintf("%v: want refused with %v, exit %v:\n%v%v", name, strconv.Quote(expect), code, out, errs))
+        }
+    }
+    if n < 10 {
+        return fmt.Sprintf("only %v files in tests/validate", n)
+    }
+    return strings.Join(bad, "\n")
 }
 
 // checkNatives checks that docs/natives.md has a row for each key of

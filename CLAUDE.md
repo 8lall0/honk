@@ -80,7 +80,7 @@ a line here, the spec in step.
 - **Modules**: honk.mod, a dir = a module, capitalized exports, std imports
   unprefixed; **asm** and **Native functions** in trusted std only;
   **Freestanding programs** (`-os none`, arm64).
-- **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR") (builds run honkverify when found:
+- **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 stage 1 (check/gvalidate.hk judges bounds in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds run honkverify when found:
   $HONK_VERIFIER, PATH, beside honk; HONK_VERIFY=0 off; calls linked to
   callees, VerifyLink.lean), next S6;
   **honk check -verify** judges every function.
