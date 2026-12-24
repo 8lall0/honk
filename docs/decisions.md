@@ -1685,8 +1685,36 @@ with the suite and scripts/verify.sh green:
   - Tests: proof/tests/verify/*_link_*.ir (10); verify.sh drops a write-set
     path or a source at every call site (HONK_VERIFY_MUTATE=writes|srcs,
     debug only): the compiler is refused (1168 and 43 functions).
-- S5: the runtime modeled (TLA+ for the scheduler), fewer hand-written IR
-  lines, a table of std natives with their safety arguments.
+- S5 (user's choices 2026-12-23: pure IR moved first, all three
+  unmodeled protocols modeled): the runtime modeled, fewer hand-written IR
+  lines, the natives documented.
+  - Stage 1 (done): docs/natives.md, every key of nativeKeys() with its
+    signature, kind (S scalars, R/W bounded by len, A fresh result, H
+    handle, C runtime contract, V raw address) and tests; the suite fails
+    when a native has no row (tests/main.hk checkNatives). Writing it
+    found five natives trusting their std caller's buffer size instead of
+    checking it, now bounded by the slice's length: x509 cert_copy
+    (clamped), net sock_name and sock_recvfrom (a short buffer gets no
+    address rather than a write past it), os/signal snapshot and wait
+    (65 counters, nothing written into a shorter slice).
+  - Stage 2 (done): three models in proof/tla, run by scripts/tla.sh with
+    their planted bugs (80 runs): Wake.tla, the poller and the timers as
+    wakers (socket waits with and without deadlines, sleeps, the sleepers
+    list, stale epoll batches by generation, AfterFunc against Stop: no
+    double ready, no stale ready, no lost wake-up, a timer run or
+    stopped once); Pool.tla, a pool's bound (main's thread joining it to
+    host a goroutine, an idle thread retiring for it) and its fairness
+    (the pick order, the next slot, preemption: every queued goroutine
+    runs); Shutdown.tla, the program's end (the walk against goroutines
+    parking, sleeping and ending: each unwound once, main always ends).
+    Two runtime bugs found and fixed: the pick's fairness tick skipped
+    next-slot picks, so ping-pong pairs starved the pool's queue
+    (examples/pool_fair hung, now runs; poolpingpong 261 -> 233 ns,
+    chanpingpong unchanged), and park_rel read dead only before state 5,
+    so a goroutine could park after the shutdown walk passed it and main
+    waited forever (it reads dead again after state 5, both seq_cst; the
+    walk's state load seq_cst).
+  - Stage 3: pure IR behind std natives moved into checked Honk.
 - S6: translation validation of the backend (check/gvalidate.hk: bounds
   checks dominate buffer accesses, drops once per path, returned borrows
   from parameters).

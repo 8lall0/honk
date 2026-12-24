@@ -3149,7 +3149,7 @@ func (g mut Gen) certStoreNative(name string) string {
             return "\n  %c = inttoptr i64 %p0 to ptr\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %r = zext i32 %n to i64\n  ret i64 %r"
         }
         "cert_copy" {
-            return "\n  %c = inttoptr i64 %p0 to ptr\n  %pp = getelementptr i8, ptr %c, i64 8\n  %p = load ptr, ptr %pp\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %n64 = zext i32 %n to i64\n  %b = load %slice, ptr %p1\n  %d = extractvalue %slice %b, 0\n  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %p, i64 %n64, i1 false)\n  ret void"
+            return "\n  %c = inttoptr i64 %p0 to ptr\n  %pp = getelementptr i8, ptr %c, i64 8\n  %p = load ptr, ptr %pp\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %n64 = zext i32 %n to i64\n  %b = load %slice, ptr %p1\n  %d = extractvalue %slice %b, 0\n  %bl = extractvalue %slice %b, 1\n  %over = icmp sgt i64 %n64, %bl\n  %m = select i1 %over, i64 %bl, i64 %n64\n  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %p, i64 %m, i1 false)\n  ret void"
         }
     }
     return "\n  %s = inttoptr i64 %p0 to ptr\n  %r = call i32 @CertCloseStore(ptr %s, i32 0)\n  ret void"

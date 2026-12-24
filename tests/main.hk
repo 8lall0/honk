@@ -27,6 +27,7 @@ import "os"
 import "routine"
 import "sort"
 import "strconv"
+import "slices"
 import "strings"
 import "thread"
 import "time"
@@ -79,6 +80,11 @@ func main() error {
     let undocumented = checkDocs(honk)
     if undocumented != "" {
         fmt.Println(fmt.Sprintf("FAIL doc: %v", undocumented))
+        failed++
+    }
+    let unlisted = checkNatives()
+    if unlisted != "" {
+        fmt.Println(fmt.Sprintf("FAIL natives: %v", unlisted))
         failed++
     }
 
@@ -694,6 +700,56 @@ func checkDocs(honk string) string {
         return fmt.Sprintf("honk build -emit-llvm -func eval: exit %v\n%v%v", lc, ll, le)
     }
     return ""
+}
+
+// checkNatives checks that docs/natives.md has a row for each key of
+// nativeKeys() (check/natives.hk) and no other: every native's safety
+// argument is written down. "" if so.
+func checkNatives() string {
+    let src = readText("check/natives.hk")
+    let doc = readText("docs/natives.md")
+    if src == "" || doc == "" {
+        return "cannot read check/natives.hk or docs/natives.md"
+    }
+    let mut keys map[string]bool
+    let mut on = false
+    for l in strings.Split(src, "\n") {
+        if strings.HasPrefix(l, "func nativeKeys") {
+            on = true
+        } else if on && strings.HasPrefix(l, "}") {
+            break
+        } else if on {
+            let t = strings.TrimSpace(l)
+            if strings.HasPrefix(t, "\"std/") {
+                keys.set(strings.Trim(strings.TrimSpace(strings.TrimSuffix(t, ",")), "\""), true)
+            }
+        }
+    }
+    let mut rows map[string]bool
+    for l in strings.Split(doc, "\n") {
+        if strings.HasPrefix(l, "| `std/") {
+            let end = strings.Index(l[3:], "`")
+            if end > 0 {
+                rows.set(clone(l[3:3 + end]), true)
+            }
+        }
+    }
+    let mut bad []string
+    for k in keys.keys() {
+        if !rows.has(k) {
+            append(mut bad, "no row for " + k)
+        }
+    }
+    for k in rows.keys() {
+        if !keys.has(k) {
+            append(mut bad, "a row for " + k + ", not a native")
+        }
+    }
+    if len(keys) < 100 {
+        append(mut bad, fmt.Sprintf("only %v keys read from check/natives.hk", len(keys)))
+    }
+    slices.Sort(mut bad)
+    return strings.Join(bad, "; ")
 }
 
 // ---------- bootstrap ----------

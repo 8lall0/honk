@@ -30,10 +30,10 @@ func (g mut Gen) sigNative(key string) string {
             return "\n  call void @honk_sig_reset(i64 %p0)\n  ret void"
         }
         "snapshot" {
-            return "\n  %s = load %slice, ptr %p0\n  %d = extractvalue %slice %s, 0\n  call void @honk_sig_snapshot(ptr %d)\n  ret void"
+            return "\n  %s = load %slice, ptr %p0\n  %d = extractvalue %slice %s, 0\n  %n = extractvalue %slice %s, 1\n  %short = icmp slt i64 %n, 65\n  br i1 %short, label %skip, label %go\ngo:\n  call void @honk_sig_snapshot(ptr %d)\n  ret void\nskip:\n  ret void" // 65 counters, never past a shorter slice
         }
         "wait" {
-            return "\n  %s = load %slice, ptr %p1\n  %d = extractvalue %slice %s, 0\n  %r = call i64 @honk_sig_wait(i64 %p0, ptr %d)\n  ret i64 %r"
+            return "\n  %s = load %slice, ptr %p1\n  %d = extractvalue %slice %s, 0\n  %n = extractvalue %slice %s, 1\n  %short = icmp slt i64 %n, 65\n  br i1 %short, label %skip, label %go\ngo:\n  %r = call i64 @honk_sig_wait(i64 %p0, ptr %d)\n  ret i64 %r\nskip:\n  ret i64 0" // no signal rather than past a shorter slice
         }
         "bump" {
             return "\n  call void @honk_sig_bump()\n  ret void"

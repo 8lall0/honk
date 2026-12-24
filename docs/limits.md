@@ -139,3 +139,16 @@ surrogate halves are u16 (a Honk rune is never a surrogate).
 ## Linking calls (S4)
 
 The whole-program composition (each call running its callee) is argued in proof/README, not mechanized: VerifyLink.lean proves that a linked call gives the caller the contract it assumed, and checkFn_sound each function given its contracts. A result bound right after its call must lock what its `callsrc` declares (`locksMatch`); a result returned (`retborrow`), passed on as an argument or dropped takes no lock there and is judged where it is used, so `callsrc` is matched only for the bound shape. Externs (std natives, C functions) are trusted, as before.
+
+## Runtime models (S5)
+
+- The TLA+ models (proof/tla) run with sequentially consistent atomics:
+  the IR's Dekker pairs are seq_cst on both sides (park_rel's state 5 and
+  dead, the walk's dead and state, a goroutine's end: the count and dead),
+  its weaker orderings are argued in comments, not checked.
+- Pool.tla lets the pool start a thread for queued work at any time
+  (`Fill`), where the IR does it at an enqueue, a retire or main's
+  hosting's end: a fill the IR misses is not found.
+- Wake.tla has one goroutine and one timer; Shutdown.tla's goroutines
+  wait on one channel or sleep (no select, no threads: ChanFull.tla's
+  shutdown scenario covers those under the older lock order).

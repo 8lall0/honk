@@ -3,7 +3,7 @@
 How the runtime, backend and standard library are built, with the history
 of each piece (dates, measurements, what was tried and dropped). Moved out
 of `CLAUDE.md`; read the entry for an area before changing it. The language
-decisions are in `docs/decisions.md`; the open limits are in `docs/limits.md`.
+decisions are in `docs/decisions.md`; the open limits are in `docs/limits.md`; the std natives, each with its safety argument, in `docs/natives.md`.
 
 # Self-hosting (done 2026-10-30)
 
@@ -144,7 +144,13 @@ which marks it parked (1) and then releases the locks, so a waker only
 sees it off its stack. A waker takes it by a compare-and-swap 1 -> 0
 (`take_parked`, which waits out state 5), counts it unblocked, sets its
 woken flag and queues it (`ready_cas`); shutdown takes parked goroutines
-the same way. Main and threads park as before under the global lock;
+the same way. After state 5 (seq_cst) `park_rel` reads `dead` again
+(seq_cst; the walk's state load is seq_cst too): set, it goes back to
+state 0, uncounts itself, releases its locks and returns false
+(2026-12-23, proof/tla/Shutdown.tla: it read dead only before, so a
+goroutine reading it unset just before main's store could be passed by
+the walk while still running, then park for good, main waiting for it
+forever; never seen in 8000 runs, found by the model). Main and threads park as before under the global lock;
 sleep and the network poller too (state 4). Freestanding keeps its order
 (lock, release the channels' locks, park) behind the same names.
 chanpingpong 823 -> 594 ns (1.39x), goroutines100k 1.13x, poolpingpong
@@ -191,7 +197,11 @@ starved main's ring behind a preempted goroutine: goroutines_many hung),
 then `steal_rq`: half of main's ring or another worker's (`lrq_grab`:
 copy, then CAS head, then publish onto its own ring), then the old next
 slot steal; every 61st pick looks at the pool's queue and main's ring
-first. `lrq_grab` takes no more than the thief's ring has room for (the
+first, before the next slot: the tick counts next-slot picks too
+(2026-12-23, proof/tla/Pool.tla: it counted only picks past the next
+slot, so goroutines handing each other the next slot, ping-pong pairs,
+starved the queue for good; eight pairs on four threads hung main's
+fifth send: examples/pool_fair). `lrq_grab` takes no more than the thief's ring has room for (the
 fairness pick grabs into a non-empty ring: without the cap it overflowed
 and thieves looped on a count over 256, holding the pool lock). A woken
 worker is the spinner its wake-up stood for: it keeps the count up until

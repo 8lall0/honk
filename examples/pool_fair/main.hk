@@ -1,0 +1,33 @@
+// Eight ping-pong pairs on a pool of four threads, then main returns.
+// Each pair hands its partner the next slot of its worker forever: the
+// workers' pick counts those picks too, so every 61st takes from the
+// pool's queue and the pairs queued behind them start (until 2026-12-23
+// they never did, and main's fifth send never completed).
+// proof/tla/Pool.tla, Bug "nextfirst".
+module main
+
+import "fmt"
+import "thread"
+
+func pong(in chan i64, out chan i64) {
+    for {
+        let v, ok = recv(in)
+        if !ok {
+            return
+        }
+        send(out, v + 1)
+    }
+}
+
+func main() {
+    let p = thread.NewPool(4)
+    for i in 0..8 {
+        let a = make(chan i64)
+        let b = make(chan i64)
+        p.Go(pong(a, b))
+        p.Go(pong(b, a))
+        send(a, 0)
+        fmt.Println(fmt.Sprintf("pair %v started", i))
+    }
+    fmt.Println("main ends")
+}

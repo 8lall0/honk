@@ -3924,17 +3924,19 @@ pick:
   ; its own next goroutine first, then its run queue, the pool's queue,
   ; half of another run queue (main's first), then one waiting too long
   ; in another worker's next slot; every 61st pick the pool's queue and
-  ; main's first (Go's fairness: a busy run queue cannot starve them)
-  %gn = call ptr @honk_take_next(ptr %w)
-  %hasn = icmp ne ptr %gn, null
-  br i1 %hasn, label %run, label %tick
-tick:
+  ; main's first (Go's fairness: a busy run queue cannot starve them; the
+  ; tick counts next-slot picks too, or goroutines handing each other the
+  ; next slot, as a ping-pong does, starve the queues: proof/tla/Pool.tla)
   %tk = load i64, ptr %ticks
   %tk1 = add i64 %tk, 1
   store i64 %tk1, ptr %ticks
   %tkm = urem i64 %tk1, 61
   %fair = icmp eq i64 %tkm, 0
-  br i1 %fair, label %fairq, label %ownq
+  br i1 %fair, label %fairq, label %nextslot
+nextslot:
+  %gn = call ptr @honk_take_next(ptr %w)
+  %hasn = icmp ne ptr %gn, null
+  br i1 %hasn, label %run, label %ownq
 fairq:
   %gf = call ptr @honk_ring_shift(ptr %qp)
   %hasf = icmp ne ptr %gf, null
@@ -3947,7 +3949,7 @@ fairs:
   ; and main's slot once it waited 5 us (main computing, these threads busy)
   %gfs = call ptr @honk_steal(ptr %w)
   %hasfs = icmp ne ptr %gfs, null
-  br i1 %hasfs, label %run, label %ownq
+  br i1 %hasfs, label %run, label %nextslot
 ownq:
   %go = call ptr @honk_lrq_pop(ptr %own)
   %haso = icmp ne ptr %go, null
@@ -4049,7 +4051,7 @@ awake:
   store i1 true, ptr %sflag
   br label %loop
 run:
-  %g = phi ptr [ %gn, %pick ], [ %gf, %fairq ], [ %gfm, %fairm ], [ %gfs, %fairs ], [ %go, %ownq ], [ %gm1, %mfirst ], [ %gq, %queue ], [ %gr, %stealrq ], [ %gs, %stealing ], [ %gq2, %recheck ], [ %gr2, %resteal ], [ %gs2, %resteal2 ]
+  %g = phi ptr [ %gn, %nextslot ], [ %gf, %fairq ], [ %gfm, %fairm ], [ %gfs, %fairs ], [ %go, %ownq ], [ %gm1, %mfirst ], [ %gq, %queue ], [ %gr, %stealrq ], [ %gs, %stealing ], [ %gq2, %recheck ], [ %gr2, %resteal ], [ %gs2, %resteal2 ]
   ; a woken spinner stops spinning and passes the wake-up on (Go's
   ; resetspinning); otherwise more in the pool's queue or main's run
   ; queue: a thread for it too (else they would share this one)
@@ -4938,7 +4940,10 @@ ended:
   %lb = call i64 @honk_lb_add(i64 -1, i64 0)
   ; no goroutine any more: its entry stays, with id 0 (see g_register)
   store atomic i64 0, ptr %g monotonic, align 8
-  %dead = call i1 @honk_is_dead()
+  ; dead read seq_cst: with the count's RMW against shutdown's store of
+  ; dead then its read of the count, one of them sees the other
+  %deadb = load atomic i8, ptr @honk_dead seq_cst, align 1
+  %dead = icmp ne i8 %deadb, 0
   br i1 %dead, label %wakemain, label %maybe
 wakemain:
   call void @honk_lock()
@@ -5123,8 +5128,22 @@ unlocked:
   call void @honk_unlock()
   br label %park
 park:
+  ; state 5, then dead read again (both seq_cst, as the shutdown's store
+  ; of dead and its walk's load of the state: proof/tla/Shutdown.tla): a
+  ; goroutine that read dead unset above may have been passed by the walk
+  ; while still running, and would park for good
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
-  store atomic i64 5, ptr %stp release, align 8
+  store atomic i64 5, ptr %stp seq_cst, align 8
+  %dz2 = load atomic i8, ptr @honk_dead seq_cst, align 1
+  %late = icmp ne i8 %dz2, 0
+  br i1 %late, label %unpark, label %switch
+unpark:
+  store atomic i64 0, ptr %stp release, align 8
+  %_lbu = call i64 @honk_lb_add(i64 0, i64 -1)
+  call void @honk_busy(ptr %g, i1 true)
+  call void @honk_rel_run()
+  ret i1 false
+switch:
   call void @honk_to_sched_raw(ptr %g)
   ; run again, holding no lock: readied, or the program ended (shutdown
   ; marks it dead before it takes a parked goroutine)
@@ -6161,7 +6180,7 @@ gbody3:
   ; parked or parking (park_rel: taken by the compare-and-swap, as a
   ; ready would), or asleep (the global lock guards those)
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
-  %st = load atomic i64, ptr %stp acquire, align 8
+  %st = load atomic i64, ptr %stp seq_cst, align 8 ; against park_rel's state 5 then dead
   %asleep = icmp eq i64 %st, 4
   br i1 %asleep, label %rouse, label %gparked
 gparked:

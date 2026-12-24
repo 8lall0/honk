@@ -857,7 +857,11 @@ none:
   ret { i64, i64 } zeroinitializer
 read:
   %ip = load %slice, ptr %ipp
-  %ipd = extractvalue %slice %ip, 0
+  %ipc = extractvalue %slice %ip, 0
+  %ipn = extractvalue %slice %ip, 1
+  %ipshort = icmp slt i64 %ipn, 16
+  %iptmp = alloca [16 x i8] ; an ip buffer shorter than 16 bytes is not written past
+  %ipd = select i1 %ipshort, ptr %iptmp, ptr %ipc
   %n = call i64 @honk_net_unsa(ptr %sa, ptr %ipd, ptr %port)
   %pv = load i64, ptr %port
   %v0 = insertvalue { i64, i64 } zeroinitializer, i64 %n, 0
@@ -926,7 +930,11 @@ entry:
   br i1 %bad, label %fail, label %ok
 ok:
   %f = load %slice, ptr %fromp
-  %fd0 = extractvalue %slice %f, 0
+  %fdc = extractvalue %slice %f, 0
+  %fn = extractvalue %slice %f, 1
+  %fshort = icmp slt i64 %fn, 19
+  %fromtmp = alloca [19 x i8] ; a from shorter than its record is not written past
+  %fd0 = select i1 %fshort, ptr %fromtmp, ptr %fdc
   %ipd = getelementptr i8, ptr %fd0, i64 1
   %iplen = call i64 @honk_net_unsa(ptr %sa, ptr %ipd, ptr %port)
   %il8 = trunc i64 %iplen to i8
@@ -1415,7 +1423,11 @@ none:
   ret { i64, i64 } zeroinitializer
 read:
   %ip = load %slice, ptr %ipp
-  %ipd = extractvalue %slice %ip, 0
+  %ipc = extractvalue %slice %ip, 0
+  %ipn = extractvalue %slice %ip, 1
+  %ipshort = icmp slt i64 %ipn, 16
+  %iptmp = alloca [16 x i8] ; an ip buffer shorter than 16 bytes is not written past
+  %ipd = select i1 %ipshort, ptr %iptmp, ptr %ipc
   %n = call i64 @honk_net_unsa(ptr %sa, ptr %ipd, ptr %port)
   %pv = load i64, ptr %port
   %v0 = insertvalue { i64, i64 } zeroinitializer, i64 %n, 0
@@ -1491,7 +1503,11 @@ entry:
   br i1 %bad, label %fail, label %ok
 ok:
   %f = load %slice, ptr %fromp
-  %fd0 = extractvalue %slice %f, 0
+  %fdc = extractvalue %slice %f, 0
+  %fn = extractvalue %slice %f, 1
+  %fshort = icmp slt i64 %fn, 19
+  %fromtmp = alloca [19 x i8] ; a from shorter than its record is not written past
+  %fd0 = select i1 %fshort, ptr %fromtmp, ptr %fdc
   %ipd = getelementptr i8, ptr %fd0, i64 1
   %iplen = call i64 @honk_net_unsa(ptr %sa, ptr %ipd, ptr %port)
   %il8 = trunc i64 %iplen to i8
