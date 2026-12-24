@@ -1916,9 +1916,33 @@ value sent or spawned.
   bad_drop_borrowed_result, ok_drop_cloned. Its gate found a fault the
   stage 3 tracer shared: a callee's quoted name may hold "(" (walk_more),
   and the name was cut there (the validator crashed); names now end at
-  their closing quote (tests/validate ok_quoted_paren). Left (limits): loads
-  through a read or mut parameter's pointer, and values reaching a
-  spawn or a send.
+  their closing quote (tests/validate ok_quoted_paren).
+- A4, step 2 (done): parameters, sends and spawns. Gen writes
+  "; byref %p0 ..." after a function's entry label: the parameters bound
+  as borrows of the caller's places (mut, read passed by pointer,
+  sources of borrowed results). A value loaded through one into a
+  dropped slot is a shallow copy and refused, unless the place is given
+  a new value between the load and the store (take, a swap: a move out
+  of a place left reset). handoffs: a value stored in the slot
+  honk_chan_send is given, or in the environment honk_spawn / honk_go
+  is given, must not be a borrow either ("a send/spawn handed a
+  borrow"). tests/validate bad_drop_param, ok_drop_take,
+  bad_handoff_send, bad_handoff_spawn. Its gate found two faults of
+  racesweep (A2b), none of the compiler: the rc control group sometimes
+  meets an rc conflict, a defined panic, counted as a race; the planted
+  race, run once, was sometimes not seen by TSan (now up to 5 runs).
+  And one of its own: handing a thread a plain value read through a
+  parameter (a bool field, std.net.http's roundTrip) was refused;
+  plain values (no pointer inside) own nothing and pass.
+- A4, step 3 (done): the two limits of step 2. Through memory: a value
+  loaded from a local slot is traced to every store into that slot (a
+  borrow kept in `let r = m.get(k)`'s slot and read through). Moves out
+  across blocks: the place's reset counts when it is dominated by the
+  load and dominates the store (a reset on one path only is refused);
+  and m.del (the entry's value loaded, honk_map_remove of the same
+  entry before the store) is a move out of the map. tests/validate
+  bad_drop_via_slot, ok_drop_del, ok_drop_take_blocks,
+  bad_drop_take_branch.
 
 ## Local borrows
 

@@ -53,6 +53,8 @@ struct vFn {
     err     string
     from    []string         // borrows: the sources' names
     callees map[string][]i64 // borrows: each marked function's source parameter indices
+    byref   map[string]bool  // owned origins: the parameters that borrow the caller's places ("; byref")
+    stores  map[string][]i64 // owned origins: the stores into each address, by instruction
 }
 
 struct vFact {
@@ -127,6 +129,9 @@ func ValidateIR(ir string) []string {
             append(mut errs, sp("%s: %s", name, e))
         }
         for e in v.drops(bres) {
+            append(mut errs, sp("%s: %s", name, e))
+        }
+        for e in v.handoffs(bres) {
             append(mut errs, sp("%s: %s", name, e))
         }
         if mark != "" {
@@ -292,6 +297,12 @@ func vParse(name string, body []string) vFn {
         if len(line) == 0 {
             continue
         }
+        if strings.HasPrefix(line, "; byref ") {
+            for r in strings.Fields(clone(line[len("; byref "):len(line)])) {
+                v.byref.set(clone(r), true)
+            }
+            continue
+        }
         if line[0] != ' ' {
             if strings.HasSuffix(line, ":") {
                 if len(v.labels) > 0 {
@@ -335,6 +346,15 @@ func vParse(name string, body []string) vFn {
         let blk = len(v.labels) - 1
         if strings.HasPrefix(text, "call void @honk_view_check(") || strings.HasPrefix(text, "call void @honk_str_view_check(") {
             append(mut v.views, len(v.ins))
+        }
+        if strings.HasPrefix(text, "store ") {
+            let at = strings.LastIndex(text, ", ptr ")
+            if at > 0 {
+                let a = clone(text[at + len(", ptr "):len(text)])
+                let mut js, _ = v.stores.getClone(a)
+                append(mut js, len(v.ins))
+                v.stores.set(a, js)
+            }
         }
         append(mut v.ins, vIns{ def: def, text: text, blk: blk, eff: eff })
         if e {
@@ -1435,7 +1455,7 @@ func (v vFn) drops(bres map[string][]i64) []string {
     for i in 0..len(v.ins) {
         if act[i] == 4 && strings.HasPrefix(v.ins[i].text, "store ") {
             let _, val = vTyped(clone(v.ins[i].text[len("store "):strings.LastIndex(v.ins[i].text, ", ptr ")]))
-            let why = v.borrowedOrigin(val, bres, true)
+            let why = v.borrowedOrigin(val, bres, i)
             if why != "" {
                 append(mut errs, sp("a dropped slot set to a borrow (%s): %s", why, vShow(v.ins[i])))
             }
@@ -1571,21 +1591,141 @@ func (v vFn) dropStep(b i64, in []i64, act []i64, on []i64, errs mut []string, r
 
 // borrowedOrigin reports why x is a borrow ("" when it is not known to
 // be one): a result of honk_map_entry, a result of a function marked
-// "; borrows" at a borrowed position, a pointer derived from one (GEPs,
+// "; borrows" at a borrowed position, a read or mut parameter ("; byref"),
+// a pointer derived from one (GEPs,
 // phis, selects, results packed and unpacked), or (deep) a value loaded
 // through such a pointer: a shallow copy.
-func (v vFn) borrowedOrigin(x string, bres map[string][]i64, deep bool) string {
+func (v vFn) borrowedOrigin(x string, bres map[string][]i64, at i64) string {
     let mut seen map[string]bool
-    return v.borrowedAt(x, -1, bres, deep, mut seen)
+    return v.borrowedAt(x, -1, bres, at, mut seen)
+}
+
+// handoffs (A4): what another thread receives must be owned. A value
+// sent (stored in the slot honk_chan_send is given) or handed to a spawn
+// (stored in the environment honk_spawn or honk_go is given, at any
+// field) must not be a borrow (borrowedOrigin): a borrow would be shared
+// with the thread that lent it, or freed by both.
+func (v vFn) handoffs(bres map[string][]i64) []string {
+    let mut errs []string
+    let mut targets map[string]string // an address handed over -> what takes it
+    for x in v.ins {
+        let t = x.text
+        let mut what = ""
+        if strings.HasPrefix(t, "call void @honk_chan_send(") {
+            what = "a send"
+        } else if strings.HasPrefix(t, "call void @honk_spawn(") || strings.HasPrefix(t, "call void @honk_go(") {
+            what = "a spawn"
+        }
+        if what == "" {
+            continue
+        }
+        let open = strings.Index(t, "(")
+        let args = vSplit(clone(t[open + 1:len(t) - 1]))
+        if len(args) >= 2 {
+            let _, a = vTyped(args[1])
+            targets.set(a, what)
+        }
+    }
+    if len(targets) == 0 {
+        return errs
+    }
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
+        if !strings.HasPrefix(t, "store ") {
+            continue
+        }
+        let at = strings.LastIndex(t, ", ptr ")
+        let mut a = clone(t[at + len(", ptr "):len(t)])
+        // a field of a spawn's environment: its GEP's base
+        let d = v.defOf(a)
+        if strings.HasPrefix(d, "getelementptr ") {
+            let parts = vSplit(clone(d[len("getelementptr "):len(d)]))
+            if len(parts) >= 2 {
+                let _, base = vTyped(parts[1])
+                if targets.has(base) {
+                    a = base
+                }
+            }
+        }
+        if !targets.has(a) {
+            continue
+        }
+        let vt, val = vTyped(clone(t[len("store "):at]))
+        if !strings.Contains(vt, "ptr") && !strings.Contains(vt, "%") {
+            continue // a plain value (numbers, bools): a copy owns nothing
+        }
+        let why = v.borrowedOrigin(val, bres, i)
+        if why != "" {
+            let what, _ = targets.get(a)
+            append(mut errs, sp("%s handed a borrow (%s): %s", what, why, vShow(v.ins[i])))
+        }
+    }
+    return errs
+}
+
+// takenAt reports whether the place a, loaded by instruction l, is given
+// a new value after the load and before instruction at on every path (a
+// store to a that the load dominates and that dominates at): take(mut x),
+// a swap, a move out of a place that leaves it reset; the loaded value is
+// the place's old one, moved, not a copy.
+func (v vFn) takenAt(a string, l i64, at i64) bool {
+    if l < 0 || at < 0 || !v.stores.has(a) {
+        return false
+    }
+    let js, _ = v.stores.get(a)
+    for j in js {
+        if v.dominates(l, j) && v.dominates(j, at) && !strings.Contains(v.ins[j].text, " " + v.ins[l].def + ", ptr ") {
+            return true
+        }
+    }
+    return false
+}
+
+// removedAt reports whether p points into a map entry
+// (honk_map_entry(M, I)) that honk_map_remove(M, I) takes out of the map
+// after the load l and before instruction at on every path: m.del moves
+// the value out (the remove frees the entry, not the value).
+func (v vFn) removedAt(p string, l i64, at i64) bool {
+    if l < 0 || at < 0 {
+        return false
+    }
+    let mut q = p
+    let mut d = v.defOf(q)
+    if strings.HasPrefix(d, "getelementptr ") {
+        let parts = vSplit(clone(d[len("getelementptr "):len(d)]))
+        if len(parts) < 2 {
+            return false
+        }
+        let _, base = vTyped(parts[1])
+        q = base
+        d = v.defOf(q)
+    }
+    if !strings.HasPrefix(d, "call ptr @honk_map_entry(") {
+        return false
+    }
+    let args = vSplit(clone(d[len("call ptr @honk_map_entry("):len(d) - 1]))
+    if len(args) < 2 {
+        return false
+    }
+    let want = "call void @honk_map_remove(" + args[0] + ", " + args[1] + ","
+    for j in 0..len(v.ins) {
+        if strings.HasPrefix(v.ins[j].text, want) && v.dominates(l, j) && v.dominates(j, at) {
+            return true
+        }
+    }
+    return false
 }
 
 // borrowedAt: field pos of x (-1: x itself).
-func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, deep bool, seen mut map[string]bool) string {
+func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen mut map[string]bool) string {
     let key = x + "/" + str(pos)
     if seen.has(key) || !strings.HasPrefix(x, "%") {
         return ""
     }
     seen.set(clone(key), true)
+    if pos < 0 && v.byref.has(x) {
+        return "parameter " + x + ", a borrow of the caller's place"
+    }
     let d = v.defOf(x)
     if strings.HasPrefix(d, "extractvalue ") {
         let _, rest = vTyped(clone(d[len("extractvalue "):len(d)]))
@@ -1594,7 +1734,7 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, deep bool, see
             return ""
         }
         let n, _ = vInt(k)
-        return v.borrowedAt(clone(agg), n, bres, deep, mut seen)
+        return v.borrowedAt(clone(agg), n, bres, at, mut seen)
     }
     if strings.HasPrefix(d, "insertvalue ") {
         // insertvalue T %agg, U %val, k
@@ -1606,16 +1746,16 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, deep bool, see
         let n, _ = vInt(parts[2])
         if n == pos {
             let _, val = vTyped(parts[1])
-            return v.borrowedAt(val, -1, bres, deep, mut seen)
+            return v.borrowedAt(val, -1, bres, at, mut seen)
         }
-        return v.borrowedAt(clone(parts[0]), pos, bres, deep, mut seen)
+        return v.borrowedAt(clone(parts[0]), pos, bres, at, mut seen)
     }
     if strings.HasPrefix(d, "phi ") {
         let _, rest = vTyped(clone(d[len("phi "):len(d)]))
         for arm in strings.Split(rest, "], [") {
             let a = strings.Trim(arm, "[] ")
             let val, _, _ = strings.Cut(a, ", ")
-            let why = v.borrowedAt(clone(val), pos, bres, deep, mut seen)
+            let why = v.borrowedAt(clone(val), pos, bres, at, mut seen)
             if why != "" {
                 return why
             }
@@ -1626,7 +1766,7 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, deep bool, see
         let parts = vSplit(clone(d[len("select "):len(d)]))
         for k in 1..len(parts) {
             let _, val = vTyped(parts[k])
-            let why = v.borrowedAt(val, pos, bres, deep, mut seen)
+            let why = v.borrowedAt(val, pos, bres, at, mut seen)
             if why != "" {
                 return why
             }
@@ -1637,14 +1777,37 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, deep bool, see
         let parts = vSplit(clone(d[len("getelementptr "):len(d)]))
         if len(parts) >= 2 {
             let _, base = vTyped(parts[1])
-            return v.borrowedAt(base, -1, bres, deep, mut seen)
+            return v.borrowedAt(base, -1, bres, at, mut seen)
         }
         return ""
     }
-    if deep && pos < 0 && strings.HasPrefix(d, "load ") {
+    if strings.HasPrefix(d, "load ") {
+        // a value loaded from a local slot is one stored into it
+        let _, a, _ = strings.Cut(d, ", ptr ")
+        if strings.HasPrefix(v.defOf(clone(a)), "alloca ") {
+            let js, _ = v.stores.getClone(clone(a))
+            for j in js {
+                let st = v.ins[j].text
+                let _, val = vTyped(clone(st[len("store "):strings.LastIndex(st, ", ptr ")]))
+                let mut at2 = -1
+                if at >= 0 {
+                    at2 = j
+                }
+                let why = v.borrowedAt(val, pos, bres, at2, mut seen)
+                if why != "" {
+                    return why + ", kept in " + a
+                }
+            }
+            return ""
+        }
+    }
+    if at >= 0 && pos < 0 && strings.HasPrefix(d, "load ") {
         let _, p, _ = strings.Cut(d, ", ptr ")
+        if v.takenAt(clone(p), v.defIndex(x), at) || v.removedAt(clone(p), v.defIndex(x), at) {
+            return "" // moved out of the place, which was reset or removed
+        }
         let mut seen2 map[string]bool
-        let why = v.borrowedAt(clone(p), -1, bres, false, mut seen2)
+        let why = v.borrowedAt(clone(p), -1, bres, -1, mut seen2)
         if why != "" {
             return "loaded through " + why
         }
@@ -1665,12 +1828,12 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, deep bool, see
     if !bres.has(name) {
         return ""
     }
-    let at, _ = bres.get(name)
+    let rs, _ = bres.get(name)
     let mut r0 = pos
     if r0 < 0 {
         r0 = 0
     }
-    for r in at {
+    for r in rs {
         if r == r0 {
             return sp("result %s of %s", str(r0), callee)
         }

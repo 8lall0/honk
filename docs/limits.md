@@ -145,11 +145,15 @@ The whole-program composition (each call running its callee) is argued in proof/
 - Borrowed results: a function value's result is taken to point into
   its pointer arguments (which ones the checker settled is not in the
   IR); honk_map_entry's into its map (the runtime's contract).
-- Owned origins (A4) know two kinds of borrow: honk_map_entry and the
-  results of functions marked "; borrows" (and pointers derived from
-  them). A shallow copy loaded through a read or mut parameter's
-  pointer, and a borrowed value handed to a spawn or a send, are not
-  traced yet.
+- Owned origins (A4) know three kinds of borrow: honk_map_entry, the
+  results of functions marked "; borrows" and the parameters marked
+  "; byref" (and pointers derived from them, through GEPs, phis,
+  selects and packed results), and through local slots (a load from an
+  alloca is traced to every store into it). A borrow kept in memory
+  that is not a local slot (a field of a heap value, a box) and loaded
+  back is not traced. A move out of a place is recognized by its reset
+  (dominated by the load, dominating the store) or, for a map entry, by
+  honk_map_remove of the same entry.
 - Drop flags are recognized by Gen's shape (an i1 slot tested before a
   drop.N block, dropVar's): a flagged drop written another way would be
   judged as unflagged.

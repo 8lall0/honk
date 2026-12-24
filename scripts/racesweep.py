@@ -216,7 +216,10 @@ for name, text, control in programs():
         odd.append((name, 'accepted but did not build: ' + (b.stdout + b.stderr).strip()[:120]))
         continue
     x = run([os.path.join(d, 'x')])
-    if x.returncode != 0 or 'ThreadSanitizer' in x.stderr:
+    # an rc conflict panics by design (the spec's defined outcomes): the
+    # rc control group meets one when the update and a read overlap
+    defined = 'rc value is being updated' in x.stderr or 'rc value is borrowed' in x.stderr
+    if 'ThreadSanitizer' in x.stderr or (x.returncode != 0 and not defined):
         rep = [l for l in x.stderr.splitlines() if 'WARNING' in l or 'SUMMARY' in l][:2]
         faults.append((name, rep or [f'exit {x.returncode}']))
     else:
@@ -228,7 +231,8 @@ plant = os.path.join(W, 'slice_capture_local')
 pm = firstMsg(run([HONK, 'check', plant]))
 pb = run([HONK, 'build', '-sanitize', 'thread', '-o', os.path.join(plant, 'planted'), plant],
          {'HONK_OWN_MUTATE': pm, 'HONK_VERIFY': '0', 'HONK_CACHE': 'off'})
-caught = pb.returncode == 0 and 'ThreadSanitizer: data race' in run([os.path.join(plant, 'planted')]).stderr
+# TSan sees the race when the two accesses' histories meet: up to 5 runs
+caught = pb.returncode == 0 and any('ThreadSanitizer: data race' in run([os.path.join(plant, 'planted')]).stderr for _ in range(5))
 if not caught:
     odd.append(('slice_capture_local', 'the planted race was not reported by TSan'))
 
