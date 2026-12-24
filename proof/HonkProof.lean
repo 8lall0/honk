@@ -20,3 +20,5 @@ import HonkProof.InterpGen
 import HonkProof.Core
 import HonkProof.CoreTrans
 import HonkProof.CoreGen
+import HonkProof.CoreSound
+import HonkProof.CoreSim

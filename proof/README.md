@@ -817,3 +817,10 @@ write-set paths dropped) is found. Next: `CoreSound.lean`, every run of
 a fragment program simulated by a run of its translation on
 VerifySound's machine, so `checkFn_sound` covers the program.
 
+Before the proof, the machine was made faithful to changes: a move, an
+assignment or a mut argument of a place left only borrows strictly below
+it dangling, so reading through a borrow of the place itself afterwards
+was no machine fault, though the checker refused it (a slice assigned or
+grown moves its buffer). `kill` now kills borrows at or below the place,
+a move also loses holders' borrows of the place itself (`hkillMv`), and
+`checkFn_sound` holds with the same statement.

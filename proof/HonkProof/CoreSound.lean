@@ -1,0 +1,304 @@
+/-
+A5 step 4: the translation of the core fragment (CoreTrans.lean) is
+sound: a fragment function whose translation honkverify accepts never
+faults on Core's semantics (Core.lean). The route: every faulting run of
+the source is simulated by a faulting run of its translation on
+VerifySound's machine, which `checkFn_sound` rules out.
+
+The theorem covers well-formed functions (`wf`): every variable declared
+once and used only where it is in scope, and every expression typed;
+the compiler checks both before verify.hk runs, and honkdiff core checks
+that every generated program is well formed.
+-/
+import HonkProof.Core
+import HonkProof.CoreTrans
+import HonkProof.VerifySimple
+
+namespace Honk.Core
+
+/-! ## Well-formed functions -/
+
+/-- a slice-like type: a slice or a borrow of one -/
+def Ty.sliceLike : Ty → Bool
+  | .sl | .ref => true
+  | _ => false
+
+/-- an expression's type, with `sc` the variables in scope (and their
+types); `none`: ill-typed or out of scope -/
+def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
+  | .lit _ => some .int
+  | .var x => if sc.lookup x == some .ref then none else sc.lookup x  -- a borrow is not taken (Honk: "cannot move out of r")
+  | .fld x => if sc.lookup x == some .w then some .sl else none
+  | .len x => if ((sc.lookup x).map Ty.sliceLike).getD false then some .int else none
+  | .clone x => if ((sc.lookup x).map Ty.sliceLike).getD false then some .sl else none
+  | .mkW x => if sc.lookup x == some .sl then some .w else none
+  | .add a b => if tyEx sc a == some .int && tyEx sc b == some .int then some .int else none
+  | .grow x n => if ((sc.lookup x).map Ty.sliceLike).getD false && tyEx sc n == some .int then some .int else none
+  | .take e => if tyEx sc e == some .sl then some .int else none
+  | .inner x => if sc.lookup x == some .w then some .ref else none
+  | .mk n => if tyEx sc n == some .int then some .sl else none
+
+/-- a statement list is well formed in scope `sc` (`ro`: the read
+parameters, never assigned; nor are borrows); declarations extend the
+scope for the statements after them, not past their block -/
+def wfSts (ro : List Nat) (sc : List (Nat × Ty)) : List St → Bool
+  | [] => true
+  | st :: rest =>
+    match st with
+    | .let_ x t _ e => tyEx sc e == some t && (sc.lookup x).isNone && wfSts ro ((x, t) :: sc) rest
+    | .letB x y fld =>
+      (if fld then sc.lookup y == some .w else ((sc.lookup y).map Ty.sliceLike).getD false) &&
+        (sc.lookup x).isNone && wfSts ro ((x, .ref) :: sc) rest
+    | .set x e => (sc.lookup x).isSome && sc.lookup x != some .ref && !ro.contains x && tyEx sc e == sc.lookup x && wfSts ro sc rest
+    | .setF x e => sc.lookup x == some .w && !ro.contains x && tyEx sc e == some .sl && wfSts ro sc rest
+    | .letPick r ok x =>
+      sc.lookup x == some .w && r != ok && (sc.lookup r).isNone && (sc.lookup ok).isNone &&
+        wfSts ro ((ok, .int) :: (r, .ref) :: sc) rest
+    | .tupPick y ok x =>
+      sc.lookup x == some .w && sc.lookup y == some .sl && sc.lookup ok == some .int && !ro.contains y &&
+        !ro.contains ok && wfSts ro sc rest
+    | .expr e => (tyEx sc e).isSome && wfSts ro sc rest
+    | .ite c a b => tyEx sc c == some .int && wfSts ro sc a && wfSts ro sc b && wfSts ro sc rest
+    | .ret e => (tyEx sc e).isSome && wfSts ro sc rest
+
+/-- every declared variable's id is distinct (the translation names
+symbols by id) -/
+def declIds (f : Fn) : List Nat := (infos f).map (·.1)
+
+def wf (f : Fn) : Bool :=
+  decide (declIds f).Nodup &&
+    -- a read or mut parameter is a slice (the fragment's W parameters are own)
+    f.params.all (fun p => p.2 == .own || p.1 == .sl) &&
+    wfSts (((List.range f.params.length).zip f.params).filterMap fun (i, p) => if p.2 == .own then none else some i)
+      ((List.range f.params.length).zip (f.params.map (·.1))) f.body
+
+-- a use before the declaration, a borrow taken, a read parameter
+-- assigned: not well formed; a checked form is
+#guard wf ⟨[(.sl, .own)], .int, [.expr (.len 1), .let_ 1 .sl false (.mk (.lit 1))]⟩ == false
+#guard wf ⟨[(.w, .own)], .int, [.let_ 1 .ref false (.inner 0), .let_ 2 .ref false (.var 1)]⟩ == false
+#guard wf ⟨[(.sl, .rd)], .int, [.set 0 (.mk (.lit 1))]⟩ == false
+#guard wf ⟨[(.w, .rd)], .int, []⟩ == false
+#guard wf ⟨[(.w, .own)], .int, [.let_ 1 .ref false (.inner 0), .ret (.len 1)]⟩ == true
+/-! ## The machine, run by run -/
+
+section Machine
+open Honk.Verify (Own Ev RunL RunE Leaf leafStep)
+
+/-- no run of `evs` from m faults: what checkFn_sound gives, pushed
+forward through the events already run -/
+def NF (m : Own) (evs : List Ev) : Prop := ∀ o, RunL m evs o → o ≠ .fault
+
+theorem runL_append {m m1 : Own} {a b : List Ev} {o : Honk.Verify.Out}
+    (ha : RunL m a (.normal m1)) (hb : RunL m1 b o) : RunL m (a ++ b) o := by
+  induction a generalizing m with
+  | nil => cases ha; exact hb
+  | cons e es ih =>
+    cases ha with
+    | next _ _ _ m2 _ he hr => exact RunL.next _ _ _ _ _ he (ih hr)
+    | stop _ _ _ _ _ hno => exact absurd rfl (hno m1)
+
+theorem nf_append {m m1 : Own} {a b : List Ev} (ha : RunL m a (.normal m1)) (h : NF m (a ++ b)) : NF m1 b :=
+  fun o hb => h o (runL_append ha hb)
+
+/-- a run of a that stops (a fault) is one of a ++ b -/
+theorem runL_append_stop {m : Own} {a b : List Ev} {o : Honk.Verify.Out}
+    (ha : RunL m a o) (hno : ∀ m1, o ≠ .normal m1) : RunL m (a ++ b) o := by
+  induction a generalizing m with
+  | nil => cases ha; exact absurd rfl (hno m)
+  | cons e es ih =>
+    cases ha with
+    | next _ _ _ m2 _ he hr => exact RunL.next _ _ _ _ _ he (ih hr)
+    | stop _ _ _ _ he hno2 => exact RunL.stop _ _ _ _ he hno2
+
+/-- under NF, a prefix that runs does not fault -/
+theorem nf_prefix {m : Own} {a b : List Ev} (h : NF m (a ++ b)) : NF m a := by
+  intro o ha hf
+  subst hf
+  exact h _ (runL_append_stop ha (fun _ e => by cases e)) rfl
+
+/-- a leaf under NF: it does not fault, and what follows from its step
+is again NF -/
+theorem nf_leaf {m : Own} {e : Ev} {rest : List Ev} (hl : Leaf e) (h : NF m (e :: rest)) :
+    leafStep m e ≠ .fault := by
+  intro hf
+  exact h _ (RunL.stop _ _ _ _ (hf ▸ RunE.leaf m e hl) (fun _ e => by cases e)) rfl
+
+theorem nf_leaf_next {m m1 : Own} {e : Ev} {rest : List Ev} (hl : Leaf e) (h : NF m (e :: rest))
+    (hs : leafStep m e = .normal m1) : NF m1 rest :=
+  fun o hr => h o (RunL.next _ _ _ _ _ (hs ▸ RunE.leaf m e hl) hr)
+
+/-- a call under NF: its arguments' events under NF in their frame -/
+theorem nf_call_body {m : Own} {c : String} {body : List Ev} {pos : String} {rest : List Ev}
+    (h : NF m (.call c body pos :: rest)) : NF m.push body := by
+  intro o hb hf
+  subst hf
+  exact h _ (RunL.stop _ _ _ _ (RunE.callStop m c body pos _ hb (fun _ e => by cases e)) (fun _ e => by cases e)) rfl
+
+/-- a call whose arguments ran: its end is clean, and what follows is NF -/
+theorem nf_call_end {m m1 : Own} {c : String} {body : List Ev} {pos : String} {rest : List Ev}
+    (h : NF m (.call c body pos :: rest)) (hb : RunL m.push body (.normal m1)) :
+    ∃ m2, Honk.Verify.callEndO m1 = some m2 ∧ RunE m (.call c body pos) (.normal m2) ∧ NF m2 rest := by
+  have he := RunE.call m c body pos m1 hb
+  cases hc : Honk.Verify.callEndO m1 with
+  | none =>
+    exfalso
+    have : Honk.Verify.callEnd m1 = .fault := by simp [Honk.Verify.callEnd, hc]
+    rw [this] at he
+    exact h _ (RunL.stop _ _ _ _ he (fun _ e => by cases e)) rfl
+  | some m2 =>
+    have : Honk.Verify.callEnd m1 = .normal m2 := by simp [Honk.Verify.callEnd, hc]
+    rw [this] at he
+    exact ⟨m2, rfl, he, fun o hr => h o (RunL.next _ _ _ _ _ he hr)⟩
+
+end Machine
+
+/-! ## The simulation relation -/
+
+section Rel
+open Honk.Verify (Own Lock lockOf Path)
+
+/-- the cell a value holds at a path: a slice or a borrow of one at the
+top, a W's field below `.s` -/
+def cellAt : Val → Path → Option Nat
+  | .sl c, [] => some c
+  | .ref c, [] => some c
+  | .w (some c), [.fld "s"] => some c
+  | _, _ => none
+
+/-- every cell a value names -/
+def cellsOf : Val → List Nat
+  | .sl c | .ref c | .w (some c) => [c]
+  | _ => []
+
+/-- a value of a variable of kind k and type t (a read slice parameter
+holds a borrow of the caller's slice) -/
+def valOk (k : Char) : Ty → Val → Bool
+  | .int, .i _ => true
+  | .sl, .sl _ => k == 'o'
+  | .sl, .ref _ => k == 'r'
+  | .w, .w _ => true
+  | .ref, .ref _ => true
+  | _, _ => false
+
+def St8.live (s : St8) (c : Nat) : Bool := (s.cell c).isSome
+
+/-- y's slot holds cell c at path p -/
+def holdsAt (s : St8) (y : Nat) (p : Path) (c : Nat) : Prop :=
+  ∃ v, s.slot y = some (some v) ∧ cellAt v p = some c
+
+/-- c is owned by no slot -/
+def unowned (s : St8) (c : Nat) : Prop := ∀ y v, s.slot y = some (some v) → c ∉ v.owned
+
+/-- borrow x of cell c: while the machine counts it valid, its lock's root
+(a variable) holds c at the lock's path; one with no lock (a read
+parameter) points at a live cell no slot owns (the caller's) -/
+def RefOk (s : St8) (m : Own) (x c : Nat) : Prop :=
+  match lockOf m.locks x with
+  | some l => m.own x = true → ∃ y : Nat, l.root = y ∧ holdsAt s y l.path c
+  | none => s.live c = true ∧ unowned s c
+
+/-- temporaries are negative, numbered downward: every one in a frame or a
+lock at or above the counter (an inner call's are below an outer's) -/
+def TempOk (m : Own) : Prop :=
+  m.temp < 0 ∧ (∀ f ∈ m.calls, ∀ e ∈ f, m.temp ≤ e.2.2.2 ∧ e.2.2.2 < 0) ∧ ∀ l ∈ m.locks, l.sym < 0 → m.temp ≤ l.sym
+
+/-- the source state and the machine's, for variables of kinds kd in scope
+sc -/
+structure Rel (kd : Nat → Char) (sc : List (Nat × Ty)) (s : St8) (m : Own) : Prop where
+  scope : ∀ x t, sc.lookup x = some t → ∃ ov, s.slot x = some ov ∧ ∀ v, ov = some v → valOk (kd x) t v = true
+  moved : ∀ x, s.slot x = some none → kd x = 'o' ∧ m.own x = false
+  wnone : ∀ x, s.slot x = some (some (.w none)) → m.own x = false ∨ fldS ∈ m.fm x
+  live : ∀ x v c, s.slot x = some (some v) → c ∈ v.owned → s.live c = true
+  uniq : ∀ x y vx vy c, s.slot x = some (some vx) → s.slot y = some (some vy) → c ∈ vx.owned → c ∈ vy.owned → x = y
+  refs : ∀ x c, s.slot x = some (some (.ref c)) → RefOk s m x c
+  nolock : ∀ x : Nat, kd x ≠ 'r' → lockOf m.locks x = none
+  bounded : ∀ x v c, s.slot x = some (some v) → c ∈ cellsOf v → c < s.heap.length
+  temp : TempOk m
+  roots : ∀ (x : Nat) l, lockOf m.locks x = some l → ∃ y : Nat, l.root = y ∧ lockOf m.locks y = none ∧ s.slot y ≠ none
+  writes : m.writes = []
+
+theorem Val.owned_sub {v : Val} {c : Nat} (h : c ∈ v.owned) : c ∈ cellsOf v := by
+  cases v with
+  | sl => simpa [Val.owned, cellsOf] using h
+  | w o => cases o <;> simp_all [Val.owned, cellsOf]
+  | i => simp [Val.owned] at h
+  | ref => simp [Val.owned] at h
+
+/-- a slot's value whose cells are live reads back -/
+theorem read_of_live {s : St8} {x : Nat} {v : Val} (hs : s.slot x = some (some v))
+    (hl : ∀ c ∈ cellsOf v, s.live c = true) : s.read x = some v := by
+  unfold St8.read
+  rw [hs]
+  cases v with
+  | i => rfl
+  | sl c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
+            obtain ⟨xs, hx⟩ := this; simp [hx]
+  | ref c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
+             obtain ⟨xs, hx⟩ := this; simp [hx]
+  | w o =>
+    cases o with
+    | none => rfl
+    | some c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
+                obtain ⟨xs, hx⟩ := this; simp [hx]
+
+theorem cellsOf_owned {v : Val} {c : Nat} (h : c ∈ cellsOf v) : c ∈ v.owned ∨ v = .ref c := by
+  cases v with
+  | w o => cases o <;> simp_all [cellsOf, Val.owned]
+  | _ => simp_all [cellsOf, Val.owned]
+
+theorem cellAt_owned {v : Val} {p : Path} {c : Nat} (h : cellAt v p = some c) :
+    c ∈ v.owned ∨ v = .ref c := by
+  unfold cellAt at h
+  split at h <;> simp_all [Val.owned]
+
+/-- a borrow the machine counts valid points at a live cell -/
+theorem Rel.ref_live {kd sc s m} (h : Rel kd sc s m) {x c : Nat} (hs : s.slot x = some (some (.ref c)))
+    (hv : (lockOf m.locks x).isSome = true → m.own x = true) : s.live c = true := by
+  have hr := h.refs x c hs
+  unfold RefOk at hr
+  cases hl : lockOf m.locks x with
+  | none => rw [hl] at hr; exact hr.1
+  | some l =>
+    rw [hl] at hr
+    obtain ⟨y, hy, v, hsy, hc⟩ := hr (hv (by rw [hl]; rfl))
+    rcases cellAt_owned hc with ho | hv'
+    · exact h.live y v c hsy ho
+    · subst hv'
+      have hry := h.refs y c hsy
+      obtain ⟨y', hy', hn, _⟩ := h.roots x l hl
+      have : y' = y := by omega
+      subst this
+      unfold RefOk at hry
+      rw [hn] at hry
+      exact hry.1
+
+open Honk.Verify (leafStep leafStep0 readFault Sym Ev) in
+theorem leafStep_nw {m : Own} (hw : m.writes = []) (e : Ev) : leafStep m e = leafStep0 m e := by
+  simp [leafStep, hw, Honk.Verify.wBad, Honk.Verify.wOk]
+
+open Honk.Verify (leafStep0 readFault) in
+/-- reading an owned variable whole does not fault: it owns its value, no
+field moved out -/
+theorem use_o {m : Own} {x : Int} {pos : String}
+    (h : leafStep0 m (.use ⟨x, 'o'⟩ [] pos) ≠ .fault) : m.own x = true ∧ m.fm x = [] := by
+  simp only [leafStep0, readFault] at h
+  cases ho : m.own x <;> cases hf : m.fm x <;> simp_all [Honk.Verify.overlap]
+
+/-- under the relation, an owned variable in scope whose machine read is
+clean reads back, a slice or a W whose field is there -/
+theorem Rel.read_o {kd sc s m} (h : Rel kd sc s m) {x : Nat} {t : Ty} (hsc : sc.lookup x = some t)
+    (ho : m.own x = true) (hf : m.fm x = []) :
+    ∃ v, s.slot x = some (some v) ∧ s.read x = some v ∧ v ≠ .w none ∧ valOk (kd x) t v = true := by
+  obtain ⟨ov, hs, hok⟩ := h.scope x t hsc
+  cases ov with
+  | none => have := (h.moved x hs).2; simp_all
+  | some v =>
+    refine ⟨v, hs, read_of_live hs (fun c hc => ?_), fun e => ?_, hok v rfl⟩
+    · rcases cellsOf_owned hc with ho' | hr
+      · exact h.live x _ c hs ho'
+      · subst hr; exact h.ref_live hs (fun _ => ho)
+    · subst e; rcases h.wnone x hs with h1 | h1 <;> simp_all
+
+end Rel
+
+end Honk.Core

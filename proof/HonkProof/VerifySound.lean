@@ -501,11 +501,15 @@ def Own.startW (ws : List (Int × List Path)) : Own := { Own.start with writes :
 lies in -/
 def above (q p : Path) : Bool := decide (q.length < p.length) && overlap p q
 
-/-- the place root.path changes: every borrow pointing strictly below it
-is left dangling (the borrows the change goes through are above it) -/
+/-- q is at or above p: a change at q replaces, reallocates or takes away
+the storage p lies in (a slice assigned or grown moves its buffer) -/
+def atOrAbove (q p : Path) : Bool := decide (q.length ≤ p.length) && overlap p q
+
+/-- the place root.path changes: every borrow at or below it is left
+dangling (the borrows the change goes through are not killed) -/
 def kill (ls : List Lock) (r : Int) (p : Path) (m : Own) : Own :=
   let t := resolve ls r p
-  ls.foldl (fun m l => if !t.2.2.contains l.sym && l.root == t.1 && above t.2.1 l.path then m.set l.sym false else m) m
+  ls.foldl (fun m l => if !t.2.2.contains l.sym && l.root == t.1 && atOrAbove t.2.1 l.path then m.set l.sym false else m) m
 
 /-- a holder's borrow of e's place is lost by a change of r's p: p is
 strictly above it (a borrow somewhere inside is below any overlapping
@@ -520,6 +524,17 @@ def hvLose (e : Int × Int × Path × Bool) : Int × Int × Path × Bool := (e.1
 def hkill (ls : List Lock) (r : Int) (p : Path) (m : Own) : Own :=
   let t := resolve ls r p
   { m with hv := m.hv.map fun e => if hvHitM t.1 t.2.1 e then hvLose e else e }
+
+/-- a holder's borrow lost by a move of r's p: at or below it (the
+checker's `hvHit false`) -/
+def hvHitMv (r : Int) (p : Path) (e : Int × Int × Path × Bool) : Bool :=
+  e.2.1 == r && hvOverlap e.2.2.1 p && !thruAbove e.2.2.1 p.length &&
+    (decide (p.length < e.2.2.1.length) || e.2.2.1.contains .inside || p.length == e.2.2.1.length)
+
+/-- root.path is moved out: holders' borrows at or below it are lost -/
+def hkillMv (ls : List Lock) (r : Int) (p : Path) (m : Own) : Own :=
+  let t := resolve ls r p
+  { m with hv := m.hv.map fun e => if hvHitMv t.1 t.2.1 e then hvLose e else e }
 
 /-- variable x ends: holders' borrows of it are lost -/
 def hdie (x : Int) (m : Own) : Own :=
@@ -662,12 +677,12 @@ def leafStep0 (m : Own) : Ev → Out
     if s.kind = 'r' then .fault
     else if s.kind = 'o' then
       if p.isEmpty then
-        (if m.own s.id && (m.fm s.id).isEmpty then .normal ((hkill m.locks s.id [] (kill m.locks s.id [] m)).set s.id false) else .fault)
+        (if m.own s.id && (m.fm s.id).isEmpty then .normal ((hkillMv m.locks s.id [] (kill m.locks s.id [] m)).set s.id false) else .fault)
       else if p.contains .deref || p.any Seg.isIndex || !df then .fault
       else if m.own s.id && !(m.fm s.id).any (overlap · p) then
-        .normal ((hkill m.locks s.id p (kill m.locks s.id p m)).setF s.id (p :: m.fm s.id))
+        .normal ((hkillMv m.locks s.id p (kill m.locks s.id p m)).setF s.id (p :: m.fm s.id))
       else .fault
-    else if p.isEmpty then .normal (hkill m.locks s.id [] (kill m.locks s.id [] m)) else .fault
+    else if p.isEmpty then .normal (hkillMv m.locks s.id [] (kill m.locks s.id [] m)) else .fault
   | .change s p _ => .normal (hkill m.locks s.id p (kill m.locks s.id p m))
   | .assign s p _ =>
     if s.kind = 'o' then
@@ -922,9 +937,9 @@ theorem approx_kill {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) (r : In
   | cons l t ih =>
     simp only [List.foldl]
     apply ih
-    by_cases hm : (!ch.contains l.sym && l.root == r' && above q l.path) = true
+    by_cases hm : (!ch.contains l.sym && l.root == r' && atOrAbove q l.path) = true
     · have hc : (!ch.contains l.sym && l.root == r' && overlap l.path q) = true := by
-        simp only [above, Bool.and_eq_true] at hm ⊢; exact ⟨hm.1, hm.2.2⟩
+        simp only [atOrAbove, Bool.and_eq_true] at hm ⊢; exact ⟨hm.1, hm.2.2⟩
       simp only [hc, hm, ↓reduceIte]; exact h.set_moved _
     · simp only [hm, Bool.false_eq_true, ↓reduceIte]
       split
@@ -967,6 +982,57 @@ theorem approx_hkill {v : VS} {m : Own} (h : Approx v m) (ip : Bool) (ls : List 
     split
     · decide
     · exact hne
+
+theorem hkillMv_sh (ls : List Lock) (r : Int) (p : Path) (m : Own) : (hkillMv ls r p m).sh = m.sh := rfl
+theorem hkillMv_own (ls : List Lock) (r : Int) (p : Path) (m : Own) : (hkillMv ls r p m).own = m.own := rfl
+theorem hkillMv_fm (ls : List Lock) (r : Int) (p : Path) (m : Own) : (hkillMv ls r p m).fm = m.fm := rfl
+theorem hkillMv_locks (ls : List Lock) (r : Int) (p : Path) (m : Own) : (hkillMv ls r p m).locks = m.locks := rfl
+theorem chgMv_sh (ls : List Lock) (r : Int) (p : Path) (m : Own) : (hkillMv ls r p (kill ls r p m)).sh = m.sh := by
+  rw [hkillMv_sh, kill_sh]
+
+theorem hvHit_of_Mv {r : Int} {p : Path} {e : Int × Int × Path × Bool} (h : hvHitMv r p e = true) :
+    hvHit false r p (e.1, e.2.1, e.2.2.1) = true := by
+  simp only [hvHitMv, hvHit, Bool.and_eq_true, Bool.or_eq_true, Bool.not_false, beq_iff_eq] at h ⊢
+  refine ⟨h.1, ?_⟩
+  rcases h.2 with (h1 | h2) | h3
+  · exact Or.inl (Or.inl h1)
+  · exact Or.inl (Or.inr h2)
+  · exact Or.inr ⟨h3, trivial⟩
+
+/-- the checker's holder kill on a move covers the machine's -/
+theorem approx_hkillMv {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) (r : Int) (p : Path) :
+    Approx (hvKill false ls r p v) (hkillMv ls r p m) := by
+  refine ⟨h.1, fun y hy => h.2.1 y hy, fun y q hq => h.2.2.1 y q hq, ?_⟩
+  intro e he
+  simp only [hkillMv, List.mem_map] at he
+  obtain ⟨e0, he0, rfl⟩ := he
+  obtain ⟨⟨st, hst⟩, hbad⟩ := h.2.2.2 e0 he0
+  have hmap : ∀ st0, ((e0.1, e0.2.1, e0.2.2.1), st0) ∈ v.hv →
+      ((e0.1, e0.2.1, e0.2.2.1),
+        if hvHit false (resolve ls r p).1 (resolve ls r p).2.1 (e0.1, e0.2.1, e0.2.2.1) = true then St.moved else st0) ∈
+        (hvKill false ls r p v).hv := by
+    intro st0 hm
+    simp only [hvKill]
+    refine List.mem_map.mpr ⟨_, hm, ?_⟩
+    by_cases hc : hvHit false (resolve ls r p).1 (resolve ls r p).2.1 (e0.1, e0.2.1, e0.2.2.1) = true <;> simp [hc]
+  by_cases hit : hvHitMv (resolve ls r p).1 (resolve ls r p).2.1 e0 = true
+  · have hh := hvHit_of_Mv hit
+    simp only [hit, ite_true, hvLose]
+    have hm := hmap st hst
+    rw [hh] at hm
+    exact ⟨⟨_, hm⟩, fun _ => ⟨_, hm, by simp⟩⟩
+  · simp only [hit, Bool.false_eq_true, ite_false]
+    refine ⟨⟨_, hmap st hst⟩, fun hf => ?_⟩
+    obtain ⟨st1, hst1, hne⟩ := hbad hf
+    refine ⟨_, hmap st1 hst1, ?_⟩
+    split
+    · decide
+    · exact hne
+
+/-- a move on both sides: borrows and holders' borrows at or below it -/
+theorem approx_chgMv {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) (r : Int) (p : Path) :
+    Approx (hvKill false ls r p (changePlace ls r p v)) (hkillMv ls r p (kill ls r p m)) :=
+  approx_hkillMv (approx_kill h ls r p) ls r p
 
 /-- a change on both sides: borrows and holders' borrows -/
 theorem approx_chg {v : VS} {m : Own} (h : Approx v m) (ip : Bool) (ls : List Lock) (r : Int) (p : Path) :
@@ -1618,7 +1684,7 @@ theorem leaf_sound0 (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : 
         have hL : (ouse c1 s pos v).locks = m.locks := by rw [h2.1, hL0]
         have hS : (ouse c1 s pos v).sh = m.sh := by rw [h2.sh, hlk]
         rw [hL, hS]
-        have hcp := approx_chg hap false m.locks s.id []
+        have hcp := approx_chgMv hap m.locks s.id []
         by_cases hk : s.kind = 'o'
         · have ⟨hg, hn⟩ := ouse_o_clean2 hk hok
           have hm := hap.owned hg
@@ -1628,11 +1694,11 @@ theorem leaf_sound0 (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : 
             | cons q t =>
               obtain ⟨st, hst⟩ := hap.2.2.1 s.id q (by rw [hfm]; exact List.mem_cons_self)
               exact (hn q st hst).elim
-          refine ⟨(hkill m.locks s.id [] (kill m.locks s.id [] m)).set s.id false, ?_, ?_, by simp only [Own.set_sh, chg_sh]⟩
+          refine ⟨(hkillMv m.locks s.id [] (kill m.locks s.id [] m)).set s.id false, ?_, ?_, by simp only [Own.set_sh, chgMv_sh]⟩
           · simp [leafStep0, hk, hp, hm, hf]
           · simp only [hk, beq_self_eq_true, ite_true]; exact hcp.set_moved _
         · have hk' : (s.kind == 'o') = false := by simpa using hk
-          refine ⟨hkill m.locks s.id [] (kill m.locks s.id [] m), ?_, ?_, chg_sh _ _ _ _⟩
+          refine ⟨hkillMv m.locks s.id [] (kill m.locks s.id [] m), ?_, ?_, chgMv_sh _ _ _ _⟩
           · simp [leafStep0, hk, hr, hp]
           · simp only [hk', Bool.false_eq_true, ite_false]; exact hcp
       · -- a field moved out
@@ -1681,11 +1747,11 @@ theorem leaf_sound0 (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : 
         have hL : (use c1 s p pos v).locks = m.locks := by rw [h2.1, hL0]
         have hS : (use c1 s p pos v).sh = m.sh := by rw [h2.sh, hlk]
         rw [hL, hS]
-        refine ⟨(hkill m.locks s.id p (kill m.locks s.id p m)).setF s.id (p :: m.fm s.id), ?_, ?_,
-          by simp only [Own.setF_sh, chg_sh]⟩
+        refine ⟨(hkillMv m.locks s.id p (kill m.locks s.id p m)).setF s.id (p :: m.fm s.id), ?_, ?_,
+          by simp only [Own.setF_sh, chgMv_sh]⟩
         · have hnd : ¬ Seg.deref ∈ p := by simpa using e1
           simp [leafStep0, hk, hp, hnd, e2, hm, hf]
-        · have hcp := approx_chg hap false m.locks s.id p
+        · have hcp := approx_chgMv hap m.locks s.id p
           refine ⟨by rw [hvKill_dead, changePlace_dead]; exact hap.1, fun y hy => hcp.2.1 y hy, fun y q hq => ?_, hcp.2.2.2⟩
           simp only [Own.setF] at hq
           by_cases ey : y = s.id
@@ -1704,7 +1770,7 @@ theorem leaf_sound0 (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : 
                 rw [overlap_self] at hno; cases hno
               simp [hqp]
           · simp only [ey, ite_false] at hq
-            rw [hkill_fm, kill_fm] at hq
+            rw [hkillMv_fm, kill_fm] at hq
             obtain ⟨st, hst⟩ := hap.2.2.1 y q hq
             refine ⟨st, List.mem_cons_of_mem _ ?_⟩
             rw [hvKill_pm, changePlace_pm]
@@ -3364,5 +3430,26 @@ theorem checkFn_sound (f : Fn) (hs : SimpleL f.body) (hok : checkFn f = []) (o :
   have hap : Approx ({} : VS) (Own.startW f.writes) :=
     ⟨rfl, fun _ _ => rfl, fun _ _ hq => (by cases hq), fun _ he => (by cases he)⟩
   exact no_fault_scope (fun j hj => soundL d j _ { writes := f.writes } {} hs hap rfl hj) hok
+
+/-! ### Borrows of a place left dangling by its move, assignment or a
+mut argument: machine faults (A5; before, only borrows strictly below
+were) -/
+
+def Out.isFault : Out → Bool
+  | .fault => true
+  | _ => false
+
+/-- `let r = y` (or `y.s`), then `e` on y, then `len(r)` -/
+def danglesAfter (p : Path) (e : Ev) : Bool :=
+  match leafStep0 Own.start (.borrow ⟨3, 'r'⟩ ⟨2, 'o'⟩ p "") with
+  | .normal m1 =>
+    match leafStep0 m1 e with
+    | .normal m2 => (leafStep0 m2 (.use ⟨3, 'r'⟩ [] "")).isFault
+    | _ => false
+  | _ => false
+
+example : danglesAfter [.fld "s"] (.move ⟨2, 'o'⟩ [.fld "s"] true "") = true := by decide
+example : danglesAfter [] (.assign ⟨2, 'o'⟩ [] "") = true := by decide
+example : danglesAfter [] (.argw ⟨2, 'o'⟩ [] "0" false [[]] "") = true := by decide
 
 end Honk.Verify

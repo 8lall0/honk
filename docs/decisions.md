@@ -1796,7 +1796,13 @@ place itself, verify.hk one type-driven flow table with exhaustive
 matches; A4 an independent witness on the LLVM IR (every dropped value
 has an owned origin); A5 the translation proven in Lean, core forms first
 (user's call: staged); A6 the validator's rules, natives and runtime
-proved, each planned on its own. Commit per stage. Data races too (user,
+proved, each planned on its own. A desideratum once safety and stability
+are reached (user, 2026-12-25): the embedded asm (std's asm blocks,
+trusted today) analyzed for safety (accesses within its arguments'
+bounds, the registers and stack it promises to keep), so it leaves the
+trusted base too; after std performance parity with Rust, asm opened to
+user programs together with that checker (user, 2026-12-25; it changes
+the asm rule then). Commit per stage. Data races too (user,
 2026-12-24): A2b a race sweep under ThreadSanitizer (`-sanitize thread`,
 scripts/racesweep.py); A3 adds thread-boundary events (spawn, send,
 captures moved across) that Lean refuses a borrow crossing, linking
@@ -1981,6 +1987,18 @@ value sent or spawned.
   parameters are borrows (kind r) whatever their type. Run by verify.sh
   (300 and the srcs plant) and nightly.sh (2000). Next, step 4: the
   proof that the Lean translation is sound (CoreSound.lean).
+- A5, the machine made faithful to changes (done; user's call,
+  2026-12-25: fix the machine rather than prove A5 against the checker):
+  a move, an assignment or a mut argument of a place left only the
+  borrows strictly below it dangling on VerifySound's machine, so
+  `let r = w.s; take(w.s); len(r)`, `let r = y; y = mk(1); len(r)` and
+  `let r = y; grow(mut y); len(r)` were no machine faults (the checker
+  refused them; a slice assigned or grown moves its buffer). `kill` now
+  kills borrows at or below the place (`atOrAbove`), as the checker's
+  `changePlace` does; a move also loses holders' borrows of the place
+  itself (`hkillMv`, the checker's `hvKill false`). checkFn_sound holds
+  with the same statement, verdicts unchanged, the three cases pinned as
+  examples in VerifySound.lean, seed regenerated.
 
 ## Local borrows
 

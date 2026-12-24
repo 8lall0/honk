@@ -1,6 +1,7 @@
 import HonkProof.Diff
 import HonkProof.InterpGen
 import HonkProof.CoreGen
+import HonkProof.CoreSound
 open Honk.Diff Honk.Borrows
 
 /-- honkdiff N SEED SIZE: N random programs; each is a header line
@@ -79,6 +80,10 @@ def coreMain (args : List String) : IO Unit := do
   for _ in [0:n] do
     let ((f, src), st') := (Honk.CoreGen.genProgram size).run st
     st := (st'.1, 0)
+    -- the soundness theorem covers well-formed functions: every generated one must be
+    if !Honk.Core.wf f then
+      IO.eprintln s!"honkdiff core: a generated program is not well formed:\n{src}"
+      IO.Process.exit 1
     IO.println "@@core"
     for l in Honk.Core.showFn (Honk.Core.translate f) do
       IO.println l
