@@ -1883,6 +1883,19 @@ value sent or spawned.
     free is the move's, not a drop (tests/validate ok_drop_unbox,
     bad_drop_shell).
 
+- A3, first step (done): value flows in the IR, judged by Lean. verify.hk
+  writes `flow DST SRC` (DST own: a `let mut` of a call's borrowed result,
+  a moved borrowing call, a tuple assignment of borrowed results; thread:
+  each parameter of the function thread.Spawn or p.Go runs, classified as
+  goParam does; SRC owned, copy, borrow, holder) and Verify.lean's flowEv
+  refuses a borrow or a holder reaching either, and any kind it does not
+  list; the two `bad borrow-result-moved` lines became flows. No proof
+  change (a refusal is sound, an accepted flow an empty block). Lean now
+  refuses by itself what only own.hk and the type checker did: flowsweep
+  -lean 35 -> 0, racesweep -lean 46 -> 0. proof/tests/verify ok_flow,
+  bad_flow_{own,thread,holder,unknown}. Next: every form through one
+  table, exhaustive matches.
+
 ## Local borrows
 
 **Local borrows** (decided 2026-10-30): `let t = place` of a non-copy

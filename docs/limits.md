@@ -174,15 +174,9 @@ The whole-program composition (each call running its callee) is argued in proof/
   event for is accepted by the Lean verifier whatever own.hk does (the
   tuple assignment of borrowed results until 2026-12-24). The proof
   covers the IR, not the translation.
-- What Lean does not refuse by itself (scripts/flowsweep.py -lean, in
-  verify.sh): `let mut` bindings of a borrowed result (35 programs), left
-  to the type checker alone; A3 of the absolute memory safety plan.
 - scripts/install-verifier.sh builds honkverify on Linux only (libuv's
   Linux sources, -lrt): on macOS and Windows builds need HONK_VERIFY=0,
   outside the claim, or a lake-built honkverify (HONK_VERIFIER).
-- What the Lean verifier does not refuse by itself (scripts/racesweep.py
-  -lean): a borrowed argument of thread.Spawn (46 programs), left to
-  own.hk alone; A3 of the absolute memory safety plan.
 - -sanitize thread: goroutines on pools are not checked (the runtime
   hands locks across stack switches, which TSan reports as unlocks by the
   wrong thread, and some pool programs crash TSan when a goroutine starts:

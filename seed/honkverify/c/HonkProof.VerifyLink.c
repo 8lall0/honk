@@ -15,7 +15,7 @@ extern "C" {
 #endif
 lean_object* lean_array_to_list(lean_object*);
 uint8_t lean_string_dec_eq(lean_object*, lean_object*);
-uint8_t lp_honk_x2dproof_List_elem___at___00Honk_Verify_err_spec__0(lean_object*, lean_object*);
+uint8_t lp_honk_x2dproof_List_elem___at___00Honk_Verify_flowEv_spec__0(lean_object*, lean_object*);
 lean_object* lean_string_append(lean_object*, lean_object*);
 lean_object* lean_mk_empty_array_with_capacity(lean_object*);
 lean_object* lean_array_push(lean_object*, lean_object*);
@@ -3951,7 +3951,7 @@ if (lean_obj_tag(v___x_1040_) == 0)
 {
 lean_object* v_externs_1041_; uint8_t v___x_1042_; 
 v_externs_1041_ = lean_ctor_get(v_facts_1037_, 5);
-v___x_1042_ = lp_honk_x2dproof_List_elem___at___00Honk_Verify_err_spec__0(v_fid_1039_, v_externs_1041_);
+v___x_1042_ = lp_honk_x2dproof_List_elem___at___00Honk_Verify_flowEv_spec__0(v_fid_1039_, v_externs_1041_);
 if (v___x_1042_ == 0)
 {
 lean_object* v_pos_1043_; lean_object* v___x_1044_; lean_object* v___x_1045_; lean_object* v___x_1046_; lean_object* v___x_1047_; lean_object* v___x_1048_; lean_object* v___x_1049_; lean_object* v___x_1050_; 

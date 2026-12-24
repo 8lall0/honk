@@ -190,6 +190,21 @@ def parseCaps (ls : List (List String)) : Except String (List (Bool × Sym) × L
     go rest []
   | _ => .error "expected argclo's block"
 
+/-- A value's flow (absolute memory safety plan A3): where it goes (`own`,
+an owned slot; `thread`, another thread) and what it is (`owned`, `copy`,
+`borrow`, `holder` of borrows), as check/verify.hk reads them off the
+types. A borrow, or a value holding borrows, reaching an owned slot would
+be freed twice (the slot drops it, so does its owner), and reaching
+another thread would be shared with the thread that lent it: refused. Any
+other flow changes nothing; a kind not listed here is refused, so the
+writer cannot report a flow this rule does not know. -/
+def flowEv (dst src pos : String) : Ev :=
+  let dsts := ["own", "thread"]
+  let srcs := ["owned", "copy", "borrow", "holder"]
+  if !(dsts.contains dst) || !(srcs.contains src) then .bad s!"flow-{dst}-{src}" pos
+  else if src == "borrow" || src == "holder" then .bad s!"{src}-into-{dst}" pos
+  else .block []
+
 mutual
   /-- a block: "{", events, "}"; returns the events and the lines left -/
   partial def parseBlock (ls : List (List String)) : Except String (List Ev × List (List String)) :=
@@ -217,6 +232,7 @@ mutual
     | ["let", s] => .ok (.let_ (parseSym s) pos, rest)
     | ["borrow", b, s, p] => .ok (.borrow (parseSym b) (parseSym s) (parsePath p) pos, rest)
     | ["bad", w] => .ok (.bad w pos, rest)
+    | ["flow", d, src] => .ok (flowEv d src pos, rest)
     | ["capmove", s] => .ok (.capmove (parseSym s) pos, rest)
     | "capchange" :: self :: ss =>
       .ok (.capchange (if self == "-" then none else some (parseSym self)) (ss.map parseSym) pos, rest)

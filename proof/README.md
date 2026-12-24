@@ -770,3 +770,21 @@ part of what it proves. The IR writes them when the summaries ran
 loses what lies below them (own.hk's `oarg`; the IR writes an `arg mut`
 on each target).
 
+
+Value flows (absolute memory safety plan A3, first step). The IR says
+where a value goes and what it is, read off the types by verify.hk:
+`flow DST SRC`, DST `own` (an owned slot: a `let mut` of a call's borrowed
+result, a moved borrowing call, a tuple assignment of borrowed results)
+or `thread` (each parameter of the function `thread.Spawn` or `p.Go`
+runs), SRC `owned`, `copy`, `borrow` or `holder`. `flowEv` (Verify.lean)
+refuses a borrow or a holder of borrows reaching either (freed twice, or
+shared with the lending thread) and any kind it does not list; every
+other flow is an empty block. Refusing is sound and an empty block
+changes nothing, so `checkFn_sound` stands as it was. What it changes is
+who decides: before, these were own.hk's (or the type checker's) alone,
+and with that check silenced honkverify accepted them (scripts/flowsweep.py
+-lean: 35 `let mut` bindings of borrowed results; scripts/racesweep.py
+-lean: 46 borrowed arguments of thread.Spawn); now both lists are empty.
+The writer still classifies (verify.hk's translation is trusted): A3's
+next step routes every form through one table with exhaustive matches.
+Tests: `ok_flow`, `bad_flow_{own,thread,holder,unknown}`.

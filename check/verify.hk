@@ -543,7 +543,7 @@ func (c mut Checker) vstmt0(p load.Program, s syntax.Stmt) {
             if len(m.Values) == 1 {
                 for i in 0..len(m.Targets) {
                     if c.borrowResultMoved(m.Values[0], i, m.Targets[i]) {
-                        c.vemit("bad borrow-result-moved " + vpos(m.Pos))
+                        c.vemit("flow own borrow " + vpos(m.Pos))
                     }
                 }
             }
@@ -707,6 +707,7 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
         }
     }
     let borrow = c.info.LetBorrows.has(s.Id)
+    c.vletFlows(s)
     if c.info.CallLets.has(s.Id) {
         if s.Value is syntax.ECall(lc) {
             c.vletCall = lc.Id
@@ -1375,7 +1376,7 @@ func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
     }
     let _, bcall = c.borrowCallOf(e)
     if bcall && known && t != TInvalid && !c.isCopy(t) {
-        c.vemit("bad borrow-result-moved " + vpos(pos)) // own.hk omove's refusal, judged again
+        c.vemit("flow own borrow " + vpos(pos)) // own.hk omove's refusal, judged again by Lean
     }
     let specMove = c.info.SpecMoves.has(id) && pl.isPlace && pl.direct
     if !specMove && (!pl.isPlace || pl.root < 0 || !known || c.isCopy(t) || pl.stringByte || pl.constant) {
@@ -1406,6 +1407,9 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         return
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
+    if ci.Kind == CallThreadSpawn || ci.Kind == CallPoolGo {
+        c.vthreadFlows(call)
+    }
     if c.info.SlotCalls.has(call.Id) {
         // a not-found slot of this function (its frame's, a local from its
         // start): what may point into it cannot be returned (vretBorrow),
@@ -1760,5 +1764,63 @@ func (c mut Checker) vcloneFunc(e syntax.Expr) {
     }
     if bad {
         c.vemit("bad clone-of-borrowing-func " + vpos(exprPos(e)))
+    }
+}
+
+// vletFlows: `let mut` binding a call's borrowed result writes it into an
+// owned variable (flow own borrow, refused by Lean: A3); `let` without mut
+// binds the borrow itself (LetBorrows, CallLets).
+func (c mut Checker) vletFlows(s syntax.LetStmt) {
+    if !s.Mut {
+        return
+    }
+    if s.Value is syntax.ECall(call) {
+        if !c.info.Calls.has(call.Id) {
+            return
+        }
+        let ci, _ = c.info.Calls.getClone(call.Id)
+        for i in 0..len(s.Names) {
+            if s.Names[i].Name != "_" && i < len(ci.Results) && c.ts.kind(ci.Results[i]) == KBorrow {
+                c.vemit("flow own borrow " + vpos(s.Pos))
+            }
+        }
+    }
+}
+
+// vthreadFlows: what thread.Spawn(f(args)) or p.Go(f(args)) hands to the
+// new thread, read off f's parameters as goExpr's goParam does: a mut
+// parameter, a read one of a type that is not a copy (or a function), and
+// any holding borrows get a borrow of the caller's place (flow thread
+// borrow / holder, refused by Lean: A3); own and copy ones a value of
+// their own.
+func (c mut Checker) vthreadFlows(call syntax.CallExpr) {
+    if len(call.Args) != 1 {
+        return
+    }
+    if call.Args[0].X is syntax.ECall(inner) {
+        if !c.info.Calls.has(inner.Id) {
+            return
+        }
+        let ci, _ = c.info.Calls.getClone(inner.Id)
+        let mut pts []PType
+        if ci.Kind == CallMethod || ci.Kind == CallIface {
+            append(mut pts, ci.Recv)
+        }
+        for pt in ci.Params {
+            append(mut pts, pt)
+        }
+        for pt in pts {
+            let mut src = "owned"
+            if c.ts.holdsBorrow(pt.T) {
+                src = "holder"
+            } else if pt.Mode == syntax.ModeMut {
+                src = "borrow"
+            } else if pt.Mode == syntax.ModeRead && (!c.isCopy(pt.T) || c.ts.kind(pt.T) == KFunc) {
+                src = "borrow"
+            } else if pt.Mode == syntax.ModeRead {
+                src = "copy"
+            }
+            c.vemit(fmt.Sprintf("flow thread %v %v", src, vpos(call.Pos)))
+        }
     }
 }
