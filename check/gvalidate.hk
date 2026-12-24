@@ -67,9 +67,16 @@ func ValidateIR(ir string) []string {
     let mut globals map[string]i64
     let lines = strings.Split(ir, "\n")
     let mut callees map[string][]i64
+    let mut bres map[string][]i64 // each marked function's borrowed result positions
     for k in 1..len(lines) {
         if strings.HasPrefix(lines[k - 1], "; borrows ") {
-            let _, srcs, _ = strings.Cut(lines[k - 1], " from ")
+            let rs, srcs, _ = strings.Cut(lines[k - 1][len("; borrows "):len(lines[k - 1])], " from ")
+            let mut at []i64
+            for r in strings.Split(rs, ",") {
+                let n, _ = vInt(r)
+                append(mut at, n)
+            }
+            bres.set(vFnName(lines[k]), at)
             let mut idx []i64
             for f in strings.Fields(srcs) {
                 let n, _ = vInt(f)
@@ -119,7 +126,7 @@ func ValidateIR(ir string) []string {
         for e in v.bounds(globals) {
             append(mut errs, sp("%s: %s", name, e))
         }
-        for e in v.drops() {
+        for e in v.drops(bres) {
             append(mut errs, sp("%s: %s", name, e))
         }
         if mark != "" {
@@ -1338,7 +1345,7 @@ func (v vFn) cap(c string, count string, at i64) string {
 // dropped value (a later guarded drop would free it again). Clearing the
 // flag ends the value (a move or a drop). Bits: 1 (false, gone),
 // 2 (false, held), 4 (true, gone), 8 (true, held).
-func (v vFn) drops() []string {
+func (v vFn) drops(bres map[string][]i64) []string {
     let mut errs []string
     let mut allocas map[string]bool
     let mut loadOf map[string]string // %b = load i1|ptr, ptr %a
@@ -1419,6 +1426,18 @@ func (v vFn) drops() []string {
                         act[i] = 5
                     }
                 }
+            }
+        }
+    }
+    // owned origins (A4): what a dropped slot is set to must not be a
+    // borrow: a borrowed result, or a value loaded through one (a shallow
+    // copy the slot would free with its owner)
+    for i in 0..len(v.ins) {
+        if act[i] == 4 && strings.HasPrefix(v.ins[i].text, "store ") {
+            let _, val = vTyped(clone(v.ins[i].text[len("store "):strings.LastIndex(v.ins[i].text, ", ptr ")]))
+            let why = v.borrowedOrigin(val, bres, true)
+            if why != "" {
+                append(mut errs, sp("a dropped slot set to a borrow (%s): %s", why, vShow(v.ins[i])))
             }
         }
     }
@@ -1548,6 +1567,115 @@ func (v vFn) dropStep(b i64, in []i64, act []i64, on []i64, errs mut []string, r
         }
     }
     return st
+}
+
+// borrowedOrigin reports why x is a borrow ("" when it is not known to
+// be one): a result of honk_map_entry, a result of a function marked
+// "; borrows" at a borrowed position, a pointer derived from one (GEPs,
+// phis, selects, results packed and unpacked), or (deep) a value loaded
+// through such a pointer: a shallow copy.
+func (v vFn) borrowedOrigin(x string, bres map[string][]i64, deep bool) string {
+    let mut seen map[string]bool
+    return v.borrowedAt(x, -1, bres, deep, mut seen)
+}
+
+// borrowedAt: field pos of x (-1: x itself).
+func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, deep bool, seen mut map[string]bool) string {
+    let key = x + "/" + str(pos)
+    if seen.has(key) || !strings.HasPrefix(x, "%") {
+        return ""
+    }
+    seen.set(clone(key), true)
+    let d = v.defOf(x)
+    if strings.HasPrefix(d, "extractvalue ") {
+        let _, rest = vTyped(clone(d[len("extractvalue "):len(d)]))
+        let agg, k, _ = strings.Cut(rest, ", ")
+        if pos >= 0 || strings.Contains(k, ",") {
+            return ""
+        }
+        let n, _ = vInt(k)
+        return v.borrowedAt(clone(agg), n, bres, deep, mut seen)
+    }
+    if strings.HasPrefix(d, "insertvalue ") {
+        // insertvalue T %agg, U %val, k
+        let _, rest = vTyped(clone(d[len("insertvalue "):len(d)]))
+        let parts = vSplit(clone(rest))
+        if pos < 0 || len(parts) != 3 {
+            return ""
+        }
+        let n, _ = vInt(parts[2])
+        if n == pos {
+            let _, val = vTyped(parts[1])
+            return v.borrowedAt(val, -1, bres, deep, mut seen)
+        }
+        return v.borrowedAt(clone(parts[0]), pos, bres, deep, mut seen)
+    }
+    if strings.HasPrefix(d, "phi ") {
+        let _, rest = vTyped(clone(d[len("phi "):len(d)]))
+        for arm in strings.Split(rest, "], [") {
+            let a = strings.Trim(arm, "[] ")
+            let val, _, _ = strings.Cut(a, ", ")
+            let why = v.borrowedAt(clone(val), pos, bres, deep, mut seen)
+            if why != "" {
+                return why
+            }
+        }
+        return ""
+    }
+    if strings.HasPrefix(d, "select ") {
+        let parts = vSplit(clone(d[len("select "):len(d)]))
+        for k in 1..len(parts) {
+            let _, val = vTyped(parts[k])
+            let why = v.borrowedAt(val, pos, bres, deep, mut seen)
+            if why != "" {
+                return why
+            }
+        }
+        return ""
+    }
+    if strings.HasPrefix(d, "getelementptr ") && pos < 0 {
+        let parts = vSplit(clone(d[len("getelementptr "):len(d)]))
+        if len(parts) >= 2 {
+            let _, base = vTyped(parts[1])
+            return v.borrowedAt(base, -1, bres, deep, mut seen)
+        }
+        return ""
+    }
+    if deep && pos < 0 && strings.HasPrefix(d, "load ") {
+        let _, p, _ = strings.Cut(d, ", ptr ")
+        let mut seen2 map[string]bool
+        let why = v.borrowedAt(clone(p), -1, bres, false, mut seen2)
+        if why != "" {
+            return "loaded through " + why
+        }
+        return ""
+    }
+    if !strings.HasPrefix(d, "call ") {
+        return ""
+    }
+    let _, rest = vTyped(clone(d[len("call "):len(d)]))
+    if !strings.HasPrefix(rest, "@") {
+        return "" // a call through a function value
+    }
+    let name = vFnName(rest) // a quoted name may hold "(": not cut there
+    if name == "honk_map_entry" {
+        return "a map entry"
+    }
+    let callee = "@" + name
+    if !bres.has(name) {
+        return ""
+    }
+    let at, _ = bres.get(name)
+    let mut r0 = pos
+    if r0 < 0 {
+        r0 = 0
+    }
+    for r in at {
+        if r == r0 {
+            return sp("result %s of %s", str(r0), callee)
+        }
+    }
+    return ""
 }
 
 // shellFree reports whether instruction i, honk_sys_free(ptr %x) of a
@@ -1812,7 +1940,17 @@ func (v vFn) traced(x string, path []i64, seen mut map[string]bool) string {
 // into its map; a function value's result into its pointer arguments.
 func (v vFn) tracedCall(x string, t string, seen mut map[string]bool) string {
     let _, rest = vTyped(clone(t[len("call "):len(t)]))
-    let open = strings.Index(rest, "(")
+    let mut from = 0 // a quoted name may hold "(": the arguments start after it
+    if strings.HasPrefix(rest, "@\"") {
+        let q = strings.Index(clone(rest[2:len(rest)]), "\"")
+        if q >= 0 {
+            from = q + 3
+        }
+    }
+    let mut open = strings.Index(clone(rest[from:len(rest)]), "(")
+    if open >= 0 {
+        open += from
+    }
     if open < 0 {
         return sp("%s: a call not understood", x)
     }

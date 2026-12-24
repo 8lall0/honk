@@ -32,6 +32,9 @@
 #     bounds checks left out (HONK_GEN_MUTATE=bounds), dropped values
 #     left flagged (=drops) or a local's address returned as a borrow
 #     (=borrows), the compiler's build is refused, without it accepted;
+#     and a borrowed result copied without its clone (=clones, on the
+#     S6 stage 3 hole with own.hk silenced) is refused by the owned-origin
+#     rule (A4);
 #   - the verifier builds use (absolute memory safety plan A2):
 #     seed/honkverify is proof/'s C (scripts/seed-verifier.sh -check), and
 #     honkverify built from it (scripts/install-verifier.sh) gives lake's
@@ -146,7 +149,18 @@ done
 if ! HONK_VERIFY=0 "$HONK" build -o "$W/s6/x" . > "$W/s6/ok.out" 2>&1; then
     echo "verify: the compiler's build was refused by the validator:"; head -5 "$W/s6/ok.out"; fail=1
 fi
-echo "verify: builds judge their IR (planted missing bounds checks, flag clears and borrowed locals refused)"
+# A4: owned origins; the S6 stage 3 hole (xs, ok = m.get(k)) with own.hk's
+# refusal silenced and Gen's clone skipped must be refused by the validator
+mkdir -p "$W/a4" && sed 1d examples/errors/borrow_result_assigned.hk > "$W/a4/main.hk" && echo "module main" > "$W/a4/honk.mod"
+M="result 1 of m.get(...) is a borrow: it can be read, passed on or bound by let, not moved or stored; bind it with let, or clone it"
+if HONK_OWN_MUTATE="$M" HONK_GEN_MUTATE=clones HONK_VERIFY=0 HONK_CACHE=off "$HONK" build -o "$W/a4/x" "$W/a4" > "$W/a4.out" 2>&1; then
+    echo "verify: HONK_GEN_MUTATE=clones: the validator missed a shallow copy of a borrow"; fail=1
+elif ! grep -q "a dropped slot set to a borrow" "$W/a4.out"; then
+    echo "verify: HONK_GEN_MUTATE=clones: refused for another reason:"; head -5 "$W/a4.out"; fail=1
+elif ! HONK_OWN_MUTATE="$M" HONK_VERIFY=0 HONK_CACHE=off "$HONK" build -o "$W/a4/x" "$W/a4" > /dev/null 2>&1; then
+    echo "verify: the hole with own.hk silenced failed without the mutation"; fail=1
+fi
+echo "verify: builds judge their IR (planted missing bounds checks, flag clears, borrowed locals and shallow copies of borrows refused)"
 HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix" > "$W/matrix.out" || fail=1
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees

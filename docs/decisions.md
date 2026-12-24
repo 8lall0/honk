@@ -1902,6 +1902,23 @@ value sent or spawned.
   ones). The other value flows (assign, return, append, set, send,
   literals, captures) stay judged through the events they already write
   (move, borrow, hold, capmove...): flowsweep -lean refuses all 386.
+- A4, first step (done): owned origins, a second witness on the LLVM IR.
+  check/gvalidate.hk's drop pass judges what each dropped slot is set to:
+  a value traced (through GEPs, phis, selects, results packed and
+  unpacked) to honk_map_entry or to a borrowed result of a function
+  marked "; borrows", or loaded through such a pointer (a shallow copy),
+  is refused ("a dropped slot set to a borrow"). It reads only Gen's
+  output and its marks, not verify.hk or own.hk. Planted:
+  HONK_GEN_MUTATE=clones (Gen's copy of a borrowed result loses its
+  clone) on the S6 stage 3 hole with own.hk silenced and the verifier
+  off is refused (verify.sh); without the mutation Gen's clone makes the
+  program safe and it builds. tests/validate bad_drop_borrowed,
+  bad_drop_borrowed_result, ok_drop_cloned. Its gate found a fault the
+  stage 3 tracer shared: a callee's quoted name may hold "(" (walk_more),
+  and the name was cut there (the validator crashed); names now end at
+  their closing quote (tests/validate ok_quoted_paren). Left (limits): loads
+  through a read or mut parameter's pointer, and values reaching a
+  spawn or a send.
 
 ## Local borrows
 

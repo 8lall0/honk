@@ -2215,7 +2215,7 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
                         g.emit(sp("store %%str %s, ptr %s", x, at))
                     }
                     x = g.newTmp()
-                    if g.plainCopy(el) {
+                    if g.plainCopy(el) || g.mutate == "clones" { // debug: the clone skipped, a shallow copy (verify.sh)
                         g.emit(sp("%s = load %s, ptr %s", x, g.typeOf(el, s.Pos), at))
                     } else {
                         g.emit(sp("%s = call %s %s(ptr %s)", x, g.typeOf(el, s.Pos), g.cloneFn(el), at))
