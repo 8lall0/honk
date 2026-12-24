@@ -1681,6 +1681,64 @@ func (v vFn) takenAt(a string, l i64, at i64) bool {
     return false
 }
 
+// unboxed reports whether box b is owned here and unboxed: a fresh call's
+// result or a box loaded from this function's slot (or a field of one),
+// whose shell is freed
+// (honk_sys_free) and that is never dropped whole (drop.*): its contents
+// are moved out, not copied (unbox, and Gen's moves out of boxes).
+func (v vFn) unboxed(b string) bool {
+    let d = v.defOf(b)
+    let fresh = strings.HasPrefix(d, "call ptr @") && !strings.HasPrefix(d, "call ptr @honk_map_entry(")
+    let mut local = false
+    if strings.HasPrefix(d, "load ptr, ptr ") {
+        local = strings.HasPrefix(v.defOf(v.gepBase(clone(d[len("load ptr, ptr "):len(d)]))), "alloca ") // a slot or its field
+    }
+    if !fresh && !local {
+        return false
+    }
+    let mut freed = false
+    for x in v.ins {
+        if x.text == "call void @honk_sys_free(ptr " + b + ")" {
+            freed = true
+        } else if strings.HasPrefix(x.text, "call void @\"drop.") && strings.Contains(x.text, "(ptr " + b + ")") {
+            return false
+        }
+    }
+    return freed
+}
+
+// counted reports whether pointer x (an rc or weak handle loaded from
+// memory) gets a count of its own: honk_rc_retain, honk_rc_weak_retain or
+// honk_rc_upgrade of it (a copy of the handle, weak.upgrade()).
+func (v vFn) counted(x string) bool {
+    for c in []string{"@honk_rc_retain(ptr ", "@honk_rc_weak_retain(ptr ", "@honk_rc_upgrade(ptr "} {
+        for y in v.ins {
+            if strings.Contains(y.text, c + x + ")") {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// gepBase follows p's GEPs to the pointer they start from.
+func (v vFn) gepBase(p string) string {
+    let mut q = p
+    for _ in 0..64 {
+        let d = v.defOf(q)
+        if !strings.HasPrefix(d, "getelementptr ") {
+            return q
+        }
+        let parts = vSplit(clone(d[len("getelementptr "):len(d)]))
+        if len(parts) < 2 {
+            return q
+        }
+        let _, base = vTyped(parts[1])
+        q = base
+    }
+    return q
+}
+
 // removedAt reports whether p points into a map entry
 // (honk_map_entry(M, I)) that honk_map_remove(M, I) takes out of the map
 // after the load l and before instruction at on every path: m.del moves
@@ -1783,7 +1841,7 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
     }
     if strings.HasPrefix(d, "load ") {
         // a value loaded from a local slot is one stored into it
-        let _, a, _ = strings.Cut(d, ", ptr ")
+        let a = d[strings.LastIndex(d, ", ptr ") + len(", ptr "):len(d)] // the type may hold ", ptr "
         if strings.HasPrefix(v.defOf(clone(a)), "alloca ") {
             let js, _ = v.stores.getClone(clone(a))
             for j in js {
@@ -1802,7 +1860,7 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
         }
     }
     if at >= 0 && pos < 0 && strings.HasPrefix(d, "load ") {
-        let _, p, _ = strings.Cut(d, ", ptr ")
+        let p = d[strings.LastIndex(d, ", ptr ") + len(", ptr "):len(d)] // the type may hold ", ptr "
         if v.takenAt(clone(p), v.defIndex(x), at) || v.removedAt(clone(p), v.defIndex(x), at) {
             return "" // moved out of the place, which was reset or removed
         }
@@ -1810,6 +1868,12 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
         let why = v.borrowedAt(clone(p), -1, bres, -1, mut seen2)
         if why != "" {
             return "loaded through " + why
+        }
+        // any other memory but this function's own slots: a copy out of a
+        // value someone else owns (a holder's borrow, a box's contents)
+        let base = v.gepBase(clone(p))
+        if !strings.HasPrefix(v.defOf(base), "alloca ") && !v.unboxed(base) && !v.counted(x) {
+            return "loaded through " + base + ", not a slot of this function"
         }
         return ""
     }

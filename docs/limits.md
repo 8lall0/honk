@@ -149,11 +149,12 @@ The whole-program composition (each call running its callee) is argued in proof/
   results of functions marked "; borrows" and the parameters marked
   "; byref" (and pointers derived from them, through GEPs, phis,
   selects and packed results), and through local slots (a load from an
-  alloca is traced to every store into it). A borrow kept in memory
-  that is not a local slot (a field of a heap value, a box) and loaded
-  back is not traced. A move out of a place is recognized by its reset
-  (dominated by the load, dominating the store) or, for a map entry, by
-  honk_map_remove of the same entry.
+  alloca is traced to every store into it); a value loaded through any
+  other memory must be a move. Moves are recognized by Gen's shapes: a
+  place's reset (dominated by the load, dominating the store), a map
+  entry's honk_map_remove, a box owned here whose shell is freed, an rc
+  handle given its own count; a move
+  written another way would be refused (an internal error, not a hole).
 - Drop flags are recognized by Gen's shape (an i1 slot tested before a
   drop.N block, dropVar's): a flagged drop written another way would be
   judged as unflagged.

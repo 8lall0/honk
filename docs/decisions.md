@@ -1943,6 +1943,22 @@ value sent or spawned.
   entry before the store) is a move out of the map. tests/validate
   bad_drop_via_slot, ok_drop_del, ok_drop_take_blocks,
   bad_drop_take_branch.
+- A4, step 4 (done): memory not owned here. A value loaded into a
+  dropped slot through a pointer whose base is not one of the
+  function's slots (a heap value's field, a box, anything a borrow could
+  be kept in) is refused unless it is a move: the place reset or the map
+  entry removed (step 3), or a box owned here (a fresh call's result, or
+  loaded from a slot or a slot's field) whose shell is freed and that is
+  never dropped whole (unbox, Gen's moves out of boxes). So a borrow
+  kept anywhere in memory and read back is refused without tracing where
+  it was stored. On the way: a load of a struct type holding `ptr` was
+  split at the first ", ptr " (inside the type): the tracer gave up
+  there; the address is after the last one. And an rc or weak handle
+  loaded from memory that gets a count of its own (honk_rc_retain,
+  honk_rc_weak_retain, honk_rc_upgrade: weak.upgrade() in
+  std.net.http's clients, which the gate found) is owned. tests/validate
+  bad_drop_heap, ok_drop_unbox_fresh, bad_drop_box_copy,
+  ok_drop_upgrade.
 
 ## Local borrows
 
