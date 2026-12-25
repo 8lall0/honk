@@ -869,3 +869,8 @@ carries the caller across the call, and `calls_ok` closes the circle by
 induction on the fuel. Mut arguments carry the callee's write set;
 `CoreWrites.lean` proves that a write set only adds faults to the machine
 (`noFault_start`), so the simulation runs without any.
+
+A5.5 adds a struct of two slices, whose fields move out, are borrowed and
+are assigned apart: `Split` says what a value is without one of its
+places, and `Rel.moveAt` and `sim_place` move any place out with it; the
+relation keeps a value's own cells apart (`Rel.nodup`).

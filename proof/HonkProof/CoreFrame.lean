@@ -99,6 +99,14 @@ theorem Foreign.dropVal {c s} (h : Foreign c s) {v : Val} {s' : St8} (hf : s.dro
       obtain ⟨f2, e2⟩ := ih f1.1 hf hne.2
       exact ⟨f1.trans f2, e2.trans e1⟩
 
+theorem pick2_owned {sec : Bool} {a b : Option Nat} {c : Nat} (h : pick2 sec a b = some c) : c ∈ (Val.p a b).owned := by
+  cases sec <;> simp only [pick2, if_true, if_false, Bool.false_eq_true] at h <;> subst h <;> simp [Val.owned]
+
+/-- a field emptied or replaced: the other one's cell, and the new one -/
+theorem setP2_owned {sec : Bool} {a b v : Option Nat} {c : Nat} (h : c ∈ (setP2 sec a b v).owned) :
+    c ∈ (Val.p a b).owned ∨ v = some c := by
+  cases sec <;> simp [setP2, Val.owned] at h ⊢ <;> rcases h with h | h <;> simp [h]
+
 /-- expressions -/
 theorem eval_frame {c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, Foreign c s → eval s e = some (v, s') →
     Fr c s s' ∧ c ∉ v.owned := by
@@ -120,6 +128,38 @@ theorem eval_frame {c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, Foreign c s 
     have := h.of_read hr
     split at he <;> cases he
     exact ⟨h.setSlot x (fun v e => by cases e; simp [Val.owned]), by simpa [Val.owned] using this⟩
+  | fldP x sec =>
+    intro s s' v h he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨w, hr, he⟩ := he
+    have := h.of_read hr
+    split at he
+    · split at he
+      · rename_i d hd
+        cases he
+        refine ⟨h.setSlot x (fun v e hc => ?_), fun hc => ?_⟩
+        · cases e
+          rcases setP2_owned hc with hc | hc
+          · exact this hc
+          · cases hc
+        · simp only [Val.owned, List.mem_singleton] at hc; subst hc; exact this (pick2_owned hd)
+      · cases he
+    · cases he
+  | mkP x y =>
+    intro s s' v h he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨w, hr, he⟩ := he
+    have o1 := h.of_read hr
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨u, hu, he⟩ := he
+      have f1 := h.setSlot x (ov := none) (fun _ e => by cases e)
+      have o2 := f1.1.of_read hu
+      split at he <;> cases he
+      refine ⟨f1.trans (f1.1.setSlot y (fun _ e => by cases e)), ?_⟩
+      simp only [Val.owned, List.mem_singleton] at o1 o2
+      simp [Val.owned, o1, o2]
+    · cases he
   | mkW x =>
     intro s s' v h he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
@@ -353,6 +393,35 @@ theorem exec_frame {fs : List Fn} {c fuel : Nat}
         · trivial
       · trivial
     · trivial
+  | letBP x y sec =>
+    simp only [exec]
+    split
+    · split
+      · exact h.bind x (by simp [Val.owned])
+      · trivial
+    · trivial
+  | setP x sec e =>
+    simp only [exec]
+    split
+    · rename_i d s1 he
+      obtain ⟨f, hv⟩ := eval_frame e h he
+      split
+      · rename_i a b hs
+        split
+        · rename_i s3 h3
+          have ho := f.1.of_slot hs
+          have f3 : Fr c s1 s3 := by
+            cases hp : pick2 sec a b with
+            | none => rw [hp] at h3; cases h3; exact ⟨f.1, rfl⟩
+            | some oc => rw [hp] at h3; exact (f.1.free h3 (fun e => ho (e ▸ pick2_owned hp))).1
+          refine f.trans (f3.trans (f3.1.setSlot x (fun w e hc => ?_)))
+          cases e
+          rcases setP2_owned hc with hc | hc
+          · exact ho hc
+          · cases hc; exact hv (by simp [Val.owned])
+        · trivial
+      · trivial
+    · trivial
   | letPick r ok x =>
     simp only [exec]
     split
@@ -530,13 +599,20 @@ theorem free_len {s s' : St8} {d : Nat} (h : s.free d = some s') : s.heap.length
 
 theorem dropVal_len {s s' : St8} {v : Val} (h : s.dropVal v = some s') : s.heap.length ≤ s'.heap.length := by
   unfold St8.dropVal at h
-  cases v with
-  | sl c => exact free_len (by simpa [Val.owned] using h)
-  | w o | o o =>
-    cases o with
-    | none => cases h; exact Nat.le_refl _
-    | some c => exact free_len (by simpa [Val.owned] using h)
-  | _ => cases h; exact Nat.le_refl _
+  revert h
+  generalize v.owned = l
+  induction l generalizing s with
+  | nil => intro h; cases h; exact Nat.le_refl _
+  | cons d t ih =>
+    intro h
+    simp only [List.foldl_cons, Option.bind_some] at h
+    cases hd : s.free d with
+    | none =>
+      exfalso; rw [hd] at h; clear ih
+      induction t with
+      | nil => cases h
+      | cons a t iht => exact iht (by simpa using h)
+    | some s1 => rw [hd] at h; exact Nat.le_trans (free_len hd) (ih h)
 
 theorem eval_len : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = some (v, s') → s.heap.length ≤ s'.heap.length := by
   intro e
@@ -547,6 +623,22 @@ theorem eval_len : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = some (v, s') 
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
     obtain ⟨_, _, he⟩ := he
     split at he <;> cases he <;> exact Nat.le_refl _
+  | fldP x sec =>
+    intro s s' v he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, he⟩ := he
+    split at he
+    · split at he <;> cases he; exact Nat.le_refl _
+    · cases he
+  | mkP x y =>
+    intro s s' v he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨_, _, he⟩ := he
+      split at he <;> cases he; exact Nat.le_refl _
+    · cases he
   | len x =>
     intro s s' v he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
@@ -708,6 +800,28 @@ theorem exec_len {fs : List Fn} {fuel : Nat}
           cases old with
           | none => cases h3; exact Nat.le_refl _
           | some oc => have := free_len (s := s1) (d := oc) h3; exact this
+        · trivial
+      · trivial
+    · trivial
+  | letBP x y sec =>
+    simp only [exec]
+    split
+    · split
+      · exact Nat.le_refl _
+      · trivial
+    · trivial
+  | setP x sec e =>
+    simp only [exec]
+    split
+    · rename_i d s1 he
+      split
+      · rename_i a b hs
+        split
+        · rename_i s3 h3
+          refine Nat.le_trans (eval_len e he) ?_
+          cases hp : pick2 sec a b with
+          | none => rw [hp] at h3; cases h3; exact Nat.le_refl _
+          | some oc => rw [hp] at h3; have := free_len (s := s1) (d := oc) h3; exact this
         · trivial
       · trivial
     · trivial

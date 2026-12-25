@@ -1416,7 +1416,11 @@ func (c mut Checker) vassignTo(p load.Program, target syntax.Expr, pos syntax.Po
         return
     }
     c.vindexes(p, target)
-    c.vemit(fmt.Sprintf("assign %v %v %v", c.vsym(pl.root), vpath(pl.path), vpos(pos)))
+    let mut path = clone(pl.path)
+    if os.Getenv("HONK_VERIFY_MUTATE") == "field" {
+        path = "" // debug: a field's assignment said to be the whole variable's (verify.sh)
+    }
+    c.vemit(fmt.Sprintf("assign %v %v %v", c.vsym(pl.root), vpath(path), vpos(pos)))
 }
 
 func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {

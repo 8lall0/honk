@@ -20,7 +20,7 @@ structure VInfo where
 
 def kindOf (t : Ty) : Char :=
   match t with
-  | .sl | .w | .o => 'o'
+  | .sl | .w | .o | .p => 'o'
   | .ref => 'r'
   | .int => 'c'
 
@@ -31,7 +31,7 @@ def declsOf : List St → List (Nat × VInfo)
   | st :: rest =>
     let here : List (Nat × VInfo) := match st with
       | .let_ x t _ _ => [(x, ⟨t, kindOf t⟩)]
-      | .letB x _ _ => [(x, ⟨.ref, 'r'⟩)]
+      | .letB x _ _ | .letBP x _ _ => [(x, ⟨.ref, 'r'⟩)]
       | .letPick r ok _ => [(r, ⟨.ref, 'r'⟩), (ok, ⟨.int, 'c'⟩)]
       | .ite _ a b => declsOf a ++ declsOf b
       | .loop _ _ body => declsOf body
@@ -54,6 +54,9 @@ def tyOf (vs : List (Nat × VInfo)) (x : Nat) : Ty :=
 
 def fldS : Path := [.fld "s"]
 
+/-- a P's field -/
+def fldP (sec : Bool) : Path := [.fld (if sec then "b" else "a")]
+
 /-- the payload of `S` -/
 def payS : Path := [.fld "S", .fld "0"]
 
@@ -62,9 +65,11 @@ def ex (vs : List (Nat × VInfo)) : Ex → List Ev
   | .lit _ => []
   | .var x =>
     match tyOf vs x with
-    | .sl | .w | .o => [.move (symOf vs x) [] true ""]
+    | .sl | .w | .o | .p => [.move (symOf vs x) [] true ""]
     | _ => [.use (symOf vs x) [] ""]
   | .fld x => [.move (symOf vs x) fldS true ""]
+  | .fldP x sec => [.move (symOf vs x) (fldP sec) true ""]
+  | .mkP x y => [.move (symOf vs x) [] true "", .move (symOf vs y) [] true ""]
   | .len x => [.call "b:len" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""]
   | .clone x => [.call "b:clone" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""]
   | .mkW x => [.move (symOf vs x) [] true ""]
@@ -74,6 +79,7 @@ def ex (vs : List (Nat × VInfo)) : Ex → List Ev
     match e with
     | .var x => [.call "take" [.argown (symOf vs x) [] "", .move (symOf vs x) [] true ""] ""]
     | .fld x => [.call "take" [.argown (symOf vs x) fldS "", .move (symOf vs x) fldS true ""] ""]
+    | .fldP x sec => [.call "take" [.argown (symOf vs x) (fldP sec) "", .move (symOf vs x) (fldP sec) true ""] ""]
     | e => [.call "take" (ex vs e) ""]
   | .inner x => [.call "inner" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""]
   | .mk n => [.call "mk" (ex vs n) ""]
@@ -109,6 +115,8 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
   | .letB x y fld =>
     let p : Path := if fld then fldS else []
     [.use (symOf vs y) p "", .borrow (symOf vs x) (symOf vs y) p ""]
+  | .letBP x y sec => [.use (symOf vs y) (fldP sec) "", .borrow (symOf vs x) (symOf vs y) (fldP sec) ""]
+  | .setP x sec e => ex vs e ++ [.assign (symOf vs x) (fldP sec) ""]
   | .set x e => ex vs e ++ [.assign (symOf vs x) [] ""]
   | .setF x e => ex vs e ++ [.assign (symOf vs x) fldS ""]
   | .letPick r ok x =>
@@ -154,7 +162,7 @@ def chgSts (x : Nat) : List St → Bool
   | [] => false
   | st :: rest =>
     (match st with
-     | .let_ _ _ _ e | .setF _ e | .expr e | .ret e => chgEx x e
+     | .let_ _ _ _ e | .setF _ e | .setP _ _ e | .expr e | .ret e => chgEx x e
      | .set y e => y == x || chgEx x e
      | .ite c a b => chgEx x c || chgSts x a || chgSts x b
      | .loop _ c body => chgEx x c || chgSts x body

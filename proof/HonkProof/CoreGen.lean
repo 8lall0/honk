@@ -24,6 +24,8 @@ structure V where
   locked : Bool
   /-- a W's field still there -/
   fld : Bool
+  /-- a P's second field still there -/
+  fld2 : Bool := true
   /-- declared outside the loop being written: moved only if assigned again at once -/
   outer : Bool := false
   /-- a mut parameter: changed and lent, never moved nor assigned -/
@@ -43,6 +45,8 @@ partial def showEx : Ex → String
   | .lit n => toString n
   | .var x => name x
   | .fld x => s!"{name x}.s"
+  | .fldP x sec => s!"{name x}.{if sec then "b" else "a"}"
+  | .mkP x y => s!"P\{ a: {name x}, b: {name y} }"
   | .len x => s!"len({name x})"
   | .clone x => s!"clone({name x})"
   | .mkW x => s!"W\{ s: {name x} }"
@@ -94,7 +98,7 @@ def merge (before a b : GS) : GS :=
     vs := before.vs.map fun v =>
       let va := (a.vs.find? (·.id == v.id)).getD v
       let vb := (b.vs.find? (·.id == v.id)).getD v
-      { v with live := va.live && vb.live, locked := va.locked || vb.locked, fld := va.fld && vb.fld },
+      { v with live := va.live && vb.live, locked := va.locked || vb.locked, fld := va.fld && vb.fld, fld2 := va.fld2 && vb.fld2 },
     next := max a.next b.next }
 
 /-- a statement leaves for, or goes on with, the loop labelled l -/
@@ -111,7 +115,8 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let ws := g.vs.filter fun v => v.live && v.fld && v.ty == .w
   let mutWs := ws.filter fun v => v.isMut && !v.locked
   let os := g.vs.filter fun v => v.live && v.ty == .o
-  let c ← rand 24
+  let ps := g.vs.filter fun v => v.live && v.ty == .p
+  let c ← rand 29
   match c with
   | 0 =>
     let e ← intE g 1
@@ -242,7 +247,7 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     for i in [0:ps.length] do
       let p := ps.getD i (.int, .rd)
       if p.2 == .own then
-        let cs := g1.vs.filter fun v => v.live && !v.locked && !v.outer && !v.par && v.ty == p.1 && v.fld
+        let cs := g1.vs.filter fun v => v.live && !v.locked && !v.outer && !v.par && v.ty == p.1 && v.fld && v.fld2
         if cs.isEmpty then ok := false
         else
           let y ← pick cs
@@ -275,6 +280,54 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     let (x, g3) := newV g1 res (res == .sl)
     let m := if res == .sl then "mut " else ""
     pure (some (.call x res k args, [s!"{ind d}let {m}{name x} = g{k}({", ".intercalate (args.map showArg)})"]), g3)
+  | 23 =>
+    if movable.length < 2 then pure (none, g) else
+    let y ← pick movable
+    let z ← pick (movable.filter (·.id != y.id))
+    let (x, g1) := newV g .p true
+    let e := Ex.mkP y.id z.id
+    let g2 := setV (setV g1 y.id fun v => { v with live := false }) z.id fun v => { v with live := false }
+    let muts := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .p
+    if muts.isEmpty || (← rand 2) == 0 then
+      pure (some (.let_ x .p true e, [s!"{ind d}let mut {name x} = {showEx e}"]), g2)
+    else
+      let w ← pick muts
+      let g3 := setV { g with next := g.next } y.id fun v => { v with live := false }
+      let g3 := setV g3 z.id fun v => { v with live := false }
+      pure (some (.set w.id e, [s!"{ind d}{name w.id} = {showEx e}"]), setV g3 w.id fun v => { v with live := true, fld := true, fld2 := true })
+  | 24 | 25 =>
+    -- a field borrowed, or moved out (the other one stays)
+    if ps.isEmpty then pure (none, g) else
+    let y ← pick ps
+    let sec := (← rand 2) == 0
+    if !(if sec then y.fld2 else y.fld) then pure (none, g) else
+    if y.locked || y.outer || (← rand 2) == 0 then
+      let (x, g1) := newV g .ref false
+      pure (some (.letBP x y.id sec, [s!"{ind d}let {name x} = {showEx (.fldP y.id sec)}"]), setV g1 y.id fun v => { v with locked := true })
+    else
+      let g0 := setV g y.id fun v => if sec then { v with fld2 := false } else { v with fld := false }
+      -- a field moves into a call or an assignment (`let` borrows it)
+      let into := g.vs.filter fun v => v.isMut && !v.locked && !v.par && v.ty == .sl
+      if !into.isEmpty && (← rand 2) == 0 then
+        let x ← pick into
+        pure (some (.set x.id (.fldP y.id sec), [s!"{ind d}{name x.id} = {showEx (.fldP y.id sec)}"]), setV g0 x.id fun v => { v with live := true })
+      else
+        let (x, g1) := newV g0 .int false
+        pure (some (.let_ x .int false (.take (.fldP y.id sec)), [s!"{ind d}let {name x} = take({showEx (.fldP y.id sec)})"]), g1)
+  | 26 =>
+    let muts := ps.filter fun v => v.isMut && !v.locked
+    if muts.isEmpty then pure (none, g) else
+    let x ← pick muts
+    let sec := (← rand 2) == 0
+    let e ← intE g 1
+    pure (some (.setP x.id sec (.mk e), [s!"{ind d}{showEx (.fldP x.id sec)} = mk({showEx e})"]),
+      setV g x.id fun v => if sec then { v with fld2 := true } else { v with fld := true })
+  | 27 =>
+    let whole := ps.filter fun v => !v.locked && !v.outer && v.fld && v.fld2
+    if whole.isEmpty then pure (none, g) else
+    let y ← pick whole
+    let (x, g1) := newV g .p true
+    pure (some (.let_ x .p true (.var y.id), [s!"{ind d}let mut {name x} = {name y.id}"]), setV g1 y.id fun v => { v with live := false })
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
@@ -335,6 +388,11 @@ struct W {
     s []i64
 }
 
+struct P {
+    a []i64
+    b []i64
+}
+
 enum O {
     N
     S([]i64)
@@ -361,13 +419,14 @@ func mk(n i64) []i64 {
 }
 "
 
-def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own)]
+def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own), (.p, .own)]
 
 def showTy : Ty → String
   | .int => "i64"
   | .sl => "[]i64"
   | .w => "W"
   | .o => "O"
+  | .p => "P"
   | .ref => "&[]i64"
 
 /-- each mut argument marked with whether its callee changes it, as the
@@ -421,6 +480,6 @@ def genProgram (size : Nat) : Gen (List Fn × String) := do
   for _ in [0:all.length + 1] do
     all := all.map fun h => { h with body := annot all h.body }
   pure (all, src ++ s ++
-    "\nfunc main() {\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5})))\n}\n")
+    "\nfunc main() {\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5}), P{ a: []i64{6}, b: []i64{7} }))\n}\n")
 
 end Honk.CoreGen

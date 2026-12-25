@@ -2102,6 +2102,20 @@ value sent or spawned.
   leaves out (buffers that move) is in limits.md.
   Found by it: a compiler function's write set depended on the order of
   declarations (see Write sets).
+- A5.5, a struct of several fields (done, 2026-12-25): `P { a []i64; b
+  []i64 }`: built from two slices, each field moved out, borrowed or
+  assigned on its own while the other stays, the whole moved, own
+  parameters. The relation now speaks of any place: a value with nothing
+  at a place (`hole`) has it moved out on the machine, and a value's own
+  cells are apart (`Rel.nodup`: two fields holding one cell would be a
+  double free at the drop). One lemma moves a place out of a variable
+  (`Split`, `Rel.moveAt`, `sim_place`), for W's field and P's alike.
+  `translate_sound` keeps its statement. A new planted fault
+  (HONK_VERIFY_MUTATE=field: a field's assignment said to be the whole
+  variable's, which would bring a moved field back) is found by
+  transdiff. Strings come later: a copy of one at its last use is a move,
+  which own.hk decides by speculation, so their translation needs a model
+  of that pass first.
 
 ## Local borrows
 

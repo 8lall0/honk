@@ -28,6 +28,8 @@ inductive Ty where
   | ref
   /-- `enum O { N; S([]i64) }`: nothing, or an owned slice -/
   | o
+  /-- `struct P { a []i64; b []i64 }`: each field moves out on its own -/
+  | p
   deriving DecidableEq, Repr, Inhabited
 
 inductive Mode where
@@ -46,6 +48,10 @@ inductive Ex where
   | fld (x : Nat)
   | len (x : Nat)
   | clone (x : Nat)
+  /-- `x.a` (`x.b` when sec): moved out of a `P` -/
+  | fldP (x : Nat) (sec : Bool)
+  /-- `P{ a: x, b: y }`: moves both in -/
+  | mkP (x y : Nat)
   /-- `W{ s: x }`: moves x in -/
   | mkW (x : Nat)
   | add (a b : Ex)
@@ -81,9 +87,13 @@ inductive St where
   | let_ (x : Nat) (t : Ty) (isMut : Bool) (e : Ex)
   /-- `let x = y` (`fld`: `y.s`): a local borrow of a slice place -/
   | letB (x y : Nat) (fld : Bool)
+  /-- `let x = y.a` (`y.b`): a local borrow of a P's field -/
+  | letBP (x y : Nat) (sec : Bool)
   | set (x : Nat) (e : Ex)
   /-- `x.s = e` -/
   | setF (x : Nat) (e : Ex)
+  /-- `x.a = e` (`x.b`) -/
+  | setP (x : Nat) (sec : Bool) (e : Ex)
   /-- `let r, ok = pick(x)`: a borrowed result and a flag bound by let -/
   | letPick (r ok x : Nat)
   /-- `y, ok = pick(x)`: the borrowed result assigned to an owned y (the
@@ -120,6 +130,8 @@ inductive Val where
   | ref (c : Nat)
   /-- an O: N (none), or S and its cell -/
   | o (c : Option Nat)
+  /-- a P: its fields' cells (none: moved out) -/
+  | p (a b : Option Nat)
   deriving DecidableEq, Repr, Inhabited
 
 structure St8 where
@@ -161,7 +173,14 @@ def St8.free (s : St8) (c : Nat) : Option St8 :=
 def Val.owned : Val → List Nat
   | .sl c => [c]
   | .w (some c) | .o (some c) => [c]
+  | .p a b => a.toList ++ b.toList
   | _ => []
+
+/-- a P's field -/
+def pick2 (sec : Bool) (a b : Option Nat) : Option Nat := if sec then b else a
+
+/-- a P with one field set -/
+def setP2 (sec : Bool) (a b v : Option Nat) : Val := if sec then .p a v else .p v b
 
 /-- drop a value: free what it owns -/
 def St8.dropVal (s : St8) (v : Val) : Option St8 :=
@@ -177,6 +196,7 @@ def St8.read (s : St8) (x : Nat) : Option Val :=
     | .w none => some v
     | .o (some c) => (s.cell c).map fun _ => v
     | .o none => some v
+    | .p a b => if (a.toList ++ b.toList).all fun c => (s.cell c).isSome then some v else none
     | .i _ => some v
   | _ => none
 
@@ -191,11 +211,26 @@ def eval (s : St8) : Ex → Option (Val × St8)
   | .var x => do
     let v ← s.read x
     match v with
-    | .sl _ | .w _ | .o _ => some (v, s.setSlot x none)  -- an owned value: moved
+    | .sl _ | .w _ | .o _ | .p _ _ => some (v, s.setSlot x none)  -- an owned value: moved
     | _ => some (v, s)
   | .fld x => do
     match ← s.read x with
     | .w (some c) => some (.sl c, s.setSlot x (some (.w none)))
+    | _ => none
+  | .fldP x sec => do
+    match ← s.read x with
+    | .p a b =>
+      match pick2 sec a b with
+      | some c => some (.sl c, s.setSlot x (some (setP2 sec a b none)))
+      | none => none
+    | _ => none
+  | .mkP x y => do
+    match ← s.read x with
+    | .sl c => do
+      let s1 := s.setSlot x none
+      match ← s1.read y with
+      | .sl d => some (.p (some c) (some d), s1.setSlot y none)
+      | _ => none
     | _ => none
   | .len x => do
     let c ← (← s.read x).cellOf
@@ -288,7 +323,7 @@ def Out.close : Out → Out
   | o => o
 
 def isOwned : Val → Bool
-  | .sl _ | .w _ | .o _ => true
+  | .sl _ | .w _ | .o _ | .p _ _ => true
   | _ => false
 
 /-- an argument's value: a borrow of the slice lent, or the value taken -/
@@ -350,6 +385,26 @@ def exec (fs : List Fn) (fuel : Nat) (s : St8) : St → Out
       | some c => .ok (s.bind x (.ref c))
       | none => .fault
     | _, _ => .fault
+  | .letBP x y sec =>
+    match s.read y with
+    | some (.p a b) =>
+      match pick2 sec a b with
+      | some c => .ok (s.bind x (.ref c))
+      | none => .fault
+    | _ => .fault
+  | .setP x sec e =>
+    match eval s e with
+    | some (.sl c, s1) =>
+      match s1.slot x with
+      | some (some (.p a b)) =>
+        let s2 := match pick2 sec a b with
+          | some oc => s1.free oc
+          | none => some s1
+        match s2 with
+        | some s3 => .ok (s3.setSlot x (some (setP2 sec a b (some c))))
+        | none => .fault
+      | _ => .fault
+    | _ => .fault
   | .setF x e =>
     match eval s e with
     | some (.sl c, s1) =>

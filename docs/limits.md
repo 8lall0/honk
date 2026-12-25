@@ -191,7 +191,8 @@ The whole-program composition (each call running its callee) is argued in proof/
   the Lean translation of the fragment is proven sound
   (`translate_sound`, CoreSim.lean), but verify.hk itself is only
   compared with it, and the forms outside the fragment
-  (strings and other structs, closures, maps, generics) are to come. In
+  (strings, structs of other shapes than one or two slices, closures,
+  maps, generics) are to come. In
   the fragment a program's own functions take read, mut, own and i64
   arguments that are plain variables or literals and give an i64 or a
   `[]i64`: nested calls and borrowed results of such functions, and a mut

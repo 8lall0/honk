@@ -29,6 +29,8 @@ def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .lit _ => some .int
   | .var x => if sc.lookup x == some .ref then none else sc.lookup x  -- a borrow is not taken (Honk: "cannot move out of r")
   | .fld x => if sc.lookup x == some .w then some .sl else none
+  | .fldP x _ => if sc.lookup x == some .p then some .sl else none
+  | .mkP x y => if sc.lookup x == some .sl && sc.lookup y == some .sl then some .p else none
   | .len x => if ((sc.lookup x).map Ty.sliceLike).getD false then some .int else none
   | .clone x => if ((sc.lookup x).map Ty.sliceLike).getD false then some .sl else none
   | .mkW x => if sc.lookup x == some .sl then some .w else none
@@ -51,7 +53,7 @@ structure Cx where
 def argOk (sc : List (Nat × Ty)) : Arg → Ty × Mode → Bool
   | .rd x, p => p.1 == .sl && p.2 == .rd && ((sc.lookup x).map Ty.sliceLike).getD false
   | .mt x _, p => p.1 == .sl && p.2 == .mt && ((sc.lookup x).map Ty.sliceLike).getD false
-  | .own x, p => p.2 == .own && (p.1 == .sl || p.1 == .w || p.1 == .o) && sc.lookup x == some p.1
+  | .own x, p => p.2 == .own && (p.1 == .sl || p.1 == .w || p.1 == .o || p.1 == .p) && sc.lookup x == some p.1
   | .lit _, p => p.1 == .int
   | .int x, p => p.1 == .int && sc.lookup x == some .int
 
@@ -78,6 +80,8 @@ def wfSts (ro : Cx) (sc : List (Nat × Ty)) : List St → Bool
     | .letB x y fld =>
       (if fld then sc.lookup y == some .w else ((sc.lookup y).map Ty.sliceLike).getD false) &&
         (sc.lookup x).isNone && wfSts ro ((x, .ref) :: sc) rest
+    | .letBP x y _ => sc.lookup y == some .p && (sc.lookup x).isNone && wfSts ro ((x, .ref) :: sc) rest
+    | .setP x _ e => sc.lookup x == some .p && !ro.ro.contains x && tyEx sc e == some .sl && wfSts ro sc rest
     | .set x e => (sc.lookup x).isSome && sc.lookup x != some .ref && !ro.ro.contains x && tyEx sc e == sc.lookup x && wfSts ro sc rest
     | .setF x e => sc.lookup x == some .w && !ro.ro.contains x && tyEx sc e == some .sl && wfSts ro sc rest
     | .letPick r ok x =>
@@ -207,11 +211,14 @@ def cellAt : Val → Path → Option Nat
   | .ref c, [] => some c
   | .w (some c), [.fld "s"] => some c
   | .o (some c), [.fld "S", .fld "0"] => some c
+  | .p (some c) _, [.fld "a"] => some c
+  | .p _ (some c), [.fld "b"] => some c
   | _, _ => none
 
 /-- every cell a value names -/
 def cellsOf : Val → List Nat
   | .sl c | .ref c | .w (some c) | .o (some c) => [c]
+  | .p a b => a.toList ++ b.toList
   | _ => []
 
 /-- a value of a variable of kind k and type t (a read slice parameter
@@ -223,7 +230,14 @@ def valOk (k : Char) : Ty → Val → Bool
   | .w, .w _ => true
   | .ref, .ref _ => true
   | .o, .o _ => true
+  | .p, .p _ _ => true
   | _, _ => false
+
+/-- v has nothing at q: its field there was moved out -/
+def hole : Val → Path → Prop
+  | .w none, q => q = fldS
+  | .p a b, q => ∃ sec, q = fldP sec ∧ pick2 sec a b = none
+  | _, _ => False
 
 def St8.live (s : St8) (c : Nat) : Bool := (s.cell c).isSome
 
@@ -252,7 +266,9 @@ sc -/
 structure Rel (kd : Nat → Char) (sc : List (Nat × Ty)) (s : St8) (m : Own) : Prop where
   scope : ∀ x t, sc.lookup x = some t → ∃ ov, s.slot x = some ov ∧ ∀ v, ov = some v → valOk (kd x) t v = true
   moved : ∀ x, s.slot x = some none → kd x = 'o' ∧ m.own x = false
-  wnone : ∀ x, s.slot x = some (some (.w none)) → m.own x = false ∨ fldS ∈ m.fm x
+  wnone : ∀ x v q, s.slot x = some (some v) → hole v q → m.own x = false ∨ q ∈ m.fm x
+  /-- a value's own cells are apart (a P's two fields) -/
+  nodup : ∀ x v, s.slot x = some (some v) → v.owned.Nodup
   live : ∀ x v c, s.slot x = some (some v) → c ∈ v.owned → s.live c = true
   uniq : ∀ x y vx vy c, s.slot x = some (some vx) → s.slot y = some (some vy) → c ∈ vx.owned → c ∈ vy.owned → x = y
   refs : ∀ x c, s.slot x = some (some (.ref c)) → RefOk s m x c
@@ -267,6 +283,7 @@ theorem Val.owned_sub {v : Val} {c : Nat} (h : c ∈ v.owned) : c ∈ cellsOf v 
   | sl => simpa [Val.owned, cellsOf] using h
   | w o => cases o <;> simp_all [Val.owned, cellsOf]
   | o o => cases o <;> simp_all [Val.owned, cellsOf]
+  | p => simpa [Val.owned, cellsOf] using h
   | i => simp [Val.owned] at h
   | ref => simp [Val.owned] at h
 
@@ -291,6 +308,9 @@ theorem read_of_live {s : St8} {x : Nat} {v : Val} (hs : s.slot x = some (some v
     | none => rfl
     | some c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
                 obtain ⟨xs, hx⟩ := this; simp [hx]
+  | p a b =>
+    have : ((a.toList ++ b.toList).all fun c => (s.cell c).isSome) = true := List.all_eq_true.mpr hl
+    simp only [this, if_pos]
 
 theorem cellsOf_owned {v : Val} {c : Nat} (h : c ∈ cellsOf v) : c ∈ v.owned ∨ v = .ref c := by
   cases v with
@@ -349,7 +369,7 @@ theorem Rel.read_o {kd sc s m} (h : Rel kd sc s m) {x : Nat} {t : Ty} (hsc : sc.
     · rcases cellsOf_owned hc with ho' | hr
       · exact h.live x _ c hs ho'
       · subst hr; exact h.ref_live hs (fun _ => ho)
-    · subst e; rcases h.wnone x hs with h1 | h1 <;> simp_all
+    · subst e; rcases h.wnone x _ fldS hs rfl with h1 | h1 <;> simp_all
 
 end Rel
 
