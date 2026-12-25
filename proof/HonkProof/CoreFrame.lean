@@ -206,7 +206,7 @@ theorem argVals_frame {c : Nat} : ∀ (as : List Arg) {s s' : St8} {vs : List Va
     cases he
     have f1 : Fr c s s1 ∧ c ∉ v.owned := by
       cases a with
-      | rd x =>
+      | rd x | mt x _ =>
         simp only [argVal, Option.bind_eq_bind, Option.bind_eq_some_iff] at h1
         obtain ⟨_, _, _, _, h1⟩ := h1; cases h1
         exact ⟨⟨h, rfl⟩, by simp [Val.owned]⟩
@@ -592,7 +592,7 @@ theorem argVals_len : ∀ (as : List Arg) {s s' : St8} {vs : List Val}, argVals 
     cases he
     refine Nat.le_trans ?_ (argVals_len as h2)
     cases a with
-    | rd x =>
+    | rd x | mt x _ =>
       simp only [argVal, Option.bind_eq_bind, Option.bind_eq_some_iff] at h1
       obtain ⟨_, _, _, _, h1⟩ := h1; cases h1; exact Nat.le_refl _
     | own x | int x => exact eval_len _ h1

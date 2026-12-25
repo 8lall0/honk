@@ -86,6 +86,7 @@ def pickCall (vs : List (Nat × VInfo)) (x : Nat) : Ev :=
 /-- the events of argument number i -/
 def argEv (vs : List (Nat × VInfo)) (i : Nat) : Arg → List Ev
   | .rd x => [.use (symOf vs x) [] "", .arg false (symOf vs x) [] (toString i) false ""]
+  | .mt x w => [.use (symOf vs x) [] "", .argw (symOf vs x) [] (toString i) false (if w then [[]] else []) ""]
   | .own x => [.argown (symOf vs x) [] "", .move (symOf vs x) [] true ""]
   | .lit _ => []
   | .int x => [.use (symOf vs x) [] ""]
@@ -130,13 +131,49 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
         .ite [.block (sts vs b)] [.block [.ret ""]] ""]] ""]]]
 end
 
+/-- an expression that changes variable x's slice -/
+def chgEx (x : Nat) : Ex → Bool
+  | .grow y n => y == x || chgEx x n
+  | .add a b => chgEx x a || chgEx x b
+  | .take e | .mk e => chgEx x e
+  | _ => false
+
+/-- no path runs past the statements: what follows is dead code -/
+def endsSts : List St → Bool
+  | [] => false
+  | st :: rest =>
+    (match st with
+     | .ret _ | .brk _ | .cont _ => true
+     | .ite _ a b | .mat _ _ a b => endsSts a && endsSts b
+     | _ => false) || endsSts rest
+
+/-- statements that change variable x's slice, here or in a function they
+lend it to: a mut parameter's write set (dead code changes nothing, as in
+own.hk) -/
+def chgSts (x : Nat) : List St → Bool
+  | [] => false
+  | st :: rest =>
+    (match st with
+     | .let_ _ _ _ e | .setF _ e | .expr e | .ret e => chgEx x e
+     | .set y e => y == x || chgEx x e
+     | .ite c a b => chgEx x c || chgSts x a || chgSts x b
+     | .loop _ c body => chgEx x c || chgSts x body
+     | .mat _ _ a b => chgSts x a || chgSts x b
+     | .call _ _ _ args => args.any fun
+       | .mt y w => w && y == x
+       | _ => false
+     | _ => false) || (!endsSts [st] && chgSts x rest)
+
 /-- the translation: the function verify.hk would write for f -/
 def translate (f : Fn) : Honk.Verify.Fn :=
   let vs := infos f
   { id := "f", header := "f",
     params := ((List.range f.params.length).zip f.params).map fun (i, p) =>
       (symOf vs i, toString i, p.1 == .sl),
-    body := sts vs f.body }
+    body := sts vs f.body
+    -- what a mut parameter's caller trusts: all of the slice, or nothing
+    writes := ((List.range f.params.length).zip f.params).filterMap fun (i, p) =>
+      if p.2 == .mt then some ((i : Int), if chgSts i f.body then [[]] else []) else none }
 
 /-! ## Printing, as `honk check -verify-ir` writes (positions left out) -/
 
@@ -155,7 +192,7 @@ partial def showEv : Ev → List String
   | .let_ s _ => [s!"let {showSym s}"]
   | .borrow b s p _ => [s!"borrow {showSym b} {showSym s} {showP p}"]
   | .arg m s p i v _ => [s!"arg {if m then "mut" else "read"} {showSym s} {showP p} {i} {if v then "view" else "-"}"]
-  | .argw s p i v ws _ => [s!"argw {showSym s} {showP p} {i} {if v then "view" else "-"} {" ".intercalate (ws.map showP)}"]
+  | .argw s p i v ws _ => [s!"argw {showSym s} {showP p} {i} {if v then "view" else "-"}" ++ String.join (ws.map fun w => " " ++ showP w)]
   | .argown s p _ => [s!"argown {showSym s} {showP p}"]
   | .call c body _ => [s!"call {c}", "{"] ++ (body.flatMap showEv) ++ callsrcOf c ++ ["}"]
   | .block body => ["block", "{"] ++ (body.flatMap showEv) ++ ["}"]
@@ -169,6 +206,9 @@ partial def showEv : Ev → List String
   | _ => ["?"]
 
 def showFn (f : Honk.Verify.Fn) : List String :=
-  (f.params.map fun (s, i, g) => s!"param {showSym s} {i} {if g then "s" else "-"}") ++ (f.body.flatMap showEv)
+  (f.params.map fun (s, i, g) => s!"param {showSym s} {i} {if g then "s" else "-"}" ++
+    (match f.writes.lookup s.id with
+     | some ps => " w" ++ String.join (ps.map fun p => " " ++ showP p)
+     | none => "")) ++ (f.body.flatMap showEv)
 
 end Honk.Core

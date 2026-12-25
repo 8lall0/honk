@@ -32,6 +32,22 @@ func (c mut Checker) writeSummaries(p load.Program) {
         return
     }
     c.wPass = true
+    // every body first: a callee not walked yet would count as unknown, and
+    // a write set never shrinks
+    for m in p.Modules {
+        for f in m.Files {
+            for fd in f.Funcs {
+                if fd.HasBody && !c.isGeneric(fd.Id) {
+                    c.wBodies.set(fd.Id, true)
+                }
+            }
+        }
+    }
+    for fd in c.insts {
+        if fd.HasBody {
+            c.wBodies.set(fd.Id, true)
+        }
+    }
     let mark = len(c.errs)
     for _ in 0..16 {
         c.wChanged = false
@@ -59,9 +75,6 @@ func (c mut Checker) writeSummaries(p load.Program) {
 }
 
 func (c mut Checker) wRun(p load.Program, fd syntax.FuncDecl) {
-    if fd.HasBody {
-        c.wBodies.set(fd.Id, true)
-    }
     c.fn = fd.Id
     c.specOff = true
     c.specReset()

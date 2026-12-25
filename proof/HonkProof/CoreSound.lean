@@ -50,6 +50,7 @@ structure Cx where
 /-- an argument fits a parameter -/
 def argOk (sc : List (Nat × Ty)) : Arg → Ty × Mode → Bool
   | .rd x, p => p.1 == .sl && p.2 == .rd && ((sc.lookup x).map Ty.sliceLike).getD false
+  | .mt x _, p => p.1 == .sl && p.2 == .mt && ((sc.lookup x).map Ty.sliceLike).getD false
   | .own x, p => p.2 == .own && (p.1 == .sl || p.1 == .w || p.1 == .o) && sc.lookup x == some p.1
   | .lit _, p => p.1 == .int
   | .int x, p => p.1 == .int && sc.lookup x == some .int
@@ -58,6 +59,14 @@ def argsOk (sc : List (Nat × Ty)) : List Arg → List (Ty × Mode) → Bool
   | [], [] => true
   | a :: as, p :: ps => argOk sc a p && argsOk sc as ps
   | _, _ => false
+
+/-- a mut argument says what the callee (its body) does to it: argument
+number i on -/
+def mtOk (body : List St) (i : Nat) : List Arg → Bool
+  | [] => true
+  | a :: as => (match a with
+    | .mt _ w => w == chgSts i body
+    | _ => true) && mtOk body (i + 1) as
 
 /-- a statement list is well formed in scope `sc`; declarations extend
 the scope for the statements after them, not past their block -/
@@ -84,7 +93,7 @@ def wfSts (ro : Cx) (sc : List (Nat × Ty)) : List St → Bool
     | .brk _ | .cont _ => wfSts ro sc rest
     | .call x t g args =>
       (match ro.fs[g]? with
-       | some f => f.res == t && (t == .int || t == .sl) && argsOk sc args f.params
+       | some f => f.res == t && (t == .int || t == .sl) && argsOk sc args f.params && mtOk f.body 0 args
        | none => false) && (sc.lookup x).isNone && wfSts ro ((x, t) :: sc) rest
     | .mat x r a b =>
       sc.lookup x == some .o && (sc.lookup r).isNone && wfSts ro sc a && wfSts ro ((r, .ref) :: sc) b && wfSts ro sc rest

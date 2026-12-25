@@ -1030,6 +1030,12 @@ borrowed while the callee writes another) newly accepted; with the
 oracle given the callees' write sets (WRITESETS in the script), 0 wrong
 of 1262; callmatrix unchanged.
 
+Declaration order (2026-12-25, found by transdiff): a callee not walked
+yet in the first pass had no body in `c.wBodies`, so it counted as
+unknown and its caller's set became "all", which never shrinks. Every
+body is now marked before the first pass: the sets are the least fixed
+point whatever the order (examples/write_sets_order was refused).
+
 Verified (2026-12-03, proof/README.md "Write sets"): honk check -verify
 judges them when the summaries ran. Each mut parameter's param line
 carries its write set and Verify.lean checks every change of it stays
@@ -2082,6 +2088,20 @@ value sent or spawned.
   CoreGen writes up to two more functions a program, which may call each
   other; transdiff compares every function. A new planted fault
   (HONK_VERIFY_MUTATE=argown) is found.
+- A5.4, mut arguments (done, 2026-12-25): `g(mut x)` of a `[]i64` in the
+  core fragment. The translation writes `argw` with the callee's write set
+  and each mut parameter's own (`chgSts`: all of the slice, or nothing;
+  code no path reaches changes nothing, as in own.hk). The simulation runs
+  on a machine that trusts no write set; CoreWrites.lean proves that a
+  write set only adds faults (`runL_wr`, `noFault_start`), so what
+  honkverify accepts holds there too. Read and mut arguments share one
+  lending step (`lend`). `translate_sound` keeps its statement. CoreGen
+  marks each mut argument with the least write sets that agree over the
+  program; transdiff compares the `param` and `argw` lines, and finds a
+  write-set path dropped (HONK_VERIFY_MUTATE=writes). What the semantics
+  leaves out (buffers that move) is in limits.md.
+  Found by it: a compiler function's write set depended on the order of
+  declarations (see Write sets).
 
 ## Local borrows
 

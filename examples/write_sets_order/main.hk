@@ -1,0 +1,26 @@
+// A function's write set does not depend on where its callees are declared:
+// touch changes only s.count, so a borrow of s.items survives it, though
+// bump comes later in the file.
+module main
+
+import "fmt"
+
+struct S {
+    items []i64
+    count i64
+}
+
+func touch(s mut S) {
+    bump(mut s)
+}
+
+func bump(s mut S) {
+    s.count += 1
+}
+
+func main() {
+    let mut s = S{ items: []i64{1, 2, 3}, count: 0 }
+    let items = s.items
+    touch(mut s)
+    fmt.Println(len(items), s.count)
+}

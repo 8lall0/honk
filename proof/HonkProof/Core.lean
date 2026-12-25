@@ -67,6 +67,9 @@ inductive Ex where
 inductive Arg where
   /-- a slice lent (a read parameter) -/
   | rd (x : Nat)
+  /-- a slice lent to be changed (a mut parameter); w: the callee does change
+  it (its write set) -/
+  | mt (x : Nat) (w : Bool)
   /-- a variable moved in (an own parameter) -/
   | own (x : Nat)
   | lit (n : Int)
@@ -290,7 +293,7 @@ def isOwned : Val → Bool
 
 /-- an argument's value: a borrow of the slice lent, or the value taken -/
 def argVal (s : St8) : Arg → Option (Val × St8)
-  | .rd x => do
+  | .rd x | .mt x _ => do
     let c ← (← s.read x).cellOf
     some (.ref c, s)
   | .own x | .int x => eval s (.var x)

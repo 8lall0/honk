@@ -192,10 +192,16 @@ The whole-program composition (each call running its callee) is argued in proof/
   (`translate_sound`, CoreSim.lean), but verify.hk itself is only
   compared with it, and the forms outside the fragment
   (strings and other structs, closures, maps, generics) are to come. In
-  the fragment a program's own functions take read, own and i64 arguments
-  that are plain variables or literals and give an i64 or a `[]i64`: mut
-  arguments (they need the callee's write set), nested calls and borrowed
-  results of such functions are not covered yet.
+  the fragment a program's own functions take read, mut, own and i64
+  arguments that are plain variables or literals and give an i64 or a
+  `[]i64`: nested calls and borrowed results of such functions, and a mut
+  parameter moved out or assigned whole, are not covered yet.
+- The core fragment's semantics grows a slice in place: a change never
+  moves its buffer, so `translate_sound` says nothing of a borrow into a
+  buffer that a later append moves (Core has no borrow of an element yet;
+  one must come with a heap that moves buffers), nor that a callee's
+  write set names all it changes (`wf` checks that a call and its callee
+  agree on it, as VerifyLink does; the proof does not need it).
 - An exhaustive `is` chain without an else that assigns a moved variable
   in every branch still leaves it "may have been moved": the ownership
   check joins the branches with a path on which none matched. Written as

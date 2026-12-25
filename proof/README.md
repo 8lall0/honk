@@ -866,4 +866,6 @@ heap never shrinks (`execs_len`). In `CoreSim.lean`, `sim_args` follows
 the arguments, `args_ok` shows a call that ends with no fault on the
 machine passes arguments the callee's own theorem takes, `sim_call`
 carries the caller across the call, and `calls_ok` closes the circle by
-induction on the fuel.
+induction on the fuel. Mut arguments carry the callee's write set;
+`CoreWrites.lean` proves that a write set only adds faults to the machine
+(`noFault_start`), so the simulation runs without any.
