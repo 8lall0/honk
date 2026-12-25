@@ -11,6 +11,7 @@ and fixed helpers with known contracts:
   take(xs own []i64) i64           frees xs, returns its length
   inner(w W) &[]i64 from w.s       a borrow of w's field
   mk(n i64) []i64                  a fresh slice
+  keep(xs own []i64) func(i64) i64 a closure owning xs: k + len(xs)
 
 The machine: a heap of cells (`none`: freed), and an environment binding
 each variable to a slot holding a value, or nothing once moved away.
@@ -32,6 +33,8 @@ inductive Ty where
   | p
   /-- `map[i64][]i64`: it owns every slice in it -/
   | m
+  /-- `func(i64) i64`: a kept closure, owning the slice it captured -/
+  | fn
   deriving DecidableEq, Repr, Inhabited
 
 inductive Mode where
@@ -71,6 +74,11 @@ inductive Ex where
   | mkN
   /-- `S(x)`: moves x in -/
   | mkS (x : Nat)
+  /-- `keep(x)`: a closure that owns x, moved in -/
+  | mkF (x : Nat)
+  /-- `x(e)`: the closure x, lent for the call, run on e: e plus its
+  slice's length -/
+  | callF (x : Nat) (e : Ex)
   deriving Repr, Inhabited
 
 /-- an argument of a call of the program's functions -/
@@ -147,6 +155,8 @@ inductive Val where
   | p (a b : Option Nat)
   /-- a map: its keys and their slices' cells -/
   | m (kv : List (Int × Nat))
+  /-- a closure: the cell of the slice it owns -/
+  | fn (c : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 structure St8 where
@@ -186,7 +196,7 @@ def St8.free (s : St8) (c : Nat) : Option St8 :=
 
 /-- the cells a value owns -/
 def Val.owned : Val → List Nat
-  | .sl c => [c]
+  | .sl c | .fn c => [c]
   | .w (some c) | .o (some c) => [c]
   | .p a b => a.toList ++ b.toList
   | .m kv => kv.map (·.2)
@@ -207,7 +217,7 @@ def St8.read (s : St8) (x : Nat) : Option Val :=
   match s.slot x with
   | some (some v) =>
     match v with
-    | .sl c | .ref c => (s.cell c).map fun _ => v
+    | .sl c | .ref c | .fn c => (s.cell c).map fun _ => v
     | .w (some c) => (s.cell c).map fun _ => v
     | .w none => some v
     | .o (some c) => (s.cell c).map fun _ => v
@@ -228,7 +238,7 @@ def eval (s : St8) : Ex → Option (Val × St8)
   | .var x => do
     let v ← s.read x
     match v with
-    | .sl _ | .w _ | .o _ | .p _ _ | .m _ => some (v, s.setSlot x none)  -- an owned value: moved
+    | .sl _ | .w _ | .o _ | .p _ _ | .m _ | .fn _ => some (v, s.setSlot x none)  -- an owned value: moved
     | _ => some (v, s)
   | .fld x => do
     match ← s.read x with
@@ -299,6 +309,20 @@ def eval (s : St8) : Ex → Option (Val × St8)
     match ← s.read x with
     | .sl c => some (.o (some c), s.setSlot x none)
     | _ => none
+  | .mkF x => do
+    match ← s.read x with
+    | .sl c => some (.fn c, s.setSlot x none)
+    | _ => none
+  | .callF x e => do
+    -- the closure is read before its argument, and runs after it
+    match ← s.read x with
+    | .fn c => do
+      let (ve, s1) ← eval s e
+      let xs ← s1.cell c
+      match ve with
+      | .i k => some (.i (k + xs.length), s1)
+      | _ => none
+    | _ => none
 
 /-! ## Statements -/
 
@@ -349,7 +373,7 @@ def Out.close : Out → Out
   | o => o
 
 def isOwned : Val → Bool
-  | .sl _ | .w _ | .o _ | .p _ _ | .m _ => true
+  | .sl _ | .w _ | .o _ | .p _ _ | .m _ | .fn _ => true
   | _ => false
 
 /-- an argument's value: a borrow of the slice lent, or the value taken -/

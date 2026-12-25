@@ -168,7 +168,7 @@ theorem eval_frame {c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, Foreign c s 
     have := h.of_read hr
     split at he <;> cases he
     exact ⟨h.setSlot x (fun v e => by cases e), by simpa [Val.owned] using this⟩
-  | mkS x =>
+  | mkS x | mkF x =>
     intro s s' v h he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
     obtain ⟨w, hr, he⟩ := he
@@ -215,6 +215,16 @@ theorem eval_frame {c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, Foreign c s 
       simp only [St8.live, hxs]
       simp [St8.cell, List.getD_eq_getElem?_getD, List.getElem?_set_self this]
     · exact live_set s1 d c _ e
+  | callF x e ih =>
+    intro s s' v h he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨⟨vn, s1⟩, hn, xs, _, he⟩ := he
+      split at he <;> cases he
+      exact ⟨(ih h hn).1, by simp [Val.owned]⟩
+    · cases he
   | take e ih =>
     intro s s' v h he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
@@ -683,7 +693,7 @@ theorem eval_len : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = some (v, s') 
   intro e
   induction e with
   | lit | mkN | mkM => intro s s' v he; cases he; exact Nat.le_refl _
-  | var x | fld x | mkW x | mkS x | inner x =>
+  | var x | fld x | mkW x | mkS x | mkF x | inner x =>
     intro s s' v he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
     obtain ⟨_, _, he⟩ := he
@@ -724,6 +734,16 @@ theorem eval_len : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = some (v, s') 
     obtain ⟨_, _, _, _, _, hn, _, _, he⟩ := he
     split at he <;> cases he
     simpa using ih hn
+  | callF x e ih =>
+    intro s s' v he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨_, hn, _, _, he⟩ := he
+      split at he <;> cases he
+      exact ih hn
+    · cases he
   | take e ih =>
     intro s s' v he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he

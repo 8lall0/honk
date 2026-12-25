@@ -42,6 +42,8 @@ def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .mkN => some .o
   | .mkM => some .m
   | .mkS x => if sc.lookup x == some .sl then some .o else none
+  | .mkF x => if sc.lookup x == some .sl then some .fn else none
+  | .callF x e => if sc.lookup x == some .fn && tyEx sc e == some .int then some .int else none
 
 /-- a closure's body here: reads, sums and grown captures, no moves -/
 def pureEx : Ex → Bool
@@ -61,7 +63,7 @@ structure Cx where
 def argOk (sc : List (Nat × Ty)) : Arg → Ty × Mode → Bool
   | .rd x, p => p.1 == .sl && p.2 == .rd && ((sc.lookup x).map Ty.sliceLike).getD false
   | .mt x _, p => p.1 == .sl && p.2 == .mt && ((sc.lookup x).map Ty.sliceLike).getD false
-  | .own x, p => p.2 == .own && (p.1 == .sl || p.1 == .w || p.1 == .o || p.1 == .p || p.1 == .m) && sc.lookup x == some p.1
+  | .own x, p => p.2 == .own && (p.1 == .sl || p.1 == .w || p.1 == .o || p.1 == .p || p.1 == .m || p.1 == .fn) && sc.lookup x == some p.1
   | .lit _, p => p.1 == .int
   | .int x, p => p.1 == .int && sc.lookup x == some .int
 
@@ -228,11 +230,13 @@ def cellAt : Val → Path → Option Nat
   | .o (some c), [.fld "S", .fld "0"] => some c
   | .p (some c) _, [.fld "a"] => some c
   | .p _ (some c), [.fld "b"] => some c
+  -- a closure's slice is somewhere inside it: gone when it is replaced
+  | .fn c, [.inside] => some c
   | _, _ => none
 
 /-- every cell a value names -/
 def cellsOf : Val → List Nat
-  | .sl c | .ref c | .w (some c) | .o (some c) => [c]
+  | .sl c | .ref c | .w (some c) | .o (some c) | .fn c => [c]
   | .p a b => a.toList ++ b.toList
   | .m kv => kv.map (·.2)
   | _ => []
@@ -248,6 +252,7 @@ def valOk (k : Char) : Ty → Val → Bool
   | .o, .o _ => true
   | .p, .p _ _ => true
   | .m, .m _ => true
+  | .fn, .fn _ => true
   | _, _ => false
 
 /-- v has nothing at q: its field there was moved out -/
@@ -297,7 +302,7 @@ structure Rel (kd : Nat → Char) (sc : List (Nat × Ty)) (s : St8) (m : Own) : 
 
 theorem Val.owned_sub {v : Val} {c : Nat} (h : c ∈ v.owned) : c ∈ cellsOf v := by
   cases v with
-  | sl => simpa [Val.owned, cellsOf] using h
+  | sl | fn => simpa [Val.owned, cellsOf] using h
   | w o => cases o <;> simp_all [Val.owned, cellsOf]
   | o o => cases o <;> simp_all [Val.owned, cellsOf]
   | p => simpa [Val.owned, cellsOf] using h
@@ -316,6 +321,8 @@ theorem read_of_live {s : St8} {x : Nat} {v : Val} (hs : s.slot x = some (some v
             obtain ⟨xs, hx⟩ := this; simp [hx]
   | ref c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
              obtain ⟨xs, hx⟩ := this; simp [hx]
+  | fn c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
+            obtain ⟨xs, hx⟩ := this; simp [hx]
   | w o =>
     cases o with
     | none => rfl

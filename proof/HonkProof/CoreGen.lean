@@ -58,6 +58,8 @@ partial def showEx : Ex → String
   | .mkN => "N"
   | .mkM => "map[i64][]i64{}"
   | .mkS x => s!"S({name x})"
+  | .mkF x => s!"keep({name x})"
+  | .callF x e => s!"{name x}({showEx e})"
 
 def showArg : Arg → String
   | .rd x | .own x | .int x => name x
@@ -119,7 +121,9 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let ps := g.vs.filter fun v => v.live && v.ty == .p
   let ms := g.vs.filter fun v => v.live && v.ty == .m
   let mutMs := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .m
-  let c ← rand 37
+  let kept := g.vs.filter fun v => v.live && v.ty == .fn
+  let mutFs := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .fn
+  let c ← rand 42
   match c with
   | 0 =>
     let e ← intE g 1
@@ -390,6 +394,37 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
       | none => g2
     pure (some (.letAp r n b e, [s!"{ind d}let {name r} = ap(func({name n} i64) i64 \{"] ++ first ++
       [s!"{ind (d + 1)}return {showEx b0}", s!"{ind d}}, {showEx e})"]), g3)
+  | 36 | 37 =>
+    -- a kept closure, made (over another: dropped with its slice) or moved
+    let whole := kept.filter fun v => !v.locked && !v.outer
+    let mv ← rand 3
+    if (if mv == 0 then whole.isEmpty else movable.isEmpty) then pure (none, g) else
+    let y ← pick (if mv == 0 then whole else movable)
+    let e := if mv == 0 then Ex.var y.id else .mkF y.id
+    let g1 := setV g y.id fun v => { v with live := false }
+    let into := mutFs.filter (·.id != y.id)
+    if into.isEmpty || (← rand 2) == 0 then
+      let (x, g2) := newV g1 .fn true
+      pure (some (.let_ x .fn true e, [s!"{ind d}let mut {name x} = {showEx e}"]), g2)
+    else
+      let x ← pick into
+      pure (some (.set x.id e, [s!"{ind d}{name x.id} = {showEx e}"]), setV g1 x.id fun v => { v with live := true })
+  | 38 | 39 | 40 =>
+    -- one called: its argument, run while it is lent, may move another or call one
+    if kept.isEmpty then pure (none, g) else
+    let x ← pick kept
+    let k ← rand 4
+    let (e, moved) ← if k == 0 && !movable.isEmpty then do
+        let y ← pick movable
+        pure (Ex.take (.var y.id), some y.id)
+      else if k == 1 then do
+        pure (Ex.callF (← pick kept).id (← intE g 1), none)
+      else pure (← intE g 1, none)
+    let (r, g1) := newV g .int false
+    let g2 := match moved with
+      | some y => setV g1 y fun v => { v with live := false }
+      | none => g1
+    pure (some (.let_ r .int false (.callF x.id e), [s!"{ind d}let {name r} = {name x.id}({showEx e})"]), g2)
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
@@ -483,9 +518,13 @@ func ap(f func(i64) i64, n i64) i64 {
 func mk(n i64) []i64 {
     return []i64{n}
 }
+
+func keep(xs own []i64) func(i64) i64 {
+    return func(k i64) i64 { return k + len(xs) }
+}
 "
 
-def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own), (.p, .own), (.m, .own)]
+def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own), (.p, .own), (.m, .own), (.fn, .own)]
 
 def showTy : Ty → String
   | .int => "i64"
@@ -494,6 +533,7 @@ def showTy : Ty → String
   | .o => "O"
   | .p => "P"
   | .m => "map[i64][]i64"
+  | .fn => "func(i64) i64"
   | .ref => "&[]i64"
 
 /-- each mut argument marked with whether its callee changes it, as the
@@ -547,6 +587,6 @@ def genProgram (size : Nat) : Gen (List Fn × String) := do
   for _ in [0:all.length + 1] do
     all := all.map fun h => { h with body := annot all h.body }
   pure (all, src ++ s ++
-    "\nfunc main() {\n    let mut _m map[i64][]i64\n    _m.set(1, []i64{8})\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5}), P{ a: []i64{6}, b: []i64{7} }, _m))\n}\n")
+    "\nfunc main() {\n    let mut _m map[i64][]i64\n    _m.set(1, []i64{8})\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5}), P{ a: []i64{6}, b: []i64{7} }, _m, keep([]i64{9})))\n}\n")
 
 end Honk.CoreGen

@@ -886,3 +886,8 @@ there. No borrow points into a map yet.
 A5.7 adds a closure passed to a call: `lend_all` lends its captures,
 `held_end` finds them in place at the call's clean end, `pure_ok` runs its
 body without a fault.
+
+A5.8 adds closures kept in a variable, each owning a slice: the call lends
+the place inside the closure (`.?`), which is not stable, so a clean end
+says the lock survived the argument and the slice is still there
+(`sim_callF`).

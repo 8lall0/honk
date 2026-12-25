@@ -191,8 +191,7 @@ The whole-program composition (each call running its callee) is argued in proof/
   the Lean translation of the fragment is proven sound
   (`translate_sound`, CoreSim.lean), but verify.hk itself is only
   compared with it, and the forms outside the fragment
-  (strings, structs of other shapes than one or two slices, closures
-  kept in a variable, returned or moved into, generics) are to come, as are other maps than `map[i64][]i64` and its
+  (strings, structs of other shapes than one or two slices, generics) are to come, as are other maps than `map[i64][]i64` and its
   `has`, `get`, `getMut`, `entry` and `keys` (no borrow into a map). In
   the fragment a program's own functions take read, mut, own and i64
   arguments that are plain variables or literals and give an i64 or a
@@ -200,7 +199,11 @@ The whole-program composition (each call running its callee) is argued in proof/
   parameter moved out or assigned whole, are not covered yet. A closure
   is a literal passed to a function that runs it once (`ap`), its body one
   expression that reads its captures and grows them: it moves nothing and
-  calls no function of the program.
+  calls no function of the program. A kept closure is made by one helper
+  (`keep(x)`, returning a closure that owns the slice x): a literal bound
+  in the function itself, one that changes or gives away what it owns, and
+  one held in a field or lent `mut` are not covered, so of the rule that
+  refuses `s.f(mut s)` only the part about moves is proven.
 - checkClosures (VerifyLink.lean) is not proven: it compares the lists of
   a closure's lines with its body's events. That an own closure's captures
   are moved in (`capmove`) is taken from verify.hk's word (`#own`).

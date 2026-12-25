@@ -1548,7 +1548,11 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
     } else if ci.Kind == CallValue {
         // the function value is lent for the call (a &func: what it borrows;
         // a closure of this function: its captures), as own.hk's ocall
-        c.varg(p, call.Fun, syntax.ModeRead, "f", -1, true)
+        if os.Getenv("HONK_VERIFY_MUTATE") == "callee" {
+            c.vread(p, call.Fun) // debug: a called closure not lent (verify.sh)
+        } else {
+            c.varg(p, call.Fun, syntax.ModeRead, "f", -1, true)
+        }
     }
     for i in 0..len(call.Args) {
         let mut mode = call.Args[i].Mode

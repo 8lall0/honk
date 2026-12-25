@@ -961,6 +961,7 @@ structure Wf (vs : List (Nat × VInfo)) (kd : Nat → Char) (sc : List (Nat × T
   oo : ∀ x, sc.lookup x = some .o → kd x = 'o'
   po : ∀ x, sc.lookup x = some .p → kd x = 'o'
   mo : ∀ x, sc.lookup x = some .m → kd x = 'o'
+  fo : ∀ x, sc.lookup x = some .fn → kd x = 'o'
 
 /-- an expression's value: an int, a temporary slice or W, a borrow -/
 def TmpOk (s : St8) (m : Own) : Ty → Val → Prop
@@ -971,6 +972,7 @@ def TmpOk (s : St8) (m : Own) : Ty → Val → Prop
   | .o, v => ∃ oc, v = .o oc ∧ ∀ c, oc = some c → Fresh s m c
   | .p, v => ∃ a b, v = .p (some a) (some b) ∧ a ≠ b ∧ Fresh s m a ∧ Fresh s m b
   | .m, v => ∃ kv, v = .m kv ∧ (kv.map (·.2)).Nodup ∧ ∀ c ∈ kv.map (·.2), Fresh s m c
+  | .fn, v => ∃ c, v = .fn c ∧ Fresh s m c
 
 /-- a temporary value: whole, its cells apart and temporaries -/
 theorem TmpOk.facts {s m t v} (h : TmpOk s m t v) : (∀ q, ¬ hole v q) ∧ v.owned.Nodup ∧ (∀ c ∈ v.owned, Fresh s m c) ∧
@@ -988,6 +990,7 @@ theorem TmpOk.facts {s m t v} (h : TmpOk s m t v) : (∀ q, ¬ hole v q) ∧ v.o
     · simp [Val.owned] at hc; rcases hc with rfl | rfl <;> assumption
   · obtain ⟨kv, rfl, hn, hf⟩ := h
     exact ⟨fun _ => id, hn, hf, fun _ => ⟨by simp, rfl⟩, fun _ _ => rfl⟩
+  · obtain ⟨c, rfl, hc⟩ := h; simpa [hole, Val.owned, cellsOf, valOk] using hc
 
 /-- places the machine did not move are where they were -/
 def Pres (s s' : St8) (m' : Own) : Prop :=
@@ -1085,10 +1088,10 @@ theorem sim_var_int {vs kd sc} (hw : Wf vs kd sc) {x : Nat} (hx : sc.lookup x = 
 
 /-- an owned variable taken: moved out -/
 theorem sim_var_own {vs kd sc} (hw : Wf vs kd sc) {x : Nat} {t : Ty} (hx : sc.lookup x = some t)
-    (ht : t = .sl ∨ t = .w ∨ t = .o ∨ t = .p ∨ t = .m) (s : St8) (m : Own) (k : List Ev) (h : Rel kd sc s m)
+    (ht : t = .sl ∨ t = .w ∨ t = .o ∨ t = .p ∨ t = .m ∨ t = .fn) (s : St8) (m : Own) (k : List Ev) (h : Rel kd sc s m)
     (hnf : NF m (ex vs (.var x) ++ k)) : ExOut vs kd sc (.var x) t s m k := by
   have hex : ex vs (.var x) = [.move ⟨x, kd x⟩ [] true ""] := by
-    rcases ht with rfl | rfl | rfl | rfl | rfl <;> simp only [ex, hw.ty x _ hx, hw.sym x]
+    rcases ht with rfl | rfl | rfl | rfl | rfl | rfl <;> simp only [ex, hw.ty x _ hx, hw.sym x]
   rw [hex] at hnf; unfold ExOut; rw [hex]
   have hnf0 := nf_leaf (Leaf.move _ _ _ _) hnf
   rw [leafStep_nw h.writes] at hnf0
@@ -1097,7 +1100,7 @@ theorem sim_var_own {vs kd sc} (hw : Wf vs kd sc) {x : Nat} {t : Ty} (hx : sc.lo
     rcases hw.kinds x t hx with e | e | e
     · exact e
     · exfalso; apply hnf0; simp [leafStep0, e]
-    · have := (hw.int x t hx).1 e; rcases ht with rfl | rfl | rfl | rfl | rfl <;> cases this
+    · have := (hw.int x t hx).1 e; rcases ht with rfl | rfl | rfl | rfl | rfl | rfl <;> cases this
   have hstep : leafStep m (.move ⟨x, kd x⟩ [] true "") = .normal (mvW m x) ∧ m.own x = true ∧ m.fm x = [] := by
     rw [leafStep_nw h.writes]
     simp only [leafStep0, hk] at hnf0 ⊢
@@ -1108,11 +1111,11 @@ theorem sim_var_own {vs kd sc} (hw : Wf vs kd sc) {x : Nat} {t : Ty} (hx : sc.lo
   obtain ⟨hrel, hfr⟩ := h.moveWhole hk hs ho
   have hnl : lockOf m.locks x = none := h.nolock x (by rw [hk]; decide)
   have hval : (eval s (.var x)) = some (v, s.setSlot x none) := by
-    rcases ht with rfl | rfl | rfl | rfl | rfl <;> cases v <;> simp_all [valOk, eval]
+    rcases ht with rfl | rfl | rfl | rfl | rfl | rfl <;> cases v <;> simp_all [valOk, eval]
   refine ⟨v, s.setSlot x none, mvW m x, hval, leafStep_run (k := k) (Leaf.move _ _ _ _) hst, hrel, ?_,
     nf_leaf_next (Leaf.move _ _ _ _) hnf hst, rfl, keys_setSlot s x none, ?_, ?_, mono_mvW m x,
     by simp [mvW, Own.set, Honk.Verify.hkillMv, (kill_temp m.locks x [] m).2.1]⟩
-  · rcases ht with rfl | rfl | rfl | rfl | rfl
+  · rcases ht with rfl | rfl | rfl | rfl | rfl | rfl
     · cases v <;> simp [valOk] at hok
       rename_i c; exact ⟨c, rfl, hfr c (by simp [Val.owned])⟩
     · cases v <;> simp [valOk] at hok
@@ -1138,6 +1141,8 @@ theorem sim_var_own {vs kd sc} (hw : Wf vs kd sc) {x : Nat} {t : Ty} (hx : sc.lo
       exact ⟨a, b, rfl, hn, hfr a (by simp [Val.owned]), hfr b (by simp [Val.owned])⟩
     · cases v <;> simp [valOk] at hok
       exact ⟨_, rfl, h.nodup x _ hs, hfr⟩
+    · cases v <;> simp [valOk] at hok
+      rename_i c; exact ⟨c, rfl, hfr c (by simp [Val.owned])⟩
   · intro y q c hy hoy _
     have hyx : y ≠ x := fun e => by subst e; simp [mvW_own] at hoy
     obtain ⟨w, hsw, hcw⟩ := hy
@@ -1578,6 +1583,28 @@ theorem sim_mkS {vs kd sc} (hw : Wf vs kd sc) {x : Nat} (hx : sc.lookup x = some
   exact ⟨.o (some c), s1, _, hev', RunL.next _ _ _ _ _ he (RunL.nil _), rel2,
     ⟨some c, rfl, fun d hd => by cases hd; exact fr2 c hfr⟩, hnf2, sc1, ke1, pr2, kl2, mo2, rfl⟩
 
+/-- `keep(x)`: x moved into the closure, in a call's frame -/
+theorem sim_mkF {vs kd sc} (hw : Wf vs kd sc) {x : Nat} (hx : sc.lookup x = some .sl) (s : St8) (m : Own)
+    (k : List Ev) (h : Rel kd sc s m) (hnf : NF m (ex vs (.mkF x) ++ k)) : ExOut vs kd sc (.mkF x) .fn s m k := by
+  have hex : ex vs (.mkF x) = [.call "keep" ([.argown ⟨x, kd x⟩ [] ""] ++ ex vs (.var x)) ""] := by
+    simp [ex, hw.sym x, hw.ty x _ hx]
+  rw [hex] at hnf; unfold ExOut; rw [hex]
+  have hp := argown_push h.writes ⟨x, kd x⟩ []
+  have hb' := nf_call_body hnf
+  obtain ⟨v, s1, m1, hev, re, rel1, ⟨c, rfl, hfr⟩, _, sc1, ke1, pr1, kl1, mo1, cl1⟩ :=
+    sim_var_own hw hx (Or.inl rfl) s m.push [] h.push
+      (by rw [List.append_nil]; exact nf_leaf_next (Leaf.argown _ _ _) hb' hp)
+  obtain ⟨he, hnf2, rel2, pr2, kl2, mo2, fr2⟩ :=
+    liftCall hnf (runL_append (leafStep_run (k := []) (Leaf.argown _ _ _) hp) re) rel1 cl1 pr1 kl1 mo1
+  have hev' : eval s (.mkF x) = some (.fn c, s1) := by
+    simp only [eval] at hev ⊢
+    revert hev
+    cases hr : s.read x with
+    | none => simp
+    | some w => cases w <;> simp_all
+  exact ⟨.fn c, s1, _, hev', RunL.next _ _ _ _ _ he (RunL.nil _), rel2,
+    ⟨c, rfl, fr2 c hfr⟩, hnf2, sc1, ke1, pr2, kl2, mo2, rfl⟩
+
 /-- `take(e)`: e's value, a temporary, freed; pre: the argown before e's
 events (none for a temporary) -/
 theorem sim_take_gen {vs kd sc} {e : Ex} {pre : List Ev} (s : St8) (m : Own) (k : List Ev) (h : Rel kd sc s m)
@@ -1660,6 +1687,8 @@ theorem sim_take {vs kd sc} (hw : Wf vs kd sc) {e : Ex} (hte : tyEx sc e = some 
   | .mk n, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
   | .mkN, hte => simp [tyEx] at hte
   | .mkS x, hte => simp only [tyEx] at hte; split at hte <;> cases hte
+  | .mkF x, hte => simp only [tyEx] at hte; split at hte <;> cases hte
+  | .callF x e, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
 
 /-- a cell held at a root with no lock is live -/
 theorem Rel.live_of_holds {kd sc s m} (h : Rel kd sc s m) {y : Nat} {q : Path} {c : Nat} (hh : holdsAt s y q c)
@@ -1880,6 +1909,85 @@ theorem sim_grow {vs kd sc} (hw : Wf vs kd sc) {x : Nat} {t : Ty} {n : Ex} (hx :
     exact ⟨(b1 ho0).1, fun z d hr hh => hh0 z d hr hh⟩
   · exact (moA.trans mo1).trans (fun z => ⟨mst.own z, fun p hp => by rw [mst.fm z]; exact hp, mst.locks z⟩)
 
+/-- `x(e)`: the closure x is lent while e runs. Its slice is somewhere inside
+it, a place with no fixed storage: the call's end is clean only if the
+lock on it survived e, so the slice is still there, live, when the
+closure runs -/
+theorem sim_callF {vs kd sc} (hw : Wf vs kd sc) {x : Nat} {e : Ex} (hx : sc.lookup x = some .fn)
+    (ihe : ∀ s m k, Rel kd sc s m → NF m (ex vs e ++ k) → ExOut vs kd sc e .int s m k)
+    (s : St8) (m : Own) (k : List Ev) (h : Rel kd sc s m) (hnf : NF m (ex vs (.callF x e) ++ k)) :
+    ExOut vs kd sc (.callF x e) .int s m k := by
+  have hk := hw.fo x hx
+  have hex : ex vs (.callF x e) =
+      [.call "v" ([.use ⟨x, 'o'⟩ [] "", .arg false ⟨x, 'o'⟩ [.inside] "f" false ""] ++ ex vs e) ""] := by
+    simp only [ex, hw.sym x, hk]
+  rw [hex] at hnf; unfold ExOut; rw [hex]
+  have hb := nf_call_body hnf
+  have hpw : m.push.writes = [] := h.writes
+  have hu0 := nf_leaf (Leaf.use _ _ _) hb
+  rw [leafStep_nw hpw] at hu0
+  obtain ⟨ho, hf⟩ : m.own x = true ∧ m.fm x = [] := use_o (m := m.push) hu0
+  have hu : leafStep m.push (.use ⟨x, 'o'⟩ [] "") = .normal m.push := by
+    rw [leafStep_nw hpw]
+    simp [leafStep0, Honk.Verify.readFault, show m.push.own x = true from ho, show m.push.fm x = [] from hf]
+  obtain ⟨v, hs, hrd, _, hok⟩ := h.read_o hx ho hf
+  obtain ⟨c, rfl⟩ : ∃ c, v = .fn c := by cases v <;> simp [valOk] at hok; exact ⟨_, rfl⟩
+  have hnl : lockOf m.locks x = none := h.nolock x (by rw [hk]; decide)
+  -- x lent, at the place inside it
+  have ha : leafStep m.push (.arg false ⟨x, 'o'⟩ [.inside] "f" false "") =
+      .normal (Honk.Verify.tempM m.push x [.inside] false) := by
+    rw [leafStep_nw hpw]
+    simp [leafStep0, Own.push, Own.frame, Honk.Verify.aliasFault, resolve_nolock [.inside] hnl]
+  have hms : MStep m (Honk.Verify.tempM m.push x [.inside] false) :=
+    (MStep.push h.temp).trans (MStep.tempM (MStep.push h.temp).temp x [.inside] false)
+  have relA := h.mstep hms
+  have ne_t : ∀ l ∈ m.locks, l.sym ≠ m.temp - 1 := by
+    intro l hl
+    by_cases hn : l.sym < 0
+    · have := h.temp.2.2 l hl hn; omega
+    · have := h.temp.1; omega
+  have ownA : ∀ z : Int, z ≠ m.temp - 1 → (Honk.Verify.tempM m.push x [.inside] false).own z = m.own z := by
+    intro z hz; simp [Honk.Verify.tempM, Own.push, own_set, Own.set, hz]
+  have locksA : (Honk.Verify.tempM m.push x [.inside] false).locks =
+      m.locks ++ [{ sym := m.temp - 1, root := x, path := [.inside] }] := by simp [Honk.Verify.tempM, Own.push]
+  have hbn : NF (Honk.Verify.tempM m.push x [.inside] false) (ex vs e ++ []) := by
+    rw [List.append_nil]
+    exact nf_leaf_next (Leaf.arg _ _ _ _ _ _) (nf_leaf_next (Leaf.use _ _ _) hb hu) ha
+  obtain ⟨vn, s1, m1, en, rn, rel1, ⟨kk, rfl⟩, _, sc1, ke1, pr1, kl1, mo1, cl1⟩ := ihe s _ [] relA hbn
+  have hrun : RunL m.push ([.use ⟨x, 'o'⟩ [] "", .arg false ⟨x, 'o'⟩ [.inside] "f" false ""] ++ ex vs e) (.normal m1) :=
+    RunL.next _ _ _ _ _ (hu ▸ RunE.leaf _ _ (Leaf.use _ _ _))
+      (RunL.next _ _ _ _ _ (ha ▸ RunE.leaf _ _ (Leaf.arg _ _ _ _ _ _)) rn)
+  obtain ⟨m2, hce, he, hnf2⟩ := nf_call_end hnf hrun
+  have hfr1 : m1.frame = [((x : Int), [.inside], false, m.temp - 1)] := by
+    unfold Own.frame; rw [cl1]; simp [Honk.Verify.tempM, Own.push, Own.frame]
+  obtain ⟨cond, hm2⟩ := callEnd_one hfr1 hce
+  have ht : m1.own (m.temp - 1) = true := by
+    rcases cond with ho | ⟨hst, _⟩
+    · exact ho
+    · exact absurd hst (by decide)
+  have hold1 : holdsAt s1 x [.inside] c :=
+    ((kl1 { sym := m.temp - 1, root := x, path := [.inside] } (by rw [locksA]; simp)).2 ht).2 x c rfl ⟨_, hs, rfl⟩
+  have hny1 : lockOf m1.locks x = none := by rw [(mo1 x).2.2, hms.locks x]; exact hnl
+  obtain ⟨xs, hxs⟩ : ∃ xs, s1.cell c = some xs := by
+    simpa [St8.live, Option.isSome_iff_exists] using rel1.live_of_holds hold1 hny1
+  have mst : MStep m1 m2 := MStep.callEnd rel1.temp hce
+  have own2 : ∀ z : Int, z ≠ m.temp - 1 → m2.own z = m1.own z := by intro z hz; rw [hm2]; simp [Own.set, hz]
+  have hneg : m.temp - 1 < 0 := by have := h.temp.1; omega
+  have hcl2 : m2.calls = m.calls := by
+    rw [hm2]; simp only; rw [cl1]; simp [Honk.Verify.tempM, Own.push]
+  refine ⟨.i (kk + xs.length), s1, m2, by simp [eval, hrd, en, hxs], RunL.next _ _ _ _ _ he (RunL.nil _),
+    rel1.mstep mst, ⟨_, rfl⟩, hnf2, sc1, ke1, ?_, ?_, ?_, hcl2⟩
+  · intro z q d hz ho hno
+    exact pr1 z q d hz (by rw [← own2 z (by omega)]; exact ho) (fun p hp => hno p (by rw [mst.fm z]; exact hp))
+  · intro l hl
+    have ⟨a2, b2⟩ := kl1 l (by rw [locksA]; exact List.mem_append_left _ hl)
+    refine ⟨by rw [hm2]; simp [a2, ne_t l hl], fun ho => ?_⟩
+    obtain ⟨ho0, hh0⟩ := b2 (by rw [← own2 _ (ne_t l hl)]; exact ho)
+    exact ⟨by rw [← ownA _ (ne_t l hl)]; exact ho0, hh0⟩
+  · exact fun z => ⟨fun hy => hms.own z ((mo1 z).1 (mst.own z hy)),
+      fun p hp => by rw [mst.fm z]; exact (mo1 z).2.1 p (by rw [hms.fm z]; exact hp),
+      by rw [mst.locks z, (mo1 z).2.2, hms.locks z]⟩
+
 /-- `P{ a: x, b: y }`: x, then y moved in -/
 theorem sim_mkP {vs kd sc} (hw : Wf vs kd sc) {x y : Nat} (hx : sc.lookup x = some .sl) (hy : sc.lookup y = some .sl) (s : St8)
     (m : Own) (k : List Ev) (h : Rel kd sc s m) (hnf : NF m (ex vs (.mkP x y) ++ k)) : ExOut vs kd sc (.mkP x y) .p s m k := by
@@ -1934,7 +2042,8 @@ theorem sim_ex {vs kd sc} (hw : Wf vs kd sc) :
       | w => exact sim_var_own hw ht (Or.inr (Or.inl rfl)) s m k h hnf
       | o => exact sim_var_own hw ht (Or.inr (Or.inr (Or.inl rfl))) s m k h hnf
       | p => exact sim_var_own hw ht (Or.inr (Or.inr (Or.inr (Or.inl rfl)))) s m k h hnf
-      | m => exact sim_var_own hw ht (Or.inr (Or.inr (Or.inr (Or.inr rfl)))) s m k h hnf
+      | m => exact sim_var_own hw ht (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))) s m k h hnf
+      | fn => exact sim_var_own hw ht (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))) s m k h hnf
       | ref => exact absurd ht (by simpa using hne)
   | .fld x, t, ht, s, m, k, h, hnf => by
     simp only [tyEx] at ht; split at ht
@@ -1994,6 +2103,16 @@ theorem sim_ex {vs kd sc} (hw : Wf vs kd sc) :
   | .mkS x, t, ht, s, m, k, h, hnf => by
     simp only [tyEx] at ht; split at ht
     · cases ht; rename_i hh; exact sim_mkS hw (by simpa using hh) s m k h hnf
+    · cases ht
+  | .mkF x, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh; exact sim_mkF hw (by simpa using hh) s m k h hnf
+    · cases ht
+  | .callF x e, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh
+      simp only [Bool.and_eq_true, beq_iff_eq] at hh
+      exact sim_callF hw hh.1 (sim_ex hw e .int hh.2) s m k h hnf
     · cases ht
 
 end Expr
@@ -2250,13 +2369,13 @@ theorem Wf.extend {vs kd sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {x
   have hk : kd x = kindOf t := by
     have := congrArg Honk.Verify.Sym.kind (hw.sym x); simp [symOf, hf] at this; exact this.symm
   have hty : tyOf vs x = t := by simp [tyOf, hf]
-  refine ⟨⟨hw.sym, fun y u hy => ?_, fun y u hy => ?_, fun y u hy => ?_, fun y u hy => ?_, fun y hy => ?_, fun y hy => ?_, fun y hy => ?_, fun y hy => ?_⟩, hk⟩ <;>
+  refine ⟨⟨hw.sym, fun y u hy => ?_, fun y u hy => ?_, fun y u hy => ?_, fun y u hy => ?_, fun y hy => ?_, fun y hy => ?_, fun y hy => ?_, fun y hy => ?_, fun y hy => ?_⟩, hk⟩ <;>
     (by_cases e : y = x
      · subst e; simp at hy; subst hy
        first | exact hty | (rw [hk]; rfl) | (intro hu; subst hu; rw [hk]; rfl) | (rw [hk]; cases t <;> simp [kindOf])
      · have : (y == x) = false := by simpa using e
        simp only [List.lookup_cons, this] at hy
-       first | exact hw.ty y u hy | exact hw.int y u hy | exact hw.ref y u hy | exact hw.kinds y u hy | exact hw.wo y hy | exact hw.oo y hy | exact hw.po y hy | exact hw.mo y hy)
+       first | exact hw.ty y u hy | exact hw.int y u hy | exact hw.ref y u hy | exact hw.kinds y u hy | exact hw.wo y hy | exact hw.oo y hy | exact hw.po y hy | exact hw.fo y hy | exact hw.mo y hy)
 
 /-- the read and mut parameters: every variable of kind r that is no borrow -/
 def RO (ro : Cx) (kd : Nat → Char) (sc : List (Nat × Ty)) : Prop :=
@@ -3878,9 +3997,9 @@ theorem sim_arg {vs kd sc} (hw : Wf vs kd sc) {a : Arg} {p : Ty × Mode} {i : Na
   | own x =>
     simp only [argOk, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hok
     obtain ⟨⟨rfl, ht⟩, hx⟩ := hok
-    have ht' : pt = .sl ∨ pt = .w ∨ pt = .o ∨ pt = .p ∨ pt = .m := by simpa [or_assoc] using ht
+    have ht' : pt = .sl ∨ pt = .w ∨ pt = .o ∨ pt = .p ∨ pt = .m ∨ pt = .fn := by simpa [or_assoc] using ht
     have hex : argEv vs i (.own x) = .argown (symOf vs x) [] "" :: ex vs (.var x) := by
-      rcases ht' with rfl | rfl | rfl | rfl | rfl <;> simp only [argEv, ex, hw.ty x _ hx]
+      rcases ht' with rfl | rfl | rfl | rfl | rfl | rfl <;> simp only [argEv, ex, hw.ty x _ hx]
     rw [hex] at hnf ⊢
     have hst : leafStep m (.argown (symOf vs x) [] "") = .normal m := by
       have := nf_leaf (Leaf.argown _ _ _) hnf
@@ -3892,7 +4011,7 @@ theorem sim_arg {vs kd sc} (hw : Wf vs kd sc) {a : Arg} {p : Ty × Mode} {i : Na
     obtain ⟨v, s1, m1, ev, run, rel, tmp, nf, hsc, hke, st, cl⟩ := var_step (sim_var_own hw hx ht' s m rest h nf1)
     refine ⟨v, s1, m1, ev, RunL.next _ _ _ _ _ (hst ▸ RunE.leaf _ _ (Leaf.argown _ _ _)) run, rel, nf, st,
       by unfold FrameOk; rw [frame_same cl]; exact hfo, by rw [cl], by rw [cl]; exact hcn, hsc, hke, ?_⟩
-    have tref : pt ≠ .ref := by rcases ht' with rfl | rfl | rfl | rfl | rfl <;> decide
+    have tref : pt ≠ .ref := by rcases ht' with rfl | rfl | rfl | rfl | rfl | rfl <;> decide
     obtain ⟨f1, f2, f3, f4, f5⟩ := tmp.facts
     exact ⟨f5 _ (fun e => by subst e; rfl), ⟨f1, f2⟩, f3, fun c e => absurd e ((f4 tref).1 c)⟩
   | rd x =>
@@ -4214,7 +4333,7 @@ theorem eval_ref {x c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = s
   intro e
   induction e with
   | lit | mkN | mkM => intro s s' v he hs; cases he; exact hs
-  | var y | fld y | mkW y | mkS y | inner y =>
+  | var y | fld y | mkW y | mkS y | mkF y | inner y =>
     intro s s' v he hs
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
     obtain ⟨w, hr, he⟩ := he
@@ -4256,6 +4375,16 @@ theorem eval_ref {x c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = s
     obtain ⟨_, _, _, _, ⟨_, s1⟩, h1, _, _, he⟩ := he
     split at he <;> cases he
     have := ih h1 hs; exact this
+  | callF y a ih =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨⟨_, s1⟩, h1, _, _, he⟩ := he
+      split at he <;> cases he
+      exact ih h1 hs
+    · cases he
   | take a ih =>
     intro s s' v he hs
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
@@ -4905,12 +5034,14 @@ theorem simple_ex (vs : List (Nat × VInfo)) : ∀ e : Ex, simpleL (ex vs e) = t
   | .mkP _ _ => rfl
   | .add a b => by simp [ex, simpleL_append, simple_ex vs a, simple_ex vs b]
   | .grow x n => by simp [ex, simpleL, simpleE, simpleL_append, simple_ex vs n]
+  | .callF x e => by simp [ex, simpleL, simpleE, simpleL_append, simple_ex vs e]
   | .take e => by
     cases e <;> simp [ex, simpleL, simpleE, simpleL_append, simple_ex vs]
   | .inner _ => rfl
   | .mk n => by simp [ex, simpleL, simpleE, simple_ex vs n]
   | .mkN => rfl
   | .mkS _ => rfl
+  | .mkF _ => rfl
   | .mkM => rfl
 
 theorem flatL_append (a b : List Honk.Verify.Ev) : flatL (a ++ b) = (flatL a && flatL b) := by
@@ -4929,12 +5060,14 @@ theorem flat_ex (vs : List (Nat × VInfo)) : ∀ e : Ex, flatL (ex vs e) = true
   | .mkP _ _ => rfl
   | .add a b => by simp [ex, flatL_append, flat_ex vs a, flat_ex vs b]
   | .grow x n => by simp [ex, flatL, flatE, flatL_append, flat_ex vs n]
+  | .callF x e => by simp [ex, flatL, flatE, flatL_append, flat_ex vs e]
   | .take e => by
     cases e <;> simp [ex, flatL, flatE, flatL_append, flat_ex vs]
   | .inner _ => rfl
   | .mk n => by simp [ex, flatL, flatE, flat_ex vs n]
   | .mkN => rfl
   | .mkS _ => rfl
+  | .mkF _ => rfl
   | .mkM => rfl
 
 theorem simple_args (vs : List (Nat × VInfo)) : ∀ (args : List Arg) (i : Nat), simpleL (argEvs vs i args) = true
@@ -5098,7 +5231,7 @@ theorem run_aux {fs : List Fn} {f : Fn} (hwf : wf fs f = true) (hok : Honk.Verif
       rw [hk]; simp [ho]
   have hw : Wf vs kd sc0 := by
     refine ⟨fun x => rfl, fun x t hx => (pinfo x t hx).choose_spec.2.1, fun x t hx => ?_, fun x t hx => ?_,
-      fun x t hx => ?_, fun x hx => ?_, fun x hx => ?_, fun x hx => ?_, fun x hx => ?_⟩
+      fun x t hx => ?_, fun x hx => ?_, fun x hx => ?_, fun x hx => ?_, fun x hx => ?_, fun x hx => ?_⟩
     · obtain ⟨p, _, _, ⟨_, hk⟩ | ⟨_, ht, hk⟩⟩ := pinfo x t hx
       · rw [hk]; cases t <;> simp [kindOf]
       · rw [hk]; rcases ht with rfl | rfl <;> simp
@@ -5118,6 +5251,9 @@ theorem run_aux {fs : List Fn} {f : Fn} (hwf : wf fs f = true) (hok : Honk.Verif
       · rw [hk]; rfl
       · rcases ht with h | h <;> cases h
     · obtain ⟨p, _, _, ⟨_, hk⟩ | ⟨_, ht, hk⟩⟩ := pinfo x .m hx
+      · rw [hk]; rfl
+      · rcases ht with h | h <;> cases h
+    · obtain ⟨p, _, _, ⟨_, hk⟩ | ⟨_, ht, hk⟩⟩ := pinfo x .fn hx
       · rw [hk]; rfl
       · rcases ht with h | h <;> cases h
   have hro : RO ro kd sc0 := fun x t hx hr => by

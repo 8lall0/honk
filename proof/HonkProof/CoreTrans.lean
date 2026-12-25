@@ -20,7 +20,7 @@ structure VInfo where
 
 def kindOf (t : Ty) : Char :=
   match t with
-  | .sl | .w | .o | .p | .m => 'o'
+  | .sl | .w | .o | .p | .m | .fn => 'o'
   | .ref => 'r'
   | .int => 'c'
 
@@ -67,7 +67,7 @@ def ex (vs : List (Nat × VInfo)) : Ex → List Ev
   | .lit _ => []
   | .var x =>
     match tyOf vs x with
-    | .sl | .w | .o | .p | .m => [.move (symOf vs x) [] true ""]
+    | .sl | .w | .o | .p | .m | .fn => [.move (symOf vs x) [] true ""]
     | _ => [.use (symOf vs x) [] ""]
   | .fld x => [.move (symOf vs x) fldS true ""]
   | .fldP x sec => [.move (symOf vs x) (fldP sec) true ""]
@@ -88,6 +88,8 @@ def ex (vs : List (Nat × VInfo)) : Ex → List Ev
   | .mkN => []
   | .mkM => []
   | .mkS x => [.call "v" [.argown (symOf vs x) [] "", .move (symOf vs x) [] true ""] ""]
+  | .mkF x => [.call "keep" [.argown (symOf vs x) [] "", .move (symOf vs x) [] true ""] ""]
+  | .callF x e => [.call "v" ([.use (symOf vs x) [] "", .arg false (symOf vs x) [.inside] "f" false ""] ++ ex vs e) ""]
 
 def pickCall (vs : List (Nat × VInfo)) (x : Nat) : Ev :=
   .call "pick" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""
@@ -176,7 +178,7 @@ end
 def chgEx (x : Nat) : Ex → Bool
   | .grow y n => y == x || chgEx x n
   | .add a b => chgEx x a || chgEx x b
-  | .take e | .mk e => chgEx x e
+  | .take e | .mk e | .callF _ e => chgEx x e
   | _ => false
 
 /-- no path runs past the statements: what follows is dead code -/

@@ -2143,6 +2143,18 @@ value sent or spawned.
   closure there changes nothing. verify.hk now completes the change list
   from the events of the closure's body (`vlitChanges`); in live code, all
   examples and the compiler, that adds nothing to own.hk's.
+- A5.8, kept closures (done, 2026-12-25): `keep(x)`, a helper returning a
+  closure that owns the slice moved in, joins the core fragment: made,
+  called (`g(e)`), moved, replaced, own parameters. Core reads the closure,
+  runs e, then the body on the closure's slice, so an e that freed it
+  would be a fault. The slice's place is somewhere inside the closure
+  (`.?`), which has no fixed storage: the call's clean end says the lock
+  on it survived e (`sim_callF`). `translate_sound` keeps its statement. A
+  new planted fault (HONK_VERIFY_MUTATE=callee: a called closure not lent,
+  the hole of `s.f(mut s)`) is found by transdiff. In the fragment e can
+  only move other variables: nothing lends a closure mut yet. Literals
+  kept in the function itself (`capmove`) and closures that change what
+  they own are in limits.md.
 - Closures' change lists checked, and borrows of copied values (done,
   2026-12-25). honkverify trusted what the IR said a closure changes. Each
   closure now has an id in the IR (`#n` on `fnlit`, `argclo`,
