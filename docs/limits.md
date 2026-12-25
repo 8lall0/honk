@@ -179,8 +179,11 @@ The whole-program composition (each call running its callee) is argued in proof/
   Honk code is those rules is read, not checked, and what feeds them is
   trusted: which branch conditions hold at a point (dominators), that two
   loads of a length give one value (snap), the counts of buffers, the
-  parsing of the IR. The rules for drops, hand-offs and borrowed results
-  are Honk code, not proven.
+  parsing of the IR. The state machine of the drops is proven the same way
+  (GenDrops.lean), one slot at a time; which instructions are drops, moves
+  and shells is trusted. The rules for owned origins, hand-offs and borrowed
+  results are Honk code, not proven; owned origins accept an instruction
+  they do not know.
 
 ## The verifier's input (verify.hk)
 

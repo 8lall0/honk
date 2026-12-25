@@ -902,4 +902,5 @@ rule of their own; calls now give back a value of any type but a borrow
 
 A6 starts with the translation validator (check/gvalidate.hk):
 GenBounds.lean proves the arithmetic of its bounds rules (`lt_ok`,
-`up_ok`, `down_ok`).
+`up_ok`, `down_ok`), GenDrops.lean its drop states over every path
+(`run_ok`).

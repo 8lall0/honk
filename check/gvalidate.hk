@@ -25,7 +25,8 @@
 //   length loaded from the same header.
 //
 // The arithmetic of nonneg, le and lt is proven in proof/HonkProof/
-// GenBounds.lean, a constructor per case: a case changed here changes there.
+// GenBounds.lean, a constructor per case, and dropStep's tables in
+// GenDrops.lean, over every path: a case changed here changes there.
 //
 // Drops (stage 2): see drops. Borrowed results (stage 3): see borrows.
 module check
@@ -1409,6 +1410,9 @@ func (v vFn) drops(bres map[string][]i64) []string {
     for i in 0..len(v.ins) {
         let a = vDropped(v.ins[i].text, allocas, loadOf)
         let mut k = -1
+        if a != "" && strings.HasPrefix(v.ins[i].text, "call void @honk_sys_free(") && !v.stillIn(a, i) {
+            append(mut errs, sp("a free of a buffer its slot may no longer hold: %s", vShow(v.ins[i])))
+        }
         if a != "" {
             if !slots.has(a) {
                 slots.set(clone(a), len(names))
@@ -1545,6 +1549,56 @@ func (v vFn) drops(bres map[string][]i64) []string {
         }
     }
     return errs
+}
+
+// stillIn reports whether the buffer instruction i frees, loaded from slot
+// a, is what a holds there: no store to a may run between the two.
+func (v vFn) stillIn(a string, i i64) bool {
+    let t = v.ins[i].text
+    let l = v.defIndex(clone(t[strings.Index(t, "(ptr ") + len("(ptr "):len(t) - 1]))
+    if l < 0 {
+        return false
+    }
+    let js, _ = v.stores.getClone(a)
+    for j in js {
+        if v.dominates(l, j) && v.reaches(j, i, l) {
+            return false
+        }
+    }
+    return true
+}
+
+// reaches reports whether a path from instruction a leads to b without
+// running l in between.
+func (v vFn) reaches(a i64, b i64, l i64) bool {
+    let ba = v.ins[a].blk
+    let bb = v.ins[b].blk
+    let bl = v.ins[l].blk
+    if ba == bb && a < b && !(ba == bl && a < l && l < b) {
+        return true
+    }
+    if ba == bl && a < l {
+        return false
+    }
+    let mut seen map[i64]bool
+    let mut work = clone(v.succ[ba])
+    for len(work) > 0 {
+        let x = work[len(work) - 1]
+        truncate(mut work, len(work) - 1)
+        if seen.has(x) {
+            continue
+        }
+        seen.set(x, true)
+        if x == bb && !(x == bl && l < b) {
+            return true
+        }
+        if x != bl {
+            for s in v.succ[x] {
+                append(mut work, s)
+            }
+        }
+    }
+    return false
 }
 
 // current reports whether x, a load of flag f, is what f holds at block
@@ -2196,7 +2250,7 @@ func (v vFn) traced(x string, path []i64, seen mut map[string]bool) string {
         return v.tracedCall(x, t, mut seen)
     }
     if len(path) > 0 {
-        return ""
+        return sp("%s: %s not understood", x, t)
     }
     return sp("%s comes from %s", x, t)
 }

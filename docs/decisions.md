@@ -2152,6 +2152,15 @@ value sent or spawned.
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
   bad_loop_unsigned.
+- A6, the drop rule proven, two more holes (2026-12-25): GenDrops.lean
+  proves dropStep's tables over every path (`run_ok`): no accepted function
+  drops a slot's value twice or loads it once gone. Reading what feeds
+  them: a honk_sys_free of a pointer loaded from a slot counted as a free
+  of what the slot holds now, whatever was stored between (`stillIn`;
+  bad_drop_stale_load, bad_drop_stale_loop, ok_drop_reload); and a borrowed
+  view traced to an instruction the validator does not know was accepted,
+  where the rule is to refuse (bad_borrow_unknown). The backend writes
+  neither.
 - A6, the validator's drop rules, read (2026-12-25): three asked for
   something somewhere in the function and not on every path. A branch on a
   drop flag was trusted however long ago the flag was read (a move between
