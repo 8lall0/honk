@@ -2173,7 +2173,9 @@ value sent or spawned.
   The first two were missed by honkverify too: verify.hk, which writes its
   input, had the same rule as own.hk. Tests: examples/borrow_args,
   examples/errors/{borrow_arg,operand_changed}_*, proof/tests/verify/
-  *_closure*.
+  *_closure*. scripts/aliassweep.py (in verify.sh) now crosses value types,
+  places, ways to read and ways to change in one call, judged by ASan: the
+  two checkers can share a wrong rule, as here.
 
 ## Local borrows
 

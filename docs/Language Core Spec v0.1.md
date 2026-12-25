@@ -800,7 +800,7 @@ for x in xs { ... }                            // over a collection
 
 ### Evaluation order
 
-Everything evaluates **left to right**: function arguments, both sides of a binary operator, the fields of a struct literal, and the right-hand side of `let a, b = ...`. An assignment `place = expr` evaluates `expr` first, then the place. A method call evaluates its receiver first, with its checks (an index's bounds, an interface's zero value: `z.M(f())` panics before calling `f`), then the arguments. An operand or argument of a copy type keeps the value it had when it was evaluated, even if a later one changes the variable (`s + f(mut s)` starts with the old `s`); one that is borrowed (a `&T`, a view, an element being indexed) must not be changed by a later one: that is an error.
+Everything evaluates **left to right**: function arguments, both sides of a binary operator, the fields of a struct literal, and the right-hand side of `let a, b = ...`. An assignment `place = expr` evaluates `expr` first, then the place. A method call evaluates its receiver first, with its checks (an index's bounds, an interface's zero value: `z.M(f())` panics before calling `f`), then the arguments. An operand or argument of a copy type keeps the value it had when it was evaluated, even if a later one changes the variable (`s + f(mut s)` starts with the old `s`); one that is borrowed (a `&T`, a slice, a view, an element being indexed) is an error to change in a later one if that could free what it points at; a borrow of a whole variable or field, which stays where it is, sees the new value.
 
 This makes moves predictable: in `f(a, g(a))` with an `own` first parameter, `a` is moved before `g(a)` runs, so the call is rejected as a use after move.
 

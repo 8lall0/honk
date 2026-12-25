@@ -21,6 +21,9 @@
 #     while the thread reads: sharing is refused, an accepted program
 #     runs clean under ThreadSanitizer (-sanitize thread), a planted race
 #     is caught; -lean lists what Lean does not refuse by itself (A2b);
+#   - scripts/aliassweep.py: one call that reads a value and changes it,
+#     six value types x three places x every way to read x every way to
+#     change: refused, or clean under ASan with copies keeping their value;
 #   - scripts/callmatrix.py: two borrows in one call (checked indexes
 #     too): both checkers give the oracle's verdict, and the accepted
 #     ones run under ASan (equal checked indexes must panic);
@@ -180,6 +183,8 @@ for m in srcs payload argown writes field maprecv cap; do
 done
 HONKROOT=$ROOT python3 scripts/flowsweep.py -lean "$V" "$HONK" "$W/flow" > "$W/flow.out" || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
 grep "^flowsweep" "$W/flow.out"
+HONKROOT=$ROOT HONK_VERIFIER=$V python3 scripts/aliassweep.py "$HONK" "$W/alias" > "$W/alias.out" || { fail=1; grep -v "^aliassweep" "$W/alias.out"; }
+grep "^aliassweep" "$W/alias.out"
 HONKROOT=$ROOT python3 scripts/racesweep.py -lean "$V" "$HONK" "$W/race" > "$W/race.out" || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }
 grep "^racesweep" "$W/race.out"
 tail -1 "$W/calls.out"
