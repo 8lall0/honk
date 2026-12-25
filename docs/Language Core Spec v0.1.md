@@ -931,7 +931,7 @@ Per local variable, one state at each program point:
 | moved | value was given away | assign only |
 | maybe-moved | moved on some branch | assign only |
 
-At a join point (after `if`/`else`, loop back-edges), the states merge: owned + moved = maybe-moved. A move inside a `for` body of a variable declared outside it is an error unless reassigned before the next iteration.
+At a join point (after `if`/`else` or a `match`, loop back-edges), the states merge: owned + moved = maybe-moved. A `match` that covers every variant merges its arms only. A move inside a `for` body of a variable declared outside it is an error unless reassigned before the next iteration.
 
 ### Moving out of fields and arrays
 

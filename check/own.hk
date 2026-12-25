@@ -347,6 +347,9 @@ func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
 }
 
 func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OState {
+    if c.noArm.has(b.Id) {
+        return OState{ dead: true }
+    }
     let mut st = st0
     let mark = len(c.ownLocks)
     append(mut c.oScopes, c.blockSyms(b))

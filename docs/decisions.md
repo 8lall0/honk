@@ -161,7 +161,10 @@ expands it into an if chain (in `Info.Ranges`, like range loops):
 is tests on enum/interface subjects, `S == v` otherwise (a bare name on
 a value subject is a constant), the subject bound to `.m` unless a path;
 missing variants without else and repeated constants are errors;
-`c.matchFull` feeds return checking. The sources use it (111 chains
+`c.matchFull` feeds return checking. The empty block that ends an enum
+match without else (`c.noArm`, 2026-12-25) is never reached: own.hk joins
+no state from it (a variable every arm assigns is owned after the match),
+verify.hk writes a return there, the backend `unreachable`. The sources use it (111 chains
 converted). **String `+`** (2026-11-11, reopened by the user): `a + b
 + c` is one new string (`stringPlus`: the chain's operands read in
 order, `honk_str_concat_n`: one allocation), constants fold; `s += t`
@@ -2049,7 +2052,8 @@ value sent or spawned.
   (`N`, `S(x)` moving x in, own parameters, let, assignment, moves) and
   `match x { N { a } S(r) { b } }`, r a borrow of the payload at `.S.0`.
   The translation is verify.hk's: one `if` per arm in blocks of their own,
-  the payload's borrow before its arm's `if`, the last `else` empty. The
+  the payload's borrow before its arm's `if`, the last `else` a return
+  (a path never taken). The
   simulation (`sim_mat`) runs an arm in the state its path reaches, the
   borrow bound as a let's (`Rel.bindBorrow`), and ends every block at once
   (`arm_end`, for a normal end and for jumps out). `translate_sound` proven

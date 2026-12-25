@@ -111,10 +111,10 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
   | .brk l => [.brk l ""]
   | .cont l => [.cont l ""]
   | .mat x r a b =>
-    -- one if per arm, each in a block; the last one's else is empty
+    -- one if per arm, each in a block; the last one's else is never taken: a return
     [.block [.block [.use (symOf vs x) [] "", .ite [.block (sts vs a)]
       [.block [.use (symOf vs x) [] "", .borrow (symOf vs r) (symOf vs x) payS "",
-        .ite [.block (sts vs b)] [.block []] ""]] ""]]]
+        .ite [.block (sts vs b)] [.block [.ret ""]] ""]] ""]]]
 end
 
 /-- the translation: the function verify.hk would write for f -/

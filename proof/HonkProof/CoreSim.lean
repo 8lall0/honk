@@ -3033,7 +3033,7 @@ theorem sim_mat {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {
   have hkx := hw.oo x hx
   obtain ⟨hwr, hkr⟩ := hw.extend hnd hdr
   have hst : stm vs (.mat x r a b) = [.block [.block [.use ⟨x, 'o'⟩ [] "", .ite [.block (sts vs a)]
-      [.block [.use ⟨x, 'o'⟩ [] "", .borrow ⟨r, kd r⟩ ⟨x, 'o'⟩ payS "", .ite [.block (sts vs b)] [.block []] ""]] ""]]] := by
+      [.block [.use ⟨x, 'o'⟩ [] "", .borrow ⟨r, kd r⟩ ⟨x, 'o'⟩ payS "", .ite [.block (sts vs b)] [.block [.ret ""]] ""]] ""]]] := by
     simp [stm, hw.sym, hkx]
   rw [hst] at hnf ⊢
   have nf1 := nf_block_body (rest := []) (nf_block_body hnf)
@@ -3054,7 +3054,7 @@ theorem sim_mat {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {
         (ih n (Nat.lt_succ_self n) a sc _ m [] hw (h.scopes _) hS.push hro hda hwa
           (by rw [List.append_nil]; exact nf_block_body (nf_ite_l nf2)))
       have := runL_one (RunE.block _ _ _ (runL_one (RunE.block _ _ _ (runL_append run1 (runL_one
-        (RunE.iteL _ _ [.block [.use ⟨x, 'o'⟩ [] "", .borrow ⟨r, kd r⟩ ⟨x, 'o'⟩ payS "", .ite [.block (sts vs b)] [.block []] ""]] "" _
+        (RunE.iteL _ _ [.block [.use ⟨x, 'o'⟩ [] "", .borrow ⟨r, kd r⟩ ⟨x, 'o'⟩ payS "", .ite [.block (sts vs b)] [.block [.ret ""]] ""]] "" _
           (runL_one (RunE.block _ _ _ hr'))))))))
       simpa only [scoped_over, List.cons_append, List.nil_append] using this
   | some c =>
@@ -3086,7 +3086,7 @@ theorem sim_mat {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {
       · have run2 := leafStep_run (k := []) (Leaf.borrow _ _ _ _) hb
         have := runL_one (RunE.block _ _ _ (runL_one (RunE.block _ _ _ (runL_append run1 (runL_one
           (RunE.iteR _ [.block (sts vs a)] _ "" _ (runL_one (RunE.block _ _ _ (runL_append run1 (runL_append run2 (runL_one
-            (RunE.iteL _ _ [.block []] "" _ (runL_one (RunE.block _ _ _ hr'))))))))))))))
+            (RunE.iteL _ _ [.block [.ret ""]] "" _ (runL_one (RunE.block _ _ _ hr'))))))))))))))
         simpa only [scoped_over, List.cons_append, List.nil_append] using this
 
 /-- every statement, at a fuel whose smaller fuels are simulated -/

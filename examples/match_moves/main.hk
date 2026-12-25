@@ -1,0 +1,53 @@
+module main
+
+import "fmt"
+
+enum O {
+    N
+    S([]i64)
+    T(i64)
+}
+
+// every arm assigns the moved variable: owned again after the match
+func f(b own []i64, o O) i64 {
+    let mut v = b
+    let w = v
+    match o {
+        N {
+            v = []i64{1}
+        }
+        S(ys) {
+            v = clone(ys)
+        }
+        T(k) {
+            v = []i64{k, k}
+        }
+    }
+    append(mut v, len(w))
+    return len(v)
+}
+
+// every arm moves it: moved after, dropped once
+func g(b own []i64, o O) i64 {
+    let mut n = 0
+    match o {
+        N {
+            let x = b
+            n = len(x)
+        }
+        S(_) {
+            let y = b
+            n = len(y) + 10
+        }
+        T(k) {
+            let z = b
+            n = len(z) + k
+        }
+    }
+    return n
+}
+
+func main() {
+    fmt.Println(f([]i64{1}, N), f([]i64{1}, S([]i64{1, 2, 3})), f([]i64{1}, T(4)))
+    fmt.Println(g([]i64{1}, N), g([]i64{1}, S([]i64{1, 2, 3})), g([]i64{1}, T(4)))
+}

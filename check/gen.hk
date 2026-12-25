@@ -1689,6 +1689,10 @@ func hex2(n i64) string {
 
 // block emits b in a new scope (or the function's scope, for its body).
 func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
+    if g.c.noArm.has(b.Id) {
+        g.terminate("unreachable")
+        return
+    }
     if !fnScope {
         let mut s []cvar
         append(mut g.scopes, s)

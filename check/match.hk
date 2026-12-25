@@ -96,7 +96,9 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
     if m.HasElse {
         tail = syntax.SBlock(clone(m.Else))
     } else if c.ts.isEnum(t) {
-        tail = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos }) // exhaustiveness is checked below
+        let id = c.freshId()
+        c.noArm.set(id, true) // exhaustiveness is checked below
+        tail = syntax.SBlock(syntax.Block{ Id: id, Pos: pos })
     }
     for let mut i = len(m.Arms) - 1; i >= 0; i-- {
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: m.Arms[i].Pos, Cond: take(mut conds[i]), Then: clone(m.Arms[i].Body),

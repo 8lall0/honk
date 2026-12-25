@@ -218,9 +218,8 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     let (b, lb, gb) ← genSts (setV g1 y.id fun v => { v with locked := true }) (d + 1) (size / 2) labs
     let lines := [s!"{ind d}match {name y.id} \{", s!"{ind d}N \{"] ++ la ++
       [s!"{ind d}}", s!"{ind d}S({name r}) \{"] ++ lb ++ [s!"{ind d}}", s!"{ind d}}"]
-    -- own.hk joins the arms with a path on which none matched (docs/limits.md)
     let gb := setV gb y.id fun v => { v with locked := y.locked }
-    pure (some (.mat y.id r a b, lines), merge g (merge g ga gb) { g with next := gb.next })
+    pure (some (.mat y.id r a b, lines), merge g ga gb)
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
