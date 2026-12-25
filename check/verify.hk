@@ -1578,7 +1578,9 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string) 
             }
         }
         if pl.isPlace && pl.root >= 0 && known && !c.isCopy(t) && !pl.constant && !c.info.TakeBorrows.has(exprId(x)) {
-            c.vemit(fmt.Sprintf("argown %v %v %v", c.vsym(pl.root), vpath(pl.path), vpos(pos)))
+            if os.Getenv("HONK_VERIFY_MUTATE") != "argown" { // debug: left out (verify.sh)
+                c.vemit(fmt.Sprintf("argown %v %v %v", c.vsym(pl.root), vpath(pl.path), vpos(pos)))
+            }
         }
         c.vmove(p, x)
         return

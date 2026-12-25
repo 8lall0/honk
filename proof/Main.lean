@@ -78,15 +78,17 @@ def coreMain (args : List String) : IO Unit := do
   let size := (args.getD 2 "8").toNat!
   let mut st := (seed, 0)
   for _ in [0:n] do
-    let ((f, src), st') := (Honk.CoreGen.genProgram size).run st
+    let ((fs, src), st') := (Honk.CoreGen.genProgram size).run st
     st := (st'.1, 0)
     -- the soundness theorem covers well-formed functions: every generated one must be
-    if !Honk.Core.wf f then
+    if !fs.all (Honk.Core.wf fs) then
       IO.eprintln s!"honkdiff core: a generated program is not well formed:\n{src}"
       IO.Process.exit 1
     IO.println "@@core"
-    for l in Honk.Core.showFn (Honk.Core.translate f) do
-      IO.println l
+    for f in fs, i in [0:fs.length] do
+      IO.println (if i + 1 == fs.length then "fn f" else s!"fn g{i}")
+      for l in Honk.Core.showFn (Honk.Core.translate f) do
+        IO.println l
     IO.println "@@src"
     IO.println src
 

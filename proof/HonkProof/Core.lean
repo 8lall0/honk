@@ -63,6 +63,16 @@ inductive Ex where
   | mkS (x : Nat)
   deriving Repr, Inhabited
 
+/-- an argument of a call of the program's functions -/
+inductive Arg where
+  /-- a slice lent (a read parameter) -/
+  | rd (x : Nat)
+  /-- a variable moved in (an own parameter) -/
+  | own (x : Nat)
+  | lit (n : Int)
+  | int (x : Nat)
+  deriving Repr, Inhabited
+
 inductive St where
   /-- `let [mut] x = e`: a value of its own (a `let mut` of a place moves) -/
   | let_ (x : Nat) (t : Ty) (isMut : Bool) (e : Ex)
@@ -86,6 +96,8 @@ inductive St where
   | cont (l : String)
   /-- `match x { N { a } S(r) { b } }`: r a borrow of the payload -/
   | mat (x r : Nat) (a b : List St)
+  /-- `let x = g(args)`: g the program's function of that number -/
+  | call (x : Nat) (t : Ty) (g : Nat) (args : List Arg)
   deriving Repr, Inhabited
 
 structure Fn where
@@ -210,10 +222,13 @@ def eval (s : St8) : Ex → Option (Val × St8)
     | _ => none
   | .take e => do
     let (v, s1) ← eval s e
-    let c ← v.cellOf
-    let xs ← s1.cell c
-    let s2 ← s1.free c
-    some (.i xs.length, s2)
+    -- an owned slice: a borrow is not the callee's to free
+    match v with
+    | .sl c => do
+      let xs ← s1.cell c
+      let s2 ← s1.free c
+      some (.i xs.length, s2)
+    | _ => none
   | .inner x => do
     match ← s.read x with
     | .w (some c) => some (.ref c, s)
@@ -273,19 +288,39 @@ def isOwned : Val → Bool
   | .sl _ | .w _ | .o _ => true
   | _ => false
 
+/-- an argument's value: a borrow of the slice lent, or the value taken -/
+def argVal (s : St8) : Arg → Option (Val × St8)
+  | .rd x => do
+    let c ← (← s.read x).cellOf
+    some (.ref c, s)
+  | .own x | .int x => eval s (.var x)
+  | .lit n => some (.i n, s)
+
+def argVals (s : St8) : List Arg → Option (List Val × St8)
+  | [] => some ([], s)
+  | a :: as => do
+    let (v, s1) ← argVal s a
+    let (vs, s2) ← argVals s1 as
+    some (v :: vs, s2)
+
+/-- a function's first state: its arguments bound in its outer block -/
+def enter (args : List Val) (heap : List (Option (List Int))) : St8 :=
+  (List.range args.length).zip args |>.foldl (fun acc (iv : Nat × Val) => acc.bind iv.1 iv.2)
+    { heap := heap, env := [], scopes := [[]] }
+
 mutual
 /-- run a block's statements (fuel: each statement costs one) -/
-def execs (fuel : Nat) (s : St8) : List St → Out
+def execs (fs : List Fn) (fuel : Nat) (s : St8) : List St → Out
   | [] => .ok s
   | st :: rest =>
     match fuel with
     | 0 => .stop
     | n + 1 =>
-      match exec n s st with
-      | .ok s' => execs n s' rest
+      match exec fs n s st with
+      | .ok s' => execs fs n s' rest
       | o => o
 
-def exec (fuel : Nat) (s : St8) : St → Out
+def exec (fs : List Fn) (fuel : Nat) (s : St8) : St → Out
   | .let_ x _ _ e =>
     match eval s e with
     | some (v, s') => .ok (s'.bind x v)
@@ -358,7 +393,7 @@ def exec (fuel : Nat) (s : St8) : St → Out
       match fuel with
       | 0 => .stop
       | n + 1 =>
-        match execs n { s1 with scopes := [] :: s1.scopes } arm with
+        match execs fs n { s1 with scopes := [] :: s1.scopes } arm with
         | .ok s2 =>
           match s2.endScope with
           | some s3 => .ok s3
@@ -391,7 +426,20 @@ def exec (fuel : Nat) (s : St8) : St → Out
     match arm, fuel with
     | none, _ => .fault
     | some _, 0 => .stop
-    | some (s1, body), n + 1 => (execs n s1 body).close
+    | some (s1, body), n + 1 => (execs fs n s1 body).close
+  | .call x _ g args =>
+    match fs[g]?, argVals s args with
+    | some f, some (vs, s1) =>
+      match fuel with
+      | 0 => .stop
+      | n + 1 =>
+        match execs fs n (enter vs s1.heap) f.body with
+        | .ret v s2 => .ok (St8.bind { s1 with heap := s2.heap } x v)
+        | .fault => .fault
+        -- out of fuel; or a body that ends with no return or jumps out of
+        -- no loop, which the compiler refuses (and no memory fault)
+        | _ => .stop
+    | _, _ => .fault
   | .loop lab c body =>
     match fuel with
     | 0 => .stop
@@ -399,14 +447,14 @@ def exec (fuel : Nat) (s : St8) : St → Out
       match eval s c with
       | some (.i k, s1) =>
         if k > 0 then
-          match execs n { s1 with scopes := [] :: s1.scopes } body with
+          match execs fs n { s1 with scopes := [] :: s1.scopes } body with
           | .ok s2 =>
             match s2.endScope with
-            | some s3 => exec n s3 (.loop lab c body)
+            | some s3 => exec fs n s3 (.loop lab c body)
             | none => .fault
           | .cont l s2 =>
             match s2.endScope with
-            | some s3 => if l = "-" ∨ l = lab then exec n s3 (.loop lab c body) else .cont l s3
+            | some s3 => if l = "-" ∨ l = lab then exec fs n s3 (.loop lab c body) else .cont l s3
             | none => .fault
           | .brk l s2 =>
             match s2.endScope with
@@ -420,10 +468,8 @@ end
 
 /-- run a function on argument values (owned arguments bound in its
 outer block) -/
-def run (fuel : Nat) (f : Fn) (args : List Val) (heap : List (Option (List Int))) : Out :=
-  let s0 : St8 := { heap := heap, env := [], scopes := [[]] }
-  let s1 := (List.range args.length).zip args |>.foldl (fun acc (iv : Nat × Val) => acc.bind iv.1 iv.2) s0
-  match execs fuel s1 f.body with
+def run (fs : List Fn) (fuel : Nat) (f : Fn) (args : List Val) (heap : List (Option (List Int))) : Out :=
+  match execs fs fuel (enter args heap) f.body with
   | .ok s2 =>
     match s2.endAll s2.scopes.length with
     | some s3 => .ok s3

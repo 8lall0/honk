@@ -856,3 +856,14 @@ A5.3 adds an enum `O { N; S([]i64) }` and `match`: `sim_mat` follows the
 machine to the arm the value picks, the payload bound as a borrow at
 `.S.0`, and `arm_end` closes the blocks around the arm, for a normal end
 and for a jump out alike.
+
+A5.4 adds calls of the program's own functions, and the theorem is about
+a whole program: every function well formed and accepted on its own, none
+faults, calls and recursion included. `CoreFrame.lean` proves what a
+callee may do to its caller's memory, on Core alone: a cell that no
+variable of its first state owns stays as it was (`execs_frame`), and the
+heap never shrinks (`execs_len`). In `CoreSim.lean`, `sim_args` follows
+the arguments, `args_ok` shows a call that ends with no fault on the
+machine passes arguments the callee's own theorem takes, `sim_call`
+carries the caller across the call, and `calls_ok` closes the circle by
+induction on the fuel.

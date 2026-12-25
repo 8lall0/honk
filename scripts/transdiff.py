@@ -6,9 +6,10 @@ proof's honkdiff (mode core) generates N random programs of the core
 fragment (proof/HonkProof/Core.lean: i64, []i64 and a struct W with one
 []i64 field; let, let mut, local borrows, assignment, field assignment,
 calls with read, mut and own arguments, a borrowed result and a
-(&[]i64, bool) one bound by let, if/else, return), printed as Honk, each
+(&[]i64, bool) one bound by let, if/else, loops, match, calls of the
+program's own functions, return), printed as Honk, each
 with the IR the Lean translation gives it (CoreTrans.lean). Each is run
-through `honk check -verify-ir` and function f's IR (check/verify.hk's)
+through `honk check -verify-ir` and each function's IR (check/verify.hk's)
 compared with Lean's, normalised: positions dropped, symbols renumbered
 in order of first appearance (their kind kept), callee ids replaced by
 the callees' names.
@@ -38,9 +39,12 @@ SYM = re.compile(r'\b(\d+)([orc])\b')
 
 
 def norm(lines):
-    """renumber symbols by first appearance, keeping their kind"""
+    """renumber each function's symbols by first appearance, keeping their kind"""
     ids, res = {}, []
     for l in lines:
+        if l.startswith('fn '):
+            ids.clear() # each function numbers its own
+
         def sub(m):
             k = m.group(1)
             if k not in ids:
@@ -50,8 +54,9 @@ def norm(lines):
     return res
 
 
-def honk_f(irpath):
-    """f's lines in honk's IR: positions dropped, callee ids named"""
+def honk_fns(irpath):
+    """the generated functions' lines (g0, g1.. and f) in honk's IR:
+    positions dropped, callee ids named"""
     names, lines, inf = {}, [], False
     for l in open(irpath).read().splitlines():
         p = l.split()
@@ -60,12 +65,15 @@ def honk_f(irpath):
     for l in open(irpath).read().splitlines():
         p = l.split()
         if p and p[0] == 'fn':
-            inf = p[-1] == 'f'
+            inf = re.fullmatch(r'f|g\d+', p[-1]) is not None and re.search(r'(^|/)main\.hk:', p[2]) is not None
+            if inf:
+                lines.append('fn ' + p[-1])
             continue
         if not inf:
             continue
         if l == 'end':
-            break
+            inf = False
+            continue
         l = re.sub(r' @[0-9:]+$', '', l)
         if l.startswith('call ') and l[5:] in names:
             l = 'call ' + names[l[5:]]
@@ -87,7 +95,7 @@ def one(i):
     r = subprocess.run([HONK, 'check', '-verify-ir', x, d], capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(x):
         return ('refused', i, (r.stdout + r.stderr).strip().splitlines()[:1])
-    got, want = norm(honk_f(x)), norm(ir)
+    got, want = norm(honk_fns(x)), norm(ir)
     if got != want:
         return ('differs', i, list(difflib.unified_diff(want, got, 'lean', 'verify.hk', lineterm='', n=2)))
     shutil.rmtree(d)  # 2000 programs are 1.4 GB

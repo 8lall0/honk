@@ -31,10 +31,11 @@ structure V where
 structure GS where
   vs : List V
   next : Nat
+  /-- the program's functions: parameters and result -/
+  fns : List (List (Ty × Mode) × Ty) := []
   deriving Inhabited
 
-def name (x : Nat) : String :=
-  if x < 5 then ["_a", "_b", "_w", "_k", "_o"].getD x "" else s!"_v{x}"
+def name (x : Nat) : String := s!"_v{x}"
 
 partial def showEx : Ex → String
   | .lit n => toString n
@@ -50,6 +51,10 @@ partial def showEx : Ex → String
   | .mk n => s!"mk({showEx n})"
   | .mkN => "N"
   | .mkS x => s!"S({name x})"
+
+def showArg : Arg → String
+  | .rd x | .own x | .int x => name x
+  | .lit n => toString n
 
 def pick {α} [Inhabited α] (xs : List α) : Gen α := do
   let i ← rand xs.length
@@ -75,14 +80,15 @@ def setV (g : GS) (x : Nat) (f : V → V) : GS :=
   { g with vs := g.vs.map fun v => if v.id == x then f v else v }
 
 def newV (g : GS) (t : Ty) (m : Bool) : Nat × GS :=
-  (g.next, { vs := g.vs ++ [{ id := g.next, ty := t, isMut := m, live := true, locked := false, fld := true }], next := g.next + 1 })
+  (g.next, { g with vs := g.vs ++ [{ id := g.next, ty := t, isMut := m, live := true, locked := false, fld := true }], next := g.next + 1 })
 
 def ind (d : Nat) : String := String.ofList (List.replicate (4 * (d + 1)) ' ')
 
 /-- after an `if`: a variable holds its value only if it does after both
 arms; borrowed if either borrowed it; the arms' own variables are gone -/
 def merge (before a b : GS) : GS :=
-  { vs := before.vs.map fun v =>
+  { before with
+    vs := before.vs.map fun v =>
       let va := (a.vs.find? (·.id == v.id)).getD v
       let vb := (b.vs.find? (·.id == v.id)).getD v
       { v with live := va.live && vb.live, locked := va.locked || vb.locked, fld := va.fld && vb.fld },
@@ -102,7 +108,7 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let ws := g.vs.filter fun v => v.live && v.fld && v.ty == .w
   let mutWs := ws.filter fun v => v.isMut && !v.locked
   let os := g.vs.filter fun v => v.live && v.ty == .o
-  let c ← rand 20
+  let c ← rand 24
   match c with
   | 0 =>
     let e ← intE g 1
@@ -220,6 +226,39 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
       [s!"{ind d}}", s!"{ind d}S({name r}) \{"] ++ lb ++ [s!"{ind d}}", s!"{ind d}}"]
     let gb := setV gb y.id fun v => { v with locked := y.locked }
     pure (some (.mat y.id r a b, lines), merge g ga gb)
+  | 19 | 20 | 21 | 22 =>
+    -- a call of one of the program's functions; what it moves in is not
+    -- lent to it too, so the own arguments are taken first
+    if g.fns.isEmpty then pure (none, g) else
+    let k ← rand g.fns.length
+    let (ps, res) := g.fns.getD k ([], .int)
+    let mut g1 := g
+    let mut own : List (Nat × Nat) := []
+    let mut ok := true
+    for i in [0:ps.length] do
+      let p := ps.getD i (.int, .rd)
+      if p.2 == .own then
+        let cs := g1.vs.filter fun v => v.live && !v.locked && !v.outer && v.ty == p.1 && v.fld
+        if cs.isEmpty then ok := false
+        else
+          let y ← pick cs
+          own := (i, y.id) :: own
+          g1 := setV g1 y.id fun v => { v with live := false }
+    let mut args : List Arg := []
+    let ints := g1.vs.filter fun v => v.live && v.ty == .int
+    for i in [0:ps.length] do
+      let p := ps.getD i (.int, .rd)
+      match own.lookup i with
+      | some y => args := args ++ [.own y]
+      | none =>
+        if p.1 == .int then
+          args := args ++ [← if ints.isEmpty || (← rand 2) == 0 then pure (.lit (← rand 10)) else do pure (.int (← pick ints).id)]
+        else if (readable g1).isEmpty then ok := false
+        else args := args ++ [.rd (← pick (readable g1)).id]
+    if !ok then pure (none, g) else
+    let (x, g2) := newV g1 res (res == .sl)
+    let m := if res == .sl then "mut " else ""
+    pure (some (.call x res k args, [s!"{ind d}let {m}{name x} = g{k}({", ".intercalate (args.map showArg)})"]), g2)
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
@@ -308,20 +347,47 @@ func mk(n i64) []i64 {
 
 def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own)]
 
-/-- a program: its Core function, its Honk source -/
-def genProgram (size : Nat) : Gen (Fn × String) := do
-  let g0 : GS := { vs := [
-    { id := 0, ty := .sl, isMut := false, live := true, locked := true, fld := true }, -- read: never moved
-    { id := 1, ty := .sl, isMut := false, live := true, locked := false, fld := true },
-    { id := 2, ty := .w, isMut := false, live := true, locked := false, fld := true },
-    { id := 3, ty := .int, isMut := false, live := true, locked := false, fld := true },
-    { id := 4, ty := .o, isMut := false, live := true, locked := false, fld := true }], next := 5 }
-  let (body, lines, g) ← genSts g0 0 size []
-  let e ← intE g 1
-  let body := body ++ [.ret e]
-  let src := header ++ "\nfunc f(_a []i64, _b own []i64, _w own W, _k i64, _o own O) i64 {\n" ++
-    "\n".intercalate (lines ++ [s!"    return {showEx e}"]) ++
-    "\n}\n\nfunc main() {\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5})))\n}\n"
-  pure ({ params := params, res := .int, body := body }, src)
+def showTy : Ty → String
+  | .int => "i64"
+  | .sl => "[]i64"
+  | .w => "W"
+  | .o => "O"
+  | .ref => "&[]i64"
+
+/-- a function of the program: its body made of random statements -/
+def genFn (fname : String) (fns : List (List (Ty × Mode) × Ty)) (ps : List (Ty × Mode)) (res : Ty) (size : Nat) :
+    Gen (Fn × String) := do
+  -- a read parameter is never moved
+  let vs := ((List.range ps.length).zip ps).map fun (i, p) =>
+    ({ id := i, ty := p.1, isMut := false, live := true, locked := p.2 != .own && p.1 != .int, fld := true } : V)
+  let (body, lines, g) ← genSts { vs := vs, next := ps.length, fns := fns } 0 size []
+  let owned := g.vs.filter fun v => v.live && !v.locked && v.ty == .sl
+  let e ← if res == .int then intE g 1
+    else if owned.isEmpty || (← rand 3) == 0 then do pure (.mk (← intE g 1))
+    else do pure (.var (← pick owned).id)
+  let sig := ", ".intercalate (((List.range ps.length).zip ps).map fun (i, p) =>
+    s!"{name i} {if p.2 == .own then "own " else ""}{showTy p.1}")
+  let src := s!"\nfunc {fname}({sig}) {showTy res} \{\n" ++ "\n".intercalate (lines ++ [s!"    return {showEx e}"]) ++ "\n}\n"
+  pure ({ params := ps, res := res, body := body ++ [.ret e] }, src)
+
+/-- a program: its functions g0, g1.. (which may call each other and
+themselves) and f, the last, with its Honk source -/
+def genProgram (size : Nat) : Gen (List Fn × String) := do
+  let mut fns : List (List (Ty × Mode) × Ty) := []
+  for _ in [0:← rand 3] do
+    let mut ps : List (Ty × Mode) := []
+    for _ in [0:1 + (← rand 4)] do
+      ps := ps ++ [params.getD (← rand params.length) (.int, .rd)]
+    fns := fns ++ [(ps, if (← rand 2) == 0 then .int else .sl)]
+  let mut fs : List Fn := []
+  let mut src := header
+  for i in [0:fns.length] do
+    let (ps, res) := fns.getD i ([], .int)
+    let (f, s) ← genFn s!"g{i}" fns ps res (size / 2 + 1)
+    fs := fs ++ [f]
+    src := src ++ s
+  let (f, s) ← genFn "f" fns params .int size
+  pure (fs ++ [f], src ++ s ++
+    "\nfunc main() {\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5})))\n}\n")
 
 end Honk.CoreGen

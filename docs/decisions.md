@@ -2060,6 +2060,28 @@ value sent or spawned.
   again with the same statement. A new planted fault
   (HONK_VERIFY_MUTATE=payload: a payload's borrow left out) is found by
   transdiff.
+- A5.4, calls of the program's functions (done, 2026-12-25): Core's
+  semantics runs over a list of functions (`exec fs fuel`), and
+  `let x = g(args)` runs g's body on the caller's heap, with read, own and
+  i64 arguments, an i64 or a `[]i64` result; recursion is allowed. The
+  theorem is now about programs: `translate_sound` takes a list of
+  well-formed functions, each accepted by checkFn on its own, and says no
+  function faults, its calls of the others and of itself included, by
+  induction on the fuel left (`calls_ok`, `CallsOk`). What a callee may do
+  to its caller is a fact of Core alone (CoreFrame.lean, `execs_frame`): a
+  cell no variable of its first state owns stays as live as it was and is
+  given to no result; the heap never shrinks (`execs_len`). `sim_args`
+  follows the machine through an argument list (what was moved in stays a
+  temporary, what was lent stays held through its frame entry), the end of
+  the call with no fault makes the arguments ones the callee's theorem
+  takes (`args_ok`), and `sim_call` carries the caller's relation over the
+  callee's heap. A return's value has the function's type and a live cell
+  (`RetOk`). `take` of a borrow is now a fault in Core (it is not the
+  callee's to free). A body that ends with no return, or jumps out of no
+  loop, counts as `stop`: the compiler refuses both before verify.hk runs.
+  CoreGen writes up to two more functions a program, which may call each
+  other; transdiff compares every function. A new planted fault
+  (HONK_VERIFY_MUTATE=argown) is found.
 
 ## Local borrows
 

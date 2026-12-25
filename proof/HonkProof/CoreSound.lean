@@ -40,10 +40,28 @@ def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .mkN => some .o
   | .mkS x => if sc.lookup x == some .sl then some .o else none
 
-/-- a statement list is well formed in scope `sc` (`ro`: the read
-parameters, never assigned; nor are borrows); declarations extend the
-scope for the statements after them, not past their block -/
-def wfSts (ro : List Nat) (sc : List (Nat × Ty)) : List St → Bool
+/-- what a function's body is checked in: its read parameters (never
+assigned; nor are borrows), its result, the program's functions -/
+structure Cx where
+  ro : List Nat
+  res : Ty
+  fs : List Fn
+
+/-- an argument fits a parameter -/
+def argOk (sc : List (Nat × Ty)) : Arg → Ty × Mode → Bool
+  | .rd x, p => p.1 == .sl && p.2 == .rd && ((sc.lookup x).map Ty.sliceLike).getD false
+  | .own x, p => p.2 == .own && (p.1 == .sl || p.1 == .w || p.1 == .o) && sc.lookup x == some p.1
+  | .lit _, p => p.1 == .int
+  | .int x, p => p.1 == .int && sc.lookup x == some .int
+
+def argsOk (sc : List (Nat × Ty)) : List Arg → List (Ty × Mode) → Bool
+  | [], [] => true
+  | a :: as, p :: ps => argOk sc a p && argsOk sc as ps
+  | _, _ => false
+
+/-- a statement list is well formed in scope `sc`; declarations extend
+the scope for the statements after them, not past their block -/
+def wfSts (ro : Cx) (sc : List (Nat × Ty)) : List St → Bool
   | [] => true
   | st :: rest =>
     match st with
@@ -51,19 +69,23 @@ def wfSts (ro : List Nat) (sc : List (Nat × Ty)) : List St → Bool
     | .letB x y fld =>
       (if fld then sc.lookup y == some .w else ((sc.lookup y).map Ty.sliceLike).getD false) &&
         (sc.lookup x).isNone && wfSts ro ((x, .ref) :: sc) rest
-    | .set x e => (sc.lookup x).isSome && sc.lookup x != some .ref && !ro.contains x && tyEx sc e == sc.lookup x && wfSts ro sc rest
-    | .setF x e => sc.lookup x == some .w && !ro.contains x && tyEx sc e == some .sl && wfSts ro sc rest
+    | .set x e => (sc.lookup x).isSome && sc.lookup x != some .ref && !ro.ro.contains x && tyEx sc e == sc.lookup x && wfSts ro sc rest
+    | .setF x e => sc.lookup x == some .w && !ro.ro.contains x && tyEx sc e == some .sl && wfSts ro sc rest
     | .letPick r ok x =>
       sc.lookup x == some .w && r != ok && (sc.lookup r).isNone && (sc.lookup ok).isNone &&
         wfSts ro ((ok, .int) :: (r, .ref) :: sc) rest
     | .tupPick y ok x =>
-      sc.lookup x == some .w && sc.lookup y == some .sl && sc.lookup ok == some .int && !ro.contains y &&
-        !ro.contains ok && wfSts ro sc rest
+      sc.lookup x == some .w && sc.lookup y == some .sl && sc.lookup ok == some .int && !ro.ro.contains y &&
+        !ro.ro.contains ok && wfSts ro sc rest
     | .expr e => (tyEx sc e).isSome && wfSts ro sc rest
     | .ite c a b => tyEx sc c == some .int && wfSts ro sc a && wfSts ro sc b && wfSts ro sc rest
-    | .ret e => (tyEx sc e).isSome && wfSts ro sc rest
+    | .ret e => tyEx sc e == some ro.res && wfSts ro sc rest
     | .loop _ c body => tyEx sc c == some .int && wfSts ro sc body && wfSts ro sc rest
     | .brk _ | .cont _ => wfSts ro sc rest
+    | .call x t g args =>
+      (match ro.fs[g]? with
+       | some f => f.res == t && (t == .int || t == .sl) && argsOk sc args f.params
+       | none => false) && (sc.lookup x).isNone && wfSts ro ((x, t) :: sc) rest
     | .mat x r a b =>
       sc.lookup x == some .o && (sc.lookup r).isNone && wfSts ro sc a && wfSts ro ((r, .ref) :: sc) b && wfSts ro sc rest
 
@@ -71,21 +93,26 @@ def wfSts (ro : List Nat) (sc : List (Nat × Ty)) : List St → Bool
 symbols by id) -/
 def declIds (f : Fn) : List Nat := (infos f).map (·.1)
 
-def wf (f : Fn) : Bool :=
+/-- a function of the program fs is well formed -/
+def wf (fs : List Fn) (f : Fn) : Bool :=
   decide (declIds f).Nodup &&
     -- a read or mut parameter is a slice or an i64 (the fragment's W parameters are own)
     f.params.all (fun p => p.2 == .own || p.1 == .sl || p.1 == .int) &&
-    wfSts (((List.range f.params.length).zip f.params).filterMap fun (i, p) => if p.2 == .own then none else some i)
+    wfSts ⟨((List.range f.params.length).zip f.params).filterMap fun (i, p) => if p.2 == .own then none else some i, f.res, fs⟩
       ((List.range f.params.length).zip (f.params.map (·.1))) f.body
 
 -- a use before the declaration, a borrow taken, a read parameter
 -- assigned: not well formed; a checked form is
-#guard wf ⟨[(.sl, .own)], .int, [.expr (.len 1), .let_ 1 .sl false (.mk (.lit 1))]⟩ == false
-#guard wf ⟨[(.w, .own)], .int, [.let_ 1 .ref false (.inner 0), .let_ 2 .ref false (.var 1)]⟩ == false
-#guard wf ⟨[(.sl, .rd)], .int, [.set 0 (.mk (.lit 1))]⟩ == false
-#guard wf ⟨[(.w, .rd)], .int, []⟩ == false
-#guard wf ⟨[(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd)], .int, [.ret (.var 3)]⟩ == true
-#guard wf ⟨[(.w, .own)], .int, [.let_ 1 .ref false (.inner 0), .ret (.len 1)]⟩ == true
+#guard wf [] ⟨[(.sl, .own)], .int, [.expr (.len 1), .let_ 1 .sl false (.mk (.lit 1))]⟩ == false
+#guard wf [] ⟨[(.w, .own)], .int, [.let_ 1 .ref false (.inner 0), .let_ 2 .ref false (.var 1)]⟩ == false
+#guard wf [] ⟨[(.sl, .rd)], .int, [.set 0 (.mk (.lit 1))]⟩ == false
+#guard wf [] ⟨[(.w, .rd)], .int, []⟩ == false
+#guard wf [] ⟨[(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd)], .int, [.ret (.var 3)]⟩ == true
+#guard wf [] ⟨[(.w, .own)], .int, [.let_ 1 .ref false (.inner 0), .ret (.len 1)]⟩ == true
+-- an argument of the wrong type, a result of the wrong type
+#guard wf [⟨[(.sl, .own)], .int, []⟩] ⟨[(.w, .own)], .int, [.call 1 .int 0 [.own 0], .ret (.var 1)]⟩ == false
+#guard wf [⟨[(.w, .own)], .int, []⟩] ⟨[(.w, .own)], .int, [.call 1 .int 0 [.own 0], .ret (.var 1)]⟩ == true
+#guard wf [] ⟨[(.sl, .own)], .int, [.ret (.var 0)]⟩ == false
 /-! ## The machine, run by run -/
 
 section Machine

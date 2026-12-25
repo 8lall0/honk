@@ -35,6 +35,7 @@ def declsOf : List St → List (Nat × VInfo)
       | .letPick r ok _ => [(r, ⟨.ref, 'r'⟩), (ok, ⟨.int, 'c'⟩)]
       | .ite _ a b => declsOf a ++ declsOf b
       | .loop _ _ body => declsOf body
+      | .call x t _ _ => [(x, ⟨t, kindOf t⟩)]
       | .mat _ r a b => declsOf a ++ (r, ⟨.ref, 'r'⟩) :: declsOf b
       | _ => []
     here ++ declsOf rest
@@ -82,6 +83,17 @@ def ex (vs : List (Nat × VInfo)) : Ex → List Ev
 def pickCall (vs : List (Nat × VInfo)) (x : Nat) : Ev :=
   .call "pick" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""
 
+/-- the events of argument number i -/
+def argEv (vs : List (Nat × VInfo)) (i : Nat) : Arg → List Ev
+  | .rd x => [.use (symOf vs x) [] "", .arg false (symOf vs x) [] (toString i) false ""]
+  | .own x => [.argown (symOf vs x) [] "", .move (symOf vs x) [] true ""]
+  | .lit _ => []
+  | .int x => [.use (symOf vs x) [] ""]
+
+def argEvs (vs : List (Nat × VInfo)) (i : Nat) : List Arg → List Ev
+  | [] => []
+  | a :: as => argEv vs i a ++ argEvs vs (i + 1) as
+
 mutual
 def sts (vs : List (Nat × VInfo)) : List St → List Ev
   | [] => []
@@ -110,6 +122,7 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
   | .loop lab c body => [.block [.loop lab true (ex vs c) (sts vs body) [] ""]]
   | .brk l => [.brk l ""]
   | .cont l => [.cont l ""]
+  | .call x _ g args => [.call s!"g{g}" (argEvs vs 0 args) "", .let_ (symOf vs x) ""]
   | .mat x r a b =>
     -- one if per arm, each in a block; the last one's else is never taken: a return
     [.block [.block [.use (symOf vs x) [] "", .ite [.block (sts vs a)]

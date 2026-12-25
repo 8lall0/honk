@@ -190,8 +190,12 @@ The whole-program composition (each call running its callee) is argued in proof/
   compares verify.hk with it on random programs (scripts/transdiff.py);
   the Lean translation of the fragment is proven sound
   (`translate_sound`, CoreSim.lean), but verify.hk itself is only
-  compared with it, and the forms outside the fragment (calls
-  of user functions, closures, maps, generics) are to come.
+  compared with it, and the forms outside the fragment
+  (strings and other structs, closures, maps, generics) are to come. In
+  the fragment a program's own functions take read, own and i64 arguments
+  that are plain variables or literals and give an i64 or a `[]i64`: mut
+  arguments (they need the callee's write set), nested calls and borrowed
+  results of such functions are not covered yet.
 - An exhaustive `is` chain without an else that assigns a moved variable
   in every branch still leaves it "may have been moved": the ownership
   check joins the branches with a path on which none matched. Written as
