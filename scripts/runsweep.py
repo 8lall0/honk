@@ -114,8 +114,6 @@ def case(i, kind, home, name, how, ch):
         return None
     if kind == 'closure' and name in ('call', 'holder'):
         return None  # &func is a borrowing iterator, not a borrow of a function value
-    if kind == 'box' and how == 'passed' and name in ('call', 'holder', 'getmut'):
-        return None  # a &*W is not a *W
     if ch == 'control' and how in ('mut', 'refmut', 'passed'):
         return None  # refused by its form: the code could change its owner
     change = changes.get(ch, '')

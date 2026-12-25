@@ -490,6 +490,10 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
     if pt.Mode == syntax.ModeRead && c.derefArg(a.X, t0, pt.T) {
         return pt.T
     }
+    if pt.Mode == syntax.ModeRead && pt.T >= 0 && c.ts.kind(pt.T) == KPointer && c.ts.kind(t0) == KBorrow && c.ts.elem(t0) == pt.T {
+        c.info.DerefArgs.set(exprId(a.X), true) // a &*T read as a *T: the box it points at
+        return pt.T
+    }
     // an own parameter moves its argument: the call site need not say
     // so (own x is accepted); the ownership pass tracks the move
     return c.valueOfType(a.X, t0, pt.T, fmt.Sprintf("argument %v to %v", i + 1, fname))

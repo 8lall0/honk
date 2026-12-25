@@ -284,7 +284,7 @@ def copied(key):
     return BINDS[bi][3] and (TYPES[ty][3] or bi in ('kept', 'getclone', 'any', 'lit', 'chan'))
 
 
-REAL = {n: t for n, t in TYPES.items() if n != 'boxed'}  # a &T is no T argument when T is a box (limits.md)
+REAL = dict(TYPES)
 if generic:
     TYPES = {'g': ('T', 'mk(%s)', 'show(~)', False)}
     for b in ('view', 'viewcall', 'any'):

@@ -991,7 +991,7 @@ func (s mut Store) Find(id i64) (&mut Task, bool) {
 
 #### Borrow values
 
-`&T` and `&mut T` are also types of their own for locals, parameters and slice or array elements: a `[]&Task` collects borrows of tasks instead of copies. A borrow value is a small copy type; fields and methods go through it as through a `*T`, and it can be passed where a `T` (or, for `&mut T`, a `mut T`) is expected. Where a `&T` is expected, a variable, field or element of type `T` is borrowed: there is no `&x` expression.
+`&T` and `&mut T` are also types of their own for locals, parameters and slice or array elements: a `[]&Task` collects borrows of tasks instead of copies. A borrow value is a small copy type; fields and methods go through it as through a `*T`, and it can be passed where a `T` (or, for `&mut T`, a `mut T`) is expected; when `T` is itself a box, only where it is read. Where a `&T` is expected, a variable, field or element of type `T` is borrowed: there is no `&x` expression.
 
 ```
 let mut open []&Task

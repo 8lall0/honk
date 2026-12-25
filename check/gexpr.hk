@@ -1898,6 +1898,10 @@ func (g mut Gen) ifaceArg(p load.Program, x syntax.Expr, noAlias bool) string {
 // readArg evaluates a by-value read argument; a *T passed as a T is read
 // through its box.
 func (g mut Gen) readArg(p load.Program, x syntax.Expr, t i64) string {
+    if g.c.info.DerefArgs.has(exprId(x)) && g.c.ts.kind(t) == KPointer {
+        let addr, _ = g.subjectAs(p, x, t) // a &*T: the box's own slot
+        return g.derefBox(addr, g.c.ts.elem(t), exprPos(x))
+    }
     if !g.c.info.DerefArgs.has(exprId(x)) && g.c.ts.kind(t) == KPointer {
         // a box passed to read: a never-used one gets its box now, in the
         // argument's place (or temporary), so that a read through the

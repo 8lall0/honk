@@ -1,0 +1,46 @@
+// A &*T read where a *T is: a generic function passing its &T on as a T.
+module main
+
+import "fmt"
+
+struct W {
+    n  i64
+    xs []i64
+}
+
+struct S {
+    a *W
+    b *W
+}
+
+struct R {
+    k &*W
+}
+
+func read(w *W) i64 {
+    return w.n + len(w.xs)
+}
+
+func first(w *W, _ i64) &W {
+    return w
+}
+
+func both[T any](x &T, show func(T) string) string {
+    return show(x) + show(x)
+}
+
+func str(w *W) string {
+    return fmt.Sprint(w.n, len(w.xs))
+}
+
+func main() {
+    let s = S{ a: new(W{ n: 1, xs: []i64{1, 2} }) }
+    let x &*W = s.a
+    let zero &*W = s.b // never used: reads as the zero value
+    let h = R{ k: s.a }
+    let rs = []&*W{s.a, s.b}
+    fmt.Println(read(x), read(h.k), read(zero), read(rs[0]))
+    fmt.Println(first(x, 0).n, first(h.k, 0).xs)
+    fmt.Println(both[*W](s.a, str), both[*W](s.b, str))
+    fmt.Println(s.a.n, s.b.n)
+}

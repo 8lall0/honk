@@ -2216,9 +2216,14 @@ value sent or spawned.
 - Generic code swept (done, 2026-12-25): livesweep.py -generic writes its
   cases over a type parameter, in generic functions over generic structs
   and enums, and runs each accepted one with a string, a small struct, a
-  slice and a struct owning one: 2316 cases, none wrong (each instance
+  slice, a struct owning one and a box: 2316 cases, none wrong (each instance
   goes through both checkers as ordinary code does). On the compiler
   before these sweeps it reports 298 faults in the 692 cases of a field.
+- A `&*T` is taken where a `*T` is read (2026-12-25, user's call), as any
+  other `&T` where a `T` is: a generic function passing its `&T` on as a
+  `T` compiled for every type but a box. The box is lent, not copied
+  (DerefArgs, `readArg`); own and mut parameters still refuse it.
+  examples/borrowed_box; the sweeps cover it.
 
 ## Local borrows
 
