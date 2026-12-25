@@ -2037,6 +2037,14 @@ value sent or spawned.
   also assign and grow outer variables, and move one when the next
   statement assigns it again (an outer variable is otherwise never moved
   in a loop: own.hk refuses it on the second turn).
+- A5.2, labels (done, 2026-12-25): Core's loops carry a label (`-`: none),
+  `break l` and `continue l` leave inner loops for the one named (a loop
+  catches `-` and its own label, and passes any other on, its block's
+  variables dropped); the machine's `RunLoop` already had labels, so only
+  the simulation changed: a loop's outcome may be a jump to an outer label
+  (`LoopOut`, through `RunLoop.out`), which `JPost` carries on.
+  `translate_sound` proven again with the same statement; CoreGen labels a
+  loop when a jump in its body names it.
 
 ## Local borrows
 

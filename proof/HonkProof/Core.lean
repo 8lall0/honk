@@ -73,10 +73,11 @@ inductive St where
   | expr (e : Ex)
   | ite (c : Ex) (a b : List St)
   | ret (e : Ex)
-  /-- `for c > 0 { body }`, the body a block each turn -/
-  | loop (c : Ex) (body : List St)
-  | brk
-  | cont
+  /-- `lab: for c > 0 { body }` (`-`: no label), the body a block each turn -/
+  | loop (lab : String) (c : Ex) (body : List St)
+  /-- leave, or go on with, the innermost loop (`-`) or the labelled one -/
+  | brk (l : String)
+  | cont (l : String)
   deriving Repr, Inhabited
 
 structure Fn where
@@ -111,8 +112,8 @@ inductive Out where
   /-- out of fuel: not a fault -/
   | stop
   /-- a break or a continue leaving its blocks for the loop -/
-  | brk (s : St8)
-  | cont (s : St8)
+  | brk (l : String) (s : St8)
+  | cont (l : String) (s : St8)
   deriving Inhabited
 
 def St8.cell (s : St8) (c : Nat) : Option (List Int) := (s.heap.getD c none)
@@ -332,13 +333,13 @@ def exec (fuel : Nat) (s : St8) : St → Out
           match s2.endScope with
           | some s3 => .ok s3
           | none => .fault
-        | .brk s2 =>
+        | .brk l s2 =>
           match s2.endScope with
-          | some s3 => .brk s3
+          | some s3 => .brk l s3
           | none => .fault
-        | .cont s2 =>
+        | .cont l s2 =>
           match s2.endScope with
-          | some s3 => .cont s3
+          | some s3 => .cont l s3
           | none => .fault
         | o => o
     | some _ => .fault
@@ -350,9 +351,9 @@ def exec (fuel : Nat) (s : St8) : St → Out
       | some s2 => .ret v s2
       | none => .fault
     | none => .fault
-  | .brk => .brk s
-  | .cont => .cont s
-  | .loop c body =>
+  | .brk l => .brk l s
+  | .cont l => .cont l s
+  | .loop lab c body =>
     match fuel with
     | 0 => .stop
     | n + 1 =>
@@ -362,15 +363,15 @@ def exec (fuel : Nat) (s : St8) : St → Out
           match execs n { s1 with scopes := [] :: s1.scopes } body with
           | .ok s2 =>
             match s2.endScope with
-            | some s3 => exec n s3 (.loop c body)
+            | some s3 => exec n s3 (.loop lab c body)
             | none => .fault
-          | .cont s2 =>
+          | .cont l s2 =>
             match s2.endScope with
-            | some s3 => exec n s3 (.loop c body)
+            | some s3 => if l = "-" ∨ l = lab then exec n s3 (.loop lab c body) else .cont l s3
             | none => .fault
-          | .brk s2 =>
+          | .brk l s2 =>
             match s2.endScope with
-            | some s3 => .ok s3
+            | some s3 => if l = "-" ∨ l = lab then .ok s3 else .brk l s3
             | none => .fault
           | o => o
         else .ok s1

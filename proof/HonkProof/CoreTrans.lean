@@ -34,7 +34,7 @@ def declsOf : List St → List (Nat × VInfo)
       | .letB x _ _ => [(x, ⟨.ref, 'r'⟩)]
       | .letPick r ok _ => [(r, ⟨.ref, 'r'⟩), (ok, ⟨.int, 'c'⟩)]
       | .ite _ a b => declsOf a ++ declsOf b
-      | .loop _ body => declsOf body
+      | .loop _ _ body => declsOf body
       | _ => []
     here ++ declsOf rest
 
@@ -101,9 +101,9 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
   | .ite c a b =>
     [.block (ex vs c ++ [.ite [.block (sts vs a)] (if b.isEmpty then [] else [.block (sts vs b)]) ""])]
   | .ret e => ex vs e ++ [.ret ""]
-  | .loop c body => [.block [.loop "-" true (ex vs c) (sts vs body) [] ""]]
-  | .brk => [.brk "-" ""]
-  | .cont => [.cont "-" ""]
+  | .loop lab c body => [.block [.loop lab true (ex vs c) (sts vs body) [] ""]]
+  | .brk l => [.brk l ""]
+  | .cont l => [.cont l ""]
 end
 
 /-- the translation: the function verify.hk would write for f -/

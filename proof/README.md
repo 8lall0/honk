@@ -849,4 +849,5 @@ path by fuel (`RunLoop`: the condition block, then exit or the body
 block, then again), so it needs no loop invariant: NF already covers
 every turn. A jump carries the state at the jump (`JPost`) through ifs
 and statement lists; the condition's borrows end with its block
-(`endBlock`).
+(`endBlock`). Loops may be labelled: a jump to another loop's label is
+the loop's own outcome (`LoopOut`), passed on to the loop it names.

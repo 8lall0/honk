@@ -60,8 +60,8 @@ def wfSts (ro : List Nat) (sc : List (Nat × Ty)) : List St → Bool
     | .expr e => (tyEx sc e).isSome && wfSts ro sc rest
     | .ite c a b => tyEx sc c == some .int && wfSts ro sc a && wfSts ro sc b && wfSts ro sc rest
     | .ret e => (tyEx sc e).isSome && wfSts ro sc rest
-    | .loop c body => tyEx sc c == some .int && wfSts ro sc body && wfSts ro sc rest
-    | .brk | .cont => wfSts ro sc rest
+    | .loop _ c body => tyEx sc c == some .int && wfSts ro sc body && wfSts ro sc rest
+    | .brk _ | .cont _ => wfSts ro sc rest
 
 /-- every declared variable's id is distinct (the translation names
 symbols by id) -/

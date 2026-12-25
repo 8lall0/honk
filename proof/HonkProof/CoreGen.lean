@@ -86,8 +86,15 @@ def merge (before a b : GS) : GS :=
       { v with live := va.live && vb.live, locked := va.locked || vb.locked, fld := va.fld && vb.fld },
     next := max a.next b.next }
 
+/-- a statement leaves for, or goes on with, the loop labelled l -/
+partial def jumpsTo (l : String) : St → Bool
+  | .brk m | .cont m => m == l
+  | .loop _ _ b => b.any (jumpsTo l)
+  | .ite _ a b => a.any (jumpsTo l) || b.any (jumpsTo l)
+  | _ => false
+
 mutual
-partial def genSt (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (Option (St × List String) × GS) := do
+partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Option (St × List String) × GS) := do
   let movable := g.vs.filter fun v => v.live && !v.locked && !v.outer && v.ty == .sl
   let mutSl := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .sl
   let ws := g.vs.filter fun v => v.live && v.fld && v.ty == .w
@@ -172,8 +179,8 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (Option 
   | 13 =>
     if d ≥ 2 || size < 3 then pure (none, g) else
     let c ← intE g 1
-    let (a, la, ga) ← genSts g (d + 1) (size / 2) inLoop
-    let (b, lb, gb) ← genSts { g with next := ga.next } (d + 1) (size / 2) inLoop
+    let (a, la, ga) ← genSts g (d + 1) (size / 2) labs
+    let (b, lb, gb) ← genSts { g with next := ga.next } (d + 1) (size / 2) labs
     let lines := [s!"{ind d}if {showEx c} > 0 \{"] ++ la ++
       (if b.isEmpty then [] else [s!"{ind d}} else \{"] ++ lb) ++ [s!"{ind d}}"]
     pure (some (.ite c a b, lines), merge g ga gb)
@@ -183,12 +190,16 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (Option 
     -- starts with what the first one had
     if d ≥ 2 || size < 3 then pure (none, g) else
     let c ← intE g 1
-    let g0 := { g with vs := g.vs.map fun v => { v with outer := true } }
-    let (body, lb, gl) ← genSts g0 (d + 1) (size / 2) true
-    let lines := [s!"{ind d}for {showEx c} > 0 \{"] ++ lb ++ [s!"{ind d}}"]
-    pure (some (.loop c body, lines), { merge g g gl with next := gl.next })
+    let g0 : GS := { g with vs := g.vs.map fun v => { v with outer := true } }
+    let lab := s!"l{g.next}"
+    let (body, lb, gl) ← genSts { g0 with next := g.next + 1 } (d + 1) (size / 2) (lab :: labs)
+    -- Honk refuses an unused label
+    let used := body.any (jumpsTo lab)
+    let pre := if used then lab ++ ": " else ""
+    let lines := [s!"{ind d}{pre}for {showEx c} > 0 \{"] ++ lb ++ [s!"{ind d}}"]
+    pure (some (.loop (if used then lab else "-") c body, lines), { merge g g gl with next := gl.next })
 
-partial def genSts (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (List St × List String × GS) := do
+partial def genSts (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (List St × List String × GS) := do
   let mut g := g
   let mut ss : List St := []
   let mut ls : List String := []
@@ -206,18 +217,21 @@ partial def genSts (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (List S
       else
         ss := ss ++ [.let_ y .int false (.take (.fld x.id)), .setF x.id (.mk e)]
         ls := ls ++ [s!"{ind d}let {name y} = take({name x.id}.s)", s!"{ind d}{name x.id}.s = mk({showEx e})"]
-    let (r, g') ← genSt g d size inLoop
+    let (r, g') ← genSt g d size labs
     g := g'
     match r with
     | some (st, l) =>
       ss := ss ++ [st]
       ls := ls ++ l
     | none => pure ()
-  -- in a loop, a list may end with a break or a continue (last: nothing after it)
-  if inLoop then
-    match ← rand 6 with
-    | 0 => ss := ss ++ [.brk]; ls := ls ++ [s!"{ind d}break"]
-    | 1 => ss := ss ++ [.cont]; ls := ls ++ [s!"{ind d}continue"]
+  -- in a loop, a list may end with a break or a continue (last: nothing
+  -- after it), of the innermost loop or of a labelled one around it
+  if !labs.isEmpty then
+    let l ← if (← rand 2) == 0 then pure "-" else pick labs
+    let t := if l == "-" then "" else " " ++ l
+    match ← rand 5 with
+    | 0 => ss := ss ++ [.brk l]; ls := ls ++ [s!"{ind d}break{t}"]
+    | 1 => ss := ss ++ [.cont l]; ls := ls ++ [s!"{ind d}continue{t}"]
     | _ => pure ()
   pure (ss, ls, g)
 end
@@ -260,7 +274,7 @@ def genProgram (size : Nat) : Gen (Fn × String) := do
     { id := 1, ty := .sl, isMut := false, live := true, locked := false, fld := true },
     { id := 2, ty := .w, isMut := false, live := true, locked := false, fld := true },
     { id := 3, ty := .int, isMut := false, live := true, locked := false, fld := true }], next := 4 }
-  let (body, lines, g) ← genSts g0 0 size false
+  let (body, lines, g) ← genSts g0 0 size []
   let e ← intE g 1
   let body := body ++ [.ret e]
   let src := header ++ "\nfunc f(_a []i64, _b own []i64, _w own W, _k i64) i64 {\n" ++
