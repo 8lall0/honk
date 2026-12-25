@@ -143,6 +143,9 @@ func (g mut Gen) thunk(t i64, fd i64, mname string, sig i64, pos syntax.Pos) str
 // value going into an interface is boxed.
 func (g mut Gen) moveTo(p load.Program, e syntax.Expr, to i64) (string, i64) {
     let v, t = g.move(p, e)
+    if (g.c.ts.kind(to) == KBorrow || g.c.ts.kind(t) == KBorrow) && strings.HasPrefix(v, "%") {
+        g.emit("; lent " + v) // a &T kept as one: gvalidate's owned origins let it by
+    }
     if t != to && to > 0 && (g.c.ts.isDefinedComposite(t) || g.c.ts.isDefinedComposite(to)) && !g.c.ts.isIface(to) {
         return v, to // a defined slice, array or map and its underlying type: one representation
     }

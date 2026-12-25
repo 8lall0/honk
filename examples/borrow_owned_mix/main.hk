@@ -1,0 +1,121 @@
+// Values that hold borrows beside what they own: each is dropped (its own
+// parts freed), the lent parts are not. The backend marks the lent values,
+// and the validator must let these by while judging the rest.
+module main
+
+import "fmt"
+
+struct Item {
+    name string
+    n    i64
+}
+
+struct Ref {
+    it   &Item
+    note string
+}
+
+struct View {
+    s    &string
+    tags []string
+}
+
+struct Many {
+    its  []&Item
+    note string
+}
+
+struct Outer {
+    r    Ref
+    note string
+}
+
+enum Pick {
+    None
+    One(&Item, string)
+    Two(Ref)
+}
+
+func first(xs []Item, tag string) string {
+    let mut r = Ref{ it: xs[0], note: tag + "!" }
+    let a = r.it.name + r.note
+    r = Ref{ it: xs[1], note: tag + "?" }
+    return a + r.it.name + r.note
+}
+
+func all(xs []Item, tag string) i64 {
+    let mut rs []Ref
+    for i in 0..len(xs) {
+        append(mut rs, Ref{ it: xs[i], note: tag + str(i) })
+    }
+    rs[0] = Ref{ it: xs[1], note: tag + "z" }
+    let mut n = 0
+    for r in rs {
+        n += r.it.n + len(r.note)
+    }
+    return n
+}
+
+func views(xs []string) i64 {
+    let mut v = View{ s: xs[0], tags: []string{"a" + xs[0]} }
+    let mut vs []View
+    append(mut vs, View{ s: xs[1], tags: []string{"b" + xs[1], "c"} })
+    let n = len(v.s) + len(v.tags)
+    v = View{ s: xs[1], tags: []string{xs[0] + "d"} }
+    return n + len(v.s) + len(vs[0].tags) + len(vs)
+}
+
+func many(xs []Item) string {
+    let mut its []&Item
+    for x in xs {
+        append(mut its, x)
+    }
+    let m = Many{ its: its, note: "m" + xs[0].name }
+    let mut s = clone(m.note)
+    for x in m.its {
+        s = s + x.name
+    }
+    return s
+}
+
+func outer(xs []Item) string {
+    let mut o = Outer{ r: Ref{ it: xs[0], note: "in" + xs[0].name }, note: "out" + xs[0].name }
+    o.r = Ref{ it: xs[1], note: "in" + xs[1].name }
+    return o.r.it.name + o.r.note + o.note
+}
+
+func pick(xs []Item, k i64) string {
+    let mut p = Pick.None
+    if k == 1 {
+        p = One(xs[0], "one" + xs[0].name)
+    } else if k == 2 {
+        p = Two(Ref{ it: xs[1], note: "two" + xs[1].name })
+    }
+    if p is One(it, s) {
+        return it.name + s
+    } else if p is Two(r) {
+        return r.it.name + r.note
+    } else {
+        return "none"
+    }
+}
+
+func byName(xs []Item) i64 {
+    let mut m map[string]Ref
+    for x in xs {
+        m.set(clone(x.name), Ref{ it: x, note: "k" + x.name })
+    }
+    m.set("a", Ref{ it: xs[1], note: "again" + xs[1].name })
+    let mut n = 0
+    for _, r in m {
+        n += r.it.n + len(r.note)
+    }
+    return n
+}
+
+func main() {
+    let xs = []Item{Item{ name: "a", n: 1 }, Item{ name: "b", n: 2 }}
+    let ss = []string{"one", "three"}
+    fmt.Println(first(xs, "t"), all(xs, "k"), views(ss))
+    fmt.Println(many(xs), outer(xs), pick(xs, 0), pick(xs, 1), pick(xs, 2), byName(xs))
+}

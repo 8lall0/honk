@@ -183,9 +183,9 @@ The whole-program composition (each call running its callee) is argued in proof/
   (GenDrops.lean), one slot at a time; which instructions are drops, moves
   and shells is trusted. The rules for owned origins, hand-offs and borrowed
   results are Honk code, not proven; owned origins trust
-  the result of a call through a function value, and judge the places a
-  function drops or hands to a thread, not a store into fresh memory (an
-  element of a new buffer).
+  the result of a call through a function value and Gen's word that a value
+  is a &T ("; lent"), and judge the places a function drops, hands to a
+  thread or grows a container by, not the elements of a new buffer.
 
 ## The verifier's input (verify.hk)
 

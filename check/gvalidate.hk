@@ -57,6 +57,7 @@ struct vFn {
     err     string
     from    []string         // borrows: the sources' names
     callees map[string][]i64 // borrows: each marked function's source parameter indices
+    lent    map[string]bool  // the values of type &T ("; lent"): borrows kept as borrows, that no drop frees
     byref   map[string]bool  // owned origins: the parameters that borrow the caller's places ("; byref")
     stores  map[string][]i64 // owned origins: the stores into each address, by instruction
 }
@@ -326,6 +327,9 @@ func vParse(name string, body []string) vFn {
             k0++
         }
         let mut t = clone(line[k0:len(line)])
+        if strings.HasPrefix(t, "; lent ") {
+            v.lent.set(strings.Fields(clone(t[len("; lent "):len(t)]))[0], true)
+        }
         if strings.HasPrefix(t, ";") {
             continue
         }
@@ -1604,6 +1608,14 @@ func (v vFn) reaches(a i64, b i64, l i64) bool {
     return false
 }
 
+// newMemory reports whether address a lies in the element a container just
+// grew by (append, a map's set). A new buffer is not judged: it may be a
+// list of borrows for one call (a concatenation's parts, fmt's arguments).
+func (v vFn) newMemory(a string) bool {
+    let d = v.defOf(v.gepBase(a))
+    return strings.HasPrefix(d, "call ptr @honk_slice_push(") || strings.HasPrefix(d, "call ptr @honk_map_insert(")
+}
+
 // owners judges what is stored in a place that is not a slot (a field, an
 // element, a caller's place) whose old value this function drops, as an
 // assignment does: the place owns what it holds, so it must not be a borrow.
@@ -1621,14 +1633,15 @@ func (v vFn) owners(bres map[string][]i64) []string {
     }
     for i in 0..len(v.ins) {
         let t = v.ins[i].text
-        if len(owned) == 0 || !strings.HasPrefix(t, "store ") {
+        if !strings.HasPrefix(t, "store ") {
             continue
         }
         let at = strings.LastIndex(t, ", ptr ")
-        if !owned.has(clone(t[at + len(", ptr "):len(t)])) {
+        let a = clone(t[at + len(", ptr "):len(t)])
+        let vt, val = vTyped(clone(t[len("store "):at]))
+        if !owned.has(a) && !(strings.Contains(vt, "%") && v.newMemory(a)) {
             continue
         }
-        let _, val = vTyped(clone(t[len("store "):at]))
         let why = v.borrowedOrigin(val, bres, i)
         if why != "" {
             append(mut errs, sp("an owned place set to a borrow (%s): %s", why, vShow(v.ins[i])))
@@ -1915,6 +1928,9 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
         return ""
     }
     seen.set(clone(key), true)
+    if pos < 0 && v.lent.has(x) {
+        return ""
+    }
     if pos < 0 && v.byref.has(x) {
         return "parameter " + x + ", a borrow of the caller's place"
     }

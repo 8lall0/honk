@@ -2152,6 +2152,19 @@ value sent or spawned.
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
   bad_loop_unsigned.
+- A6, lent values marked, grown elements judged (2026-12-25): the entry
+  below (a8ca80d) made the validator refuse correct programs: a struct with
+  a &T beside a string, kept in a variable or assigned, holds a borrow and
+  is dropped (its string freed, the borrow not). Its gate missed it: no
+  example had one. Gen now writes "; lent %v" for each value of type &T it
+  moves (moveTo), and borrowedAt lets that value by, not what is beside it.
+  With that, what append and a map's set store in the element they grew is
+  judged too (`newMemory`): 127 shallow copies planted there in the
+  compiler's IR, 51 caught before, 127 after. A new buffer's elements are
+  not: fmt's arguments and a concatenation's parts are borrows there, freed
+  without their contents, and the IR does not tell them apart.
+  examples/borrow_owned_mix; tests/validate/bad_owner_push, bad_owner_lent,
+  ok_owner_lent.
 - A6, owned origins refuse what they do not know (2026-12-25): a value
   stored in a dropped slot passed when its origin was an instruction
   borrowedAt had no case for, a struct stored whole around a borrow, or a
