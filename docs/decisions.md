@@ -2143,6 +2143,16 @@ value sent or spawned.
   closure there changes nothing. verify.hk now completes the change list
   from the events of the closure's body (`vlitChanges`); in live code, all
   examples and the compiler, that adds nothing to own.hk's.
+- A5.10, generics (done, 2026-12-25): Honk compiles a generic function once
+  per type, and verify.hk writes the IR of each instance, and of the
+  function over an unknown T (a value that is only moved), so an instance
+  is a function like any other and `translate_sound` covers it with no new
+  rule. What was missing were the calls: a function of the program may now
+  give back a value of any type but a borrow (`RetOk`: whole, its cells
+  apart and live, and none of the caller's) and take strings as own
+  arguments. transdiff writes generic functions over T, each run at two of
+  the eight types, that call each other, and compares every instance. New
+  planted fault: HONK_VERIFY_MUTATE=instance (only the unknown T judged).
 - A5.9, strings (done, 2026-12-25): `str(n)`, copies, `len`, `x + y` and
   assignment join the core fragment. In Core each string value has a handle
   of its own, so a copy makes one and ownership stays unique;

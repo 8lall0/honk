@@ -48,6 +48,9 @@ func (c mut Checker) VerifyIR(p load.Program) []string {
             c.vemit(fmt.Sprintf("extern %v", fd.Id))
             continue
         }
+        if !c.instInfo[k].Archetype && os.Getenv("HONK_VERIFY_MUTATE") == "instance" {
+            continue // debug: a generic function judged over its T only (verify.sh)
+        }
         c.fn = fd.Id
         c.vfunc(p, fd)
     }

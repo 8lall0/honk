@@ -895,3 +895,7 @@ says the lock survived the argument and the slice is still there
 A5.9 adds strings: Core gives each value its own handle (`sim_cpy`,
 `sim_slen`, `sim_cat`), and CoreCount.lean proves a counted text the same
 thing (its count is the number of live handles on it).
+
+A5.10: generic functions are judged instance by instance, so they need no
+rule of their own; calls now give back a value of any type but a borrow
+(`RetOk`, `TmpOk.of`) and take strings (`cpy_stp`).

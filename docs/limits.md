@@ -191,11 +191,11 @@ The whole-program composition (each call running its callee) is argued in proof/
   the Lean translation of the fragment is proven sound
   (`translate_sound`, CoreSim.lean), but verify.hk itself is only
   compared with it, and the forms outside the fragment
-  (structs of other shapes than one or two slices, generics) are to come, as are other maps than `map[i64][]i64` and its
+  (structs of other shapes than one or two slices) are to come, as are other maps than `map[i64][]i64` and its
   `has`, `get`, `getMut`, `entry` and `keys` (no borrow into a map). In
   the fragment a program's own functions take read, mut, own and i64
-  arguments that are plain variables or literals and give an i64 or a
-  `[]i64`: nested calls and borrowed results of such functions, and a mut
+  arguments that are plain variables or literals and give a value of any
+  type but a borrow: nested calls and borrowed results of such functions, and a mut
   parameter moved out or assigned whole, are not covered yet. A closure
   is a literal passed to a function that runs it once (`ap`), its body one
   expression that reads its captures and grows them: it moves nothing and
@@ -204,14 +204,19 @@ The whole-program composition (each call running its callee) is argued in proof/
   in the function itself, one that changes or gives away what it owns, and
   one held in a field or lent `mut` are not covered, so of the rule that
   refuses `s.f(mut s)` only the part about moves is proven.
-  Strings are locals and own parameters of the outermost function: not
-  passed to a function (read or own), indexed, sliced, viewed (`&string`),
+  Strings are locals and own parameters: not passed to a read parameter,
+  indexed, sliced, viewed (`&string`),
   constant, held in a struct, slice or map, nor bound as a borrow by a `let`
   that is never changed. That Core's handles are the runtime's counts is by
   two theorems side by side (`translate_sound`, `Count.step_ok`), not one
   about the runtime's code. transdiff takes from verify.hk whether a copy
   is a last-use move: a move hidden in the IR is seen only if it was that
   local's only one (never for a parameter).
+  A generic function in the fragment only moves, assigns and passes on its
+  T values and branches: no constraints and their methods, no generic
+  struct or enum, no `match type`, no borrow of a T. That each instance is
+  checked is compared (transdiff), not proven; which instance a call names
+  is not compared (they share a name).
 - checkClosures (VerifyLink.lean) is not proven: it compares the lists of
   a closure's lines with its body's events. That an own closure's captures
   are moved in (`capmove`) is taken from verify.hk's word (`#own`).

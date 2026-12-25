@@ -198,7 +198,7 @@ tail -2 "$W/matrix.out"
 # A5: verify.hk against the Lean translation of the core fragment
 python3 scripts/transdiff.py "$HONK" 300 "$(date +%j)" 10 > "$W/trans.out" || { fail=1; cat "$W/trans.out"; }
 tail -1 "$W/trans.out"
-for m in srcs payload argown writes field maprecv cap callee lastuse; do
+for m in srcs payload argown writes field maprecv cap callee lastuse instance; do
     if TMPDIR=$W HONK_VERIFY_MUTATE=$m python3 scripts/transdiff.py "$HONK" 200 1 12 > /dev/null 2>&1; then
         echo "verify: transdiff missed a planted fault in verify.hk ($m)"; fail=1
     fi

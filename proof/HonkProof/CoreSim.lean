@@ -2565,9 +2565,34 @@ def JPost (kd : Nat → Char) (sc : List (Nat × Ty)) (s : St8) (m : Own) (evs :
     (∀ x t, sc.lookup x = some t → sc'.lookup x = some t) ∧ s'.scopes.tail = s.scopes.tail ∧
     ∀ y : Nat, (s.slot y).isSome = true → lockOf m'.locks y = lockOf m.locks y
 
-/-- a result a caller may take: of the function's type, its cell live -/
+/-- a result a caller may take: of the function's type, whole, its cells
+apart and live -/
 def RetOk (t : Ty) (v : Val) (s : St8) : Prop :=
-  (t = .int → ∃ n, v = .i n) ∧ (t = .sl → ∃ c, v = .sl c ∧ s.live c = true)
+  t ≠ .ref → valOk (kindOf t) t v = true ∧ (∀ q, ¬ hole v q) ∧ v.owned.Nodup ∧ ∀ c ∈ v.owned, s.live c = true
+
+/-- a whole value of temporaries is a temporary value -/
+theorem TmpOk.of {s m t v} (ht : t ≠ .ref) (hv : valOk (kindOf t) t v = true) (hh : ∀ q, ¬ hole v q) (hn : v.owned.Nodup)
+    (hf : ∀ c ∈ v.owned, Fresh s m c) : TmpOk s m t v := by
+  cases t <;> cases v <;> simp [valOk, kindOf] at hv
+  · exact ⟨_, rfl⟩
+  · exact ⟨_, rfl, hf _ (by simp [Val.owned])⟩
+  · rename_i oc
+    cases oc with
+    | none => exact absurd rfl (hh fldS)
+    | some c => exact ⟨c, rfl, hf c (by simp [Val.owned])⟩
+  · exact absurd rfl ht
+  · rename_i oc; exact ⟨oc, rfl, fun c hc => hf c (by subst hc; simp [Val.owned])⟩
+  · rename_i a b
+    have full : ∀ sec, pick2 sec a b ≠ none := fun sec e => hh (fldP sec) ⟨sec, rfl, e⟩
+    have fa := full false; have fb := full true
+    simp only [pick2, if_true, if_false, Bool.false_eq_true] at fa fb
+    obtain ⟨a, rfl⟩ := Option.ne_none_iff_exists'.mp fa
+    obtain ⟨b, rfl⟩ := Option.ne_none_iff_exists'.mp fb
+    simp [Val.owned] at hn
+    exact ⟨a, b, rfl, hn, hf a (by simp [Val.owned]), hf b (by simp [Val.owned])⟩
+  · exact ⟨_, rfl, hn, hf⟩
+  · exact ⟨_, rfl, hf _ (by simp [Val.owned])⟩
+  · exact ⟨_, rfl, hf _ (by simp [Val.owned])⟩
 
 /-- Core's outcome is no fault, a normal end or a jump is simulated, a
 result is one a caller may take -/
@@ -3012,11 +3037,11 @@ theorem sim_ret {vs kd ro sc} (hw : Wf vs kd sc) {e : Ex} (hte : tyEx sc e = som
   obtain ⟨s2, he⟩ := endAll_live s1.scopes.length s1 ⟨fun y v c _ hy hc => rel1.live y v c hy hc,
     fun a b va vb c ha hb hca hcb => rel1.uniq a b va vb c ha hb hca hcb, rel1.nodup⟩ hS1.2.1
   simp only [exec, ev, he]
-  refine ⟨fun e' => ?_, fun e' => ?_⟩
-  · rw [e'] at tmp; exact tmp
-  · rw [e'] at tmp
-    obtain ⟨c, rfl, hc⟩ := tmp
-    exact ⟨c, rfl, (endAll_frame _ (foreign_of hS1 hc.2.1 hc.2.2.1) he).2.trans hc.1⟩
+  intro _
+  obtain ⟨f1, f2, f3, _, f5⟩ := tmp.facts
+  refine ⟨f5 _ (fun e' => by rw [e']; rfl), f1, f2, fun c hc => ?_⟩
+  have hf := f3 c hc
+  exact (endAll_frame _ (foreign_of hS1 hf.2.1 hf.2.2.1) he).2.trans hf.1
 
 theorem free_setSlot (s : St8) (x : Nat) (nv : Option Val) (c : Nat) :
     (s.setSlot x nv).free c = (s.free c).map (·.setSlot x nv) := by
@@ -4033,6 +4058,39 @@ theorem var_step {vs kd sc x t s m k} (h : ExOut vs kd sc (.var x) t s m k) : �
     · rw [(mo z).1 e] at b; cases b
   · unfold Own.frame at he ⊢; rw [cl]; exact he
 
+/-- a string's copy or move leaves what was passed before it good -/
+theorem cpy_stp {s s1 : St8} {m m1 : Own} {x : Nat} {mv : Bool} {v : Val} (ev : eval s (.cpy x mv) = some (v, s1))
+    (pr : Pres s s1 m1) (kl : KeepL s s1 m m1) (mo : Mono m m1) (cl : m1.calls = m.calls) : Stp s s1 m m1 := by
+  have hs : s1 = s.setSlot x none ∨ ∃ xs, s1 = (s.alloc xs).2 := by
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at ev
+    obtain ⟨w, _, ev⟩ := ev
+    split at ev
+    · simp only [Option.bind_eq_some_iff] at ev
+      obtain ⟨xs, _, ev⟩ := ev
+      split at ev <;> cases ev
+      · exact Or.inl rfl
+      · exact Or.inr ⟨xs, rfl⟩
+    · cases ev
+  have slot : ∀ z w, s1.slot z = some (some w) → s.slot z = some (some w) := fun z w hz => by
+    rcases hs with rfl | ⟨xs, rfl⟩
+    · rw [slot_setSlot] at hz; split at hz
+      · rename_i e; cases hs : s.slot x <;> simp [hs] at hz
+      · exact hz
+    · exact hz
+  refine ⟨kl, pr, mo, fun c hf => ⟨?_, ?_, fun z w hz => hf.2.2.1 z w (slot z w hz), fun z hz => ?_⟩, fun e he => ?_⟩
+  · rcases hs with rfl | ⟨xs, rfl⟩
+    · exact hf.1
+    · simp only [St8.live, cell_alloc_old s xs hf.2.1]; exact hf.1
+  · rcases hs with rfl | ⟨xs, rfl⟩
+    · exact hf.2.1
+    · have := hf.2.1; simp [St8.alloc]; omega
+  · obtain ⟨a, b⟩ := hf.2.2.2 z (slot z _ hz)
+    refine ⟨by rw [(mo z).2.2]; exact a, ?_⟩
+    cases e : m1.own z
+    · rfl
+    · rw [(mo z).1 e] at b; cases b
+  · unfold Own.frame at he ⊢; rw [cl]; exact he
+
 theorem frame_same {m m1 : Own} (h : m1.calls = m.calls) : m1.frame = m.frame := by unfold Own.frame; rw [h]
 
 /-- cell c, at y's place q, lent to a call: mk is m with what the argument
@@ -4113,6 +4171,14 @@ theorem sim_arg {vs kd sc} (hw : Wf vs kd sc) {a : Arg} {p : Ty × Mode} {i : Na
     obtain ⟨v, s1, m1, ev, run, rel, ⟨n, rfl⟩, nf, hsc, hke, st, cl⟩ := var_step (sim_var_int hw hx s m rest h hnf)
     exact ⟨.i n, s1, m1, ev, run, rel, nf, st, by unfold FrameOk; rw [frame_same cl]; exact hfo, by rw [cl],
       by rw [cl]; exact hcn, hsc, hke, by simp [valOk], by simp [hole, Val.owned], by simp [Val.owned], fun c hc => by cases hc⟩
+  | str x mv =>
+    simp only [argOk, Bool.and_eq_true, beq_iff_eq] at hok
+    obtain ⟨⟨rfl, rfl⟩, hx⟩ := hok
+    obtain ⟨v, s1, m1, ev, run, rel, tmp, nf, hsc, hke, pr, kl, mo, cl⟩ := sim_cpy hw (mv := mv) hx s m rest h hnf
+    obtain ⟨f1, f2, f3, f4, f5⟩ := tmp.facts
+    exact ⟨v, s1, m1, ev, run, rel, nf, cpy_stp ev pr kl mo cl, by unfold FrameOk; rw [frame_same cl]; exact hfo, by rw [cl],
+      by rw [cl]; exact hcn, hsc, hke, f5 _ (fun e => by cases e), ⟨f1, f2⟩, f3,
+      fun c e => absurd e ((f4 (by decide)).1 c)⟩
   | own x =>
     simp only [argOk, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hok
     obtain ⟨⟨rfl, ht⟩, hx⟩ := hok
@@ -4340,7 +4406,7 @@ theorem Rel.heapTo {kd sc s m} (h : Rel kd sc s m) {hp : List (Option (List Int)
 /-- `let x = g(args)` -/
 theorem sim_call {vs kd} {ro : Cx} {sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {x g : Nat} {t : Ty} {args : List Arg} {f : Fn}
     (fuel : Nat) (hcs : ∀ n, n < fuel → CallsOk ro.fs n) (hdecl : (x, (⟨t, kindOf t⟩ : VInfo)) ∈ vs)
-    (hf : ro.fs[g]? = some f) (hres : f.res = t) (ht : t = .int ∨ t = .sl) (hargs : argsOk sc args f.params = true)
+    (hf : ro.fs[g]? = some f) (hres : f.res = t) (tref : t ≠ .ref) (hargs : argsOk sc args f.params = true)
     (hfresh : (sc.lookup x).isNone = true)
     (s : St8) (m : Own) (k : List Ev) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
     (hnf : NF m (stm vs (.call x t g args) ++ k)) :
@@ -4400,17 +4466,16 @@ theorem sim_call {vs kd} {ro : Cx} {sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)
         have := hfrm c ⟨rel_bound rel2 hk, hk⟩
         rw [hex] at this
         rw [hlv, this.1.2, hle]; exact hc)
-      have tref : t ≠ .ref := by rcases ht with rfl | rfl <;> decide
       have tmp : TmpOk { s1 with heap := s2.heap } m2 t v := by
-        rcases ht with rfl | rfl
-        · exact hrv.1 rfl
-        · obtain ⟨c, rfl, hc⟩ := hrv.2 rfl
+        obtain ⟨h1, h2, h3, h4⟩ := hrv tref
+        refine TmpOk.of tref h1 h2 h3 fun c hcv => ?_
+        · have hc : s2.live c = true := h4 c hcv
           -- a cell of the caller's is no result of the callee
           have hnot : ¬ ∃ y w, s1.slot y = some (some w) ∧ (c ∈ w.owned ∨ (w = .ref c ∧ lockOf m2.locks y = none)) := fun hk => by
             have := hfrm c ⟨rel_bound rel2 hk, hk⟩
             rw [hex] at this
-            exact this.2 (by simp [Val.owned])
-          refine ⟨c, rfl, hc, ?_, fun y w hy ho => hnot ⟨y, w, hy, Or.inl ho⟩, fun z hz => ?_⟩
+            exact this.2 hcv
+          refine ⟨hc, ?_, fun y w hy ho => hnot ⟨y, w, hy, Or.inl ho⟩, fun z hz => ?_⟩
           · show c < s2.heap.length
             rcases Nat.lt_or_ge c s2.heap.length with h' | h'
             · exact h'
@@ -4975,7 +5040,7 @@ theorem sim_exec {vs kd ro} (hnd : (vs.map (·.1)).Nodup) (fuel : Nat) (hcs : �
     | none => rw [hf] at hg; cases hg
     | some f =>
       rw [hf] at hg
-      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hg
+      simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at hg
       exact sim_call hw hnd fuel hcs (hd _ (by simp [declsOf])) hf hg.1.1.1 hg.1.1.2 hg.1.2 hfr s m k h hS hro hnf
   | mset x n y =>
     simp only [wfSts, Bool.and_true, Bool.and_eq_true, beq_iff_eq] at hwf
@@ -5228,7 +5293,7 @@ theorem simple_args (vs : List (Nat × VInfo)) : ∀ (args : List Arg) (i : Nat)
   | [], _ => rfl
   | a :: as, i => by
     rw [argEvs, simpleL_append, simple_args vs as (i + 1)]
-    cases a <;> rfl
+    cases a <;> first | rfl | (rename_i mv; cases mv <;> rfl)
 
 theorem simple_sts (vs : List (Nat × VInfo)) : ∀ body : List St, simpleL (sts vs body) = true
   | [] => rfl

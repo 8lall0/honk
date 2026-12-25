@@ -103,6 +103,7 @@ def argEv (vs : List (Nat × VInfo)) (i : Nat) : Arg → List Ev
   | .rd x => [.use (symOf vs x) [] "", .arg false (symOf vs x) [] (toString i) false ""]
   | .mt x w => [.use (symOf vs x) [] "", .argw (symOf vs x) [] (toString i) false (if w then [[]] else []) ""]
   | .own x => [.argown (symOf vs x) [] "", .move (symOf vs x) [] true ""]
+  | .str x mv => ex vs (.cpy x mv)
   | .lit _ => []
   | .int x => [.use (symOf vs x) [] ""]
 

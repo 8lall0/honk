@@ -293,7 +293,7 @@ theorem argVals_frame {c : Nat} : ∀ (as : List Arg) {s s' : St8} {vs : List Va
         simp only [argVal, Option.bind_eq_bind, Option.bind_eq_some_iff] at h1
         obtain ⟨_, _, _, _, h1⟩ := h1; cases h1
         exact ⟨⟨h, rfl⟩, by simp [Val.owned]⟩
-      | own x => exact eval_frame _ h h1
+      | own x | str x _ => exact eval_frame _ h h1
       | int x => exact eval_frame _ h h1
       | lit n => cases h1; exact ⟨⟨h, rfl⟩, by simp [Val.owned]⟩
     obtain ⟨f2, hv⟩ := argVals_frame as f1.1.1 h2
@@ -831,7 +831,7 @@ theorem argVals_len : ∀ (as : List Arg) {s s' : St8} {vs : List Val}, argVals 
     | rd x | mt x _ =>
       simp only [argVal, Option.bind_eq_bind, Option.bind_eq_some_iff] at h1
       obtain ⟨_, _, _, _, h1⟩ := h1; cases h1; exact Nat.le_refl _
-    | own x | int x => exact eval_len _ h1
+    | own x | int x | str x _ => exact eval_len _ h1
     | lit n => cases h1; exact Nat.le_refl _
 
 theorem endScope_len {s s' : St8} (he : s.endScope = some s') : s.heap.length ≤ s'.heap.length := by

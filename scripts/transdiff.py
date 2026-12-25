@@ -7,7 +7,7 @@ fragment (proof/HonkProof/Core.lean: i64, []i64, map[i64][]i64, a struct P of tw
 struct W with one []i64 field; let, let mut, local borrows, assignment, field assignment,
 calls with read, mut and own arguments, a borrowed result and a
 (&[]i64, bool) one bound by let, if/else, loops, match, calls of the
-program's own functions, closures passed to a call, kept closures made, called, moved and replaced, strings made, copied and joined, return), printed as Honk, each
+program's own functions, closures passed to a call, kept closures made, called, moved and replaced, strings made, copied and joined, generic functions at two types each, return), printed as Honk, each
 with the IR the Lean translation gives it (CoreTrans.lean). Each is run
 through `honk check -verify-ir` and each function's IR (check/verify.hk's)
 compared with Lean's, normalised: positions dropped, symbols renumbered
@@ -19,7 +19,7 @@ the callees' names.
               ownership error): counted, not compared
 Exit status 1 on any difference. HONK_VERIFY_MUTATE is passed through
 (verify.sh plants a fault in verify.hk that must be found)."""
-import difflib, os, re, shutil, subprocess, sys, tempfile
+import difflib, itertools, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HONK = os.path.abspath(sys.argv[1])
@@ -58,6 +58,44 @@ def norm(lines):
             return ids[k] + ('s' if k in strs else m.group(2))
         res.append(SYM.sub(sub, l))
     return res
+
+
+def blocks(lines, alias):
+    """each function's lines, by its name in the source"""
+    res = {}
+    for l in lines:
+        p = l.split()
+        if p[0] in ('fn', 'call') and p[1] in alias:
+            l = f'{p[0]} {alias[p[1]]}'
+        if p[0] == 'fn':
+            cur = []
+            res.setdefault(l[3:], []).append(cur)
+        cur.append(l)
+    return res
+
+
+def pair(want, got, alias):
+    """the two IRs in one order. A generic function's instances share its
+    name: they are matched in whichever order agrees, if one does"""
+    w, g = blocks(want, alias), blocks(got, {})
+    ws, gs = [], []
+    for name in sorted(set(w) | set(g)):
+        a, bs = w.get(name, []), g.get(name, [])
+        # one more over each calling generic's own T: the same lines again
+        for b in list(bs):
+            if len(bs) > len(a) and bs.count(b) > 1:
+                bs.remove(b)
+        best = None
+        for perm in itertools.permutations(bs):
+            y = sum(perm, [])
+            x = take_strings(sum(a, []), y)
+            if best is None or x == y:
+                best = (x, y)
+            if x == y:
+                break
+        ws += best[0]
+        gs += best[1]
+    return ws, gs
 
 
 def take_strings(want, got):
@@ -130,7 +168,7 @@ def one(i):
     if r.returncode != 0 or not os.path.exists(x):
         return ('refused', i, (r.stdout + r.stderr).strip().splitlines()[:1])
     got = norm(honk_fns(x))
-    want = take_strings(norm(ir), got)
+    want, got = pair(norm(ir), got, dict(re.findall(r'^// alias (\w+) (\w+)$', src, re.M)))
     if got != want:
         return ('differs', i, list(difflib.unified_diff(want, got, 'lean', 'verify.hk', lineterm='', n=2)))
     shutil.rmtree(d)  # 2000 programs are 1.4 GB

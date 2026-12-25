@@ -101,6 +101,8 @@ inductive Arg where
   | mt (x : Nat) (w : Bool)
   /-- a variable moved in (an own parameter) -/
   | own (x : Nat)
+  /-- a string for an own parameter: copied, or moved at its last use (mv) -/
+  | str (x : Nat) (mv : Bool)
   | lit (n : Int)
   | int (x : Nat)
   deriving Repr, Inhabited
@@ -420,6 +422,7 @@ def argVal (s : St8) : Arg → Option (Val × St8)
     let c ← (← s.read x).cellOf
     some (.ref c, s)
   | .own x | .int x => eval s (.var x)
+  | .str x mv => eval s (.cpy x mv)
   | .lit n => some (.i n, s)
 
 def argVals (s : St8) : List Arg → Option (List Val × St8)

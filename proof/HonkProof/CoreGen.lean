@@ -37,6 +37,8 @@ structure GS where
   next : Nat
   /-- the program's functions: parameters and result -/
   fns : List (List (Ty × Mode) × Ty) := []
+  /-- each one's number in the source: a generic function's instances share it -/
+  nm : List Nat := []
   deriving Inhabited
 
 def name (x : Nat) : String := s!"_v{x}"
@@ -66,7 +68,7 @@ partial def showEx : Ex → String
   | .cat x y => s!"{name x} + {name y}"
 
 def showArg : Arg → String
-  | .rd x | .own x | .int x => name x
+  | .rd x | .own x | .int x | .str x _ => name x
   | .mt x _ => s!"mut {name x}"
   | .lit n => toString n
 
@@ -253,6 +255,7 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     if g.fns.isEmpty then pure (none, g) else
     let k ← rand g.fns.length
     let (ps, res) := g.fns.getD k ([], .int)
+    if ps.isEmpty then pure (none, g) else -- a generic function over an unknown T
     let mut g1 := g
     let mut own : List (Nat × Nat) := []
     let mut ok := true
@@ -264,7 +267,7 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
         else
           let y ← pick cs
           own := (i, y.id) :: own
-          g1 := setV g1 y.id fun v => { v with live := false }
+          if p.1 != .str && p.1 != .int then g1 := setV g1 y.id fun v => { v with live := false }
     -- nor is what it lends to be changed lent twice
     let mut muts : List (Nat × Nat) := []
     let mut g2 := g1
@@ -281,7 +284,7 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     for i in [0:ps.length] do
       let p := ps.getD i (.int, .rd)
       match own.lookup i, muts.lookup i with
-      | some y, _ => args := args ++ [.own y]
+      | some y, _ => args := args ++ [if p.1 == .str then .str y true else if p.1 == .int then .int y else .own y]
       | _, some y => args := args ++ [.mt y false] -- its write set: annot
       | _, _ =>
         if p.1 == .int then
@@ -289,9 +292,9 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
         else if (readable g2).isEmpty then ok := false
         else args := args ++ [.rd (← pick (readable g2)).id]
     if !ok then pure (none, g) else
-    let (x, g3) := newV g1 res (res == .sl)
-    let m := if res == .sl then "mut " else ""
-    pure (some (.call x res k args, [s!"{ind d}let {m}{name x} = g{k}({", ".intercalate (args.map showArg)})"]), g3)
+    let (x, g3) := newV g1 res (res != .int)
+    let m := if res != .int then "mut " else ""
+    pure (some (.call x res k args, [s!"{ind d}let {m}{name x} = g{g.nm.getD k k}({", ".intercalate (args.map showArg)})"]), g3)
   | 23 =>
     if movable.length < 2 then pure (none, g) else
     let y ← pick movable
@@ -554,7 +557,7 @@ func keep(xs own []i64) func(i64) i64 {
 }
 "
 
-def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own), (.p, .own), (.m, .own), (.fn, .own)]
+def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own), (.p, .own), (.m, .own), (.fn, .own), (.str, .own)]
 
 def showTy : Ty → String
   | .int => "i64"
@@ -581,12 +584,12 @@ partial def annot (fs : List Fn) (body : List St) : List St := body.map fun
   | st => st
 
 /-- a function of the program: its body made of random statements -/
-def genFn (fname : String) (fns : List (List (Ty × Mode) × Ty)) (ps : List (Ty × Mode)) (res : Ty) (size : Nat) :
-    Gen (Fn × String) := do
+def genFn (fname : String) (fns : List (List (Ty × Mode) × Ty)) (ps : List (Ty × Mode)) (res : Ty) (size : Nat)
+    (nm : List Nat := []) : Gen (Fn × String) := do
   -- a read parameter is never moved
   let vs := ((List.range ps.length).zip ps).map fun (i, p) =>
     ({ id := i, ty := p.1, isMut := p.2 == .mt, live := true, locked := p.2 == .rd && p.1 != .int, fld := true, par := p.2 == .mt } : V)
-  let (body, lines, g) ← genSts { vs := vs, next := ps.length, fns := fns } 0 size []
+  let (body, lines, g) ← genSts { vs := vs, next := ps.length, fns := fns, nm := nm } 0 size []
   let owned := g.vs.filter fun v => v.live && !v.locked && !v.par && v.ty == .sl
   let e ← if res == .int then intE g 1
     else if owned.isEmpty || (← rand 3) == 0 then do pure (.mk (← intE g 1))
@@ -595,6 +598,95 @@ def genFn (fname : String) (fns : List (List (Ty × Mode) × Ty)) (ps : List (Ty
     s!"{name i} {if p.2 == .own then "own " else if p.2 == .mt then "mut " else ""}{showTy p.1}")
   let src := s!"\nfunc {fname}({sig}) {showTy res} \{\n" ++ "\n".intercalate (lines ++ [s!"    return {showEx e}"]) ++ "\n}\n"
   pure ({ params := ps, res := res, body := body ++ [.ret e] }, src)
+
+/-! ### Generic functions
+
+`func g[T any](x own T, y own T, n i64) T`: written once, over T, and run
+through the compiler at two types. Its instances are functions like any
+other here (Honk compiles each on its own), so `translate_sound` covers
+them. verify.hk writes the function over an unknown T too, a value that is
+only moved: a third instance, at W, that nothing else calls; what the comparison asks is that verify.hk writes each instance's
+own IR. A body moves its T's around (T may be no copy), over its
+parameters 0 and 1; variable 2 is n. -/
+
+/-- the body at type t, its number i of the three -/
+partial def inst (t : Ty) (i : Nat) (body : List St) : List St :=
+  let e : Ex → Ex := fun
+    | .var y => if t == .str && y != 2 then .cpy y true else .var y
+    | e => e
+  body.map fun
+    | .let_ x _ m b => .let_ x t m (e b)
+    | .set x b => .set x (e b)
+    | .ret b => .ret (e b)
+    | .ite c a b => .ite c (inst t i a) (inst t i b)
+    | .call x _ g as => .call x t (g + i) (as.map fun
+      | .own y => if t == .str then .str y true else if t == .int then .int y else .own y
+      | a => a)
+    | st => st
+
+/-- statements over T; calls: the first instances of the generic functions before it -/
+partial def genT (g : GS) (d : Nat) (size : Nat) (calls : List Nat) : Gen (List St × List String × GS) := do
+  let mut g := g
+  let mut ss : List St := []
+  let mut ls : List String := []
+  for _ in [0:size] do
+    let ts := g.vs.filter fun v => v.live && v.ty == .sl
+    let c ← rand 5
+    if ts.isEmpty then pure ()
+    else if c == 0 && d < 2 then
+      let (a, la, ga) ← genT g (d + 1) 2 calls
+      if !a.isEmpty then
+        let (b, lb, gb) ← if (← rand 2) == 0 then pure ([], [], ga) else genT { g with next := ga.next } (d + 1) 2 calls
+        ss := ss ++ [.ite (.var 2) a b]
+        ls := ls ++ [s!"{ind d}if {name 2} > 0 \{"] ++ la ++ (if b.isEmpty then [] else [s!"{ind d}} else \{"] ++ lb) ++ [s!"{ind d}}"]
+        g := merge g ga (if b.isEmpty then { g with next := ga.next } else gb)
+    else if c == 1 && ts.length > 1 && !calls.isEmpty then
+      let y ← pick ts
+      let z ← pick (ts.filter (·.id != y.id))
+      let f ← pick calls
+      let n ← rand 3
+      let (x, g1) := newV g .sl true
+      ss := ss ++ [.call x .sl f [.own y.id, .own z.id, .lit n]]
+      ls := ls ++ [s!"{ind d}let mut {name x} = g{f}({name y.id}, {name z.id}, {n})"]
+      g := setV (setV g1 y.id fun v => { v with live := false }) z.id fun v => { v with live := false }
+    else
+      let y ← pick ts
+      let into := g.vs.filter fun v => v.isMut && v.ty == .sl && v.id != y.id
+      let g1 := setV g y.id fun v => { v with live := false }
+      if into.isEmpty || c == 2 then
+        let (x, g2) := newV g1 .sl true
+        ss := ss ++ [.let_ x .sl true (.var y.id)]
+        ls := ls ++ [s!"{ind d}let mut {name x} = {name y.id}"]
+        g := g2
+      else
+        let x ← pick into
+        ss := ss ++ [.set x.id (.var y.id)]
+        ls := ls ++ [s!"{ind d}{name x.id} = {name y.id}"]
+        g := setV g1 x.id fun v => { v with live := true }
+  pure (ss, ls, g)
+
+/-- a fresh value of type t, in main -/
+def lit : Ty → String
+  | .int => "4"
+  | .sl | .ref => "mk(1)"
+  | .w => "W{ s: mk(1) }"
+  | .o => "S(mk(1))"
+  | .p => "P{ a: mk(1), b: mk(2) }"
+  | .m => "map[i64][]i64{}"
+  | .fn => "keep(mk(1))"
+  | .str => "str(1)"
+
+/-- a generic function, number k: its instances at ts, its source -/
+def genGeneric (k : Nat) (ts : List Ty) (calls : List Nat) : Gen (List Fn × String) := do
+  let v (i : Nat) (t : Ty) : V := { id := i, ty := t, isMut := false, live := true, locked := false, fld := true }
+  let (b, l, g) ← genT { vs := [v 0 .sl, v 1 .sl, v 2 .int], next := 3 } 0 4 calls
+  let left := g.vs.filter fun v => v.live && v.ty == .sl
+  let (b, l, r) ← if left.isEmpty then pure ([], [], 0) else do pure (b, l, (← pick left).id)
+  let fs := ((List.range ts.length).zip ts).map fun (i, t) =>
+    ({ params := [(t, .own), (t, .own), (.int, .rd)], res := t, body := inst t i (b ++ [.ret (.var r)]) } : Fn)
+  let alias := String.join ((List.range ts.length).map fun i => if i == 0 then "" else s!"// alias g{k + i} g{k}\n")
+  pure (fs, s!"\n{alias}func g{k}[T any]({name 0} own T, {name 1} own T, {name 2} i64) T \{\n" ++
+    "\n".intercalate (l ++ [s!"    return {name r}"]) ++ "\n}\n")
 
 /-- a program: its functions g0, g1.. (which may call each other and
 themselves) and f, the last, with its Honk source -/
@@ -607,17 +699,35 @@ def genProgram (size : Nat) : Gen (List Fn × String) := do
     fns := fns ++ [(ps, if (← rand 2) == 0 then .int else .sl)]
   let mut fs : List Fn := []
   let mut src := header
-  for i in [0:fns.length] do
+  -- the generic functions come after them, two instances each, of two types, and one
+  -- over an unknown T
+  let base := fns.length
+  let all := [Ty.int, .sl, .w, .o, .p, .m, .fn, .str]
+  let ta ← pick all
+  let ts := [ta, ← pick (all.filter (· != ta))]
+  let mut gens : List Fn := []
+  let mut uses := ""
+  let mut nm := List.range base
+  for j in [0:← rand 3] do
+    let k := base + 3 * j
+    let (is, s) ← genGeneric k (ts ++ [.w]) ((List.range j).map fun i => base + 3 * i)
+    gens := gens ++ is
+    src := src ++ s
+    nm := nm ++ [k, k, k]
+    for t in ts, i in [0:2] do
+      uses := uses ++ s!"    let _q{k + i} = g{k}({lit t}, {lit t}, 1)\n"
+  fns := fns ++ ((List.range gens.length).zip gens).map fun (i, f) => (if i % 3 == 2 then [] else f.params, f.res)
+  for i in [0:base] do
     let (ps, res) := fns.getD i ([], .int)
-    let (f, s) ← genFn s!"g{i}" fns ps res (size / 2 + 1)
+    let (f, s) ← genFn s!"g{i}" fns ps res (size / 2 + 1) nm
     fs := fs ++ [f]
     src := src ++ s
-  let (f, s) ← genFn "f" fns (params ++ [(.str, .own)]) .int size
+  let (f, s) ← genFn "f" fns params .int size nm
   -- the write sets: the least that agree (none changes, then what follows)
-  let mut all := fs ++ [f]
+  let mut all := fs ++ gens ++ [f]
   for _ in [0:all.length + 1] do
     all := all.map fun h => { h with body := annot all h.body }
   pure (all, src ++ s ++
-    "\nfunc main() {\n    let mut _m map[i64][]i64\n    _m.set(1, []i64{8})\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5}), P{ a: []i64{6}, b: []i64{7} }, _m, keep([]i64{9}), str(5)))\n}\n")
+    "\nfunc main() {\n" ++ uses ++ "    let mut _m map[i64][]i64\n    _m.set(1, []i64{8})\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5}), P{ a: []i64{6}, b: []i64{7} }, _m, keep([]i64{9}), str(5)))\n}\n")
 
 end Honk.CoreGen
