@@ -188,8 +188,10 @@ The whole-program composition (each call running its callee) is argued in proof/
   is still unproven: the proof covers the IR, not the translation. A5
   writes the translation of a core fragment in Lean (CoreTrans.lean) and
   compares verify.hk with it on random programs (scripts/transdiff.py);
-  the proof of that translation (step 4) and the forms outside the
-  fragment (loops, match, closures, maps, generics) are to come.
+  the Lean translation of the fragment is proven sound
+  (`translate_sound`, CoreSim.lean), but verify.hk itself is only
+  compared with it, and the forms outside the fragment (loops, match,
+  closures, maps, generics) are to come.
 - scripts/install-verifier.sh builds honkverify on Linux only (libuv's
   Linux sources, -lrt): on macOS and Windows builds need HONK_VERIFY=0,
   outside the claim, or a lake-built honkverify (HONK_VERIFIER).

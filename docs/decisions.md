@@ -1999,6 +1999,25 @@ value sent or spawned.
   itself (`hkillMv`, the checker's `hvKill false`). checkFn_sound holds
   with the same statement, verdicts unchanged, the three cases pinned as
   examples in VerifySound.lean, seed regenerated.
+- A5, step 4: the translation of the core fragment proven (done,
+  2026-12-25): `Honk.Core.translate_sound` (proof/HonkProof/CoreSim.lean):
+  a well-formed fragment function (`wf`: declared once, in scope, typed,
+  a borrow never taken as a value, read and mut parameters slices never
+  assigned) whose Lean translation `checkFn` accepts never faults on
+  Core's semantics (no use after a move or a free, no double free, no
+  read through a dangling borrow), for any arguments a caller may pass
+  (`ArgsOk`: typed, a W whole, owned cells live and owned once, a
+  borrowed parameter's cell owned by no argument) and at any fuel. The
+  proof is a forward simulation: checkFn_sound says no run of the
+  translation faults on VerifySound's machine (NF); every Core step is
+  matched by machine events under a relation (`Rel`: slots typed, moved
+  slots owned by nothing on the machine, owned cells live and owned
+  once, a borrow the machine counts valid points at a live cell its
+  lock's root holds, temporaries fresh), so Core cannot fault where the
+  machine does not. Only Lean's standard axioms. What it leaves out:
+  verify.hk is still compared with the Lean translation by
+  scripts/transdiff.py, not proven equal to it; the forms outside the
+  fragment (loops, match, closures, maps, generics) are A5.2 and on.
 
 ## Local borrows
 

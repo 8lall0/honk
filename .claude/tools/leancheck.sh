@@ -32,7 +32,7 @@ nosorry() {
 }
 axioms() {
     local f="$LOG/Axioms.lean"
-    printf 'import HonkProof.VerifySimple\nimport HonkProof.VerifyViews\nopen Honk.Verify\n#print axioms checkFn_sound\x27\n#print axioms checkViews_sound\n' > "$f"
+    printf 'import HonkProof.VerifySimple\nimport HonkProof.VerifyViews\nimport HonkProof.CoreSim\nopen Honk.Verify\n#print axioms checkFn_sound\x27\n#print axioms checkViews_sound\n#print axioms Honk.Core.translate_sound\n' > "$f"
     local out
     out=$(lake env lean "$f" 2>&1)
     echo "$out"

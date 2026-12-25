@@ -341,7 +341,7 @@ end
 outer block) -/
 def run (fuel : Nat) (f : Fn) (args : List Val) (heap : List (Option (List Int))) : Out :=
   let s0 : St8 := { heap := heap, env := [], scopes := [[]] }
-  let s1 := (List.range args.length).zip args |>.foldl (fun acc (i, v) => acc.bind i v) s0
+  let s1 := (List.range args.length).zip args |>.foldl (fun acc (iv : Nat × Val) => acc.bind iv.1 iv.2) s0
   match execs fuel s1 f.body with
   | .ok s2 =>
     match s2.endAll s2.scopes.length with

@@ -67,8 +67,8 @@ def declIds (f : Fn) : List Nat := (infos f).map (·.1)
 
 def wf (f : Fn) : Bool :=
   decide (declIds f).Nodup &&
-    -- a read or mut parameter is a slice (the fragment's W parameters are own)
-    f.params.all (fun p => p.2 == .own || p.1 == .sl) &&
+    -- a read or mut parameter is a slice or an i64 (the fragment's W parameters are own)
+    f.params.all (fun p => p.2 == .own || p.1 == .sl || p.1 == .int) &&
     wfSts (((List.range f.params.length).zip f.params).filterMap fun (i, p) => if p.2 == .own then none else some i)
       ((List.range f.params.length).zip (f.params.map (·.1))) f.body
 
@@ -78,6 +78,7 @@ def wf (f : Fn) : Bool :=
 #guard wf ⟨[(.w, .own)], .int, [.let_ 1 .ref false (.inner 0), .let_ 2 .ref false (.var 1)]⟩ == false
 #guard wf ⟨[(.sl, .rd)], .int, [.set 0 (.mk (.lit 1))]⟩ == false
 #guard wf ⟨[(.w, .rd)], .int, []⟩ == false
+#guard wf ⟨[(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd)], .int, [.ret (.var 3)]⟩ == true
 #guard wf ⟨[(.w, .own)], .int, [.let_ 1 .ref false (.inner 0), .ret (.len 1)]⟩ == true
 /-! ## The machine, run by run -/
 

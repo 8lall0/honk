@@ -855,7 +855,7 @@ kinds, types agree with the declarations, kinds with types -/
 structure Wf (vs : List (Nat × VInfo)) (kd : Nat → Char) (sc : List (Nat × Ty)) : Prop where
   sym : ∀ x : Nat, symOf vs x = ⟨x, kd x⟩
   ty : ∀ x t, sc.lookup x = some t → tyOf vs x = t
-  int : ∀ x t, sc.lookup x = some t → (t = .int ↔ kd x = 'c')
+  int : ∀ x t, sc.lookup x = some t → (kd x = 'c' → t = .int) ∧ (t = .int → kd x = 'c' ∨ kd x = 'r')
   ref : ∀ x t, sc.lookup x = some t → t = .ref → kd x = 'r'
   kinds : ∀ x t, sc.lookup x = some t → kd x = 'o' ∨ kd x = 'r' ∨ kd x = 'c'
   wo : ∀ x, sc.lookup x = some .w → kd x = 'o'
@@ -878,9 +878,10 @@ def KeepL (s s' : St8) (m m' : Own) : Prop :=
     ∀ (y : Nat) c, l.root = y → holdsAt s y l.path c → holdsAt s' y l.path c)
 
 /-- inside an expression variables only lose what they own -/
-def Mono (m m' : Own) : Prop := ∀ y : Nat, (m'.own y = true → m.own y = true) ∧ ∀ p ∈ m.fm y, p ∈ m'.fm y
+def Mono (m m' : Own) : Prop := ∀ y : Nat, (m'.own y = true → m.own y = true) ∧ (∀ p ∈ m.fm y, p ∈ m'.fm y) ∧
+  lockOf m'.locks y = lockOf m.locks y
 
-theorem Mono.refl (m : Own) : Mono m m := fun _ => ⟨id, fun _ h => h⟩
+theorem Mono.refl (m : Own) : Mono m m := fun _ => ⟨id, fun _ h => h, rfl⟩
 
 /-- what the simulation of an expression gives -/
 def ExOut (vs : List (Nat × VInfo)) (kd : Nat → Char) (sc : List (Nat × Ty)) (e : Ex) (t : Ty)
@@ -921,37 +922,41 @@ theorem kill_lock {m : Own} {y : Int} {p : Path} (hy : lockOf m.locks y = none) 
   simp [hr, ha]
 
 theorem mono_mvW (m : Own) (x : Int) : Mono m (mvW m x) := fun y => by
-  refine ⟨fun hy => ?_, fun p hp => ?_⟩
+  refine ⟨fun hy => ?_, fun p hp => ?_, by rw [mvW_locks]⟩
   · rw [mvW_own] at hy; split at hy
     · cases hy
     · exact kill_own_mono _ _ _ _ _ hy
   · simpa [mvW, Own.set, Honk.Verify.hkillMv, Honk.Verify.kill_fm] using hp
 
 theorem mono_mvF (m : Own) (x : Int) : Mono m (mvF m x) := fun y => by
-  refine ⟨fun hy => ?_, fun p hp => ?_⟩
+  refine ⟨fun hy => ?_, fun p hp => ?_, by simp [mvF, Own.setF, Honk.Verify.hkillMv, Honk.Verify.kill_locks]⟩
   · simp only [mvF, Own.setF, Honk.Verify.hkillMv] at hy; exact kill_own_mono _ _ _ _ _ hy
   · simp only [mvF, Own.setF, Honk.Verify.hkillMv, Honk.Verify.kill_fm]
     split
     · rename_i e; rw [← e]; exact List.mem_cons_of_mem _ hp
     · exact hp
 
-/-- an int variable read -/
+/-- an int variable read (a copy, or a read parameter) -/
 theorem sim_var_int {vs kd sc} (hw : Wf vs kd sc) {x : Nat} (hx : sc.lookup x = some .int) (s : St8) (m : Own)
     (k : List Ev) (h : Rel kd sc s m) (hnf : NF m (ex vs (.var x) ++ k)) : ExOut vs kd sc (.var x) .int s m k := by
-  have hc : kd x = 'c' := (hw.int x _ hx).mp rfl
-  have hex : ex vs (.var x) = [.use ⟨x, 'c'⟩ [] ""] := by
-    simp only [ex, hw.ty x _ hx, hw.sym x, hc]
+  have hc : kd x ≠ 'o' := by rcases (hw.int x _ hx).2 rfl with e | e <;> rw [e] <;> decide
+  have hex : ex vs (.var x) = [.use ⟨x, kd x⟩ [] ""] := by
+    simp only [ex, hw.ty x _ hx, hw.sym x]
+  rw [hex] at hnf
+  have hst : leafStep m (.use ⟨x, kd x⟩ [] "") = .normal m := by
+    have := nf_leaf (Leaf.use _ _ _) hnf
+    rw [leafStep_nw h.writes] at this ⊢; simp only [leafStep0] at this ⊢
+    split at this
+    · exact absurd rfl this
+    · rename_i hr; simp only [Bool.not_eq_true] at hr; rw [hr]; rfl
   obtain ⟨ov, hs, hok⟩ := h.scope x _ hx
   cases ov with
-  | none => have := (h.moved x hs).1; rw [hc] at this; cases this
+  | none => have := (h.moved x hs).1; exact absurd this hc
   | some v =>
     have hv := hok v rfl
-    rw [hc] at hv
     cases v <;> simp [valOk] at hv
     rename_i n
-    have hst : leafStep m (.use ⟨x, 'c'⟩ [] "") = .normal m := by
-      rw [leafStep_nw h.writes]; simp [leafStep0, Honk.Verify.readFault]
-    rw [hex] at hnf; unfold ExOut; rw [hex]
+    unfold ExOut; rw [hex]
     refine ⟨.i n, s, m, ?_, leafStep_run (k := k) (Leaf.use _ _ _) hst, h, ⟨n, rfl⟩, nf_leaf_next (Leaf.use _ _ _) hnf hst,
       rfl, rfl, Pres.refl s m, KeepL.refl s m, Mono.refl m, rfl⟩
     simp [eval, St8.read, hs]
@@ -970,7 +975,7 @@ theorem sim_var_own {vs kd sc} (hw : Wf vs kd sc) {x : Nat} {t : Ty} (hx : sc.lo
     rcases hw.kinds x t hx with e | e | e
     · exact e
     · exfalso; apply hnf0; simp [leafStep0, e]
-    · have := (hw.int x t hx).mpr e; rcases ht with rfl | rfl <;> cases this
+    · have := (hw.int x t hx).1 e; rcases ht with rfl | rfl <;> cases this
   have hstep : leafStep m (.move ⟨x, kd x⟩ [] true "") = .normal (mvW m x) ∧ m.own x = true ∧ m.fm x = [] := by
     rw [leafStep_nw h.writes]
     simp only [leafStep0, hk] at hnf0 ⊢
@@ -1027,7 +1032,7 @@ theorem sim_fld {vs kd sc} (hw : Wf vs kd sc) {x : Nat} (hx : sc.lookup x = some
     rcases hw.kinds x _ hx with e | e | e
     · exact e
     · exfalso; apply hnf0; simp [leafStep0, e]
-    · have := (hw.int x _ hx).mpr e; cases this
+    · have := (hw.int x _ hx).1 e; cases this
   have hstep : leafStep m (.move ⟨x, kd x⟩ fldS true "") = .normal (mvF m x) ∧ m.own x = true ∧
       (m.fm x).any (overlap · fldS) = false := by
     rw [leafStep_nw h.writes]
@@ -1161,7 +1166,7 @@ theorem readCall {kd sc s m} (h : Rel kd sc s m) (c : String) (x : Nat) (k : Cha
     intro y hy; simp [Own.set, Honk.Verify.tempM, Own.push, hy]
   refine ⟨_, he, hnf2, h.mstep ⟨fun y hy => ?_, fun _ => rfl, fun _ => rfl, ?_, rfl⟩, fun l hl => ⟨hl, fun ho => ?_⟩,
     fun y => hown y (by have := h.temp.1; omega), hrf,
-    fun y => ⟨fun hy => by rw [hown y (by have := h.temp.1; omega)] at hy; exact hy, fun p hp => hp⟩, rfl⟩
+    fun y => ⟨fun hy => by rw [hown y (by have := h.temp.1; omega)] at hy; exact hy, fun p hp => hp, rfl⟩, rfl⟩
   · rw [hown y (by have := h.temp.1; omega)] at hy; exact hy
   · refine ⟨show m.temp - 1 < 0 by have := h.temp.1; omega, fun f hf e he => ?_, fun l hl hn => ?_⟩
     · have := h.temp.2.1 f hf e he; exact ⟨show m.temp - 1 ≤ _ by omega, this.2⟩
@@ -1213,7 +1218,7 @@ theorem Rel.read_slice {vs kd sc s m} (hw : Wf vs kd sc) (h : Rel kd sc s m) {x 
         have hl := h.ref_live hs hv
         obtain ⟨xs, hxs⟩ := cellOk c hl
         exact ⟨_, c, xs, read_of_live hs (fun d hd => by simp [cellsOf] at hd; subst hd; exact hl), rfl, hxs⟩
-  · have := (hw.int x t hx).mpr e; subst this; simp [Ty.sliceLike] at hsl
+  · have := (hw.int x t hx).1 e; subst this; simp [Ty.sliceLike] at hsl
 
 /-- `len(x)` -/
 theorem sim_len {vs kd sc} (hw : Wf vs kd sc) {x : Nat} {t : Ty} (hx : sc.lookup x = some t)
@@ -1271,11 +1276,11 @@ theorem sim_inner {vs kd sc} (hw : Wf vs kd sc) {x : Nat} (hx : sc.lookup x = so
       fun _ _ _ hh _ _ => hh, hkeep, hmono, hcl⟩
 
 theorem Mono.trans {a b c : Own} (h1 : Mono a b) (h2 : Mono b c) : Mono a c := fun y =>
-  ⟨fun h => (h1 y).1 ((h2 y).1 h), fun p hp => (h2 y).2 p ((h1 y).2 p hp)⟩
+  ⟨fun h => (h1 y).1 ((h2 y).1 h), fun p hp => (h2 y).2.1 p ((h1 y).2.1 p hp), (h2 y).2.2.trans (h1 y).2.2⟩
 
 theorem Pres.trans {s1 s2 s3 : St8} {m2 m3 : Own} (h1 : Pres s1 s2 m2) (h2 : Pres s2 s3 m3) (hm : Mono m2 m3) :
     Pres s1 s3 m3 := fun y q c hy ho hno =>
-  h2 y q c (h1 y q c hy ((hm y).1 ho) (fun p hp => hno p ((hm y).2 p hp))) ho hno
+  h2 y q c (h1 y q c hy ((hm y).1 ho) (fun p hp => hno p ((hm y).2.1 p hp))) ho hno
 
 theorem KeepL.trans {s1 s2 s3 : St8} {m1 m2 m3 : Own} (h1 : KeepL s1 s2 m1 m2) (h2 : KeepL s2 s3 m2 m3) :
     KeepL s1 s3 m1 m3 := fun l hl =>
@@ -1364,6 +1369,1793 @@ theorem sim_take_gen {vs kd sc} {e : Ex} {pre : List Ev} (s : St8) (m : Own) (k 
     obtain ⟨w, hw, hc⟩ := ((kl2 l hl).2 ho).2 y d hr hh
     exact ⟨w, by rw [sl]; exact hw, hc⟩
 
+/-- `take(e)` of a temporary: e's events as they are -/
+theorem sim_take_other {vs kd sc} {e : Ex} (hex : ex vs (.take e) = [.call "take" ([] ++ ex vs e) ""])
+    (ihe : ∀ s m k, Rel kd sc s m → NF m (ex vs e ++ k) → ExOut vs kd sc e .sl s m k)
+    (s : St8) (m : Own) (k : List Ev) (h : Rel kd sc s m) (hnf : NF m (ex vs (.take e) ++ k)) :
+    ExOut vs kd sc (.take e) .int s m k := by
+  refine sim_take_gen s m k h hex (RunL.nil _) ?_ hnf
+  have hb' := nf_call_body (by rw [hex] at hnf; exact hnf)
+  exact ihe s m.push [] h.push (by rw [List.append_nil]; simpa using hb')
+
+/-- `take(e)`, from e's simulation (used when e is no variable or field) -/
+theorem sim_take {vs kd sc} (hw : Wf vs kd sc) {e : Ex} (hte : tyEx sc e = some .sl)
+    (ihe : ∀ s m k, Rel kd sc s m → NF m (ex vs e ++ k) → ExOut vs kd sc e .sl s m k)
+    (s : St8) (m : Own) (k : List Ev) (h : Rel kd sc s m) (hnf : NF m (ex vs (.take e) ++ k)) :
+    ExOut vs kd sc (.take e) .int s m k := by
+  match e, hte with
+  | .var x, hte =>
+    have hx : sc.lookup x = some .sl := by
+      simp only [tyEx] at hte; split at hte
+      · cases hte
+      · exact hte
+    have hex : ex vs (.take (.var x)) = [.call "take" ([.argown ⟨x, kd x⟩ [] ""] ++ ex vs (.var x)) ""] := by
+      simp [ex, hw.sym x, hw.ty x _ hx]
+    have hp := argown_push h.writes ⟨x, kd x⟩ []
+    refine sim_take_gen s m k h hex (leafStep_run (k := []) (Leaf.argown _ _ _) hp) ?_ hnf
+    have hb' := nf_call_body (by rw [hex] at hnf; exact hnf)
+    exact sim_var_own hw hx (Or.inl rfl) s m.push [] h.push
+      (by rw [List.append_nil]; exact nf_leaf_next (Leaf.argown _ _ _) hb' hp)
+  | .fld x, hte =>
+    have hx : sc.lookup x = some .w := by
+      simp only [tyEx] at hte; split at hte
+      · rename_i hh; simpa using hh
+      · cases hte
+    have hex : ex vs (.take (.fld x)) = [.call "take" ([.argown ⟨x, kd x⟩ fldS ""] ++ ex vs (.fld x)) ""] := by
+      simp [ex, hw.sym x]
+    have hp := argown_push h.writes ⟨x, kd x⟩ fldS
+    refine sim_take_gen s m k h hex (leafStep_run (k := []) (Leaf.argown _ _ _) hp) ?_ hnf
+    have hb' := nf_call_body (by rw [hex] at hnf; exact hnf)
+    exact sim_fld hw hx s m.push [] h.push (by rw [List.append_nil]; exact nf_leaf_next (Leaf.argown _ _ _) hb' hp)
+  | .lit n, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
+  | .len x, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
+  | .clone x, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
+  | .mkW x, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
+  | .add a b, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
+  | .grow x n, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
+  | .take e, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
+  | .inner x, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
+  | .mk n, _ => exact sim_take_other (by simp [ex]) ihe s m k h hnf
+
+/-- a cell held at a root with no lock is live -/
+theorem Rel.live_of_holds {kd sc s m} (h : Rel kd sc s m) {y : Nat} {q : Path} {c : Nat} (hh : holdsAt s y q c)
+    (hn : lockOf m.locks y = none) : s.live c = true := by
+  obtain ⟨v, hs, hc⟩ := hh
+  rcases cellAt_owned hc with ho | hr
+  · exact h.live y v c hs ho
+  · subst hr
+    have := h.refs y c hs
+    unfold RefOk at this; rw [hn] at this
+    exact this.1
+
+/-- a slice-like variable read cleanly: the place it resolves to is a root
+variable with no lock, holding its cell -/
+theorem Rel.place {vs kd sc s m} (hw : Wf vs kd sc) (h : Rel kd sc s m) {x : Nat} {t : Ty}
+    (hx : sc.lookup x = some t) (hsl : t.sliceLike = true)
+    (hrf : Honk.Verify.readFault m ⟨x, kd x⟩ [] = false) :
+    ∃ y : Nat, (Honk.Verify.resolve m.locks x []).1 = y ∧ lockOf m.locks y = none ∧
+      ∃ v c, s.read x = some v ∧ v.cellOf = some c ∧ holdsAt s y (Honk.Verify.resolve m.locks x []).2.1 c := by
+  obtain ⟨v, c, xs, hrd, hc, _⟩ := h.read_slice hw hx hsl hrf
+  have hs : s.slot x = some (some v) := by
+    unfold St8.read at hrd
+    cases e : s.slot x with
+    | none => rw [e] at hrd; cases hrd
+    | some ov =>
+      cases ov with
+      | none => rw [e] at hrd; cases hrd
+      | some w =>
+        rw [e] at hrd
+        cases w <;> simp at hrd <;> (try (obtain ⟨_, rfl⟩ := hrd)) <;> (try cases hrd) <;> simp_all
+        all_goals (rename_i oc; cases oc <;> simp_all)
+  cases hl : lockOf m.locks x with
+  | none =>
+    refine ⟨x, by rw [resolve_nolock [] hl], hl, v, c, hrd, hc, ?_⟩
+    rw [resolve_nolock [] hl]
+    refine ⟨v, hs, ?_⟩
+    cases v <;> simp [Val.cellOf] at hc <;> subst hc <;> rfl
+  | some l =>
+    -- a borrow: read cleanly, the machine counts it valid; its lock's root holds c
+    have hk : kd x = 'r' := by
+      rcases hw.kinds x t hx with e | e | e
+      · have := h.nolock x (by rw [e]; decide); rw [hl] at this; cases this
+      · exact e
+      · have := h.nolock x (by rw [e]; decide); rw [hl] at this; cases this
+    simp only [Honk.Verify.readFault, hk] at hrf
+    have ho : m.own x = true := by cases h1 : m.own x <;> simp_all
+    obtain ⟨y, hy, hn, _⟩ := h.roots x l hl
+    have hr := h.refs x c (by cases v <;> simp [Val.cellOf] at hc <;> subst hc <;> simp_all [valOk] <;>
+      (obtain ⟨ov, hs', hok⟩ := h.scope x t hx; rw [hs] at hs'; cases hs'; have := hok _ rfl; rw [hk] at this;
+       cases t <;> simp_all [valOk]))
+    unfold RefOk at hr; rw [hl] at hr
+    obtain ⟨y', hy', hh⟩ := hr ho
+    have : y' = y := by omega
+    subst this
+    have hres := resolve_lock [] hl (by rw [hy]; exact hn)
+    refine ⟨y', by rw [hres]; simp [hy], hn, v, c, hrd, hc, by rw [hres]; simpa using hh⟩
+
+/-- the machine after `argw x - 0 - -` in a frame with no borrow: x's
+borrows killed, a temporary lock on x's place -/
+def mArgw (m : Own) (x : Int) : Own :=
+  Honk.Verify.tempM (Honk.Verify.hkill m.locks x [] (Honk.Verify.kill m.locks x [] m.push))
+    (Honk.Verify.resolve m.locks x []).1 (Honk.Verify.resolve m.locks x []).2.1 true
+
+theorem argw_push {m : Own} (hw : m.writes = []) (x : Honk.Verify.Sym) :
+    leafStep m.push (.argw x [] "0" false [[]] "") = .normal (mArgw m x.id) := by
+  have : m.push.writes = [] := hw
+  rw [leafStep_nw this]
+  simp [leafStep0, Own.push, Own.frame, Honk.Verify.aliasFault, mArgw]
+
+theorem mArgw_facts {kd sc s m} (h : Rel kd sc s m) (x : Int) :
+    Rel kd sc s (mArgw m x) ∧ KeepL s s m (mArgw m x) ∧ Mono m (mArgw m x) ∧
+    (mArgw m x).frame = [((Honk.Verify.resolve m.locks x []).1, (Honk.Verify.resolve m.locks x []).2.1, true, m.temp - 1)] ∧
+    (mArgw m x).calls.drop 1 = m.calls ∧
+    { sym := m.temp - 1, root := (Honk.Verify.resolve m.locks x []).1, path := (Honk.Verify.resolve m.locks x []).2.1 } ∈ (mArgw m x).locks := by
+  have hp := MStep.push h.temp
+  have hk := MStep.kill hp.temp m.locks x []
+  -- hkill only changes holders' borrows
+  have hh : MStep (Honk.Verify.kill m.locks x [] m.push) (Honk.Verify.hkill m.locks x [] (Honk.Verify.kill m.locks x [] m.push)) :=
+    ⟨fun _ h => h, fun _ => rfl, fun _ => rfl, hk.temp, rfl⟩
+  have ht := MStep.tempM hh.temp (Honk.Verify.resolve m.locks x []).1 (Honk.Verify.resolve m.locks x []).2.1 true
+  have hall := hp.trans (hk.trans (hh.trans ht))
+  have htemp : (Honk.Verify.hkill m.locks x [] (Honk.Verify.kill m.locks x [] m.push)).temp = m.temp := by
+    simp [Honk.Verify.hkill, (kill_temp _ _ _ _).1, Own.push]
+  have hlocks : (Honk.Verify.hkill m.locks x [] (Honk.Verify.kill m.locks x [] m.push)).locks = m.locks := by
+    simp [Honk.Verify.hkill, Honk.Verify.kill_locks, Own.push]
+  have hown : ∀ z : Int, z ≠ m.temp - 1 → (mArgw m x).own z = (Honk.Verify.kill m.locks x [] m.push).own z := by
+    intro z hz
+    have hk' : (Honk.Verify.kill m.locks x [] m.push).temp = m.temp := by simp [(kill_temp _ _ _ _).1, Own.push]
+    simp [mArgw, Honk.Verify.tempM, own_set, Honk.Verify.hkill, hk', hz]
+  refine ⟨h.mstep hall, fun l hl => ⟨?_, fun ho => ⟨?_, fun _ _ _ hh => hh⟩⟩, fun y => ⟨fun hy => hall.own y hy, fun p hp' => ?_,
+    hall.locks y⟩, ?_, ?_, ?_⟩
+  · simp only [mArgw, Honk.Verify.tempM, hlocks]; exact List.mem_append_left _ hl
+  · have hne : l.sym ≠ m.temp - 1 := by
+      by_cases hn : l.sym < 0
+      · have := h.temp.2.2 l hl hn; omega
+      · have := h.temp.1; omega
+    rw [hown _ hne] at ho
+    exact kill_own_mono _ _ _ m.push _ ho
+  · have := hall.fm y; unfold mArgw; rw [this]; exact hp'
+  · have hk' : (Honk.Verify.kill m.locks x [] m.push).temp = m.temp := by simp [(kill_temp _ _ _ _).1, Own.push]
+    have hc' : (Honk.Verify.kill m.locks x [] m.push).calls = [] :: m.calls := by simp [(kill_temp _ _ _ _).2.1, Own.push]
+    simp [mArgw, Honk.Verify.tempM, Own.frame, Honk.Verify.hkill, hc', hk']
+  · have hc' : (Honk.Verify.kill m.locks x [] m.push).calls = [] :: m.calls := by simp [(kill_temp _ _ _ _).2.1, Own.push]
+    simp [mArgw, Honk.Verify.tempM, Honk.Verify.hkill, hc']
+  · simp [mArgw, Honk.Verify.tempM, hlocks, htemp]
+
+/-- a call end with one borrowed argument (r, q, t): clean only if the
+temporary lock survived, or the place stays in place and r still owns it -/
+theorem callEnd_one {m1 m2 : Own} {r : Int} {q : Path} {mu : Bool} {t : Int}
+    (hfr : m1.frame = [(r, q, mu, t)]) (h : Honk.Verify.callEndO m1 = some m2) :
+    (m1.own t = true ∨ (Honk.Verify.stable q = true ∧ m1.own r = true ∧ (m1.fm r).any (overlap · q) = false)) ∧
+    m2 = { m1.set t true with calls := m1.calls.drop 1, locks := m1.locks.filter (fun l => !([t].contains l.sym)) } := by
+  unfold Honk.Verify.callEndO at h
+  rw [hfr] at h
+  simp only [List.foldl, Honk.Verify.endStep, Option.bind_some, List.map_cons, List.map_nil] at h
+  split at h
+  · cases h
+  · rename_i hc
+    split at hc
+    · cases hc
+    · rename_i hcond
+      cases hc
+      cases h
+      refine ⟨?_, rfl⟩
+      cases ho : m1.own t <;> cases hs : Honk.Verify.stable q <;> cases hr : m1.own r <;>
+        cases hf : (m1.fm r).any (overlap · q) <;> simp_all
+
+/-- `grow(mut x, n)`: n runs while x is lent to the call; its end being
+clean, x's cell is still where x's place holds it, live, and grows -/
+theorem sim_grow {vs kd sc} (hw : Wf vs kd sc) {x : Nat} {t : Ty} {n : Ex} (hx : sc.lookup x = some t)
+    (hsl : t.sliceLike = true)
+    (ihn : ∀ s m k, Rel kd sc s m → NF m (ex vs n ++ k) → ExOut vs kd sc n .int s m k)
+    (s : St8) (m : Own) (k : List Ev) (h : Rel kd sc s m) (hnf : NF m (ex vs (.grow x n) ++ k)) :
+    ExOut vs kd sc (.grow x n) .int s m k := by
+  have hex : ex vs (.grow x n) =
+      [.call "grow" ([.use ⟨x, kd x⟩ [] "", .argw ⟨x, kd x⟩ [] "0" false [[]] ""] ++ ex vs n) ""] := by
+    simp only [ex, hw.sym x]
+  rw [hex] at hnf; unfold ExOut; rw [hex]
+  have hb := nf_call_body hnf
+  have hpw : m.push.writes = [] := h.writes
+  have hrf : Honk.Verify.readFault m ⟨x, kd x⟩ [] = false := by
+    cases e : Honk.Verify.readFault m ⟨x, kd x⟩ [] with
+    | false => rfl
+    | true =>
+      exfalso
+      have : leafStep m.push (.use ⟨x, kd x⟩ [] "") = .fault := by
+        rw [leafStep_nw hpw]; simp only [leafStep0]
+        have : Honk.Verify.readFault m.push ⟨x, kd x⟩ [] = Honk.Verify.readFault m ⟨x, kd x⟩ [] := rfl
+        rw [this, e]; rfl
+      exact nf_leaf (Leaf.use _ _ _) hb this
+  have hu : leafStep m.push (.use ⟨x, kd x⟩ [] "") = .normal m.push := by
+    rw [leafStep_nw hpw]; simp only [leafStep0]
+    have : Honk.Verify.readFault m.push ⟨x, kd x⟩ [] = Honk.Verify.readFault m ⟨x, kd x⟩ [] := rfl
+    rw [this, hrf]; rfl
+  have ha := argw_push h.writes ⟨x, kd x⟩
+  have hb1 := nf_leaf_next (Leaf.use _ _ _) hb hu
+  have hbn : NF (mArgw m x) (ex vs n ++ []) := by
+    rw [List.append_nil]; exact nf_leaf_next (Leaf.argw _ _ _ _ _ _) hb1 ha
+  obtain ⟨y, hry, hny, v, c, hrd, hcv, hhold⟩ := h.place hw hx hsl hrf
+  obtain ⟨relA, klA, moA, frA, clA, memA⟩ := mArgw_facts h x
+  obtain ⟨vn, s1, m1, en, rn, rel1, ⟨kk, rfl⟩, _, sc1, ke1, pr1, kl1, mo1, cl1⟩ := ihn s (mArgw m x) [] relA hbn
+  have hrun : RunL m.push ([.use ⟨x, kd x⟩ [] "", .argw ⟨x, kd x⟩ [] "0" false [[]] ""] ++ ex vs n) (.normal m1) :=
+    RunL.next _ _ _ _ _ (hu ▸ RunE.leaf _ _ (Leaf.use _ _ _))
+      (RunL.next _ _ _ _ _ (ha ▸ RunE.leaf _ _ (Leaf.argw _ _ _ _ _ _)) rn)
+  obtain ⟨m2, hce, he, hnf2⟩ := nf_call_end hnf hrun
+  have hfr1 : m1.frame = [((Honk.Verify.resolve m.locks x []).1, (Honk.Verify.resolve m.locks x []).2.1, true, m.temp - 1)] := by
+    unfold Own.frame; rw [cl1]; exact frA
+  obtain ⟨cond, hm2⟩ := callEnd_one hfr1 hce
+  set_option linter.unusedVariables false in
+  have hq := (Honk.Verify.resolve m.locks x []).2.1
+  -- x's cell is still held at its place after n
+  have hold1 : holdsAt s1 y (Honk.Verify.resolve m.locks x []).2.1 c := by
+    rcases cond with ho | ⟨_, ho, hf⟩
+    · exact ((kl1 _ memA).2 ho).2 y c hry hhold
+    · rw [hry] at ho hf
+      exact pr1 y _ c hhold ho (fun p hp => by
+        cases e : overlap p (Honk.Verify.resolve m.locks x []).2.1
+        · rfl
+        · have : (m1.fm y).any (overlap · (Honk.Verify.resolve m.locks x []).2.1) = true := List.any_eq_true.mpr ⟨p, hp, e⟩
+          rw [hf] at this; cases this)
+  have hny1 : lockOf m1.locks y = none := by rw [(mo1 y).2.2, (moA y).2.2]; exact hny
+  have hlive := rel1.live_of_holds hold1 hny1
+  obtain ⟨xs, hxs⟩ : ∃ xs, s1.cell c = some xs := by simpa [St8.live, Option.isSome_iff_exists] using hlive
+  have rel1' := rel1.write hlive (xs ++ [kk])
+  -- m2: m1 with the temporary's lock gone
+  have htn : m.temp - 1 < 0 := by have := h.temp.1; omega
+  have ne_t : ∀ l ∈ m.locks, l.sym ≠ m.temp - 1 := by
+    intro l hl
+    by_cases hn : l.sym < 0
+    · have := h.temp.2.2 l hl hn; omega
+    · omega
+  have own2 : ∀ z : Int, z ≠ m.temp - 1 → m2.own z = m1.own z := by intro z hz; rw [hm2]; simp [Own.set, hz]
+  have locks2 : ∀ l ∈ m1.locks, l.sym ≠ m.temp - 1 → l ∈ m2.locks := by
+    intro l hl hne; rw [hm2]; simp [hl, hne]
+  have mst : MStep m1 m2 := by
+    refine ⟨fun z hz => by rw [own2 z (by omega)] at hz; exact hz, fun z => by rw [hm2]; rfl, fun z => ?_, ?_, by rw [hm2]; rfl⟩
+    · rw [hm2]; simp only
+      rw [lockOf_filter]
+      intro l _ hl; simp [hl]; omega
+    · refine ⟨by rw [hm2]; exact rel1.temp.1, fun f hf e he => ?_, fun l hl hn => ?_⟩
+      · rw [hm2] at hf; simp only at hf
+        exact (show m2.temp = m1.temp by rw [hm2]; rfl) ▸ rel1.temp.2.1 f (List.mem_of_mem_drop hf) e he
+      · rw [hm2] at hl; simp only [List.mem_filter] at hl
+        exact (show m2.temp = m1.temp by rw [hm2]; rfl) ▸ rel1.temp.2.2 l hl.1 hn
+  have hcl2 : m2.calls = m.calls := by rw [hm2]; simp only; rw [cl1]; exact clA
+  refine ⟨.i 0, { s1 with heap := s1.heap.set c (some (xs ++ [kk])) }, m2, by simp [eval, hrd, hcv, en, hxs],
+    RunL.next _ _ _ _ _ he (RunL.nil _), rel1'.mstep mst, ⟨_, rfl⟩, hnf2, sc1, ke1, ?_, ?_, ?_, hcl2⟩
+  · intro z q d hz ho hno
+    have ho1 : m1.own z = true := by rw [← own2 z (by omega)]; exact ho
+    have hno1 : ∀ p ∈ m1.fm z, overlap p q = false := fun p hp => hno p (by rw [mst.fm z]; exact hp)
+    exact pr1 z q d hz ho1 hno1
+  · intro l hl
+    have ⟨a1, b1⟩ := klA l hl
+    have ⟨a2, b2⟩ := kl1 l a1
+    refine ⟨locks2 l a2 (ne_t l hl), fun ho => ?_⟩
+    have ho1 : m1.own l.sym = true := by rw [← own2 _ (ne_t l hl)]; exact ho
+    obtain ⟨ho0, hh0⟩ := b2 ho1
+    exact ⟨(b1 ho0).1, fun z d hr hh => hh0 z d hr hh⟩
+  · exact (moA.trans mo1).trans (fun z => ⟨mst.own z, fun p hp => by rw [mst.fm z]; exact hp, mst.locks z⟩)
+
+theorem lookup_sliceLike {sc : List (Nat × Ty)} {x : Nat}
+    (h : ((sc.lookup x).map Ty.sliceLike).getD false = true) : ∃ t, sc.lookup x = some t ∧ t.sliceLike = true := by
+  cases e : sc.lookup x with
+  | none => rw [e] at h; cases h
+  | some t => rw [e] at h; exact ⟨t, rfl, h⟩
+
+/-- every typed expression, simulated -/
+theorem sim_ex {vs kd sc} (hw : Wf vs kd sc) :
+    ∀ (e : Ex) (t : Ty), tyEx sc e = some t → ∀ s m k, Rel kd sc s m → NF m (ex vs e ++ k) → ExOut vs kd sc e t s m k
+  | .lit n, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; cases ht; exact sim_lit vs kd sc n s m k h hnf
+  | .var x, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht
+    split at ht
+    · cases ht
+    · rename_i hne
+      cases t with
+      | int => exact sim_var_int hw ht s m k h hnf
+      | sl => exact sim_var_own hw ht (Or.inl rfl) s m k h hnf
+      | w => exact sim_var_own hw ht (Or.inr rfl) s m k h hnf
+      | ref => exact absurd ht (by simpa using hne)
+  | .fld x, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh; exact sim_fld hw (by simpa using hh) s m k h hnf
+    · cases ht
+  | .len x, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh; obtain ⟨t', hx, hsl⟩ := lookup_sliceLike hh; exact sim_len hw hx hsl s m k h hnf
+    · cases ht
+  | .clone x, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh; obtain ⟨t', hx, hsl⟩ := lookup_sliceLike hh; exact sim_clone hw hx hsl s m k h hnf
+    · cases ht
+  | .mkW x, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh; exact sim_mkW hw (by simpa using hh) s m k h hnf
+    · cases ht
+  | .add a b, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh
+      simp only [Bool.and_eq_true, beq_iff_eq] at hh
+      exact sim_add (sim_ex hw a .int hh.1) (sim_ex hw b .int hh.2) s m k h hnf
+    · cases ht
+  | .grow x n, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh
+      simp only [Bool.and_eq_true, beq_iff_eq] at hh
+      obtain ⟨t', hx, hsl⟩ := lookup_sliceLike hh.1
+      exact sim_grow hw hx hsl (sim_ex hw n .int hh.2) s m k h hnf
+    · cases ht
+  | .take e, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh
+      have he : tyEx sc e = some .sl := by simpa using hh
+      exact sim_take hw he (sim_ex hw e .sl he) s m k h hnf
+    · cases ht
+  | .inner x, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh; exact (sim_inner hw (by simpa using hh) s m k h hnf).1
+    · cases ht
+  | .mk n, t, ht, s, m, k, h, hnf => by
+    simp only [tyEx] at ht; split at ht
+    · cases ht; rename_i hh; exact sim_mk (sim_ex hw n .int (by simpa using hh)) s m k h hnf
+    · cases ht
+
 end Expr
+
+/-! ## Dropping a block's variables -/
+
+section Drops
+open Honk.Verify (Own lockOf)
+
+/-- the drop of one variable at a block's end -/
+def dropOne (acc : Option St8) (x : Nat) : Option St8 :=
+  acc.bind fun t =>
+    match t.slot x with
+    | some (some v) => t.dropVal v
+    | _ => some t
+
+/-- cells live and owned once, except by the variables in D (dropped) -/
+def LiveExcept (s : St8) (D : List Nat) : Prop :=
+  (∀ y v c, y ∉ D → s.slot y = some (some v) → c ∈ v.owned → s.live c = true) ∧
+  (∀ x y vx vy c, s.slot x = some (some vx) → s.slot y = some (some vy) → c ∈ vx.owned → c ∈ vy.owned → x = y)
+
+theorem dropVal_live {s : St8} {v : Val} (hl : ∀ c ∈ v.owned, s.live c = true) :
+    ∃ s', s.dropVal v = some s' ∧ s'.env = s.env ∧ s'.scopes = s.scopes ∧ s'.heap.length = s.heap.length ∧
+      ∀ d, d ∉ v.owned → s'.cell d = s.cell d := by
+  cases v with
+  | sl c =>
+    obtain ⟨s', h1, h2, h3, h4, _, h6⟩ := free_live (hl c (by simp [Val.owned]))
+    exact ⟨s', by simp [St8.dropVal, Val.owned, h1], h2, h3, h4, fun d hd => h6 d (by simpa [Val.owned] using hd)⟩
+  | w o =>
+    cases o with
+    | none => exact ⟨s, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+    | some c =>
+      obtain ⟨s', h1, h2, h3, h4, _, h6⟩ := free_live (hl c (by simp [Val.owned]))
+      exact ⟨s', by simp [St8.dropVal, Val.owned, h1], h2, h3, h4, fun d hd => h6 d (by simpa [Val.owned] using hd)⟩
+  | i => exact ⟨s, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+  | ref => exact ⟨s, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+
+/-- dropping distinct variables, each owning live cells no other owns:
+no fault; the slots stay, the heap keeps its length, the cells of the
+variables not dropped stay -/
+theorem drops_ok : ∀ (xs : List Nat) (s : St8) (D : List Nat), xs.Nodup → (∀ x ∈ xs, x ∉ D) →
+    LiveExcept s D →
+    ∃ s', xs.foldl dropOne (some s) = some s' ∧ s'.env = s.env ∧ s'.scopes = s.scopes ∧
+      s'.heap.length = s.heap.length ∧ LiveExcept s' (xs ++ D) ∧
+      ∀ d, (∀ x ∈ xs, ∀ v, s.slot x = some (some v) → d ∉ v.owned) → s'.cell d = s.cell d
+  | [], s, D, _, _, h => ⟨s, rfl, rfl, rfl, rfl, by simpa using h, fun _ _ => rfl⟩
+  | x :: xs, s, D, hnd, hD, h => by
+    simp only [List.foldl]
+    have hxD : x ∉ D := hD x List.mem_cons_self
+    obtain ⟨hx, hnd'⟩ := List.nodup_cons.mp hnd
+    -- drop x
+    obtain ⟨s1, h1, e1, sc1, l1, c1⟩ : ∃ s1, dropOne (some s) x = some s1 ∧ s1.env = s.env ∧ s1.scopes = s.scopes ∧
+        s1.heap.length = s.heap.length ∧ ∀ d, (∀ v, s.slot x = some (some v) → d ∉ v.owned) → s1.cell d = s.cell d := by
+      unfold dropOne
+      simp only [Option.bind_some]
+      split
+      · rename_i v hv
+        obtain ⟨s1, a, b, c, d, e⟩ := dropVal_live (fun c hc => h.1 x v c hxD hv hc)
+        exact ⟨s1, a, b, c, d, fun d hd => e d (hd v hv)⟩
+      · exact ⟨s, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+    have sl1 : ∀ y, s1.slot y = s.slot y := slot_of_env e1
+    have h1' : LiveExcept s1 (x :: D) := by
+      refine ⟨fun y v c hy hs hc => ?_, fun a b va vb c ha hb => h.2 a b va vb c (by rw [← sl1]; exact ha) (by rw [← sl1]; exact hb)⟩
+      rw [sl1] at hs
+      have hyx : y ≠ x := fun e => hy (e ▸ List.mem_cons_self)
+      have hyD : y ∉ D := fun e => hy (List.mem_cons_of_mem _ e)
+      have hcx : ∀ v', s.slot x = some (some v') → c ∉ v'.owned := fun v' hv' hc' => hyx (h.2 y x v v' c hs hv' hc hc')
+      simp only [St8.live]; rw [c1 c hcx]; exact h.1 y v c hyD hs hc
+    obtain ⟨s2, h2, e2, sc2, l2, lx2, c2⟩ := drops_ok xs s1 (x :: D) hnd'
+      (fun y hy e => by rcases List.mem_cons.mp e with rfl | e; exact hx hy; exact hD y (List.mem_cons_of_mem _ hy) e) h1'
+    refine ⟨s2, by rw [h1]; exact h2, e2.trans e1, sc2.trans sc1, l2.trans l1, ⟨fun y v c hy hs hc => lx2.1 y v c (fun e => hy (by simp only [List.mem_append, List.mem_cons] at e ⊢; rcases e with e | e | e <;> simp [e])) hs hc, lx2.2⟩, fun d hd => ?_⟩
+    rw [c2 d (fun y hy v hv => hd y (List.mem_cons_of_mem _ hy) v (by rw [← sl1]; exact hv))]
+    exact c1 d (fun v hv => hd x List.mem_cons_self v hv)
+
+/-- a block's variables and the slots agree; the slot ids are distinct -/
+def Sc (sc : List (Nat × Ty)) (s : St8) : Prop :=
+  (s.env.map (·.1)).Nodup ∧ s.scopes.flatten.Nodup ∧ s.scopes ≠ [] ∧
+    ∀ y, (y ∈ s.scopes.flatten ↔ (s.slot y).isSome) ∧ ((s.slot y).isSome ↔ (sc.lookup y).isSome)
+
+theorem find_filter (env : List (Nat × Option Val)) (xs : List Nat) (y : Nat) :
+    (env.filter fun p => !(xs.contains p.1)).find? (·.1 == y) = if y ∈ xs then none else env.find? (·.1 == y) := by
+  induction env with
+  | nil => simp
+  | cons p ps ih =>
+    by_cases hp : p.1 ∈ xs <;> by_cases hy : y ∈ xs <;> simp_all [List.filter_cons, List.find?_cons] <;> grind
+
+theorem slot_filter (s : St8) (xs : List Nat) (y : Nat) :
+    ({ s with env := s.env.filter fun p => !(xs.contains p.1) } : St8).slot y = if y ∈ xs then none else s.slot y := by
+  unfold St8.slot; simp only [find_filter]; split <;> rfl
+
+/-- the end of a block: its variables dropped, the machine's borrows,
+temporaries and frames back as they were at its start (m0) -/
+theorem Rel.endScope {kd sc sc' s2 m2 m0} {xs : List Nat} {tl : List (List Nat)}
+    (h2 : Rel kd sc' s2 m2) (hsc2 : s2.scopes = xs :: tl) (hS : Sc sc' s2)
+    (hscope : ∀ x t, sc.lookup x = some t → sc'.lookup x = some t ∧ x ∈ tl.flatten)
+    (hnl0 : ∀ x : Nat, kd x ≠ 'r' → lockOf m0.locks x = none) (ht0 : TempOk m0) (hw0 : m0.writes = [])
+    (hroots : ∀ (x : Nat) l, lockOf m0.locks x = some l → ∃ y : Nat, l.root = y ∧ lockOf m0.locks y = none ∧ y ∈ tl.flatten)
+    (hlk : ∀ y : Nat, y ∈ tl.flatten → lockOf m2.locks y = lockOf m0.locks y) :
+    ∃ s3, s2.endScope = some s3 ∧ Rel kd sc s3 (m2.withSh m0.sh) ∧ s3.scopes = tl ∧
+      (s3.env.map (·.1)).Nodup ∧ ∀ y, ((s3.slot y).isSome ↔ y ∈ tl.flatten) := by
+  obtain ⟨hnd, hfn, _, hk⟩ := hS
+  simp only [hsc2, List.flatten_cons] at hfn hk
+  have hxs : xs.Nodup := (List.nodup_append.mp hfn).1
+  have hdis : ∀ y ∈ xs, y ∉ tl.flatten := fun y hy ht => by
+    have := (List.nodup_append.mp hfn).2.2 y hy y ht; exact this rfl
+  let s0 : St8 := { s2 with scopes := tl }
+  have hlive : LiveExcept s0 [] :=
+    ⟨fun y v c _ hs hc => h2.live y v c hs hc, fun a b va vb c ha hb hca hcb => h2.uniq a b va vb c ha hb hca hcb⟩
+  obtain ⟨s', hd, he, hscs, hlen, hlx, hcell⟩ := drops_ok xs s0 [] hxs (by simp) hlive
+  have hend : s2.endScope = (xs.foldl dropOne (some s0)).map
+      (fun t => { t with env := t.env.filter fun p => !(xs.contains p.1) }) := by
+    unfold St8.endScope; rw [hsc2]; rfl
+  have sl3 : ∀ y, ({ s' with env := s'.env.filter fun p => !(xs.contains p.1) } : St8).slot y =
+      if y ∈ xs then none else s2.slot y := fun y => by
+    rw [slot_filter]; split
+    · rfl
+    · exact slot_of_env he y
+  have out : ∀ y, (s2.slot y).isSome = true → y ∉ xs → y ∈ tl.flatten := fun y hy hn => by
+    rcases List.mem_append.mp ((hk y).1.mpr hy) with e | e
+    · exact absurd e hn
+    · exact e
+  generalize hs3 : ({ s' with env := s'.env.filter fun p => !(xs.contains p.1) } : St8) = s3 at sl3
+  have nx : ∀ y v, s3.slot y = some v → y ∉ xs ∧ s2.slot y = some v := fun y v hy => by
+    rw [sl3] at hy; split at hy
+    · cases hy
+    · exact ⟨by assumption, hy⟩
+  have hheap : s3.heap = s'.heap := by rw [← hs3]
+  refine ⟨s3, by rw [hend, hd, ← hs3]; rfl, ?_, by rw [← hs3]; exact hscs, ?_, fun y => ?_⟩
+  · refine
+      { scope := fun x t hx => by
+          obtain ⟨h', ht'⟩ := hscope x t hx
+          rw [sl3, if_neg (fun e => hdis x e ht')]; exact h2.scope x t h'
+        moved := fun y hy => h2.moved y (nx y _ hy).2
+        wnone := fun y hy => h2.wnone y (nx y _ hy).2
+        live := fun y v c hy hc => by
+          obtain ⟨hn, hy2⟩ := nx y _ hy
+          simp only [St8.live, St8.cell, hheap]
+          exact hlx.1 y v c (by simpa using hn) (by rw [slot_of_env he]; exact hy2) hc
+        uniq := fun a b va vb c ha hb hca hcb => h2.uniq a b va vb c (nx a _ ha).2 (nx b _ hb).2 hca hcb
+        refs := fun x c hx => by
+          obtain ⟨hn, hx2⟩ := nx x _ hx
+          have hxt := out x (by rw [hx2]; rfl) hn
+          have r2 := h2.refs x c hx2
+          unfold RefOk at r2 ⊢
+          rw [hlk x hxt] at r2
+          show (match lockOf m0.locks ↑x with
+            | some l => (m2.withSh m0.sh).own ↑x = true → ∃ y : Nat, l.root = ↑y ∧ holdsAt s3 y l.path c
+            | none => s3.live c = true ∧ unowned s3 c)
+          cases hl : lockOf m0.locks ↑x with
+          | none =>
+            rw [hl] at r2
+            refine ⟨?_, fun y v hy => r2.2 y v (nx y _ hy).2⟩
+            simp only [St8.live, St8.cell, hheap]
+            have := hcell c (fun z _ v hz => r2.2 z v hz)
+            simp only [St8.cell] at this; rw [this]; exact r2.1
+          | some l =>
+            rw [hl] at r2
+            intro ho
+            obtain ⟨y, hy, v, hv, hc⟩ := r2 ho
+            obtain ⟨y', hy', _, hyt⟩ := hroots x l hl
+            have : y' = y := by omega
+            subst this
+            exact ⟨y', hy, v, by rw [sl3, if_neg (fun e => hdis y' e hyt)]; exact hv, hc⟩
+        nolock := hnl0
+        bounded := fun y v c hy hc => by
+          have := h2.bounded y v c (nx y _ hy).2 hc
+          rw [hheap, hlen]; exact this
+        temp := ht0
+        roots := fun x l hl => by
+          obtain ⟨y, hy, hn, hyt⟩ := hroots x l hl
+          refine ⟨y, hy, hn, ?_⟩
+          rw [sl3, if_neg (fun e => hdis y e hyt)]
+          intro e
+          have := (hk y).1.mp (List.mem_append_right _ hyt); rw [e] at this; cases this
+        writes := hw0 }
+  · rw [← hs3]; simp only
+    rw [he]; exact (List.filter_sublist.map _).nodup hnd
+  · rw [sl3]; split
+    · rename_i hy; simp only [Option.isSome_none, Bool.false_eq_true, false_iff]; exact hdis y hy
+    · rename_i hy
+      constructor
+      · intro h; exact out y h hy
+      · intro h; exact (hk y).1.mp (List.mem_append_right _ h)
+
+theorem slot_isSome_iff (s : St8) (y : Nat) : (s.slot y).isSome = true ↔ y ∈ s.env.map (·.1) := by
+  unfold St8.slot
+  simp only [Option.isSome_map, List.mem_map]
+  constructor
+  · intro h; obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp h
+    exact ⟨p, List.mem_of_find?_eq_some hp, by simpa using List.find?_some hp⟩
+  · rintro ⟨p, hp, rfl⟩
+    cases e : s.env.find? (·.1 == p.1) with
+    | none => exact absurd hp (by have := List.find?_eq_none.mp e p; simp at this; intro h; exact this h)
+    | some _ => rfl
+
+theorem slot_none_of {s : St8} {y : Nat} (h : (s.slot y).isSome = false) : s.slot y = none := by
+  cases e : s.slot y
+  · rfl
+  · rw [e] at h; cases h
+
+theorem Sc.keys {sc s s'} (h : Sc sc s) (hk : s'.env.map (·.1) = s.env.map (·.1)) (hs : s'.scopes = s.scopes) :
+    Sc sc s' := by
+  obtain ⟨a, b, c, d⟩ := h
+  have e : ∀ y, (s'.slot y).isSome = (s.slot y).isSome := fun y => by
+    apply Bool.eq_iff_iff.mpr; rw [slot_isSome_iff, slot_isSome_iff, hk]
+  exact ⟨hk ▸ a, hs ▸ b, hs ▸ c, fun y => by rw [hs, e]; exact d y⟩
+
+theorem Sc.bind {sc s} (h : Sc sc s) {x : Nat} (hx : s.slot x = none) (t : Ty) (v : Val) :
+    Sc ((x, t) :: sc) (s.bind x v) ∧ (s.bind x v).scopes.tail = s.scopes.tail := by
+  obtain ⟨a, b, c, d⟩ := h
+  have hxk : x ∉ s.env.map (·.1) := fun e => by have := (slot_isSome_iff s x).mpr e; rw [hx] at this; cases this
+  have hxf : x ∉ s.scopes.flatten := fun e => by have := (d x).1.mp e; rw [hx] at this; cases this
+  obtain ⟨hd, tl, hs⟩ : ∃ hd tl, s.scopes = hd :: tl := by
+    cases e : s.scopes with
+    | nil => exact absurd e c
+    | cons hd tl => exact ⟨hd, tl, rfl⟩
+  have hsc : (s.bind x v).scopes = (x :: hd) :: tl := by simp [St8.bind, hs]
+  have he : (s.bind x v).env.map (·.1) = x :: s.env.map (·.1) := by simp [St8.bind]
+  refine ⟨⟨by rw [he]; exact List.nodup_cons.mpr ⟨hxk, a⟩, ?_, by rw [hsc]; simp, fun y => ⟨?_, ?_⟩⟩, by rw [hsc, hs]; rfl⟩
+  · rw [hsc]; rw [hs] at b hxf
+    simp only [List.flatten_cons, List.cons_append] at b hxf ⊢
+    exact List.nodup_cons.mpr ⟨hxf, b⟩
+  · rw [slot_isSome_iff, he, hsc]; rw [hs] at d
+    have := (d y).1; rw [slot_isSome_iff] at this
+    simp only [List.flatten_cons, List.cons_append, List.mem_cons] at this ⊢
+    rw [this]
+  · rw [slot_isSome_iff, he]
+    have := (d y).2; rw [slot_isSome_iff] at this
+    simp only [List.mem_cons, List.lookup_cons]
+    by_cases hy : y = x
+    · subst hy; simp
+    · have : (y == x) = false := by simpa using hy
+      simp only [this]; grind
+
+theorem find_of_mem {vs : List (Nat × VInfo)} (hnd : (vs.map (·.1)).Nodup) {x : Nat} {i : VInfo} (h : (x, i) ∈ vs) :
+    vs.find? (·.1 == x) = some (x, i) := by
+  induction vs with
+  | nil => cases h
+  | cons p ps ih =>
+    obtain ⟨hp, hnd'⟩ := List.nodup_cons.mp hnd
+    rcases List.mem_cons.mp h with e | e
+    · subst e; simp
+    · have : p.1 ≠ x := fun e' => hp (List.mem_map.mpr ⟨(x, i), e, by simp [e']⟩)
+      simp [List.find?_cons, this, ih hnd' e]
+
+/-- a declared variable joins the scope -/
+theorem Wf.extend {vs kd sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {x : Nat} {t : Ty}
+    (hm : (x, (⟨t, kindOf t⟩ : VInfo)) ∈ vs) : Wf vs kd ((x, t) :: sc) ∧ kd x = kindOf t := by
+  have hf := find_of_mem hnd hm
+  have hk : kd x = kindOf t := by
+    have := congrArg Honk.Verify.Sym.kind (hw.sym x); simp [symOf, hf] at this; exact this.symm
+  have hty : tyOf vs x = t := by simp [tyOf, hf]
+  refine ⟨⟨hw.sym, fun y u hy => ?_, fun y u hy => ?_, fun y u hy => ?_, fun y u hy => ?_, fun y hy => ?_⟩, hk⟩ <;>
+    (by_cases e : y = x
+     · subst e; simp at hy; subst hy
+       first | exact hty | (rw [hk]; rfl) | (intro hu; subst hu; rw [hk]; rfl) | (rw [hk]; cases t <;> simp [kindOf])
+     · have : (y == x) = false := by simpa using e
+       simp only [List.lookup_cons, this] at hy
+       first | exact hw.ty y u hy | exact hw.int y u hy | exact hw.ref y u hy | exact hw.kinds y u hy | exact hw.wo y hy)
+
+/-- the read and mut parameters: every variable of kind r that is no borrow -/
+def RO (ro : List Nat) (kd : Nat → Char) (sc : List (Nat × Ty)) : Prop :=
+  ∀ x t, sc.lookup x = some t → kd x = 'r' → t = .ref ∨ x ∈ ro
+
+theorem RO.extend {ro kd sc} (h : RO ro kd sc) {x : Nat} {t : Ty} (hk : kd x = kindOf t) : RO ro kd ((x, t) :: sc) := by
+  intro y u hy hr
+  by_cases e : y = x
+  · subst e; simp at hy; subst hy; rw [hk] at hr; cases t <;> simp_all [kindOf]
+  · have : (y == x) = false := by simpa using e
+    simp only [List.lookup_cons, this] at hy
+    exact h y u hy hr
+
+/-- a block's end, all cells live and owned once: no fault -/
+theorem endScope_live {s : St8} (hl : LiveExcept s []) (hn : s.scopes.flatten.Nodup) :
+    ∃ s', s.endScope = some s' ∧ LiveExcept s' [] ∧ s'.scopes = s.scopes.tail := by
+  cases hs : s.scopes with
+  | nil => exact ⟨s, by simp [St8.endScope, hs], hl, by simp [hs]⟩
+  | cons xs tl =>
+    rw [hs] at hn
+    simp only [List.flatten_cons] at hn
+    have hxs : xs.Nodup := (List.nodup_append.mp hn).1
+    let s0 : St8 := { s with scopes := tl }
+    obtain ⟨s', hd, he, hscs, _, hlx, _⟩ := drops_ok xs s0 [] hxs (by simp) hl
+    refine ⟨{ s' with env := s'.env.filter fun p => !(xs.contains p.1) }, ?_, ⟨fun y v c _ hy hc => ?_,
+      fun a b va vb c ha hb hca hcb => ?_⟩, by simp [hscs, s0]⟩
+    · have : s.endScope = (xs.foldl dropOne (some s0)).map
+          (fun t => { t with env := t.env.filter fun p => !(xs.contains p.1) }) := by
+        unfold St8.endScope; rw [hs]; rfl
+      rw [this, hd]; rfl
+    · rw [slot_filter] at hy; split at hy
+      · cases hy
+      · exact hlx.1 y v c (by simpa) hy hc
+    · rw [slot_filter] at ha hb; split at ha
+      · cases ha
+      · split at hb
+        · cases hb
+        · exact hlx.2 a b va vb c ha hb hca hcb
+
+theorem endAll_live : ∀ (n : Nat) (s : St8), LiveExcept s [] → s.scopes.flatten.Nodup → ∃ s', s.endAll n = some s'
+  | 0, s, _, _ => ⟨s, rfl⟩
+  | n + 1, s, hl, hn => by
+    obtain ⟨s', he, hl', hs'⟩ := endScope_live hl hn
+    have hn' : s'.scopes.flatten.Nodup := by
+      rw [hs']; cases e : s.scopes with
+      | nil => simp
+      | cons a b => rw [e] at hn; simp only [List.flatten_cons] at hn; exact (List.nodup_append.mp hn).2.1
+    obtain ⟨s'', h''⟩ := endAll_live n s' hl' hn'
+    exact ⟨s'', by simp [St8.endAll, he, h'']⟩
+
+end Drops
+
+/-! ## Statements -/
+
+section Stmt
+open Honk.Verify (Own lockOf RunL RunE Leaf leafStep leafStep0 Ev)
+
+/-- what a statement's simulation gives when Core ends normally in s' -/
+def StPost (vs : List (Nat × VInfo)) (kd : Nat → Char) (ro : List Nat) (sc sc' : List (Nat × Ty)) (s : St8) (m : Own)
+    (evs : List Ev) (k : List Ev) (s' : St8) : Prop :=
+  ∃ m', RunL m evs (.normal m') ∧ Rel kd sc' s' m' ∧ NF m' k ∧ Sc sc' s' ∧ Wf vs kd sc' ∧ RO ro kd sc' ∧
+    (∀ x t, sc.lookup x = some t → sc'.lookup x = some t) ∧ s'.scopes.tail = s.scopes.tail ∧
+    ∀ y : Nat, (s.slot y).isSome = true → lockOf m'.locks y = lockOf m.locks y
+
+/-- Core's outcome is no fault, and a normal end is simulated -/
+def StOut (vs : List (Nat × VInfo)) (kd : Nat → Char) (ro : List Nat) (sc sc' : List (Nat × Ty)) (s : St8) (m : Own)
+    (evs : List Ev) (k : List Ev) : Out → Prop
+  | .fault => False
+  | .ok s'' => StPost vs kd ro sc sc' s m evs k s''
+  | _ => True
+
+/-- the machine after `let x`: an owned variable owns its new value -/
+def letM (m : Own) (x : Int) (k : Char) : Own := if k = 'o' then (m.set x true).setF x [] else m
+
+theorem let_step {m : Own} (hw : m.writes = []) (x : Int) (k : Char) :
+    leafStep m (.let_ ⟨x, k⟩ "") = .normal (letM m x k) := by
+  rw [leafStep_nw hw]; simp only [leafStep0, letM]; split <;> rfl
+
+theorem letM_facts (m : Own) (x : Int) (k : Char) :
+    (∀ y, y ≠ x → (letM m x k).own y = m.own y) ∧ (∀ y, y ≠ x → (letM m x k).fm y = m.fm y) ∧
+    (letM m x k).locks = m.locks ∧ (letM m x k).temp = m.temp ∧ (letM m x k).calls = m.calls ∧
+    (letM m x k).writes = m.writes ∧ (k = 'o' → (letM m x k).fm x = []) := by
+  unfold letM; split <;> simp_all [Own.set, Own.setF]
+
+theorem cellAt_cells {v : Val} {p : Honk.Verify.Path} {c : Nat} (h : cellAt v p = some c) : c ∈ cellsOf v := by
+  unfold cellAt at h; split at h <;> simp_all [cellsOf]
+
+/-- a new variable bound: the statement's post -/
+theorem post_bind {vs kd ro sc s s1 m m2} {evs k : List Ev} {x : Nat} {t : Ty} {v : Val}
+    (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) (hS : Sc sc s1) (hro : RO ro kd sc)
+    (hx : s1.slot x = none) (hdecl : (x, (⟨t, kindOf t⟩ : VInfo)) ∈ vs)
+    (hrel : Rel kd ((x, t) :: sc) (s1.bind x v) m2) (hrun : RunL m evs (.normal m2)) (hnf : NF m2 k)
+    (hsc : s1.scopes.tail = s.scopes.tail)
+    (hlk : ∀ y : Nat, (s.slot y).isSome = true → lockOf m2.locks y = lockOf m.locks y) :
+    StPost vs kd ro sc ((x, t) :: sc) s m evs k (s1.bind x v) := by
+  obtain ⟨hw', hk⟩ := hw.extend hnd hdecl
+  obtain ⟨hS', htl⟩ := hS.bind hx t v
+  refine ⟨m2, hrun, hrel, hnf, hS', hw', hro.extend hk, fun y u hy => ?_, by rw [htl, hsc], hlk⟩
+  have : y ≠ x := fun e => by
+    subst e; have := (hS.2.2.2 y).2; rw [hx] at this; simp [hy] at this
+  have : (y == x) = false := by simpa using this
+  simp [List.lookup_cons, this, hy]
+
+/-- `let x = e`, e no borrowed result -/
+theorem sim_let {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {x : Nat} {t : Ty} {e : Ex} {b : Bool}
+    (hdecl : (x, (⟨t, kindOf t⟩ : VInfo)) ∈ vs) (hte : tyEx sc e = some t) (hfresh : (sc.lookup x).isNone = true)
+    (hni : ∀ y, e ≠ .inner y)
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hnf : NF m (stm vs (.let_ x t b e) ++ k)) :
+    StOut vs kd ro sc ((x, t) :: sc) s m (stm vs (.let_ x t b e)) k (exec fuel s (.let_ x t b e)) := by
+  have hst : stm vs (.let_ x t b e) = ex vs e ++ [.let_ (symOf vs x) ""] := by
+    simp only [stm]; cases e <;> simp_all
+  rw [hst] at hnf ⊢
+  rw [List.append_assoc] at hnf
+  obtain ⟨v, s1, m1, ev, run, rel1, tmp, nf1, sc1, ke1, _, _, mo1, _⟩ := sim_ex hw e t hte s m _ h hnf
+  simp only [exec, ev]
+  have hk := (hw.extend hnd hdecl).2
+  rw [hw.sym x] at nf1 ⊢
+  have hst1 := let_step rel1.writes x (kd x)
+  obtain ⟨fo, ff, fl, ft, fc, fw, _⟩ := letM_facts m1 x (kd x)
+  have hS1 := hS.keys ke1 sc1
+  have hx : s1.slot x = none := slot_none_of (by
+    have := (hS1.2.2.2 x).2; cases e1 : (s1.slot x).isSome
+    · rfl
+    · rw [e1] at this; have h2 := this.mp rfl; rw [Option.isNone_iff_eq_none.mp hfresh] at h2; cases h2)
+  have tref : t ≠ .ref := by
+    intro e1; subst e1
+    cases e <;> simp [tyEx] at hte <;> (try split at hte) <;> simp_all
+  have hnr : kd x ≠ 'r' := by rw [hk]; cases t <;> simp_all [kindOf]
+  have htemp : TempOk (letM m1 x (kd x)) := by
+    unfold TempOk; rw [ft, fc, fl]; exact rel1.temp
+  show StPost vs kd ro sc _ s m _ k _
+  have hrel := rel1.bind (m' := letM m1 x (kd x)) (t := t) (v := v) hx ?_ (fun y hy => fo y (by exact_mod_cast hy))
+    (fun y hy => ff y (by exact_mod_cast hy)) (fun y _ => by rw [fl]) htemp (by rw [fw])
+    ?_ ?_ ?_ ?_ (fun _ => by rw [fl]; exact rel1.nolock x hnr) (fun l hl => by rw [fl, rel1.nolock x hnr] at hl; cases hl)
+  · refine post_bind hw hnd hS1 hro hx hdecl hrel
+      (runL_append run (RunL.next _ _ _ _ _ (hst1 ▸ RunE.leaf _ _ (Leaf.let_ _ _)) (RunL.nil _)))
+      (nf_leaf_next (Leaf.let_ _ _) nf1 hst1) (by rw [sc1]) (fun y _ => by rw [fl]; exact (mo1 y).2.2)
+  all_goals (cases t <;> simp only [TmpOk] at tmp <;> (try exact absurd rfl tref) <;>
+    (first | obtain ⟨n, rfl⟩ := tmp | obtain ⟨c, rfl, hc⟩ := tmp) <;> simp_all [valOk, kindOf, Val.owned, cellsOf, Fresh])
+
+theorem StPost.mono {vs kd ro sc sc1 sc' s m evs k s'} (h : StPost vs kd ro sc1 sc' s m evs k s')
+    (hs : ∀ x t, sc.lookup x = some t → sc1.lookup x = some t) : StPost vs kd ro sc sc' s m evs k s' := by
+  obtain ⟨m', a, b, c, d, e, f, g, i, j⟩ := h
+  exact ⟨m', a, b, c, d, e, f, fun x t hx => g x t (hs x t hx), i, j⟩
+
+/-- the machine after `borrow x of root r at q` -/
+def borM (m : Own) (x r : Int) (q : Honk.Verify.Path) : Own :=
+  { m.set x true with locks := m.locks ++ [{ sym := x, root := r, path := q }] }
+
+theorem use_ok {m : Own} (hw : m.writes = []) {y : Honk.Verify.Sym} {p : Honk.Verify.Path} {rest : List Ev}
+    (hnf : NF m (.use y p "" :: rest)) : Honk.Verify.readFault m y p = false ∧ leafStep m (.use y p "") = .normal m := by
+  have := nf_leaf (Leaf.use _ _ _) hnf
+  rw [leafStep_nw hw] at this ⊢; simp only [leafStep0] at this ⊢
+  split at this
+  · exact absurd rfl this
+  · rename_i h; simp only [Bool.not_eq_true] at h; exact ⟨h, by rw [h]; rfl⟩
+
+theorem borrow_ok {m : Own} (hw : m.writes = []) {x y : Honk.Verify.Sym} {p : Honk.Verify.Path} {rest : List Ev}
+    (hnf : NF m (.borrow x y p "" :: rest)) : Honk.Verify.readFault m y p = false ∧
+      leafStep m (.borrow x y p "") = .normal (borM m x.id (Honk.Verify.resolve m.locks y.id p).1 (Honk.Verify.resolve m.locks y.id p).2.1) := by
+  have := nf_leaf (Leaf.borrow _ _ _ _) hnf
+  rw [leafStep_nw hw] at this ⊢; simp only [leafStep0] at this ⊢
+  split at this
+  · exact absurd rfl this
+  · rename_i h; simp only [Bool.not_eq_true] at h; rw [h]; exact ⟨rfl, rfl⟩
+
+/-- a new borrow x of the cell its root y holds at q -/
+theorem Rel.bindBorrow {kd sc s m} (h : Rel kd sc s m) {x y : Nat} {q : Honk.Verify.Path} {c : Nat}
+    (hx : s.slot x = none) (hk : kd x = 'r') (hn : lockOf m.locks y = none) (hh : holdsAt s y q c) :
+    Rel kd ((x, .ref) :: sc) (s.bind x (.ref c)) (borM m x y q) := by
+  have hyx : y ≠ x := fun e => by subst e; obtain ⟨v, hv, _⟩ := hh; rw [hx] at hv; cases hv
+  have hyx' : (y : Int) ≠ x := by exact_mod_cast hyx
+  have lk : ∀ z : Int, lockOf (borM m x y q).locks z = if z = x then some ⟨x, y, q⟩ else lockOf m.locks z := fun z => by
+    simp only [borM, lockOf_append]; by_cases e : z = x
+    · subst e; simp
+    · have : ((x : Int) == z) = false := beq_false_of_ne (fun h => e h.symm)
+      simp [this, e]
+  have hhb : holdsAt (s.bind x (.ref c)) y q c := by
+    obtain ⟨v, hv, hc⟩ := hh; exact ⟨v, by rw [slot_bind_ne s _ hyx]; exact hv, hc⟩
+  refine h.bind hx (by rw [hk]; rfl) (fun z hz => by simp [borM, Own.set, show (z : Int) ≠ x by exact_mod_cast hz])
+    (fun z _ => rfl) (fun z hz => by rw [lk, if_neg (by exact_mod_cast hz)])
+    ⟨h.temp.1, h.temp.2.1, fun l hl hneg => ?_⟩ rfl (fun e => by cases e) (fun c hc => by simp [Val.owned] at hc)
+    (fun d hd => by
+      simp [cellsOf] at hd; subst hd; obtain ⟨v, hv, hc⟩ := hh; exact h.bounded y v _ hv (cellAt_cells hc))
+    (fun d hd => by
+      cases hd; unfold RefOk; rw [lk, if_pos rfl]; intro _; exact ⟨y, rfl, hhb⟩)
+    (fun e => absurd hk e) (fun l hl => by
+      rw [lk, if_pos rfl] at hl; cases hl
+      refine ⟨y, rfl, by rw [lk, if_neg hyx']; exact hn, by rw [slot_bind_ne s _ hyx]; obtain ⟨v, hv, _⟩ := hh; rw [hv]; simp⟩)
+  simp only [borM, List.mem_append, List.mem_singleton] at hl
+  rcases hl with hl | rfl
+  · exact h.temp.2.2 l hl hneg
+  · simp at hneg; omega
+
+/-- `let x = inner(y)`: a borrow of y's field -/
+theorem sim_letInner {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {x y : Nat} {b : Bool}
+    (hdecl : (x, (⟨.ref, kindOf .ref⟩ : VInfo)) ∈ vs) (hy : sc.lookup y = some .w) (hfresh : (sc.lookup x).isNone = true)
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hnf : NF m (stm vs (.let_ x .ref b (.inner y)) ++ k)) :
+    StOut vs kd ro sc ((x, .ref) :: sc) s m (stm vs (.let_ x .ref b (.inner y))) k (exec fuel s (.let_ x .ref b (.inner y))) := by
+  have hst : stm vs (.let_ x .ref b (.inner y)) =
+      ex vs (.inner y) ++ [.let_ ⟨x, kd x⟩ "", .borrow ⟨x, kd x⟩ ⟨y, kd y⟩ fldS ""] := by
+    simp [stm, hw.sym]
+  rw [hst] at hnf ⊢
+  rw [List.append_assoc] at hnf
+  obtain ⟨⟨v, s1, m1, ev, run, rel1, _, nf1, _, _, _, _, mo1, _⟩, c, ev', hh⟩ := sim_inner hw hy s m _ h hnf
+  rw [ev'] at ev; cases ev
+  simp only [exec, ev']
+  show StPost vs kd ro sc _ s m _ k _
+  have hk := (hw.extend hnd hdecl).2
+  have hky : kd y = 'o' := hw.wo y hy
+  have hst1 := let_step rel1.writes x (kd x)
+  have hlm : letM m1 x (kd x) = m1 := by simp [letM, hk, kindOf]
+  rw [hlm] at hst1
+  have nf2 := nf_leaf_next (Leaf.let_ _ _) nf1 hst1
+  obtain ⟨_, hb⟩ := borrow_ok rel1.writes nf2
+  have hny : lockOf m1.locks y = none := rel1.nolock y (by rw [hky]; decide)
+  rw [resolve_nolock fldS hny] at hb
+  have hS1 := hS
+  have hx : s.slot x = none := slot_none_of (by
+    have := (hS.2.2.2 x).2; cases e1 : (s.slot x).isSome
+    · rfl
+    · rw [e1] at this; have h2 := this.mp rfl; rw [Option.isNone_iff_eq_none.mp hfresh] at h2; cases h2)
+  have hrel := rel1.bindBorrow hx (by rw [hk]; rfl) hny hh
+  refine post_bind hw hnd hS1 hro hx hdecl hrel
+    (runL_append run (RunL.next _ _ _ _ _ (hst1 ▸ RunE.leaf _ _ (Leaf.let_ _ _))
+      (RunL.next _ _ _ _ _ (hb ▸ RunE.leaf _ _ (Leaf.borrow _ _ _ _)) (RunL.nil _))))
+    (nf_leaf_next (Leaf.borrow _ _ _ _) nf2 hb) rfl (fun z hz => ?_)
+  have hzx : (z : Int) ≠ x := fun e => by
+    have : z = x := by exact_mod_cast e
+    subst this; rw [hx] at hz; cases hz
+  simp only [borM, lockOf_append]; simp [hzx.symm, (mo1 z).2.2]
+
+theorem slot_fresh {sc s} (hS : Sc sc s) {x : Nat} (hfresh : (sc.lookup x).isNone = true) : s.slot x = none :=
+  slot_none_of (by
+    have := (hS.2.2.2 x).2; cases e1 : (s.slot x).isSome
+    · rfl
+    · rw [e1] at this; have h2 := this.mp rfl; rw [Option.isNone_iff_eq_none.mp hfresh] at h2; cases h2)
+
+/-- a W variable whose field the machine reads cleanly holds a cell there -/
+theorem Rel.read_fld {kd sc s m} (h : Rel kd sc s m) {y : Nat} (hy : sc.lookup y = some .w) (hk : kd y = 'o')
+    (hrf : Honk.Verify.readFault m ⟨y, 'o'⟩ fldS = false) :
+    ∃ c, s.slot y = some (some (.w (some c))) ∧ s.read y = some (.w (some c)) := by
+  have ho : m.own y = true ∧ (m.fm y).any (Honk.Verify.overlap · fldS) = false := by
+    simp only [Honk.Verify.readFault] at hrf
+    cases h1 : m.own y <;> cases h2 : (m.fm y).any (Honk.Verify.overlap · fldS) <;> simp_all
+  obtain ⟨ov, hs, hok⟩ := h.scope y .w hy
+  cases ov with
+  | none => have := (h.moved y hs).2; rw [ho.1] at this; cases this
+  | some v =>
+    have hv := hok v rfl
+    cases v with
+    | w o =>
+      cases o with
+      | none =>
+        exfalso
+        rcases h.wnone y hs with e | e
+        · rw [ho.1] at e; cases e
+        · have : (m.fm y).any (Honk.Verify.overlap · fldS) = true := List.any_eq_true.mpr ⟨fldS, e, by
+            simp [fldS, Honk.Verify.overlap, Honk.Verify.segMatch]⟩
+          rw [ho.2] at this; cases this
+      | some c =>
+        exact ⟨c, hs, read_of_live hs (fun d hd => h.live y _ d hs (by simpa [cellsOf, Val.owned] using hd))⟩
+    | _ => simp [valOk] at hv
+
+/-- `let x = y` / `let x = y.s` as a borrow -/
+theorem sim_letB {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {x y : Nat} {fld : Bool}
+    (hdecl : (x, (⟨.ref, kindOf .ref⟩ : VInfo)) ∈ vs)
+    (hy : if fld then sc.lookup y = some .w else ((sc.lookup y).map Ty.sliceLike).getD false = true)
+    (hfresh : (sc.lookup x).isNone = true)
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hnf : NF m (stm vs (.letB x y fld) ++ k)) :
+    StOut vs kd ro sc ((x, .ref) :: sc) s m (stm vs (.letB x y fld)) k (exec fuel s (.letB x y fld)) := by
+  have hk := (hw.extend hnd hdecl).2
+  have hx := slot_fresh hS hfresh
+  have hpost : ∀ (q : Honk.Verify.Path) (r : Nat) c, lockOf m.locks r = none → holdsAt s r q c →
+      RunL m (stm vs (.letB x y fld)) (.normal (borM m x r q)) → NF (borM m x r q) k →
+      StPost vs kd ro sc ((x, .ref) :: sc) s m (stm vs (.letB x y fld)) k (s.bind x (.ref c)) := by
+    intro q r c hn hh hrun hnf'
+    refine post_bind hw hnd hS hro hx hdecl (h.bindBorrow hx (by rw [hk]; rfl) hn hh) hrun hnf' rfl (fun z hz => ?_)
+    have hzx : (z : Int) ≠ x := fun e => by
+      have : z = x := by exact_mod_cast e
+      subst this; rw [hx] at hz; cases hz
+    simp only [borM, lockOf_append]
+    have : ((x : Int) == z) = false := beq_false_of_ne (fun e => hzx e.symm)
+    simp [this]
+  cases fld with
+  | true =>
+    simp only [if_true] at hy
+    have hky := hw.wo y hy
+    have hst : stm vs (.letB x y true) = [.use ⟨y, 'o'⟩ fldS "", .borrow ⟨x, kd x⟩ ⟨y, 'o'⟩ fldS ""] := by
+      simp [stm, hw.sym, hky]
+    rw [hst] at hnf hpost ⊢
+    obtain ⟨hrf, hu⟩ := use_ok h.writes hnf
+    have nf1 := nf_leaf_next (Leaf.use _ _ _) hnf hu
+    obtain ⟨_, hb⟩ := borrow_ok h.writes nf1
+    have hny : lockOf m.locks y = none := h.nolock y (by rw [hky]; decide)
+    rw [resolve_nolock fldS hny] at hb
+    obtain ⟨c, hs, hrd⟩ := h.read_fld hy hky hrf
+    rw [show exec fuel s (.letB x y true) = .ok (s.bind x (.ref c)) by unfold exec; rw [hrd]]
+    exact hpost fldS y c hny ⟨_, hs, rfl⟩ (RunL.next _ _ _ _ _ (hu ▸ RunE.leaf _ _ (Leaf.use _ _ _))
+      (RunL.next _ _ _ _ _ (hb ▸ RunE.leaf _ _ (Leaf.borrow _ _ _ _)) (RunL.nil _))) (nf_leaf_next (Leaf.borrow _ _ _ _) nf1 hb)
+  | false =>
+    simp only [Bool.false_eq_true, if_false] at hy
+    obtain ⟨t, hyt, hsl⟩ := lookup_sliceLike hy
+    have hst : stm vs (.letB x y false) = [.use ⟨y, kd y⟩ [] "", .borrow ⟨x, kd x⟩ ⟨y, kd y⟩ [] ""] := by
+      simp [stm, hw.sym]
+    rw [hst] at hnf hpost ⊢
+    obtain ⟨hrf, hu⟩ := use_ok h.writes hnf
+    have nf1 := nf_leaf_next (Leaf.use _ _ _) hnf hu
+    obtain ⟨_, hb⟩ := borrow_ok h.writes nf1
+    obtain ⟨r, hr, hn, v, c, hrd, hcv, hh⟩ := h.place hw hyt hsl hrf
+    simp only [Honk.Verify.Sym.id] at hb
+    rw [hr] at hb
+    rw [show exec fuel s (.letB x y false) = .ok (s.bind x (.ref c)) by unfold exec; rw [hrd]; simp only [hcv]]
+    exact hpost _ r c hn hh (RunL.next _ _ _ _ _ (hu ▸ RunE.leaf _ _ (Leaf.use _ _ _))
+      (RunL.next _ _ _ _ _ (hb ▸ RunE.leaf _ _ (Leaf.borrow _ _ _ _)) (RunL.nil _))) (nf_leaf_next (Leaf.borrow _ _ _ _) nf1 hb)
+
+/-- `r, ok := pick(x)` bound by let -/
+theorem sim_letPick {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {r ok x : Nat}
+    (hdr : (r, (⟨.ref, kindOf .ref⟩ : VInfo)) ∈ vs) (hdo : (ok, (⟨.int, kindOf .int⟩ : VInfo)) ∈ vs)
+    (hx : sc.lookup x = some .w) (hne : r ≠ ok) (hfr : (sc.lookup r).isNone = true) (hfo : (sc.lookup ok).isNone = true)
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hnf : NF m (stm vs (.letPick r ok x) ++ k)) :
+    StOut vs kd ro sc ((ok, .int) :: (r, .ref) :: sc) s m (stm vs (.letPick r ok x)) k (exec fuel s (.letPick r ok x)) := by
+  have hkx := hw.wo x hx
+  obtain ⟨hw1, hkr⟩ := hw.extend hnd hdr
+  obtain ⟨_, hko⟩ := hw1.extend hnd hdo
+  have hst : stm vs (.letPick r ok x) = [.call "pick" [.use ⟨x, kd x⟩ [] "", .arg false ⟨x, kd x⟩ [] "0" false ""] "",
+      .let_ ⟨r, kd r⟩ "", .let_ ⟨ok, kd ok⟩ "", .borrow ⟨r, kd r⟩ ⟨x, kd x⟩ fldS ""] := by
+    simp [stm, pickCall, hw.sym]
+  rw [hst] at hnf ⊢
+  obtain ⟨m2, he, nf2, rel2, _, _, hrf, mo2, _⟩ := readCall h "pick" x (kd x) _ hnf
+  rw [hkx] at hrf
+  have hu : leafStep0 m (.use ⟨x, 'o'⟩ [] "") ≠ .fault := by simp [leafStep0, hrf]
+  obtain ⟨ho, hf⟩ := use_o hu
+  obtain ⟨v, hs, hrd, hvn, hok⟩ := h.read_o hx ho hf
+  obtain ⟨c, rfl⟩ : ∃ c, v = .w (some c) := by
+    cases v with
+    | w o => cases o with
+      | none => exact absurd rfl hvn
+      | some c => exact ⟨c, rfl⟩
+    | _ => simp [valOk] at hok
+  simp only [exec, hrd]
+  show StPost vs kd ro sc _ s m _ k _
+  have s1 := let_step rel2.writes r (kd r)
+  have l1 : letM m2 r (kd r) = m2 := by simp [letM, hkr, kindOf]
+  rw [l1] at s1
+  have n1 := nf_leaf_next (Leaf.let_ _ _) nf2 s1
+  have s2 := let_step rel2.writes ok (kd ok)
+  have l2 : letM m2 ok (kd ok) = m2 := by simp [letM, hko, kindOf]
+  rw [l2] at s2
+  have n2 := nf_leaf_next (Leaf.let_ _ _) n1 s2
+  obtain ⟨_, hb⟩ := borrow_ok rel2.writes n2
+  have hnx : lockOf m2.locks x = none := rel2.nolock x (by rw [hkx]; decide)
+  simp only [Honk.Verify.Sym.id] at hb
+  rw [resolve_nolock fldS hnx] at hb
+  have hxr := slot_fresh hS hfr
+  have relr := rel2.bindBorrow hxr (by rw [hkr]; rfl) hnx (show holdsAt s x fldS c from ⟨_, hs, rfl⟩)
+  obtain ⟨hSr, htr⟩ := hS.bind hxr .ref (.ref c)
+  have hro1 := hro.extend hkr
+  have hfo' : (((r, Ty.ref) :: sc).lookup ok).isNone = true := by
+    have : (ok == r) = false := beq_false_of_ne (Ne.symm hne)
+    simp [List.lookup_cons, this, hfo]
+  have hxo := slot_fresh hSr hfo'
+  have hnlo : lockOf (borM m2 r x fldS).locks ok = none := relr.nolock ok (by rw [hko]; decide)
+  have relo := relr.bind (m' := borM m2 r x fldS) (t := .int) (v := .i 1) hxo rfl (fun _ _ => rfl) (fun _ _ => rfl)
+    (fun _ _ => rfl) relr.temp rfl (fun e => by cases e) (fun _ hc => by simp [Val.owned] at hc)
+    (fun _ hc => by simp [cellsOf] at hc) (fun _ e => by cases e) (fun _ => hnlo) (fun l hl => by rw [hnlo] at hl; cases hl)
+  refine (post_bind hw1 hnd hSr hro1 hxo hdo relo
+    (RunL.next _ _ _ _ _ he (RunL.next _ _ _ _ _ (s1 ▸ RunE.leaf _ _ (Leaf.let_ _ _))
+      (RunL.next _ _ _ _ _ (s2 ▸ RunE.leaf _ _ (Leaf.let_ _ _))
+        (RunL.next _ _ _ _ _ (hb ▸ RunE.leaf _ _ (Leaf.borrow _ _ _ _)) (RunL.nil _)))))
+    (nf_leaf_next (Leaf.borrow _ _ _ _) n2 hb) htr (fun z hz => ?_)).mono (fun y t hy => ?_)
+  · have hzr : (z : Int) ≠ r := fun e => by
+      have : z = r := by exact_mod_cast e
+      subst this; rw [hxr] at hz; cases hz
+    simp only [borM, lockOf_append]
+    have : ((r : Int) == z) = false := beq_false_of_ne (fun e => hzr e.symm)
+    simp [this, (mo2 z).2.2]
+  · have : y ≠ r := fun e => by subst e; rw [hy] at hfr; cases hfr
+    have : (y == r) = false := beq_false_of_ne this
+    simp [List.lookup_cons, this, hy]
+
+/-- `y, ok = pick(x)` into an owned y: the machine refuses it -/
+theorem sim_tupPick {vs kd ro sc} (hw : Wf vs kd sc) {y ok x : Nat}
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m)
+    (hnf : NF m (stm vs (.tupPick y ok x) ++ k)) :
+    StOut vs kd ro sc sc s m (stm vs (.tupPick y ok x)) k (exec fuel s (.tupPick y ok x)) := by
+  exfalso
+  have hst : stm vs (.tupPick y ok x) = [.call "pick" [.use ⟨x, kd x⟩ [] "", .arg false ⟨x, kd x⟩ [] "0" false ""] "",
+      .bad "borrow-into-own" "", .assign ⟨y, kd y⟩ [] "", .assign ⟨ok, kd ok⟩ [] ""] := by
+    simp [stm, pickCall, hw.sym]
+  rw [hst] at hnf
+  obtain ⟨m2, _, nf2, rel2, _⟩ := readCall h "pick" x (kd x) _ hnf
+  have := nf_leaf (Leaf.bad _ _) nf2
+  rw [leafStep_nw rel2.writes] at this
+  exact this rfl
+
+/-- an expression statement: its value dropped -/
+theorem sim_expr {vs kd ro sc} (hw : Wf vs kd sc) {e : Ex} {t : Ty} (hte : tyEx sc e = some t)
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hnf : NF m (stm vs (.expr e) ++ k)) :
+    StOut vs kd ro sc sc s m (stm vs (.expr e)) k (exec fuel s (.expr e)) := by
+  have hst : stm vs (.expr e) = ex vs e := by simp [stm]
+  rw [hst] at hnf ⊢
+  obtain ⟨v, s1, m1, ev, run, rel1, tmp, nf1, sc1, ke1, _, _, mo1, _⟩ := sim_ex hw e t hte s m k h hnf
+  obtain ⟨s2, hd, he, hsc, rel2⟩ := rel1.dropVal (v := v) (fun c hc => by
+    cases t <;> simp only [TmpOk] at tmp
+    all_goals first
+      | (obtain ⟨n, rfl⟩ := tmp; simp [Val.owned] at hc)
+      | (obtain ⟨d, rfl, hd⟩ := tmp; simp [Val.owned] at hc; subst hc; exact hd)
+      | (obtain ⟨d, rfl⟩ := tmp; simp [Val.owned] at hc))
+  simp only [exec, ev, hd]
+  exact ⟨m1, run, rel2, nf1, (hS.keys ke1 sc1).keys (by rw [he]) hsc, hw, hro, fun _ _ h => h,
+    by rw [hsc, sc1], fun y _ => (mo1 y).2.2⟩
+
+/-- `return e`: every block's variables dropped, no fault -/
+theorem sim_ret {vs kd ro sc} (hw : Wf vs kd sc) {e : Ex} {t : Ty} (hte : tyEx sc e = some t)
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m) (hS : Sc sc s)
+    (hnf : NF m (stm vs (.ret e) ++ k)) :
+    StOut vs kd ro sc sc s m (stm vs (.ret e)) k (exec fuel s (.ret e)) := by
+  have hst : stm vs (.ret e) = ex vs e ++ [.ret ""] := by simp [stm]
+  rw [hst, List.append_assoc] at hnf
+  obtain ⟨v, s1, m1, ev, _, rel1, _, _, sc1, ke1, _⟩ := sim_ex hw e t hte s m _ h hnf
+  have hS1 := hS.keys ke1 sc1
+  obtain ⟨s2, he⟩ := endAll_live s1.scopes.length s1 ⟨fun y v c _ hy hc => rel1.live y v c hy hc,
+    fun a b va vb c ha hb hca hcb => rel1.uniq a b va vb c ha hb hca hcb⟩ hS1.2.1
+  simp only [exec, ev, he]
+  trivial
+
+theorem dropVal_setSlot (s : St8) (x : Nat) (nv : Option Val) (v : Val) :
+    (s.setSlot x nv).dropVal v = (s.dropVal v).map (·.setSlot x nv) := by
+  cases v with
+  | sl c => simp [St8.dropVal, Val.owned, St8.free, St8.setSlot, St8.cell]; split <;> simp_all
+  | w o => cases o with
+    | none => rfl
+    | some c => simp [St8.dropVal, Val.owned, St8.free, St8.setSlot, St8.cell]; split <;> simp_all
+  | i => rfl
+  | ref => rfl
+
+theorem free_dropVal (s : St8) (o : Option Nat) :
+    (match o with | some oc => s.free oc | none => some s) = s.dropVal (.w o) := by
+  cases o <;> simp [St8.dropVal, Val.owned]
+
+theorem Fresh.mono {s m m' c} (hf : Fresh s m c) (hlk : ∀ z : Nat, lockOf m'.locks z = lockOf m.locks z)
+    (hown : ∀ z : Nat, s.slot z = some (some (.ref c)) → m'.own z = true → m.own z = true) : Fresh s m' c := by
+  refine ⟨hf.1, hf.2.1, hf.2.2.1, fun z hz => ⟨by rw [hlk]; exact (hf.2.2.2 z hz).1, ?_⟩⟩
+  cases e : m'.own z
+  · rfl
+  · have := hown z hz e; rw [(hf.2.2.2 z hz).2] at this; cases this
+
+/-- the old value's cells, once x holds a new value and the machine killed
+the borrows of x's place: fresh -/
+theorem Rel.freshOld {kd sc s m m'} (h : Rel kd sc s m) {x : Nat} {ov nv : Val} (hs : s.slot x = some (some ov))
+    (hnv : ∀ c ∈ nv.owned, unowned s c) (hnr : ∀ d, nv ≠ .ref d)
+    (hlk : ∀ z : Nat, lockOf m'.locks z = lockOf m.locks z)
+    (hown : ∀ z : Nat, z ≠ x → m'.own z = true → m.own z = true)
+    (hdead : ∀ (z : Nat) l, lockOf m.locks z = some l → l.root = x → ∀ c, holdsAt s x l.path c → m'.own z = false) :
+    ∀ c ∈ ov.owned, Fresh (s.setSlot x (some nv)) m' c := by
+  intro c hc
+  have sl : ∀ y, (s.setSlot x (some nv)).slot y = if y = x then some (some nv) else s.slot y := by
+    intro y; rw [slot_setSlot]; split
+    · subst_vars; rw [hs]; rfl
+    · rfl
+  have nox : ∀ y v, s.slot y = some (some v) → c ∈ v.owned → y = x := fun y v hy hcy => h.uniq y x v ov c hy hs hcy hc
+  refine ⟨h.live x ov c hs hc, h.bounded x ov c hs (Val.owned_sub hc), fun y v hy hcv => ?_, fun z hz => ?_⟩
+  · rw [sl] at hy; split at hy
+    · cases hy; exact hnv c hcv x ov hs hc
+    · rename_i hne; exact hne (nox y v hy hcv)
+  · rw [sl] at hz; split at hz
+    · cases hz; exact absurd rfl (hnr c)
+    · rename_i hzx
+      have hr := h.refs z c hz
+      unfold RefOk at hr
+      cases hl : lockOf m.locks z with
+      | none => rw [hl] at hr; exact absurd hc (hr.2 x ov hs)
+      | some l =>
+        rw [hl] at hr
+        refine ⟨by rw [hlk, hl]; rfl, ?_⟩
+        cases e : m'.own z
+        · rfl
+        · exfalso
+          obtain ⟨y, hy, v, hv, hcv⟩ := hr (hown z hzx e)
+          rcases cellAt_owned hcv with ho | hrf
+          · have := nox y v hv ho; subst this
+            have := hdead z l hl hy c ⟨v, hv, hcv⟩; rw [e] at this; cases this
+          · subst hrf
+            obtain ⟨y', hy', hn, _⟩ := h.roots z l hl
+            have : y' = y := by omega
+            subst this
+            have := h.refs y' c hv; unfold RefOk at this; rw [hn] at this
+            exact this.2 x ov hs hc
+
+/-- an assignment's machine step and Core's slot change: the relation holds -/
+theorem assignCore {kd sc s1 m1 m2} (h : Rel kd sc s1 m1) {x : Nat} {old : Option Val} {nv : Val}
+    (hs : s1.slot x = some old)
+    (hown : ∀ z : Nat, z ≠ x → m2.own z = true → m1.own z = true)
+    (hfm : ∀ z : Nat, z ≠ x → m2.fm z = m1.fm z)
+    (hlk : ∀ z : Nat, lockOf m2.locks z = lockOf m1.locks z)
+    (htemp : TempOk m2) (hw : m2.writes = m1.writes)
+    (hwnone : nv ≠ .w none)
+    (hscope : ∀ t, sc.lookup x = some t → valOk (kd x) t nv = true)
+    (hnr : ∀ d, nv ≠ .ref d) (hxv : ∀ d, old ≠ some (.ref d))
+    (hnvf : ∀ c ∈ cellsOf nv, Fresh s1 m1 c)
+    (hdead : ∀ (z : Nat) l, lockOf m1.locks z = some l → l.root = x → ∀ c, holdsAt s1 x l.path c → m2.own z = false) :
+    ∃ s4, (match old with | some ov => s1.dropVal ov | none => some s1).map (fun t : St8 => t.setSlot x (some nv)) = some s4 ∧
+      Rel kd sc s4 m2 ∧ s4.env.map (·.1) = s1.env.map (·.1) ∧ s4.scopes = s1.scopes := by
+  have hrel := h.replace (m' := m2) (nv := some nv) hs hown hfm hlk htemp (by rw [hw])
+    (fun e => by cases e) (fun e => absurd (Option.some.inj e) hwnone)
+    (fun t ht v e => by cases e; exact hscope t ht) (fun c e => hnr c (Option.some.inj e))
+    (fun v c e hc => by
+      cases e
+      refine Or.inr (Fresh.mono (hnvf c hc) hlk (fun z hz e2 => hown z (fun ez => ?_) e2))
+      subst ez; rw [hs] at hz; cases hz; exact hxv c rfl)
+    (fun z l hl hr ho c hh => by rw [hlk] at hl; rw [hdead z l hl hr c hh] at ho; cases ho)
+  cases old with
+  | none => exact ⟨_, rfl, hrel, keys_setSlot _ _ _, rfl⟩
+  | some ov =>
+    have fresh := h.freshOld hs (fun c hc => (hnvf c (Val.owned_sub hc)).2.2.1) hnr hlk hown hdead
+    obtain ⟨s4, hd, he, hsc, rel4⟩ := hrel.dropVal fresh
+    rw [dropVal_setSlot] at hd
+    exact ⟨s4, hd, rel4, by rw [he, keys_setSlot], by rw [hsc]; rfl⟩
+
+theorem assign_whole {m : Own} (hw : m.writes = []) {x : Nat} {k : Char} (hk : k ≠ 'r') (hn : lockOf m.locks x = none) :
+    ∃ m2, leafStep m (.assign ⟨x, k⟩ [] "") = .normal m2 ∧ (∀ z : Nat, z ≠ x → m2.own z = true → m.own z = true) ∧
+      (∀ z : Nat, z ≠ x → m2.fm z = m.fm z) ∧ m2.locks = m.locks ∧ m2.temp = m.temp ∧ m2.calls = m.calls ∧
+      m2.writes = m.writes ∧ (∀ (z : Nat) l, lockOf m.locks z = some l → l.root = x → m2.own z = false) := by
+  have kt := kill_temp m.locks x [] m
+  have kl := Honk.Verify.kill_locks m.locks x [] m
+  have kf := Honk.Verify.kill_fm m.locks x [] m
+  have km := kill_own_mono m.locks x [] m
+  have dead : ∀ (z : Nat) l, lockOf m.locks z = some l → l.root = x →
+      (Honk.Verify.kill m.locks x [] m).own z = false ∧ (z : Int) ≠ x := fun z l hl hr =>
+    ⟨kill_root hn hl hr (atOrAbove_nil _), fun e => by rw [e, hn] at hl; cases hl⟩
+  rw [leafStep_nw hw]
+  by_cases ho : k = 'o'
+  · subst ho
+    refine ⟨_, by simp [leafStep0]; rfl, fun z hz h => ?_, fun z hz => ?_, ?_, ?_, ?_, ?_, fun z l hl hr => ?_⟩
+    · have hz' : (z : Int) ≠ x := by exact_mod_cast hz
+      simp [Own.set, Own.setF, Honk.Verify.hkill, hz'] at h; exact km z h
+    · have hz' : (z : Int) ≠ x := by exact_mod_cast hz
+      simp [Own.set, Own.setF, Honk.Verify.hkill, hz', kf]
+    all_goals first
+      | (simp [Own.set, Own.setF, Honk.Verify.hkill, kl, kt]; done)
+      | (obtain ⟨d, hne⟩ := dead z l hl hr; simp [Own.set, Own.setF, Honk.Verify.hkill, hne, d])
+  · have hrf : Honk.Verify.readFault m ⟨x, k⟩ [] = false := by simp [Honk.Verify.readFault, ho, hk]
+    refine ⟨Honk.Verify.hkill m.locks x [] (Honk.Verify.kill m.locks x [] m), by simp [leafStep0, ho, hrf],
+      fun z _ h => km z h, fun z _ => congrFun kf z, kl, kt.1, kt.2.1, kt.2.2, fun z l hl hr => (dead z l hl hr).1⟩
+
+theorem assign_fld {m : Own} (hw : m.writes = []) {x : Nat} (hn : lockOf m.locks x = none)
+    (hnf : leafStep m (.assign ⟨x, 'o'⟩ fldS "") ≠ .fault) :
+    m.own x = true ∧ ∃ m2, leafStep m (.assign ⟨x, 'o'⟩ fldS "") = .normal m2 ∧
+      (∀ z : Nat, z ≠ x → m2.own z = true → m.own z = true) ∧
+      (∀ z : Nat, z ≠ x → m2.fm z = m.fm z) ∧ m2.locks = m.locks ∧ m2.temp = m.temp ∧ m2.calls = m.calls ∧
+      m2.writes = m.writes ∧
+      (∀ (z : Nat) l, lockOf m.locks z = some l → l.root = x → l.path = fldS → m2.own z = false) := by
+  have kt := kill_temp m.locks x fldS m
+  have kl := Honk.Verify.kill_locks m.locks x fldS m
+  have kf := Honk.Verify.kill_fm m.locks x fldS m
+  have km := kill_own_mono m.locks x fldS m
+  rw [leafStep_nw hw] at hnf ⊢
+  have ho : m.own x = true := by
+    cases e : m.own x
+    · exfalso; apply hnf; simp [leafStep0, e, fldS]
+    · rfl
+  refine ⟨ho, (Honk.Verify.hkill m.locks x fldS (Honk.Verify.kill m.locks x fldS m)).setF x
+      ((m.fm x).filter (fun q => !Honk.Verify.below q fldS)), by simp [leafStep0, ho, fldS],
+    fun z _ h => km z h, fun z hz => ?_, kl, kt.1, kt.2.1, kt.2.2,
+    fun z l hl hr hp => kill_root hn hl hr (by rw [hp]; exact atOrAbove_fld)⟩
+  have hz' : (z : Int) ≠ x := by exact_mod_cast hz
+  simp only [Own.setF, Honk.Verify.hkill, if_neg hz']; exact congrFun kf z
+
+/-- a statement that binds nothing: the post -/
+theorem post_same {vs kd ro sc s s4 m m2} {evs k : List Ev} (hw : Wf vs kd sc) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hrun : RunL m evs (.normal m2)) (hrel : Rel kd sc s4 m2) (hnf : NF m2 k)
+    (hke : s4.env.map (·.1) = s.env.map (·.1)) (hsc : s4.scopes = s.scopes)
+    (hlk : ∀ y : Nat, lockOf m2.locks y = lockOf m.locks y) : StPost vs kd ro sc sc s m evs k s4 :=
+  ⟨m2, hrun, hrel, hnf, hS.keys hke hsc, hw, hro, fun _ _ h => h, by rw [hsc], fun y _ => hlk y⟩
+
+/-- `x = e` -/
+theorem sim_set {vs kd ro sc} (hw : Wf vs kd sc) {x : Nat} {t : Ty} {e : Ex}
+    (hx : sc.lookup x = some t) (hnr : t ≠ .ref) (hro' : x ∉ ro) (hte : tyEx sc e = some t)
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hnf : NF m (stm vs (.set x e) ++ k)) :
+    StOut vs kd ro sc sc s m (stm vs (.set x e)) k (exec fuel s (.set x e)) := by
+  have hkr : kd x ≠ 'r' := fun e => by rcases hro x t hx e with e | e; exact hnr e; exact hro' e
+  have hst : stm vs (.set x e) = ex vs e ++ [.assign ⟨x, kd x⟩ [] ""] := by simp [stm, hw.sym]
+  rw [hst] at hnf ⊢
+  rw [List.append_assoc] at hnf
+  obtain ⟨v, s1, m1, ev, run, rel1, tmp, nf1, sc1, ke1, _, _, mo1, _⟩ := sim_ex hw e t hte s m _ h hnf
+  obtain ⟨m2, hst2, a, b, c, dt, dc, dw, dead⟩ := assign_whole rel1.writes hkr (rel1.nolock x hkr)
+  obtain ⟨ov, hs, hok⟩ := rel1.scope x t hx
+  have kk := hw.kinds x t hx
+  -- the new value
+  have hv : v ≠ .w none ∧ (∀ d, v ≠ .ref d) ∧ valOk (kd x) t v = true ∧ ∀ c ∈ cellsOf v, Fresh s1 m1 c := by
+    cases t <;> simp only [TmpOk] at tmp
+    · obtain ⟨n, rfl⟩ := tmp; simp [valOk, cellsOf]
+    · obtain ⟨d, rfl, hd⟩ := tmp
+      have : kd x = 'o' := by
+        rcases kk with e | e | e
+        · exact e
+        · exact absurd e hkr
+        · have := (hw.int x _ hx).1 e; cases this
+      simp [valOk, cellsOf, this, hd]
+    · obtain ⟨d, rfl, hd⟩ := tmp; simp [valOk, cellsOf, hd]
+    · exact absurd rfl hnr
+  have hxv : ∀ d, ov ≠ some (.ref d) := fun d e => by
+    subst e; have := hok _ rfl; cases t <;> simp_all [valOk]
+  obtain ⟨s4, hm, rel4, hke, hsc⟩ := assignCore rel1 hs a b (fun z => by rw [c]) (by unfold TempOk; rw [dt, dc, c]; exact rel1.temp)
+    (by rw [dw]) hv.1 (fun t' ht' => by rw [hx] at ht'; cases ht'; exact hv.2.2.1) hv.2.1 hxv hv.2.2.2
+    (fun z l hl hr _ _ => dead z l hl hr)
+  have hexec : exec fuel s (.set x e) = .ok s4 := by
+    cases ov with
+    | none => simp at hm; subst hm; simp [exec, ev, hs]
+    | some ov =>
+      obtain ⟨s3, hd3, rfl⟩ := Option.map_eq_some_iff.mp hm
+      simp [exec, ev, hs, hd3]
+  rw [hexec]
+  exact post_same hw hS hro (runL_append run (RunL.next _ _ _ _ _ (hst2 ▸ RunE.leaf _ _ (Leaf.assign _ _ _)) (RunL.nil _)))
+    rel4 (nf_leaf_next (Leaf.assign _ _ _) nf1 hst2) (by rw [hke, ke1]) (by rw [hsc, sc1])
+    (fun y => by rw [c]; exact (mo1 y).2.2)
+
+/-- `x.s = e` -/
+theorem sim_setF {vs kd ro sc} (hw : Wf vs kd sc) {x : Nat} {e : Ex}
+    (hx : sc.lookup x = some .w) (hte : tyEx sc e = some .sl)
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hnf : NF m (stm vs (.setF x e) ++ k)) :
+    StOut vs kd ro sc sc s m (stm vs (.setF x e)) k (exec fuel s (.setF x e)) := by
+  have hko := hw.wo x hx
+  have hst : stm vs (.setF x e) = ex vs e ++ [.assign ⟨x, 'o'⟩ fldS ""] := by simp [stm, hw.sym, hko]
+  rw [hst] at hnf ⊢
+  rw [List.append_assoc] at hnf
+  obtain ⟨v, s1, m1, ev, run, rel1, tmp, nf1, sc1, ke1, _, _, mo1, _⟩ := sim_ex hw e .sl hte s m _ h hnf
+  obtain ⟨cn, rfl, hfr⟩ := tmp
+  have hn : lockOf m1.locks x = none := rel1.nolock x (by rw [hko]; decide)
+  obtain ⟨ho, m2, hst2, a, b, c, dt, dc, dw, dead⟩ := assign_fld rel1.writes hn (nf_leaf (Leaf.assign _ _ _) nf1)
+  obtain ⟨ov, hs, hok⟩ := rel1.scope x .w hx
+  obtain ⟨old, rfl⟩ : ∃ old, ov = some (.w old) := by
+    cases ov with
+    | none => have := (rel1.moved x hs).2; rw [ho] at this; cases this
+    | some v => have := hok v rfl; cases v <;> simp_all [valOk]
+  obtain ⟨s4, hm, rel4, hke, hsc⟩ := assignCore (nv := .w (some cn)) rel1 hs a b (fun z => by rw [c])
+    (by unfold TempOk; rw [dt, dc, c]; exact rel1.temp) (by rw [dw]) (by simp) (fun t' ht' => by
+      rw [hx] at ht'; cases ht'; rfl) (fun d e => by cases e) (fun d e => by cases e)
+    (fun d hd => by simp [cellsOf] at hd; subst hd; exact hfr)
+    (fun z l hl hr d hh => by
+      obtain ⟨w, hw', hc⟩ := hh; rw [hs] at hw'; cases hw'
+      cases old with
+      | none => simp [cellAt] at hc
+      | some oc => exact dead z l hl hr (cellAt_w hc).1)
+  have hexec : exec fuel s (.setF x e) = .ok s4 := by
+    cases old with
+    | none =>
+      simp [St8.dropVal, Val.owned] at hm; subst hm; simp [exec, ev, hs]
+    | some oc =>
+      obtain ⟨s3, hd3, rfl⟩ := Option.map_eq_some_iff.mp hm
+      simp [St8.dropVal, Val.owned] at hd3
+      simp [exec, ev, hs, hd3]
+  rw [hexec]
+  exact post_same hw hS hro (runL_append run (RunL.next _ _ _ _ _ (hst2 ▸ RunE.leaf _ _ (Leaf.assign _ _ _)) (RunL.nil _)))
+    rel4 (nf_leaf_next (Leaf.assign _ _ _) nf1 hst2) (by rw [hke, ke1]) (by rw [hsc, sc1])
+    (fun y => by rw [c]; exact (mo1 y).2.2)
+
+/-- the scope after a statement (as wfSts extends it) -/
+def scAfter (sc : List (Nat × Ty)) : St → List (Nat × Ty)
+  | .let_ x t _ _ => (x, t) :: sc
+  | .letB x _ _ => (x, .ref) :: sc
+  | .letPick r ok _ => (ok, .int) :: (r, .ref) :: sc
+  | _ => sc
+
+def scAfterL (sc : List (Nat × Ty)) : List St → List (Nat × Ty)
+  | [] => sc
+  | st :: rest => scAfterL (scAfter sc st) rest
+
+theorem wfSts_cons (ro : List Nat) (sc : List (Nat × Ty)) (st : St) (rest : List St) :
+    wfSts ro sc (st :: rest) = (wfSts ro sc [st] && wfSts ro (scAfter sc st) rest) := by
+  cases st <;> simp [wfSts, scAfter, Bool.and_assoc]
+
+theorem declsOf_cons (st : St) (rest : List St) : declsOf (st :: rest) = declsOf [st] ++ declsOf rest := by
+  cases st <;> simp [declsOf]
+
+theorem nf_block_body {m : Own} {body rest : List Ev} (h : NF m (.block body :: rest)) : NF m body := by
+  intro o hb hf; subst hf
+  exact h _ (RunL.stop _ _ _ _ (RunE.block m body _ hb) (fun _ e => by cases e)) rfl
+
+theorem nf_ite_l {m : Own} {a b : List Ev} {pos : String} {rest : List Ev} (h : NF m (.ite a b pos :: rest)) : NF m a := by
+  intro o hb hf; subst hf
+  exact h _ (RunL.stop _ _ _ _ (RunE.iteL m a b pos _ hb) (fun _ e => by cases e)) rfl
+
+theorem nf_ite_r {m : Own} {a b : List Ev} {pos : String} {rest : List Ev} (h : NF m (.ite a b pos :: rest)) : NF m b := by
+  intro o hb hf; subst hf
+  exact h _ (RunL.stop _ _ _ _ (RunE.iteR m a b pos _ hb) (fun _ e => by cases e)) rfl
+
+theorem Sc.push {sc s} (h : Sc sc s) : Sc sc { s with scopes := [] :: s.scopes } := by
+  obtain ⟨a, b, _, d⟩ := h
+  exact ⟨a, by simpa using b, by simp, fun y => by have := d y; simp only [List.flatten_cons, List.nil_append]; exact this⟩
+
+theorem Rel.scopes {kd sc s m} (h : Rel kd sc s m) (ss : List (List Nat)) : Rel kd sc { s with scopes := ss } m :=
+  { scope := h.scope, moved := h.moved, wnone := h.wnone, live := h.live, uniq := h.uniq, refs := h.refs,
+    nolock := h.nolock, bounded := h.bounded, temp := h.temp, roots := h.roots, writes := h.writes }
+
+theorem StPost.trans {vs kd ro sc sc1 sc2 s s1 s2 m evs1 evs2 k} (hS : Sc sc s)
+    (h1 : StPost vs kd ro sc sc1 s m evs1 (evs2 ++ k) s1)
+    (h2 : ∀ m1, Rel kd sc1 s1 m1 → NF m1 (evs2 ++ k) → Sc sc1 s1 → Wf vs kd sc1 → RO ro kd sc1 →
+      StPost vs kd ro sc1 sc2 s1 m1 evs2 k s2) :
+    StPost vs kd ro sc sc2 s m (evs1 ++ evs2) k s2 := by
+  obtain ⟨m1, r1, rel1, nf1, sc1', w1, ro1, inc1, tl1, lk1⟩ := h1
+  obtain ⟨m2, r2, rel2, nf2, sc2', w2, ro2, inc2, tl2, lk2⟩ := h2 m1 rel1 nf1 sc1' w1 ro1
+  refine ⟨m2, runL_append r1 r2, rel2, nf2, sc2', w2, ro2, fun x t hx => inc2 x t (inc1 x t hx), by rw [tl2, tl1],
+    fun y hy => ?_⟩
+  have hy1 : (s1.slot y).isSome = true := by
+    obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp ((hS.2.2.2 y).2.mp hy)
+    exact (sc1'.2.2.2 y).2.mpr (by rw [inc1 y t ht]; rfl)
+  rw [lk2 y hy1, lk1 y hy]
+
+/-- a block whose events end normally: the machine with the block's
+borrows, temporaries and frames back -/
+theorem withSh_twice (a : Own) (x y : Honk.Verify.Sh) : (a.withSh x).withSh y = a.withSh y := rfl
+
+/-- the claim for statement lists at a fuel -/
+def ExecsClaim (vs : List (Nat × VInfo)) (kd : Nat → Char) (ro : List Nat) (fuel : Nat) : Prop :=
+  ∀ (body : List St) sc s m k, Wf vs kd sc → Rel kd sc s m → Sc sc s → RO ro kd sc →
+    (∀ p ∈ declsOf body, p ∈ vs) → wfSts ro sc body = true → NF m (sts vs body ++ k) →
+    StOut vs kd ro sc (scAfterL sc body) s m (sts vs body) k (execs fuel s body)
+
+/-- `if c { a } else { b }` -/
+theorem sim_ite {vs kd ro sc} (hw : Wf vs kd sc) {c : Ex} {a b : List St} {n : Nat}
+    (ih : ExecsClaim vs kd ro n) (htc : tyEx sc c = some .int) (hwa : wfSts ro sc a = true) (hwb : wfSts ro sc b = true)
+    (hda : ∀ p ∈ declsOf a, p ∈ vs) (hdb : ∀ p ∈ declsOf b, p ∈ vs)
+    (s : St8) (m : Own) (k : List Ev) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hnf : NF m (stm vs (.ite c a b) ++ k)) :
+    StOut vs kd ro sc sc s m (stm vs (.ite c a b)) k (exec (n + 1) s (.ite c a b)) := by
+  generalize hbe : (if b.isEmpty then [] else [Ev.block (sts vs b)]) = bev
+  have hst : stm vs (.ite c a b) = [.block (ex vs c ++ [.ite [.block (sts vs a)] bev ""])] := by
+    simp only [stm, hbe]
+  rw [hst] at hnf ⊢
+  have hbody := nf_block_body hnf
+  obtain ⟨v, s1, m1, ev, run1, rel1, tmp, nf1, sc1, ke1, _, _, mo1, _⟩ := sim_ex hw c .int htc s m _ h hbody
+  obtain ⟨kv, rfl⟩ := tmp
+  have hS1 := hS.keys ke1 sc1
+  -- the arm Core takes, and the if on the machine
+  obtain ⟨arm, harm, hwarm, hdarm, hite, hnfarm⟩ : ∃ arm, (if kv > 0 then a else b) = arm ∧
+      wfSts ro sc arm = true ∧ (∀ p ∈ declsOf arm, p ∈ vs) ∧
+      (∀ m2, RunL m1 (sts vs arm) (.normal m2) →
+        RunE m1 (.ite [.block (sts vs a)] bev "") (.normal (m2.withSh m1.sh))) ∧
+      NF m1 (sts vs arm ++ []) := by
+    by_cases hk : kv > 0
+    · refine ⟨a, by simp [hk], hwa, hda, fun m2 hr => RunE.iteL _ _ _ _ _ (RunL.next _ _ _ _ _ (RunE.block _ _ _ hr) (RunL.nil _)), ?_⟩
+      rw [List.append_nil]; exact nf_block_body (nf_ite_l nf1)
+    · refine ⟨b, by simp [hk], hwb, hdb, fun m2 hr => ?_, ?_⟩
+      · rw [← hbe]; split
+        · rename_i he
+          have hr' : RunL m1 [] (.normal m2) := by rw [List.isEmpty_iff.mp he] at hr; exact hr
+          cases hr'
+          exact RunE.iteR _ _ _ _ _ (RunL.nil _)
+        · exact RunE.iteR _ _ _ _ _ (RunL.next _ _ _ _ _ (RunE.block _ _ _ hr) (RunL.nil _))
+      · rw [List.append_nil]
+        have := nf_ite_r nf1; rw [← hbe] at this; split at this
+        · rename_i he; rw [List.isEmpty_iff.mp he]; intro o hr hf; subst hf; cases hr
+        · exact nf_block_body this
+  let sa : St8 := { s1 with scopes := [] :: s1.scopes }
+  have relA : Rel kd sc sa m1 := rel1.scopes _
+  have hSa : Sc sc sa := hS1.push
+  have hout := ih arm sc sa m1 [] hw relA hSa hro hdarm hwarm hnfarm
+  simp only [exec, ev, harm]
+  cases hex : execs n sa arm with
+  | fault => rw [hex] at hout; exact hout.elim
+  | ret v' s' => trivial
+  | stop => trivial
+  | ok s2 =>
+    rw [hex] at hout
+    obtain ⟨m2, run2, rel2, _, hS2, _, _, inc2, tl2, lk2⟩ := hout
+    obtain ⟨xs, hsc2⟩ : ∃ xs, s2.scopes = xs :: s1.scopes := by
+      cases e : s2.scopes with
+      | nil => exact absurd e hS2.2.2.1
+      | cons xs tl => rw [e] at tl2; exact ⟨xs, by simpa [sa] using tl2⟩
+    have flat : ∀ y, (s.slot y).isSome = true ↔ y ∈ s1.scopes.flatten := fun y => by
+      rw [sc1]; exact ((hS.2.2.2 y).1).symm
+    obtain ⟨s3, hend, rel3, hsc3, hnd3, hfl3⟩ := rel2.endScope (m0 := m) hsc2 hS2
+      (fun x t hx => ⟨inc2 x t hx, (flat x).mp ((hS.2.2.2 x).2.mpr (by rw [hx]; rfl))⟩)
+      h.nolock h.temp h.writes
+      (fun x l hl => by
+        obtain ⟨y, hy, hn, hs⟩ := h.roots x l hl
+        exact ⟨y, hy, hn, (flat y).mp (by cases e : s.slot y with
+          | none => exact absurd e hs
+          | some _ => rfl)⟩)
+      (fun y hy => by
+        have : (sa.slot y).isSome = true := (hSa.2.2.2 y).1.mp (by simp [sa, hy])
+        rw [lk2 y this]; exact (mo1 y).2.2)
+    simp only [hend]
+    have hbodyrun : RunL m (ex vs c ++ [.ite [.block (sts vs a)] bev ""]) (.normal (m2.withSh m1.sh)) :=
+      runL_append run1 (RunL.next _ _ _ _ _ (hite m2 run2) (RunL.nil _))
+    have hblk : RunE m (.block (ex vs c ++ [.ite [.block (sts vs a)] bev ""])) (.normal (m2.withSh m.sh)) :=
+      RunE.block _ _ _ hbodyrun
+    refine ⟨m2.withSh m.sh, RunL.next _ _ _ _ _ hblk (RunL.nil _), rel3, fun o hr => hnf o (RunL.next _ _ _ _ _ hblk hr),
+      ⟨hnd3, by rw [hsc3, sc1]; exact hS.2.1, by rw [hsc3, sc1]; exact hS.2.2.1, fun y => ⟨?_, ?_⟩⟩,
+      hw, hro, fun _ _ h => h, by rw [hsc3, sc1], fun y _ => rfl⟩
+    · rw [hsc3]; exact (hfl3 y).symm
+    · rw [hfl3 y, ← flat y]; exact (hS.2.2.2 y).2
+
+/-- every statement, at a fuel whose smaller fuels are simulated -/
+theorem sim_exec {vs kd ro} (hnd : (vs.map (·.1)).Nodup) (fuel : Nat) (ih : ∀ n, n < fuel → ExecsClaim vs kd ro n) :
+    ∀ (st : St) sc s m k, Wf vs kd sc → Rel kd sc s m → Sc sc s → RO ro kd sc → (∀ p ∈ declsOf [st], p ∈ vs) →
+      wfSts ro sc [st] = true → NF m (stm vs st ++ k) →
+      StOut vs kd ro sc (scAfter sc st) s m (stm vs st) k (exec fuel s st) := by
+  intro st sc s m k hw h hS hro hd hwf hnf
+  cases st with
+  | let_ x t b e =>
+    simp only [wfSts, Bool.and_true, Bool.and_eq_true, beq_iff_eq] at hwf
+    obtain ⟨hte, hfr⟩ := hwf
+    have hdecl : (x, (⟨t, kindOf t⟩ : VInfo)) ∈ vs := hd _ (by simp [declsOf])
+    by_cases hi : ∃ y, e = .inner y
+    · obtain ⟨y, rfl⟩ := hi
+      have ht : t = .ref := by
+        simp only [tyEx] at hte; split at hte
+        · cases hte; rfl
+        · cases hte
+      subst ht
+      have hy : sc.lookup y = some .w := by
+        simp only [tyEx] at hte; split at hte
+        · rename_i hh; simpa using hh
+        · cases hte
+      exact sim_letInner hw hnd hdecl hy hfr s m k fuel h hS hro hnf
+    · exact sim_let hw hnd hdecl hte hfr (fun y e' => hi ⟨y, e'⟩) s m k fuel h hS hro hnf
+  | letB x y fld =>
+    have hdecl : (x, (⟨.ref, kindOf .ref⟩ : VInfo)) ∈ vs := hd _ (by simp [declsOf, kindOf])
+    cases fld with
+    | true =>
+      simp only [wfSts, if_true, Bool.and_true, Bool.and_eq_true, beq_iff_eq] at hwf
+      exact sim_letB (fld := true) hw hnd hdecl (by simpa using hwf.1) hwf.2 s m k fuel h hS hro hnf
+    | false =>
+      simp only [wfSts, Bool.false_eq_true, if_false, Bool.and_true, Bool.and_eq_true] at hwf
+      exact sim_letB (fld := false) hw hnd hdecl (by simpa using hwf.1) hwf.2 s m k fuel h hS hro hnf
+  | set x e =>
+    simp only [wfSts, Bool.and_true, Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', beq_iff_eq] at hwf
+    obtain ⟨⟨⟨hsome, hnr⟩, hnro⟩, hte⟩ := hwf
+    obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp hsome
+    rw [ht] at hte hnr
+    exact sim_set hw ht (fun e' => hnr (by rw [e'])) (by simpa using hnro) hte s m k fuel h hS hro hnf
+  | setF x e =>
+    simp only [wfSts, Bool.and_true, Bool.and_eq_true, beq_iff_eq] at hwf
+    exact sim_setF hw hwf.1.1 hwf.2 s m k fuel h hS hro hnf
+  | letPick r ok x =>
+    simp only [wfSts, Bool.and_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq] at hwf
+    obtain ⟨⟨⟨hx, hne⟩, hfr⟩, hfo⟩ := hwf
+    exact sim_letPick hw hnd (hd _ (by simp [declsOf, kindOf])) (hd _ (by simp [declsOf, kindOf])) hx hne hfr hfo
+      s m k fuel h hS hro hnf
+  | tupPick y ok x => exact sim_tupPick hw s m k fuel h hnf
+  | expr e =>
+    simp only [wfSts, Bool.and_true] at hwf
+    obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp hwf
+    exact sim_expr hw ht s m k fuel h hS hro hnf
+  | ret e =>
+    simp only [wfSts, Bool.and_true] at hwf
+    obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp hwf
+    exact sim_ret hw ht s m k fuel h hS hnf
+  | ite c a b =>
+    simp only [wfSts, Bool.and_true, Bool.and_eq_true, beq_iff_eq] at hwf
+    obtain ⟨⟨htc, hwa⟩, hwb⟩ := hwf
+    have hda : ∀ p ∈ declsOf a, p ∈ vs := fun p hp => hd p (by simp [declsOf, hp])
+    have hdb : ∀ p ∈ declsOf b, p ∈ vs := fun p hp => hd p (by simp [declsOf, hp])
+    cases fuel with
+    | zero =>
+      -- no fuel left: the condition still runs
+      have hst : stm vs (.ite c a b) = [.block (ex vs c ++
+          [.ite [.block (sts vs a)] (if b.isEmpty then [] else [.block (sts vs b)]) ""])] := by simp only [stm]
+      rw [hst] at hnf
+      obtain ⟨v, s1, m1, ev, _, _, tmp, _⟩ := sim_ex hw c .int htc s m _ h (nf_block_body hnf)
+      obtain ⟨kv, rfl⟩ := tmp
+      simp only [exec, ev]
+      trivial
+    | succ n => exact sim_ite hw (ih n (Nat.lt_succ_self n)) htc hwa hwb hda hdb s m k h hS hro hnf
+
+/-- every statement list, at every fuel -/
+theorem sim_execs {vs kd ro} (hnd : (vs.map (·.1)).Nodup) : ∀ fuel n, n ≤ fuel → ExecsClaim vs kd ro n := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro n hn body sc s m k hw h hS hro _ _ hnf
+    have : n = 0 := by omega
+    subst this
+    cases body with
+    | nil => exact ⟨m, RunL.nil _, h, by simpa [sts] using hnf, hS, hw, hro, fun _ _ h => h, rfl, fun _ _ => rfl⟩
+    | cons st rest => simp only [execs]; trivial
+  | succ f ihf =>
+    intro n hn
+    rcases Nat.lt_or_ge n (f + 1) with hlt | hge
+    · exact ihf n (by omega)
+    · have : n = f + 1 := by omega
+      subst this
+      intro body sc s m k hw h hS hro hd hwf hnf
+      cases body with
+      | nil => exact ⟨m, RunL.nil _, h, by simpa [sts] using hnf, hS, hw, hro, fun _ _ h => h, rfl, fun _ _ => rfl⟩
+      | cons st rest =>
+        rw [wfSts_cons, Bool.and_eq_true] at hwf
+        rw [declsOf_cons] at hd
+        have hev : sts vs (st :: rest) = stm vs st ++ sts vs rest := by simp [sts]
+        rw [hev, List.append_assoc] at hnf
+        have hst := sim_exec hnd f (fun n' hn' => ihf n' (by omega)) st sc s m (sts vs rest ++ k) hw h hS hro
+          (fun p hp => hd p (List.mem_append_left _ hp)) hwf.1 hnf
+        simp only [execs]
+        rw [hev]
+        cases hex : exec f s st with
+        | fault => rw [hex] at hst; exact hst.elim
+        | ret v s' => trivial
+        | stop => trivial
+        | ok s1 =>
+          rw [hex] at hst
+          obtain ⟨m1, r1, rel1, nf1, hS1, hw1, hro1, inc1, tl1, lk1⟩ := hst
+          have hih := ihf f (Nat.le_refl f) rest (scAfter sc st) s1 m1 k hw1 rel1 hS1 hro1
+            (fun p hp => hd p (List.mem_append_right _ hp)) hwf.2 nf1
+          simp only [scAfterL]
+          cases hex2 : execs f s1 rest with
+          | fault => rw [hex2] at hih; exact hih.elim
+          | ret v s' => trivial
+          | stop => trivial
+          | ok s2 =>
+            rw [hex2] at hih
+            obtain ⟨m2, r2, rel2, nf2, hS2, hw2, hro2, inc2, tl2, lk2⟩ := hih
+            refine ⟨m2, runL_append r1 r2, rel2, nf2, hS2, hw2, hro2, fun x t hx => inc2 x t (inc1 x t hx),
+              by rw [tl2, tl1], fun y hy => ?_⟩
+            have hy1 : (s1.slot y).isSome = true := by
+              obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp ((hS.2.2.2 y).2.mp hy)
+              exact (hS1.2.2.2 y).2.mpr (by rw [inc1 y t ht]; rfl)
+            rw [lk2 y hy1, lk1 y hy]
+
+end Stmt
+
+/-! ## The theorem -/
+
+section Theorem
+open Honk.Verify (Own lockOf RunL simpleL simpleE)
+
+theorem simpleL_append (a b : List Honk.Verify.Ev) : simpleL (a ++ b) = (simpleL a && simpleL b) := by
+  induction a with
+  | nil => simp [simpleL]
+  | cons e es ih => simp [simpleL, ih, Bool.and_assoc]
+
+theorem simple_ex (vs : List (Nat × VInfo)) : ∀ e : Ex, simpleL (ex vs e) = true
+  | .lit _ => rfl
+  | .var x => by simp only [ex]; split <;> rfl
+  | .fld _ => rfl
+  | .len _ => rfl
+  | .clone _ => rfl
+  | .mkW _ => rfl
+  | .add a b => by simp [ex, simpleL_append, simple_ex vs a, simple_ex vs b]
+  | .grow x n => by simp [ex, simpleL, simpleE, simpleL_append, simple_ex vs n]
+  | .take e => by
+    cases e <;> simp [ex, simpleL, simpleE, simpleL_append, simple_ex vs]
+  | .inner _ => rfl
+  | .mk n => by simp [ex, simpleL, simpleE, simple_ex vs n]
+
+theorem simple_sts (vs : List (Nat × VInfo)) : ∀ body : List St, simpleL (sts vs body) = true
+  | [] => rfl
+  | st :: rest => by
+    have h1 : simpleL (stm vs st) = true := by
+      match st with
+      | .ite c a b =>
+        simp only [stm, simpleL, simpleE, simpleL_append, simple_ex, simple_sts vs a, Bool.and_true, Bool.true_and]
+        split <;> simp [simpleL, simpleE, simple_sts vs b]
+      | .let_ x t b e => simp only [stm, simpleL_append, simple_ex]; split <;> rfl
+      | .letB _ _ _ => rfl
+      | .set _ e => simp [stm, simpleL_append, simple_ex, simpleL, simpleE]
+      | .setF _ e => simp [stm, simpleL_append, simple_ex, simpleL, simpleE]
+      | .letPick _ _ _ => rfl
+      | .tupPick _ _ _ => rfl
+      | .expr e => simp [stm, simple_ex]
+      | .ret e => simp [stm, simpleL_append, simple_ex, simpleL, simpleE]
+    simp [sts, simpleL_append, h1, simple_sts vs rest]
+
+theorem lookup_mem {α : Type} : ∀ {l : List (Nat × α)} {a : Nat} {b : α}, l.lookup a = some b → (a, b) ∈ l
+  | [], _, _, h => by simp at h
+  | (k, b') :: ps, a, b, h => by
+    unfold List.lookup at h
+    split at h
+    · cases h; rename_i he; have : a = k := by simpa using he
+      subst this; simp
+    · exact List.mem_cons_of_mem _ (lookup_mem h)
+
+theorem lookup_zip_range' {α : Type} : ∀ (l : List α) (k i : Nat),
+    ((List.range' k l.length).zip l).lookup i = if k ≤ i then l[i - k]? else none
+  | [], k, i => by simp
+  | a :: l, k, i => by
+    rw [List.length_cons, List.range'_succ, List.zip_cons_cons, List.lookup_cons, lookup_zip_range' l (k + 1) i]
+    by_cases e : i = k
+    · subst e; simp
+    · have : (i == k) = false := beq_false_of_ne e
+      simp only [this]
+      by_cases hk : k + 1 ≤ i
+      · have h2 : i - k = (i - (k + 1)) + 1 := by omega
+        simp [hk, show k ≤ i by omega, h2]
+      · simp [hk, show ¬ k ≤ i by omega]
+
+theorem lookup_zip_range {α : Type} (l : List α) (i : Nat) : ((List.range l.length).zip l).lookup i = l[i]? := by
+  rw [List.range_eq_range', lookup_zip_range']; simp
+
+theorem keys_zip_range {α : Type} (l : List α) : ((List.range l.length).zip l).map (·.1) = List.range l.length :=
+  List.map_fst_zip (by simp)
+
+/-- binding a list of distinct variables, one after the other -/
+theorem fold_bind {g : St8 → Nat × Val → St8} (hg : ∀ acc i v, g acc (i, v) = acc.bind i v) :
+    ∀ (L : List (Nat × Val)) (s : St8), (L.map (·.1)).Nodup →
+      (L.foldl g s).heap = s.heap ∧ (L.foldl g s).env.map (·.1) = (L.map (·.1)).reverse ++ s.env.map (·.1) ∧
+      (∀ hd tl, s.scopes = hd :: tl → (L.foldl g s).scopes = ((L.map (·.1)).reverse ++ hd) :: tl) ∧
+      ∀ y, (L.foldl g s).slot y = match L.lookup y with | some v => some (some v) | none => s.slot y
+  | [], s, _ => ⟨rfl, by simp, fun hd tl h => by simp [h], fun y => by simp⟩
+  | (i, v) :: L, s, hnd => by
+    obtain ⟨hi, hnd'⟩ := List.nodup_cons.mp hnd
+    simp only [List.foldl, hg]
+    obtain ⟨a, b, c, d⟩ := fold_bind hg L (s.bind i v) hnd'
+    refine ⟨by rw [a]; rfl, by rw [b]; simp [St8.bind], fun hd tl h => ?_, fun y => ?_⟩
+    · rw [c (i :: hd) tl (by simp [St8.bind, h])]; simp
+    · rw [d y]
+      simp only [List.lookup_cons]
+      by_cases e : y = i
+      · subst e
+        have : L.lookup y = none := by
+          cases e2 : L.lookup y with
+          | none => rfl
+          | some w => exact absurd (lookup_mem e2) (by simp at hi; exact hi w)
+        simp [this, slot_bind_self]
+      · have : (y == i) = false := beq_false_of_ne e
+        simp only [this]
+        cases hl : L.lookup y <;> simp [slot_bind_ne s v e]
+
+/-- arguments a caller may pass: typed (a W whole), owned cells live and
+owned once, a read or mut parameter's cell owned by no argument -/
+structure ArgsOk (f : Fn) (args : List Val) (heap : List (Option (List Int))) : Prop where
+  len : args.length = f.params.length
+  typed : ∀ (i : Nat) (p : Ty × Mode) v, f.params[i]? = some p → args[i]? = some v →
+    valOk (if p.2 == .own then kindOf p.1 else 'r') p.1 v = true ∧ v ≠ .w none
+  live : ∀ (i : Nat) v c, args[i]? = some v → c ∈ cellsOf v → (heap.getD c none).isSome = true
+  uniq : ∀ (i j : Nat) vi vj c, args[i]? = some vi → args[j]? = some vj → c ∈ vi.owned → c ∈ vj.owned → i = j
+  refs : ∀ (i j : Nat) c vj, args[i]? = some (.ref c) → args[j]? = some vj → c ∉ vj.owned
+
+/-- the run of a well-formed function whose translation honkverify
+accepts, from the arguments' bindings (g: Core's run binds them so) -/
+theorem run_aux {f : Fn} (hwf : wf f = true) (hok : Honk.Verify.checkFn (translate f) = []) (fuel : Nat)
+    {args : List Val} {heap : List (Option (List Int))} (ha : ArgsOk f args heap)
+    (g : St8 → Nat × Val → St8) (hg : ∀ acc i v, g acc (i, v) = acc.bind i v) :
+    execs fuel (((List.range args.length).zip args).foldl g { heap := heap, env := [], scopes := [[]] }) f.body ≠ .fault ∧
+    ∀ s2, execs fuel (((List.range args.length).zip args).foldl g { heap := heap, env := [], scopes := [[]] }) f.body = .ok s2 →
+      ∃ s3, s2.endAll s2.scopes.length = some s3 := by
+  generalize hvs : infos f = vs
+  let kd : Nat → Char := fun x => (symOf vs x).kind
+  generalize hsc0 : (List.range f.params.length).zip (f.params.map (·.1)) = sc0
+  generalize hro0 : ((List.range f.params.length).zip f.params).filterMap
+    (fun (ip : Nat × (Ty × Mode)) => if ip.2.2 == .own then none else some ip.1) = ro
+  have hw0 := hwf
+  simp only [wf, Bool.and_eq_true, decide_eq_true_eq] at hw0
+  obtain ⟨⟨hnd0, hall⟩, hwfs⟩ := hw0
+  have hnd : (vs.map (·.1)).Nodup := by rw [← hvs]; exact hnd0
+  -- the parameters
+  have hp : ∀ y (p : Ty × Mode), f.params[y]? = some p → (y, (paramInfo y p).2) ∈ vs := fun y p hy => by
+    rw [← hvs]; unfold infos
+    apply List.mem_append_left
+    exact List.mem_map.mpr ⟨(y, p), lookup_mem (by rw [lookup_zip_range]; exact hy), rfl⟩
+  have hkd : ∀ y (p : Ty × Mode), f.params[y]? = some p → kd y = (if p.2 == .own then kindOf p.1 else 'r') ∧ tyOf vs y = p.1 :=
+    fun y p hy => by
+      have hf := find_of_mem hnd (hp y p hy)
+      refine ⟨?_, by simp [tyOf, hf, paramInfo]⟩
+      simp only [kd, symOf, hf, paramInfo, Option.map_some, Option.getD_some]
+      all_goals (split <;> simp_all)
+  have hpo : ∀ y (p : Ty × Mode), f.params[y]? = some p → p.2 = .own ∨ p.1 = .sl ∨ p.1 = .int := fun y p hy => by
+    have := List.all_eq_true.mp hall p (List.mem_of_getElem? hy); simpa [or_assoc] using this
+  have hlk0 : ∀ y, sc0.lookup y = (f.params[y]?).map (·.1) := fun y => by
+    rw [← hsc0]
+    have := lookup_zip_range (f.params.map (·.1)) y
+    rw [List.length_map] at this; rw [this, List.getElem?_map]
+  have isS : ∀ {α : Type} (l : List α) (i : Nat), (l[i]?).isSome = decide (i < l.length) := fun l i => by
+    by_cases h : i < l.length
+    · simp [h, List.getElem?_eq_getElem h]
+    · simp [h, List.getElem?_eq_none (by omega : l.length ≤ i)]
+  have hargs : ∀ y, (args[y]?).isSome = (f.params[y]?).isSome := fun y => by
+    rw [isS, isS, ha.len]
+  -- the arguments bound
+  have hkeys := keys_zip_range args
+  obtain ⟨hheap, henv, hscs, hsl⟩ := fold_bind hg ((List.range args.length).zip args) { heap := heap, env := [], scopes := [[]] }
+    (by rw [hkeys]; exact List.nodup_range)
+  generalize hs1 : ((List.range args.length).zip args).foldl g { heap := heap, env := [], scopes := [[]] } = s1 at *
+  have sl1 : ∀ y, s1.slot y = (args[y]?).map some := fun y => by
+    rw [hsl y, lookup_zip_range]; cases args[y]? <;> rfl
+  have pinfo : ∀ x t, sc0.lookup x = some t → ∃ p : Ty × Mode, f.params[x]? = some p ∧ tyOf vs x = t ∧
+      ((p.2 = .own ∧ kd x = kindOf t) ∨ (p.2 ≠ .own ∧ (t = .sl ∨ t = .int) ∧ kd x = 'r')) := fun x t hx => by
+    rw [hlk0] at hx
+    obtain ⟨p, hp', he⟩ := Option.map_eq_some_iff.mp hx
+    obtain ⟨hk, hty⟩ := hkd x p hp'
+    refine ⟨p, hp', by rw [hty, he], ?_⟩
+    by_cases ho : p.2 = .own
+    · left; refine ⟨ho, ?_⟩; rw [hk, ← he]; simp [ho]
+    · right
+      have hsl' : p.1 = .sl ∨ p.1 = .int := (hpo x p hp').resolve_left ho
+      refine ⟨ho, by rw [← he]; exact hsl', ?_⟩
+      rw [hk]; simp [ho]
+  have hw : Wf vs kd sc0 := by
+    refine ⟨fun x => rfl, fun x t hx => (pinfo x t hx).choose_spec.2.1, fun x t hx => ?_, fun x t hx => ?_,
+      fun x t hx => ?_, fun x hx => ?_⟩
+    · obtain ⟨p, _, _, ⟨_, hk⟩ | ⟨_, ht, hk⟩⟩ := pinfo x t hx
+      · rw [hk]; cases t <;> simp [kindOf]
+      · rw [hk]; rcases ht with rfl | rfl <;> simp
+    · obtain ⟨p, _, _, ⟨_, hk⟩ | ⟨_, ht, hk⟩⟩ := pinfo x t hx
+      · intro e; rw [hk, e]; rfl
+      · intro e; rw [hk]
+    · obtain ⟨p, _, _, ⟨_, hk⟩ | ⟨_, ht, hk⟩⟩ := pinfo x t hx
+      · rw [hk]; cases t <;> simp [kindOf]
+      · rw [hk]; simp
+    · obtain ⟨p, _, _, ⟨_, hk⟩ | ⟨_, ht, hk⟩⟩ := pinfo x .w hx
+      · rw [hk]; rfl
+      · rcases ht with h | h <;> cases h
+  have hro : RO ro kd sc0 := fun x t hx hr => by
+    obtain ⟨p, hp', _, h⟩ := pinfo x t hx
+    rcases h with ⟨_, hk⟩ | ⟨ho, _, _⟩
+    · left; rw [hk] at hr; cases t <;> simp_all [kindOf]
+    · right; rw [← hro0]
+      exact List.mem_filterMap.mpr ⟨(x, p), lookup_mem (by rw [lookup_zip_range]; exact hp'), by simp [ho]⟩
+  have hS : Sc sc0 s1 := by
+    have hk : s1.env.map (·.1) = (List.range args.length).reverse := by rw [henv, hkeys]; simp
+    have hsc : s1.scopes = [(List.range args.length).reverse] := by rw [hscs [] [] rfl, hkeys]; simp
+    have hnr : (List.range args.length).reverse.Nodup := (List.reverse_perm _).nodup_iff.mpr List.nodup_range
+    refine ⟨by rw [hk]; exact hnr, by rw [hsc]; simpa using hnr,
+      by rw [hsc]; simp, fun y => ⟨?_, ?_⟩⟩
+    · rw [hsc, sl1]; simp only [Option.isSome_map, isS]; simp
+    · rw [sl1, hlk0]; simp only [Option.isSome_map]; rw [hargs]
+  have hrel : Rel kd sc0 s1 (Own.startW (translate f).writes) :=
+    { scope := fun x t hx => by
+        rw [hlk0] at hx; obtain ⟨p, hp', rfl⟩ := Option.map_eq_some_iff.mp hx
+        obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (by rw [hargs, hp']; rfl : (args[x]?).isSome = true)
+        refine ⟨some v, by rw [sl1, hv]; rfl, fun w e => ?_⟩
+        have := Option.some.inj e; subst this; rw [(hkd x p hp').1]; exact (ha.typed x p v hp' hv).1
+      moved := fun x hx => by rw [sl1] at hx; cases e : args[x]? <;> simp [e] at hx
+      wnone := fun x hx => by
+        rw [sl1] at hx
+        obtain ⟨v, hv, e⟩ := Option.map_eq_some_iff.mp hx; have := Option.some.inj e; subst this
+        obtain ⟨p, hp'⟩ := Option.isSome_iff_exists.mp (by rw [← hargs, hv]; rfl : (f.params[x]?).isSome = true)
+        exact absurd rfl (ha.typed x p _ hp' hv).2
+      live := fun x v c hx hc => by
+        rw [sl1] at hx; obtain ⟨w, hw', e⟩ := Option.map_eq_some_iff.mp hx; have := Option.some.inj e; subst this
+        have := ha.live x w c hw' (Val.owned_sub hc)
+        simp only [St8.live, St8.cell, hheap]; exact this
+      uniq := fun x y vx vy c hx hy hcx hcy => by
+        rw [sl1] at hx hy
+        obtain ⟨wx, hwx, ex⟩ := Option.map_eq_some_iff.mp hx; have := Option.some.inj ex; subst this
+        obtain ⟨wy, hwy, ey⟩ := Option.map_eq_some_iff.mp hy; have := Option.some.inj ey; subst this
+        exact ha.uniq x y _ _ c hwx hwy hcx hcy
+      refs := fun x c hx => by
+        rw [sl1] at hx; obtain ⟨w, hw', e⟩ := Option.map_eq_some_iff.mp hx; have := Option.some.inj e; subst this
+        unfold RefOk
+        show s1.live c = true ∧ unowned s1 c
+        refine ⟨by simp only [St8.live, St8.cell, hheap]; exact ha.live x _ c hw' (by simp [cellsOf]), fun y v hy => ?_⟩
+        rw [sl1] at hy; obtain ⟨u, hu, e⟩ := Option.map_eq_some_iff.mp hy; have := Option.some.inj e; subst this
+        exact ha.refs x y c _ hw' hu
+      nolock := fun _ _ => rfl
+      bounded := fun x v c hx hc => by
+        rw [sl1] at hx; obtain ⟨w, hw', e⟩ := Option.map_eq_some_iff.mp hx; have := Option.some.inj e; subst this
+        have := ha.live x w c hw' hc
+        rw [hheap]
+        rcases Nat.lt_or_ge c heap.length with h | h
+        · exact h
+        · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h] at this; simp at this
+      temp := ⟨by simp [Own.startW, Own.start], by simp [Own.startW, Own.start], by simp [Own.startW, Own.start]⟩
+      roots := fun x l hl => by cases hl
+      writes := rfl }
+  have hnf : NF (Own.startW (translate f).writes) (sts vs f.body ++ []) := by
+    rw [List.append_nil]
+    have hb : (translate f).body = sts vs f.body := by rw [← hvs]; rfl
+    intro o hr
+    exact Honk.Verify.checkFn_sound' (translate f) (by rw [hb]; exact simple_sts vs f.body) hok o (by rw [hb]; exact hr)
+  have hd : ∀ p ∈ declsOf f.body, p ∈ vs := fun p hp => by rw [← hvs]; exact List.mem_append_right _ hp
+  have hwfs' : wfSts ro sc0 f.body = true := by rw [← hro0, ← hsc0]; exact hwfs
+  have hclaim := sim_execs hnd fuel fuel (Nat.le_refl _) f.body sc0 s1 _ [] hw hrel hS hro hd hwfs' hnf
+  constructor
+  · intro e; rw [e] at hclaim; exact hclaim
+  · intro s2 e
+    rw [e] at hclaim
+    obtain ⟨m2, _, rel2, _, hS2, _⟩ := hclaim
+    exact endAll_live _ s2 ⟨fun y v c _ hy hc => rel2.live y v c hy hc,
+      fun a b va vb c ha' hb hca hcb => rel2.uniq a b va vb c ha' hb hca hcb⟩ hS2.2.1
+
+/-- A5's theorem, the core fragment: a well-formed function whose
+translation honkverify accepts never faults on Core's semantics, from
+any arguments a caller may pass and at any fuel: no use after a move or
+a free, no double free, no read through a dangling borrow. -/
+theorem translate_sound (f : Fn) (hwf : wf f = true) (hok : Honk.Verify.checkFn (translate f) = [])
+    (fuel : Nat) (args : List Val) (heap : List (Option (List Int))) (ha : ArgsOk f args heap) :
+    run fuel f args heap ≠ .fault := by
+  have h := run_aux hwf hok fuel ha (fun acc (iv : Nat × Val) => acc.bind iv.1 iv.2) (fun _ _ _ => rfl)
+  unfold run
+  dsimp only
+  generalize List.foldl (fun acc (iv : Nat × Val) => acc.bind iv.1 iv.2) ({ heap := heap, env := [], scopes := [[]] } : St8)
+    ((List.range args.length).zip args) = s1 at h ⊢
+  cases hex : execs fuel s1 f.body with
+  | fault => exact absurd hex h.1
+  | ok s2 => obtain ⟨s3, h3⟩ := h.2 s2 hex; simp [hex, h3]
+  | ret v s => simp [hex]
+  | stop => simp [hex]
+
+end Theorem
 
 end Honk.Core

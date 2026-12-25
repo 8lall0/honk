@@ -824,3 +824,19 @@ was no machine fault, though the checker refused it (a slice assigned or
 grown moves its buffer). `kill` now kills borrows at or below the place,
 a move also loses holders' borrows of the place itself (`hkillMv`), and
 `checkFn_sound` holds with the same statement.
+
+The proof (`CoreSound.lean`, `CoreSim.lean`) is `translate_sound`: a
+well-formed fragment function (`wf`, which honkdiff core checks every
+generated program meets) whose translation `checkFn` accepts never
+faults on Core's semantics, for any arguments a caller may pass
+(`ArgsOk`) and at any fuel. It runs forward: checkFn_sound says no run
+of the translation faults on the machine (`NF`), and each Core step
+(expressions in `sim_ex`, statements in `sim_exec`, lists by fuel in
+`sim_execs`, the end of a block in `Rel.endScope`, a return's drops in
+`endAll_live`) is matched by the translation's events under `Rel`: slots
+typed, a moved slot owned by nothing on the machine, owned cells live
+and owned once, a borrow the machine counts valid pointing at a live
+cell its lock's root holds, temporaries fresh. So Core cannot fault
+where the machine does not. Only Lean's standard axioms
+(`leancheck.sh axioms` prints them). verify.hk is not proven equal to
+the Lean translation: transdiff compares them.
