@@ -3,8 +3,8 @@
 IR, compared with its Lean definition (absolute memory safety plan A5).
 
 proof's honkdiff (mode core) generates N random programs of the core
-fragment (proof/HonkProof/Core.lean: i64, []i64, a struct P of two slices and a struct W with one
-[]i64 field; let, let mut, local borrows, assignment, field assignment,
+fragment (proof/HonkProof/Core.lean: i64, []i64, map[i64][]i64, a struct P of two slices and a
+struct W with one []i64 field; let, let mut, local borrows, assignment, field assignment,
 calls with read, mut and own arguments, a borrowed result and a
 (&[]i64, bool) one bound by let, if/else, loops, match, calls of the
 program's own functions, return), printed as Honk, each

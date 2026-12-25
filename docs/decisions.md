@@ -2116,6 +2116,18 @@ value sent or spawned.
   transdiff. Strings come later: a copy of one at its last use is a move,
   which own.hk decides by speculation, so their translation needs a model
   of that pass first.
+- A5.6, maps (done, 2026-12-25): `map[i64][]i64` in the core fragment: an
+  empty one, `x.set(n, y)` (y moved in, the slice that was there dropped),
+  `x.del(n)`, `let c, ok = x.getClone(n)`, whole moves, assignment and own
+  parameters. Core's map is a list of keys and cells; which keys it holds
+  is run time, so the machine only knows the map as a whole: a changing
+  call lends it (`map_lent`), and `sim_mput` shows that what goes and what
+  stays share no cell (`Rel.nodup`) and that nothing else names what goes.
+  Assignments, fields and maps now share one lemma for that last part
+  (`Rel.freshCell`). `translate_sound` keeps its statement. A new planted
+  fault (HONK_VERIFY_MUTATE=maprecv: a changed map said to be only read)
+  is found by transdiff. Borrows into a map (`get`, `getMut`) wait for
+  element borrows.
 
 ## Local borrows
 

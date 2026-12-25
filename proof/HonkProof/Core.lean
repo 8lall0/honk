@@ -30,6 +30,8 @@ inductive Ty where
   | o
   /-- `struct P { a []i64; b []i64 }`: each field moves out on its own -/
   | p
+  /-- `map[i64][]i64`: it owns every slice in it -/
+  | m
   deriving DecidableEq, Repr, Inhabited
 
 inductive Mode where
@@ -52,6 +54,8 @@ inductive Ex where
   | fldP (x : Nat) (sec : Bool)
   /-- `P{ a: x, b: y }`: moves both in -/
   | mkP (x y : Nat)
+  /-- an empty map (`let mut x map[i64][]i64`) -/
+  | mkM
   /-- `W{ s: x }`: moves x in -/
   | mkW (x : Nat)
   | add (a b : Ex)
@@ -99,6 +103,12 @@ inductive St where
   /-- `y, ok = pick(x)`: the borrowed result assigned to an owned y (the
   tuple-assignment hole: freed by y and by x) -/
   | tupPick (y ok x : Nat)
+  /-- `x.set(n, y)`: moves y in; the slice that was there is dropped -/
+  | mset (x : Nat) (n : Int) (y : Nat)
+  /-- `x.del(n)` -/
+  | mdel (x : Nat) (n : Int)
+  /-- `let c, ok = x.getClone(n)`: a copy of the slice (none there: empty) -/
+  | mgetc (c ok x : Nat) (n : Int)
   | expr (e : Ex)
   | ite (c : Ex) (a b : List St)
   | ret (e : Ex)
@@ -132,6 +142,8 @@ inductive Val where
   | o (c : Option Nat)
   /-- a P: its fields' cells (none: moved out) -/
   | p (a b : Option Nat)
+  /-- a map: its keys and their slices' cells -/
+  | m (kv : List (Int × Nat))
   deriving DecidableEq, Repr, Inhabited
 
 structure St8 where
@@ -174,6 +186,7 @@ def Val.owned : Val → List Nat
   | .sl c => [c]
   | .w (some c) | .o (some c) => [c]
   | .p a b => a.toList ++ b.toList
+  | .m kv => kv.map (·.2)
   | _ => []
 
 /-- a P's field -/
@@ -197,6 +210,7 @@ def St8.read (s : St8) (x : Nat) : Option Val :=
     | .o (some c) => (s.cell c).map fun _ => v
     | .o none => some v
     | .p a b => if (a.toList ++ b.toList).all fun c => (s.cell c).isSome then some v else none
+    | .m kv => if (kv.map (·.2)).all fun c => (s.cell c).isSome then some v else none
     | .i _ => some v
   | _ => none
 
@@ -211,7 +225,7 @@ def eval (s : St8) : Ex → Option (Val × St8)
   | .var x => do
     let v ← s.read x
     match v with
-    | .sl _ | .w _ | .o _ | .p _ _ => some (v, s.setSlot x none)  -- an owned value: moved
+    | .sl _ | .w _ | .o _ | .p _ _ | .m _ => some (v, s.setSlot x none)  -- an owned value: moved
     | _ => some (v, s)
   | .fld x => do
     match ← s.read x with
@@ -277,6 +291,7 @@ def eval (s : St8) : Ex → Option (Val × St8)
     | .i k => let (c, s2) := s1.alloc [k]; some (.sl c, s2)
     | _ => none
   | .mkN => some (.o none, s)
+  | .mkM => some (.m [], s)
   | .mkS x => do
     match ← s.read x with
     | .sl c => some (.o (some c), s.setSlot x none)
@@ -309,6 +324,14 @@ def St8.endAll (s : St8) : Nat → Option St8
   | 0 => some s
   | n + 1 => s.endScope.bind (·.endAll n)
 
+/-- map x's slice at key n dropped, o (a cell) put there -/
+def St8.mput (s : St8) (x : Nat) (n : Int) (o : Option Nat) : Option St8 :=
+  match s.slot x with
+  | some (some (.m kv)) =>
+    (s.dropVal (.m (kv.filter fun e => e.1 == n))).map
+      (·.setSlot x (some (.m (o.toList.map (n, ·) ++ kv.filter fun e => !(e.1 == n)))))
+  | _ => none
+
 /-- a block's end: its variables dropped, whether it ends or is left -/
 def Out.close : Out → Out
   | .ok s => match s.endScope with
@@ -323,7 +346,7 @@ def Out.close : Out → Out
   | o => o
 
 def isOwned : Val → Bool
-  | .sl _ | .w _ | .o _ | .p _ _ => true
+  | .sl _ | .w _ | .o _ | .p _ _ | .m _ => true
   | _ => false
 
 /-- an argument's value: a borrow of the slice lent, or the value taken -/
@@ -435,6 +458,28 @@ def exec (fs : List Fn) (fuel : Nat) (s : St8) : St → Out
         | some s3 => .ok (s3.setSlot y (some (.sl c)))
         | none => .fault
       | none => .fault
+    | _ => .fault
+  | .mset x n y =>
+    match s.read x, eval s (.var y) with
+    | some (.m _), some (.sl c, s1) =>
+      match s1.mput x n (some c) with
+      | some s2 => .ok s2
+      | none => .fault
+    | _, _ => .fault
+  | .mdel x n =>
+    match s.read x with
+    | some (.m _) =>
+      match s.mput x n none with
+      | some s2 => .ok s2
+      | none => .fault
+    | _ => .fault
+  | .mgetc c ok x n =>
+    match s.read x with
+    | some (.m kv) =>
+      let xs := match kv.find? (·.1 == n) with
+        | some e => (s.cell e.2).getD []
+        | none => []
+      .ok (((s.alloc xs).2.bind c (.sl (s.alloc xs).1)).bind ok (.i 1))
     | _ => .fault
   | .expr e =>
     match eval s e with

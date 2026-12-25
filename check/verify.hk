@@ -1468,7 +1468,11 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
             if ci.Kind == CallMethod {
                 c.vCallee = ci.Func
             }
-            c.varg(p, sel.X, ci.Recv.Mode, "r")
+            let mut mode = ci.Recv.Mode
+            if ci.Kind == CallMapMethod && os.Getenv("HONK_VERIFY_MUTATE") == "maprecv" {
+                mode = syntax.ModeRead // debug: a changed map said to be only read (verify.sh)
+            }
+            c.varg(p, sel.X, mode, "r")
         }
     } else if ci.Kind == CallValue {
         if c.isBorrowClosure(call.Fun) {

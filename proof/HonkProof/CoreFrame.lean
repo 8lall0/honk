@@ -113,6 +113,7 @@ theorem eval_frame {c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, Foreign c s 
   intro e
   induction e with
   | lit n => intro s s' v h he; cases he; exact ⟨⟨h, rfl⟩, by simp [Val.owned]⟩
+  | mkM => intro s s' v h he; cases he; exact ⟨⟨h, rfl⟩, by simp [Val.owned]⟩
   | mkN => intro s s' v h he; cases he; exact ⟨⟨h, rfl⟩, by simp [Val.owned]⟩
   | var x =>
     intro s s' v h he
@@ -339,6 +340,29 @@ theorem dropOld_frame {c s s'} (h : Foreign c s) {x : Nat} {old : Option Val}
   | none => cases he; exact ⟨h, rfl⟩
   | some ov => exact (h.dropVal he (h.of_slot hs)).1
 
+/-- a map's slice dropped, another put there -/
+theorem mput_frame {c s s'} (h : Foreign c s) {x : Nat} {n : Int} {o : Option Nat} (ho : ∀ d, o = some d → c ≠ d)
+    (he : s.mput x n o = some s') : Fr c s s' := by
+  unfold St8.mput at he
+  split at he
+  · rename_i kv hs
+    have hc := h.of_slot hs
+    simp only [Val.owned] at hc
+    obtain ⟨s1, h1, rfl⟩ := Option.map_eq_some_iff.mp he
+    have sub : ∀ (q : Int × Nat → Bool), c ∉ (kv.filter q).map (·.2) := fun q hm => by
+      obtain ⟨e, he, rfl⟩ := List.mem_map.mp hm
+      exact hc (List.mem_map.mpr ⟨e, (List.mem_filter.mp he).1, rfl⟩)
+    have f1 := (h.dropVal h1 (sub _)).1
+    refine f1.trans (f1.1.setSlot x (fun w e hw => ?_))
+    cases e
+    simp only [Val.owned, List.map_append, List.mem_append] at hw
+    rcases hw with hw | hw
+    · cases o with
+      | none => simp at hw
+      | some d => simp at hw; exact ho d rfl hw
+    · exact sub _ hw
+  · cases he
+
 /-- one statement, from the statements it runs at smaller fuels -/
 theorem exec_frame {fs : List Fn} {c fuel : Nat}
     (ihs : ∀ n, n < fuel → ∀ body s, Foreign c s → FrOut c s (execs fs n s body))
@@ -443,6 +467,30 @@ theorem exec_frame {fs : List Fn} {c fuel : Nat}
           exact f.trans (f3.trans (f3.1.setSlot y (fun w e => by cases e; simpa [Val.owned] using hd)))
         · trivial
       · trivial
+    · trivial
+  | mset x n y =>
+    simp only [exec]
+    split
+    · rename_i d s1 _ he
+      obtain ⟨f, hv⟩ := eval_frame _ h he
+      split
+      · rename_i s2 h2
+        exact f.trans (mput_frame f.1 (fun d e hc => by cases e; exact hv (by simp [Val.owned, hc])) h2)
+      · trivial
+    · trivial
+  | mdel x n =>
+    simp only [exec]
+    split
+    · split
+      · rename_i s2 h2; exact mput_frame h (fun d e => by cases e) h2
+      · trivial
+    · trivial
+  | mgetc a ok x n =>
+    simp only [exec]
+    split
+    · obtain ⟨f, hne⟩ := h.alloc _
+      have f2 := f.1.bind a (v := .sl _) (by simpa [Val.owned] using hne)
+      exact f.trans (f2.trans (f2.1.bind ok (by simp [Val.owned])))
     · trivial
   | expr e =>
     simp only [exec]
@@ -617,7 +665,7 @@ theorem dropVal_len {s s' : St8} {v : Val} (h : s.dropVal v = some s') : s.heap.
 theorem eval_len : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = some (v, s') → s.heap.length ≤ s'.heap.length := by
   intro e
   induction e with
-  | lit | mkN => intro s s' v he; cases he; exact Nat.le_refl _
+  | lit | mkN | mkM => intro s s' v he; cases he; exact Nat.le_refl _
   | var x | fld x | mkW x | mkS x | inner x =>
     intro s s' v he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
@@ -758,6 +806,13 @@ theorem enter_heap (vs : List Val) (heap : List (Option (List Int))) : (enter vs
     | cons iv l ih => intro s; exact ih _
   exact key _ _
 
+theorem mput_len {s s' : St8} {x : Nat} {n : Int} {o : Option Nat} (he : s.mput x n o = some s') :
+    s.heap.length ≤ s'.heap.length := by
+  unfold St8.mput at he
+  split at he
+  · obtain ⟨s1, h1, rfl⟩ := Option.map_eq_some_iff.mp he; have := dropVal_len h1; exact this
+  · cases he
+
 theorem exec_len {fs : List Fn} {fuel : Nat}
     (ihs : ∀ n, n < fuel → ∀ body s, LenOut s.heap.length (execs fs n s body))
     (ihx : ∀ n, n < fuel → ∀ st s, LenOut s.heap.length (exec fs n s st)) :
@@ -838,6 +893,26 @@ theorem exec_len {fs : List Fn} {fuel : Nat}
         · rename_i h3; have h3 := dropOld_len h3; exact h3
         · trivial
       · trivial
+    · trivial
+  | mset x n y =>
+    simp only [exec]
+    split
+    · rename_i he
+      split
+      · rename_i h2; exact Nat.le_trans (eval_len _ he) (mput_len h2)
+      · trivial
+    · trivial
+  | mdel x n =>
+    simp only [exec]
+    split
+    · split
+      · rename_i h2; exact mput_len h2
+      · trivial
+    · trivial
+  | mgetc a ok x n =>
+    simp only [exec]
+    split
+    · simp [LenOut, St8.alloc, St8.bind]
     · trivial
   | expr e =>
     simp only [exec]

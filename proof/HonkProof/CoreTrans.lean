@@ -20,7 +20,7 @@ structure VInfo where
 
 def kindOf (t : Ty) : Char :=
   match t with
-  | .sl | .w | .o | .p => 'o'
+  | .sl | .w | .o | .p | .m => 'o'
   | .ref => 'r'
   | .int => 'c'
 
@@ -33,6 +33,7 @@ def declsOf : List St → List (Nat × VInfo)
       | .let_ x t _ _ => [(x, ⟨t, kindOf t⟩)]
       | .letB x _ _ | .letBP x _ _ => [(x, ⟨.ref, 'r'⟩)]
       | .letPick r ok _ => [(r, ⟨.ref, 'r'⟩), (ok, ⟨.int, 'c'⟩)]
+      | .mgetc c ok _ _ => [(c, ⟨.sl, 'o'⟩), (ok, ⟨.int, 'c'⟩)]
       | .ite _ a b => declsOf a ++ declsOf b
       | .loop _ _ body => declsOf body
       | .call x t _ _ => [(x, ⟨t, kindOf t⟩)]
@@ -65,7 +66,7 @@ def ex (vs : List (Nat × VInfo)) : Ex → List Ev
   | .lit _ => []
   | .var x =>
     match tyOf vs x with
-    | .sl | .w | .o | .p => [.move (symOf vs x) [] true ""]
+    | .sl | .w | .o | .p | .m => [.move (symOf vs x) [] true ""]
     | _ => [.use (symOf vs x) [] ""]
   | .fld x => [.move (symOf vs x) fldS true ""]
   | .fldP x sec => [.move (symOf vs x) (fldP sec) true ""]
@@ -84,6 +85,7 @@ def ex (vs : List (Nat × VInfo)) : Ex → List Ev
   | .inner x => [.call "inner" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""]
   | .mk n => [.call "mk" (ex vs n) ""]
   | .mkN => []
+  | .mkM => []
   | .mkS x => [.call "v" [.argown (symOf vs x) [] "", .move (symOf vs x) [] true ""] ""]
 
 def pickCall (vs : List (Nat × VInfo)) (x : Nat) : Ev :=
@@ -124,6 +126,11 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
   | .tupPick y ok x =>
     -- the borrowed result into an owned y: verify.hk's flow own borrow
     [pickCall vs x, .bad "borrow-into-own" "", .assign (symOf vs y) [] "", .assign (symOf vs ok) [] ""]
+  | .mset x _ y => [.call "v" [.use (symOf vs x) [] "", .arg true (symOf vs x) [] "r" false "",
+      .argown (symOf vs y) [] "", .move (symOf vs y) [] true ""] ""]
+  | .mdel x _ => [.call "v" [.use (symOf vs x) [] "", .arg true (symOf vs x) [] "r" false ""] ""]
+  | .mgetc c ok x _ => [.call "v" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "r" false ""] "",
+      .let_ (symOf vs c) "", .let_ (symOf vs ok) ""]
   | .expr e => ex vs e
   | .ite c a b =>
     [.block (ex vs c ++ [.ite [.block (sts vs a)] (if b.isEmpty then [] else [.block (sts vs b)]) ""])]

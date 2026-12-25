@@ -874,3 +874,7 @@ A5.5 adds a struct of two slices, whose fields move out, are borrowed and
 are assigned apart: `Split` says what a value is without one of its
 places, and `Rel.moveAt` and `sim_place` move any place out with it; the
 relation keeps a value's own cells apart (`Rel.nodup`).
+
+A5.6 adds `map[i64][]i64` with set, del and getClone: `map_lent` lends the
+map to the call, `sim_mput` drops the slice at a key and puts another
+there. No borrow points into a map yet.

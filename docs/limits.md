@@ -192,7 +192,8 @@ The whole-program composition (each call running its callee) is argued in proof/
   (`translate_sound`, CoreSim.lean), but verify.hk itself is only
   compared with it, and the forms outside the fragment
   (strings, structs of other shapes than one or two slices, closures,
-  maps, generics) are to come. In
+  generics) are to come, as are other maps than `map[i64][]i64` and its
+  `has`, `get`, `getMut`, `entry` and `keys` (no borrow into a map). In
   the fragment a program's own functions take read, mut, own and i64
   arguments that are plain variables or literals and give an i64 or a
   `[]i64`: nested calls and borrowed results of such functions, and a mut

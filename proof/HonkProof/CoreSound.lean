@@ -40,6 +40,7 @@ def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .inner x => if sc.lookup x == some .w then some .ref else none
   | .mk n => if tyEx sc n == some .int then some .sl else none
   | .mkN => some .o
+  | .mkM => some .m
   | .mkS x => if sc.lookup x == some .sl then some .o else none
 
 /-- what a function's body is checked in: its read parameters (never
@@ -53,7 +54,7 @@ structure Cx where
 def argOk (sc : List (Nat × Ty)) : Arg → Ty × Mode → Bool
   | .rd x, p => p.1 == .sl && p.2 == .rd && ((sc.lookup x).map Ty.sliceLike).getD false
   | .mt x _, p => p.1 == .sl && p.2 == .mt && ((sc.lookup x).map Ty.sliceLike).getD false
-  | .own x, p => p.2 == .own && (p.1 == .sl || p.1 == .w || p.1 == .o || p.1 == .p) && sc.lookup x == some p.1
+  | .own x, p => p.2 == .own && (p.1 == .sl || p.1 == .w || p.1 == .o || p.1 == .p || p.1 == .m) && sc.lookup x == some p.1
   | .lit _, p => p.1 == .int
   | .int x, p => p.1 == .int && sc.lookup x == some .int
 
@@ -90,6 +91,10 @@ def wfSts (ro : Cx) (sc : List (Nat × Ty)) : List St → Bool
     | .tupPick y ok x =>
       sc.lookup x == some .w && sc.lookup y == some .sl && sc.lookup ok == some .int && !ro.ro.contains y &&
         !ro.ro.contains ok && wfSts ro sc rest
+    | .mset x _ y => sc.lookup x == some .m && sc.lookup y == some .sl && wfSts ro sc rest
+    | .mdel x _ => sc.lookup x == some .m && wfSts ro sc rest
+    | .mgetc c ok x _ =>
+      sc.lookup x == some .m && c != ok && (sc.lookup c).isNone && (sc.lookup ok).isNone && wfSts ro ((ok, .int) :: (c, .sl) :: sc) rest
     | .expr e => (tyEx sc e).isSome && wfSts ro sc rest
     | .ite c a b => tyEx sc c == some .int && wfSts ro sc a && wfSts ro sc b && wfSts ro sc rest
     | .ret e => tyEx sc e == some ro.res && wfSts ro sc rest
@@ -219,6 +224,7 @@ def cellAt : Val → Path → Option Nat
 def cellsOf : Val → List Nat
   | .sl c | .ref c | .w (some c) | .o (some c) => [c]
   | .p a b => a.toList ++ b.toList
+  | .m kv => kv.map (·.2)
   | _ => []
 
 /-- a value of a variable of kind k and type t (a read slice parameter
@@ -231,6 +237,7 @@ def valOk (k : Char) : Ty → Val → Bool
   | .ref, .ref _ => true
   | .o, .o _ => true
   | .p, .p _ _ => true
+  | .m, .m _ => true
   | _, _ => false
 
 /-- v has nothing at q: its field there was moved out -/
@@ -284,6 +291,7 @@ theorem Val.owned_sub {v : Val} {c : Nat} (h : c ∈ v.owned) : c ∈ cellsOf v 
   | w o => cases o <;> simp_all [Val.owned, cellsOf]
   | o o => cases o <;> simp_all [Val.owned, cellsOf]
   | p => simpa [Val.owned, cellsOf] using h
+  | m => simpa [Val.owned, cellsOf] using h
   | i => simp [Val.owned] at h
   | ref => simp [Val.owned] at h
 
@@ -310,6 +318,9 @@ theorem read_of_live {s : St8} {x : Nat} {v : Val} (hs : s.slot x = some (some v
                 obtain ⟨xs, hx⟩ := this; simp [hx]
   | p a b =>
     have : ((a.toList ++ b.toList).all fun c => (s.cell c).isSome) = true := List.all_eq_true.mpr hl
+    simp only [this, if_pos]
+  | m kv =>
+    have : ((kv.map (·.2)).all fun c => (s.cell c).isSome) = true := List.all_eq_true.mpr hl
     simp only [this, if_pos]
 
 theorem cellsOf_owned {v : Val} {c : Nat} (h : c ∈ cellsOf v) : c ∈ v.owned ∨ v = .ref c := by

@@ -56,6 +56,7 @@ partial def showEx : Ex → String
   | .inner x => s!"inner({name x})"
   | .mk n => s!"mk({showEx n})"
   | .mkN => "N"
+  | .mkM => "map[i64][]i64{}"
   | .mkS x => s!"S({name x})"
 
 def showArg : Arg → String
@@ -116,7 +117,9 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let mutWs := ws.filter fun v => v.isMut && !v.locked
   let os := g.vs.filter fun v => v.live && v.ty == .o
   let ps := g.vs.filter fun v => v.live && v.ty == .p
-  let c ← rand 29
+  let ms := g.vs.filter fun v => v.live && v.ty == .m
+  let mutMs := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .m
+  let c ← rand 34
   match c with
   | 0 =>
     let e ← intE g 1
@@ -328,6 +331,40 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     let y ← pick whole
     let (x, g1) := newV g .p true
     pure (some (.let_ x .p true (.var y.id), [s!"{ind d}let mut {name x} = {name y.id}"]), setV g1 y.id fun v => { v with live := false })
+  | 28 =>
+    let (x, g1) := newV g .m true
+    pure (some (.let_ x .m true .mkM, [s!"{ind d}let mut {name x} map[i64][]i64"]), g1)
+  | 29 | 30 =>
+    -- set moves a slice in (over another, often: few keys), del drops one
+    let into := mutMs.filter (·.live)
+    if into.isEmpty then pure (none, g) else
+    let x ← pick into
+    let n ← rand 3
+    if movable.isEmpty || (← rand 4) == 0 then
+      pure (some (.mdel x.id n, [s!"{ind d}{name x.id}.del({n})"]), g)
+    else
+      let y ← pick movable
+      pure (some (.mset x.id n y.id, [s!"{ind d}{name x.id}.set({n}, {name y.id})"]), setV g y.id fun v => { v with live := false })
+  | 31 =>
+    if ms.isEmpty then pure (none, g) else
+    let x ← pick ms
+    let n ← rand 3
+    let (c, g1) := newV g .sl false
+    let (ok, g2) := newV g1 .int false
+    let g3 := setV g2 ok fun v => { v with live := false } -- a bool: not an int here
+    pure (some (.mgetc c ok x.id n, [s!"{ind d}let {name c}, {name ok} = {name x.id}.getClone({n})"]), g3)
+  | 32 =>
+    let whole := ms.filter fun v => !v.locked && !v.outer
+    if whole.isEmpty then pure (none, g) else
+    let y ← pick whole
+    let g1 := setV g y.id fun v => { v with live := false }
+    let into := mutMs.filter (·.id != y.id)
+    if into.isEmpty || (← rand 2) == 0 then
+      let (x, g2) := newV g1 .m true
+      pure (some (.let_ x .m true (.var y.id), [s!"{ind d}let mut {name x} = {name y.id}"]), g2)
+    else
+      let x ← pick into
+      pure (some (.set x.id (.var y.id), [s!"{ind d}{name x.id} = {name y.id}"]), setV g1 x.id fun v => { v with live := true })
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
@@ -419,7 +456,7 @@ func mk(n i64) []i64 {
 }
 "
 
-def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own), (.p, .own)]
+def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own), (.p, .own), (.m, .own)]
 
 def showTy : Ty → String
   | .int => "i64"
@@ -427,6 +464,7 @@ def showTy : Ty → String
   | .w => "W"
   | .o => "O"
   | .p => "P"
+  | .m => "map[i64][]i64"
   | .ref => "&[]i64"
 
 /-- each mut argument marked with whether its callee changes it, as the
@@ -480,6 +518,6 @@ def genProgram (size : Nat) : Gen (List Fn × String) := do
   for _ in [0:all.length + 1] do
     all := all.map fun h => { h with body := annot all h.body }
   pure (all, src ++ s ++
-    "\nfunc main() {\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5}), P{ a: []i64{6}, b: []i64{7} }))\n}\n")
+    "\nfunc main() {\n    let mut _m map[i64][]i64\n    _m.set(1, []i64{8})\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5}), P{ a: []i64{6}, b: []i64{7} }, _m))\n}\n")
 
 end Honk.CoreGen
