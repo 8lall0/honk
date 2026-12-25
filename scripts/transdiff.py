@@ -7,7 +7,7 @@ fragment (proof/HonkProof/Core.lean: i64, []i64, map[i64][]i64, a struct P of tw
 struct W with one []i64 field; let, let mut, local borrows, assignment, field assignment,
 calls with read, mut and own arguments, a borrowed result and a
 (&[]i64, bool) one bound by let, if/else, loops, match, calls of the
-program's own functions, closures passed to a call, kept closures made, called, moved and replaced, return), printed as Honk, each
+program's own functions, closures passed to a call, kept closures made, called, moved and replaced, strings made, copied and joined, return), printed as Honk, each
 with the IR the Lean translation gives it (CoreTrans.lean). Each is run
 through `honk check -verify-ir` and each function's IR (check/verify.hk's)
 compared with Lean's, normalised: positions dropped, symbols renumbered
@@ -37,22 +37,54 @@ for chunk in out.split('@@core\n')[1:]:
     ir, src = chunk.split('@@src\n', 1)
     progs.append((ir.strip().splitlines(), src))
 
-SYM = re.compile(r'\b(\d+)([orc])\b')
+SYM = re.compile(r'\b(\d+)([orcs])\b')
 
 
 def norm(lines):
     """renumber each function's symbols by first appearance, keeping their kind"""
-    ids, res = {}, []
+    ids, res, strs = {}, [], ()
     for l in lines:
+        if l.startswith('strs'):
+            strs = l.split()[1:]
+            continue
         if l.startswith('fn '):
             ids.clear() # each function numbers its own
+            strs = ()
 
         def sub(m):
             k = m.group(1)
             if k not in ids:
                 ids[k] = str(len(ids))
-            return ids[k] + m.group(2)
+            return ids[k] + ('s' if k in strs else m.group(2))
         res.append(SYM.sub(sub, l))
+    return res
+
+
+def take_strings(want, got):
+    """want with each string written as got has it, where got may choose: a
+    string's kind is o when it is moved somewhere and c when it is not, and
+    a copy is counted (a use) or, at its last use, a move. The proof holds
+    for every choice honkverify accepts (Ex.cpy's mv). Lean's lines name
+    strings s, and every copy is a move there; nothing else may differ."""
+    res = []
+    for i, w in enumerate(want):
+        g = got[i] if i < len(got) else ''
+        kinds = [w] + [re.sub(r'\b(\d+)s\b', r'\1' + k, w) for k in 'oc']
+        m = re.fullmatch(r'move (\d+)s - 1', w)
+        if m:
+            kinds = [f'move {m[1]}o - 1', f'use {m[1]}o -', f'use {m[1]}c -']
+        res.append(g if g in kinds else kinds[0])
+    # a local string counted as moved (kind o) has its move, or verify.hk
+    # hid one: the backend moved where the IR says it copied
+    fn = 0
+    for i, w in enumerate(want):
+        if w.startswith('fn '):
+            fn = i
+        m = re.fullmatch(r'let (\d+)s', w)
+        if m and res[i] == f'let {m[1]}o':
+            end = next((j for j in range(i, len(want)) if want[j].startswith('fn ')), len(want))
+            if f'move {m[1]}o - 1' not in got[fn:end]:
+                res[i] = f'let {m[1]}c'
     return res
 
 
@@ -97,7 +129,8 @@ def one(i):
     r = subprocess.run([HONK, 'check', '-verify-ir', x, d], capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(x):
         return ('refused', i, (r.stdout + r.stderr).strip().splitlines()[:1])
-    got, want = norm(honk_fns(x)), norm(ir)
+    got = norm(honk_fns(x))
+    want = take_strings(norm(ir), got)
     if got != want:
         return ('differs', i, list(difflib.unified_diff(want, got, 'lean', 'verify.hk', lineterm='', n=2)))
     shutil.rmtree(d)  # 2000 programs are 1.4 GB

@@ -891,3 +891,7 @@ A5.8 adds closures kept in a variable, each owning a slice: the call lends
 the place inside the closure (`.?`), which is not stable, so a clean end
 says the lock survived the argument and the slice is still there
 (`sim_callF`).
+
+A5.9 adds strings: Core gives each value its own handle (`sim_cpy`,
+`sim_slen`, `sim_cat`), and CoreCount.lean proves a counted text the same
+thing (its count is the number of live handles on it).

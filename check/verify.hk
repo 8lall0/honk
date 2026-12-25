@@ -1475,6 +1475,10 @@ func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
     if c.noDropOnPath(e) {
         df = 1
     }
+    if specMove && os.Getenv("HONK_VERIFY_MUTATE") == "lastuse" {
+        c.vread(p, e) // debug: a last-use move said to be a counted copy (verify.sh)
+        return
+    }
     c.vemit(fmt.Sprintf("move %v %v %v %v", c.vsym(pl.root), vpath(pl.path), df, vpos(pos)))
 }
 

@@ -87,6 +87,8 @@ def coreMain (args : List String) : IO Unit := do
     IO.println "@@core"
     for f in fs, i in [0:fs.length] do
       IO.println (if i + 1 == fs.length then "fn f" else s!"fn g{i}")
+      -- the strings, for transdiff: their copies are counted or moved, as verify.hk says
+      IO.println ("strs" ++ String.join (((Honk.Core.infos f).filter (·.2.ty == .str)).map fun v => s!" {v.1}"))
       for l in Honk.Core.showFn (Honk.Core.translate f) do
         IO.println l
     IO.println "@@src"

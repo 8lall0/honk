@@ -27,7 +27,8 @@ def Ty.sliceLike : Ty → Bool
 types); `none`: ill-typed or out of scope -/
 def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .lit _ => some .int
-  | .var x => if sc.lookup x == some .ref then none else sc.lookup x  -- a borrow is not taken (Honk: "cannot move out of r")
+  -- a borrow is not taken (Honk: "cannot move out of r"); a string is copied or moved by `cpy`
+  | .var x => if sc.lookup x == some .ref || sc.lookup x == some .str then none else sc.lookup x
   | .fld x => if sc.lookup x == some .w then some .sl else none
   | .fldP x _ => if sc.lookup x == some .p then some .sl else none
   | .mkP x y => if sc.lookup x == some .sl && sc.lookup y == some .sl then some .p else none
@@ -44,6 +45,10 @@ def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .mkS x => if sc.lookup x == some .sl then some .o else none
   | .mkF x => if sc.lookup x == some .sl then some .fn else none
   | .callF x e => if sc.lookup x == some .fn && tyEx sc e == some .int then some .int else none
+  | .mkStr n => if tyEx sc n == some .int then some .str else none
+  | .cpy x _ => if sc.lookup x == some .str then some .str else none
+  | .slen x => if sc.lookup x == some .str then some .int else none
+  | .cat x y => if sc.lookup x == some .str && sc.lookup y == some .str then some .str else none
 
 /-- a closure's body here: reads, sums and grown captures, no moves -/
 def pureEx : Ex → Bool
@@ -143,6 +148,14 @@ def wf (fs : List Fn) (f : Fn) : Bool :=
 #guard wf [⟨[(.sl, .own)], .int, []⟩] ⟨[(.w, .own)], .int, [.call 1 .int 0 [.own 0], .ret (.var 1)]⟩ == false
 #guard wf [⟨[(.w, .own)], .int, []⟩] ⟨[(.w, .own)], .int, [.call 1 .int 0 [.own 0], .ret (.var 1)]⟩ == true
 #guard wf [] ⟨[(.sl, .own)], .int, [.ret (.var 0)]⟩ == false
+-- a string read after its last-use move: refused, and a fault; after a
+-- counted copy: accepted
+private def strFn (mv : Bool) : Fn := ⟨[(.str, .own)], .int, [.let_ 1 .str true (.cpy 0 mv), .ret (.slen 0)]⟩
+#guard wf [] (strFn true) && !(Honk.Verify.checkFn (translate (strFn true))).isEmpty
+#guard wf [] (strFn false) && (Honk.Verify.checkFn (translate (strFn false))).isEmpty
+#guard (match execs [] 9 (enter [.str 0] [some [7]]) (strFn true).body with | .fault => true | _ => false)
+#guard (match execs [] 9 (enter [.str 0] [some [7]]) (strFn false).body with | .ret _ _ => true | _ => false)
+
 /-! ## The machine, run by run -/
 
 section Machine
@@ -236,7 +249,7 @@ def cellAt : Val → Path → Option Nat
 
 /-- every cell a value names -/
 def cellsOf : Val → List Nat
-  | .sl c | .ref c | .w (some c) | .o (some c) | .fn c => [c]
+  | .sl c | .ref c | .w (some c) | .o (some c) | .fn c | .str c => [c]
   | .p a b => a.toList ++ b.toList
   | .m kv => kv.map (·.2)
   | _ => []
@@ -253,6 +266,7 @@ def valOk (k : Char) : Ty → Val → Bool
   | .p, .p _ _ => true
   | .m, .m _ => true
   | .fn, .fn _ => true
+  | .str, .str _ => true
   | _, _ => false
 
 /-- v has nothing at q: its field there was moved out -/
@@ -302,7 +316,7 @@ structure Rel (kd : Nat → Char) (sc : List (Nat × Ty)) (s : St8) (m : Own) : 
 
 theorem Val.owned_sub {v : Val} {c : Nat} (h : c ∈ v.owned) : c ∈ cellsOf v := by
   cases v with
-  | sl | fn => simpa [Val.owned, cellsOf] using h
+  | sl | fn | str => simpa [Val.owned, cellsOf] using h
   | w o => cases o <;> simp_all [Val.owned, cellsOf]
   | o o => cases o <;> simp_all [Val.owned, cellsOf]
   | p => simpa [Val.owned, cellsOf] using h
@@ -323,6 +337,9 @@ theorem read_of_live {s : St8} {x : Nat} {v : Val} (hs : s.slot x = some (some v
              obtain ⟨xs, hx⟩ := this; simp [hx]
   | fn c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
             obtain ⟨xs, hx⟩ := this; simp [hx]
+  | str c =>
+    have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
+    obtain ⟨xs, hx⟩ := this; simp [hx]
   | w o =>
     cases o with
     | none => rfl

@@ -11,6 +11,7 @@ and fixed helpers with known contracts:
   take(xs own []i64) i64           frees xs, returns its length
   inner(w W) &[]i64 from w.s       a borrow of w's field
   mk(n i64) []i64                  a fresh slice
+  str(n i64) string                a fresh string
   keep(xs own []i64) func(i64) i64 a closure owning xs: k + len(xs)
 
 The machine: a heap of cells (`none`: freed), and an environment binding
@@ -35,6 +36,8 @@ inductive Ty where
   | m
   /-- `func(i64) i64`: a kept closure, owning the slice it captured -/
   | fn
+  /-- a string: a counted, immutable text (its value here: one handle on it) -/
+  | str
   deriving DecidableEq, Repr, Inhabited
 
 inductive Mode where
@@ -79,6 +82,14 @@ inductive Ex where
   /-- `x(e)`: the closure x, lent for the call, run on e: e plus its
   slice's length -/
   | callF (x : Nat) (e : Ex)
+  /-- `str(n)`: a fresh string -/
+  | mkStr (n : Ex)
+  /-- a string variable where a value is taken: a counted copy, or (mv) its
+  last use, where the compiler moves it (Info.SpecMoves) -/
+  | cpy (x : Nat) (mv : Bool)
+  | slen (x : Nat)
+  /-- `x + y` of strings: a fresh one -/
+  | cat (x y : Nat)
   deriving Repr, Inhabited
 
 /-- an argument of a call of the program's functions -/
@@ -157,6 +168,9 @@ inductive Val where
   | m (kv : List (Int × Nat))
   /-- a closure: the cell of the slice it owns -/
   | fn (c : Nat)
+  /-- a string: its handle's cell, holding the text (Honk counts the
+  handles on one text instead: CoreCount.lean) -/
+  | str (c : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 structure St8 where
@@ -196,7 +210,7 @@ def St8.free (s : St8) (c : Nat) : Option St8 :=
 
 /-- the cells a value owns -/
 def Val.owned : Val → List Nat
-  | .sl c | .fn c => [c]
+  | .sl c | .fn c | .str c => [c]
   | .w (some c) | .o (some c) => [c]
   | .p a b => a.toList ++ b.toList
   | .m kv => kv.map (·.2)
@@ -217,7 +231,7 @@ def St8.read (s : St8) (x : Nat) : Option Val :=
   match s.slot x with
   | some (some v) =>
     match v with
-    | .sl c | .ref c | .fn c => (s.cell c).map fun _ => v
+    | .sl c | .ref c | .fn c | .str c => (s.cell c).map fun _ => v
     | .w (some c) => (s.cell c).map fun _ => v
     | .w none => some v
     | .o (some c) => (s.cell c).map fun _ => v
@@ -238,7 +252,7 @@ def eval (s : St8) : Ex → Option (Val × St8)
   | .var x => do
     let v ← s.read x
     match v with
-    | .sl _ | .w _ | .o _ | .p _ _ | .m _ | .fn _ => some (v, s.setSlot x none)  -- an owned value: moved
+    | .sl _ | .w _ | .o _ | .p _ _ | .m _ | .fn _ | .str _ => some (v, s.setSlot x none)  -- an owned value: moved
     | _ => some (v, s)
   | .fld x => do
     match ← s.read x with
@@ -323,6 +337,30 @@ def eval (s : St8) : Ex → Option (Val × St8)
       | .i k => some (.i (k + xs.length), s1)
       | _ => none
     | _ => none
+  | .mkStr n => do
+    let (vn, s1) ← eval s n
+    match vn with
+    | .i k => some (.str (s1.alloc [k]).1, (s1.alloc [k]).2)
+    | _ => none
+  | .cpy x mv => do
+    match ← s.read x with
+    | .str c => do
+      let xs ← s.cell c
+      if mv then some (.str c, s.setSlot x none) else some (.str (s.alloc xs).1, (s.alloc xs).2)
+    | _ => none
+  | .slen x => do
+    match ← s.read x with
+    | .str c => do
+      let xs ← s.cell c
+      some (.i xs.length, s)
+    | _ => none
+  | .cat x y => do
+    match ← s.read x, ← s.read y with
+    | .str c, .str d => do
+      let xs ← s.cell c
+      let ys ← s.cell d
+      some (.str (s.alloc (xs ++ ys)).1, (s.alloc (xs ++ ys)).2)
+    | _, _ => none
 
 /-! ## Statements -/
 
@@ -373,7 +411,7 @@ def Out.close : Out → Out
   | o => o
 
 def isOwned : Val → Bool
-  | .sl _ | .w _ | .o _ | .p _ _ | .m _ | .fn _ => true
+  | .sl _ | .w _ | .o _ | .p _ _ | .m _ | .fn _ | .str _ => true
   | _ => false
 
 /-- an argument's value: a borrow of the slice lent, or the value taken -/

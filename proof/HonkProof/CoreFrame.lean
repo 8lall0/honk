@@ -215,6 +215,38 @@ theorem eval_frame {c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, Foreign c s 
       simp only [St8.live, hxs]
       simp [St8.cell, List.getD_eq_getElem?_getD, List.getElem?_set_self this]
     · exact live_set s1 d c _ e
+  | cpy x mv =>
+    intro s s' v h he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨w, hr, he⟩ := he
+    have := h.of_read hr
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨xs, _, he⟩ := he
+      split at he <;> cases he
+      · exact ⟨h.setSlot x (fun v e => by cases e), by simpa [Val.owned] using this⟩
+      · obtain ⟨f, hne⟩ := h.alloc xs
+        exact ⟨f, by simpa [Val.owned] using hne⟩
+    · cases he
+  | slen x =>
+    intro s s' v h he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨w, _, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨xs, _, he⟩ := he; cases he
+      exact ⟨⟨h, rfl⟩, by simp [Val.owned]⟩
+    · cases he
+  | cat x y =>
+    intro s s' v h he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, _, _, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨xs, _, ys, _, he⟩ := he; cases he
+      obtain ⟨f, hne⟩ := h.alloc (xs ++ ys)
+      exact ⟨f, by simpa [Val.owned] using hne⟩
+    · cases he
   | callF x e ih =>
     intro s s' v h he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
@@ -239,7 +271,7 @@ theorem eval_frame {c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, Foreign c s 
       cases he
       exact ⟨f1.trans (f1.1.free hf (fun e => hw (by simp [Val.owned, e]))).1, by simp [Val.owned]⟩
     · cases he
-  | mk n ih =>
+  | mk n ih | mkStr n ih =>
     intro s s' v h he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
     obtain ⟨⟨w, s1⟩, h1, he⟩ := he
@@ -734,6 +766,33 @@ theorem eval_len : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = some (v, s') 
     obtain ⟨_, _, _, _, _, hn, _, _, he⟩ := he
     split at he <;> cases he
     simpa using ih hn
+  | cpy x mv =>
+    intro s s' v he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨w, _, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨xs, _, he⟩ := he
+      split at he <;> cases he
+      · exact Nat.le_refl _
+      · simp [St8.alloc]
+    · cases he
+  | slen x =>
+    intro s s' v he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨w, _, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨xs, _, he⟩ := he; cases he; exact Nat.le_refl _
+    · cases he
+  | cat x y =>
+    intro s s' v he
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, _, _, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨xs, _, ys, _, he⟩ := he; cases he; simp [St8.alloc]
+    · cases he
   | callF x e ih =>
     intro s s' v he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
@@ -753,7 +812,7 @@ theorem eval_len : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = some (v, s') 
       obtain ⟨_, _, _, hf, he⟩ := he; cases he
       exact Nat.le_trans (ih h1) (free_len hf)
     · cases he
-  | mk n ih =>
+  | mk n ih | mkStr n ih =>
     intro s s' v he
     simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
     obtain ⟨_, h1, he⟩ := he

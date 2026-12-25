@@ -60,6 +60,10 @@ partial def showEx : Ex → String
   | .mkS x => s!"S({name x})"
   | .mkF x => s!"keep({name x})"
   | .callF x e => s!"{name x}({showEx e})"
+  | .mkStr n => s!"str({showEx n})"
+  | .cpy x _ => name x
+  | .slen x => s!"len({name x})"
+  | .cat x y => s!"{name x} + {name y}"
 
 def showArg : Arg → String
   | .rd x | .own x | .int x => name x
@@ -123,7 +127,8 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let mutMs := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .m
   let kept := g.vs.filter fun v => v.live && v.ty == .fn
   let mutFs := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .fn
-  let c ← rand 42
+  let strs := g.vs.filter fun v => v.live && v.ty == .str
+  let c ← rand 47
   match c with
   | 0 =>
     let e ← intE g 1
@@ -425,6 +430,27 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
       | some y => setV g1 y fun v => { v with live := false }
       | none => g1
     pure (some (.let_ r .int false (.callF x.id e), [s!"{ind d}let {name r} = {name x.id}({showEx e})"]), g2)
+  | 41 | 42 | 43 | 44 =>
+    -- a string made, copied (mv: transdiff takes the copy verify.hk made of
+    -- it, counted or a last-use move) or joined, bound or assigned
+    let k ← rand 4
+    if k > 0 && strs.isEmpty then pure (none, g) else
+    let e ← if k == 0 then do pure (Ex.mkStr (← intE g 1))
+      else if k == 1 then do pure (Ex.cat (← pick strs).id (← pick strs).id)
+      else do pure (Ex.cpy (← pick strs).id true)
+    let from_ := match e with | .cpy y _ => y | _ => g.next
+    let into := strs.filter fun v => v.isMut && v.id != from_
+    if into.isEmpty || (← rand 2) == 0 then
+      let (x, g1) := newV g .str true
+      pure (some (.let_ x .str true e, [s!"{ind d}let mut {name x} = {showEx e}"]), g1)
+    else
+      let x ← pick into
+      pure (some (.set x.id e, [s!"{ind d}{name x.id} = {showEx e}"]), g)
+  | 45 =>
+    if strs.isEmpty then pure (none, g) else
+    let x ← pick strs
+    let (n, g1) := newV g .int false
+    pure (some (.let_ n .int false (.slen x.id), [s!"{ind d}let {name n} = len({name x.id})"]), g1)
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
@@ -519,6 +545,10 @@ func mk(n i64) []i64 {
     return []i64{n}
 }
 
+func str(n i64) string {
+    return fmt.Sprintf(\"%v\", n)
+}
+
 func keep(xs own []i64) func(i64) i64 {
     return func(k i64) i64 { return k + len(xs) }
 }
@@ -534,6 +564,7 @@ def showTy : Ty → String
   | .p => "P"
   | .m => "map[i64][]i64"
   | .fn => "func(i64) i64"
+  | .str => "string"
   | .ref => "&[]i64"
 
 /-- each mut argument marked with whether its callee changes it, as the
@@ -581,12 +612,12 @@ def genProgram (size : Nat) : Gen (List Fn × String) := do
     let (f, s) ← genFn s!"g{i}" fns ps res (size / 2 + 1)
     fs := fs ++ [f]
     src := src ++ s
-  let (f, s) ← genFn "f" fns params .int size
+  let (f, s) ← genFn "f" fns (params ++ [(.str, .own)]) .int size
   -- the write sets: the least that agree (none changes, then what follows)
   let mut all := fs ++ [f]
   for _ in [0:all.length + 1] do
     all := all.map fun h => { h with body := annot all h.body }
   pure (all, src ++ s ++
-    "\nfunc main() {\n    let mut _m map[i64][]i64\n    _m.set(1, []i64{8})\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5}), P{ a: []i64{6}, b: []i64{7} }, _m, keep([]i64{9})))\n}\n")
+    "\nfunc main() {\n    let mut _m map[i64][]i64\n    _m.set(1, []i64{8})\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5}), P{ a: []i64{6}, b: []i64{7} }, _m, keep([]i64{9}), str(5)))\n}\n")
 
 end Honk.CoreGen

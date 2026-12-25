@@ -33,11 +33,11 @@ nosorry() {
 }
 axioms() {
     local f="$LOG/Axioms.lean"
-    printf 'import HonkProof.VerifySimple\nimport HonkProof.VerifyViews\nimport HonkProof.CoreSim\nopen Honk.Verify\n#print axioms checkFn_sound\x27\n#print axioms checkViews_sound\n#print axioms Honk.Core.translate_sound\n' > "$f"
+    printf 'import HonkProof.VerifySimple\nimport HonkProof.VerifyViews\nimport HonkProof.CoreSim\nimport HonkProof.CoreCount\nopen Honk.Verify\n#print axioms checkFn_sound\x27\n#print axioms checkViews_sound\n#print axioms Honk.Core.translate_sound\n#print axioms Honk.Core.Count.step_ok\n#print axioms Honk.Core.Count.read_same\n' > "$f"
     local out
     out=$(lake env lean "$f" 2>&1)
     echo "$out"
-    ! echo "$out" | grep -v 'propext, Classical.choice, Quot.sound' | grep -q 'depends on axioms'
+    ! echo "$out" | grep -q 'error' && ! echo "$out" | sed -E 's/propext|Classical\.choice|Quot\.sound//g' | grep 'depends on axioms' | grep -qvE '\[[, ]*\]$'
 }
 case "${1:-}" in
 file) [ -n "${2:-}" ] || { echo "usage: leancheck.sh file proof/HonkProof/X.lean"; exit 2; }

@@ -2143,6 +2143,17 @@ value sent or spawned.
   closure there changes nothing. verify.hk now completes the change list
   from the events of the closure's body (`vlitChanges`); in live code, all
   examples and the compiler, that adds nothing to own.hk's.
+- A5.9, strings (done, 2026-12-25): `str(n)`, copies, `len`, `x + y` and
+  assignment join the core fragment. In Core each string value has a handle
+  of its own, so a copy makes one and ownership stays unique;
+  CoreCount.lean proves that Honk's counted texts do the same: a text's
+  count is the number of live handles on it, so while no dropped handle is
+  used, none is read, counted up or counted down after it was freed
+  (`step_ok`), and a text never changes (`read_same`). Which copies are moves
+  (a last use, `Info.SpecMoves`) needs no model: the copy carries a flag
+  (`Ex.cpy x mv`) and `translate_sound` holds for every flagging honkverify
+  accepts; transdiff takes the flags verify.hk wrote, only at copies. New
+  planted fault: HONK_VERIFY_MUTATE=lastuse (a move written as a copy).
 - A5.8, kept closures (done, 2026-12-25): `keep(x)`, a helper returning a
   closure that owns the slice moved in, joins the core fragment: made,
   called (`g(e)`), moved, replaced, own parameters. Core reads the closure,
