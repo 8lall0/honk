@@ -49,6 +49,7 @@ def main():
         head, _, rest = chunk.partition("\n")
         lines, _, src = rest.partition("@@src\n")
         progs.append((head.strip(), lines.splitlines(), src))
+    os.environ.setdefault('TMPDIR', '/var/tmp')  # work files on disk: /tmp is often RAM
     work = tempfile.mkdtemp(prefix="interpdiff-")
 
     def run(i):

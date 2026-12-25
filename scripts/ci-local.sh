@@ -25,7 +25,8 @@
 set -u
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-W=${TMPDIR:-/tmp}/honk-ci
+export TMPDIR="${TMPDIR:-/var/tmp}" # work files on disk: /tmp is often RAM
+W=$TMPDIR/honk-ci
 mkdir -p "$W"
 JOBS=${*:-linux arm64 windows bare}
 SYSROOT=${SYSROOT:-/usr/aarch64-linux-gnu}

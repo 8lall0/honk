@@ -42,7 +42,9 @@ honk-bootstrap, honk-verify, honk-migrate, honk-commit, honk-lean, honk-asm,
 honk-bench, honk-runtime; agent honk-test-runner. Narrow tests while
 iterating, the full gate once before a commit. std/ is embedded: after
 editing it rebuild, or set `HONKROOT` to the repo. ownmatrix/callmatrix
-CLEAR their workdir: always /tmp/honkdev/om, /tmp/honkdev/cm.
+CLEAR their workdir: always /var/tmp/honkdev/om, /var/tmp/honkdev/cm.
+Work files go to /var/tmp (/tmp is often RAM); long checks run through
+`.claude/tools/sweep.sh NAME CMD...`, which cleans up after them.
 
 ## Language rules (settled; don't change without asking)
 

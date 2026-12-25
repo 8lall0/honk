@@ -1,6 +1,6 @@
 ---
 name: honk-verify
-description: Check a Honk change — formatting, hand-written IR string lengths, targeted tests while iterating, and the full gate (suite, bootstrap/seed, bare-metal QEMU) once before a commit; plus the ownership oracles when own.hk or the Lean verifier changed.
+description: Check a Honk change — formatting, hand-written IR string lengths, targeted tests while iterating, and the full gate (suite, bootstrap/seed, bare-metal QEMU) once before a commit; plus the ownership oracles when own.hk or the Lean verifier changed; and how to run long checks unattended (sweep.sh cleans up after itself).
 ---
 
 # Verifying a Honk change
@@ -36,8 +36,8 @@ diff: `./honk run tests -run NAME -update`, then `git diff examples/NAME`.
 ## When ownership changed (check/own.hk, writes.hk, verify.hk, proof/)
 
 ```
-python3 scripts/ownmatrix.py ./honk /tmp/honkdev/om      # 0 accepted wrongly, 0 rejected wrongly
-python3 scripts/callmatrix.py ./honk /tmp/honkdev/cm     # 0 mismatches
+python3 scripts/ownmatrix.py ./honk /var/tmp/honkdev/om      # 0 accepted wrongly, 0 rejected wrongly
+python3 scripts/callmatrix.py ./honk /var/tmp/honkdev/cm     # 0 mismatches
 ./honk check -verify .   # honkverify: ./honkverify (scripts/install-verifier.sh), or HONK_VERIFIER=$PWD/proof/.lake/build/bin/honkverify after a proof/ change
 scripts/verify.sh                            # the whole -verify sweep
 ```
@@ -49,3 +49,31 @@ clears**: never a directory of the repository (callmatrix given
 Write sets are on by default; `HONK_WRITESETS=0` turns them off for the
 compiler and for ownmatrix's oracle alike (run verify.sh both ways after
 touching check/writes.hk).
+
+## Unattended runs (the user is away, or asked to go down a list)
+
+Run every long check through the runner, in the background, one at a time;
+its end wakes the session, so never poll or end by asking what to do next:
+
+```
+.claude/tools/sweep.sh gate .claude/tools/honkdev.sh full
+HONK_VERIFIER=$PWD/proof/.lake/build/bin/honkverify .claude/tools/sweep.sh verify scripts/verify.sh
+```
+
+It keeps work files on disk (`/var/tmp/honkdev/run-NAME`), deletes them on
+a pass, keeps one copy on a failure, stops the run before /tmp or the disk
+fills up, and exits with the check's own status. Then, for each step:
+
+1. Passed: read the log's last lines too (every expected summary line is
+   there), then commit that step alone (honk-commit), `git push` (a plain
+   push of main, never forced; if refused, stop and say so), and start
+   the next.
+2. Failed: find the cause in the log, fix it, run it again. Never commit
+   on a failure, weaken a check, or skip it.
+3. Delete what the step left in /tmp and /var/tmp/honkdev; never files
+   another program made.
+4. Don't edit a script or rebuild a binary a running check uses.
+
+Stop and ask only for the user's own calls: a language rule,
+anything needing sudo or a reboot, a step that fails for a reason that
+changes the plan.

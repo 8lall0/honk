@@ -15,10 +15,11 @@
 #   seed               regenerate seed/ and check that it builds HEAD again
 #
 # Output: one summary line per step; the logs are in $HONKDEV_LOG
-# (default /tmp/honkdev), named after the step. Exit 1 at the first failure.
+# (default /var/tmp/honkdev), named after the step. Exit 1 at the first failure.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
-LOG=${HONKDEV_LOG:-/tmp/honkdev}
+export TMPDIR="${TMPDIR:-/var/tmp}" # work files on disk: /tmp is often RAM
+LOG=${HONKDEV_LOG:-/var/tmp/honkdev}
 mkdir -p "$LOG"
 CC=${HONK_CC:-clang}
 

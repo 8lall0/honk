@@ -50,7 +50,8 @@ ROOT=$PWD
 HONK=$(realpath "${1:-./honk}")
 (cd proof && lake build honkverify honkdiff > /dev/null) || { echo "verify: lake build honkverify honkdiff failed"; exit 1; }
 V=$ROOT/proof/.lake/build/bin/honkverify
-W=$(mktemp -d /tmp/honk-verify.XXXXXX)
+export TMPDIR="${TMPDIR:-/var/tmp}" # work files on disk: /tmp is often RAM
+W=$(mktemp -d "$TMPDIR/honk-verify.XXXXXX")
 fail=0
 sh scripts/seed-verifier.sh -check || fail=1
 if sh scripts/install-verifier.sh "$W/hvseed" > "$W/hvseed.out" 2>&1; then

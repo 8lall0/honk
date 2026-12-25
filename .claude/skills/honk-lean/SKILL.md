@@ -34,7 +34,7 @@ proof/tests/verify/{ok,bad}_*.ir     # hand-written IR: add one per new rule (ve
 .claude/tools/leancheck.sh build      # lake build + honkverify (~2 s when unchanged)
 .claude/tools/leancheck.sh all        # build, no sorry/admit, axioms = Lean's standard three
 HONK_VERIFIER=$PWD/proof/.lake/build/bin/honkverify ./honk check -verify examples/X
-./honk check -verify-ir /tmp/honkdev/x.ir examples/X   # the IR, to read or feed honkverify by hand
+./honk check -verify-ir /var/tmp/honkdev/x.ir examples/X   # the IR, to read or feed honkverify by hand
 ```
 
 Iterate with `file` on the file you change (Verify.lean, then

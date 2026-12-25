@@ -15,7 +15,7 @@ import argparse, re, subprocess, sys
 LOCAL_DIRS = ('editors/jetbrains', 'packaging', '.idea')
 LOCAL_WORDS = re.compile(r'jetbrains|JetBrains|PKGBUILD|packaging/|Arch Linux|makepkg|\.idea')
 SPLIT_FILES = ('README.md', 'CLAUDE.md')
-TRAILER = 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
+TRAILER = 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>'
 
 def git(*args, inp=None, check=True):
     r = subprocess.run(['git', *args], input=inp, capture_output=True, text=True)

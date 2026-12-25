@@ -494,6 +494,7 @@ def main():
     size = int(sys.argv[4]) if len(sys.argv) > 4 else 10
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     verifier = os.environ.get("HONK_VERIFIER", os.path.join(root, "proof/.lake/build/bin/honkverify"))
+    os.environ.setdefault('TMPDIR', '/var/tmp')  # work files on disk: /tmp is often RAM
     work = tempfile.mkdtemp(prefix="verifydiff-")
 
     def one(i):

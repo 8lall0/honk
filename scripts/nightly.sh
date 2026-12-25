@@ -32,6 +32,7 @@ MODELS=${NIGHTLY_MODELS:-10000}
 FUZZ=${NIGHTLY_FUZZ:-600}
 DIFF=${NIGHTLY_DIFF:-300}
 ulimit -s 8192
+export TMPDIR="${TMPDIR:-/var/tmp}" # work files on disk: /tmp is often RAM
 failed=0
 step() {
     name=$1; shift
@@ -62,8 +63,8 @@ model() {
         # honk check -verify on everything, and its agreement on refusals
         scripts/verify.sh ./honk || return 1
     fi
-    HONKROOT=$ROOT python3 scripts/ownmatrix.py ./honk "$(mktemp -d /tmp/honk-ownmatrix.XXXXXX)" || return 1
-    HONKROOT=$ROOT python3 scripts/callmatrix.py ./honk "$(mktemp -d /tmp/honk-callmatrix.XXXXXX)"
+    HONKROOT=$ROOT python3 scripts/ownmatrix.py ./honk "$(mktemp -d "$TMPDIR/honk-ownmatrix.XXXXXX")" || return 1
+    HONKROOT=$ROOT python3 scripts/callmatrix.py ./honk "$(mktemp -d "$TMPDIR/honk-callmatrix.XXXXXX")"
 }
 step model model
 step tla scripts/tla.sh

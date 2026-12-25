@@ -21,6 +21,7 @@ def main():
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 100
     seed = int(sys.argv[3]) if len(sys.argv) > 3 else 1
     size = int(sys.argv[4]) if len(sys.argv) > 4 else 12
+    os.environ.setdefault('TMPDIR', '/var/tmp')  # work files on disk: /tmp is often RAM
     work = tempfile.mkdtemp(prefix="diffexec-")
     env = dict(os.environ, HONKROOT=ROOT)
     configs = [("O2", []), ("units1", ["-units", "1"]), ("O0", ["-noopt"]), ("g", ["-g"]),

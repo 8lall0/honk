@@ -102,6 +102,7 @@ def main():
     if ok:
         print("baseline: examples/errors fail without a mutation:\n" + out[-2000:])
         sys.exit(2)
+    os.environ.setdefault('TMPDIR', '/var/tmp')  # work files on disk: /tmp is often RAM
     work = tempfile.mkdtemp(prefix="ownmutate-")
     uncaught, unmeasured, n = [], [], 0
     for where, t, frag, shared in sites():

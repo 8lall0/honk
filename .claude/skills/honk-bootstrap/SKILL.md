@@ -7,7 +7,7 @@ description: Rebuild the Honk compiler after changing check/, syntax/, load/, st
 
 Everything goes through `.claude/tools/honkdev.sh` (from the repo root). It
 prints one line per step and, on failure, the log's last 40 lines (full
-logs in /tmp/honkdev/).
+logs in /var/tmp/honkdev/).
 
 ## Which rebuild
 

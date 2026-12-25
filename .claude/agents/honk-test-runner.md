@@ -16,7 +16,7 @@ Run from the repository root what you were asked, default the full gate:
 ```
 
 The script stops at the first failing step and prints the log's tail; full
-logs are in /tmp/honkdev/<step>.log. For each failure, read enough of the
+logs are in /var/tmp/honkdev/<step>.log. For each failure, read enough of the
 log to classify it:
 
 - **fmt**: the files listed (fix: `./honk fmt -w`).

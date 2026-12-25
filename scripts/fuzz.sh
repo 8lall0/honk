@@ -13,7 +13,8 @@ J=${2:-$(( $(nproc) / 2 ))}
 F=${3:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HONK=${HONK:-$ROOT/honk}
-LOGS=${FUZZLOGS:-$(mktemp -d /tmp/honk-fuzz.XXXXXX)}
+export TMPDIR="${TMPDIR:-/var/tmp}" # work files on disk: /tmp is often RAM
+LOGS=${FUZZLOGS:-$(mktemp -d "$TMPDIR/honk-fuzz.XXXXXX")}
 mkdir -p "$LOGS"
 cd "$ROOT"
 export HONKROOT="$ROOT" HONK T LOGS

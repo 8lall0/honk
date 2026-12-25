@@ -31,7 +31,7 @@ if [ ! -f "$L/src/runtime/object.cpp" ]; then
 fi
 [ -f "$M/src/static.c" ] && [ -f "$U/src/uv-common.c" ] || git submodule update --init --depth 1 vendor/mimalloc vendor/libuv
 
-B=$(mktemp -d "${TMPDIR:-/tmp}/honkverify-build.XXXXXX")
+B=$(mktemp -d "${TMPDIR:-/var/tmp}/honkverify-build.XXXXXX")
 trap 'rm -rf "$B"' EXIT
 mkdir -p "$B/include/lean" "$B/o"
 

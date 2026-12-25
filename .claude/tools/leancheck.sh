@@ -8,10 +8,11 @@
 #   all          build, sorry, axioms
 #
 # Run from the repository root. Output: one line per step, the tail of the
-# log on failure (logs in /tmp/honkdev/lean-*.log).
+# log on failure (logs in /var/tmp/honkdev/lean-*.log).
 set -u
 cd "$(git rev-parse --show-toplevel)/proof" || exit 1
-LOG=${HONKDEV_LOG:-/tmp/honkdev}
+export TMPDIR="${TMPDIR:-/var/tmp}" # work files on disk: /tmp is often RAM
+LOG=${HONKDEV_LOG:-/var/tmp/honkdev}
 mkdir -p "$LOG"
 step() {
     local name=$1; shift

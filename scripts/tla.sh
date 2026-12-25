@@ -28,7 +28,8 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 J=$("$ROOT/scripts/tools.sh" tla2tools) || exit 1
-T=$(mktemp -d /tmp/honk-tla.XXXXXX)
+export TMPDIR="${TMPDIR:-/var/tmp}" # work files on disk: /tmp is often RAM
+T=$(mktemp -d "$TMPDIR/honk-tla.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$ROOT/proof/tla/RunQ.tla" "$ROOT/proof/tla/Host.tla" "$ROOT/proof/tla/Wake.tla" "$ROOT/proof/tla/Pool.tla" "$ROOT/proof/tla/Shutdown.tla" "$T/"
 cd "$T"

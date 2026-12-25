@@ -20,6 +20,8 @@ OS threads only: goroutines on pools under TSan are A6's (limits.md).
 Usage: scripts/racesweep.py [-lean VERIFIER] HONK WORKDIR (WORKDIR is cleared)
 """
 import os, re, shutil, subprocess, sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 args = sys.argv[1:]
 lean = None
@@ -193,8 +195,12 @@ def firstMsg(r):
     return first.split(': ', 1)[1] if ': ' in first else first
 
 
-faults, clean, gaps, refused, odd = [], [], [], 0, []
-for name, text, control in programs():
+faults, clean, gaps, refused, odd = [], [], [], [], []
+alone = threading.Lock()  # TSan runs one at a time: a loaded machine could hide a race
+
+
+def judge(p):
+    name, text, control = p
     d = os.path.join(W, name)
     os.makedirs(d)
     open(os.path.join(d, 'honk.mod'), 'w').write('module main\n')
@@ -204,18 +210,19 @@ for name, text, control in programs():
         msg = firstMsg(r)
         if control or 'expected' in msg or 'undefined' in msg or 'has no' in msg or 'unused' in msg:
             odd.append((name, msg))  # a mistake of the sweep itself
-            continue
-        refused += 1
+            return
+        refused.append(name)
         if lean:
             b = run([HONK, 'build', '-o', os.path.join(d, 'x'), d], {'HONK_OWN_MUTATE': msg, 'HONK_VERIFIER': lean})
             if b.returncode == 0:
                 gaps.append((name, msg))
-        continue
+        return
     b = run([HONK, 'build', '-sanitize', 'thread', '-o', os.path.join(d, 'x'), d])
     if b.returncode != 0:
         odd.append((name, 'accepted but did not build: ' + (b.stdout + b.stderr).strip()[:120]))
-        continue
-    x = run([os.path.join(d, 'x')])
+        return
+    with alone:
+        x = run([os.path.join(d, 'x')])
     # an rc conflict panics by design (the spec's defined outcomes): the
     # rc control group meets one when the update and a read overlap
     defined = 'rc value is being updated' in x.stderr or 'rc value is borrowed' in x.stderr
@@ -224,6 +231,12 @@ for name, text, control in programs():
         faults.append((name, rep or [f'exit {x.returncode}']))
     else:
         clean.append(name)
+
+
+with ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as ex:  # half: each build is parallel itself
+    list(ex.map(judge, programs()))
+for l in (refused, clean, faults, gaps, odd):
+    l.sort()
 
 # the net itself: a racing program (a borrow captured by the thread) built
 # with its refusal silenced and the verifier off must be reported by TSan
@@ -236,8 +249,8 @@ caught = pb.returncode == 0 and any('ThreadSanitizer: data race' in run([os.path
 if not caught:
     odd.append(('slice_capture_local', 'the planted race was not reported by TSan'))
 
-total = refused + len(clean) + len(faults)
-print(f'racesweep: {total} programs: {refused} refused, {len(clean)} accepted and clean under TSan, {len(faults)} accepted and racing; a planted race {"caught" if caught else "MISSED"}')
+total = len(refused) + len(clean) + len(faults)
+print(f'racesweep: {total} programs: {len(refused)} refused, {len(clean)} accepted and clean under TSan, {len(faults)} accepted and racing; a planted race {"caught" if caught else "MISSED"}')
 for n, m in faults:
     print('  RACE', n, m)
 for n in clean:

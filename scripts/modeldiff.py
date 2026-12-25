@@ -28,6 +28,7 @@ def main():
         head, _, src = chunk.partition("\n")
         verdict, outcome = head.split()
         progs.append((verdict == "1", outcome, src))
+    os.environ.setdefault('TMPDIR', '/var/tmp')  # work files on disk: /tmp is often RAM
     work = tempfile.mkdtemp(prefix="modeldiff-")
     verifier = os.environ.get("HONK_VERIFIER", "")
 

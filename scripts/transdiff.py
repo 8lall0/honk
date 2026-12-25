@@ -73,6 +73,7 @@ def honk_f(irpath):
     return lines
 
 
+os.environ.setdefault('TMPDIR', '/var/tmp')  # work files on disk: /tmp is often RAM
 W = tempfile.mkdtemp(prefix='transdiff-')
 
 
@@ -89,7 +90,7 @@ def one(i):
     got, want = norm(honk_f(x)), norm(ir)
     if got != want:
         return ('differs', i, list(difflib.unified_diff(want, got, 'lean', 'verify.hk', lineterm='', n=2)))
-    shutil.rmtree(d)  # /tmp is often RAM: 2000 programs are 1.4 GB
+    shutil.rmtree(d)  # 2000 programs are 1.4 GB
     return ('same', i, None)
 
 

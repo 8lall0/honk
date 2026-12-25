@@ -17,6 +17,7 @@ the build: what the Lean verifier does not refuse by itself is listed
 Usage: scripts/flowsweep.py [-lean VERIFIER] HONK WORKDIR (WORKDIR is cleared)
 """
 import os, re, shutil, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
 
 args = sys.argv[1:]
 lean = None
@@ -178,20 +179,21 @@ def run(cmd, env=None):
     return subprocess.run(cmd, capture_output=True, text=True, env=e, timeout=300)
 
 
-faults, copies, gaps, refused, odd = [], [], [], 0, []
-for name, text, plain in programs():
+faults, copies, gaps, refused, odd = [], [], [], [], []
+def judge(p):
+    name, text, plain = p
     d = os.path.join(W, name)
     os.makedirs(d)
     open(os.path.join(d, 'honk.mod'), 'w').write('module main\n')
     open(os.path.join(d, 'main.hk'), 'w').write(text)
     r = run([HONK, 'check', d])
     if r.returncode != 0:
-        refused += 1
+        refused.append(name)
         first = (r.stdout + r.stderr).strip().splitlines()[0]
         msg = first.split(': ', 1)[1] if ': ' in first else first
         if 'expected' in msg or 'undefined' in msg or 'has no' in msg:
             odd.append((name, msg))  # a mistake of the sweep itself
-            continue
+            return
         if lean:
             lp = os.path.join(d, 'lean')
             os.makedirs(lp)
@@ -199,7 +201,7 @@ for name, text, plain in programs():
             open(os.path.join(lp, 'main.hk'), 'w').write(plain)
             r2 = run([HONK, 'check', lp])
             if r2.returncode == 0:
-                continue  # refused only for the re-read
+                return  # refused only for the re-read
             first = (r2.stdout + r2.stderr).strip().splitlines()[0]
             msg = first.split(': ', 1)[1] if ': ' in first else first
             b = run([HONK, 'build', '-o', os.path.join(lp, 'x'), lp], {'HONK_OWN_MUTATE': msg, 'HONK_VERIFIER': lean})
@@ -208,19 +210,25 @@ for name, text, plain in programs():
                 gaps.append((name, msg))
             elif 'verifier refused' not in out:
                 pass  # another check still refuses it: fine
-        continue
+        return
     b = run([HONK, 'build', '-sanitize', 'address', '-o', os.path.join(d, 'x'), d])
     if b.returncode != 0:
         odd.append((name, 'accepted but did not build: ' + (b.stdout + b.stderr).strip()[:120]))
-        continue
+        return
     x = run([os.path.join(d, 'x')])
     if x.returncode != 0 or 'AddressSanitizer' in x.stderr:
         faults.append((name, x.stderr.strip().splitlines()[:2]))
     else:
         copies.append(name)
 
-total = refused + len(copies) + len(faults)
-print(f'flowsweep: {total} programs: {refused} refused, {len(copies)} accepted and clean, {len(faults)} accepted and faulting')
+
+with ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as ex:  # half: each build is parallel itself
+    list(ex.map(judge, programs()))
+for l in (refused, copies, faults, gaps, odd):
+    l.sort()
+
+total = len(refused) + len(copies) + len(faults)
+print(f'flowsweep: {total} programs: {len(refused)} refused, {len(copies)} accepted and clean, {len(faults)} accepted and faulting')
 for n, m in faults:
     print('  FAULT', n, m)
 for n in copies:
