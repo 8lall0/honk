@@ -2033,7 +2033,10 @@ value sent or spawned.
   the jump) passes through ifs and statement lists to its loop; a
   condition's borrows end with its block (`endBlock`, shared with if).
   Also fixed: wf allows read and mut i64 parameters (the generator's
-  read i64 parameter, refused since 565c8d7).
+  read i64 parameter, refused since 565c8d7). Then CoreGen's loop bodies
+  also assign and grow outer variables, and move one when the next
+  statement assigns it again (an outer variable is otherwise never moved
+  in a loop: own.hk refuses it on the second turn).
 
 ## Local borrows
 

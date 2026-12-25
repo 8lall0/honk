@@ -24,6 +24,8 @@ structure V where
   locked : Bool
   /-- a W's field still there -/
   fld : Bool
+  /-- declared outside the loop being written: moved only if assigned again at once -/
+  outer : Bool := false
   deriving Inhabited
 
 structure GS where
@@ -86,7 +88,7 @@ def merge (before a b : GS) : GS :=
 
 mutual
 partial def genSt (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (Option (St × List String) × GS) := do
-  let movable := g.vs.filter fun v => v.live && !v.locked && v.ty == .sl
+  let movable := g.vs.filter fun v => v.live && !v.locked && !v.outer && v.ty == .sl
   let mutSl := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .sl
   let ws := g.vs.filter fun v => v.live && v.fld && v.ty == .w
   let mutWs := ws.filter fun v => v.isMut && !v.locked
@@ -152,7 +154,7 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (Option 
     let (x, g1) := newV g .int false
     pure (some (.let_ x .int false (.take (.var y.id)), [s!"{ind d}let {name x} = take({name y.id})"]), setV g1 y.id fun v => { v with live := false })
   | 11 =>
-    let whole := ws.filter fun v => !v.locked
+    let whole := ws.filter fun v => !v.locked && !v.outer
     if whole.isEmpty then pure (none, g) else
     let y ← pick whole
     let (x, g1) := newV g .w true
@@ -161,7 +163,7 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (Option 
     let tw := (g.vs.filter fun v => v.live && v.ty == .w && v.isMut && !v.locked)
     if tw.isEmpty then pure (none, g) else
     let x ← pick tw
-    if x.fld && (← rand 2) == 0 then
+    if x.fld && !x.outer && (← rand 2) == 0 then
       let (y, g1) := newV g .int false
       pure (some (.let_ y .int false (.take (.fld x.id)), [s!"{ind d}let {name y} = take({name x.id}.s)"]), setV g1 x.id fun v => { v with fld := false })
     else
@@ -176,21 +178,34 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (Option 
       (if b.isEmpty then [] else [s!"{ind d}} else \{"] ++ lb) ++ [s!"{ind d}}"]
     pure (some (.ite c a b, lines), merge g ga gb)
   | _ =>
-    -- a loop: outer variables read or borrowed in its body, never moved or
-    -- assigned there (own.hk: moved in an earlier turn), so they are after
-    -- it as they were before
+    -- a loop: its body reads, borrows, assigns and grows outer variables,
+    -- and moves one only to assign it again at once (genSts), so each turn
+    -- starts with what the first one had
     if d ≥ 2 || size < 3 then pure (none, g) else
     let c ← intE g 1
-    let g0 := { g with vs := g.vs.map fun v => { v with locked := true } }
+    let g0 := { g with vs := g.vs.map fun v => { v with outer := true } }
     let (body, lb, gl) ← genSts g0 (d + 1) (size / 2) true
     let lines := [s!"{ind d}for {showEx c} > 0 \{"] ++ lb ++ [s!"{ind d}}"]
-    pure (some (.loop c body, lines), { g with next := gl.next })
+    pure (some (.loop c body, lines), { merge g g gl with next := gl.next })
 
 partial def genSts (g : GS) (d : Nat) (size : Nat) (inLoop : Bool) : Gen (List St × List String × GS) := do
   let mut g := g
   let mut ss : List St := []
   let mut ls : List String := []
   for _ in [0:size] do
+    -- an outer variable moved and assigned again
+    let back := g.vs.filter fun v => v.outer && v.live && v.isMut && !v.locked && (v.ty == .sl || (v.ty == .w && v.fld))
+    if !back.isEmpty && (← rand 6) == 0 then
+      let x ← pick back
+      let e ← intE (setV g x.id fun v => { v with live := false }) 1 -- x is moved when e is read
+      let (y, g') := newV g .int false
+      g := g'
+      if x.ty == .sl then
+        ss := ss ++ [.let_ y .int false (.take (.var x.id)), .set x.id (.mk e)]
+        ls := ls ++ [s!"{ind d}let {name y} = take({name x.id})", s!"{ind d}{name x.id} = mk({showEx e})"]
+      else
+        ss := ss ++ [.let_ y .int false (.take (.fld x.id)), .setF x.id (.mk e)]
+        ls := ls ++ [s!"{ind d}let {name y} = take({name x.id}.s)", s!"{ind d}{name x.id}.s = mk({showEx e})"]
     let (r, g') ← genSt g d size inLoop
     g := g'
     match r with
