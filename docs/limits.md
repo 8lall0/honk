@@ -191,13 +191,20 @@ The whole-program composition (each call running its callee) is argued in proof/
   the Lean translation of the fragment is proven sound
   (`translate_sound`, CoreSim.lean), but verify.hk itself is only
   compared with it, and the forms outside the fragment
-  (strings, structs of other shapes than one or two slices, closures,
-  generics) are to come, as are other maps than `map[i64][]i64` and its
+  (strings, structs of other shapes than one or two slices, closures
+  kept in a variable, returned or moved into, generics) are to come, as are other maps than `map[i64][]i64` and its
   `has`, `get`, `getMut`, `entry` and `keys` (no borrow into a map). In
   the fragment a program's own functions take read, mut, own and i64
   arguments that are plain variables or literals and give an i64 or a
   `[]i64`: nested calls and borrowed results of such functions, and a mut
-  parameter moved out or assigned whole, are not covered yet.
+  parameter moved out or assigned whole, are not covered yet. A closure
+  is a literal passed to a function that runs it once (`ap`), its body one
+  expression that reads its captures and grows them: it moves nothing and
+  calls no function of the program.
+- honkverify trusts a closure's change list (`fnlit caps | changed`, `cap
+  mut`, `capchange`): IR whose closure changes a capture that the list
+  leaves out is accepted. verify.hk fills it from two sources (own.hk's
+  walk and the body's own events); a check in Lean is to come.
 - The core fragment's semantics grows a slice in place: a change never
   moves its buffer, so `translate_sound` says nothing of a borrow into a
   buffer that a later append moves (Core has no borrow of an element yet;

@@ -3265,6 +3265,7 @@ def scAfter (sc : List (Nat × Ty)) : St → List (Nat × Ty)
   | .letB x _ _ | .letBP x _ _ => (x, .ref) :: sc
   | .letPick r ok _ => (ok, .int) :: (r, .ref) :: sc
   | .mgetc c ok _ _ => (ok, .int) :: (c, .sl) :: sc
+  | .letAp r _ _ _ => (r, .int) :: sc
   | .call x t _ _ => (x, t) :: sc
   | _ => sc
 
@@ -3747,12 +3748,14 @@ theorem Stp.trans {s1 s2 s3 m1 m2 m3} (h1 : Stp s1 s2 m1 m2) (h2 : Stp s2 s3 m2 
   ⟨h1.keep.trans h2.keep, h1.pres.trans h2.pres h2.mono, h1.mono.trans h2.mono, fun c h => h2.fresh c (h1.fresh c h),
     fun e h => h2.frame e (h1.frame e h)⟩
 
-theorem Held.step {s s' m m' c e} (h : Held s m c e) (hs : Stp s s' m m') : Held s' m' c e := by
+theorem Held.step' {s s' m m' c e} (h : Held s m c e) (kl : KeepL s s' m m') (pr : Pres s s' m') (mo : Mono m m') : Held s' m' c e := by
   obtain ⟨y, hy, hn, hl, h1, h2⟩ := h
-  have hk := hs.keep _ hl
-  refine ⟨y, hy, by rw [(hs.mono y).2.2]; exact hn, hk.1, fun ho => ?_, fun ho hf => ?_⟩
+  have hk := kl _ hl
+  refine ⟨y, hy, by rw [(mo y).2.2]; exact hn, hk.1, fun ho => ?_, fun ho hf => ?_⟩
   · obtain ⟨a, b⟩ := hk.2 ho; exact b y c hy (h1 a)
-  · exact hs.pres y _ c (h2 ((hs.mono y).1 ho) (fun p hp => hf p ((hs.mono y).2.1 p hp))) ho hf
+  · exact pr y _ c (h2 ((mo y).1 ho) (fun p hp => hf p ((mo y).2.1 p hp))) ho hf
+
+theorem Held.step {s s' m m' c e} (h : Held s m c e) (hs : Stp s s' m m') : Held s' m' c e := h.step' hs.keep hs.pres hs.mono
 
 theorem ArgV.step {s s' m m' p v} (h : ArgV s m p v) (hs : Stp s s' m m') : ArgV s' m' p v :=
   ⟨h.1, h.2.1, fun c hc => hs.fresh c (h.2.2.1 c hc), fun c hc => by
@@ -3796,13 +3799,13 @@ theorem frame_same {m m1 : Own} (h : m1.calls = m.calls) : m1.frame = m.frame :=
 
 /-- cell c, at y's place q, lent to a call: mk is m with what the argument
 changes killed, the new frame entry holds c -/
-theorem lend {kd sc s m mk} (h : Rel kd sc s m) (hfo : FrameOk m) (hcn : m.calls ≠ []) (hk : MStep m mk)
+theorem lendAt {kd sc s m mk} (h : Rel kd sc s m) (hfo : FrameOk m) (hcn : m.calls ≠ []) (hk : MStep m mk)
     (hl : mk.locks = m.locks) (hc : mk.calls = m.calls) (htm : mk.temp = m.temp)
     (hown : ∀ z : Int, mk.own z = true → m.own z = true) {y : Nat} {r : Int} {q : Honk.Verify.Path} {c : Nat} (hry : r = y)
     (hny : lockOf m.locks y = none) (hhold : holdsAt s y q c) (mu : Bool) :
     Rel kd sc s (Honk.Verify.tempM mk r q mu) ∧ Stp s s m (Honk.Verify.tempM mk r q mu) ∧ FrameOk (Honk.Verify.tempM mk r q mu) ∧
       (Honk.Verify.tempM mk r q mu).calls.drop 1 = m.calls.drop 1 ∧ (Honk.Verify.tempM mk r q mu).calls ≠ [] ∧
-      ∃ e ∈ (Honk.Verify.tempM mk r q mu).frame, Held s (Honk.Verify.tempM mk r q mu) c e := by
+      ∃ e ∈ (Honk.Verify.tempM mk r q mu).frame, Held s (Honk.Verify.tempM mk r q mu) c e ∧ e.1 = r ∧ e.2.1 = q := by
   have hms := hk.trans (MStep.tempM hk.temp r q mu)
   obtain ⟨f0, cs, hcs⟩ : ∃ f0 cs, m.calls = f0 :: cs := by
     cases e : m.calls with
@@ -3840,8 +3843,18 @@ theorem lend {kd sc s m mk} (h : Rel kd sc s m) (hfo : FrameOk m) (hcn : m.calls
     · simp at he; subst he; show 0 ≤ r; omega
   · simp [Honk.Verify.tempM, hc, hcs]
   · simp [Honk.Verify.tempM, hc, hcs]
-  · refine ⟨(r, q, mu, m.temp - 1), by rw [hfr]; simp, y, hry, by rw [hms.locks y]; exact hny, ?_, fun _ => hhold, fun _ _ => hhold⟩
+  · refine ⟨(r, q, mu, m.temp - 1), by rw [hfr]; simp, ⟨y, hry, by rw [hms.locks y]; exact hny, ?_, fun _ => hhold, fun _ _ => hhold⟩, rfl, rfl⟩
     simp [Honk.Verify.tempM, htm]
+
+theorem lend {kd sc s m mk} (h : Rel kd sc s m) (hfo : FrameOk m) (hcn : m.calls ≠ []) (hk : MStep m mk)
+    (hl : mk.locks = m.locks) (hc : mk.calls = m.calls) (htm : mk.temp = m.temp)
+    (hown : ∀ z : Int, mk.own z = true → m.own z = true) {y : Nat} {r : Int} {q : Honk.Verify.Path} {c : Nat} (hry : r = y)
+    (hny : lockOf m.locks y = none) (hhold : holdsAt s y q c) (mu : Bool) :
+    Rel kd sc s (Honk.Verify.tempM mk r q mu) ∧ Stp s s m (Honk.Verify.tempM mk r q mu) ∧ FrameOk (Honk.Verify.tempM mk r q mu) ∧
+      (Honk.Verify.tempM mk r q mu).calls.drop 1 = m.calls.drop 1 ∧ (Honk.Verify.tempM mk r q mu).calls ≠ [] ∧
+      ∃ e ∈ (Honk.Verify.tempM mk r q mu).frame, Held s (Honk.Verify.tempM mk r q mu) c e := by
+  obtain ⟨a, b, c', d, e, e0, h1, h2, _⟩ := lendAt h hfo hcn hk hl hc htm hown hry hny hhold mu
+  exact ⟨a, b, c', d, e, e0, h1, h2⟩
 
 theorem sim_arg {vs kd sc} (hw : Wf vs kd sc) {a : Arg} {p : Ty × Mode} {i : Nat} {s : St8} {m : Own} {rest : List Ev}
     (hok : argOk sc a p = true) (h : Rel kd sc s m) (hfo : FrameOk m) (hcn : m.calls ≠ [])
@@ -4004,10 +4017,10 @@ theorem Rel.held_ne {kd sc s m} (_h : Rel kd sc s m) {y : Nat} {q : Honk.Verify.
   · exact hd.2.2.1 y v hs ho
   · subst hr; have := (hd.2.2.2 y hs).1; rw [hn] at this; cases this
 
-theorem args_ok {kd sc s m m2 f vals} (h : Rel kd sc s m) (hfo : FrameOk m) (hce : Honk.Verify.callEndO m = some m2)
-    (hav : ArgVs s m f.params vals) (hpw : vals.Pairwise (fun v w => ∀ c ∈ v.owned, c ∉ w.owned)) :
-    ArgsOk f vals s.heap := by
-  obtain ⟨hlen, hget⟩ := hav.get
+/-- what a call borrowed is still held at its place when the call's end is clean -/
+theorem held_end {kd sc s m m2} (h : Rel kd sc s m) (hfo : FrameOk m) (hce : Honk.Verify.callEndO m = some m2)
+    {e : Int × Honk.Verify.Path × Bool × Int} (he : e ∈ m.frame) {c : Nat} (hh : Held s m c e) :
+    ∃ y : Nat, e.1 = y ∧ lockOf m.locks y = none ∧ holdsAt s y e.2.1 c := by
   have hneg : ∀ e ∈ m.frame, e.2.2.2 < 0 := by
     intro e he
     unfold Own.frame at he
@@ -4019,18 +4032,25 @@ theorem args_ok {kd sc s m m2 f vals} (h : Rel kd sc s m) (hfo : FrameOk m) (hce
     split at hce
     · cases hce
     · rename_i m' hf; exact ⟨m', hf⟩
-  -- a borrowed argument's cell, held at a root
+  obtain ⟨y, hy, hn, _, h1, h2⟩ := hh
+  refine ⟨y, hy, hn, ?_⟩
+  rcases endFold_held _ m m' hfo.1 hfo.2 hneg hfold e he with ho | ⟨ho, hf⟩
+  · exact h1 ho
+  · rw [hy] at ho hf
+    exact h2 ho (fun p hp => by
+      cases e' : Honk.Verify.overlap p e.2.1
+      · rfl
+      · have : (m.fm y).any (Honk.Verify.overlap · e.2.1) = true := List.any_eq_true.mpr ⟨p, hp, e'⟩
+        rw [hf] at this; cases this)
+
+theorem args_ok {kd sc s m m2 f vals} (h : Rel kd sc s m) (hfo : FrameOk m) (hce : Honk.Verify.callEndO m = some m2)
+    (hav : ArgVs s m f.params vals) (hpw : vals.Pairwise (fun v w => ∀ c ∈ v.owned, c ∉ w.owned)) :
+    ArgsOk f vals s.heap := by
+  obtain ⟨hlen, hget⟩ := hav.get
   have held : ∀ c, (∃ e ∈ m.frame, Held s m c e) → ∃ (y : Nat) (q : Honk.Verify.Path), lockOf m.locks y = none ∧ holdsAt s y q c := by
-    rintro c ⟨e, he, y, hy, hn, _, h1, h2⟩
-    refine ⟨y, e.2.1, hn, ?_⟩
-    rcases endFold_held _ m m' hfo.1 hfo.2 hneg hfold e he with ho | ⟨ho, hf⟩
-    · exact h1 ho
-    · rw [hy] at ho hf
-      exact h2 ho (fun p hp => by
-        cases e' : Honk.Verify.overlap p e.2.1
-        · rfl
-        · have : (m.fm y).any (Honk.Verify.overlap · e.2.1) = true := List.any_eq_true.mpr ⟨p, hp, e'⟩
-          rw [hf] at this; cases this)
+    rintro c ⟨e, he, hh⟩
+    obtain ⟨y, _, hn, hh⟩ := held_end h hfo hce he hh
+    exact ⟨y, e.2.1, hn, hh⟩
   refine ⟨hlen, fun i p v hp hv => ?_, fun i v c hv hc => ?_, fun i j vi vj c hi hj hci hcj => ?_, fun i j c vj hi hj hcj => ?_⟩
   · obtain ⟨p', hp', a⟩ := hget i v hv
     rw [hp] at hp'; cases hp'; exact ⟨a.1, a.2.1⟩
@@ -4178,6 +4198,448 @@ theorem sim_call {vs kd} {ro : Cx} {sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)
         (fun y => by rw [hms.locks y, (st1.mono y).2.2]; rfl)
     | _ => trivial
 
+/-! ## Closures -/
+
+theorem free_env {s s' : St8} {d : Nat} (h : s.free d = some s') : s'.env = s.env := by
+  unfold St8.free at h; split at h <;> cases h; rfl
+
+/-- no expression moves or changes a borrow -/
+theorem eval_ref {x c : Nat} : ∀ (e : Ex) {s s' : St8} {v : Val}, eval s e = some (v, s') →
+    s.slot x = some (some (.ref c)) → s'.slot x = some (some (.ref c)) := by
+  have set : ∀ {s : St8} {y : Nat} {w : Val} {nv}, s.read y = some w → w ≠ .ref c → s.slot x = some (some (.ref c)) →
+      (s.setSlot y nv).slot x = some (some (.ref c)) := by
+    intro s y w nv hr hw hs
+    have : x ≠ y := fun e => by subst e; rw [read_slot hr] at hs; exact hw (Option.some.inj (Option.some.inj hs))
+    rw [slot_setSlot_ne s nv this]; exact hs
+  intro e
+  induction e with
+  | lit | mkN | mkM => intro s s' v he hs; cases he; exact hs
+  | var y | fld y | mkW y | mkS y | inner y =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨w, hr, he⟩ := he
+    split at he <;> cases he <;> first | exact hs | exact set hr (by simp) hs
+  | fldP y sec =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨w, hr, he⟩ := he
+    split at he
+    · split at he <;> cases he; exact set hr (by simp) hs
+    · cases he
+  | mkP y z =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨w, hr, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨w2, hr2, he⟩ := he
+      split at he <;> cases he
+      exact set hr2 (by simp) (set hr (by simp) hs)
+    · cases he
+  | len y =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, _, _, _, _, he⟩ := he; cases he; exact hs
+  | clone y =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, _, _, _, _, he⟩ := he; cases he; exact hs
+  | add a b iha ihb =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨⟨_, s1⟩, h1, ⟨_, s2⟩, h2, he⟩ := he
+    split at he <;> cases he
+    exact ihb h2 (iha h1 hs)
+  | grow y n ih =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, _, _, ⟨_, s1⟩, h1, _, _, he⟩ := he
+    split at he <;> cases he
+    have := ih h1 hs; exact this
+  | take a ih =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨⟨_, s1⟩, h1, he⟩ := he
+    split at he
+    · simp only [Option.bind_eq_some_iff] at he
+      obtain ⟨_, _, s2, hf, he⟩ := he; cases he
+      have := ih h1 hs
+      rw [slot_of_env (free_env hf)]; exact this
+    · cases he
+  | mk n ih =>
+    intro s s' v he hs
+    simp only [eval, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨⟨_, s1⟩, h1, he⟩ := he
+    split at he <;> cases he
+    have := ih h1 hs; exact this
+
+/-- a closure's body names ints and slices -/
+theorem pure_typed {sc : List (Nat × Ty)} : ∀ (b : Ex), pureEx b = true → tyEx sc b = some .int → ∀ x ∈ exVars b,
+    ∃ t, sc.lookup x = some t ∧ (t = .int ∨ t.sliceLike = true) := by
+  intro b
+  induction b with
+  | lit => intro _ _ x hx; cases hx
+  | var y =>
+    intro _ ht x hx
+    simp only [exVars, List.mem_singleton] at hx; subst hx
+    simp only [tyEx] at ht; split at ht
+    · cases ht
+    · exact ⟨_, ht, Or.inl rfl⟩
+  | len y =>
+    intro _ ht x hx
+    simp only [exVars, List.mem_singleton] at hx; subst hx
+    simp only [tyEx] at ht; split at ht
+    · rename_i hh; obtain ⟨t, h1, h2⟩ := lookup_sliceLike hh; exact ⟨t, h1, Or.inr h2⟩
+    · cases ht
+  | add a b iha ihb =>
+    intro hp ht x hx
+    simp only [pureEx, Bool.and_eq_true] at hp
+    simp only [tyEx] at ht; split at ht
+    · rename_i hh; simp only [Bool.and_eq_true, beq_iff_eq] at hh
+      rcases List.mem_append.mp hx with hx | hx
+      · exact iha hp.1 hh.1 x hx
+      · exact ihb hp.2 hh.2 x hx
+    · cases ht
+  | grow y n ih =>
+    intro hp ht x hx
+    simp only [pureEx] at hp
+    simp only [tyEx] at ht; split at ht
+    · rename_i hh; simp only [Bool.and_eq_true, beq_iff_eq] at hh
+      rcases List.mem_cons.mp hx with rfl | hx
+      · obtain ⟨t, h1, h2⟩ := lookup_sliceLike hh.1; exact ⟨t, h1, Or.inr h2⟩
+      · exact ih hp hh.2 x hx
+    · cases ht
+  | _ => intro hp; simp [pureEx] at hp
+
+/-- a closure's body, the variables it names readable: no fault, and only
+cells' contents change -/
+theorem pure_ok {sc : List (Nat × Ty)} : ∀ (b : Ex) (s : St8), pureEx b = true → tyEx sc b = some .int →
+    (∀ x ∈ exVars b, sc.lookup x = some .int → ∃ n, s.slot x = some (some (.i n))) →
+    (∀ x ∈ exVars b, ∀ t, sc.lookup x = some t → t.sliceLike = true →
+      ∃ v c, s.slot x = some (some v) ∧ (v = .sl c ∨ v = .ref c) ∧ s.live c = true) →
+    ∃ w hp, eval s b = some (.i w, { s with heap := hp }) ∧ s.heap.length ≤ hp.length ∧
+      ∀ c, s.live c = true → ({ s with heap := hp } : St8).live c = true := by
+  have rd : ∀ {s : St8} {x : Nat} {v c}, s.slot x = some (some v) → (v = .sl c ∨ v = .ref c) → s.live c = true →
+      ∃ xs, s.read x = some v ∧ v.cellOf = some c ∧ s.cell c = some xs := by
+    intro s x v c hs hv hl
+    obtain ⟨xs, hxs⟩ : ∃ xs, s.cell c = some xs := by simpa [St8.live, Option.isSome_iff_exists] using hl
+    rcases hv with rfl | rfl <;> exact ⟨xs, by simp [St8.read, hs, hxs], rfl, hxs⟩
+  intro b
+  induction b with
+  | lit n => intro s _ _ _ _; exact ⟨n, s.heap, rfl, Nat.le_refl _, fun _ h => h⟩
+  | var x =>
+    intro s _ ht hi _
+    simp only [tyEx] at ht; split at ht
+    · cases ht
+    · obtain ⟨n, hs⟩ := hi x (by simp [exVars]) ht
+      exact ⟨n, s.heap, by simp [eval, St8.read, hs], Nat.le_refl _, fun _ h => h⟩
+  | len x =>
+    intro s _ ht _ hsl
+    simp only [tyEx] at ht; split at ht
+    · rename_i hh
+      obtain ⟨t, hx, hl⟩ := lookup_sliceLike hh
+      obtain ⟨v, c, hs, hv, hlc⟩ := hsl x (by simp [exVars]) t hx hl
+      obtain ⟨xs, h1, h2, h3⟩ := rd hs hv hlc
+      exact ⟨xs.length, s.heap, by simp [eval, h1, h2, h3], Nat.le_refl _, fun _ h => h⟩
+    · cases ht
+  | add a b iha ihb =>
+    intro s hp ht hi hsl
+    simp only [pureEx, Bool.and_eq_true] at hp
+    simp only [tyEx] at ht; split at ht
+    · rename_i hh; simp only [Bool.and_eq_true, beq_iff_eq] at hh
+      obtain ⟨w1, h1, e1, l1, k1⟩ := iha s hp.1 hh.1 (fun x hx => hi x (by simp [exVars, hx])) (fun x hx => hsl x (by simp [exVars, hx]))
+      obtain ⟨w2, h2, e2, l2, k2⟩ := ihb { s with heap := h1 } hp.2 hh.2 (fun x hx => hi x (by simp [exVars, hx]))
+        (fun x hx t htx hl => by
+          obtain ⟨v, c, a1, a2, a3⟩ := hsl x (by simp [exVars, hx]) t htx hl; exact ⟨v, c, a1, a2, k1 c a3⟩)
+      exact ⟨w1 + w2, h2, by simp [eval, e1, e2], Nat.le_trans l1 l2, fun c hc => k2 c (k1 c hc)⟩
+    · cases ht
+  | grow x n ih =>
+    intro s hp ht hi hsl
+    simp only [pureEx] at hp
+    simp only [tyEx] at ht; split at ht
+    · rename_i hh; simp only [Bool.and_eq_true, beq_iff_eq] at hh
+      obtain ⟨t, hx, hl⟩ := lookup_sliceLike hh.1
+      obtain ⟨v, c, hs, hv, hlc⟩ := hsl x (by simp [exVars]) t hx hl
+      obtain ⟨_, r1, r2, _⟩ := rd hs hv hlc
+      obtain ⟨w, h1, e1, l1, k1⟩ := ih s hp hh.2 (fun x hx => hi x (by simp [exVars, hx])) (fun x hx => hsl x (by simp [exVars, hx]))
+      obtain ⟨ys, hys⟩ : ∃ ys, ({ s with heap := h1 } : St8).cell c = some ys := by
+        simpa [St8.live, Option.isSome_iff_exists] using k1 c hlc
+      refine ⟨0, h1.set c (some (ys ++ [w])), by simp [eval, r1, r2, e1, hys], by simpa using l1, fun d hd => ?_⟩
+      have hd1 := k1 d hd
+      by_cases e : c = d
+      · subst e
+        have hb : c < h1.length := by
+          simp only [St8.live, St8.cell, List.getD_eq_getElem?_getD] at hd1
+          rcases Nat.lt_or_ge c h1.length with hb | hb
+          · exact hb
+          · rw [List.getElem?_eq_none hb] at hd1; simp at hd1
+        simp [St8.live, St8.cell, List.getD_eq_getElem?_getD, List.getElem?_set, hb]
+      · simpa [St8.live, St8.cell, List.getD_eq_getElem?_getD, List.getElem?_set, e] using hd1
+    · cases ht
+  | _ => intro s hp; simp [pureEx] at hp
+
+theorem MStep.killSym {m : Own} (ht : TempOk m) (ls : List Honk.Verify.Lock) (r x : Int) :
+    MStep m (Honk.Verify.killSym ls r x m) := by
+  have own : ∀ y, (Honk.Verify.killSym ls r x m).own y = true → m.own y = true := by
+    intro y
+    unfold Honk.Verify.killSym
+    generalize Honk.Verify.resolve ls r [] = t
+    generalize hm : m = m0
+    clear hm ht
+    induction ls generalizing m0 with
+    | nil => exact id
+    | cons l t' ih =>
+      intro h
+      have := ih _ h
+      simp only at this
+      split at this
+      · rw [own_set] at this; split at this
+        · simp at this
+        · exact this
+      · exact this
+  have fld : ∀ {β : Type} (g : Own → β), (∀ (m : Own) y b, g (m.set y b) = g m) → g (Honk.Verify.killSym ls r x m) = g m := by
+    intro β g hg
+    unfold Honk.Verify.killSym
+    exact Honk.Verify.foldl_own_field g _ _ (fun m l => by split <;> first | exact hg _ _ _ | rfl) m
+  have hl := fld (·.locks) (fun _ _ _ => rfl)
+  refine ⟨fun y => own y, fun y => by rw [show (Honk.Verify.killSym ls r x m).fm = m.fm from fld (·.fm) (fun _ _ _ => rfl)],
+    fun y => by rw [hl], ?_, fld (·.writes) (fun _ _ _ => rfl)⟩
+  unfold TempOk
+  rw [hl, show (Honk.Verify.killSym ls r x m).temp = m.temp from fld (·.temp) (fun _ _ _ => rfl),
+    show (Honk.Verify.killSym ls r x m).calls = m.calls from fld (·.calls) (fun _ _ _ => rfl)]
+  exact ht
+
+/-- `capchange - ss`: only borrows die -/
+theorem capchange_step {m : Own} (hw : m.writes = []) (ht : TempOk m) (ss : List Honk.Verify.Sym) :
+    ∃ m', leafStep m (.capchange none ss "") = .normal m' ∧ MStep m m' := by
+  rw [leafStep_nw hw]
+  refine ⟨_, rfl, ?_⟩
+  generalize m.locks = ls
+  suffices ∀ (ss : List Honk.Verify.Sym) (m1 : Own), MStep m m1 → MStep m (ss.foldl (fun m' s =>
+      Honk.Verify.hkill ls s.id [] (Honk.Verify.killSym ls s.id (((none : Option Honk.Verify.Sym).map (·.id)).getD (-1)) m')) m1) from
+    this ss m (MStep.refl m ht)
+  intro ss
+  induction ss with
+  | nil => intro m1 h; exact h
+  | cons a ss ih =>
+    intro m1 h
+    have hk := MStep.killSym h.temp ls a.id (((none : Option Honk.Verify.Sym).map (·.id)).getD (-1))
+    refine ih _ (h.trans (hk.trans ?_))
+    exact ⟨fun _ h => h, fun _ => rfl, fun _ => rfl, hk.temp, rfl⟩
+
+theorem nf_next {m m1 : Own} {e : Ev} {rest : List Ev} (h : NF m (e :: rest)) (hr : RunE m e (.normal m1)) : NF m1 rest :=
+  fun o ho => h o (RunL.next _ _ _ _ _ hr ho)
+
+/-- the uses of what a closure captures -/
+theorem uses_ok {m : Own} (hw : m.writes = []) (g : Nat → Honk.Verify.Sym) : ∀ (l : List Nat) {rest : List Ev},
+    NF m (l.map (fun x => .use (g x) [] "") ++ rest) →
+    RunL m (l.map fun x => .use (g x) [] "") (.normal m) ∧ (∀ x ∈ l, Honk.Verify.readFault m (g x) [] = false) ∧ NF m rest
+  | [], _, h => ⟨RunL.nil _, (fun _ h => by cases h), h⟩
+  | x :: l, rest, h => by
+    obtain ⟨hrf, hu⟩ := use_ok hw h
+    obtain ⟨a, b, c⟩ := uses_ok hw g l (nf_leaf_next (Leaf.use _ _ _) h hu)
+    refine ⟨RunL.next _ _ _ _ _ (hu ▸ RunE.leaf _ _ (Leaf.use _ _ _)) a, fun y hy => ?_, c⟩
+    rcases List.mem_cons.mp hy with rfl | hy
+    · exact hrf
+    · exact b y hy
+
+/-- a captured slice: where it is held, and that its variable names it -/
+def CapAt (s : St8) (m : Own) (x : Nat) (r : Int) (q : Honk.Verify.Path) (c : Nat) : Prop :=
+  ∃ y : Nat, r = y ∧ lockOf m.locks y = none ∧ holdsAt s y q c ∧ ((y = x ∧ q = []) ∨ s.slot x = some (some (.ref c)))
+
+theorem cap_at {vs kd sc s m} (hw : Wf vs kd sc) (h : Rel kd sc s m) {x : Nat} {t : Ty}
+    (hx : sc.lookup x = some t) (hsl : t.sliceLike = true) (hrf : Honk.Verify.readFault m ⟨x, kd x⟩ [] = false) :
+    ∃ c, CapAt s m x (Honk.Verify.resolve m.locks x []).1 (Honk.Verify.resolve m.locks x []).2.1 c := by
+  obtain ⟨y, hy, hn, v, c, hrd, hc, hh⟩ := h.place hw hx hsl hrf
+  refine ⟨c, y, hy, hn, hh, ?_⟩
+  cases hl : lockOf m.locks x with
+  | none =>
+    left
+    rw [resolve_nolock [] hl] at hy ⊢
+    exact ⟨by have : (x : Int) = y := hy; omega, rfl⟩
+  | some l =>
+    right
+    have hs := read_slot hrd
+    have hyx : y ≠ x := fun e => by subst e; rw [hl] at hn; cases hn
+    -- an owned value is held by no other place
+    have noown : c ∉ v.owned := fun ho => by
+      obtain ⟨w, hw', hcw⟩ := hh
+      rcases cellAt_owned hcw with h1 | h1
+      · exact hyx (h.uniq y x w v c hw' hs h1 ho)
+      · subst h1
+        have := h.refs y c hw'; unfold RefOk at this; rw [hn] at this
+        exact this.2 x v hs ho
+    cases v <;> simp [Val.cellOf] at hc <;> subst hc
+    · exact absurd (by simp [Val.owned]) noown
+    · exact hs
+
+/-- the borrows of a list of captures, lent to the call -/
+theorem lend_all {kd sc s} : ∀ (l : List (Int × Honk.Verify.Path × Bool)) (m : Own), Rel kd sc s m → FrameOk m → m.calls ≠ [] →
+    (∀ e ∈ l, ∃ (y c : Nat), e.1 = y ∧ lockOf m.locks y = none ∧ holdsAt s y e.2.1 c) →
+    ∃ m1, l.foldl (fun m (e : Int × Honk.Verify.Path × Bool) => Honk.Verify.tempM m e.1 e.2.1 e.2.2) m = m1 ∧
+      Rel kd sc s m1 ∧ Stp s s m m1 ∧ FrameOk m1 ∧ m1.calls.drop 1 = m.calls.drop 1 ∧ m1.calls ≠ [] ∧
+      ∀ e ∈ l, ∀ (y c : Nat), e.1 = y → holdsAt s y e.2.1 c → ∃ f ∈ m1.frame, Held s m1 c f ∧ f.1 = e.1 ∧ f.2.1 = e.2.1
+  | [], m, h, hfo, hcn, _ => ⟨m, rfl, h, Stp.refl s m, hfo, rfl, hcn, fun _ h => by cases h⟩
+  | e :: l, m, h, hfo, hcn, hl => by
+    obtain ⟨y, c, hy, hn, hh⟩ := hl e List.mem_cons_self
+    obtain ⟨rel1, st1, fo1, cl1, cn1, _⟩ := lendAt h hfo hcn (MStep.refl m h.temp) rfl rfl rfl (fun _ h => h) hy hn hh e.2.2
+    obtain ⟨m1, hf, rel2, st2, fo2, cl2, cn2, hall⟩ := lend_all l _ rel1 fo1 cn1 (fun e' he' => by
+      obtain ⟨y', c', a, b, d⟩ := hl e' (List.mem_cons_of_mem _ he')
+      exact ⟨y', c', a, by rw [(st1.mono y').2.2]; exact b, d⟩)
+    refine ⟨m1, hf, rel2, st1.trans st2, fo2, cl2.trans cl1, cn2, fun e' he' y' c' hy' hh' => ?_⟩
+    rcases List.mem_cons.mp he' with rfl | he'
+    · have hyy : y' = y := by omega
+      subst hyy
+      obtain ⟨_, _, _, _, _, f, hf1, hf2, hf3, hf4⟩ :=
+        lendAt h hfo hcn (MStep.refl m h.temp) rfl rfl rfl (fun _ h => h) hy hn hh' e'.2.2
+      exact ⟨f, st2.frame f hf1, hf2.step st2, hf3, hf4⟩
+    · exact hall e' he' y' c' hy' hh'
+
+/-- the closure's own scope ends: its parameter is an int -/
+theorem endClo {s1 : St8} {n : Nat} {v : Int} (hp : List (Option (List Int))) (hn : s1.slot n = none) :
+    ({ (({ s1 with scopes := [] :: s1.scopes } : St8).bind n (.i v)) with heap := hp } : St8).endScope =
+      some { s1 with heap := hp } := by
+  have hk : ∀ p ∈ s1.env, p.1 ≠ n := fun p hp e => by
+    have : (s1.slot n).isSome = true := (slot_isSome_iff s1 n).mpr (List.mem_map.mpr ⟨p, hp, e⟩)
+    rw [hn] at this; cases this
+  have hf : s1.env.filter (fun p => !(p.1 == n)) = s1.env := List.filter_eq_self.mpr fun p hp => by simp [hk p hp]
+  simp [St8.endScope, St8.bind, St8.slot, St8.dropVal, Val.owned]
+  exact fun a b hab => hk (a, b) hab
+
+/-- `let r = ap(func(n i64) i64 { return b }, e)` -/
+theorem sim_letAp {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {r n : Nat} {b e : Ex}
+    (hdr : (r, (⟨.int, kindOf .int⟩ : VInfo)) ∈ vs) (hp : pureEx b = true) (htb : tyEx ((n, .int) :: sc) b = some .int)
+    (hte : tyEx sc e = some .int) (_hne : ¬ r = n) (hfr : (sc.lookup r).isNone = true) (hfn : (sc.lookup n).isNone = true)
+    (s : St8) (m : Own) (k : List Ev) (fuel : Nat) (h : Rel kd sc s m) (hS : Sc sc s) (hro : RO ro kd sc)
+    (hnf : NF m (stm vs (.letAp r n b e) ++ k)) :
+    StOut vs kd ro sc ((r, .int) :: sc) s m (stm vs (.letAp r n b e)) k (exec ro.fs fuel s (.letAp r n b e)) := by
+  generalize hcc : (if ((exMuts b).eraseDups.map (symOf vs)).isEmpty then ([] : List Ev)
+    else [.capchange none ((exMuts b).eraseDups.map (symOf vs)) ""]) = cc
+  have hst : stm vs (.letAp r n b e) = (.call "ap" ((capsOf n b).map (fun x => .use (symOf vs x) [] "") ++
+      (.fnlit ((capsOf n b).map (symOf vs)) ((exMuts b).eraseDups.map (symOf vs)) (ex vs b ++ [.ret ""]) ::
+        .argclo (capEvs vs n b) "" :: ex vs e)) "" :: cc) ++ [.let_ ⟨r, kd r⟩ ""] := by
+    simp only [stm, hcc, hw.sym r]; simp
+  rw [hst] at hnf ⊢
+  have hpw : m.push.writes = [] := h.writes
+  obtain ⟨ru, hrf, nf1⟩ := uses_ok hpw (symOf vs) _ (nf_call_body hnf)
+  have hfl := RunE.fnlit m.push ((capsOf n b).map (symOf vs)) ((exMuts b).eraseDups.map (symOf vs)) (ex vs b ++ [.ret ""])
+  have nf2 := nf_next nf1 hfl
+  -- the captured slices
+  have caps : ∀ x ∈ capsOf n b, ∀ t, sc.lookup x = some t → t.sliceLike = true →
+      ∃ c, CapAt s m x (Honk.Verify.resolve m.locks x []).1 (Honk.Verify.resolve m.locks x []).2.1 c := fun x hx t ht hsl =>
+    cap_at hw h ht hsl (by have := hrf x hx; rw [hw.sym x] at this; exact this)
+  -- a name of the body is the parameter, or captured
+  have mem : ∀ x ∈ exVars b, x ≠ n → x ∈ capsOf n b := fun x hx hne => by
+    unfold capsOf; exact List.mem_eraseDups.mpr (List.mem_filter.mpr ⟨hx, by simpa using hne⟩)
+  have typed : ∀ x ∈ capsOf n b, x ∈ exVars b ∧ x ≠ n := fun x hx => by
+    unfold capsOf at hx
+    have := List.mem_filter.mp (List.mem_eraseDups.mp hx)
+    exact ⟨this.1, by simpa using this.2⟩
+  have inSc : ∀ x ∈ capsOf n b, tyOf vs x ≠ .int → ∃ t, sc.lookup x = some t ∧ t.sliceLike = true := fun x hx hti => by
+    obtain ⟨hv, hne⟩ := typed x hx
+    obtain ⟨t, ht, hor⟩ := pure_typed b hp htb x hv
+    have : (x == n) = false := beq_false_of_ne hne
+    rw [List.lookup_cons, this] at ht
+    rcases hor with rfl | hsl
+    · exact absurd (hw.ty x _ ht) hti
+    · exact ⟨t, ht, hsl⟩
+  let trs : List (Int × Honk.Verify.Path × Bool) := (capEvs vs n b).map fun (mu, s) =>
+    ((Honk.Verify.resolve m.locks s.id []).1, (Honk.Verify.resolve m.locks s.id []).2.1, mu)
+  have hargclo : leafStep m.push (.argclo (capEvs vs n b) "") =
+      .normal (trs.foldl (fun m e => Honk.Verify.tempM m e.1 e.2.1 e.2.2) m.push) := by
+    rw [leafStep_nw hpw]
+    have hfr0 : m.push.frame = [] := rfl
+    have hlk : m.push.locks = m.locks := rfl
+    simp only [leafStep0, hfr0, hlk, Honk.Verify.aliasFault, List.any_nil]
+    simp [trs]
+  have hcapEv : ∀ x ∈ capsOf n b, tyOf vs x ≠ .int →
+      ((Honk.Verify.resolve m.locks x []).1, (Honk.Verify.resolve m.locks x []).2.1, (exMuts b).contains x) ∈ trs := fun x hx hti => by
+    refine List.mem_map.mpr ⟨((exMuts b).contains x, symOf vs x), ?_, by simp [hw.sym x]⟩
+    unfold capEvs
+    exact List.mem_map.mpr ⟨x, List.mem_filter.mpr ⟨hx, by simpa using hti⟩, rfl⟩
+  have hfo : FrameOk m.push := ⟨List.nodup_nil, fun _ h => by cases h⟩
+  obtain ⟨mC, hmC, relC, stC, foC, clC, _, heldC⟩ := lend_all trs m.push h.push hfo (by simp [Own.push]) (fun e' he' => by
+    obtain ⟨p, hp', rfl⟩ := List.mem_map.mp he'
+    unfold capEvs at hp'
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hp'
+    obtain ⟨hx, hti⟩ := List.mem_filter.mp hx
+    obtain ⟨t, ht, hsl⟩ := inSc x hx (by simpa using hti)
+    obtain ⟨c, y, hy, hn, hh, _⟩ := caps x hx t ht hsl
+    exact ⟨y, c, by simpa [hw.sym x] using hy, hn, by simpa [hw.sym x] using hh⟩)
+  rw [hmC] at hargclo
+  have nf3 := nf_leaf_next (Leaf.argclo _ _) nf2 hargclo
+  -- the argument, after the closure
+  obtain ⟨v, s1, m1, ev, re, rel1, ⟨iv, rfl⟩, _, sc1, ke1, pr1, kl1, mo1, cl1⟩ :=
+    sim_ex hw e .int hte s mC [] relC (by rw [List.append_nil]; exact nf3)
+  obtain ⟨m2, hce, he, hnf2⟩ := nf_call_end hnf (runL_append ru (RunL.next _ _ _ _ _ hfl
+    (RunL.next _ _ _ _ _ (hargclo ▸ RunE.leaf _ _ (Leaf.argclo _ _)) re)))
+  have ms := MStep.callEnd rel1.temp hce
+  have rel2 := rel1.mstep ms
+  have hfr1 : m1.frame = mC.frame := frame_same cl1
+  have fo1 : FrameOk m1 := by unfold FrameOk; rw [hfr1]; exact foC
+  have hS1 := hS.keys ke1 sc1
+  -- the captured slices are there when the body runs
+  have after : ∀ x ∈ exVars b, x ≠ n → ∀ t, sc.lookup x = some t → t.sliceLike = true →
+      ∃ v c, s1.slot x = some (some v) ∧ (v = .sl c ∨ v = .ref c) ∧ s1.live c = true := fun x hx hne t ht hsl => by
+    have hxc := mem x hx hne
+    have hti : tyOf vs x ≠ .int := by rw [hw.ty x t ht]; rintro rfl; simp [Ty.sliceLike] at hsl
+    obtain ⟨c, y, hy, _, hh, hor⟩ := caps x hxc t ht hsl
+    obtain ⟨f, hf, hheld, hf1, hf2⟩ := heldC _ (hcapEv x hxc hti) y c hy hh
+    obtain ⟨y', hy', hn', hh'⟩ := held_end rel1 fo1 hce (hfr1 ▸ hf) (hheld.step' kl1 pr1 mo1)
+    have hyy : y' = y := by rw [hf1, hy] at hy'; omega
+    subst hyy
+    have hl := rel1.live_of_holds hh' hn'
+    rcases hor with ⟨rfl, hq⟩ | hs
+    · rw [hf2, hq] at hh'
+      obtain ⟨w, hw', hc⟩ := hh'
+      refine ⟨w, c, hw', ?_, hl⟩
+      cases w <;> simp [cellAt] at hc <;> simp [hc]
+    · exact ⟨_, c, eval_ref e ev hs, Or.inr rfl, hl⟩
+  have hns : s1.slot n = none := slot_fresh hS1 hfn
+  have slotS : ∀ x, x ≠ n → (({ s1 with scopes := [] :: s1.scopes } : St8).bind n (.i iv)).slot x = s1.slot x := fun x hx => by
+    have : (n == x) = false := beq_false_of_ne (Ne.symm hx)
+    simp [St8.bind, St8.slot, this]
+  have lk : ∀ x, x ≠ n → ((n, Ty.int) :: sc).lookup x = sc.lookup x := fun x hx => by
+    have : (x == n) = false := beq_false_of_ne hx
+    rw [List.lookup_cons, this]
+  obtain ⟨w, hp', eb, hlen, hkeep⟩ := pure_ok b (({ s1 with scopes := [] :: s1.scopes } : St8).bind n (.i iv)) hp htb
+    (fun x hx hxi => by
+      by_cases hxn : x = n
+      · subst hxn; exact ⟨iv, by simp [St8.bind, St8.slot]⟩
+      · rw [lk x hxn] at hxi
+        rw [slotS x hxn]
+        obtain ⟨ov, hs, hok⟩ := rel1.scope x .int hxi
+        cases ov with
+        | none =>
+          have hk := (rel1.moved x hs).1
+          rcases (hw.int x _ hxi).2 rfl with g | g <;> rw [g] at hk <;> cases hk
+        | some v => have := hok v rfl; cases v <;> simp [valOk] at this; exact ⟨_, hs⟩)
+    (fun x hx t ht hsl => by
+      by_cases hxn : x = n
+      · subst hxn; simp at ht; subst ht; simp [Ty.sliceLike] at hsl
+      · rw [lk x hxn] at ht
+        obtain ⟨v, c, a1, a2, a3⟩ := after x hx hxn t ht hsl
+        exact ⟨v, c, by rw [slotS x hxn]; exact a1, a2, a3⟩)
+  have hexec : exec ro.fs fuel s (.letAp r n b e) = .ok (({ s1 with heap := hp' } : St8).bind r (.i w)) := by
+    simp only [exec, ev, eb, endClo hp' hns]
+  rw [hexec]
+  have rel3 : Rel kd sc { s1 with heap := hp' } m2 := rel2.heapTo hlen (fun c hc _ => hkeep c hc)
+  -- what the closure changed: borrows of it die
+  obtain ⟨m3, rc, mc, nf4⟩ : ∃ m3, RunL m2 cc (.normal m3) ∧ MStep m2 m3 ∧ NF m3 (.let_ ⟨r, kd r⟩ "" :: k) := by
+    subst hcc
+    split
+    · rename_i hem
+      refine ⟨m2, RunL.nil _, MStep.refl m2 rel2.temp, ?_⟩
+      simpa [hem] using hnf2
+    · rename_i hem
+      obtain ⟨m3, h1, h2⟩ := capchange_step rel2.writes rel2.temp ((exMuts b).eraseDups.map (symOf vs))
+      have hnf2' : NF m2 (.capchange none ((exMuts b).eraseDups.map (symOf vs)) "" :: .let_ ⟨r, kd r⟩ "" :: k) := by
+        simpa [hem] using hnf2
+      exact ⟨m3, RunL.next _ _ _ _ _ (h1 ▸ RunE.leaf _ _ (Leaf.capchange _ _ _)) (RunL.nil _), h2,
+        nf_leaf_next (Leaf.capchange _ _ _) hnf2' h1⟩
+  exact let_new hw hnd hdr hfr (by decide) (RunL.next _ _ _ _ _ he rc) (rel3.mstep mc) ⟨w, rfl⟩ (hS1.keys rfl rfl) hro nf4 sc1
+    (fun y => (mc.locks y).trans ((ms.locks y).trans ((mo1 y).2.2.trans (stC.mono y).2.2)))
+
 /-- every statement, at a fuel whose smaller fuels are simulated -/
 theorem sim_exec {vs kd ro} (hnd : (vs.map (·.1)).Nodup) (fuel : Nat) (hcs : ∀ n, n < fuel → CallsOk ro.fs n) (ih : ∀ n, n < fuel → ExecsClaim vs kd ro n) :
     ∀ (st : St) sc s m k, Wf vs kd sc → Rel kd sc s m → Sc sc s → RO ro kd sc → (∀ p ∈ declsOf [st], p ∈ vs) →
@@ -4243,6 +4705,10 @@ theorem sim_exec {vs kd ro} (hnd : (vs.map (·.1)).Nodup) (fuel : Nat) (hcs : �
   | mset x n y =>
     simp only [wfSts, Bool.and_true, Bool.and_eq_true, beq_iff_eq] at hwf
     exact sim_mset hw hwf.1 hwf.2 s m k fuel h hS hro hnf
+  | letAp r n b e =>
+    simp only [wfSts, Bool.and_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq] at hwf
+    obtain ⟨⟨⟨⟨⟨hp, htb⟩, hte⟩, hne⟩, hfr⟩, hfn⟩ := hwf
+    exact sim_letAp hw hnd (hd _ (by simp [declsOf, kindOf])) hp htb hte hne hfr hfn s m k fuel h hS hro hnf
   | mdel x n =>
     simp only [wfSts, Bool.and_true, beq_iff_eq] at hwf
     exact sim_mdel hw hwf s m k fuel h hS hro hnf
@@ -4495,6 +4961,13 @@ theorem simple_sts (vs : List (Nat × VInfo)) : ∀ body : List St, simpleL (sts
       | .tupPick _ _ _ => rfl
       | .mset _ _ _ => rfl
       | .mdel _ _ => rfl
+      | .letAp r n b e =>
+        have hu : ∀ l : List Nat, simpleL (l.map fun x => .use (symOf vs x) [] "") = true := by
+          intro l; induction l with
+          | nil => rfl
+          | cons a l ih => simp [simpleL, simpleE, ih]
+        simp only [stm]
+        split <;> simp [simpleL, simpleE, simpleL_append, simple_ex, hu]
       | .mgetc _ _ _ _ => rfl
       | .expr e => simp [stm, simple_ex]
       | .ret e => simp [stm, simpleL_append, simple_ex, simpleL, simpleE]

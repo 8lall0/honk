@@ -878,3 +878,7 @@ relation keeps a value's own cells apart (`Rel.nodup`).
 A5.6 adds `map[i64][]i64` with set, del and getClone: `map_lent` lends the
 map to the call, `sim_mput` drops the slice at a key and puts another
 there. No borrow points into a map yet.
+
+A5.7 adds a closure passed to a call: `lend_all` lends its captures,
+`held_end` finds them in place at the call's clean end, `pure_ok` runs its
+body without a fault.

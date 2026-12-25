@@ -478,6 +478,23 @@ theorem exec_frame {fs : List Fn} {c fuel : Nat}
         exact f.trans (mput_frame f.1 (fun d e hc => by cases e; exact hv (by simp [Val.owned, hc])) h2)
       · trivial
     · trivial
+  | letAp r n b e =>
+    simp only [exec]
+    split
+    · rename_i v s1 he
+      obtain ⟨f, _⟩ := eval_frame e h he
+      have f0 : Fr c s1 (({ s1 with scopes := [] :: s1.scopes } : St8).bind n (.i v)) :=
+        Foreign.bind (s := { s1 with scopes := [] :: s1.scopes }) ⟨f.1.1, f.1.2⟩ n (by simp [Val.owned])
+      split
+      · rename_i w s2 hb
+        obtain ⟨f2, _⟩ := eval_frame b f0.1 hb
+        split
+        · rename_i s3 h3
+          have f3 := endScope_frame f2.1 h3
+          exact f.trans (f0.trans (f2.trans (f3.trans (f3.1.bind r (by simp [Val.owned])))))
+        · trivial
+      · trivial
+    · trivial
   | mdel x n =>
     simp only [exec]
     split
@@ -900,6 +917,19 @@ theorem exec_len {fs : List Fn} {fuel : Nat}
     · rename_i he
       split
       · rename_i h2; exact Nat.le_trans (eval_len _ he) (mput_len h2)
+      · trivial
+    · trivial
+  | letAp r n b e =>
+    simp only [exec]
+    split
+    · rename_i v s1 he
+      split
+      · rename_i w s2 hb
+        split
+        · rename_i s3 h3
+          have a1 := eval_len e he; have a2 := eval_len b hb; have a3 := endScope_len h3
+          exact Nat.le_trans a1 (Nat.le_trans a2 a3)
+        · trivial
       · trivial
     · trivial
   | mdel x n =>

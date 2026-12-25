@@ -2128,6 +2128,21 @@ value sent or spawned.
   fault (HONK_VERIFY_MUTATE=maprecv: a changed map said to be only read)
   is found by transdiff. Borrows into a map (`get`, `getMut`) wait for
   element borrows.
+- A5.7, closures passed to a call (done, 2026-12-25): `let r = ap(func(n
+  i64) i64 { return b }, e)`, where b reads the variables around it and may
+  grow a slice of them, and e, read after the closure is lent, may move
+  others. Core runs b on the variables themselves when the call does, so a
+  capture that e had moved would be a fault. The captures are lent like
+  arguments (`lend_all`); the call's clean end gives that each is still
+  held at its place (`held_end`, shared with `args_ok`), so b cannot fault
+  (`pure_ok`). `translate_sound` keeps its statement. A new planted fault
+  (HONK_VERIFY_MUTATE=cap: a changed capture said to be only read) is
+  found by transdiff. Kept closures (a variable, a result, moved captures)
+  are in limits.md.
+  Found by it: own.hk does not walk dead code, so the IR said that a
+  closure there changes nothing. verify.hk now completes the change list
+  from the events of the closure's body (`vlitChanges`); in live code, all
+  examples and the compiler, that adds nothing to own.hk's.
 
 ## Local borrows
 

@@ -43,6 +43,13 @@ def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .mkM => some .m
   | .mkS x => if sc.lookup x == some .sl then some .o else none
 
+/-- a closure's body here: reads, sums and grown captures, no moves -/
+def pureEx : Ex → Bool
+  | .lit _ | .var _ | .len _ => true
+  | .add a b => pureEx a && pureEx b
+  | .grow _ n => pureEx n
+  | _ => false
+
 /-- what a function's body is checked in: its read parameters (never
 assigned; nor are borrows), its result, the program's functions -/
 structure Cx where
@@ -95,6 +102,9 @@ def wfSts (ro : Cx) (sc : List (Nat × Ty)) : List St → Bool
     | .mdel x _ => sc.lookup x == some .m && wfSts ro sc rest
     | .mgetc c ok x _ =>
       sc.lookup x == some .m && c != ok && (sc.lookup c).isNone && (sc.lookup ok).isNone && wfSts ro ((ok, .int) :: (c, .sl) :: sc) rest
+    | .letAp r n b e =>
+      pureEx b && tyEx ((n, .int) :: sc) b == some .int && tyEx sc e == some .int && r != n &&
+        (sc.lookup r).isNone && (sc.lookup n).isNone && wfSts ro ((r, .int) :: sc) rest
     | .expr e => (tyEx sc e).isSome && wfSts ro sc rest
     | .ite c a b => tyEx sc c == some .int && wfSts ro sc a && wfSts ro sc b && wfSts ro sc rest
     | .ret e => tyEx sc e == some ro.res && wfSts ro sc rest

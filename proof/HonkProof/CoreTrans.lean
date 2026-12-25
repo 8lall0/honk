@@ -33,6 +33,7 @@ def declsOf : List St → List (Nat × VInfo)
       | .let_ x t _ _ => [(x, ⟨t, kindOf t⟩)]
       | .letB x _ _ | .letBP x _ _ => [(x, ⟨.ref, 'r'⟩)]
       | .letPick r ok _ => [(r, ⟨.ref, 'r'⟩), (ok, ⟨.int, 'c'⟩)]
+      | .letAp r n _ _ => [(n, ⟨.int, 'r'⟩), (r, ⟨.int, 'c'⟩)]
       | .mgetc c ok _ _ => [(c, ⟨.sl, 'o'⟩), (ok, ⟨.int, 'c'⟩)]
       | .ite _ a b => declsOf a ++ declsOf b
       | .loop _ _ body => declsOf body
@@ -103,6 +104,26 @@ def argEvs (vs : List (Nat × VInfo)) (i : Nat) : List Arg → List Ev
   | [] => []
   | a :: as => argEv vs i a ++ argEvs vs (i + 1) as
 
+/-- the variables a closure's body names, in order -/
+def exVars : Ex → List Nat
+  | .var x | .len x => [x]
+  | .add a b => exVars a ++ exVars b
+  | .grow x n => x :: exVars n
+  | _ => []
+
+/-- those it changes -/
+def exMuts : Ex → List Nat
+  | .add a b => exMuts a ++ exMuts b
+  | .grow x n => x :: exMuts n
+  | _ => []
+
+/-- what it captures: all but its parameter -/
+def capsOf (n : Nat) (b : Ex) : List Nat := ((exVars b).filter (· != n)).eraseDups
+
+/-- a captured slice is lent for the call; an int is only read -/
+def capEvs (vs : List (Nat × VInfo)) (n : Nat) (b : Ex) : List (Bool × Sym) :=
+  ((capsOf n b).filter (tyOf vs · != .int)).map fun x => ((exMuts b).contains x, symOf vs x)
+
 mutual
 def sts (vs : List (Nat × VInfo)) : List St → List Ev
   | [] => []
@@ -131,6 +152,11 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
   | .mdel x _ => [.call "v" [.use (symOf vs x) [] "", .arg true (symOf vs x) [] "r" false ""] ""]
   | .mgetc c ok x _ => [.call "v" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "r" false ""] "",
       .let_ (symOf vs c) "", .let_ (symOf vs ok) ""]
+  | .letAp r n b e =>
+    let muts := (exMuts b).eraseDups.map (symOf vs)
+    [.call "ap" ((capsOf n b).map (fun x => .use (symOf vs x) [] "") ++
+      [.fnlit ((capsOf n b).map (symOf vs)) muts (ex vs b ++ [.ret ""]), .argclo (capEvs vs n b) ""] ++ ex vs e) ""] ++
+    (if muts.isEmpty then [] else [.capchange none muts ""]) ++ [.let_ (symOf vs r) ""]
   | .expr e => ex vs e
   | .ite c a b =>
     [.block (ex vs c ++ [.ite [.block (sts vs a)] (if b.isEmpty then [] else [.block (sts vs b)]) ""])]
@@ -171,6 +197,7 @@ def chgSts (x : Nat) : List St → Bool
     (match st with
      | .let_ _ _ _ e | .setF _ e | .setP _ _ e | .expr e | .ret e => chgEx x e
      | .set y e => y == x || chgEx x e
+     | .letAp _ _ b e => chgEx x b || chgEx x e
      | .ite c a b => chgEx x c || chgSts x a || chgSts x b
      | .loop _ c body => chgEx x c || chgSts x body
      | .mat _ _ a b => chgSts x a || chgSts x b
@@ -213,6 +240,10 @@ partial def showEv : Ev → List String
   | .block body => ["block", "{"] ++ (body.flatMap showEv) ++ ["}"]
   | .ite a b _ => ["if", "{"] ++ (a.flatMap showEv) ++ ["}", "{"] ++ (b.flatMap showEv) ++ ["}"]
   | .ret _ => ["return"]
+  | .fnlit caps muts body => [String.join (["fnlit"] ++ caps.map (fun s => " " ++ showSym s) ++
+      (if muts.isEmpty then [] else [" |"] ++ muts.map fun s => " " ++ showSym s)), "{"] ++ (body.flatMap showEv) ++ ["}"]
+  | .argclo caps _ => ["argclo", "{"] ++ caps.map (fun (m, s) => s!"cap {if m then "mut" else "read"} {showSym s}") ++ ["}"]
+  | .capchange _ ss _ => ["capchange -" ++ String.join (ss.map fun s => " " ++ showSym s)]
   | .loop l hc c b p _ => [s!"loop {l} {if hc then 1 else 0}", "{"] ++ (c.flatMap showEv) ++ ["}", "{"] ++
       (b.flatMap showEv) ++ ["}", "{"] ++ (p.flatMap showEv) ++ ["}"]
   | .brk l _ => [s!"break {l}"]

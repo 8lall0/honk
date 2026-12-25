@@ -119,7 +119,7 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let ps := g.vs.filter fun v => v.live && v.ty == .p
   let ms := g.vs.filter fun v => v.live && v.ty == .m
   let mutMs := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .m
-  let c ← rand 34
+  let c ← rand 37
   match c with
   | 0 =>
     let e ← intE g 1
@@ -365,6 +365,31 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     else
       let x ← pick into
       pure (some (.set x.id (.var y.id), [s!"{ind d}{name x.id} = {name y.id}"]), setV g1 x.id fun v => { v with live := true })
+  | 33 | 34 | 35 =>
+    -- a closure run by the call: it reads what it captures, and may grow one
+    let (n, g0) := newV g .int false
+    let b0 ← intE g0 2
+    let into := mutSl.filter (·.live)
+    let (b, first, mine) ← if into.isEmpty || (← rand 2) == 0 then pure (b0, [], none) else do
+      let x ← pick into
+      let gr := Ex.grow x.id (← intE g0 1)
+      pure (Ex.add gr b0, [s!"{ind (d + 1)}{showEx gr}"], some x.id)
+    -- the argument after it: moves only what the closure does not capture
+    let free := movable.filter fun v => !(exVars b).contains v.id
+    let g1 := match mine with
+      | some x => setV g0 x fun v => { v with live := false }
+      | none => g0
+    let (e, moved) ← if free.isEmpty || (← rand 3) != 0 then
+        pure (← intE (setV g1 n fun v => { v with live := false }) 1, none)
+      else do
+        let y ← pick free
+        pure (Ex.take (.var y.id), some y.id)
+    let (r, g2) := newV (setV g0 n fun v => { v with live := false }) .int false
+    let g3 := match moved with
+      | some y => setV g2 y fun v => { v with live := false }
+      | none => g2
+    pure (some (.letAp r n b e, [s!"{ind d}let {name r} = ap(func({name n} i64) i64 \{"] ++ first ++
+      [s!"{ind (d + 1)}return {showEx b0}", s!"{ind d}}, {showEx e})"]), g3)
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
@@ -449,6 +474,10 @@ func inner(w W) &[]i64 from w.s {
 
 func pick(w W) (&[]i64, bool) from w.s {
     return w.s, true
+}
+
+func ap(f func(i64) i64, n i64) i64 {
+    return f(n)
 }
 
 func mk(n i64) []i64 {

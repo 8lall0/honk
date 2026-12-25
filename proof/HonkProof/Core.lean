@@ -109,6 +109,9 @@ inductive St where
   | mdel (x : Nat) (n : Int)
   /-- `let c, ok = x.getClone(n)`: a copy of the slice (none there: empty) -/
   | mgetc (c ok x : Nat) (n : Int)
+  /-- `let r = ap(func(n i64) i64 { return b }, e)`: b runs once, in the
+  call, on the variables themselves (captured by borrow) -/
+  | letAp (r n : Nat) (b e : Ex)
   | expr (e : Ex)
   | ite (c : Ex) (a b : List St)
   | ret (e : Ex)
@@ -480,6 +483,16 @@ def exec (fs : List Fn) (fuel : Nat) (s : St8) : St → Out
         | some e => (s.cell e.2).getD []
         | none => []
       .ok (((s.alloc xs).2.bind c (.sl (s.alloc xs).1)).bind ok (.i 1))
+    | _ => .fault
+  | .letAp r n b e =>
+    match eval s e with
+    | some (.i v, s1) =>
+      match eval (({ s1 with scopes := [] :: s1.scopes } : St8).bind n (.i v)) b with
+      | some (.i w, s2) =>
+        match s2.endScope with
+        | some s3 => .ok (s3.bind r (.i w))
+        | none => .fault
+      | _ => .fault
     | _ => .fault
   | .expr e =>
     match eval s e with

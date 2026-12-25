@@ -1351,11 +1351,13 @@ func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
     }
     append(mut c.vlitBodies, clone(fl.Body))
     append(mut c.vlitIds, fl.Id)
+    let head = len(c.vlines)
     c.vopen("fnlit" + list)
     for s in fl.Body.Stmts {
         c.vstmt(p, s)
     }
     c.vclose()
+    c.vlitChanges(fl.Id, caps, head)
     truncate(mut c.vlitBodies, len(c.vlitBodies) - 1)
     truncate(mut c.vlitIds, len(c.vlitIds) - 1)
 }
@@ -1718,6 +1720,9 @@ func (c mut Checker) vclosureArg(x syntax.Expr, pos syntax.Pos) {
         if isMut {
             word = "mut"
         }
+        if os.Getenv("HONK_VERIFY_MUTATE") == "cap" {
+            word = "read" // debug: a changed capture said to be only read (verify.sh)
+        }
         c.vemit(fmt.Sprintf("cap %v %v", word, c.vsym(s)))
     }
     c.vclose()
@@ -1765,6 +1770,55 @@ func (c mut Checker) vclosureCall(e syntax.Expr, pos syntax.Pos) {
     if list != "" {
         c.vemit("capchange " + self + list + " " + vpos(pos))
     }
+}
+
+// vlitChanges: what the body's events (from line head on) change of the
+// closure lit's captures is in its change list too: own.hk's list says
+// nothing of a closure in dead code, which it does not walk.
+func (c mut Checker) vlitChanges(lit i64, caps []i64, head i64) {
+    let mut changed, _ = c.info.MutCaptures.getClone(lit)
+    let had = len(changed)
+    for i in head + 1..len(c.vlines) {
+        let ts = strings.Split(c.vlines[i], " ")
+        let mut syms []string
+        match ts[0] {
+            "assign", "change" {
+                append(mut syms, clone(ts[1]))
+            }
+            "arg", "cap" {
+                if ts[1] == "mut" {
+                    append(mut syms, clone(ts[2]))
+                }
+            }
+            "argw" {
+                if len(ts) > 6 { // sym, path, index, view, the changed paths, position
+                    append(mut syms, clone(ts[1]))
+                }
+            }
+            "capchange" {
+                for k in 2..len(ts) {
+                    append(mut syms, clone(ts[k]))
+                }
+            }
+            else {
+            }
+        }
+        for s in caps {
+            if slices.Contains(syms, c.vsym(s)) && !slices.Contains(changed, s) {
+                append(mut changed, s)
+            }
+        }
+    }
+    if len(changed) == had {
+        return
+    }
+    if had == 0 {
+        append(mut c.vlines[head], " |")
+    }
+    for s in changed[had:] {
+        append(mut c.vlines[head], " " + c.vsym(s))
+    }
+    c.info.MutCaptures.set(lit, changed)
 }
 
 // vcloneFunc: cloning a function value that may borrow is refused.
