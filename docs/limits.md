@@ -98,7 +98,7 @@ not constant expressions (Go's min of constants is one), so not usable in a top-
 
 ## Borrow values (Phase 2)
 
-a dynamic call (function value, interface) borrows every borrowed argument and the function value (false refusals; `make(s)(0)` cannot be let-bound); no `&func` result in a function literal (method values' synthesized ones only forward), no `&mut func`; a dynamic `&func` call's slot is sized for the program's largest borrowing closure (stack cost); a call passing a holder mut makes it hold what every other argument borrows (a superset of what the callee may store); `m.get(k)` of a copy type V copies, so it cannot be returned as a `&V`.
+a `&*T` is not taken where a `*T` is expected, so a generic function that passes a `&T` on as a `T` does not compile for a box; a dynamic call (function value, interface) borrows every borrowed argument and the function value (false refusals; `make(s)(0)` cannot be let-bound); no `&func` result in a function literal (method values' synthesized ones only forward), no `&mut func`; a dynamic `&func` call's slot is sized for the program's largest borrowing closure (stack cost); a call passing a holder mut makes it hold what every other argument borrows (a superset of what the callee may store); `m.get(k)` of a copy type V copies, so it cannot be returned as a `&V`.
 
 ## Holders in containers (item 3)
 

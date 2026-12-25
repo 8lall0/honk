@@ -189,7 +189,9 @@ HONK_VERIFIER=$V python3 scripts/aliassweep.py "$HONK" "$W/alias" > "$W/alias.ou
 HONK_VERIFIER=$V python3 scripts/livesweep.py "$HONK" "$W/live" > "$W/live.out" & live=$!
 python3 scripts/racesweep.py -lean "$V" "$HONK" "$W/race" > "$W/race.out" & race=$!
 wait $alias || { fail=1; grep -v "^aliassweep" "$W/alias.out"; }
+HONK_VERIFIER=$V python3 scripts/livesweep.py -generic "$HONK" "$W/gen" > "$W/gen.out" & gen=$!
 wait $live || { fail=1; grep -v "^livesweep" "$W/live.out" | head -40; }
+wait $gen || { fail=1; grep -v "^livesweep" "$W/gen.out" | head -40; }
 wait $race || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees
@@ -204,6 +206,7 @@ done
 grep "^flowsweep" "$W/flow.out"
 grep "^aliassweep" "$W/alias.out"
 grep "^livesweep" "$W/live.out"
+grep "^livesweep" "$W/gen.out"
 grep "^runsweep" "$W/run.out"
 grep "^racesweep" "$W/race.out"
 tail -1 "$W/calls.out"

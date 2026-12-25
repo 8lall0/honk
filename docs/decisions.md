@@ -2213,6 +2213,12 @@ value sent or spawned.
     result borrows from it was passed as what the box holds, not the box
     (`userCall`, `subjectAs`), so any use of the result crashed. No sweep had
     a box as its value type; livesweep has one now.
+- Generic code swept (done, 2026-12-25): livesweep.py -generic writes its
+  cases over a type parameter, in generic functions over generic structs
+  and enums, and runs each accepted one with a string, a small struct, a
+  slice and a struct owning one: 2316 cases, none wrong (each instance
+  goes through both checkers as ordinary code does). On the compiler
+  before these sweeps it reports 298 faults in the 692 cases of a field.
 
 ## Local borrows
 

@@ -15,13 +15,18 @@ A binding with no change at all (control) must be accepted, so that a
 refusal means the change. The cases are functions of a few programs; each
 accepted one runs in a process of its own.
 
-Usage: scripts/livesweep.py [-only TEXT] HONK WORKDIR (WORKDIR is cleared)
+-generic writes the same cases over a type parameter T, in generic functions
+over generic structs and enums, and runs each with all the types.
+
+Usage: scripts/livesweep.py [-generic] [-only TEXT] HONK WORKDIR (WORKDIR is cleared)
 """
 import itertools, re, sys
 from casesweep import sweep
 
 args = sys.argv[1:]
-only = ''
+only, generic = '', args[:1] == ['-generic']
+if generic:
+    args = args[1:]
 if args[:1] == ['-only']:
     only, args = args[1], args[2:]
 HONK, W = args[0], args[1]
@@ -279,6 +284,37 @@ def copied(key):
     return BINDS[bi][3] and (TYPES[ty][3] or bi in ('kept', 'getclone', 'any', 'lit', 'chan'))
 
 
+REAL = {n: t for n, t in TYPES.items() if n != 'boxed'}  # a &T is no T argument when T is a box (limits.md)
+if generic:
+    TYPES = {'g': ('T', 'mk(%s)', 'show(~)', False)}
+    for b in ('view', 'viewcall', 'any'):
+        del BINDS[b]  # of a string; of a type an is test can name
+    VIAS.remove('generic')
+
+
+def over(src):
+    """src, written for a type named T, as generic code: its structs, enums
+    and functions take T, what makes and shows a T is passed (mk, show)"""
+    src = re.sub(r'\b(struct|enum) ([A-Z]_\w+) \{', r'\1 \2[T any] {', src)
+    src = re.sub(r'(?<!struct )(?<!enum )\b([A-Z]_\w+)\b(?![.\[])', r'\1[T]', src)
+    src = re.sub(r'func (\w+_g)\(', r'func \1[T clonable](', src)
+    src = src.replace('(x T) func() string {', '(x T, show own func(T) string) func() string {')
+    src = re.sub(r'(= keep_g\(.*)\)', r'\1, clone(show))', src)
+    src = re.sub(r'func (chg_\d+)\((.*?)\)', r'func \1[T clonable](\2, mk func(string) T)', src)
+    src = re.sub(r'(?<!func )\b(chg_\d+\((?:mut p|p|M_\d+\[T\]\{ c: p \}))\)', r'\1, mk)', src)
+    # T is not inferred from a place given to a &T
+    src = re.sub(r'(?<!func )\b([a-z]+_g)\(', r'\1[T](', src)
+    src = re.sub(r'\b([A-Z]_g)\.A\((?!b\)|&?T\))', r'\1.A[T](', src)
+    src = src.replace(') chg()', ') chg(mk func(string) T)').replace('.chg()', '.chg(mk)')
+    runs = ''.join('    gen_\\1(mk_%s, show_%s)\n' % (t, t) for t in REAL)
+    return re.sub(r'(?s)func case_(\d+)\(\) \{(.*)\Z', r'func gen_\1[T clonable](mk func(string) T, show own func(T) string) {\2\nfunc case_\1() {\n' + runs + '}\n', src)
+
+
+def makers():
+    return ''.join('\nfunc mk_%s(s string) %s {\n    return %s\n}\n\nfunc show_%s(x %s) string {\n    return clone(%s)\n}\n' %
+                   (n, t, mk % 's', n, t, show.replace('~', 'x')) for n, (t, mk, show, _) in REAL.items())
+
+
 jobs = []
 for key in itertools.product(TYPES, PLACES, BINDS, ('control', 'assign', 'whole', 'shrink', 'grow', 'none', 'set', 'del', 'move', 'take'), VIAS):
     src = case(len(jobs), *key)
@@ -288,5 +324,9 @@ if only:
     jobs = [(i, k, case(i, *k)) for i, (_, k, _) in enumerate(jobs)]
 
 
-sweep('livesweep', HONK, W, PRE + ''.join(decls(t) for t in TYPES), jobs, lambda k: k[3] == 'control',
+pre = PRE + ''.join(decls(t) for t in TYPES)
+if generic:
+    pre = over(pre) + makers()
+    jobs = [(i, k, over(s)) for i, k, s in jobs]
+sweep('livesweep' + ' -generic' * generic, HONK, W, pre, jobs, lambda k: k[3] == 'control',
       lambda k, out: copied(k) and 'changed' in out)
