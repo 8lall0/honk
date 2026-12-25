@@ -19,7 +19,7 @@ ending the same.
                    checker problem): reported apart
 Exit status 1 on any mismatch or compile error. FLAGS: extra honk build
 flags (e.g. "-noopt", "-g", "-sanitize address")."""
-import os, shlex, subprocess, sys, tempfile
+import os, shlex, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 PANICS = [("integer overflow", "overflow"), ("integer division by zero", "divzero"),
@@ -95,6 +95,8 @@ def main():
         print(f"\n--- p{i}: does not compile ({work}/p{i}/main.hk):\n{msg}")
     for i, why in model[:5]:
         print(f"\n--- p{i}: interpreter {why}")
+    if not (mism or comp or model):
+        shutil.rmtree(work)
     sys.exit(1 if mism or comp or model else 0)
 
 if __name__ == "__main__":

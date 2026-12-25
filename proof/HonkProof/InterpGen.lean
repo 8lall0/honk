@@ -148,6 +148,10 @@ def klit (t : IntTy) : Gen Int := do
   let ls := klits t
   pure (ls.getD (← rand ls.length) 0)
 
+/-- a handle copied, then its source read: a copy at a handle's last use is
+a move in Honk (the count shows it), which the interpreter does not model -/
+def counted (copy : String → Stmt) (src : String) : List Stmt := [copy src, .printCnt src]
+
 mutual
 /-- an int expression; `avoid` is a slice no call may borrow (being changed
 around it) -/
@@ -981,7 +985,7 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
       let x ← fresh "hr"
       if !sc.rcs.isEmpty && (← rand 3) == 0 then do
         let more ← rest { sc with rcs := x :: sc.rcs }
-        pure (.copyR x (← pickFrom sc.rcs) :: more ++ useAll [x] more)
+        pure (counted (.copyR x) (← pickFrom sc.rcs) ++ more ++ useAll [x] more)
       else do
         let e ← genDSrc sc ""
         let st := Stmt.letR x e
@@ -994,20 +998,20 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
           ops := [Stmt.letW w (some x)]
           ws := [w]
         for _ in [0:(← rand 4)] do
-          let st ← match ← rand 5 with
-            | 0 => do pure (Stmt.assignR (← pickFrom sc'.rcs) (← pickFrom sc'.rcs))
-            | 1 => do pure (Stmt.setR (← pickFrom sc'.rcs) (← genDSrc sc' ""))
-            | 2 => do pure (Stmt.readR (← pickFrom sc'.rcs))
-            | 3 => do pure (Stmt.printCnt (← pickFrom sc'.rcs))
-            | _ => if ws.isEmpty then pure (Stmt.printCnt x) else pure (Stmt.upW (ws.getD 0 ""))
-          ops := ops ++ [st]
-          sc' := sc'.after [st]
+          let sts ← match ← rand 5 with
+            | 0 => do pure (counted (.assignR (← pickFrom sc'.rcs)) (← pickFrom sc'.rcs))
+            | 1 => do pure [Stmt.setR (← pickFrom sc'.rcs) (← genDSrc sc' "")]
+            | 2 => do pure [Stmt.readR (← pickFrom sc'.rcs)]
+            | 3 => do pure [Stmt.printCnt (← pickFrom sc'.rcs)]
+            | _ => if ws.isEmpty then pure [Stmt.printCnt x] else pure [Stmt.upW (ws.getD 0 "")]
+          ops := ops ++ sts
+          sc' := sc'.after sts
         let more ← rest { sc' with wks := ws ++ sc'.wks }
         pure (st :: ops ++ more ++ useAll (x :: ws) (ops ++ more))
     | 91 =>
       if sc.rcs.isEmpty then rest sc else do
         let x ← pickFrom sc.rcs
-        if (← rand 2) == 0 then pure (.assignR x (← pickFrom sc.rcs) :: (← rest sc)) else do
+        if (← rand 2) == 0 then pure (counted (.assignR x) (← pickFrom sc.rcs) ++ (← rest sc)) else do
           let e ← genDSrc sc ""
           let st := Stmt.setR x e
           pure (st :: (← rest (sc.after [st])))
@@ -1240,9 +1244,9 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .setFl t x f => [ind d ++ s!"{x} = {eSrc.fSrcE t f}"]
   | .printF t f => [ind d ++ s!"fmt.Println({eSrc.fSrcE t f})"]
   | .letC c own p body =>
-    [ind d ++ (if own then s!"let mut {c} = own func(" else s!"let {c} = func(") ++ s!"{p} i64) i64 \{"] ++
-      body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
-  | .setC c p body => [ind d ++ s!"{c} = own func({p} i64) i64 \{"] ++ body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
+    [ind d ++ (if own then s!"let mut {c} = keep(func(" else s!"let {c} = func(") ++ s!"{p} i64) i64 \{"] ++
+      body.flatMap (sSrc (d + 1)) ++ [ind d ++ if own then "})" else "}"]
+  | .setC c p body => [ind d ++ s!"{c} = keep(func({p} i64) i64 \{"] ++ body.flatMap (sSrc (d + 1)) ++ [ind d ++ "})"]
   | .cloneC c src => [ind d ++ s!"let mut {c} = clone({src})"]
   | .letIf x none => [ind d ++ s!"let mut {x} Sh"]
   | .letIf x (some e) => [ind d ++ s!"let mut {x} Sh = {iSrc e}"]
@@ -1363,6 +1367,8 @@ partial def genProgram (size : Nat) : Gen (String × List String × String) := d
     "struct D {", "    id i64", "}", "", "func (d mut D) drop() {", "    fmt.Println(\"drop \" + str(d.id))", "}", "",
     "func mk(n i64) D {", "    return D{ id: n }", "}", "", "func sink(d own D) {", "}", "",
     "func pass(d own D) D {", "    return d", "}", "",
+    -- a closure passed own is kept: it owns its captures (.letC own)
+    "func keep(f own func(i64) i64) func(i64) i64 {", "    return f", "}", "",
     "interface Sh {", "    Area() i64", "    mut Grow(d i64)", "}", "",
     "struct Sq {", "    s i64", "}", "", "func (q Sq) Area() i64 {", "    return q.s * q.s", "}", "",
     "func (q mut Sq) Grow(d i64) {", "    q.s = q.s + d", "}", "",
