@@ -2192,6 +2192,27 @@ value sent or spawned.
     (`ochangeSym`): honkverify alone refused it.
   - a view of a borrowing call's result (`id(f.v)[1:6]`) was refused by
     honkverify: its place lost the mark that it lies inside the source.
+- Code that runs while its owner changes swept (done, 2026-12-25):
+  scripts/runsweep.py: a closure, interface, struct or box in a field, an
+  element, a box, a map or an enum, reached in 11 ways, called while the
+  place is replaced, emptied or grown by a mut argument, a callback,
+  another argument, or the caller once it runs on a thread or a pool. The
+  runner is shared with livesweep (scripts/casesweep.py). Found and fixed:
+  - a function value was only read by its call, not lent for it:
+    `s.f(mut s)` whose body sets `s.f` freed its own captures. It is now
+    lent like a receiver (`ocall`, `vcall`), so such a call is refused;
+    pass what the body needs in place of its owner.
+  - a box, an interface and a function value are passed as the pointer
+    they hold, read before the later arguments run, but a plain field was
+    taken as a place that stays: `s.b.Do(change(mut s))` (`passedPtr`; `.?`
+    in the IR, so honkverify's rule is unchanged).
+  - an argument was checked against the first place it may point at only,
+    not the others (a getMut result) nor through a holder (`run(h.k, mut
+    s)`): now each (`resolveAll`). The IR left out a `&T` read (`h.k.Do`).
+  - not ownership but the backend: a box lent to a `&*T` parameter whose
+    result borrows from it was passed as what the box holds, not the box
+    (`userCall`, `subjectAs`), so any use of the result crashed. No sweep had
+    a box as its value type; livesweep has one now.
 
 ## Local borrows
 

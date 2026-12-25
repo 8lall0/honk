@@ -1,0 +1,66 @@
+// expect: is borrowed for the call by an earlier argument
+module main
+
+import "fmt"
+
+interface Doer {
+    Do(s mut S) string
+}
+
+struct W {
+    v []string
+}
+
+struct S {
+    f  func(mut S) string
+    fs []func(mut S) string
+    d  Doer
+    w  W
+    m  map[string]W
+}
+
+struct R {
+    k &W
+}
+
+func (w W) Do(s mut S) string {
+    s.w = W{ v: []string{"n"} }
+    let _, _ = s.m.del("a")
+    return "" + w.v[0]
+}
+
+func (w W) Get(_ i64) string {
+    return "" + w.v[0]
+}
+
+func run(w W, s mut S) string {
+    return w.Do(mut s)
+}
+
+func nop(_ mut S) string {
+    return ""
+}
+
+struct B {
+    b *W
+}
+
+func change(b mut B) i64 {
+    b.b = new(W{ v: []string{"n"} })
+    return 1
+}
+
+func main() {
+    let v = fmt.Sprint(1234567890)
+    let v2 = clone(v)
+    let mut s = S{ f: func(s mut S) string {
+        s.f = nop
+        return "" + v
+    }, fs: []func(mut S) string{func(s mut S) string {
+            truncate(mut s.fs, 0)
+            return "" + v2
+        }}, d: W{ v: []string{"d"} }, w: W{ v: []string{"w"} }, m: map[string]W{ "a": W{ v: []string{"a"} } } }
+    let mut b = B{ b: new(W{ v: []string{"b"} }) }
+    fmt.Println(b.b.Get(change(mut b)))
+    fmt.Println(s.w.v[0], change(mut b))
+}

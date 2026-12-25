@@ -25,8 +25,10 @@
 #     six value types x three places x every way to read x every way to
 #     change: refused, or clean under ASan with copies keeping their value;
 #   - scripts/livesweep.py: a value bound out of a place, the place changed
-#     in a later statement, the binding used: about 10000 cases, refused by
+#     in a later statement, the binding used: about 13000 cases, refused by
 #     both checkers or clean under ASan;
+#   - scripts/runsweep.py: a closure or method called while the place it
+#     lives in is replaced: about 2700 cases, judged the same way;
 #   - scripts/callmatrix.py: two borrows in one call (checked indexes
 #     too): both checkers give the oracle's verdict, and the accepted
 #     ones run under ASan (equal checked indexes must panic);
@@ -180,6 +182,8 @@ HONK_VERIFIER=$V python3 scripts/callmatrix.py "$HONK" "$W/calls" > "$W/calls.ou
 python3 scripts/flowsweep.py -lean "$V" "$HONK" "$W/flow" > "$W/flow.out" & flow=$!
 wait $matrix || fail=1
 wait $calls || fail=1
+HONK_VERIFIER=$V python3 scripts/runsweep.py "$HONK" "$W/run" > "$W/run.out" & run=$!
+wait $run || { fail=1; grep -v "^runsweep" "$W/run.out" | head -40; }
 wait $flow || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
 HONK_VERIFIER=$V python3 scripts/aliassweep.py "$HONK" "$W/alias" > "$W/alias.out" & alias=$!
 HONK_VERIFIER=$V python3 scripts/livesweep.py "$HONK" "$W/live" > "$W/live.out" & live=$!
@@ -200,6 +204,7 @@ done
 grep "^flowsweep" "$W/flow.out"
 grep "^aliassweep" "$W/alias.out"
 grep "^livesweep" "$W/live.out"
+grep "^runsweep" "$W/run.out"
 grep "^racesweep" "$W/race.out"
 tail -1 "$W/calls.out"
 # random ownership programs: both checkers, and ASan on some both accept

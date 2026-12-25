@@ -1179,6 +1179,7 @@ struct BRec {
     desc string
     var  i64    // the variable named (before resolving borrows), or -1
     own_ string // its path from there
+    ptr  bool   // passed as the pointer it holds (passedPtr)
 }
 
 func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) {
@@ -1237,9 +1238,14 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
             }
         }
     } else if ci.Kind == CallValue {
-        c.oread(p, call.Fun, mut st)
-        // a closure being called borrows its captures for the call
-        c.oclosureArg(call.Fun, mut borrows, name)
+        if c.isBorrowClosure(call.Fun) {
+            c.oread(p, call.Fun, mut st)
+            c.oborrowClosureArg(call.Fun, mut borrows)
+        } else {
+            // the value is lent for the call: its captures must outlive it
+            // (s.f(mut s), where the body sets s.f)
+            c.oarg(p, call.Fun, syntax.ModeRead, mut borrows, mut st, name, -1, -1, -1, true)
+        }
     }
     c.otempLocks(borrows, mut temps, mut st)
     for i in 0..len(call.Args) {
@@ -1289,7 +1295,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     // leave the borrow dangling
     for k in 0..len(temps) {
         let s, _ = st.st.get(temps[k])
-        let dangles = !stablePath(borrows[k].path) || c.movedOut(borrows[k].root, borrows[k].path, st)
+        let dangles = borrows[k].ptr || !stablePath(borrows[k].path) || c.movedOut(borrows[k].root, borrows[k].path, st)
         if s != sOwned && dangles && len(c.errs) == errs0 {
             let at, _ = st.at.get(temps[k])
             c.errorf(at, fmt.Sprintf("%v: %v is borrowed for the call by an earlier argument, and this argument changes it; compute it first (let v = ...)", name, borrows[k].desc))
@@ -1374,7 +1380,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
             let mut ch []i64
             let ls = c.resolveAll(spl.root, spl.path + sa.Path, mut ch)
             for l in ls {
-                c.oborrowArg(BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut || direct, desc: exprString(x), var: spl.root, own_: spl.path + sa.Path }, exprPos(x), mut borrows, fname)
+                c.oborrowArg(BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut || direct, desc: exprString(x), var: spl.root, own_: spl.path + sa.Path, ptr: mode == syntax.ModeRead && (idx < 0 || !src) && c.passedPtr(t) }, exprPos(x), mut borrows, fname)
             }
         }
         return
@@ -1401,7 +1407,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
             }
             let mut prior = clone(borrows)
             truncate(mut prior, n0)
-            let b = BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut && c.ts.holdsMutBorrow(t), desc: exprString(x), var: -1, own_: "" }
+            let b = BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut && c.ts.holdsMutBorrow(t), desc: exprString(x), var: -1, own_: "", ptr: mode == syntax.ModeRead && c.ts.kind(t) == KBorrow && (idx < 0 || !src) && c.passedPtr(t) }
             c.oborrowArg(clone(b), exprPos(x), mut prior, fname)
             append(mut mine, b)
         }
@@ -1451,7 +1457,38 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         }
         c.inPlace = false
     }
-    c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: pl.path }, exprPos(x), mut borrows, fname)
+    let mut ch []i64
+    let at = c.resolveAll(pl.root, pl.path, mut ch)
+    let ptr = !isMut && !taken && (idx < 0 || !src) && c.passedPtr(t)
+    if len(at) < 2 && !thru {
+        c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: pl.path, ptr: ptr }, exprPos(x), mut borrows, fname)
+        return
+    }
+    // each place it may point at, against the other arguments
+    let n0 = len(borrows)
+    let mut mine []BRec
+    for l in at {
+        let mut prior = clone(borrows)
+        truncate(mut prior, n0)
+        let b = BRec{ root: l.root, path: l.path, mut_: isMut, desc: exprString(x), var: pl.root, own_: pl.path, ptr: ptr }
+        c.oborrowArg(clone(b), exprPos(x), mut prior, fname)
+        append(mut mine, b)
+    }
+    for b in mine {
+        append(mut borrows, b)
+    }
+}
+
+// passedPtr: a read argument of type t is passed as the pointer it holds
+// (a box, a function value, an interface), read before the later arguments
+// run: one that replaces it frees what the call was given.
+func (c Checker) passedPtr(t0 i64) bool {
+    let mut t = t0
+    if c.ts.kind(t) == KBorrow {
+        t = c.ts.elem(t)
+    }
+    let k = c.ts.kind(t)
+    return k == KPointer || k == KFunc || c.ts.isIface(t)
 }
 
 // isSrcArg reports whether x is one of the sources srcs of a call's result.

@@ -1,0 +1,54 @@
+// Function values, interfaces and boxes called from the place they live
+// in, and a box lent to a &*T parameter.
+module main
+
+import "fmt"
+
+struct W {
+    n i64
+}
+
+func (w W) Do(t i64) i64 {
+    return w.n + t
+}
+
+interface Doer {
+    Do(t i64) i64
+}
+
+struct S {
+    f    func(i64) i64
+    d    Doer
+    b    *W
+    fs   []func(i64) i64
+    hits i64
+}
+
+struct R {
+    k &W
+}
+
+func pick(k &*W) &*W {
+    return k
+}
+
+func plain(w W) i64 {
+    return w.n
+}
+
+func hit(s mut S) i64 {
+    s.hits++
+    return s.hits
+}
+
+func main() {
+    let k = 10
+    let mut s = S{ f: func(n i64) i64 { return n + k }, d: W{ n: 1 }, b: new(W{ n: 7 }), fs: []func(i64) i64{func(n i64) i64 { return n * k }}, hits: 0 }
+    fmt.Println(s.f(1), s.d.Do(1), s.b.Do(1), s.fs[0](2))
+    // a later argument changes another field: what is called stays
+    fmt.Println(s.f(hit(mut s)), s.d.Do(hit(mut s)), s.b.Do(hit(mut s)))
+    let g = pick(s.b)
+    fmt.Println(g.n, g.Do(1), pick(s.b).n, plain(pick(s.b)), pick(s.b).Do(2))
+    let h = R{ k: s.b }
+    fmt.Println(h.k.Do(3), plain(h.k))
+}

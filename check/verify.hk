@@ -1546,14 +1546,9 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
             c.varg(p, sel.X, mode, "r", ci.Recv.T, isSrcArg(srcs, sel.X))
         }
     } else if ci.Kind == CallValue {
-        if c.isBorrowClosure(call.Fun) {
-            // a &func: calling it reads what it borrows, for the whole call
-            // (own.hk oborrowClosureArg), against the other arguments
-            c.varg(p, call.Fun, syntax.ModeRead, "f", -1, false)
-        } else {
-            c.vread(p, call.Fun)
-        }
-        c.vclosureArg(call.Fun, call.Pos)
+        // the function value is lent for the call (a &func: what it borrows;
+        // a closure of this function: its captures), as own.hk's ocall
+        c.varg(p, call.Fun, syntax.ModeRead, "f", -1, true)
     }
     for i in 0..len(call.Args) {
         let mut mode = call.Args[i].Mode
@@ -1693,7 +1688,11 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
                     if c.vConv != "" {
                         view = "view"
                     }
-                    c.vemit(fmt.Sprintf("arg %v %v %v %v %v %v", vword(direct), c.vsym(spl.root), vpath(spl.path + sa.Path), idx, view, vpos(pos)))
+                    let mut path = spl.path + sa.Path
+                    if !direct && (idx == "r" || idx == "f" || !src) && c.passedPtr(t) {
+                        path = path + inside // passed as the pointer it holds
+                    }
+                    c.vemit(fmt.Sprintf("arg %v %v %v %v %v %v", vword(direct), c.vsym(spl.root), vpath(path), idx, view, vpos(pos)))
                 }
             }
         }
@@ -1705,7 +1704,9 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
-    if mode == syntax.ModeRead && known && c.isCopy(t) && !taken && !direct && !src {
+    // a &T read (h.k.Do(...), f(h.k)): the call reads what it points at
+    let deref = known && !taken && c.ts.kind(t) == KBorrow && (mode == syntax.ModeRead && !bmut || c.info.DerefArgs.has(exprId(x)))
+    if mode == syntax.ModeRead && known && c.isCopy(t) && !taken && !direct && !src && !deref {
         return // a copy passed to read is a copy, not a borrow
     }
     let word = vword(mode == syntax.ModeMut || direct)
@@ -1717,9 +1718,11 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
     if taken {
         path = c.takenPath(x, pl)
     }
-    let deref = c.info.DerefArgs.has(exprId(x)) && known && c.ts.kind(t) == KBorrow
     if deref {
         path = path + ".&" // a &T passed where a T is: what it points at
+    }
+    if word == "read" && !taken && (idx == "r" || idx == "f" || !src) && c.passedPtr(t) {
+        path = path + inside // passed as the pointer it holds: gone when replaced
     }
     let mut wpaths = ""
     let mut wknown = false

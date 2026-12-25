@@ -17,17 +17,14 @@ accepted one runs in a process of its own.
 
 Usage: scripts/livesweep.py [-only TEXT] HONK WORKDIR (WORKDIR is cleared)
 """
-import itertools, os, re, shutil, subprocess, sys
-from concurrent.futures import ThreadPoolExecutor
+import itertools, re, sys
+from casesweep import sweep
 
 args = sys.argv[1:]
 only = ''
 if args[:1] == ['-only']:
     only, args = args[1], args[2:]
-HONK, W = os.path.abspath(args[0]), args[1]
-shutil.rmtree(W, ignore_errors=True)
-os.makedirs(W)
-CPUS = int(os.environ.get('PYTHON_CPU_COUNT', 4))
+HONK, W = args[0], args[1]
 
 # name: T, a value holding %s, what is printed of ~, copy type
 TYPES = {
@@ -35,6 +32,7 @@ TYPES = {
     'small': ('C', 'C{ s: %s, n: 1 }', '~.s', True),
     'slice': ('[]string', '[]string{%s}', '~[0]', False),
     'owner': ('V', 'V{ a: []string{%s} }', '~.a[0]', False),
+    'boxed': ('*V', 'new(V{ a: []string{%s} })', '~.a[0]', False),
 }
 # name: the root's type, a root holding the value @, the place, its changes
 PLACES = {
@@ -202,6 +200,8 @@ def case(i, ty, pl, bi, ch, via):
         return None
     if ch == 'control' and via != 'direct':
         return None
+    if bi == 'any' and ty == 'boxed':
+        return None  # an is test names no *T
     if bi == 'letmut' and not copy:
         return None  # let mut of a non-copy place: refused by its form
     if bi in ('range', 'rangefn') and pl != 'elem' or bi in ('is', 'match') and pl != 'enum' or bi in ('get', 'getclone', 'rangemap') and pl != 'map':
@@ -288,98 +288,5 @@ if only:
     jobs = [(i, k, case(i, *k)) for i, (_, k, _) in enumerate(jobs)]
 
 
-def write(d, src):
-    os.makedirs(d)
-    open(os.path.join(d, 'honk.mod'), 'w').write('module main\n')
-    open(os.path.join(d, 'main.hk'), 'w').write(src)
-
-
-def program(js, d):
-    """the cases js as one program (the first argument picks one), and the
-    line each case starts at"""
-    s = PRE + ''.join(decls(t) for t in TYPES)
-    starts = []
-    for j in js:
-        starts.append(s.count('\n') + 1)
-        s += j[2] + '\n'
-    arms = ''.join('    if os.Args()[1] == "%d" {\n        case_%d()\n    }\n' % (j[0], j[0]) for j in js)
-    write(d, s + 'func main() {\n' + arms + '}\n')
-    return starts
-
-
-def check(n):
-    """own.hk's verdict on each case of a group, and the verifier's"""
-    js = jobs[n::CHECKS]
-    d = os.path.join(W, 'c%d' % n)
-    starts = program(js, d)
-    ir = os.path.join(d, 'ir')
-    r = subprocess.run([HONK, 'check', '-verify-ir', ir, d], capture_output=True, text=True)
-    owner = lambda line: js[max(k for k, l in enumerate(starts) if l <= line)] if line >= starts[0] else None
-    own, lean = {}, {}
-    for m in re.finditer(r'main\.hk:(\d+):\d+: (.*)', r.stdout + r.stderr):
-        own.setdefault(owner(int(m[1])), m[2])
-    if not os.path.exists(ir):
-        return [(j, 'INVALID', own.get(j) or 'not judged: ' + (r.stdout + r.stderr)[:200]) for j in js if own.get(j)] or [(js[0], 'INVALID', r.stderr[:200])]
-    out = subprocess.run([VERIFIER, ir], capture_output=True, text=True).stdout
-    for m in re.finditer(r'main\.hk:(\d+) .*: refused\n +(.*)', out):
-        lean.setdefault(owner(int(m[1])), m[2])
-    res = []
-    for j in js:
-        if j in own:
-            ok = j[1][3] != 'control' and re.search(OWNERSHIP, own[j])
-            v = 'INVALID' if not ok else 'refused' if j in lean else 'UNSEEN'
-            res.append((j, v, own[j]))
-        else:
-            res.append((j, 'MISSED', lean[j]) if j in lean else (j, 'accepted', ''))
-    return res
-
-
-def batch(n):
-    js = accepted[n::GROUPS]
-    d = os.path.join(W, 'b%d' % n)
-    program(js, d)
-    x = os.path.join(d, 'x')
-    r = subprocess.run([HONK, 'build', '-sanitize', 'address', '-o', x, d], capture_output=True, text=True)
-    if r.returncode:
-        return [(js[0], 'BUILD', r.stdout + r.stderr)]
-    out = []
-    for j in js:
-        r = subprocess.run([x, str(j[0])], capture_output=True, text=True, timeout=60)
-        v = 'clean'
-        if 'Sanitizer' in r.stderr:
-            v = 'FAULT'
-        elif r.returncode and 'index out of range' not in r.stderr:
-            v = 'PANIC'
-        elif copied(j[1]) and 'changed' in r.stdout:
-            v = 'STALE'
-        out.append((j, v, r.stderr if r.returncode else r.stdout))
-    return out
-
-
-# what own.hk says of a borrow or a move (any other error is this script's)
-OWNERSHIP = 'changed at|is borrowed|also borrowed|changes it|holds borrows|cannot move|moved value|have been moved|would lose that change'
-VERIFIER = os.environ.get('HONK_VERIFIER') or os.path.join(os.path.dirname(HONK), 'honkverify')
-count, accepted = {}, []
-
-
-def note(j, verdict, text):
-    count[verdict] = count.get(verdict, 0) + 1
-    if verdict not in ('refused', 'clean'):
-        print('%s c%d %s: %s' % (verdict, j[0], ' '.join(j[1]), ' | '.join(l for l in text.strip().split('\n') if verdict != 'FAULT' or 'ERROR' in l)[:260]))
-
-
-CHECKS = min(len(jobs), 4 * CPUS)
-with ThreadPoolExecutor(CPUS) as ex:
-    for rs in ex.map(check, range(CHECKS)):
-        for j, v, text in rs:
-            if v == 'accepted':
-                accepted.append(j)
-            else:
-                note(j, v, text)
-    GROUPS = min(len(accepted), 4 * CPUS)
-    for rs in ex.map(batch, range(GROUPS)):
-        for r in rs:
-            note(*r)
-bad = sum(v for k, v in count.items() if k not in ('refused', 'clean'))
-print('livesweep: %d programs: %d refused, %d accepted and clean, %d wrong' % (len(jobs), count.get('refused', 0), count.get('clean', 0), bad))
-sys.exit(1 if bad else 0)
+sweep('livesweep', HONK, W, PRE + ''.join(decls(t) for t in TYPES), jobs, lambda k: k[3] == 'control',
+      lambda k, out: copied(k) and 'changed' in out)

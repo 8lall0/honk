@@ -602,13 +602,19 @@ func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, i64, bool) {
 // applies to: a place, or a temporary. Pointers are dereferenced (and a
 // zero *T is allocated on first use).
 func (g mut Gen) subject(p load.Program, e syntax.Expr) (string, i64) {
+    return g.subjectAs(p, e, -1)
+}
+
+// subjectAs is subject, stopping at a value of type want (a *T parameter
+// needs the box's own slot, not what it holds).
+func (g mut Gen) subjectAs(p load.Program, e syntax.Expr, want i64) (string, i64) {
     let mut addr, t, ok = g.place(p, e)
     if !ok {
         let v, vt, owned = g.expr(p, e)
         addr = g.spill(v, vt, owned, exprPos(e))
         t = vt
     }
-    for g.c.ts.kind(t) == KPointer || g.c.ts.kind(t) == KBorrow {
+    for t != want && (g.c.ts.kind(t) == KPointer || g.c.ts.kind(t) == KBorrow) {
         let elem = g.c.ts.elem(t)
         addr = g.derefStep(addr, t, exprPos(e))
         t = elem
@@ -2202,7 +2208,11 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         }
         if ci.Params[i].Mode == syntax.ModeRead && (g.srcParam(ci.Func, si) || ci.Kind == CallValue && g.dynSrc(sig, i)) {
             // a borrowed result may point into it: the original, by address
-            let a, _ = g.subject(p, call.Args[i].X)
+            let mut want = ci.Params[i].T
+            if g.c.ts.kind(want) == KBorrow {
+                want = g.c.ts.elem(want)
+            }
+            let a, _ = g.subjectAs(p, call.Args[i].X, want)
             append(mut args, "ptr " + a)
             continue
         }
