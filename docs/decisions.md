@@ -2143,6 +2143,15 @@ value sent or spawned.
   closure there changes nothing. verify.hk now completes the change list
   from the events of the closure's body (`vlitChanges`); in live code, all
   examples and the compiler, that adds nothing to own.hk's.
+- A6, the validator's bounds rules, read for a proof (2026-12-25): three
+  steps took a number for non-negative without showing it: `hi - lo` from
+  an unsigned `lo <= hi` alone (hi may be negative), a factor of a product
+  that does not wrap but was never allocated, and a count up under an
+  unsigned bound. The backend writes none of these around an index (it
+  tests `index < length` unsigned), so no accepted program was wrong, but a
+  backend bug could have passed. Now each is shown first (`nonneg`,
+  `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
+  bad_loop_unsigned. Next: these rules (nonneg, lt, le) stated and proven in Lean.
 - A5.10, generics (done, 2026-12-25): Honk compiles a generic function once
   per type, and verify.hk writes the IR of each instance, and of the
   function over an unknown T (a value that is only moved), so an instance

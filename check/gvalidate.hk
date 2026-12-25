@@ -691,8 +691,11 @@ func (v vFn) nonneg(x string, at i64, d i64) bool {
         let s1, s2, isadd = vBin(v.defOf(step), "add")
         if isadd && s1 == x && s2 == "1" {
             for f in v.facts(v.defIndex(step)) {
-                let op, l, _ = vIcmp(v.defOf(f.c))
-                if l == x && ((op == "slt" && f.val) || (op == "ult" && f.val) || (op == "uge" && !f.val)) {
+                let op, l, r = vIcmp(v.defOf(f.c))
+                if l == x && op == "slt" && f.val {
+                    return true
+                }
+                if l == x && ((op == "ult" && f.val) || (op == "uge" && !f.val)) && v.nonneg(r, v.defIndex(step), d + 1) {
                     return true
                 }
             }
@@ -702,7 +705,8 @@ func (v vFn) nonneg(x string, at i64, d i64) bool {
     let hi, lo, issub = vBin(t, "sub")
     if issub {
         let di = v.defIndex(x)
-        return v.le(lo, v.bound(hi), di, d + 1) || v.viewHas(lo, hi, di)
+        // le takes its count to be no negative number: hi has to be shown so
+        return v.viewHas(lo, hi, di) || (v.nonneg(hi, di, d + 1) && v.le(lo, v.bound(hi), di, d + 1))
     }
     for f in v.facts(at) {
         let ct = v.defOf(f.c)
@@ -710,7 +714,7 @@ func (v vFn) nonneg(x string, at i64, d i64) bool {
         // honk_alloc fails from 2^63 bytes on
         let ur, one = vExtract(ct)
         if one == "1" && !f.val && strings.HasPrefix(v.defOf(ur), "call { i64, i1 } @llvm.umul.with.overflow.i64(") &&
-            (strings.HasSuffix(v.defOf(ur), ", i64 " + x + ")")) {
+            strings.HasSuffix(v.defOf(ur), ", i64 " + x + ")") && v.allocated(ur, at) {
             return true
         }
         let op, l, r = vIcmp(ct)
@@ -726,6 +730,21 @@ func (v vFn) nonneg(x string, at i64, d i64) bool {
                 if op2 == "slt" && l2 == x && r2 == "0" {
                     return true
                 }
+            }
+        }
+    }
+    return false
+}
+
+// allocated reports whether the product r (a umul.with.overflow) was the
+// size of a honk_alloc before at.
+func (v vFn) allocated(r string, at i64) bool {
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
+        if strings.HasPrefix(t, "call ptr @honk_alloc(i64 ") && v.dominates(i, at) {
+            let of, zero = vExtract(v.defOf(clone(t[len("call ptr @honk_alloc(i64 "):len(t) - 1])))
+            if of == r && zero == "0" {
+                return true
             }
         }
     }
