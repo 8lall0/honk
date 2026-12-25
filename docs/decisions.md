@@ -2152,6 +2152,17 @@ value sent or spawned.
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
   bad_loop_unsigned.
+- A6, new buffers and function values (2026-12-25): the elements of a new
+  buffer are judged too, unless the function frees the buffer itself
+  (honk_sys_free: fmt's arguments, a concatenation's parts), which tells
+  the lists of borrows apart after all: 33 shallow copies planted in the
+  compiler's IR, 6 caught before, 33 after. Gen marks a function value's
+  borrowed results ("; loaned %v 0"), as a named callee's are by its own
+  "; borrows". A copy of a constant is let by: static, no slices, capacity
+  0; a constant by its declaration, not its name (the gate caught that:
+  units rename @const.N to @.cN, which -emit-llvm does not show).
+  examples/borrow_fresh_mix; tests/validate/bad_owner_buffer,
+  bad_owner_funcvalue, bad_owner_global, ok_owner_buffer.
 - A6, lent values marked, grown elements judged (2026-12-25): the entry
   below (a8ca80d) made the validator refuse correct programs: a struct with
   a &T beside a string, kept in a variable or assigned, holds a borrow and

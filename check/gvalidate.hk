@@ -58,6 +58,8 @@ struct vFn {
     from    []string         // borrows: the sources' names
     callees map[string][]i64 // borrows: each marked function's source parameter indices
     lent    map[string]bool  // the values of type &T ("; lent"): borrows kept as borrows, that no drop frees
+    loaned  map[string][]i64 // a function value's call -> its borrowed results ("; loaned")
+    consts  map[string]bool  // the module's constant globals this function loads
     byref   map[string]bool  // owned origins: the parameters that borrow the caller's places ("; byref")
     stores  map[string][]i64 // owned origins: the stores into each address, by instruction
 }
@@ -92,8 +94,15 @@ func ValidateIR(ir string) []string {
             callees.set(vFnName(lines[k]), idx)
         }
     }
+    let mut consts map[string]bool
     for line in lines {
         if strings.HasPrefix(line, "@") {
+            // "@x = ... constant T ...", before any text the value holds
+            let head, _, isConst = strings.Cut(line, " constant ")
+            if isConst && !strings.Contains(head, " global ") {
+                let name, _, _ = strings.Cut(line, " ")
+                consts.set(name, true)
+            }
             let n, ok = vGlobalLen(line)
             if ok {
                 let name, _, _ = strings.Cut(line, " ")
@@ -129,6 +138,15 @@ func ValidateIR(ir string) []string {
         if v.err != "" {
             append(mut errs, sp("%s: %s", name, v.err))
             continue
+        }
+        for x in v.ins { // only those it loads: the module has thousands
+            let at = strings.LastIndex(x.text, ", ptr @")
+            if at >= 0 && strings.HasPrefix(x.text, "load ") {
+                let g = clone(x.text[at + len(", ptr "):len(x.text)])
+                if consts.has(g) {
+                    v.consts.set(g, true)
+                }
+            }
         }
         for e in v.bounds(globals) {
             append(mut errs, sp("%s: %s", name, e))
@@ -327,6 +345,15 @@ func vParse(name string, body []string) vFn {
             k0++
         }
         let mut t = clone(line[k0:len(line)])
+        if strings.HasPrefix(t, "; loaned ") {
+            let fs = strings.Fields(clone(t[len("; loaned "):len(t)]))
+            let mut rs []i64
+            for k in 1..len(fs) {
+                let n, _ = vInt(fs[k])
+                append(mut rs, n)
+            }
+            v.loaned.set(clone(fs[0]), rs)
+        }
         if strings.HasPrefix(t, "; lent ") {
             v.lent.set(strings.Fields(clone(t[len("; lent "):len(t)]))[0], true)
         }
@@ -1609,10 +1636,20 @@ func (v vFn) reaches(a i64, b i64, l i64) bool {
 }
 
 // newMemory reports whether address a lies in the element a container just
-// grew by (append, a map's set). A new buffer is not judged: it may be a
-// list of borrows for one call (a concatenation's parts, fmt's arguments).
+// grew by (append, a map's set), or in a new buffer. One this function
+// frees itself (honk_sys_free) is not judged: a list of borrows for one
+// call (a concatenation's parts, fmt's arguments), its contents not dropped.
 func (v vFn) newMemory(a string) bool {
     let d = v.defOf(v.gepBase(a))
+    if strings.HasPrefix(d, "call ptr @honk_alloc(") {
+        let free = "call void @honk_sys_free(ptr " + v.gepBase(a) + ")"
+        for x in v.ins {
+            if x.text == free {
+                return false
+            }
+        }
+        return true
+    }
     return strings.HasPrefix(d, "call ptr @honk_slice_push(") || strings.HasPrefix(d, "call ptr @honk_map_insert(")
 }
 
@@ -2040,6 +2077,9 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
         // any other memory but this function's own slots: a copy out of a
         // value someone else owns (a holder's borrow, a box's contents)
         let base = v.gepBase(clone(p))
+        if v.consts.has(base) {
+            return "" // a constant: static, of capacity 0, that no drop frees
+        }
         if !strings.HasPrefix(v.defOf(base), "alloca ") && !v.unboxed(base) && !v.counted(x, at) {
             return "loaded through " + base + ", not a slot of this function"
         }
@@ -2053,7 +2093,13 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
     }
     let _, rest = vTyped(clone(d[len("call "):len(d)]))
     if !strings.HasPrefix(rest, "@") {
-        return "" // a call through a function value
+        let rs, _ = v.loaned.getClone(x)
+        for r in rs {
+            if r == pos || pos < 0 {
+                return "a borrowed result of a function value"
+            }
+        }
+        return ""
     }
     let name = vFnName(rest) // a quoted name may hold "(": not cut there
     if name == "honk_map_entry" {

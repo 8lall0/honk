@@ -183,9 +183,13 @@ The whole-program composition (each call running its callee) is argued in proof/
   (GenDrops.lean), one slot at a time; which instructions are drops, moves
   and shells is trusted. The rules for owned origins, hand-offs and borrowed
   results are Honk code, not proven; owned origins trust
-  the result of a call through a function value and Gen's word that a value
-  is a &T ("; lent"), and judge the places a function drops, hands to a
-  thread or grows a container by, not the elements of a new buffer.
+  Gen's word that a value is a &T ("; lent") and which results of a function
+  value are borrows ("; loaned"); a buffer the function frees itself is
+  taken to hold borrows.
+- A function value's borrowed result stored directly in a struct or slice
+  (`Ref{ it: f(xs) }`) is refused by the verifier, whose input cannot say
+  it (call-sources-behind-borrow), with a message calling it a checker
+  bug; `let r = f(xs)` first works.
 
 ## The verifier's input (verify.hk)
 

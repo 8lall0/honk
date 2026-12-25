@@ -2249,6 +2249,19 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     } else {
         v = g.newTmp()
         g.emit(sp("%s = call %s %s(%s)", v, rt, callee, strings.Join(args, ", ")))
+        if strings.HasPrefix(callee, "%") {
+            // a function value's borrowed results, for gvalidate: a named
+            // callee's are on its own "; borrows" line
+            let mut at []string
+            for i in 0..len(results) {
+                if g.c.ts.kind(results[i]) == KBorrow {
+                    append(mut at, str(i))
+                }
+            }
+            if len(at) > 0 {
+                g.emit(sp("; loaned %s %s", v, strings.Join(at, " ")))
+            }
+        }
     }
     if borrowed != "" {
         g.emit(sp("call void @honk_sys_free(ptr %s)", borrowed))

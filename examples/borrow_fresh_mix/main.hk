@@ -1,0 +1,92 @@
+// What a new buffer or a variable is given: constants copied, borrows kept
+// as borrows, results of function values (borrowed and owned), arguments
+// lent to a variadic function. All right, and none may be refused by the
+// validator's owned origins.
+module main
+
+import "fmt"
+
+struct Enc {
+    name string
+    tags []string
+    pad  bool
+}
+
+struct Alpha {
+    name string
+    set  string
+    pad  bool
+}
+
+struct Ref {
+    it   &string
+    note string
+}
+
+let std = Alpha{ name: "std", set: "xy", pad: true }
+let raw = Alpha{ name: "raw", set: "", pad: false }
+
+func consts() string {
+    let mut es = []Alpha{std, raw, Alpha{ name: "own" + raw.name, set: "z" + std.set, pad: true }}
+    let mut e = std
+    e = raw
+    e.name = "new" + e.name
+    es[0] = std
+    let mut s = clone(e.name)
+    for x in es {
+        s = s + x.name + str(len(x.set))
+    }
+    return s
+}
+
+func at0(xs []string) &string {
+    return xs[0]
+}
+
+func joined(xs []string) string {
+    return xs[0] + xs[1]
+}
+
+func viaValue(xs []string, f func([]string) &string, g func([]string) string) string {
+    let r = f(xs)
+    let mut ys = []string{clone(f(xs)), g(xs), "lit"}
+    append(mut ys, g(xs))
+    ys [0] = g(xs)
+    let refs = []Ref{Ref{ it: r, note: g(xs) }, Ref{ it: xs[1], note: clone(r) }}
+    let mut s = r + ys[0] + ys[1] + ys[2] + ys[3]
+    for x in refs {
+        s = s + x.it + x.note
+    }
+    return s
+}
+
+func views(xs []string) i64 {
+    let vs = []&string{xs[0], xs[1]}
+    let mut n = 0
+    for v in vs {
+        n += len(v)
+    }
+    return n
+}
+
+func count(parts ...string) i64 {
+    let mut n = 0
+    for p in parts {
+        n += len(p)
+    }
+    return n
+}
+
+func boxed(xs []string) i64 {
+    let mut b *Enc
+    b.name = clone(xs[0])
+    b.tags = []string{clone(xs[1])}
+    let anys = []any{clone(xs[0]), 3}
+    return len(b.name) + len(b.tags) + len(anys)
+}
+
+func main() {
+    let xs = []string{"ab" + str(1), "cd" + str(2)}
+    fmt.Println(consts())
+    fmt.Println(viaValue(xs, at0, joined), views(xs), count(xs[0], "k", xs[1] + "!"), boxed(xs))
+}
