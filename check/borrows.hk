@@ -1408,6 +1408,17 @@ func (c Checker) origins(e syntax.Expr) []OLock {
     if pl.isPlace && pl.root >= 0 {
         return c.resolveAll(pl.root, insidePath(pl) + ".&", mut ch)
     }
+    // part of a temporary (hold(p).v, []&T{p}[0]): what all of it borrows
+    match e {
+        syntax.ESelector(s) {
+            return c.origins(s.X)
+        }
+        syntax.EIndex(x) {
+            return c.origins(x.X)
+        }
+        else {
+        }
+    }
     return out
 }
 

@@ -899,7 +899,12 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
                 if sub != "" {
                     append(mut bsub, fmt.Sprintf(".%v", i))
                 }
-                c.olock(c.defOf(x.Bindings[i].Id), x.X, bsub, mut st)
+                let b = c.defOf(x.Bindings[i].Id)
+                c.olock(b, x.X, bsub, mut st)
+                if c.takenOfTemp(b, x.X) {
+                    c.onewGen(b, x.Id, mut st)
+                    c.oaddVals(b, c.origins(x.X), x.X, mut st)
+                }
             }
         }
         syntax.EGo(g) {
@@ -1019,6 +1024,8 @@ func (c mut Checker) ochangeSym(target i64, pos syntax.Pos, except i64, st mut O
             c.lockWhy.set(l, c.syms[target].Name)
         }
     }
+    append(mut chain, except)
+    c.ochangeHolders(root, path, chain, pos, mut st)
 }
 
 // closureChanges: calling a closure that changes its captures changes them.
@@ -1865,6 +1872,12 @@ func (c Checker) resolveAll(root i64, path string, chain mut []i64) []OLock {
     return out
 }
 
+// takenOfTemp: is binding b takes a value holding borrows out of the
+// temporary e (find(xs) is O.A(b)): b holds what e borrows.
+func (c Checker) takenOfTemp(b i64, e syntax.Expr) bool {
+    return b >= 0 && c.ts.holdsBorrow(c.syms[b].Type) && !c.placeOf(e).isPlace
+}
+
 // olock starts a borrow: binding sym of the place e, plus sub (a payload).
 func (c mut Checker) olock(sym i64, e syntax.Expr, sub string, st mut OState) {
     let pl = c.placeOf(e)
@@ -1931,6 +1944,11 @@ func (c mut Checker) ochangeAt(root i64, path string, chain []i64, pos syntax.Po
             }
         }
     }
+    c.ochangeHolders(root, path, chain, pos, mut st)
+}
+
+// ochangeHolders: ... the holders of borrows of it.
+func (c mut Checker) ochangeHolders(root i64, path string, chain []i64, pos syntax.Pos, st mut OState) {
     for v in c.valLocks {
         let mut through = false
         for j in 0..len(chain) {
@@ -1989,6 +2007,16 @@ func (c mut Checker) oborrowUse(sym i64, pos syntax.Pos, st mut OState) {
     let k = c.lockOf(sym)
     if k < 0 || !st.st.has(sym) {
         return
+    }
+    if c.ts.holdsBorrow(c.syms[sym].Type) {
+        // a borrow value inside a holder (o is O.A(b)): the holder's must be valid
+        let mut ch []i64
+        for l in c.resolveAll(sym, "", mut ch) {
+            if l.root >= 0 && l.root != sym && st.bv.has(l.root) {
+                c.oholderUse(l.root, pos, st)
+                return
+            }
+        }
     }
     let s, _ = st.st.get(sym)
     let at, _ = st.at.get(sym)

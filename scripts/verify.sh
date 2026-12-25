@@ -24,6 +24,9 @@
 #   - scripts/aliassweep.py: one call that reads a value and changes it,
 #     six value types x three places x every way to read x every way to
 #     change: refused, or clean under ASan with copies keeping their value;
+#   - scripts/livesweep.py: a value bound out of a place, the place changed
+#     in a later statement, the binding used: about 10000 cases, refused by
+#     both checkers or clean under ASan;
 #   - scripts/callmatrix.py: two borrows in one call (checked indexes
 #     too): both checkers give the oracle's verdict, and the accepted
 #     ones run under ASan (equal checked indexes must panic);
@@ -169,10 +172,23 @@ elif ! HONK_OWN_MUTATE="$M" HONK_VERIFY=0 HONK_CACHE=off "$HONK" build -o "$W/a4
     echo "verify: the hole with own.hk silenced failed without the mutation"; fail=1
 fi
 echo "verify: builds judge their IR (planted missing bounds checks, flag clears, borrowed locals and shallow copies of borrows refused)"
-HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix" > "$W/matrix.out" || fail=1
+# the sweeps, three at a time, each with a third of the CPUs
+export PYTHON_CPU_COUNT="${PYTHON_CPU_COUNT:-$((($(nproc) + 2) / 3))}"
+export HONKROOT="$ROOT"
+HONK_VERIFIER=$V python3 scripts/ownmatrix.py "$HONK" "$W/matrix" > "$W/matrix.out" & matrix=$!
+HONK_VERIFIER=$V python3 scripts/callmatrix.py "$HONK" "$W/calls" > "$W/calls.out" & calls=$!
+python3 scripts/flowsweep.py -lean "$V" "$HONK" "$W/flow" > "$W/flow.out" & flow=$!
+wait $matrix || fail=1
+wait $calls || fail=1
+wait $flow || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
+HONK_VERIFIER=$V python3 scripts/aliassweep.py "$HONK" "$W/alias" > "$W/alias.out" & alias=$!
+HONK_VERIFIER=$V python3 scripts/livesweep.py "$HONK" "$W/live" > "$W/live.out" & live=$!
+python3 scripts/racesweep.py -lean "$V" "$HONK" "$W/race" > "$W/race.out" & race=$!
+wait $alias || { fail=1; grep -v "^aliassweep" "$W/alias.out"; }
+wait $live || { fail=1; grep -v "^livesweep" "$W/live.out" | head -40; }
+wait $race || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees
-HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/callmatrix.py "$HONK" "$W/calls" > "$W/calls.out" || fail=1
 # A5: verify.hk against the Lean translation of the core fragment
 python3 scripts/transdiff.py "$HONK" 300 "$(date +%j)" 10 > "$W/trans.out" || { fail=1; cat "$W/trans.out"; }
 tail -1 "$W/trans.out"
@@ -181,16 +197,17 @@ for m in srcs payload argown writes field maprecv cap; do
         echo "verify: transdiff missed a planted fault in verify.hk ($m)"; fail=1
     fi
 done
-HONKROOT=$ROOT python3 scripts/flowsweep.py -lean "$V" "$HONK" "$W/flow" > "$W/flow.out" || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
 grep "^flowsweep" "$W/flow.out"
-HONKROOT=$ROOT HONK_VERIFIER=$V python3 scripts/aliassweep.py "$HONK" "$W/alias" > "$W/alias.out" || { fail=1; grep -v "^aliassweep" "$W/alias.out"; }
 grep "^aliassweep" "$W/alias.out"
-HONKROOT=$ROOT python3 scripts/racesweep.py -lean "$V" "$HONK" "$W/race" > "$W/race.out" || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }
+grep "^livesweep" "$W/live.out"
 grep "^racesweep" "$W/race.out"
 tail -1 "$W/calls.out"
 # random ownership programs: both checkers, and ASan on some both accept
 SEED=${VERIFY_SEED:-$(date +%j)}
-HONK_VERIFIER=$V ASAN=${VERIFY_ASAN:-100} python3 scripts/verifydiff.py "$HONK" "${VERIFY_N:-1000}" "$SEED" 6 || fail=1
-HONK_VERIFIER=$V python3 scripts/verifydiff.py "$HONK" "${VERIFY_N:-1000}" "$((SEED + 1000))" 12 || fail=1
+HONK_VERIFIER=$V ASAN=${VERIFY_ASAN:-100} python3 scripts/verifydiff.py "$HONK" "${VERIFY_N:-1000}" "$SEED" 6 > "$W/diff1.out" 2>&1 & diff1=$!
+HONK_VERIFIER=$V python3 scripts/verifydiff.py "$HONK" "${VERIFY_N:-1000}" "$((SEED + 1000))" 12 > "$W/diff2.out" 2>&1 & diff2=$!
+wait $diff1 || fail=1
+wait $diff2 || fail=1
+cat "$W/diff1.out" "$W/diff2.out"
 [ $fail = 0 ] && rm -rf "$W"
 exit $fail

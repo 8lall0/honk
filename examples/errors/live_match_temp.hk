@@ -1,0 +1,34 @@
+// expect: holds borrows of
+module main
+
+import "fmt"
+
+enum O {
+    A(&string)
+    B
+}
+
+struct R {
+    v &string
+}
+
+func find(s &string) O from s {
+    return O.A(s)
+}
+
+func hold(s &string) R from s {
+    return R{ v: s }
+}
+
+func main() {
+    let mut p = fmt.Sprint(1234567890)
+    fmt.Println(find(p) is O.B, hold(p).v)
+    match O.A(p) {
+        O.A(b) {
+            p = "x"
+            fmt.Println(b)
+        }
+        O.B {
+        }
+    }
+}

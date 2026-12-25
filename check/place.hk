@@ -105,6 +105,11 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
             }
             if x.Slice {
                 // a view borrows its elements (or bytes) of the base
+                if base.opaque {
+                    base.view = true // of a borrowing call's result: still somewhere inside its source
+                    base.direct = false
+                    return base
+                }
                 return PlaceInfo{ isPlace: true, root: base.root, view: true, mutable: base.mutable, derefed: base.derefed || c.ts.kind(xt) == KPointer,
                     path: base.path + "[*]" }
             }

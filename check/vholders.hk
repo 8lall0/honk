@@ -182,6 +182,19 @@ func (c mut Checker) vflow(h i64, e syntax.Expr, pos syntax.Pos) {
             }
             return
         }
+        // part of a temporary: what all of it borrows
+        syntax.ESelector(s) {
+            if c.ts.holdsBorrow(c.typeOf(e)) && !c.placeOf(e).isPlace {
+                c.vflow(h, s.X, pos)
+                return
+            }
+        }
+        syntax.EIndex(x) {
+            if c.ts.holdsBorrow(c.typeOf(e)) && !c.placeOf(e).isPlace {
+                c.vflow(h, x.X, pos)
+                return
+            }
+        }
         else {
         }
     }
@@ -473,6 +486,15 @@ func (c mut Checker) vholderEvent(line string) bool {
         return false
     }
     let h = c.vsymId(ts[at])
+    if h >= 0 && h < len(c.syms) && ts[0] != "assign" && c.ts.holdsBorrow(c.syms[h].Type) && c.vtarget.has(h) {
+        // a borrow value inside a holder (o is O.A(b)): the holder's must be valid
+        for t in c.vresolve(h, "") {
+            let r = c.vsymId(t.root)
+            if r >= 0 && r != h && (c.vlocalHolder(r) || c.vparamHolder(r)) {
+                append(mut c.vlines, fmt.Sprintf("huse %v %v", t.root, ts[len(ts) - 1]))
+            }
+        }
+    }
     if h < 0 || h >= len(c.syms) || !(c.vlocalHolder(h) || c.vparamHolder(h)) {
         return false
     }

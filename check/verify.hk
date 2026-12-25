@@ -1279,7 +1279,14 @@ func (c mut Checker) vread(p load.Program, e syntax.Expr) {
                 if sub != "" {
                     append(mut bsub, fmt.Sprintf(".%v", i))
                 }
-                c.vlockPlace(c.defOf(x.Bindings[i].Id), x.X, bsub, x.Pos)
+                let b = c.defOf(x.Bindings[i].Id)
+                if c.takenOfTemp(b, x.X) {
+                    c.vcloHolders.set(b, true) // a holder, though bound as a borrow
+                    c.vemit(fmt.Sprintf("hnew %v %v", c.vsym(b), vpos(x.Pos)))
+                    c.vflow(b, x.X, x.Pos)
+                } else {
+                    c.vlockPlace(b, x.X, bsub, x.Pos)
+                }
             }
         }
         syntax.EGo(g) {

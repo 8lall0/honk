@@ -2176,6 +2176,22 @@ value sent or spawned.
   *_closure*. scripts/aliassweep.py (in verify.sh) now crosses value types,
   places, ways to read and ways to change in one call, judged by ASan: the
   two checkers can share a wrong rule, as here.
+- Borrows alive across statements swept (done, 2026-12-25):
+  scripts/livesweep.py binds a value out of a place in 35 ways (let, views,
+  calls, holders, is, match, range, maps, closures, temporaries), changes
+  the place in a later statement and uses the binding. It asks for ASan's
+  verdict, for own.hk and honkverify to agree on each case, and for the
+  case with no change to be accepted. Found and fixed:
+  - what is taken out of a temporary holding borrows lost its origin
+    (`if find(xs) is O.A(b)`, `hold(p).v`, `[]&T{p}[0]`): `b` now holds
+    what the temporary borrows (`origins`, `takenOfTemp`, `vflow`).
+  - a borrow into a holder (`o is O.A(b)`, `let r = mut rs[0]`) did not
+    ask whether the holder's own borrows were still valid (`oborrowUse`,
+    a `huse` in the IR).
+  - a closure's change did not reach the holders of the variable
+    (`ochangeSym`): honkverify alone refused it.
+  - a view of a borrowing call's result (`id(f.v)[1:6]`) was refused by
+    honkverify: its place lost the mark that it lies inside the source.
 
 ## Local borrows
 
