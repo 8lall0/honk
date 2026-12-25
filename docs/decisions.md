@@ -2018,6 +2018,22 @@ value sent or spawned.
   verify.hk is still compared with the Lean translation by
   scripts/transdiff.py, not proven equal to it; the forms outside the
   fragment (loops, match, closures, maps, generics) are A5.2 and on.
+- A5.2: loops in the core fragment (done, 2026-12-25): Core gains `for
+  c > 0 { body }`, `break` and `continue` (outcomes `.brk`/`.cont`
+  leaving their blocks, each dropping its variables on the way, caught
+  by the loop); the translation is verify.hk's `block { loop - 1 {cond}
+  {body} {} }` (the condition and the body blocks of their own),
+  `break -`, `continue -`; CoreGen writes loops whose bodies read and
+  borrow outer variables and end in a break or a continue at times
+  (transdiff: 2000 the same); `translate_sound` proven again with the
+  same statement: `sim_loop`, by fuel along the machine's own path
+  (RunLoop: the condition block, then exit or the body block, then
+  again), so no loop invariant is needed: NF covers every turn the
+  machine can take; a jump's state (`JPost`: the relation in the scope at
+  the jump) passes through ifs and statement lists to its loop; a
+  condition's borrows end with its block (`endBlock`, shared with if).
+  Also fixed: wf allows read and mut i64 parameters (the generator's
+  read i64 parameter, refused since 565c8d7).
 
 ## Local borrows
 

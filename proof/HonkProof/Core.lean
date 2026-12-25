@@ -73,6 +73,10 @@ inductive St where
   | expr (e : Ex)
   | ite (c : Ex) (a b : List St)
   | ret (e : Ex)
+  /-- `for c > 0 { body }`, the body a block each turn -/
+  | loop (c : Ex) (body : List St)
+  | brk
+  | cont
   deriving Repr, Inhabited
 
 structure Fn where
@@ -106,6 +110,9 @@ inductive Out where
   | fault
   /-- out of fuel: not a fault -/
   | stop
+  /-- a break or a continue leaving its blocks for the loop -/
+  | brk (s : St8)
+  | cont (s : St8)
   deriving Inhabited
 
 def St8.cell (s : St8) (c : Nat) : Option (List Int) := (s.heap.getD c none)
@@ -325,6 +332,14 @@ def exec (fuel : Nat) (s : St8) : St → Out
           match s2.endScope with
           | some s3 => .ok s3
           | none => .fault
+        | .brk s2 =>
+          match s2.endScope with
+          | some s3 => .brk s3
+          | none => .fault
+        | .cont s2 =>
+          match s2.endScope with
+          | some s3 => .cont s3
+          | none => .fault
         | o => o
     | some _ => .fault
     | none => .fault
@@ -335,6 +350,32 @@ def exec (fuel : Nat) (s : St8) : St → Out
       | some s2 => .ret v s2
       | none => .fault
     | none => .fault
+  | .brk => .brk s
+  | .cont => .cont s
+  | .loop c body =>
+    match fuel with
+    | 0 => .stop
+    | n + 1 =>
+      match eval s c with
+      | some (.i k, s1) =>
+        if k > 0 then
+          match execs n { s1 with scopes := [] :: s1.scopes } body with
+          | .ok s2 =>
+            match s2.endScope with
+            | some s3 => exec n s3 (.loop c body)
+            | none => .fault
+          | .cont s2 =>
+            match s2.endScope with
+            | some s3 => exec n s3 (.loop c body)
+            | none => .fault
+          | .brk s2 =>
+            match s2.endScope with
+            | some s3 => .ok s3
+            | none => .fault
+          | o => o
+        else .ok s1
+      | some _ => .fault
+      | none => .fault
 end
 
 /-- run a function on argument values (owned arguments bound in its

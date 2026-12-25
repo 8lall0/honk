@@ -34,6 +34,7 @@ def declsOf : List St → List (Nat × VInfo)
       | .letB x _ _ => [(x, ⟨.ref, 'r'⟩)]
       | .letPick r ok _ => [(r, ⟨.ref, 'r'⟩), (ok, ⟨.int, 'c'⟩)]
       | .ite _ a b => declsOf a ++ declsOf b
+      | .loop _ body => declsOf body
       | _ => []
     here ++ declsOf rest
 
@@ -100,6 +101,9 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
   | .ite c a b =>
     [.block (ex vs c ++ [.ite [.block (sts vs a)] (if b.isEmpty then [] else [.block (sts vs b)]) ""])]
   | .ret e => ex vs e ++ [.ret ""]
+  | .loop c body => [.block [.loop "-" true (ex vs c) (sts vs body) [] ""]]
+  | .brk => [.brk "-" ""]
+  | .cont => [.cont "-" ""]
 end
 
 /-- the translation: the function verify.hk would write for f -/
@@ -133,6 +137,10 @@ partial def showEv : Ev → List String
   | .block body => ["block", "{"] ++ (body.flatMap showEv) ++ ["}"]
   | .ite a b _ => ["if", "{"] ++ (a.flatMap showEv) ++ ["}", "{"] ++ (b.flatMap showEv) ++ ["}"]
   | .ret _ => ["return"]
+  | .loop l hc c b p _ => [s!"loop {l} {if hc then 1 else 0}", "{"] ++ (c.flatMap showEv) ++ ["}", "{"] ++
+      (b.flatMap showEv) ++ ["}", "{"] ++ (p.flatMap showEv) ++ ["}"]
+  | .brk l _ => [s!"break {l}"]
+  | .cont l _ => [s!"continue {l}"]
   | .bad w _ => if w == "borrow-into-own" then ["flow own borrow"] else [s!"bad {w}"]
   | _ => ["?"]
 

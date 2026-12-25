@@ -172,7 +172,7 @@ HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/callmatrix.py "$HONK" "$W/calls"
 # A5: verify.hk against the Lean translation of the core fragment
 python3 scripts/transdiff.py "$HONK" 300 "$(date +%j)" 10 > "$W/trans.out" || { fail=1; cat "$W/trans.out"; }
 tail -1 "$W/trans.out"
-if HONK_VERIFY_MUTATE=srcs python3 scripts/transdiff.py "$HONK" 30 1 8 > /dev/null 2>&1; then
+if TMPDIR=$W HONK_VERIFY_MUTATE=srcs python3 scripts/transdiff.py "$HONK" 30 1 8 > /dev/null 2>&1; then
     echo "verify: transdiff missed a planted fault in verify.hk"; fail=1
 fi
 HONKROOT=$ROOT python3 scripts/flowsweep.py -lean "$V" "$HONK" "$W/flow" > "$W/flow.out" || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }

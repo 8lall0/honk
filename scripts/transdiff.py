@@ -18,7 +18,7 @@ the callees' names.
               ownership error): counted, not compared
 Exit status 1 on any difference. HONK_VERIFY_MUTATE is passed through
 (verify.sh plants a fault in verify.hk that must be found)."""
-import difflib, os, re, subprocess, sys, tempfile
+import difflib, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HONK = os.path.abspath(sys.argv[1])
@@ -89,6 +89,7 @@ def one(i):
     got, want = norm(honk_f(x)), norm(ir)
     if got != want:
         return ('differs', i, list(difflib.unified_diff(want, got, 'lean', 'verify.hk', lineterm='', n=2)))
+    shutil.rmtree(d)  # /tmp is often RAM: 2000 programs are 1.4 GB
     return ('same', i, None)
 
 
@@ -103,5 +104,7 @@ for _, i, d in differs[:5]:
         print('    ' + l)
 for _, i, m in refused[:3]:
     print(f'  refused {os.path.join(W, str(i))}: {m[0] if m else ""}')
-print(f'transdiff: {len(progs)} programs: {len(same)} the same, {len(differs)} differ, {len(refused)} refused (work dir {W})')
+print(f'transdiff: {len(progs)} programs: {len(same)} the same, {len(differs)} differ, {len(refused)} refused' + (f' (work dir {W})' if differs or refused else ''))
+if not differs and not refused:
+    os.rmdir(W)
 sys.exit(1 if differs else 0)

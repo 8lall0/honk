@@ -840,3 +840,13 @@ cell its lock's root holds, temporaries fresh. So Core cannot fault
 where the machine does not. Only Lean's standard axioms
 (`leancheck.sh axioms` prints them). verify.hk is not proven equal to
 the Lean translation: transdiff compares them.
+
+A5.2 adds loops: `for c > 0 { body }`, `break`, `continue` in Core
+(jumps are outcomes that leave their blocks, dropping each block's
+variables, until their loop catches them), verify.hk's events for them
+in CoreTrans, loops in CoreGen. `sim_loop` follows the machine's own
+path by fuel (`RunLoop`: the condition block, then exit or the body
+block, then again), so it needs no loop invariant: NF already covers
+every turn. A jump carries the state at the jump (`JPost`) through ifs
+and statement lists; the condition's borrows end with its block
+(`endBlock`).

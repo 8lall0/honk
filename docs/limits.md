@@ -190,8 +190,11 @@ The whole-program composition (each call running its callee) is argued in proof/
   compares verify.hk with it on random programs (scripts/transdiff.py);
   the Lean translation of the fragment is proven sound
   (`translate_sound`, CoreSim.lean), but verify.hk itself is only
-  compared with it, and the forms outside the fragment (loops, match,
-  closures, maps, generics) are to come.
+  compared with it, and the forms outside the fragment (match,
+  closures, maps, generics) are to come. Loops are in the fragment
+  (A5.2), but CoreGen's loop bodies never move or assign outer
+  variables, so transdiff compares those forms inside loops only
+  through the statements around them.
 - scripts/install-verifier.sh builds honkverify on Linux only (libuv's
   Linux sources, -lrt): on macOS and Windows builds need HONK_VERIFY=0,
   outside the claim, or a lake-built honkverify (HONK_VERIFIER).
