@@ -9,7 +9,7 @@
 #     verdict;
 #   - scripts/transdiff.py: check/verify.hk's IR on random programs of
 #     the core fragment equals the Lean translation's (CoreTrans.lean,
-#     A5), and a planted fault in verify.hk (HONK_VERIFY_MUTATE=srcs) is
+#     A5), and a planted fault in verify.hk (HONK_VERIFY_MUTATE=srcs, payload) is
 #     found;
 #   - scripts/flowsweep.py: every place a value flows into x every
 #     borrowing source x six value types; a borrow reaching an owned place
@@ -173,9 +173,11 @@ HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/callmatrix.py "$HONK" "$W/calls"
 # A5: verify.hk against the Lean translation of the core fragment
 python3 scripts/transdiff.py "$HONK" 300 "$(date +%j)" 10 > "$W/trans.out" || { fail=1; cat "$W/trans.out"; }
 tail -1 "$W/trans.out"
-if TMPDIR=$W HONK_VERIFY_MUTATE=srcs python3 scripts/transdiff.py "$HONK" 30 1 8 > /dev/null 2>&1; then
-    echo "verify: transdiff missed a planted fault in verify.hk"; fail=1
-fi
+for m in srcs payload; do
+    if TMPDIR=$W HONK_VERIFY_MUTATE=$m python3 scripts/transdiff.py "$HONK" 30 1 8 > /dev/null 2>&1; then
+        echo "verify: transdiff missed a planted fault in verify.hk ($m)"; fail=1
+    fi
+done
 HONKROOT=$ROOT python3 scripts/flowsweep.py -lean "$V" "$HONK" "$W/flow" > "$W/flow.out" || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
 grep "^flowsweep" "$W/flow.out"
 HONKROOT=$ROOT python3 scripts/racesweep.py -lean "$V" "$HONK" "$W/race" > "$W/race.out" || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }

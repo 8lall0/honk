@@ -190,8 +190,12 @@ The whole-program composition (each call running its callee) is argued in proof/
   compares verify.hk with it on random programs (scripts/transdiff.py);
   the Lean translation of the fragment is proven sound
   (`translate_sound`, CoreSim.lean), but verify.hk itself is only
-  compared with it, and the forms outside the fragment (match,
-  closures, maps, generics) are to come.
+  compared with it, and the forms outside the fragment (calls
+  of user functions, closures, maps, generics) are to come.
+- An exhaustive `match` (or `is` chain) that assigns a moved variable in
+  every arm still leaves it "may have been moved": the ownership check
+  joins the arms with a path on which none matched. The same code as
+  if/else is accepted; an `else` arm in place of the last one works.
 - The reference interpreter (Interp.lean, scripts/interpdiff.py) counts
   every copy of an rc handle; honk moves one at its last use. Its programs
   read a handle again after each copy, so the moves are not compared.

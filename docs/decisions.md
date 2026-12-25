@@ -2045,6 +2045,17 @@ value sent or spawned.
   (`LoopOut`, through `RunLoop.out`), which `JPost` carries on.
   `translate_sound` proven again with the same statement; CoreGen labels a
   loop when a jump in its body names it.
+- A5.3, `match` (done, 2026-12-25): Core gains an enum `O { N; S([]i64) }`
+  (`N`, `S(x)` moving x in, own parameters, let, assignment, moves) and
+  `match x { N { a } S(r) { b } }`, r a borrow of the payload at `.S.0`.
+  The translation is verify.hk's: one `if` per arm in blocks of their own,
+  the payload's borrow before its arm's `if`, the last `else` empty. The
+  simulation (`sim_mat`) runs an arm in the state its path reaches, the
+  borrow bound as a let's (`Rel.bindBorrow`), and ends every block at once
+  (`arm_end`, for a normal end and for jumps out). `translate_sound` proven
+  again with the same statement. A new planted fault
+  (HONK_VERIFY_MUTATE=payload: a payload's borrow left out) is found by
+  transdiff.
 
 ## Local borrows
 

@@ -37,6 +37,8 @@ def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .take e => if tyEx sc e == some .sl then some .int else none
   | .inner x => if sc.lookup x == some .w then some .ref else none
   | .mk n => if tyEx sc n == some .int then some .sl else none
+  | .mkN => some .o
+  | .mkS x => if sc.lookup x == some .sl then some .o else none
 
 /-- a statement list is well formed in scope `sc` (`ro`: the read
 parameters, never assigned; nor are borrows); declarations extend the
@@ -62,6 +64,8 @@ def wfSts (ro : List Nat) (sc : List (Nat × Ty)) : List St → Bool
     | .ret e => (tyEx sc e).isSome && wfSts ro sc rest
     | .loop _ c body => tyEx sc c == some .int && wfSts ro sc body && wfSts ro sc rest
     | .brk _ | .cont _ => wfSts ro sc rest
+    | .mat x r a b =>
+      sc.lookup x == some .o && (sc.lookup r).isNone && wfSts ro sc a && wfSts ro ((r, .ref) :: sc) b && wfSts ro sc rest
 
 /-- every declared variable's id is distinct (the translation names
 symbols by id) -/
@@ -166,11 +170,12 @@ def cellAt : Val → Path → Option Nat
   | .sl c, [] => some c
   | .ref c, [] => some c
   | .w (some c), [.fld "s"] => some c
+  | .o (some c), [.fld "S", .fld "0"] => some c
   | _, _ => none
 
 /-- every cell a value names -/
 def cellsOf : Val → List Nat
-  | .sl c | .ref c | .w (some c) => [c]
+  | .sl c | .ref c | .w (some c) | .o (some c) => [c]
   | _ => []
 
 /-- a value of a variable of kind k and type t (a read slice parameter
@@ -181,6 +186,7 @@ def valOk (k : Char) : Ty → Val → Bool
   | .sl, .ref _ => k == 'r'
   | .w, .w _ => true
   | .ref, .ref _ => true
+  | .o, .o _ => true
   | _, _ => false
 
 def St8.live (s : St8) (c : Nat) : Bool := (s.cell c).isSome
@@ -224,6 +230,7 @@ theorem Val.owned_sub {v : Val} {c : Nat} (h : c ∈ v.owned) : c ∈ cellsOf v 
   cases v with
   | sl => simpa [Val.owned, cellsOf] using h
   | w o => cases o <;> simp_all [Val.owned, cellsOf]
+  | o o => cases o <;> simp_all [Val.owned, cellsOf]
   | i => simp [Val.owned] at h
   | ref => simp [Val.owned] at h
 
@@ -243,10 +250,16 @@ theorem read_of_live {s : St8} {x : Nat} {v : Val} (hs : s.slot x = some (some v
     | none => rfl
     | some c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
                 obtain ⟨xs, hx⟩ := this; simp [hx]
+  | o o =>
+    cases o with
+    | none => rfl
+    | some c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
+                obtain ⟨xs, hx⟩ := this; simp [hx]
 
 theorem cellsOf_owned {v : Val} {c : Nat} (h : c ∈ cellsOf v) : c ∈ v.owned ∨ v = .ref c := by
   cases v with
   | w o => cases o <;> simp_all [cellsOf, Val.owned]
+  | o o => cases o <;> simp_all [cellsOf, Val.owned]
   | _ => simp_all [cellsOf, Val.owned]
 
 theorem cellAt_owned {v : Val} {p : Path} {c : Nat} (h : cellAt v p = some c) :

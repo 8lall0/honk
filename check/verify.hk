@@ -1072,6 +1072,9 @@ func (c mut Checker) vlockAt(sym i64, pl PlaceInfo, sub string, pos syntax.Pos) 
         return
     }
     c.vtarget.set(sym, c.vresolve(pl.root, pl.path + sub))
+    if sub != "" && os.Getenv("HONK_VERIFY_MUTATE") == "payload" {
+        return // debug: a payload's borrow left out (verify.sh)
+    }
     c.vemit(fmt.Sprintf("borrow %v %v %v %v", c.vsym(sym), c.vsym(pl.root), vpath(pl.path + sub), vpos(pos)))
 }
 

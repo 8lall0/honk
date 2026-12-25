@@ -851,3 +851,8 @@ every turn. A jump carries the state at the jump (`JPost`) through ifs
 and statement lists; the condition's borrows end with its block
 (`endBlock`). Loops may be labelled: a jump to another loop's label is
 the loop's own outcome (`LoopOut`), passed on to the loop it names.
+
+A5.3 adds an enum `O { N; S([]i64) }` and `match`: `sim_mat` follows the
+machine to the arm the value picks, the payload bound as a borrow at
+`.S.0`, and `arm_end` closes the blocks around the arm, for a normal end
+and for a jump out alike.

@@ -26,6 +26,8 @@ inductive Ty where
   | w
   /-- a borrow of a `[]i64` (`let r = inner(w)`) -/
   | ref
+  /-- `enum O { N; S([]i64) }`: nothing, or an owned slice -/
+  | o
   deriving DecidableEq, Repr, Inhabited
 
 inductive Mode where
@@ -55,6 +57,10 @@ inductive Ex where
   | inner (x : Nat)
   /-- `mk(n)`: a fresh slice -/
   | mk (n : Ex)
+  /-- `N` -/
+  | mkN
+  /-- `S(x)`: moves x in -/
+  | mkS (x : Nat)
   deriving Repr, Inhabited
 
 inductive St where
@@ -78,6 +84,8 @@ inductive St where
   /-- leave, or go on with, the innermost loop (`-`) or the labelled one -/
   | brk (l : String)
   | cont (l : String)
+  /-- `match x { N { a } S(r) { b } }`: r a borrow of the payload -/
+  | mat (x r : Nat) (a b : List St)
   deriving Repr, Inhabited
 
 structure Fn where
@@ -95,6 +103,8 @@ inductive Val where
   | sl (c : Nat)
   | w (c : Option Nat)
   | ref (c : Nat)
+  /-- an O: N (none), or S and its cell -/
+  | o (c : Option Nat)
   deriving DecidableEq, Repr, Inhabited
 
 structure St8 where
@@ -135,7 +145,7 @@ def St8.free (s : St8) (c : Nat) : Option St8 :=
 /-- the cells a value owns -/
 def Val.owned : Val → List Nat
   | .sl c => [c]
-  | .w (some c) => [c]
+  | .w (some c) | .o (some c) => [c]
   | _ => []
 
 /-- drop a value: free what it owns -/
@@ -150,6 +160,8 @@ def St8.read (s : St8) (x : Nat) : Option Val :=
     | .sl c | .ref c => (s.cell c).map fun _ => v
     | .w (some c) => (s.cell c).map fun _ => v
     | .w none => some v
+    | .o (some c) => (s.cell c).map fun _ => v
+    | .o none => some v
     | .i _ => some v
   | _ => none
 
@@ -164,7 +176,7 @@ def eval (s : St8) : Ex → Option (Val × St8)
   | .var x => do
     let v ← s.read x
     match v with
-    | .sl _ | .w _ => some (v, s.setSlot x none)  -- an owned value: moved
+    | .sl _ | .w _ | .o _ => some (v, s.setSlot x none)  -- an owned value: moved
     | _ => some (v, s)
   | .fld x => do
     match ← s.read x with
@@ -211,6 +223,11 @@ def eval (s : St8) : Ex → Option (Val × St8)
     match vn with
     | .i k => let (c, s2) := s1.alloc [k]; some (.sl c, s2)
     | _ => none
+  | .mkN => some (.o none, s)
+  | .mkS x => do
+    match ← s.read x with
+    | .sl c => some (.o (some c), s.setSlot x none)
+    | _ => none
 
 /-! ## Statements -/
 
@@ -239,8 +256,21 @@ def St8.endAll (s : St8) : Nat → Option St8
   | 0 => some s
   | n + 1 => s.endScope.bind (·.endAll n)
 
+/-- a block's end: its variables dropped, whether it ends or is left -/
+def Out.close : Out → Out
+  | .ok s => match s.endScope with
+    | some s' => .ok s'
+    | none => .fault
+  | .brk l s => match s.endScope with
+    | some s' => .brk l s'
+    | none => .fault
+  | .cont l s => match s.endScope with
+    | some s' => .cont l s'
+    | none => .fault
+  | o => o
+
 def isOwned : Val → Bool
-  | .sl _ | .w _ => true
+  | .sl _ | .w _ | .o _ => true
   | _ => false
 
 mutual
@@ -353,6 +383,15 @@ def exec (fuel : Nat) (s : St8) : St → Out
     | none => .fault
   | .brk l => .brk l s
   | .cont l => .cont l s
+  | .mat x r a b =>
+    let arm : Option (St8 × List St) := match s.read x with
+      | some (.o none) => some ({ s with scopes := [] :: s.scopes }, a)
+      | some (.o (some c)) => some (St8.bind { s with scopes := [] :: s.scopes } r (.ref c), b)
+      | _ => none
+    match arm, fuel with
+    | none, _ => .fault
+    | some _, 0 => .stop
+    | some (s1, body), n + 1 => (execs n s1 body).close
   | .loop lab c body =>
     match fuel with
     | 0 => .stop

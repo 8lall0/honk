@@ -20,7 +20,7 @@ structure VInfo where
 
 def kindOf (t : Ty) : Char :=
   match t with
-  | .sl | .w => 'o'
+  | .sl | .w | .o => 'o'
   | .ref => 'r'
   | .int => 'c'
 
@@ -35,6 +35,7 @@ def declsOf : List St → List (Nat × VInfo)
       | .letPick r ok _ => [(r, ⟨.ref, 'r'⟩), (ok, ⟨.int, 'c'⟩)]
       | .ite _ a b => declsOf a ++ declsOf b
       | .loop _ _ body => declsOf body
+      | .mat _ r a b => declsOf a ++ (r, ⟨.ref, 'r'⟩) :: declsOf b
       | _ => []
     here ++ declsOf rest
 
@@ -52,12 +53,15 @@ def tyOf (vs : List (Nat × VInfo)) (x : Nat) : Ty :=
 
 def fldS : Path := [.fld "s"]
 
+/-- the payload of `S` -/
+def payS : Path := [.fld "S", .fld "0"]
+
 /-- an expression's events, where its value is taken -/
 def ex (vs : List (Nat × VInfo)) : Ex → List Ev
   | .lit _ => []
   | .var x =>
     match tyOf vs x with
-    | .sl | .w => [.move (symOf vs x) [] true ""]
+    | .sl | .w | .o => [.move (symOf vs x) [] true ""]
     | _ => [.use (symOf vs x) [] ""]
   | .fld x => [.move (symOf vs x) fldS true ""]
   | .len x => [.call "b:len" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""]
@@ -72,6 +76,8 @@ def ex (vs : List (Nat × VInfo)) : Ex → List Ev
     | e => [.call "take" (ex vs e) ""]
   | .inner x => [.call "inner" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""]
   | .mk n => [.call "mk" (ex vs n) ""]
+  | .mkN => []
+  | .mkS x => [.call "v" [.argown (symOf vs x) [] "", .move (symOf vs x) [] true ""] ""]
 
 def pickCall (vs : List (Nat × VInfo)) (x : Nat) : Ev :=
   .call "pick" [.use (symOf vs x) [] "", .arg false (symOf vs x) [] "0" false ""] ""
@@ -104,6 +110,11 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
   | .loop lab c body => [.block [.loop lab true (ex vs c) (sts vs body) [] ""]]
   | .brk l => [.brk l ""]
   | .cont l => [.cont l ""]
+  | .mat x r a b =>
+    -- one if per arm, each in a block; the last one's else is empty
+    [.block [.block [.use (symOf vs x) [] "", .ite [.block (sts vs a)]
+      [.block [.use (symOf vs x) [] "", .borrow (symOf vs r) (symOf vs x) payS "",
+        .ite [.block (sts vs b)] [.block []] ""]] ""]]]
 end
 
 /-- the translation: the function verify.hk would write for f -/

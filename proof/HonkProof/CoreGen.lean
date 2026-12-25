@@ -34,7 +34,7 @@ structure GS where
   deriving Inhabited
 
 def name (x : Nat) : String :=
-  if x < 4 then ["_a", "_b", "_w", "_k"].getD x "" else s!"_v{x}"
+  if x < 5 then ["_a", "_b", "_w", "_k", "_o"].getD x "" else s!"_v{x}"
 
 partial def showEx : Ex → String
   | .lit n => toString n
@@ -48,6 +48,8 @@ partial def showEx : Ex → String
   | .take e => s!"take({showEx e})"
   | .inner x => s!"inner({name x})"
   | .mk n => s!"mk({showEx n})"
+  | .mkN => "N"
+  | .mkS x => s!"S({name x})"
 
 def pick {α} [Inhabited α] (xs : List α) : Gen α := do
   let i ← rand xs.length
@@ -90,7 +92,7 @@ def merge (before a b : GS) : GS :=
 partial def jumpsTo (l : String) : St → Bool
   | .brk m | .cont m => m == l
   | .loop _ _ b => b.any (jumpsTo l)
-  | .ite _ a b => a.any (jumpsTo l) || b.any (jumpsTo l)
+  | .ite _ a b | .mat _ _ a b => a.any (jumpsTo l) || b.any (jumpsTo l)
   | _ => false
 
 mutual
@@ -99,7 +101,8 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let mutSl := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .sl
   let ws := g.vs.filter fun v => v.live && v.fld && v.ty == .w
   let mutWs := ws.filter fun v => v.isMut && !v.locked
-  let c ← rand 15
+  let os := g.vs.filter fun v => v.live && v.ty == .o
+  let c ← rand 20
   match c with
   | 0 =>
     let e ← intE g 1
@@ -184,6 +187,40 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     let lines := [s!"{ind d}if {showEx c} > 0 \{"] ++ la ++
       (if b.isEmpty then [] else [s!"{ind d}} else \{"] ++ lb) ++ [s!"{ind d}}"]
     pure (some (.ite c a b, lines), merge g ga gb)
+  | 14 | 15 =>
+    -- an O of its own: N, or a slice moved in
+    let e : Option V ← if movable.isEmpty || (← rand 3) == 0 then pure none else do pure (some (← pick movable))
+    let g1 := match e with
+      | some y => setV g y.id fun v => { v with live := false }
+      | none => g
+    let ex : Ex := match e with
+      | some y => .mkS y.id
+      | none => .mkN
+    let muts := g1.vs.filter fun v => v.isMut && !v.locked && v.ty == .o
+    if muts.isEmpty || (← rand 2) == 0 then
+      let (x, g2) := newV g1 .o true
+      pure (some (.let_ x .o true ex, [s!"{ind d}let mut {name x} O = {showEx ex}"]), g2)
+    else
+      let x ← pick muts
+      pure (some (.set x.id ex, [s!"{ind d}{name x.id} = {showEx ex}"]), setV g1 x.id fun v => { v with live := true })
+  | 16 =>
+    let whole := os.filter fun v => !v.locked && !v.outer
+    if whole.isEmpty then pure (none, g) else
+    let y ← pick whole
+    let (x, g1) := newV g .o true
+    pure (some (.let_ x .o true (.var y.id), [s!"{ind d}let mut {name x} = {name y.id}"]), setV g1 y.id fun v => { v with live := false })
+  | 17 | 18 =>
+    if d ≥ 2 || size < 3 || os.isEmpty then pure (none, g) else
+    let y ← pick os
+    let (a, la, ga) ← genSts g (d + 1) (size / 2) labs
+    -- S's arm: r borrows the payload, y neither moved nor changed there
+    let (r, g1) := newV { g with next := ga.next } .ref false
+    let (b, lb, gb) ← genSts (setV g1 y.id fun v => { v with locked := true }) (d + 1) (size / 2) labs
+    let lines := [s!"{ind d}match {name y.id} \{", s!"{ind d}N \{"] ++ la ++
+      [s!"{ind d}}", s!"{ind d}S({name r}) \{"] ++ lb ++ [s!"{ind d}}", s!"{ind d}}"]
+    -- own.hk joins the arms with a path on which none matched (docs/limits.md)
+    let gb := setV gb y.id fun v => { v with locked := y.locked }
+    pure (some (.mat y.id r a b, lines), merge g (merge g ga gb) { g with next := gb.next })
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
@@ -244,6 +281,11 @@ struct W {
     s []i64
 }
 
+enum O {
+    N
+    S([]i64)
+}
+
 func grow(xs mut []i64, n i64) {
     append(mut xs, n)
 }
@@ -265,7 +307,7 @@ func mk(n i64) []i64 {
 }
 "
 
-def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd)]
+def params : List (Ty × Mode) := [(.sl, .rd), (.sl, .own), (.w, .own), (.int, .rd), (.o, .own)]
 
 /-- a program: its Core function, its Honk source -/
 def genProgram (size : Nat) : Gen (Fn × String) := do
@@ -273,13 +315,14 @@ def genProgram (size : Nat) : Gen (Fn × String) := do
     { id := 0, ty := .sl, isMut := false, live := true, locked := true, fld := true }, -- read: never moved
     { id := 1, ty := .sl, isMut := false, live := true, locked := false, fld := true },
     { id := 2, ty := .w, isMut := false, live := true, locked := false, fld := true },
-    { id := 3, ty := .int, isMut := false, live := true, locked := false, fld := true }], next := 4 }
+    { id := 3, ty := .int, isMut := false, live := true, locked := false, fld := true },
+    { id := 4, ty := .o, isMut := false, live := true, locked := false, fld := true }], next := 5 }
   let (body, lines, g) ← genSts g0 0 size []
   let e ← intE g 1
   let body := body ++ [.ret e]
-  let src := header ++ "\nfunc f(_a []i64, _b own []i64, _w own W, _k i64) i64 {\n" ++
+  let src := header ++ "\nfunc f(_a []i64, _b own []i64, _w own W, _k i64, _o own O) i64 {\n" ++
     "\n".intercalate (lines ++ [s!"    return {showEx e}"]) ++
-    "\n}\n\nfunc main() {\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4))\n}\n"
+    "\n}\n\nfunc main() {\n    fmt.Println(f([]i64{1}, []i64{2}, W{ s: []i64{3} }, 4, S([]i64{5})))\n}\n"
   pure ({ params := params, res := .int, body := body }, src)
 
 end Honk.CoreGen
