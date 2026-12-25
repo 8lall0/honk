@@ -23,3 +23,4 @@ import HonkProof.CoreGen
 import HonkProof.CoreSound
 import HonkProof.CoreSim
 import HonkProof.CoreCount
+import HonkProof.GenBounds

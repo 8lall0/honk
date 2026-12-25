@@ -24,6 +24,9 @@
 // - a header's length stored in place (truncate) needs to be at most a
 //   length loaded from the same header.
 //
+// The arithmetic of nonneg, le and lt is proven in proof/HonkProof/
+// GenBounds.lean, a constructor per case: a case changed here changes there.
+//
 // Drops (stage 2): see drops. Borrowed results (stage 3): see borrows.
 module check
 
@@ -827,9 +830,11 @@ func (v vFn) lt(i string, b string, at i64, d i64) bool {
             n0 = c
         }
         if n0 != "" && v.le(n0, b, v.defIndex(p), d + 1) {
-            for f in v.facts(at) {
+            // where p steps, so that no turn takes it below 0
+            let di = v.defIndex(i)
+            for f in v.facts(di) {
                 let op, l, r = vIcmp(v.defOf(f.c))
-                if op == "sgt" && l == p && f.val && v.nonneg(r, at, d + 1) {
+                if op == "sgt" && l == p && f.val && v.nonneg(r, di, d + 1) {
                     return true
                 }
             }
@@ -1487,7 +1492,7 @@ func (v vFn) drops(bres map[string][]i64) []string {
         let mut k = -1
         if v.cond[b] != "" && v.tdest[b] != v.fdest[b] && loadOf.has(v.cond[b]) {
             let f, _ = loadOf.get(v.cond[b])
-            if flags.has(f) {
+            if flags.has(f) && v.current(v.cond[b], f, b) {
                 k, _ = flags.get(f)
             }
         }
@@ -1540,6 +1545,25 @@ func (v vFn) drops(bres map[string][]i64) []string {
         }
     }
     return errs
+}
+
+// current reports whether x, a load of flag f, is what f holds at block
+// b's end: loaded in b, f not stored to since. Else the branch says what
+// the flag was, not whether the value is still held.
+func (v vFn) current(x string, f string, b i64) bool {
+    let l = v.defIndex(x)
+    if l < 0 || v.ins[l].blk != b {
+        return false
+    }
+    for i in l + 1..len(v.ins) {
+        if v.ins[i].blk != b {
+            break
+        }
+        if strings.HasPrefix(v.ins[i].text, "store ") && strings.HasSuffix(v.ins[i].text, ", ptr " + f) {
+            return false
+        }
+    }
+    return true
 }
 
 // dropStep runs block b's instructions over the slots' states.
@@ -1728,11 +1752,12 @@ func (v vFn) unboxed(b string) bool {
 
 // counted reports whether pointer x (an rc or weak handle loaded from
 // memory) gets a count of its own: honk_rc_retain, honk_rc_weak_retain or
-// honk_rc_upgrade of it (a copy of the handle, weak.upgrade()).
-func (v vFn) counted(x string) bool {
+// honk_rc_upgrade of it (a copy of the handle, weak.upgrade()), on every
+// path to instruction at, where it is kept, or in at's own block.
+func (v vFn) counted(x string, at i64) bool {
     for c in []string{"@honk_rc_retain(ptr ", "@honk_rc_weak_retain(ptr ", "@honk_rc_upgrade(ptr "} {
-        for y in v.ins {
-            if strings.Contains(y.text, c + x + ")") {
+        for i in 0..len(v.ins) {
+            if strings.Contains(v.ins[i].text, c + x + ")") && (v.dominates(i, at) || v.ins[i].blk == v.ins[at].blk) {
                 return true
             }
         }
@@ -1891,7 +1916,7 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
         // any other memory but this function's own slots: a copy out of a
         // value someone else owns (a holder's borrow, a box's contents)
         let base = v.gepBase(clone(p))
-        if !strings.HasPrefix(v.defOf(base), "alloca ") && !v.unboxed(base) && !v.counted(x) {
+        if !strings.HasPrefix(v.defOf(base), "alloca ") && !v.unboxed(base) && !v.counted(x, at) {
             return "loaded through " + base + ", not a slot of this function"
         }
         return ""
@@ -1926,25 +1951,20 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
 
 // shellFree reports whether instruction i, honk_sys_free(ptr %x) of a
 // buffer loaded from a slot, frees the shell of a value moved out of it
-// (a box unboxed): the slot's flag f is cleared between the load (which
-// dominates the free) and the free, in Gen's straight-line order (a null
-// check may branch around the copy out). The move is the flag's clear.
+// (a box unboxed): the slot's flag f is cleared between the load and the
+// free on every path (a null check may branch around the copy out). The
+// move is the flag's clear.
 func (v vFn) shellFree(i i64, f string) bool {
     let t = v.ins[i].text
     if f == "" || !strings.HasPrefix(t, "call void @honk_sys_free(ptr %") {
         return false
     }
     let x = t[len("call void @honk_sys_free(ptr "):len(t) - 1]
-    let mut cleared = false
-    let mut j = i - 1
-    for j >= 0 {
-        if v.ins[j].def == x {
-            return cleared
+    let l = v.defIndex(x)
+    for j in 0..len(v.ins) {
+        if l >= 0 && v.ins[j].text == "store i1 false, ptr " + f && v.dominates(l, j) && v.dominates(j, i) {
+            return true
         }
-        if v.ins[j].text == "store i1 false, ptr " + f {
-            cleared = true
-        }
-        j--
     }
     return false
 }

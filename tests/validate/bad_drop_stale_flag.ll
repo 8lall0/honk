@@ -1,0 +1,21 @@
+; expect: a drop of a value maybe dropped
+; the flag read, then cleared by a move, and the old reading tested
+define private void @"t.d"(ptr %out) {
+start:
+  %s = alloca %str
+  %f = alloca i1
+  store i1 false, ptr %f
+  %n = call %str @honk_str_new()
+  store %str %n, ptr %s
+  store i1 true, ptr %f
+  %live = load i1, ptr %f
+  %m = load %str, ptr %s
+  store i1 false, ptr %f
+  store %str %m, ptr %out
+  br i1 %live, label %drop.1, label %end.1
+drop.1:
+  call void @honk_str_free(ptr %s)
+  br label %end.1
+end.1:
+  ret void
+}

@@ -2151,7 +2151,27 @@ value sent or spawned.
   tests `index < length` unsigned), so no accepted program was wrong, but a
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
-  bad_loop_unsigned. Next: these rules (nonneg, lt, le) stated and proven in Lean.
+  bad_loop_unsigned.
+- A6, the validator's drop rules, read (2026-12-25): three asked for
+  something somewhere in the function and not on every path. A branch on a
+  drop flag was trusted however long ago the flag was read (a move between
+  the two passed as a value still held: a double free accepted); a handle
+  was taken as counted, and a buffer as the shell of a moved value, by a
+  retain or a cleared flag on one path only. Now the flag is read in the
+  block that tests it with no store to it since (`current`), and the retain
+  and the clear are on every path (`counted`, `shellFree`). The backend
+  writes the flag's load beside its test and the others in line, so no
+  program was wrong. tests/validate/bad_drop_{stale_flag, stale_block,
+  counted_branch, shell_branch}. `unboxed` still asks for the shell's free
+  anywhere: a path without it leaks, it frees nothing twice.
+- A6, the bounds rules proven (2026-12-25): proof/HonkProof/GenBounds.lean
+  states nonneg, le and lt as rules, one per case of the Honk code, over
+  wrapping i64s, and proves that an index they accept is inside its buffer
+  (`lt_ok`); the two loop shapes are proven for every turn (`up_ok`,
+  `down_ok`). The latter asked for the guard where the counter steps, not
+  only where it is used: the validator now asks it too (bad_loop_down).
+  That the Honk code is these rules, and the facts it feeds them, are not
+  proven (limits.md).
 - A5.10, generics (done, 2026-12-25): Honk compiles a generic function once
   per type, and verify.hk writes the IR of each instance, and of the
   function over an unknown T (a value that is only moved), so an instance

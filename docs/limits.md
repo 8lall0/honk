@@ -175,7 +175,12 @@ The whole-program composition (each call running its callee) is argued in proof/
   from the same header address, any snapshot: that a call between does
   not change that header is assumed (only stores through it or calls
   given it could).
-- The rules are Honk code, not proven (a Lean port is later).
+- The arithmetic of the bounds rules is proven (GenBounds.lean); that the
+  Honk code is those rules is read, not checked, and what feeds them is
+  trusted: which branch conditions hold at a point (dominators), that two
+  loads of a length give one value (snap), the counts of buffers, the
+  parsing of the IR. The rules for drops, hand-offs and borrowed results
+  are Honk code, not proven.
 
 ## The verifier's input (verify.hk)
 
