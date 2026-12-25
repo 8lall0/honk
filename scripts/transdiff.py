@@ -74,7 +74,7 @@ def honk_fns(irpath):
         if l == 'end':
             inf = False
             continue
-        l = re.sub(r' @[0-9:]+$', '', l)
+        l = re.sub(r' (@[0-9:]+|#[0-9]+)(?= |$)', '', l)
         if l.startswith('call ') and l[5:] in names:
             l = 'call ' + names[l[5:]]
         lines.append(l)

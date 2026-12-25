@@ -1,0 +1,27 @@
+// expect: is also borrowed in the same call
+module main
+
+import "fmt"
+
+struct C {
+    s string
+    n i64
+}
+
+func more() string {
+    return fmt.Sprint(12345678901234, "abcdefghijklmnopqrstuvwxyz")
+}
+
+struct HM {
+    c &mut C
+}
+
+func rc4(y &string, h HM) {
+    h.c.s = more()
+    fmt.Println(y)
+}
+
+func main() {
+    let mut p = C{ s: more(), n: 1 }
+    rc4(p.s, HM{ c: p })
+}

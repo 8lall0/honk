@@ -1,0 +1,30 @@
+// expect: what h holds (captured by
+module main
+
+import "fmt"
+
+struct C {
+    s string
+    n i64
+}
+
+func more() string {
+    return fmt.Sprint(12345678901234, "abcdefghijklmnopqrstuvwxyz")
+}
+
+struct HM {
+    c &mut C
+}
+
+func run(f func(), y &string) {
+    f()
+    fmt.Println(y)
+}
+
+func main() {
+    let mut p = C{ s: more(), n: 1 }
+    let h = HM{ c: p }
+    run(func() {
+        h.c.s = more()
+    }, p.s)
+}

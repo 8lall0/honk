@@ -515,9 +515,9 @@ other errors is redone without speculation (`dropErrs` also forgets
 errSeen). verify.hk declares speculatively moved variables owned and
 kept borrows as borrows (specMovedSym/specBorrowSym), so the Lean
 checker judges them. Backend: a counted read argument gets a counted
-private copy when the callee could reach it (a mut argument naming its
+private copy when the callee could reach it (a mut or `&mut` argument naming its
 variable, a capture, a function argument: `callRoots`/
-`unreachedByCall`) or a later argument runs code (`impureFrom`), else
+`unreachedByCall`) or a later argument changes it (Info.KeptOperands), else
 the caller's address; receivers likewise; bulk append/copy count each
 element (`eachElem`: sources counted before the overwritten ones are
 dropped). Natives keep strings by pointer. Measured vs owned strings:
@@ -2143,6 +2143,37 @@ value sent or spawned.
   closure there changes nothing. verify.hk now completes the change list
   from the events of the closure's body (`vlitChanges`); in live code, all
   examples and the compiler, that adds nothing to own.hk's.
+- Closures' change lists checked, and borrows of copied values (done,
+  2026-12-25). honkverify trusted what the IR said a closure changes. Each
+  closure now has an id in the IR (`#n` on `fnlit`, `argclo`,
+  `capchange`), and `checkClosures` (VerifyLink.lean) checks that its list
+  holds what its body changes, that a use lends those `mut` and the rest
+  read, and that the change follows the call. `checkFn_sound` is as it
+  was. It refused four examples: own.hk missed `s += f()` in a closure,
+  which changes s through a local borrow. Following that led to four
+  holes, all giving a use after free in accepted programs:
+  - a place lent to a `&T` parameter counted as a copy when T is a copy
+    type (`both(mut s, s)` with `y &string`). It is a borrow, whatever T
+    (`TakeBorrows`, with takenPath's "inside" for a string's bytes).
+  - an argument given to a `&mut T` parameter, or a value holding a `&mut
+    T`, counted as read. The callee may change what it points at: a mut
+    borrow of the call (`changesThrough`, `mutTargets`, `otargets`), for a
+    closure's captured holders too.
+  - a counted copy struct of 32 bytes or less went by value uncounted.
+    One rule now covers arguments, receivers, variadic and interface
+    arguments (`countArg`).
+  - an operand's bits or address were kept while the rest of the
+    expression changed the original (`s + f(mut s)`, `xs[0][f(mut xs)]`).
+    own.hk holds each operand while the later ones run (`Held`). A counted
+    copy type is then read as a counted copy (Info.KeptOperands: only when
+    something does change it, in place of the syntactic `impureFrom`);
+    anything else is an error, as for arguments. The IR lends a held
+    operand in a frame of its own (`call b:hold`), so honkverify judges it
+    by the rules it has for arguments.
+  The first two were missed by honkverify too: verify.hk, which writes its
+  input, had the same rule as own.hk. Tests: examples/borrow_args,
+  examples/errors/{borrow_arg,operand_changed}_*, proof/tests/verify/
+  *_closure*.
 
 ## Local borrows
 

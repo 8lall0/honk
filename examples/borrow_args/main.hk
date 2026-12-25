@@ -1,0 +1,221 @@
+// Arguments and operands whose original the same call or expression changes.
+module main
+
+import "fmt"
+
+struct C {
+    s string
+    n i64
+}
+
+func other() string {
+    return fmt.Sprint(98765, "changed")
+}
+
+func more() string {
+    return fmt.Sprint(12345678901234, "abcdef")
+}
+
+struct HM {
+    c &mut C
+}
+
+struct D {
+    a C
+    b C
+}
+
+struct K {
+    n i64
+}
+
+interface KI {
+    hit(y C, x mut C)
+    num(y C, x mut C) i64
+}
+
+func rc1(y C, x mut C) {
+    x.s = other()
+    fmt.Println(y.s)
+}
+
+func rc2(y C, x &mut C) {
+    x.s = other()
+    fmt.Println(y.s)
+}
+
+func rc3(y C, h HM) {
+    h.c.s = other()
+    fmt.Println(y.s)
+}
+
+func (c C) meth(x mut C) {
+    x.s = other()
+    fmt.Println(c.s)
+}
+
+func (c C) meth2(x &mut C) {
+    x.s = other()
+    fmt.Println(c.s)
+}
+
+func m1(x &mut C) {
+    x.s = other()
+}
+
+func (k K) hit(y C, x mut C) {
+    x.s = other()
+    fmt.Println(y.s, k.n)
+}
+
+func (h HM) hit() {
+    h.c.s = other()
+}
+
+func bv(x mut string, y string) {
+    x = other()
+    fmt.Println(y)
+}
+
+func vs(x mut string, ys ...string) {
+    x = other()
+    for y in ys {
+        fmt.Println(y)
+    }
+}
+
+func vc(x mut C, ys ...C) {
+    x.s = other()
+    for y in ys {
+        fmt.Println(y.s)
+    }
+}
+
+func va(x mut string, ys ...any) {
+    if ys[0] is string(s) {
+        x = other()
+        fmt.Println(s)
+    }
+}
+
+func an(x mut string, y any) {
+    if y is string(s) {
+        x = other()
+        fmt.Println(s)
+    }
+}
+
+func drop(xs mut []string) i64 {
+    truncate(mut xs, 0)
+    append(mut xs, other())
+    return 1
+}
+
+func chg(x mut string) i64 {
+    x = other()
+    return 1
+}
+
+func chg0(x mut string) i64 {
+    x = other()
+    return 0
+}
+
+func rs2(y string, n i64) {
+    fmt.Println(y, n)
+}
+
+func m2(x &mut C, y &mut C) {
+    x.s = other()
+    y.s = other()
+    fmt.Println(x.s, y.s)
+}
+
+func rr(x &string, y &string) {
+    fmt.Println(x, y)
+}
+
+func (k K) num(y C, x mut C) i64 {
+    x.s = other()
+    fmt.Println(y.s, k.n)
+    return 1
+}
+
+func ik(k KI, p mut C) {
+    k.hit(p, mut p)
+}
+
+func two2(a string, n i64) {
+    fmt.Println(a, n)
+}
+
+func ik2(k KI, p mut C) {
+    two2("z", k.num(p, mut p))
+}
+
+func pop2(xs mut []i64) i64 {
+    for i in 0..100 {
+        append(mut xs, i)
+    }
+    return 1
+}
+
+func main() {
+    // copies stay what they were while the call changes the original
+    let mut s = more()
+    bv(mut s, s)
+    s = more()
+    vs(mut s, s, s)
+    s = more()
+    va(mut s, s)
+    s = more()
+    an(mut s, s)
+    s = more()
+    rs2(s, chg(mut s))
+    let mut p = C{ s: more(), n: 1 }
+    rc1(p, mut p)
+    p.s = more()
+    rc2(p, p)
+    p.s = more()
+    rc3(p, HM{ c: p })
+    p.s = more()
+    vc(mut p, p)
+    p.s = more()
+    p.meth(mut p)
+    p.s = more()
+    p.meth2(p)
+    p.s = more()
+    ik(K{ n: 1 }, mut p)
+    p.s = more()
+    ik2(K{ n: 1 }, mut p)
+    // operands too
+    s = more()
+    fmt.Println(s + str(chg(mut s)) + s)
+    s = more()
+    fmt.Println("a" + s + str(chg(mut s)))
+    s = more()
+    fmt.Println(min(s, str(chg(mut s))))
+    s = more()
+    let q = clone(s)
+    fmt.Println(s == q[0:len(q) - chg0(mut s)])
+    let mut z = ""
+    s = more()
+    append(mut z, s, str(chg(mut s)))
+    fmt.Println(z, s[chg(mut s)])
+    let mut xs = []string{more()}
+    fmt.Println(xs[0], drop(mut xs))
+    // borrows apart, one after the other, or all read
+    let mut d = D{ a: C{ s: more(), n: 1 }, b: C{ s: more(), n: 2 } }
+    m2(d.a, d.b)
+    s = more()
+    rr(s, s)
+    rr(s, s[1:3])
+    let h = HM{ c: p }
+    h.hit()
+    h.hit()
+    m1(h.c)
+    fmt.Println(h.c.s, p.s)
+    let mut ns = []i64{1, 2, 3}
+    ns[0] = ns[1] + pop2(mut ns)
+    fmt.Println(ns[0], len(ns))
+}

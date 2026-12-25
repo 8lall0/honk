@@ -1,0 +1,22 @@
+// expect: p is borrowed for the call by an earlier argument
+module main
+
+import "fmt"
+
+func more() string {
+    return fmt.Sprint(12345678901234, "abcdefghijklmnopqrstuvwxyz")
+}
+
+func two(x &string, y i64) {
+    fmt.Println(x, y)
+}
+
+func chg(x mut string) i64 {
+    x = more()
+    return 1
+}
+
+func main() {
+    let mut p = more()
+    two(p, chg(mut p))
+}

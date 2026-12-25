@@ -1,0 +1,18 @@
+// expect: cannot borrow p as read while p is also borrowed in the same call
+module main
+
+import "fmt"
+
+func more() string {
+    return fmt.Sprint(12345678901234, "abcdefghijklmnopqrstuvwxyz")
+}
+
+func bs(x mut string, y &string) {
+    x = more()
+    fmt.Println(y)
+}
+
+func main() {
+    let mut p = more()
+    bs(mut p, p)
+}

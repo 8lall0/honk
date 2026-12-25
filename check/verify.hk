@@ -1241,12 +1241,12 @@ func (c mut Checker) vread(p load.Program, e syntax.Expr) {
                 return
             }
             c.vread(p, x.X)
-            c.vread(p, x.Index)
-            c.vread(p, x.Hi)
+            c.vindexRead(p, x)
         }
-        syntax.EBinary(b) {
-            c.voperand(p, b.L)
-            c.voperand(p, b.R)
+        syntax.EBinary(_) {
+            for _ in 0..c.vplus(p, e, false) {
+                c.vclose()
+            }
         }
         syntax.EUnary(u) {
             c.voperand(p, u.X)
@@ -1319,12 +1319,69 @@ func (c mut Checker) vindexes(p load.Program, e syntax.Expr) {
         }
         syntax.EIndex(x) {
             c.vindexes(p, x.X)
-            c.vread(p, x.Index)
-            c.vread(p, x.Hi)
+            c.vindexRead(p, x)
         }
         else {
         }
     }
+}
+
+// vindexRead: the indexes of x, whose base's address (or header, or
+// string) is known before they run (own.hk oindexRead).
+func (c mut Checker) vindexRead(p load.Program, x syntax.IndexExpr) {
+    let mut held = false
+    if !c.pureExpr(x.Index) || !c.pureExpr(x.Hi) {
+        held = c.vlend(x.X, x.Slice || c.ts.u(c.ts.strRead(c.typeOf(x.X))) == TString)
+    }
+    c.vread(p, x.Index)
+    c.vread(p, x.Hi)
+    if held {
+        c.vclose()
+    }
+}
+
+// vlend opens a frame, as a call's, in which e, just read, is lent while
+// the code that runs before its last use is written: a change of it there
+// is refused, as for a call's argument. Not for one read as a counted copy
+// (Info.KeptOperands) nor for a variable read again by its address. loaded:
+// its value was read, not only its address.
+func (c mut Checker) vlend(e syntax.Expr, loaded bool) bool {
+    let pl = c.placeOf(e)
+    if !pl.isPlace || pl.root < 0 || pl.constant || c.info.KeptOperands.has(exprId(e)) {
+        return false
+    }
+    let mut path = clone(pl.path)
+    if loaded {
+        append(mut path, inside)
+    } else if stablePath(path) {
+        return false
+    }
+    let pos = vpos(exprPos(e))
+    c.vopen("call b:hold " + pos)
+    if c.vlocalHolder(pl.root) {
+        let cs, _ = c.vcands.getClone(pl.root)
+        for cd in cs {
+            c.vemit(fmt.Sprintf("arg read %v %v 0 - %v", cd.root, vpath(cd.path), pos))
+        }
+    }
+    c.vemit(fmt.Sprintf("arg read %v %v 0 - %v", c.vsym(pl.root), vpath(path), pos))
+    return true
+}
+
+// vplus writes the operands of e in order, each held while the later ones
+// run (own.hk oplus); it returns how many frames it left open.
+func (c mut Checker) vplus(p load.Program, e syntax.Expr, later bool) i64 {
+    if e is syntax.EBinary(b) {
+        let after = later && b.Op == "+"
+        let n = c.vplus(p, b.L, after || !c.pureExpr(b.R))
+        return n + c.vplus(p, b.R, after)
+    }
+    c.voperand(p, e)
+    let t = c.ts.strRead(c.typeOf(e))
+    if later && (!c.isCopy(t) || c.countedCopy(t)) && c.vlend(e, c.isCopy(t)) {
+        return 1
+    }
+    return 0
 }
 
 // vfuncLit: an own closure moves its tracked captures in; then the body
@@ -1352,7 +1409,11 @@ func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
     append(mut c.vlitBodies, clone(fl.Body))
     append(mut c.vlitIds, fl.Id)
     let head = len(c.vlines)
-    c.vopen("fnlit" + list)
+    let mut kind = ""
+    if c.ownLit(fl) {
+        kind = " #own" // it holds its captures itself: nothing is lent to the call it goes to
+    }
+    c.vopen(fmt.Sprintf("fnlit #%v%v%v", fl.Id, kind, list))
     for s in fl.Body.Stmts {
         c.vstmt(p, s)
     }
@@ -1459,6 +1520,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
     c.vopen(fmt.Sprintf("call %v %v", callee, vpos(call.Pos)))
     let builtin0 = c.vInBuiltin
     let callee0 = c.vCallee
+    let srcs = c.srcArgs(call, ci)
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
         c.vcloneFunc(call.Args[0].X)
     }
@@ -1474,13 +1536,13 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
             if ci.Kind == CallMapMethod && os.Getenv("HONK_VERIFY_MUTATE") == "maprecv" {
                 mode = syntax.ModeRead // debug: a changed map said to be only read (verify.sh)
             }
-            c.varg(p, sel.X, mode, "r")
+            c.varg(p, sel.X, mode, "r", ci.Recv.T, isSrcArg(srcs, sel.X))
         }
     } else if ci.Kind == CallValue {
         if c.isBorrowClosure(call.Fun) {
             // a &func: calling it reads what it borrows, for the whole call
             // (own.hk oborrowClosureArg), against the other arguments
-            c.varg(p, call.Fun, syntax.ModeRead, "f")
+            c.varg(p, call.Fun, syntax.ModeRead, "f", -1, false)
         } else {
             c.vread(p, call.Fun)
         }
@@ -1500,7 +1562,11 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
             c.vCallee = ci.Func
         }
         c.vconvArg(call, ci, i, mode)
-        c.varg(p, call.Args[i].X, mode, fmt.Sprintf("%v", i))
+        let mut want = -1
+        if i < len(ci.Params) && ci.Kind != CallBuiltin {
+            want = ci.Params[i].T
+        }
+        c.varg(p, call.Args[i].X, mode, fmt.Sprintf("%v", i), want, isSrcArg(srcs, call.Args[i].X))
         c.vConv = ""
     }
     c.vcallSrcs(call, ci)
@@ -1565,7 +1631,7 @@ func (c mut Checker) vconvHeld(fid i64) {
     }
 }
 
-func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string) {
+func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, want i64, src bool) {
     let mut idx = clone(idx0)
     if c.vConv != "" {
         idx = clone(c.vConv)
@@ -1593,8 +1659,14 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string) 
             }
         }
         c.vmove(p, x)
+        if want >= 0 && c.changesThrough(x, want) {
+            let _ = c.vtargets(x, pl.root, idx)
+        }
         return
     }
+    let taken = c.info.TakeBorrows.has(exprId(x))
+    let bmut = want >= 0 && c.changesThrough(x, want)
+    let direct = bmut && taken
     if mode == syntax.ModeRead && x is syntax.ECall(xc) {
         c.vargCall = xc.Id // a borrowing call of several sources, read: its sources are read
     }
@@ -1614,27 +1686,30 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string) 
                     if c.vConv != "" {
                         view = "view"
                     }
-                    c.vemit(fmt.Sprintf("arg read %v %v %v %v %v", c.vsym(spl.root), vpath(spl.path + sa.Path), idx, view, vpos(pos)))
+                    c.vemit(fmt.Sprintf("arg %v %v %v %v %v %v", vword(direct), c.vsym(spl.root), vpath(spl.path + sa.Path), idx, view, vpos(pos)))
                 }
             }
         }
         return
     }
+    if bmut && !direct && mode == syntax.ModeRead && c.vtargets(x, pl.root, idx) {
+        return // lent as what lies behind it
+    }
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
-    if mode == syntax.ModeRead && known && c.isCopy(t) {
+    if mode == syntax.ModeRead && known && c.isCopy(t) && !taken && !direct && !src {
         return // a copy passed to read is a copy, not a borrow
     }
-    let mut word = "read"
-    if mode == syntax.ModeMut {
-        word = "mut"
-    }
+    let word = vword(mode == syntax.ModeMut || direct)
     let mut view = "-"
     if pl.view || c.vConv != "" {
         view = "view"
     }
     let mut path = clone(pl.path)
+    if taken {
+        path = c.takenPath(x, pl)
+    }
     let deref = c.info.DerefArgs.has(exprId(x)) && known && c.ts.kind(t) == KBorrow
     if deref {
         path = path + ".&" // a &T passed where a T is: what it points at
@@ -1674,6 +1749,35 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string) 
     }
 }
 
+func vword(isMut bool) string {
+    if isMut {
+        return "mut"
+    }
+    return "read"
+}
+
+// vtargets writes what the &mut borrows argument x holds point at, each a
+// mut borrow of the call; it reports whether one lies behind x itself (a
+// parameter, whose root is self).
+func (c mut Checker) vtargets(x syntax.Expr, self i64, idx string) bool {
+    let mut behind = false
+    if self >= 0 && c.vlocalHolder(self) {
+        let cs, _ = c.vcands.getClone(self)
+        for cd in cs {
+            c.vemit(fmt.Sprintf("arg mut %v %v %v - %v", cd.root, vpath(cd.path), idx, vpos(exprPos(x))))
+        }
+        return false
+    }
+    let pl = c.placeOf(x)
+    for l in c.argTargets(x, pl) {
+        if l.root >= 0 {
+            behind = behind || l.root == self
+            c.vemit(fmt.Sprintf("arg mut %v %v %v - %v", c.vsym(l.root), vpath(l.path), idx, vpos(exprPos(x))))
+        }
+    }
+    return behind
+}
+
 // vclosureLit: the literal of a closure that borrows (a literal, or a
 // let-bound one), or -1.
 func (c Checker) vclosureLit(e syntax.Expr) i64 {
@@ -1705,7 +1809,7 @@ func (c mut Checker) vclosureArg(x syntax.Expr, pos syntax.Pos) {
         return
     }
     let mut changed, _ = c.info.MutCaptures.getClone(lit)
-    c.vopen("argclo " + vpos(pos))
+    c.vopen(fmt.Sprintf("argclo #%v %v", lit, vpos(pos)))
     for s in c.closureCaps(lit) {
         let mut isMut = false
         for k in changed {
@@ -1731,7 +1835,12 @@ func (c mut Checker) vclosureArg(x syntax.Expr, pos syntax.Pos) {
             // what a captured holder holds is read whenever the closure runs
             let cs, _ = c.vcands.getClone(s)
             for cd in cs {
-                c.vemit(fmt.Sprintf("arg read %v %v c - %v", cd.root, vpath(cd.path), vpos(pos)))
+                c.vemit(fmt.Sprintf("arg %v %v %v c - %v", vword(slices.Contains(changed, s) && c.ts.holdsMutBorrow(c.syms[s].Type)), cd.root, vpath(cd.path), vpos(pos)))
+            }
+        } else if slices.Contains(changed, s) && c.ts.holdsMutBorrow(c.syms[s].Type) {
+            let targets, _ = c.mutTargets(s, "", c.syms[s].Type)
+            for l in targets {
+                c.vemit(fmt.Sprintf("arg mut %v %v c - %v", c.vsym(l.root), vpath(l.path), vpos(pos)))
             }
         }
     }
@@ -1768,7 +1877,7 @@ func (c mut Checker) vclosureCall(e syntax.Expr, pos syntax.Pos) {
         append(mut list, " " + c.vsym(s))
     }
     if list != "" {
-        c.vemit("capchange " + self + list + " " + vpos(pos))
+        c.vemit(fmt.Sprintf("capchange %v%v #%v %v", self, list, lit, vpos(pos)))
     }
 }
 
@@ -1778,10 +1887,16 @@ func (c mut Checker) vclosureCall(e syntax.Expr, pos syntax.Pos) {
 func (c mut Checker) vlitChanges(lit i64, caps []i64, head i64) {
     let mut changed, _ = c.info.MutCaptures.getClone(lit)
     let had = len(changed)
+    let mut borrowers []string // s += f() changes a local borrow of s:
+    let mut lenders []string   // the k-th borrower's variable
     for i in head + 1..len(c.vlines) {
         let ts = strings.Split(c.vlines[i], " ")
         let mut syms []string
         match ts[0] {
+            "borrow" {
+                append(mut borrowers, clone(ts[1]))
+                append(mut lenders, clone(ts[2]))
+            }
             "assign", "change" {
                 append(mut syms, clone(ts[1]))
             }
@@ -1801,6 +1916,13 @@ func (c mut Checker) vlitChanges(lit i64, caps []i64, head i64) {
                 }
             }
             else {
+            }
+        }
+        for let mut j = 0; j < len(syms); j++ {
+            for k in 0..len(borrowers) {
+                if borrowers[k] == syms[j] && !slices.Contains(syms, lenders[k]) {
+                    append(mut syms, clone(lenders[k]))
+                }
             }
         }
         for s in caps {

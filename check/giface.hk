@@ -224,6 +224,7 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
     if ci.Variadic && !ci.Spread {
         nfixed = ci.VarStart
     }
+    let savedKnown = g.rootsKnown
     for i in 0..nfixed {
         if g.dynSrc(sig, i + 1) {
             // a borrowed result may point into it: the original, by address
@@ -231,8 +232,10 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             append(mut args, "ptr " + a)
             continue
         }
+        g.rootsKnown = false // not the enclosing call's roots
         append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
     }
+    g.rootsKnown = savedKnown
     let mut borrowed = ""
     if ci.Variadic && !ci.Spread {
         let a, b = g.varArgs(p, call, ci, call.Pos)

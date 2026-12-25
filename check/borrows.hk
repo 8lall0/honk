@@ -8,6 +8,7 @@
 module check
 
 import "fmt"
+import "slices"
 import "load"
 import "strings"
 import "syntax"
@@ -556,7 +557,7 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
             let copied = c.ts.kind(mt) == KMap && len(ci.Results) > 0 && ci.Results[0] == c.ts.list[mt].Val && c.ts.kind(ci.Results[0]) == KBorrow
             if c.ts.hasBorrow(ci.Results) && !copied {
                 append(mut out, SrcArg{ X: sel.X, Path: "[*]" })
-            } else if copied || c.ts.holdsBorrow(c.typeOf(sel.X)) && c.ts.holdsBorrow(ci.Results[0]) {
+            } else if copied || len(ci.Results) > 0 && c.ts.holdsBorrow(c.typeOf(sel.X)) && c.ts.holdsBorrow(ci.Results[0]) {
                 append(mut out, SrcArg{ X: sel.X, Path: ".&" })
             }
         }
@@ -1444,6 +1445,77 @@ func insidePath(pl PlaceInfo) string {
         return pl.path + inside
     }
     return clone(pl.path)
+}
+
+// changesThrough: a call given x for a parameter of type want can change
+// what x points at: want holds a &mut T, or is an interface and x's type
+// holds one.
+func (c Checker) changesThrough(x syntax.Expr, want i64) bool {
+    return c.ts.holdsMutBorrow(want) || c.ts.isIface(want) && c.ts.holdsMutBorrow(c.typeOf(x))
+}
+
+// mutPaths appends the paths, from a value of type t at path, of what each
+// &mut T in it points at; false for a type that contains itself on the way
+// (its list has no end).
+func (ts Types) mutPaths(t i64, path string, busy mut []i64, out mut []string) bool {
+    if t < 0 || !ts.holdsMutBorrow(t) {
+        return true
+    }
+    if slices.Contains(busy, t) {
+        return false
+    }
+    append(mut busy, t)
+    let mut ok = true
+    let k = ts.list[t].Kind
+    if k == KBorrow {
+        append(mut out, path + ".&")
+    } else if k == KSlice || k == KArray {
+        ok = ts.mutPaths(ts.list[t].Elem, path + "[*]", mut busy, mut out)
+    } else if k == KPointer {
+        ok = ts.mutPaths(ts.list[t].Elem, path + ".*", mut busy, mut out)
+    } else if k == KMap {
+        ok = ts.mutPaths(ts.list[t].Elem, path + "[*]", mut busy, mut out) && ts.mutPaths(ts.list[t].Val, path + "[*]", mut busy, mut out)
+    } else if k == KNamed {
+        let n = ts.list[t].Named
+        for i in 0..len(ts.named[n].Fields) {
+            ok = ts.mutPaths(ts.named[n].Fields[i], path + "." + ts.named[n].FieldNames[i], mut busy, mut out) && ok
+        }
+        for v in 0..len(ts.named[n].VFields) {
+            for i in 0..len(ts.named[n].VFields[v]) {
+                ok = ts.mutPaths(ts.named[n].VFields[v][i], fmt.Sprintf("%v.%v.%v", path, ts.named[n].VariantNames[v], i), mut busy, mut out) && ok
+            }
+        }
+    }
+    truncate(mut busy, len(busy) - 1)
+    return ok
+}
+
+// mutTargets is what the &mut borrows held by the place path of sym (of
+// type t) point at, resolved: for a parameter, places behind sym itself.
+func (c Checker) mutTargets(sym i64, path string, t i64) ([]OLock, bool) {
+    let mut out []OLock
+    let mut ch []i64
+    let at = c.resolveAll(sym, path + ".&", mut ch)
+    for l in at {
+        if l.root != sym {
+            append(mut out, l)
+        }
+    }
+    let mut busy []i64
+    let mut ps []string
+    let mut ok = true
+    if len(out) < len(at) {
+        ok = c.ts.mutPaths(t, path, mut busy, mut ps)
+        for q in ps {
+            append(mut out, OLock{ sym: -1, root: sym, path: q })
+        }
+    }
+    return out, ok
+}
+
+// callsBack: a parameter of type t is a function the callee may run.
+func (c Checker) callsBack(t i64) bool {
+    return c.ts.kind(t) == KFunc || c.ts.kind(t) == KBorrow && c.ts.kind(c.ts.elem(t)) == KFunc
 }
 
 // isParamOf reports whether sym is a parameter of the function being checked.

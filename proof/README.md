@@ -265,6 +265,10 @@ CI's linux job runs 1000 of each.
 callees; honkverify now checks those assumptions against the callees
 (`checkLinks`), so composing the per-function theorems needs no trust in
 the IR writer's view of who is called and how:
+Closures are linked the same way (`checkClosures`, not proven): the
+change list on a `fnlit` line must hold what its body's events change,
+and each use of the closure (`argclo`, `capchange`, tied by `#id`) must
+lend and change what the list says.
 
 - **Write sets.** A call's `argw ... idx ws` (the paths the callee may
   change) must subsume the callee's write set for that parameter (its

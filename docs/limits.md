@@ -201,10 +201,15 @@ The whole-program composition (each call running its callee) is argued in proof/
   is a literal passed to a function that runs it once (`ap`), its body one
   expression that reads its captures and grows them: it moves nothing and
   calls no function of the program.
-- honkverify trusts a closure's change list (`fnlit caps | changed`, `cap
-  mut`, `capchange`): IR whose closure changes a capture that the list
-  leaves out is accepted. verify.hk fills it from two sources (own.hk's
-  walk and the body's own events); a check in Lean is to come.
+- checkClosures (VerifyLink.lean) is not proven: it compares the lists of
+  a closure's lines with its body's events. That an own closure's captures
+  are moved in (`capmove`) is taken from verify.hk's word (`#own`).
+- That the backend reads an operand or argument as a counted copy when a
+  later one changes it (Info.KeptOperands) is own.hk's word: the IR lends
+  the operands it does not say this of (`call b:hold`), so honkverify finds
+  a missing one there, but not for a call's copied arguments.
+- A parameter whose type holds a `&mut T` and contains itself (a list of
+  `&mut`) cannot be passed on: what lies behind it has no finite list.
 - The core fragment's semantics grows a slice in place: a change never
   moves its buffer, so `translate_sound` says nothing of a borrow into a
   buffer that a later append moves (Core has no borrow of an element yet;

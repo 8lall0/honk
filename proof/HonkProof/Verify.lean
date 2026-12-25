@@ -175,7 +175,9 @@ def posOf (ts : List String) : String :=
   | some p => (p.drop 1).toString
   | none => "?"
 
-def noPos (ts : List String) : List String := ts.filter (!·.startsWith "@")
+/-- a line without its position (`@..`) and its closure's id (`#..`, for
+checkClosures, VerifyLink.lean) -/
+def noPos (ts : List String) : List String := ts.filter fun t => !t.startsWith "@" && !t.startsWith "#"
 
 /-- argclo's block: its `cap` lines -/
 def parseCaps (ls : List (List String)) : Except String (List (Bool × Sym) × List (List String)) :=

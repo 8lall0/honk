@@ -1,0 +1,24 @@
+// expect: cannot borrow p as mut while p is also borrowed
+module main
+
+import "fmt"
+
+struct C {
+    s string
+    n i64
+}
+
+func more() string {
+    return fmt.Sprint(12345678901234, "abcdefghijklmnopqrstuvwxyz")
+}
+
+func m2(x &mut C, y &mut C) {
+    x.s = more()
+    y.s = more()
+    fmt.Println(x.s, y.s)
+}
+
+func main() {
+    let mut p = C{ s: more(), n: 1 }
+    m2(p, p)
+}

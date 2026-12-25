@@ -275,4 +275,127 @@ def checkLinks (ls : List (List String)) (fns : List Fn) (facts : Facts) : List 
       else linkTo fns facts st st.callee
     (errs ++ locksMatch st).map (st.caller, ·)
 
+/-! ## Closures: what a use lends covers what the body changes -/
+
+/-- a function literal of the function being read -/
+structure Lit where
+  id : String
+  caps : List String
+  /-- the captures it says it changes -/
+  muts : List String
+
+/-- an open block: what opened it, and for a call the closures lent to it -/
+structure CloFrame where
+  what : String := ""
+  id : String := ""
+  /-- an argclo's captures -/
+  caps : List (String × String) := []
+  /-- a call's closures, by id -/
+  lent : List String := []
+  /-- the borrowing literals among a call's arguments still not lent to it -/
+  loose : List String := []
+
+structure CloSt where
+  header : String := ""
+  lits : List Lit := []
+  stack : List CloFrame := []
+  /-- what the next `{` opens -/
+  next : CloFrame := {}
+  /-- borrows bound in the function: the variable, what it borrows -/
+  alias : List (String × String) := []
+  /-- closures just lent to a call that has closed: each still owes its `capchange` -/
+  owed : List String := []
+  errs : List (String × String) := []
+
+def CloSt.err (st : CloSt) (l : List String) (e : String) : CloSt :=
+  { st with errs := (st.header, s!"{posOf l}: {e}") :: st.errs }
+
+/-- s and what it borrows, through the borrows bound so far -/
+def aliases (al : List (String × String)) : Nat → String → List String
+  | 0, s => [s]
+  | n + 1, s => s :: (al.filter (·.1 == s)).flatMap fun (_, r) => aliases al n r
+
+/-- the symbols a line changes -/
+def changedSyms : List String → List String
+  | "assign" :: s :: _ | "change" :: s :: _ | "arg" :: "mut" :: s :: _ | "cap" :: "mut" :: s :: _ => [s]
+  | "argw" :: s :: _ :: _ :: _ :: _ :: _ => [s]
+  | "capchange" :: _ :: ss => ss
+  | _ => []
+
+def cloId (l : List String) : String := (l.find? (·.startsWith "#")).getD ""
+
+/-- one line of the check -/
+def cloLine (st : CloSt) (l0 : List String) : CloSt := Id.run do
+  let l := noPos l0
+  let mut st := st
+  -- a closed call's closures: their changes come right after it
+  if !st.owed.isEmpty then
+    match l with
+    | "capchange" :: _ :: ss =>
+      let id := cloId l0
+      let muts := ((st.lits.find? (·.id == id)).map (·.muts)).getD []
+      if !st.owed.contains id then st := st.err l0 "a change of a closure the call was not lent"
+      else if !muts.all ss.contains then st := st.err l0 "a closure's call leaves out a capture it changes"
+      st := { st with owed := st.owed.erase id }
+      if st.owed.isEmpty then return st
+    | _ =>
+      st := { (st.err l0 "a closure that changes its captures was lent, and the change is not written") with owed := [] }
+  -- the literals around the line name what it changes
+  for s in changedSyms l do
+    for a in aliases st.alias 8 s do
+      for fr in st.stack do
+        if fr.what == "fnlit" then
+          if let some lit := st.lits.find? (·.id == fr.id) then
+            if lit.caps.contains a && !lit.muts.contains a then
+              st := st.err l0 s!"a closure changes its capture {a} and does not say so"
+  match l with
+  | "fn" :: _ :: h => return { header := " ".intercalate h, errs := st.errs }
+  | ["borrow", b, s, _] => return { st with alias := (b, s) :: st.alias }
+  | "fnlit" :: ws =>
+    let id := cloId l0
+    if id == "" then st := st.err l0 "a closure without an id"
+    let lit : Lit := { id, caps := ws.takeWhile (· != "|"), muts := (ws.dropWhile (· != "|")).drop 1 }
+    let stack := match st.stack with
+      | fr :: rest => (if fr.what == "call" && !lit.caps.isEmpty && !l0.contains "#own" then { fr with loose := id :: fr.loose } else fr) :: rest
+      | [] => []
+    return { st with lits := lit :: st.lits, next := { what := "fnlit", id }, stack }
+  | ["argclo"] => return { st with next := { what := "argclo", id := cloId l0 } }
+  | ["cap", m, s] => return { st with stack := match st.stack with
+      | fr :: rest => { fr with caps := (m, s) :: fr.caps } :: rest
+      | [] => [] }
+  | ["call", _] => return { st with next := { what := "call" } }
+  | ["{"] => return { st with stack := st.next :: st.stack, next := {} }
+  | ["}"] =>
+    match st.stack with
+    | [] => return st
+    | fr :: rest =>
+      st := { st with stack := rest }
+      if fr.what == "argclo" then
+        match st.lits.find? (·.id == fr.id) with
+        | none => st := st.err l0 "a use of a closure the function does not have"
+        | some lit =>
+          for s in lit.muts do
+            if !fr.caps.contains ("mut", s) then
+              st := st.err l0 s!"a closure that changes {s} is lent it to read, or not at all"
+          for s in lit.caps do
+            if s.endsWith "o" && !fr.caps.any (·.2 == s) then
+              st := st.err l0 s!"a closure is not lent its capture {s}"
+          st := { st with stack := match st.stack with
+            | c :: r => { c with loose := c.loose.erase fr.id, lent := if lit.muts.isEmpty then c.lent else fr.id :: c.lent } :: r
+            | [] => [] }
+      if fr.what == "call" then
+        if !fr.loose.isEmpty then
+          st := st.err l0 "a closure is passed to a call and its captures are not lent"
+        st := { st with owed := fr.lent }
+      return st
+  | _ => return st
+
+/-- every closure's change list holds what its body changes, every use of
+it lends those `mut`, and the change follows the call: the writer's lists
+are checked against the events they stand for (the machine judges the
+`cap`, `capchange` and body lines; that they speak of one closure is said
+here, as checkLinks does for functions) -/
+def checkClosures (ls : List (List String)) : List (String × String) :=
+  (ls.foldl cloLine {}).errs.reverse
+
 end Honk.Verify

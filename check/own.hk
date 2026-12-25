@@ -861,12 +861,12 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
                 return
             }
             c.oread(p, x.X, mut st)
-            c.oread(p, x.Index, mut st)
-            c.oread(p, x.Hi, mut st)
+            c.oindexRead(p, x, mut st)
         }
-        syntax.EBinary(b) {
-            c.oread(p, b.L, mut st)
-            c.oread(p, b.R, mut st)
+        syntax.EBinary(_) {
+            let mut h Held
+            c.oplus(p, e, false, mut h, mut st)
+            c.oheldEnd(h, mut st)
         }
         syntax.EUnary(u) {
             c.oread(p, u.X, mut st)
@@ -944,6 +944,9 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
         let mut ch []i64
         for l in c.resolveAll(h, ".&", mut ch) {
             for m in muts0 {
+                if m == h {
+                    continue // changed through h itself: h still points there
+                }
                 let mut ch2 []i64
                 let mr, mp = c.resolve(m, "", mut ch2)
                 if l.root == mr && pathsOverlap(l.path, mp) {
@@ -1028,6 +1031,18 @@ func (c mut Checker) closureChanges(lit i64, pos syntax.Pos, except i64, st mut 
         c.ochangeSym(changed[i], pos, except, mut st)
         // a closure being walked that calls this one changes them too
         c.noteMutVia(changed[i], except)
+        if changed[i] >= 0 && c.ts.holdsMutBorrow(c.syms[changed[i]].Type) {
+            // a holder of &mut borrows: what they point at may have changed
+            let mut ch []i64
+            let _ = c.resolveAll(changed[i], ".&", mut ch)
+            let targets, _ = c.mutTargets(changed[i], "", c.syms[changed[i]].Type)
+            for l in targets {
+                c.wNote(l.root, l.path)
+                c.inPlace = true
+                c.ochangeAt(l.root, l.path, ch, pos, mut st)
+                c.inPlace = false
+            }
+        }
     }
 }
 
@@ -1166,6 +1181,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     let mut ci, _ = c.info.Calls.getClone(call.Id)
     let mut borrows []BRec
     let mut temps []i64
+    let mut held Held
     let errs0 = len(c.errs)
     if c.info.SlotCalls.has(call.Id) {
         // the not-found slot is zeroed again for each call
@@ -1193,6 +1209,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         }
     }
     append(mut c.callReads, reads)
+    let srcs = c.srcArgs(call, ci)
     let builtin0 = c.oBuiltin
     c.oBuiltin = ci.Kind == CallBuiltin
     let name = closureName(call.Fun)
@@ -1207,7 +1224,10 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
             if ci.Kind == CallMethod {
                 rcallee = ci.Func
             }
-            c.oarg(p, sel.X, ci.Recv.Mode, mut borrows, mut st, name, rcallee, -1)
+            c.oarg(p, sel.X, ci.Recv.Mode, mut borrows, mut st, name, rcallee, -1, ci.Recv.T, isSrcArg(srcs, sel.X))
+            if ci.Recv.Mode == syntax.ModeRead && c.readsBits(sel.X, false) {
+                c.oholdArg(sel.X, call.Args, mut held, mut st)
+            }
         }
     } else if ci.Kind == CallValue {
         c.oread(p, call.Fun, mut st)
@@ -1227,11 +1247,18 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         if (ci.Kind == CallFunc || ci.Kind == CallMethod) && !ci.Variadic {
             callee = ci.Func
         }
+        let mut want = -1
+        if i < len(ci.Params) && ci.Kind != CallBuiltin {
+            want = ci.Params[i].T
+        }
         c.oBuiltin = ci.Kind == CallBuiltin
         c.kNote(p, call, ci, i, mode)
         c.kJudge(p, call, ci, i, mode)
-        c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name, callee, i)
+        c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name, callee, i, want, isSrcArg(srcs, call.Args[i].X))
         c.otempLocks(borrows, mut temps, mut st)
+        if mode == syntax.ModeRead && c.readsBits(call.Args[i].X, ci.Kind == CallBuiltin) {
+            c.oholdArg(call.Args[i].X, call.Args[i + 1:], mut held, mut st)
+        }
     }
     c.oBuiltin = builtin0
     if ci.Kind == CallBuiltin && (ci.Name == "append" || ci.Name == "copy") && len(call.Args) >= 2 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
@@ -1260,19 +1287,9 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
             let at, _ = st.at.get(temps[k])
             c.errorf(at, fmt.Sprintf("%v: %v is borrowed for the call by an earlier argument, and this argument changes it; compute it first (let v = ...)", name, borrows[k].desc))
         }
-        let _, _ = st.st.del(temps[k])
-        let _, _ = st.at.del(temps[k])
-        let _, _ = c.lockWhy.del(temps[k])
     }
-    if len(temps) > 0 {
-        let mut kept []OLock
-        for l in c.ownLocks {
-            if l.sym > temps[0] || l.sym < temps[len(temps) - 1] { // nested calls removed theirs
-                append(mut kept, clone(l))
-            }
-        }
-        c.ownLocks = kept
-    }
+    c.odropTemps(temps, mut st)
+    c.oheldEnd(held, mut st)
     // calling a closure that changes its captures changes them; so does
     // passing one to a function, which may call it
     if ci.Kind == CallValue {
@@ -1287,7 +1304,11 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
 // oarg walks argument x of mode for parameter idx (-1: the receiver) of
 // function callee (-1: unknown: a value, an interface, a built-in): a mut
 // argument changes only what callee's summary says it may (writes.hk).
-func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut []BRec, st mut OState, fname string, callee i64, idx i64) {
+// want is the parameter's type (-1: a built-in's): given a &mut T, or a
+// value holding one, the callee may change what it points at (borrows.hk
+// changesThrough). src: the call's borrowed result may point into x, which
+// is then passed by address even when its type is copied.
+func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut []BRec, st mut OState, fname string, callee i64, idx i64, want i64, src bool) {
     let mut pl = c.placeOf(x)
     let known = c.info.Types.has(exprId(x))
     let t = c.typeOf(x)
@@ -1296,6 +1317,12 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     if thru {
         append(mut pl.path, ".&")
     }
+    let taken = c.info.TakeBorrows.has(exprId(x))
+    if taken {
+        pl.path = c.takenPath(x, pl)
+    }
+    let bmut = want >= 0 && c.changesThrough(x, want)
+    let direct = bmut && taken // x itself is what the callee may change
     // the storage x names: through borrows to what they borrow (a borrow
     // of xs[0] and xs itself overlap)
     let mut chain []i64
@@ -1313,7 +1340,12 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
                 }
             }
         }
+        let mut targets []OLock
+        if bmut {
+            targets = c.argTargets(x, pl)
+        }
         c.omove(p, x, mut st)
+        c.otargets(x, targets, pl, mut borrows, mut st, fname)
         return
     }
     c.oread(p, x, mut st)
@@ -1329,18 +1361,28 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
             if !spl.isPlace || spl.root < 0 || spl.constant {
                 continue // a temporary: it lives to the end of the statement
             }
-            if mode == syntax.ModeMut {
+            if mode == syntax.ModeMut || direct {
                 c.ochangeSub(sa.X, sa.Path, exprPos(x), mut st)
             }
             let mut ch []i64
             let ls = c.resolveAll(spl.root, spl.path + sa.Path, mut ch)
             for l in ls {
-                c.oborrowArg(BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut, desc: exprString(x), var: spl.root, own_: spl.path + sa.Path }, exprPos(x), mut borrows, fname)
+                c.oborrowArg(BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut || direct, desc: exprString(x), var: spl.root, own_: spl.path + sa.Path }, exprPos(x), mut borrows, fname)
             }
         }
         return
     }
-    if known && c.ts.holdsBorrow(t) && !c.info.DerefArgs.has(exprId(x)) {
+    if bmut && !direct && mode == syntax.ModeRead {
+        // a value holding a &mut T, read: the callee may change what it
+        // points at (behind x itself, for a parameter)
+        let targets = c.argTargets(x, pl)
+        c.otargets(x, targets, pl, mut borrows, mut st, fname)
+        for l in targets {
+            if l.root == pl.root {
+                return
+            }
+        }
+    } else if known && c.ts.holdsBorrow(t) && !direct && !c.info.DerefArgs.has(exprId(x)) {
         // a holder of borrow values: the call reads (or changes) what it points to
         // (checked against the other arguments, not against each other:
         // one argument's elements may borrow the same place)
@@ -1377,16 +1419,21 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
-    if mode == syntax.ModeRead && known && c.isCopy(t) && !thru {
+    if mode == syntax.ModeRead && known && c.isCopy(t) && !thru && !taken && !direct && !src {
         return // a copy-type value passed in read mode is a copy, not a borrow
     }
-    let isMut = mode == syntax.ModeMut
+    let isMut = mode == syntax.ModeMut || direct
     let mut pre = ""
     if thru {
         pre = ".&"
+    } else if taken && c.info.BoxBorrows.has(exprId(x)) {
+        pre = ".*"
     }
     if isMut {
-        let known, paths = c.wSummary(callee, idx)
+        let mut known, paths = c.wSummary(callee, idx)
+        if direct {
+            known = false // write sets are of mut parameters
+        }
         c.inPlace = true // a mut argument is changed where it is
         if known {
             for sub in paths {
@@ -1398,6 +1445,58 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         c.inPlace = false
     }
     c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: pl.path }, exprPos(x), mut borrows, fname)
+}
+
+// isSrcArg reports whether x is one of the sources srcs of a call's result.
+func isSrcArg(srcs []SrcArg, x syntax.Expr) bool {
+    for s in srcs {
+        if exprId(s.X) == exprId(x) {
+            return true
+        }
+    }
+    return false
+}
+
+// argTargets is what the &mut borrows argument x (at pl) holds point at.
+func (c mut Checker) argTargets(x syntax.Expr, pl PlaceInfo) []OLock {
+    if !pl.isPlace || pl.root < 0 || c.lockOf(pl.root) >= 0 {
+        return c.origins(x)
+    }
+    let out, ok = c.mutTargets(pl.root, insidePath(pl), c.typeOf(x))
+    if !ok {
+        c.errorf(exprPos(x), fmt.Sprintf("%v (%v) holds &mut borrows in a type that contains itself: what this call may change through it cannot be told", exprString(x), c.ts.str(c.typeOf(x))))
+    }
+    return out
+}
+
+// otargets: argument x lends the call what its &mut borrows point at
+// (targets): each a mut borrow of the call, against the earlier ones, and
+// changed in place.
+func (c mut Checker) otargets(x syntax.Expr, targets []OLock, pl PlaceInfo, borrows mut []BRec, st mut OState, fname string) {
+    let mut prior = clone(borrows) // not against each other: they may be one place
+    let mut chain []i64
+    if pl.isPlace && pl.root >= 0 {
+        let _ = c.resolveAll(pl.root, pl.path, mut chain) // x stays usable
+        c.noteMutCapture(pl.root)
+        for s in chain {
+            c.noteMutCapture(s)
+        }
+    }
+    for l in targets {
+        if l.root < 0 {
+            continue
+        }
+        let b = BRec{ root: l.root, path: l.path, mut_: true, desc: exprString(x), var: -1, own_: "" }
+        let n = len(prior)
+        c.oborrowArg(clone(b), exprPos(x), mut prior, fname)
+        truncate(mut prior, n)
+        append(mut borrows, b)
+        c.noteMutCapture(l.root)
+        c.wNote(l.root, l.path)
+        c.inPlace = true
+        c.ochangeAt(l.root, l.path, chain, exprPos(x), mut st)
+        c.inPlace = false
+    }
 }
 
 // stablePath: a place of struct fields only, whose storage stays where it
@@ -1551,16 +1650,17 @@ func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname0 strin
         }
         append(mut mine, BRec{ root: root, path: path, mut_: isMut, desc: desc, var: -1 })
         if c.ts.holdsBorrow(c.syms[s].Type) {
-            // what s holds is read by every call of the closure
+            // what s holds is read by every call of the closure (or changed)
+            let through = isMut && c.ts.holdsMutBorrow(c.syms[s].Type)
             let mut ch2 []i64
             for l in c.resolveAll(s, ".&", mut ch2) {
                 let d2 = fmt.Sprintf("what %v holds (captured by %v)", c.syms[s].Name, closureName(x))
                 for i in 0..n {
-                    if borrows[i].root == l.root && pathsOverlap(borrows[i].path, l.path) && borrows[i].mut_ {
-                        c.errorf(exprPos(x), fmt.Sprintf("%v: cannot borrow %v as read while %v is also borrowed in the same call (one mut borrow, or many read borrows)", fname, d2, borrows[i].desc))
+                    if borrows[i].root == l.root && pathsOverlap(borrows[i].path, l.path) && (borrows[i].mut_ || through) {
+                        c.errorf(exprPos(x), fmt.Sprintf("%v: cannot borrow %v as %v while %v is also borrowed in the same call (one mut borrow, or many read borrows)", fname, d2, vword(through), borrows[i].desc))
                     }
                 }
-                append(mut mine, BRec{ root: l.root, path: l.path, mut_: false, desc: d2, var: -1 })
+                append(mut mine, BRec{ root: l.root, path: l.path, mut_: through, desc: d2, var: -1 })
             }
         }
     }
@@ -1801,7 +1901,11 @@ func (c mut Checker) ochangeSub(e syntax.Expr, sub string, pos syntax.Pos, st mu
     c.noteMutCapture(pl.root)
     let mut chain []i64
     let targets = c.resolveAll(pl.root, pl.path + sub, mut chain)
+    for s in chain {
+        c.noteMutCapture(s) // s += f() changes a local borrow of s
+    }
     for tg in targets {
+        c.noteMutCapture(tg.root)
         c.wNote(tg.root, tg.path)
         c.ochangeAt(tg.root, tg.path, chain, pos, mut st)
     }
@@ -2023,11 +2127,129 @@ func (c mut Checker) oindexes(p load.Program, e syntax.Expr, st mut OState) {
         }
         syntax.EIndex(x) {
             c.oindexes(p, x.X, mut st)
-            c.oread(p, x.Index, mut st)
-            c.oread(p, x.Hi, mut st)
+            c.oindexRead(p, x, mut st)
         }
         else {
         }
+    }
+}
+
+// Held is what an expression has read and still needs while the rest of
+// it runs: an operand (its bits), the base of an index (its address).
+struct Held {
+    borrows []BRec
+    temps   []i64
+    ids     []i64  // the expression each borrow is of
+    copies  []bool // a counted copy may be read instead (Info.KeptOperands)
+}
+
+// ohold: e, just read, is needed while code that is not pure runs. loaded:
+// its value was read (a string's bytes), not only its address.
+func (c mut Checker) ohold(e syntax.Expr, loaded bool, copied bool, h mut Held, st mut OState) {
+    let pl = c.placeOf(e)
+    if !pl.isPlace || pl.root < 0 || pl.constant {
+        return // a temporary: it lives to the end of the statement
+    }
+    let mut path = clone(pl.path)
+    if loaded {
+        append(mut path, inside)
+    }
+    let mut ch []i64
+    let mut at = c.resolveAll(pl.root, path, mut ch)
+    if c.ts.holdsBorrow(c.typeOf(e)) {
+        for l in c.origins(e) {
+            append(mut at, l)
+        }
+    }
+    for l in at {
+        append(mut h.borrows, BRec{ root: l.root, path: l.path, mut_: false, desc: exprString(e), var: -1, own_: "" })
+        append(mut h.ids, exprId(e))
+        append(mut h.copies, copied)
+    }
+    c.otempLocks(h.borrows, mut h.temps, mut st)
+}
+
+// readsBits: argument x is a counted copy value, whose bits the call gets
+// (a built-in reads those of a &string too).
+func (c mut Checker) readsBits(x syntax.Expr, builtin bool) bool {
+    let t = c.typeOf(x)
+    if c.info.TakeBorrows.has(exprId(x)) || c.ts.kind(t) == KBorrow && !builtin {
+        return false // a borrow, held as one (oarg)
+    }
+    return c.countedCopy(c.ts.strRead(t))
+}
+
+// oholdArg holds argument x while the later ones, rest, run.
+func (c mut Checker) oholdArg(x syntax.Expr, rest []syntax.Arg, h mut Held, st mut OState) {
+    for a in rest {
+        if !c.pureExpr(a.X) {
+            c.ohold(x, true, true, mut h, mut st)
+            return
+        }
+    }
+}
+
+// oheldEnd: everything ran. An operand changed meanwhile is read as a
+// counted copy when its type is one, else refused if it dangles.
+func (c mut Checker) oheldEnd(h Held, st mut OState) {
+    let errs0 = len(c.errs)
+    for k in 0..len(h.temps) {
+        let s, _ = st.st.get(h.temps[k])
+        if s != sOwned && h.copies[k] {
+            c.info.KeptOperands.set(h.ids[k], true)
+        } else if s != sOwned && len(c.errs) == errs0 && (!stablePath(h.borrows[k].path) || c.movedOut(h.borrows[k].root, h.borrows[k].path, st)) {
+            let at, _ = st.at.get(h.temps[k])
+            c.errorf(at, fmt.Sprintf("%v is read before this changes it, in the same expression; compute it first (let v = ...)", h.borrows[k].desc))
+        }
+    }
+    c.odropTemps(h.temps, mut st)
+}
+
+// oplus reads the operands of e in order (a + b + c is one list, as the
+// backend reads it), holding each while the later ones run.
+// later: code that is not pure runs after e, before the whole is computed.
+func (c mut Checker) oplus(p load.Program, e syntax.Expr, later bool, h mut Held, st mut OState) {
+    let t = c.ts.strRead(c.typeOf(e))
+    if e is syntax.EBinary(b) {
+        let after = later && b.Op == "+" // another operator's result is computed before
+        c.oplus(p, b.L, after || !c.pureExpr(b.R), mut h, mut st)
+        c.oplus(p, b.R, after, mut h, mut st)
+        return
+    }
+    c.oread(p, e, mut st)
+    if later && (!c.isCopy(t) || c.countedCopy(t)) {
+        c.ohold(e, c.isCopy(t), c.isCopy(t), mut h, mut st)
+    }
+}
+
+// oindexRead reads the indexes of x, whose base's address is already
+// known (its header too, for a slice expression; the string, for a byte).
+func (c mut Checker) oindexRead(p load.Program, x syntax.IndexExpr, st mut OState) {
+    let mut h Held
+    if !c.pureExpr(x.Index) || !c.pureExpr(x.Hi) {
+        let isStr = c.ts.u(c.ts.strRead(c.typeOf(x.X))) == TString
+        c.ohold(x.X, x.Slice || isStr, isStr && !x.Slice, mut h, mut st)
+    }
+    c.oread(p, x.Index, mut st)
+    c.oread(p, x.Hi, mut st)
+    c.oheldEnd(h, mut st)
+}
+
+// odropTemps forgets the temporary locks of otempLocks.
+func (c mut Checker) odropTemps(temps []i64, st mut OState) {
+    for t in temps {
+        let _, _ = st.st.del(t)
+        let _, _ = st.at.del(t)
+        let _, _ = c.lockWhy.del(t)
+    }
+    if len(temps) > 0 {
+        let mut kept []OLock
+        for l in c.ownLocks {
+            if l.sym > temps[0] || l.sym < temps[len(temps) - 1] { // nested calls removed theirs
+                append(mut kept, clone(l))
+            }
+        }
+        c.ownLocks = kept
     }
 }
 
