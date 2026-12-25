@@ -24,6 +24,10 @@
 #   - scripts/aliassweep.py: one call that reads a value and changes it,
 #     six value types x three places x every way to read x every way to
 #     change: refused, or clean under ASan with copies keeping their value;
+#   - scripts/holdsweep.py: a holder of borrows filled by a call, a closure
+#     or a method, or given to a call beside what it points into, which is
+#     then changed or ends: refused by each checker alone, or clean under
+#     ASan with the text it borrowed;
 #   - scripts/livesweep.py: a value bound out of a place, the place changed
 #     in a later statement, the binding used: about 13000 cases, refused by
 #     both checkers or clean under ASan;
@@ -192,7 +196,9 @@ wait $alias || { fail=1; grep -v "^aliassweep" "$W/alias.out"; }
 HONK_VERIFIER=$V python3 scripts/livesweep.py -generic "$HONK" "$W/gen" > "$W/gen.out" & gen=$!
 wait $live || { fail=1; grep -v "^livesweep" "$W/live.out" | head -40; }
 wait $gen || { fail=1; grep -v "^livesweep" "$W/gen.out" | head -40; }
+HONK_VERIFIER=$V python3 scripts/holdsweep.py "$HONK" "$W/hold" > "$W/hold.out" & hold=$!
 wait $race || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }
+wait $hold || { fail=1; grep -v "^holdsweep" "$W/hold.out" | head -40; }
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees
 # A5: verify.hk against the Lean translation of the core fragment
@@ -205,6 +211,7 @@ for m in srcs payload argown writes field maprecv cap callee lastuse instance; d
 done
 grep "^flowsweep" "$W/flow.out"
 grep "^aliassweep" "$W/alias.out"
+grep "^holdsweep" "$W/hold.out"
 grep "^livesweep" "$W/live.out"
 grep "^livesweep" "$W/gen.out"
 grep "^runsweep" "$W/run.out"

@@ -13,6 +13,7 @@ module check
 
 import "fmt"
 import "load"
+import "slices"
 import "strings"
 import "syntax"
 
@@ -51,9 +52,23 @@ func (c Checker) vIsParam(s i64) bool {
     return false
 }
 
-// vparamHolder: a parameter (or receiver) holding borrows.
+// vparamHolder: a parameter (or receiver) holding borrows, of the function
+// or, lent, of a closure being written.
 func (c Checker) vparamHolder(s i64) bool {
-    return s >= 0 && c.vIsParam(s) && c.ts.holdsBorrow(c.syms[s].Type)
+    return s >= 0 && (c.vIsParam(s) || c.vlitOf(s) >= 0 && !c.vlocalHolder(s)) && c.ts.holdsBorrow(c.syms[s].Type)
+}
+
+// vlitOf is the closure being written that s is a parameter of, or -1.
+func (c Checker) vlitOf(s i64) i64 {
+    for lit in c.vlitIds {
+        let ps, _ = c.info.Params.get(lit)
+        for x in ps {
+            if x == s {
+                return lit
+            }
+        }
+    }
+    return -1
 }
 
 // vresolve is where root's path lies, as a candidate: through the borrow
@@ -95,7 +110,11 @@ func (c mut Checker) vhold(h i64, root i64, path string, pos syntax.Pos) {
     if c.vparamHolder(h) {
         // into a parameter holder: its caller adds what the arguments
         // borrow, so it must lie in a parameter
-        let ps, _ = c.info.Params.getClone(c.fn)
+        let mut fid = c.fn
+        if c.vlitOf(h) >= 0 {
+            fid = c.vlitOf(h)
+        }
+        let ps, _ = c.info.Params.getClone(fid)
         let mut list = ""
         for s in ps {
             if s >= 0 {
@@ -335,16 +354,107 @@ func (c mut Checker) vcallFlows(call syntax.CallExpr, ci CallInfo) {
             if j == i {
                 continue
             }
-            let t = c.typeOf(args[j])
-            if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) || isTypeArg(args[j]) {
-                continue
-            }
-            if c.ts.holdsBorrow(t) || c.info.TakeBorrows.has(exprId(args[j])) {
-                c.vflow(tpl.root, args[j], call.Pos)
-            } else {
-                c.vholdPlace(tpl.root, args[j], "", call.Pos)
+            c.vflowArg(tpl.root, args[j], call.Pos)
+        }
+    }
+}
+
+// vflowArg: holder h may hold what a call's argument x is, or holds.
+func (c mut Checker) vflowArg(h i64, x syntax.Expr, pos syntax.Pos) {
+    let t = c.typeOf(x)
+    if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) || isTypeArg(x) {
+        return
+    }
+    if c.ts.holdsBorrow(t) || c.info.TakeBorrows.has(exprId(x)) {
+        c.vflow(h, x, pos)
+    } else {
+        c.vholdPlace(h, x, inside, pos)
+    }
+}
+
+// vcloFlows: a call may run closure e: the holders it captures then hold
+// what its body's events store in them (vlitStores).
+func (c mut Checker) vcloFlows(e syntax.Expr, call syntax.CallExpr) {
+    let stores, _ = c.vcloStores.getClone(c.closureLit(e))
+    for l in stores {
+        if l.val {
+            c.vholds(l.sym, l.root, call.Pos)
+        } else {
+            c.vhold(l.sym, l.root, l.path, call.Pos)
+        }
+    }
+}
+
+// vlitStores reads what a closure's body (its events from line head on)
+// stores in the holders it captures. A variable of the body stored so ends
+// with the body, and the holder is there for the next call or for who
+// declared it: dies, huse, right at the store (own.hk refuses it whatever
+// follows).
+func (c mut Checker) vlitStores(lit i64, caps []i64, head i64, pos syntax.Pos) {
+    let ps, _ = c.info.Params.getClone(lit)
+    let mut params []string
+    for p in ps {
+        append(mut params, c.vsym(p))
+    }
+    let mut lets []string
+    let mut stores []OLock
+    let mut out []string
+    let lines = clone(c.vlines[head + 1:])
+    for line in lines {
+        append(mut out, clone(line))
+        let ts = strings.Split(line, " ")
+        if ts[0] == "let" {
+            append(mut lets, clone(ts[1]))
+        }
+        if ts[0] != "hold" && ts[0] != "holds" && ts[0] != "holdp" {
+            continue
+        }
+        let mut h = -1
+        for s in caps {
+            if c.vsym(s) == ts[1] {
+                h = s
             }
         }
+        if h < 0 {
+            continue
+        }
+        // what is stored: a place, or all a holder holds (the body's own
+        // holder: the places it may point at)
+        let mut ls []OLock
+        let root = c.vsymId(ts[2])
+        if ts[0] != "holds" {
+            let mut path = ""
+            if ts[3] != "-" {
+                path = clone(ts[3])
+            }
+            append(mut ls, OLock{ sym: h, root: root, path: path })
+        } else if slices.Contains(lets, ts[2]) {
+            let cs, _ = c.vcands.getClone(root)
+            for cd in cs {
+                append(mut ls, OLock{ sym: h, root: c.vsymId(cd.root), path: cd.path })
+            }
+        } else {
+            append(mut ls, OLock{ sym: h, root: root, val: true })
+        }
+        for l in ls {
+            if l.root < 0 {
+                continue
+            }
+            let r = c.vsym(l.root)
+            if slices.Contains(params, r) || slices.Contains(lets, r) {
+                append(mut out, fmt.Sprintf("dies %v %v", r, vpos(pos)))
+                append(mut out, fmt.Sprintf("huse %v %v", c.vsym(h), vpos(pos)))
+            } else {
+                append(mut stores, clone(l))
+            }
+        }
+    }
+    truncate(mut c.vlines, head + 1)
+    for line in out {
+        append(mut c.vlines, clone(line))
+    }
+    if len(stores) > 0 {
+        c.vcloStores.set(lit, stores)
     }
 }
 

@@ -1,0 +1,28 @@
+// expect: rs holds borrows of part of bs, which was changed at
+module main
+
+import "fmt"
+
+interface Filler {
+    put(rs mut []&string, x []string)
+}
+
+struct First {
+    n i64
+}
+
+func (f First) put(rs mut []&string, x []string) {
+    append(mut rs, x[f.n])
+}
+
+func use(f Filler) {
+    let mut bs = []string{"old" + str(1)}
+    let mut rs []&string
+    f.put(mut rs, bs)
+    bs = []string{"new" + str(2)}
+    fmt.Println(rs[0], len(bs))
+}
+
+func main() {
+    use(First{ n: 0 })
+}

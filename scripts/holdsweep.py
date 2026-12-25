@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Hold sweep: a borrow is put in a holder (a []&T, a struct with a &T, a
+map of them) by a call, a closure or a method, what it points into is then
+changed, moved or ends, and the holder is read. And: a call is given a
+holder and, mut, what the holder points into, changes it and reads the
+holder. Every way in x every kind of source x every way to end it.
+
+ASan is the judge, reading the text itself (a &string's length is kept
+beside its pointer: len() alone touches nothing freed): own.hk and
+check/verify.hk shared the wrong rule (2026-12-25, four holes). A program is
+refused by both checkers, or runs without a fault and prints
+the text it borrowed; the ones that change nothing must run.
+
+Usage: scripts/holdsweep.py HONK WORKDIR (WORKDIR is cleared)
+"""
+import re, sys
+from casesweep import sweep
+
+PRE = '''module main
+
+import "fmt"
+
+struct Ref {
+    it   &string
+    note string
+}
+
+struct Bag {
+    rs []Ref
+    n  i64
+}
+
+struct Rec {
+    s string
+    n i64
+}
+
+struct Wrap {
+    r Rec
+}
+
+func (b mut Bag) add(XP) {
+    append(mut b.rs, Ref{ it: XE, note: "n" })
+}
+
+func fill(rs mut []&string, XP) {
+    append(mut rs, XE)
+}
+
+func fillr(rs mut []Ref, XP) {
+    append(mut rs, Ref{ it: XE, note: "n" })
+}
+
+func fillbag(b mut Bag, XP) {
+    append(mut b.rs, Ref{ it: XE, note: "n" })
+}
+
+func fillmap(m mut map[string]Ref, XP) {
+    m.set("k", Ref{ it: XE, note: "n" })
+}
+
+func fill2(rs mut []&string, XP) {
+    fill(mut rs, x)
+}
+
+func fillgen[T any](rs mut []&T, x []T) {
+    append(mut rs, x[0])
+}
+
+func setone(r mut Ref, XP) {
+    r.it = XE
+}
+
+func from1(XP) Ref from x {
+    return Ref{ it: XE, note: "n" }
+}
+
+func copyrefs(rs mut []Ref, q []Ref) {
+    append(mut rs, Ref{ it: q[0].it, note: "c" })
+}
+
+interface Filler {
+    put(rs mut []&string, XP)
+}
+
+struct K {
+    n i64
+}
+
+func (k K) put(rs mut []&string, XP) {
+    append(mut rs, XE)
+}
+
+func viaiface(rs mut []&string, XP, g Filler) {
+    g.put(mut rs, x)
+}
+
+func runit(f func()) {
+    f()
+}
+
+func withtmp(f func(XT)) {
+    let tmp = XN
+    f(tmp)
+}
+
+func show(m map[string]Ref) {
+    for _, r in m {
+        fmt.Println("[" + r.it + "]")
+    }
+}
+
+func chg(r own Ref, x mut XT) {
+    XB
+    fmt.Println("[" + r.it + "]")
+}
+
+func chgread(r Ref, x mut XT) {
+    XB
+    fmt.Println("[" + r.it + "]")
+}
+
+func chgafter(x mut XT, r own Ref) {
+    XB
+    fmt.Println("[" + r.it + "]")
+}
+
+func chglist(r own []&string, x mut XT) {
+    XB
+    fmt.Println("[" + r[0] + "]")
+}
+
+func (r own Ref) chgm(x mut XT) {
+    XB
+    fmt.Println("[" + r.it + "]")
+}
+
+'''
+
+# source: a parameter of it, the text in it, a fresh one, how it changes
+S = {
+'slice':('x []string','x[0]','[]string{"t" + str(1), "u"}',{'reassign':'x = NEW','append':'append(mut x, "m" + str(3))','trunc':'truncate(mut x, 0)','elem':'x[0] = "e" + str(4)'}),
+'string':('x string','x','"t" + str(1)',{'reassign':'x = NEW'}),
+'rec':('x Rec','x.s','Rec{ s: "t" + str(1), n: 1 }',{'reassign':'x = NEW','field':'x.s = "f" + str(5)'}),
+'recs':('x []Rec','x[0].s','[]Rec{Rec{ s: "t" + str(1), n: 1 }}',{'reassign':'x = NEW','field':'x[0].s = "f" + str(5)','append':'append(mut x, Rec{ s: "q", n: 2 })'}),
+'wrap':('x Wrap','x.r.s','Wrap{ r: Rec{ s: "t" + str(1), n: 1 } }',{'reassign':'x = NEW','field':'x.r = Rec{ s: "f" + str(5), n: 3 }'}),
+'box':('x *Rec','x.s','new(Rec{ s: "t" + str(1), n: 1 })',{'reassign':'x = NEW','field':'x.s = "f" + str(5)'})}
+H = {
+'fill':('let mut rs []&string','fill(mut rs, x)','fmt.Println("[" + rs[0] + "]")'),
+'fillr':('let mut rs []Ref','fillr(mut rs, x)','fmt.Println("[" + rs[0].it + "]")'),
+'fillbag':('let mut b Bag','fillbag(mut b, x)','fmt.Println("[" + b.rs[0].it + "]")'),
+'bagfield':('let mut b Bag','fillr(mut b.rs, x)','fmt.Println("[" + b.rs[0].it + "]")'),
+'method':('let mut b Bag','b.add(x)','fmt.Println("[" + b.rs[0].it + "]")'),
+'map':('let mut m map[string]Ref','fillmap(mut m, x)','show(m)'),
+'nested':('let mut rs []&string','fill2(mut rs, x)','fmt.Println("[" + rs[0] + "]")'),
+'setone':('let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }','setone(mut r, x)','fmt.Println("[" + r.it + "]")'),
+'from':('','let r = from1(x)','fmt.Println("[" + r.it + "]")'),
+'twostep':('let mut rs []Ref\n    let mut q []Ref','fillr(mut q, x)\n    copyrefs(mut rs, q)','fmt.Println("[" + rs[0].it + "]")'),
+'funcval':('let mut rs []&string\n    let g = fill','g(mut rs, x)','fmt.Println("[" + rs[0] + "]")'),
+'direct':('let mut rs []Ref','append(mut rs, Ref{ it: XE, note: "n" })','fmt.Println("[" + rs[0].it + "]")'),
+'iface':('let mut rs []&string\n    let g = K{ n: 1 }','viaiface(mut rs, x, g)','fmt.Println("[" + rs[0] + "]")'),
+'closarg':('let mut rs []Ref\n    let f = func(XP) {\n        fillr(mut rs, x)\n    }','f(x)','fmt.Println("[" + rs[0].it + "]")'),
+'closparam':('let mut rs []Ref','withtmp(func(XP) {\n        fillr(mut rs, x)\n    })','fmt.Println("[" + rs[0].it + "]")'),
+'closparamset':('let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }','withtmp(func(XP) {\n        r.it = XE\n    })','fmt.Println("[" + r.it + "]")'),
+'closepass':('let mut rs []&string','runit(func() {\n        fill(mut rs, x)\n    })','fmt.Println("[" + rs[0] + "]")'),
+'closure':('let mut rs []Ref\n    let f = func() {\n        fillr(mut rs, x)\n    }','f()','fmt.Println("[" + rs[0].it + "]")'),
+}
+
+# a closure storing a borrow of its own parameter: never right, as who runs
+# it may drop the parameter at once
+PARAM = ('closarg', 'closparam', 'closparamset')
+
+# a call that changes what a holder it is given points into
+C = {
+    'own': 'chg(Ref{ it: XE, note: "n" + str(6) }, mut x)',
+    'ownvar': 'let r = Ref{ it: XE, note: "n" + str(6) }\n    chg(r, mut x)',
+    'ownvalue': 'let g = chg\n    g(Ref{ it: XE, note: "n" + str(6) }, mut x)',
+    'read': 'chgread(Ref{ it: XE, note: "n" + str(6) }, mut x)',
+    'after': 'chgafter(mut x, Ref{ it: XE, note: "n" + str(6) })',
+    'list': 'chglist([]&string{XE}, mut x)',
+    'method': 'Ref{ it: XE, note: "n" + str(6) }.chgm(mut x)',
+}
+TAIL = 'func gone(XO) {\n    touch(x)\n}\n\nfunc touch(XP) {\n    fmt.Println(len(XE))\n}\n\nfunc main() {\n    '
+
+
+def prog(h, s, b):
+    xp, xe, new, br = S[s]
+    other = new.replace('"t"', '"zz"')
+    change = br[b].replace('NEW', other) if b in br else 'touch(x)'
+    text = PRE + TAIL
+    if h.startswith('chg'):
+        body = ['let mut x = ' + new, C[h[3:]], 'x = ' + other, 'touch(x)']
+        if b == 'ok':  # another variable changes
+            body[1:2] = ['let mut y = ' + other, C[h[3:]].replace('mut x', 'mut y'), 'y = ' + other, 'touch(y)']
+    else:
+        pre, do, use = H[h]
+        body = [('let mut x = ' if b in br else 'let x = ') + new, pre, do]
+        if h in PARAM[1:]:
+            body.append('touch(x)')
+        if b == 'scope':
+            body = [pre, 'if true {\n    let x = ' + new + '\n    ' + do.replace('let r = ', 'r = ') + '\n    }']
+            if h == 'from':
+                body[0] = 'let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }'
+        elif b == 'move':
+            body.append('gone(x)')
+        elif b in br:
+            body.append(change)
+        body.append(use)
+        if b in br:
+            body.append('touch(x)')
+    text += '\n    '.join(l for l in body if l) + '\n}\n'
+    for k, v in (('XB', change), ('XO', xp.replace('x ', 'x own ', 1)), ('XT', xp[2:]), ('XP', xp), ('XE', xe), ('XN', new)):
+        text = text.replace(k, v)
+    return text
+
+
+def case(i, text):
+    """The program as declarations of its own, main being case_i."""
+    text = text.split('import "fmt"\n', 1)[1]
+    for n in re.findall(r'^(?:func|struct|interface) (\w+)', text, re.M):
+        text = re.sub(r'\b%s\b' % n, 'case_%d' % i if n == 'main' else '%s_%d' % (n, i), text)
+    return text
+
+
+keys = [(h, s, b) for h in H for s in S for b in ['ok', 'scope', 'move'] + list(S[s][3])
+        if not (h in ('closure', 'closarg') and b == 'scope' or h in PARAM[1:] and b != 'ok')]
+keys += [('chg' + h, s, b) for h in C for s in S for b in ['ok'] + list(S[s][3])]
+jobs = [(i, k, case(i, prog(*k))) for i, k in enumerate(keys)]
+sweep('holdsweep', sys.argv[1], sys.argv[2], 'module main\n\nimport "fmt"\nimport "os"\n', jobs, lambda k: k[2] == 'ok' and k[0] not in PARAM,
+      lambda k, out: '[t1]' not in out)

@@ -1,0 +1,15 @@
+// expect: it borrows a local of this function, which its caller cannot know of
+module main
+
+import "fmt"
+
+func main() {
+    let mut bs = []string{"t" + str(1)}
+    let mut rs []&string
+    let f = func(q mut []&string) {
+        append(mut q, bs[0])
+    }
+    f(mut rs)
+    bs = []string{"n" + str(2)}
+    fmt.Println("[" + rs[0] + "]", len(bs))
+}

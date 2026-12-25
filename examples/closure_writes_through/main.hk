@@ -1,0 +1,40 @@
+// A closure that changes a value through a borrow it captures stores no
+// borrow: what else the call is given may be read during it.
+module main
+
+import "fmt"
+
+struct C {
+    s string
+    n i64
+}
+
+struct HM {
+    c &mut C
+}
+
+func run(f func(), y C, z &string) {
+    f()
+    fmt.Println(y.s, z)
+}
+
+func fill(f func(mut []&string, []string), rs mut []&string, xs []string) {
+    f(mut rs, xs)
+}
+
+func main() {
+    let mut p = C{ s: "p" + str(1), n: 1 }
+    let q = C{ s: "q" + str(1), n: 1 }
+    let h = HM{ c: p }
+    run(func() {
+        h.c.s = "n" + str(2)
+    }, q, q.s)
+    fmt.Println(h.c.s)
+
+    let bs = []string{"t" + str(1), "u" + str(2)}
+    let mut rs []&string
+    fill(func(to mut []&string, x []string) {
+        append(mut to, x[1])
+    }, mut rs, bs)
+    fmt.Println(rs[0])
+}

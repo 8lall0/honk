@@ -1,0 +1,19 @@
+// expect: cannot borrow bs as mut while Ref{...} is also borrowed in the same call
+module main
+
+import "fmt"
+
+struct Ref {
+    it   &string
+    note string
+}
+
+func chg(r own Ref, b mut []string) {
+    b = []string{"new" + str(2)}
+    fmt.Println(r.it)
+}
+
+func main() {
+    let mut bs = []string{"old" + str(1)}
+    chg(Ref{ it: bs[0], note: "n" + str(3) }, mut bs)
+}

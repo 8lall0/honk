@@ -1,0 +1,17 @@
+// expect: it borrows x, a parameter of this closure, which may end before rs does
+module main
+
+import "fmt"
+
+func run(f func([]string)) {
+    let tmp = []string{"t" + str(1)}
+    f(tmp)
+}
+
+func main() {
+    let mut rs []&string
+    run(func(x []string) {
+        append(mut rs, x[0])
+    })
+    fmt.Println("[" + rs[0] + "]")
+}

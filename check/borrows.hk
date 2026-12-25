@@ -1543,6 +1543,34 @@ func (c Checker) isParamOf(sym i64) bool {
     return false
 }
 
+// ocloStore notes what the closures being walked store in a holder they
+// capture: a call of theirs stores it (ocloFlows). Not a parameter of
+// theirs: who runs the closure may drop it before the holder ends.
+func (c mut Checker) ocloStore(sym i64, ls []OLock, e syntax.Expr) {
+    for i in 0..len(c.ownCaps) {
+        if !c.ownCaps[i].has(sym) {
+            continue
+        }
+        let lit = c.ownLits[i]
+        let ps, _ = c.info.Params.getClone(lit)
+        let mut list, _ = c.cloStores.getClone(lit)
+        for l in ls {
+            if slices.Contains(ps, l.root) {
+                c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v: it borrows %v, a parameter of this closure, which may end before %v does", exprString(e), c.syms[sym].Name, c.syms[l.root].Name, c.syms[sym].Name))
+                continue
+            }
+            let mut found = false
+            for o in list {
+                found = found || o.sym == sym && o.root == l.root && o.path == l.path
+            }
+            if !found {
+                append(mut list, OLock{ sym: sym, root: l.root, path: l.path, desc: l.desc })
+            }
+        }
+        c.cloStores.set(lit, list)
+    }
+}
+
 // oaddVals records that holder sym now also holds borrows of ls (value
 // locks). A parameter holds what its caller knows: only borrows read from
 // itself can be stored into it.
@@ -1550,6 +1578,7 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
     if sym < 0 {
         return
     }
+    c.ocloStore(sym, ls, e)
     if c.isParamOf(sym) {
         // its caller adds what the other arguments borrow (ocallFlows):
         // only borrows of (or through) parameters can go into it
@@ -1811,6 +1840,23 @@ func typeWritesBorrow(t syntax.TypeExpr) bool {
 // ocallFlows: a callee may store into a mut argument holding borrows what
 // its other arguments borrow (or the arguments themselves), so the caller's
 // holder holds all of that afterwards (a superset: Stack[&T].Push).
+func (c Checker) argOrigins(x syntax.Expr) []OLock {
+    let none []OLock
+    let t = c.typeOf(x)
+    if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) || isTypeArg(x) {
+        return none
+    }
+    if c.ts.holdsBorrow(t) || c.info.TakeBorrows.has(exprId(x)) {
+        return c.origins(x)
+    }
+    let pl = c.placeOf(x)
+    if !pl.isPlace || pl.root < 0 || pl.constant {
+        return none
+    }
+    let mut ch []i64
+    return c.resolveAll(pl.root, pl.path + inside, mut ch) // inside it: a part may be stored
+}
+
 func (c mut Checker) ocallFlows(call syntax.CallExpr, ci CallInfo, st mut OState) {
     if !c.mutHolderArg(call, ci) {
         return // no mut argument holds borrows: nothing flows
@@ -1839,20 +1885,9 @@ func (c mut Checker) ocallFlows(call syntax.CallExpr, ci CallInfo, st mut OState
             if j == i {
                 continue
             }
-            let t = c.typeOf(args[j])
-            if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) || isTypeArg(args[j]) {
+            let ls = c.argOrigins(args[j])
+            if len(ls) == 0 {
                 continue
-            }
-            let mut ls []OLock
-            if c.ts.holdsBorrow(t) || c.info.TakeBorrows.has(exprId(args[j])) {
-                ls = c.origins(args[j])
-            } else {
-                let pl = c.placeOf(args[j])
-                if !pl.isPlace || pl.root < 0 || pl.constant {
-                    continue
-                }
-                let mut ch []i64
-                ls = c.resolveAll(pl.root, pl.path, mut ch)
             }
             let tpl = c.placeOf(args[i])
             if tpl.isPlace && tpl.root >= 0 {

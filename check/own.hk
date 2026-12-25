@@ -1053,6 +1053,15 @@ func (c mut Checker) closureChanges(lit i64, pos syntax.Pos, except i64, st mut 
     }
 }
 
+// ocloFlows: a call may run closure e. The holders it captures then hold
+// what its body stores in them (ocloStore).
+func (c mut Checker) ocloFlows(e syntax.Expr, st mut OState) {
+    let stores, _ = c.cloStores.getClone(c.closureLit(e))
+    for l in stores {
+        c.oaddVals(l.sym, []OLock{l}, e, mut st)
+    }
+}
+
 // omove walks e in a consuming position.
 func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     let id = exprId(e)
@@ -1287,7 +1296,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
                 c.oflowTo(sel.X, a.X, mut st)
             }
         }
-    } else if ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod {
+    } else if ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod || ci.Kind == CallValue || ci.Kind == CallIface {
         c.ocallFlows(call, ci, mut st)
     }
     // what the call borrows must survive its later arguments: a nested
@@ -1307,9 +1316,11 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     // passing one to a function, which may call it
     if ci.Kind == CallValue {
         c.closureCall(call.Fun, call.Pos, mut st)
+        c.ocloFlows(call.Fun, mut st)
     }
     for i in 0..len(call.Args) {
         c.closureCall(call.Args[i].X, call.Pos, mut st)
+        c.ocloFlows(call.Args[i].X, mut st)
     }
     truncate(mut c.callReads, len(c.callReads) - 1)
 }
@@ -1357,8 +1368,27 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         if bmut {
             targets = c.argTargets(x, pl)
         }
+        // what x holds is still borrowed while the callee owns it: no other
+        // argument may change it
+        let n0 = len(borrows)
+        let mut mine []BRec
+        if known && c.ts.holdsBorrow(t) && !c.oBuiltin {
+            for l in c.origins(x) {
+                if l.root < 0 || l.root == pl.root {
+                    continue // behind x itself: a parameter's targets
+                }
+                let mut prior = clone(borrows)
+                truncate(mut prior, n0)
+                let b = BRec{ root: l.root, path: l.path, mut_: c.ts.holdsMutBorrow(t), desc: exprString(x), var: -1, own_: "" }
+                c.oborrowArg(clone(b), exprPos(x), mut prior, fname)
+                append(mut mine, b)
+            }
+        }
         c.omove(p, x, mut st)
         c.otargets(x, targets, pl, mut borrows, mut st, fname)
+        for b in mine {
+            append(mut borrows, b)
+        }
         return
     }
     c.oread(p, x, mut st)

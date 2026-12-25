@@ -1427,6 +1427,7 @@ func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
     for s in fl.Body.Stmts {
         c.vstmt(p, s)
     }
+    c.vlitStores(fl.Id, caps, head, fl.Pos)
     c.vclose()
     c.vlitChanges(fl.Id, caps, head)
     truncate(mut c.vlitBodies, len(c.vlitBodies) - 1)
@@ -1534,6 +1535,8 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
     c.vopen(fmt.Sprintf("call %v %v", callee, vpos(call.Pos)))
     let builtin0 = c.vInBuiltin
     let callee0 = c.vCallee
+    let runs0 = c.vRuns
+    let runs = ci.Kind != CallBuiltin && ci.Kind != CallVariant // it runs a function, not a conversion or a value made
     let srcs = c.srcArgs(call, ci)
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
         c.vcloneFunc(call.Args[0].X)
@@ -1542,6 +1545,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         let rf = recvFun(call.Fun)
         if rf is syntax.ESelector(sel) {
             c.vInBuiltin = ci.Kind == CallBuiltin
+            c.vRuns = runs
             c.vCallee = -1
             if ci.Kind == CallMethod {
                 c.vCallee = ci.Func
@@ -1570,6 +1574,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
             continue
         }
         c.vInBuiltin = ci.Kind == CallBuiltin
+        c.vRuns = runs
         c.vCallee = -1
         if (ci.Kind == CallFunc || ci.Kind == CallMethod) && !ci.Variadic {
             c.vCallee = ci.Func
@@ -1584,6 +1589,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
     }
     c.vcallSrcs(call, ci)
     c.vInBuiltin = builtin0
+    c.vRuns = runs0
     c.vCallee = callee0
     c.vclose()
     if ci.Kind == CallBuiltin && (ci.Name == "append" || ci.Name == "copy") && len(call.Args) >= 2 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
@@ -1596,14 +1602,16 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
                 c.vflowTo(sel.X, a.X, false, call.Pos)
             }
         }
-    } else if ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod {
+    } else if ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod || ci.Kind == CallValue || ci.Kind == CallIface {
         c.vcallFlows(call, ci)
     }
     if ci.Kind == CallValue {
         c.vclosureCall(call.Fun, call.Pos)
+        c.vcloFlows(call.Fun, call)
     }
     for a in call.Args {
         c.vclosureCall(a.X, call.Pos)
+        c.vcloFlows(a.X, call)
     }
 }
 
@@ -1672,8 +1680,9 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
             }
         }
         c.vmove(p, x)
-        if want >= 0 && c.changesThrough(x, want) {
-            let _ = c.vtargets(x, pl.root, idx)
+        let lent = want >= 0 && c.changesThrough(x, want) && c.vtargets(x, pl.root, idx)
+        if c.vRuns && !lent { // lent: already borrowed mut for the call
+            c.vheldArg(x, idx, pos)
         }
         return
     }
@@ -1711,6 +1720,9 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
     }
     if bmut && !direct && mode == syntax.ModeRead && c.vtargets(x, pl.root, idx) {
         return // lent as what lies behind it
+    }
+    if !pl.isPlace && c.vRuns && !bmut {
+        c.vheldArg(x, idx, pos)
     }
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
@@ -1767,6 +1779,84 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
         for cd in cs {
             c.vemit(fmt.Sprintf("arg mut %v %v %v - %v", cd.root, vpath(cd.path), idx, vpos(pos)))
         }
+    }
+}
+
+// vheldArg: argument x, taken own or made for the call, holds borrows: what
+// they point at is read for the call (as own.hk's origins), so that no other
+// argument changes it.
+func (c mut Checker) vheldArg(x syntax.Expr, idx string, pos syntax.Pos) {
+    if c.info.TakeBorrows.has(exprId(x)) {
+        let sas = c.exprSrcArgs(x)
+        for sa in sas {
+            c.vheldPlace(sa.X, sa.Path + inside, idx, pos)
+        }
+        if len(sas) == 0 {
+            let pl = c.placeOf(x)
+            if pl.isPlace && pl.root >= 0 && !pl.constant {
+                c.vemit(fmt.Sprintf("arg read %v %v %v - %v", c.vsym(pl.root), vpath(c.takenPath(x, pl)), idx, vpos(pos)))
+            }
+        }
+        return
+    }
+    if !c.ts.holdsBorrow(c.typeOf(x)) {
+        return
+    }
+    match x {
+        syntax.EStructLit(sl) {
+            for f in sl.Fields {
+                c.vheldArg(f.Value, idx, pos)
+            }
+            return
+        }
+        syntax.EArrayLit(a) {
+            for e in a.Elems {
+                c.vheldArg(e, idx, pos)
+            }
+            return
+        }
+        syntax.ECall(call) {
+            if c.info.Calls.has(call.Id) {
+                let ci, _ = c.info.Calls.getClone(call.Id)
+                if ci.Kind == CallVariant || ci.Kind == CallBuiltin {
+                    for a in call.Args {
+                        c.vheldArg(a.X, idx, pos)
+                    }
+                } else {
+                    for sa in c.srcArgs(call, ci) {
+                        c.vheldPlace(sa.X, sa.Path + inside, idx, pos)
+                    }
+                }
+            }
+            return
+        }
+        else {
+        }
+    }
+    let pl = c.placeOf(x)
+    if pl.isPlace {
+        if !c.vIsParam(pl.root) || strings.Contains(pl.path, ".&") {
+            c.vheldPlace(x, ".&", idx, pos) // else behind a parameter: its caller's arguments
+        }
+        return
+    }
+    match x { // part of a temporary: what all of it borrows
+        syntax.ESelector(s) {
+            c.vheldArg(s.X, idx, pos)
+        }
+        syntax.EIndex(i) {
+            c.vheldArg(i.X, idx, pos)
+        }
+        else {
+        }
+    }
+}
+
+// vheldPlace: the call reads x's place, at sub.
+func (c mut Checker) vheldPlace(x syntax.Expr, sub string, idx string, pos syntax.Pos) {
+    let pl = c.placeOf(x)
+    if pl.isPlace && pl.root >= 0 && !pl.constant {
+        c.vemit(fmt.Sprintf("arg read %v %v %v - %v", c.vsym(pl.root), vpath(pl.path + sub), idx, vpos(pos)))
     }
 }
 

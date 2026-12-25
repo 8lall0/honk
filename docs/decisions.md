@@ -2152,6 +2152,31 @@ value sent or spawned.
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
   bad_loop_unsigned.
+- **Holders filled by calls: five holes** (2026-12-25; programs both
+  checkers accepted read freed text, found while planning a fix of the
+  verifier's input). A call given a holder of borrows mut makes it hold what
+  the other arguments are: (1) recorded as a borrow of the argument's
+  variable, which a reassignment leaves in place, not of what is inside it;
+  (2) recorded only for calls of functions and methods, not through a
+  function value or an interface; (3) not at all for a closure that stores
+  in a captured holder: each checker now notes what a closure's body stores
+  (own.hk ocloStore; vlitStores, from the body's own events), and calling
+  it, or passing it to a call, stores that; (4) a holder given own was not a
+  borrow for the call, so another argument could be mut what it points into;
+  (5) a closure could store a borrow of its own parameter in a captured
+  holder, and whoever runs it drops the parameter: refused, also where the
+  closure is only called directly (limits.md). own.hk and check/verify.hk
+  had the same mistake in each, so Lean judged a wrong input: the proof says
+  nothing of an event never written. Two events were missing though own.hk
+  refused the program: a literal given to a call beside mut what it borrows,
+  a captured value stored in a closure's mut parameter. (A first fix of (3)
+  made the holder hold every capture and argument: it refused closures that
+  only write through a borrow, examples/closure_writes_through.) No example
+  or std function is refused by it. examples/errors/hold_*, and
+  scripts/holdsweep.py (verify.sh): 652 programs, each judged by both
+  checkers, 0 wrong; of the 640 without (5), 284 were wrong before. It reads
+  the text, as the length of a &string is kept beside its pointer and len()
+  faults on nothing.
 - A6, new buffers and function values (2026-12-25): the elements of a new
   buffer are judged too, unless the function frees the buffer itself
   (honk_sys_free: fmt's arguments, a concatenation's parts), which tells
