@@ -138,6 +138,9 @@ func ValidateIR(ir string) []string {
         for e in v.handoffs(bres) {
             append(mut errs, sp("%s: %s", name, e))
         }
+        for e in v.owners(bres) {
+            append(mut errs, sp("%s: %s", name, e))
+        }
         if mark != "" {
             // "; borrows 0,2 from %p0 %absent" (Gen's borrowsMark)
             let rs, _, _ = strings.Cut(mark, " from ")
@@ -1601,6 +1604,39 @@ func (v vFn) reaches(a i64, b i64, l i64) bool {
     return false
 }
 
+// owners judges what is stored in a place that is not a slot (a field, an
+// element, a caller's place) whose old value this function drops, as an
+// assignment does: the place owns what it holds, so it must not be a borrow.
+func (v vFn) owners(bres map[string][]i64) []string {
+    let mut errs []string
+    let mut owned map[string]bool
+    for x in v.ins {
+        let t = x.text
+        if strings.HasPrefix(t, "call void @honk_str_free(ptr %") || strings.HasPrefix(t, "call void @honk_err_free(ptr %") || strings.HasPrefix(t, "call void @\"drop.") {
+            let a = clone(t[strings.LastIndex(t, "(ptr ") + len("(ptr "):len(t) - 1])
+            if !strings.HasPrefix(v.defOf(a), "alloca ") {
+                owned.set(a, true)
+            }
+        }
+    }
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
+        if len(owned) == 0 || !strings.HasPrefix(t, "store ") {
+            continue
+        }
+        let at = strings.LastIndex(t, ", ptr ")
+        if !owned.has(clone(t[at + len(", ptr "):len(t)])) {
+            continue
+        }
+        let _, val = vTyped(clone(t[len("store "):at]))
+        let why = v.borrowedOrigin(val, bres, i)
+        if why != "" {
+            append(mut errs, sp("an owned place set to a borrow (%s): %s", why, vShow(v.ins[i])))
+        }
+    }
+    return errs
+}
+
 // current reports whether x, a load of flag f, is what f holds at block
 // b's end: loaded in b, f not stored to since. Else the branch says what
 // the flag was, not whether the value is still held.
@@ -1886,18 +1922,36 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
     if strings.HasPrefix(d, "extractvalue ") {
         let _, rest = vTyped(clone(d[len("extractvalue "):len(d)]))
         let agg, k, _ = strings.Cut(rest, ", ")
-        if pos >= 0 || strings.Contains(k, ",") {
-            return ""
+        if strings.Contains(k, ",") {
+            return x + ", a field of a field, not understood"
         }
-        let n, _ = vInt(k)
+        let mut n = -1 // a field of a field: judged as the whole
+        if pos < 0 {
+            n, _ = vInt(k)
+        }
         return v.borrowedAt(clone(agg), n, bres, at, mut seen)
     }
     if strings.HasPrefix(d, "insertvalue ") {
         // insertvalue T %agg, U %val, k
         let _, rest = vTyped(clone(d[len("insertvalue "):len(d)]))
         let parts = vSplit(clone(rest))
-        if pos < 0 || len(parts) != 3 {
-            return ""
+        if len(parts) != 3 {
+            return "an insertvalue not understood"
+        }
+        if pos < 0 {
+            // the whole aggregate: each part it was built from; a header of
+            // capacity -1 is a view, that no drop frees
+            if parts[2] == "2" && parts[1] == "i64 -1" {
+                return ""
+            }
+            let vt, val = vTyped(parts[1])
+            if strings.Contains(vt, "ptr") || strings.Contains(vt, "%") { // else a plain value: it owns nothing
+                let why = v.borrowedAt(val, -1, bres, at, mut seen)
+                if why != "" {
+                    return why
+                }
+            }
+            return v.borrowedAt(clone(parts[0]), -1, bres, at, mut seen)
         }
         let n, _ = vInt(parts[2])
         if n == pos {
@@ -1957,7 +2011,7 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
             return ""
         }
     }
-    if at >= 0 && pos < 0 && strings.HasPrefix(d, "load ") {
+    if at >= 0 && strings.HasPrefix(d, "load ") {
         let p = d[strings.LastIndex(d, ", ptr ") + len(", ptr "):len(d)] // the type may hold ", ptr "
         if v.takenAt(clone(p), v.defIndex(x), at) || v.removedAt(clone(p), v.defIndex(x), at) {
             return "" // moved out of the place, which was reset or removed
@@ -1976,7 +2030,10 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
         return ""
     }
     if !strings.HasPrefix(d, "call ") {
-        return ""
+        if d == "" || strings.HasPrefix(d, "alloca ") || strings.HasPrefix(d, "load ") {
+            return "" // an own parameter, a slot, a plain load asked for its address alone
+        }
+        return x + ", an instruction not understood"
     }
     let _, rest = vTyped(clone(d[len("call "):len(d)]))
     if !strings.HasPrefix(rest, "@") {

@@ -2152,6 +2152,18 @@ value sent or spawned.
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
   bad_loop_unsigned.
+- A6, owned origins refuse what they do not know (2026-12-25): a value
+  stored in a dropped slot passed when its origin was an instruction
+  borrowedAt had no case for, a struct stored whole around a borrow, or a
+  string rebuilt from a borrowed one's fields; now each is traced or
+  refused (plain numbers and views of capacity -1 own nothing). And only
+  local slots were judged: an assignment to a field or element (its old
+  value dropped, the new stored) could store a shallow copy of a borrow;
+  `owners` judges those too. Found by planting such copies in 200 functions
+  of the compiler's own IR: 193 caught before, 200 after, 0 functions of
+  the unchanged IR refused. The backend writes none of these.
+  tests/validate/bad_drop_{unknown, rebuilt, wrapped}, bad_owner_assign,
+  ok_owner_assign.
 - A6, the drop rule proven, two more holes (2026-12-25): GenDrops.lean
   proves dropStep's tables over every path (`run_ok`): no accepted function
   drops a slot's value twice or loads it once gone. Reading what feeds
