@@ -204,6 +204,7 @@ func (c mut Checker) vfuncPass(p load.Program, fd syntax.FuncDecl, start i64) {
     c.vmulti = nomulti
     c.vletCall = -1
     c.vargCall = -1
+    c.vholdCall = -1
     let mut noslots map[i64]bool
     c.vslots = noslots
     let mut noslotOf map[i64]i64
@@ -1427,7 +1428,7 @@ func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
     for s in fl.Body.Stmts {
         c.vstmt(p, s)
     }
-    c.vlitStores(fl.Id, caps, head, fl.Pos)
+    c.vlitStores(fl.Id, c.closureCaps(fl.Id), head, fl.Pos) // those of the closures it calls too
     c.vclose()
     c.vlitChanges(fl.Id, caps, head)
     truncate(mut c.vlitBodies, len(c.vlitBodies) - 1)
@@ -1437,7 +1438,20 @@ func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
 // vmove: e is evaluated in a consuming position.
 func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
     if c.info.TakeBorrows.has(exprId(e)) {
-        c.vread(p, e) // a place taken as a borrow: read (the holder it flows into holds it: vflow)
+        // a place taken as a borrow: read (the holder it flows into holds it:
+        // vflow, each source of a borrowing call)
+        let saved = c.vholdCall
+        if e is syntax.ECall(xc) {
+            c.vholdCall = xc.Id
+            for sa in c.exprSrcArgs(e) {
+                let spl = c.placeOf(sa.X)
+                if !spl.constant && (!spl.isPlace || spl.root < 0) {
+                    c.vemit("bad kept-borrow-of-a-temporary " + vpos(exprPos(e)))
+                }
+            }
+        }
+        c.vread(p, e)
+        c.vholdCall = saved
         return
     }
     let id = exprId(e)
@@ -1518,7 +1532,8 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         c.vemit(fmt.Sprintf("change %v - %v", c.vsym(slot), vpos(call.Pos)))
     }
     if c.ts.hasBorrow(ci.Results) && !c.vplainSources(call, ci) && !(call.Id == c.vletCall && c.vplaceSources(call, ci, true) ||
-        call.Id == c.vargCall && c.vplaceSources(call, ci, true)) {
+        call.Id == c.vargCall && c.vplaceSources(call, ci, true) ||
+            call.Id == c.vholdCall && c.vplaceSources(call, ci, true)) { // a temporary: refused where it is kept (vmove)
         c.vpend("call-sources-behind-borrow") // several sources, or behind a borrow
     }
     let mut callee = "v" // a function value: not seen
@@ -1694,6 +1709,7 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
     }
     c.vread(p, x)
     c.vargCall = -1
+    c.vholdCall = -1
     if c.vclosureLit(x) >= 0 {
         c.vclosureArg(x, pos)
         return

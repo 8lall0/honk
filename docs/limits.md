@@ -98,7 +98,7 @@ not constant expressions (Go's min of constants is one), so not usable in a top-
 
 ## Borrow values (Phase 2)
 
-a dynamic call (function value, interface) borrows every borrowed argument and the function value (false refusals; `make(s)(0)` cannot be let-bound); no `&func` result in a function literal (method values' synthesized ones only forward), no `&mut func`; a dynamic `&func` call's slot is sized for the program's largest borrowing closure (stack cost); a call passing a holder mut makes it hold what every other argument borrows (a superset of what the callee may store); a closure cannot store a borrow of its own parameter in a captured holder, even when it is only called directly, with values that live long enough; a let-bound closure that stores a borrow of one capture in another is refused by the verifier ("is borrowed read while the same call borrows it", reported as a checker bug) when it is passed to a call or called from another closure, though nothing changes; `m.get(k)` of a copy type V copies, so it cannot be returned as a `&V`.
+a dynamic call (function value, interface) borrows every borrowed argument and the function value (false refusals; `make(s)(0)` cannot be let-bound); no `&func` result in a function literal (method values' synthesized ones only forward), no `&mut func`; a dynamic `&func` call's slot is sized for the program's largest borrowing closure (stack cost); a call passing a holder mut makes it hold what every other argument borrows (a superset of what the callee may store); a closure cannot store a borrow of its own parameter in a captured holder, even when it is only called directly, with values that live long enough; nothing can be stored through a local borrow of a holder (`let w = mut b`, then `w.add(x)` or `append(mut w.rs, ...)`): "w is also borrowed in the same call"; `m.get(k)` of a copy type V copies, so it cannot be returned as a `&V`.
 
 ## Holders in containers (item 3)
 
@@ -186,10 +186,9 @@ The whole-program composition (each call running its callee) is argued in proof/
   Gen's word that a value is a &T ("; lent") and which results of a function
   value are borrows ("; loaned"); a buffer the function frees itself is
   taken to hold borrows.
-- A function value's borrowed result stored directly in a struct or slice
-  (`Ref{ it: f(xs) }`) is refused by the verifier, whose input cannot say
-  it (call-sources-behind-borrow), with a message calling it a checker
-  bug; `let r = f(xs)` first works.
+- A borrowing call stored directly (`Ref{ it: f(xs) }`) where a source lies
+  behind another borrow is refused by the verifier, whose input cannot say
+  it; its message says to bind the result with `let` first.
 
 ## The verifier's input (verify.hk)
 

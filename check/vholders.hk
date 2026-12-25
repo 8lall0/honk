@@ -13,6 +13,7 @@ module check
 
 import "fmt"
 import "load"
+import "os"
 import "slices"
 import "strings"
 import "syntax"
@@ -160,6 +161,9 @@ func (c mut Checker) vflow(h i64, e syntax.Expr, pos syntax.Pos) {
         if len(sas) > 0 {
             for sa in sas {
                 c.vholdFrom(h, sa.X, sa.Path, true, pos)
+                if os.Getenv("HONK_VERIFY_MUTATE") == "holds" {
+                    break // debug: only the first source held (verify.sh)
+                }
             }
             return
         }
@@ -355,6 +359,13 @@ func (c mut Checker) vcallFlows(call syntax.CallExpr, ci CallInfo) {
                 continue
             }
             c.vflowArg(tpl.root, args[j], call.Pos)
+            for cd in c.vresolve(tpl.root, tpl.path) {
+                // through a local borrow (let w = mut b): b holds it too
+                let r = c.vsymId(cd.root)
+                if r >= 0 && r != tpl.root && (c.vlocalHolder(r) || c.vparamHolder(r)) {
+                    c.vflowArg(r, args[j], call.Pos)
+                }
+            }
         }
     }
 }
@@ -390,8 +401,17 @@ func (c mut Checker) vcloFlows(e syntax.Expr, call syntax.CallExpr) {
 // with the body, and the holder is there for the next call or for who
 // declared it: dies, huse, right at the store (own.hk refuses it whatever
 // follows).
-func (c mut Checker) vlitStores(lit i64, caps []i64, head i64, pos syntax.Pos) {
+func (c mut Checker) vlitStores(lit i64, caps0 []i64, head i64, pos syntax.Pos) {
     let ps, _ = c.info.Params.getClone(lit)
+    let mut caps = clone(caps0)
+    for s in caps0 { // what a captured local borrow points at too
+        for cd in c.vresolve(s, "") {
+            let r = c.vsymId(cd.root)
+            if r >= 0 && !slices.Contains(caps, r) {
+                append(mut caps, r)
+            }
+        }
+    }
     let mut params []string
     for p in ps {
         append(mut params, c.vsym(p))

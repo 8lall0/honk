@@ -11,7 +11,8 @@ check/verify.hk shared the wrong rule (2026-12-25, four holes). A program is
 refused by both checkers, or runs without a fault and prints
 the text it borrowed; the ones that change nothing must run.
 
-Usage: scripts/holdsweep.py HONK WORKDIR (WORKDIR is cleared)
+Usage: scripts/holdsweep.py HONK WORKDIR [FORM] (WORKDIR is cleared; FORM: the
+ways in whose name starts so)
 """
 import re, sys
 from casesweep import sweep
@@ -110,6 +111,13 @@ func show(m map[string]Ref) {
     }
 }
 
+func either(XP, y XT) &string from x, y {
+    if y.LEN > 100 {
+        return YE
+    }
+    return XE
+}
+
 func chg(r own Ref, x mut XT) {
     XB
     fmt.Println("[" + r.it + "]")
@@ -158,11 +166,22 @@ H = {
 'twostep':('let mut rs []Ref\n    let mut q []Ref','fillr(mut q, x)\n    copyrefs(mut rs, q)','fmt.Println("[" + rs[0].it + "]")'),
 'funcval':('let mut rs []&string\n    let g = fill','g(mut rs, x)','fmt.Println("[" + rs[0] + "]")'),
 'direct':('let mut rs []Ref','append(mut rs, Ref{ it: XE, note: "n" })','fmt.Println("[" + rs[0].it + "]")'),
+# a borrow with several sources, kept without a let: each is held
+'either':('let y = XN','let r = Ref{ it: either(y, x), note: "n" }','fmt.Println("[" + r.it + "]")'),
+'eitherfirst':('let y = XN','let r = Ref{ it: either(x, y), note: "n" }','fmt.Println("[" + r.it + "]")'),
+'eitherlist':('let y = XN\n    let mut rs []&string','append(mut rs, either(y, x))','fmt.Println("[" + rs[0] + "]")'),
+'eitherset':('let y = XN\n    let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }','r.it = either(y, x)','fmt.Println("[" + r.it + "]")'),
+'eithermap':('let y = XN\n    let mut m map[string]Ref','m.set("k", Ref{ it: either(y, x), note: "n" })','show(m)'),
+'eithervalue':('let y = XN\n    let g = either','let r = Ref{ it: g(y, x), note: "n" }','fmt.Println("[" + r.it + "]")'),
 'iface':('let mut rs []&string\n    let g = K{ n: 1 }','viaiface(mut rs, x, g)','fmt.Println("[" + rs[0] + "]")'),
 'closarg':('let mut rs []Ref\n    let f = func(XP) {\n        fillr(mut rs, x)\n    }','f(x)','fmt.Println("[" + rs[0].it + "]")'),
 'closparam':('let mut rs []Ref','withtmp(func(XP) {\n        fillr(mut rs, x)\n    })','fmt.Println("[" + rs[0].it + "]")'),
 'closparamset':('let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }','withtmp(func(XP) {\n        r.it = XE\n    })','fmt.Println("[" + r.it + "]")'),
 'closepass':('let mut rs []&string','runit(func() {\n        fill(mut rs, x)\n    })','fmt.Println("[" + rs[0] + "]")'),
+# a closure that calls the one that stores, directly, passed on, twice removed
+'closnest':('let mut rs []Ref\n    let f = func() {\n        fillr(mut rs, x)\n    }\n    let h = func() {\n        f()\n    }','h()','fmt.Println("[" + rs[0].it + "]")'),
+'closnestrun':('let mut rs []Ref\n    let f = func() {\n        rs = []Ref{Ref{ it: XE, note: "n" }}\n    }','runit(func() {\n        f()\n    })','fmt.Println("[" + rs[0].it + "]")'),
+'closnestpass':('let mut rs []&string\n    let f = func() {\n        append(mut rs, XE)\n    }\n    let h = func() {\n        runit(f)\n    }\n    let k = func() {\n        h()\n    }','k()','fmt.Println("[" + rs[0] + "]")'),
 'closure':('let mut rs []Ref\n    let f = func() {\n        fillr(mut rs, x)\n    }','f()','fmt.Println("[" + rs[0].it + "]")'),
 }
 
@@ -199,8 +218,8 @@ def prog(h, s, b):
             body.append('touch(x)')
         if b == 'scope':
             body = [pre, 'if true {\n    let x = ' + new + '\n    ' + do.replace('let r = ', 'r = ') + '\n    }']
-            if h == 'from':
-                body[0] = 'let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }'
+            if h in ('from', 'either', 'eitherfirst', 'eithervalue'):
+                body[0] = pre + '\n    let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }'
         elif b == 'move':
             body.append('gone(x)')
         elif b in br:
@@ -209,7 +228,7 @@ def prog(h, s, b):
         if b in br:
             body.append('touch(x)')
     text += '\n    '.join(l for l in body if l) + '\n}\n'
-    for k, v in (('XB', change), ('XO', xp.replace('x ', 'x own ', 1)), ('XT', xp[2:]), ('XP', xp), ('XE', xe), ('XN', new)):
+    for k, v in (('XB', change), ('XO', xp.replace('x ', 'x own ', 1)), ('XT', xp[2:]), ('XP', xp), ('YE', 'y' + xe[1:]), ('y.LEN', 'len(%s)' % ('y' + xe[1:])), ('XE', xe), ('XN', new)):
         text = text.replace(k, v)
     return text
 
@@ -223,8 +242,10 @@ def case(i, text):
 
 
 keys = [(h, s, b) for h in H for s in S for b in ['ok', 'scope', 'move'] + list(S[s][3])
-        if not (h in ('closure', 'closarg') and b == 'scope' or h in PARAM[1:] and b != 'ok')]
+        if not ((h in ('closure', 'closarg') or h.startswith('closnest')) and b == 'scope' or h in PARAM[1:] and b != 'ok')]
 keys += [('chg' + h, s, b) for h in C for s in S for b in ['ok'] + list(S[s][3])]
+if len(sys.argv) > 3:  # -only by form
+    keys = [k for k in keys if k[0].startswith(sys.argv[3])]
 jobs = [(i, k, case(i, prog(*k))) for i, k in enumerate(keys)]
 sweep('holdsweep', sys.argv[1], sys.argv[2], 'module main\n\nimport "fmt"\nimport "os"\n', jobs, lambda k: k[2] == 'ok' and k[0] not in PARAM,
       lambda k, out: '[t1]' not in out)

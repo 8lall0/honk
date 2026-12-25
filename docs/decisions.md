@@ -2152,6 +2152,24 @@ value sent or spawned.
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
   bad_loop_unsigned.
+- **Holders filled by closures: a sixth hole; four false refusals**
+  (2026-12-26). A closure that calls another one stores what that one stores:
+  neither checker noted it, and `h()` calling `f()` that appends a borrow
+  read freed memory (own.hk ocloStore's via; vlitStores looks at what the
+  closures it calls reach, and at what a captured local borrow points at).
+  Found by fixing a false refusal that hid part of it: an own argument was
+  marked changed even when nothing can change through it (oarg calls
+  otargets only for a borrow that can), so closures appending a borrow of a
+  capture were refused when passed on. Also accepted now: a borrowing call
+  with several sources kept directly, `Ref{ it: f(xs, ys) }` (vholdCall:
+  vflow writes a hold for each; a planted fault, HONK_VERIFY_MUTATE=holds,
+  is found), refused in own.hk too when a source is a temporary; and a
+  function returning a borrow from inside a box, which the validator
+  refused since S6: the box its first read makes counts as its place's only
+  on the edge where the cmpxchg stored it (boxedFrom; tests/validate
+  ok_borrow_box, bad_borrow_box_lost, bad_borrow_box_local). holdsweep: 922
+  programs, 0 wrong; 58 of the 78 with a closure calling a closure were
+  wrong before.
 - **Holders filled by calls: five holes** (2026-12-25; programs both
   checkers accepted read freed text, found while planning a fix of the
   verifier's input). A call given a holder of borrows mut makes it hold what

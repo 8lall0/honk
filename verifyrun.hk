@@ -105,7 +105,12 @@ func runVerifier(verifier string, file string, done chan string) {
     if len(lines) == 0 {
         append(mut lines, fmt.Sprintf("honk: verifier %v: %v %v", verifier, err, strings.TrimSpace(text)))
     }
-    send(done, "honk: the ownership verifier refused (own.hk accepted: a checker bug, please report it):\n" + strings.Join(lines, "\n"))
+    // rules internal-*: a form verify.hk cannot write, not a wrong verdict
+    let mut head = "honk: the ownership verifier refused (own.hk accepted: a checker bug, please report it):\n"
+    if strings.Contains(text, "rule: internal-call-sources-behind-borrow") {
+        head = "honk: the ownership verifier cannot follow a borrowing call here; bind its result with let first (let r = f(...)):\n"
+    }
+    send(done, head + strings.Join(lines, "\n"))
 }
 
 // waitVerify is the verdict of startVerify: true when accepted, else

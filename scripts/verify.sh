@@ -212,6 +212,12 @@ done
 grep "^flowsweep" "$W/flow.out"
 grep "^aliassweep" "$W/alias.out"
 grep "^holdsweep" "$W/hold.out"
+# a planted fault: of a kept borrow's sources only the first is held
+if HONK_VERIFY_MUTATE=holds HONK_VERIFIER=$V python3 scripts/holdsweep.py "$HONK" "$W/hold" either > "$W/holds.out"; then
+    echo "holdsweep: HONK_VERIFY_MUTATE=holds: missed"; fail=1
+else
+    echo "holdsweep: a planted fault found: $(tail -1 "$W/holds.out")"
+fi
 grep "^livesweep" "$W/live.out"
 grep "^livesweep" "$W/gen.out"
 grep "^runsweep" "$W/run.out"

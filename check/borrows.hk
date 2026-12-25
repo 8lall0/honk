@@ -1545,10 +1545,11 @@ func (c Checker) isParamOf(sym i64) bool {
 
 // ocloStore notes what the closures being walked store in a holder they
 // capture: a call of theirs stores it (ocloFlows). Not a parameter of
-// theirs: who runs the closure may drop it before the holder ends.
-func (c mut Checker) ocloStore(sym i64, ls []OLock, e syntax.Expr) {
+// theirs: who runs the closure may drop it before the holder ends. via: the
+// closure that stores it, or -1: one that captures via stores by calling it.
+func (c mut Checker) ocloStore(sym i64, ls []OLock, e syntax.Expr, via i64) {
     for i in 0..len(c.ownCaps) {
-        if !c.ownCaps[i].has(sym) {
+        if !c.ownCaps[i].has(sym) && (via < 0 || !c.ownCaps[i].has(via)) {
             continue
         }
         let lit = c.ownLits[i]
@@ -1578,7 +1579,7 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
     if sym < 0 {
         return
     }
-    c.ocloStore(sym, ls, e)
+    c.ocloStore(sym, ls, e, -1)
     if c.isParamOf(sym) {
         // its caller adds what the other arguments borrow (ocallFlows):
         // only borrows of (or through) parameters can go into it
@@ -1648,6 +1649,7 @@ func (c mut Checker) oflowTo(target syntax.Expr, e syntax.Expr, st mut OState) {
     let mut ch []i64
     let r, _ = c.resolve(tpl.root, tpl.path, mut ch)
     if r >= 0 && r != tpl.root {
+        c.ocloStore(r, ls, e, tpl.root)
         c.oaddVals(r, ls, e, mut st)
     }
 }

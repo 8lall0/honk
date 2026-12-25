@@ -1057,7 +1057,12 @@ func (c mut Checker) closureChanges(lit i64, pos syntax.Pos, except i64, st mut 
 // what its body stores in them (ocloStore).
 func (c mut Checker) ocloFlows(e syntax.Expr, st mut OState) {
     let stores, _ = c.cloStores.getClone(c.closureLit(e))
+    let mut via = -1
+    if e is syntax.EIdent(id) {
+        via = c.useOf(id.Id)
+    }
     for l in stores {
+        c.ocloStore(l.sym, []OLock{l}, e, via)
         c.oaddVals(l.sym, []OLock{l}, e, mut st)
     }
 }
@@ -1070,6 +1075,12 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     let pl = c.placeOf(e)
     if c.info.TakeBorrows.has(id) {
         // a place where a &T is expected: borrowed, not moved
+        for sa in c.exprSrcArgs(e) {
+            let spl = c.placeOf(sa.X)
+            if !spl.constant && (!spl.isPlace || spl.root < 0) {
+                c.errorf(exprPos(sa.X), fmt.Sprintf("%v is kept, and borrows from a temporary (gone at the end of this statement): store it in a variable first", exprString(e)))
+            }
+        }
         c.oread(p, e, mut st)
         return
     }
@@ -1385,7 +1396,9 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
             }
         }
         c.omove(p, x, mut st)
-        c.otargets(x, targets, pl, mut borrows, mut st, fname)
+        if bmut {
+            c.otargets(x, targets, pl, mut borrows, mut st, fname)
+        }
         for b in mine {
             append(mut borrows, b)
         }

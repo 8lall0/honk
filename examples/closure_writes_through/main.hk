@@ -1,5 +1,6 @@
 // A closure that changes a value through a borrow it captures stores no
-// borrow: what else the call is given may be read during it.
+// borrow: what else the call is given may be read during it. One that stores
+// a borrow of a capture only reads that capture.
 module main
 
 import "fmt"
@@ -22,6 +23,15 @@ func fill(f func(mut []&string, []string), rs mut []&string, xs []string) {
     f(mut rs, xs)
 }
 
+func twice(f func()) {
+    f()
+    f()
+}
+
+func inBox(b *C) &string {
+    return b.s
+}
+
 func main() {
     let mut p = C{ s: "p" + str(1), n: 1 }
     let q = C{ s: "q" + str(1), n: 1 }
@@ -37,4 +47,18 @@ func main() {
         append(mut to, x[1])
     }, mut rs, bs)
     fmt.Println(rs[0])
+
+    let mut ts []&string
+    let keep = func() {
+        append(mut ts, bs[0])
+    }
+    twice(keep)
+    let again = func() {
+        keep()
+    }
+    again()
+    fmt.Println(len(ts), ts[2], bs[0])
+
+    let b = new(C{ s: "b" + str(1), n: 1 })
+    fmt.Println(inBox(b))
 }

@@ -2277,6 +2277,10 @@ func (v vFn) traced(x string, path []i64, seen mut map[string]bool) string {
     if strings.HasPrefix(t, "extractvalue ") {
         let ps = vSplit(clone(t[len("extractvalue "):len(t)]))
         let _, agg = vTyped(ps[0])
+        let ad = v.defOf(agg)
+        if strings.HasPrefix(ad, "cmpxchg ptr ") && len(ps) == 2 && ps[1] == "0" {
+            return v.tracedAddr(vSplit(clone(ad[len("cmpxchg ptr "):len(ad)]))[0], mut seen) // what the place held: read through it
+        }
         let mut p2 []i64
         for k in 1..len(ps) {
             let n, ok = vInt(ps[k])
@@ -2344,7 +2348,18 @@ func (v vFn) traced(x string, path []i64, seen mut map[string]bool) string {
             if c < 0 {
                 return sp("%s: a phi not understood", x)
             }
-            let why = v.traced(clone(t[s0:s0 + c]), path, mut seen)
+            let e = strings.Index(clone(t[s0 + c:len(t)]), " ]")
+            if e < 0 {
+                return sp("%s: a phi not understood", x)
+            }
+            let y = clone(t[s0:s0 + c])
+            let place = v.boxedFrom(y, clone(t[s0 + c + 2:s0 + c + e]), v.ins[i].blk)
+            let mut why = ""
+            if place != "" {
+                why = v.tracedAddr(place, mut seen)
+            } else {
+                why = v.traced(y, path, mut seen)
+            }
             if why != "" {
                 return why
             }
@@ -2372,6 +2387,27 @@ func (v vFn) traced(x string, path []i64, seen mut map[string]bool) string {
         return sp("%s: %s not understood", x, t)
     }
     return sp("%s comes from %s", x, t)
+}
+
+// boxedFrom is the place a zero box is made in on its first read: x, a new
+// allocation, on the edge from block from to block to, where a cmpxchg just
+// put it in that place. On the other edge (another thread was first) it is
+// freed, and there it is no source's: "".
+func (v vFn) boxedFrom(x string, from string, to i64) string {
+    if !strings.HasPrefix(v.defOf(x), "call ptr @honk_alloc(") {
+        return ""
+    }
+    for c in v.ins {
+        let k = strings.Index(c.text, ", ptr null, ptr " + x + " ")
+        if !strings.HasPrefix(c.text, "cmpxchg ptr ") || k < 0 {
+            continue
+        }
+        let b = c.blk
+        if "%" + v.labels[b] == from && v.tdest[b] == to && v.fdest[b] != to && v.defOf(v.cond[b]) == "extractvalue { ptr, i1 } " + c.def + ", 1" {
+            return clone(c.text[len("cmpxchg ptr "):k])
+        }
+    }
+    return ""
 }
 
 // tracedCall judges a call's result: a function marked borrowing points

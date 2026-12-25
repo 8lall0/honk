@@ -1,0 +1,25 @@
+// expect: rs holds borrows of part of bs
+module main
+
+import "fmt"
+
+func fill(rs mut []&string, x []string) {
+    append(mut rs, x[0])
+}
+
+func run(f func()) {
+    f()
+}
+
+func main() {
+    let mut bs = []string{"t" + str(1)}
+    let mut rs []&string
+    let f = func() {
+        rs = []&string{bs[0]}
+    }
+    run(func() {
+        f()
+    })
+    bs = []string{"n" + str(2)}
+    fmt.Println("[" + rs[0] + "]", len(bs))
+}
