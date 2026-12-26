@@ -42,7 +42,14 @@ inductive Ty where
   | rl
   /-- a parameter `mut []&[]i64`: the caller's list -/
   | rp
+  /-- `struct R { it &[]i64 }`: a struct holding a borrow, a list of one -/
+  | rb
   deriving DecidableEq, Repr, Inhabited
+
+/-- a type whose values hold borrows -/
+def Ty.isL : Ty → Bool
+  | .rl | .rb => true
+  | _ => false
 
 inductive Mode where
   | rd
@@ -161,6 +168,10 @@ inductive St where
   | pushP (i y : Nat) (ps : List Int)
   /-- `let n = total(i)`, i such a parameter -/
   | totP (n i : Nat)
+  /-- `let mut x = R{ it: y }` (`fld`: `y.s`), or (`nw` false) `x = R{ it: y }` -/
+  | putR (nw : Bool) (x y : Nat) (fld : Bool)
+  /-- `let n = size(x)`: the length of what x's borrow points at -/
+  | sizeR (n x : Nat)
   | expr (e : Ex)
   | ite (c : Ex) (a b : List St)
   | ret (e : Ex)
@@ -682,6 +693,22 @@ def exec (fs : List Fn) (fuel : Nat) (s : St8) : St → Out
     match s.read x, s.plLen (y, fld, none) with
     | some (.rl ps), some _ => .ok (s.setSlot x (some (.rl (ps ++ [(y, fld, none)]))))
     | _, _ => .fault
+  | .putR nw x y fld =>
+    match s.plLen (y, fld, none) with
+    | none => .fault
+    | some _ =>
+      -- its place first, then the borrow in it
+      if nw then .ok ((s.bind x (.rl [])).setSlot x (some (.rl [(y, fld, none)])))
+      else match s.slot x with
+        | some _ => .ok ((s.setSlot x (some (.rl []))).setSlot x (some (.rl [(y, fld, none)])))
+        | none => .fault
+  | .sizeR n x =>
+    match s.read x with
+    | some (.rl ps) =>
+      match s.total ps with
+      | some k => .ok (s.bind n (.i k))
+      | none => .fault
+    | _ => .fault
   | .tot n x _ =>
     match s.read x with
     | some (.rl ps) =>

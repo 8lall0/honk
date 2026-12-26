@@ -932,6 +932,10 @@ arguments are taken, so the cells lent are live and no argument's own
 points at what is inside the variable (`.?`, a place with a captured
 cell): replacing the variable ends it.
 
+A5.12 adds a struct holding a borrow (`Ty.rb`): a list of one place. Making
+one, or giving it another slice, is an empty list (`sim_new`, `sim_empty`)
+and one hold (`sim_hold`), the lemmas the lists' cases now use too.
+
 Holders lent to a call (2026-12-26): the checker refuses a value that holds
 a borrow of itself passed mut or own (`selfBad`), and follows chains of
 holders (`hvReach`): a holds a borrow of b, b one of c, and c is replaced.

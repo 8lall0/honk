@@ -2320,6 +2320,13 @@ value sent or spawned.
   only where it is used: the validator now asks it too (bad_loop_down).
   That the Honk code is these rules, and the facts it feeds them, are not
   proven (limits.md).
+- A5.12, structs holding a borrow (done, 2026-12-26): `struct R { it &[]i64 }`,
+  made from a slice variable or a struct's field, given another one, and
+  read by a call, joins the core fragment. Its value is a list of exactly
+  one place, so the relation and most of the proof are A5.11's
+  (`Ty.isL`); it is a copy to the ownership checker (kind `c`), where a
+  list is owned. Guards: read after its slice moved, or ended with its
+  block, it is refused and faults in Core (`stOk`). transdiff writes them.
 - A5.11, lists of borrows, second part (done, 2026-12-26): a list lent to a
   call that fills it (`fill(mut rs, xs)`) joins the core fragment. The
   callee knows only that what it puts there was lent to it; the caller

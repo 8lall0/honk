@@ -7,7 +7,7 @@ fragment (proof/HonkProof/Core.lean: i64, []i64, map[i64][]i64, a struct P of tw
 struct W with one []i64 field; let, let mut, local borrows, assignment, field assignment,
 calls with read, mut and own arguments, a borrowed result and a
 (&[]i64, bool) one bound by let, if/else, loops, match, calls of the
-program's own functions, closures passed to a call, kept closures made, called, moved and replaced, strings made, copied and joined, generic functions at two types each, lists of borrows filled (by a call too), read and emptied, return), printed as Honk, each
+program's own functions, closures passed to a call, kept closures made, called, moved and replaced, strings made, copied and joined, generic functions at two types each, lists of borrows filled (by a call too), read and emptied, structs holding a borrow, return), printed as Honk, each
 with the IR the Lean translation gives it (CoreTrans.lean). Each is run
 through `honk check -verify-ir` and each function's IR (check/verify.hk's)
 compared with Lean's, normalised: positions dropped, symbols renumbered

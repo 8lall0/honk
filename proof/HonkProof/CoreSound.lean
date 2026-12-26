@@ -28,7 +28,7 @@ types); `none`: ill-typed or out of scope -/
 def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .lit _ => some .int
   -- a borrow is not taken (Honk: "cannot move out of r"); a string is copied or moved by `cpy`
-  | .var x => if sc.lookup x == some .ref || sc.lookup x == some .str || sc.lookup x == some .rl || sc.lookup x == some .rp then none else sc.lookup x
+  | .var x => if sc.lookup x == some .ref || sc.lookup x == some .str || sc.lookup x == some .rl || sc.lookup x == some .rp || sc.lookup x == some .rb then none else sc.lookup x
   | .fld x => if sc.lookup x == some .w then some .sl else none
   | .fldP x _ => if sc.lookup x == some .p then some .sl else none
   | .mkP x y => if sc.lookup x == some .sl && sc.lookup y == some .sl then some .p else none
@@ -135,6 +135,9 @@ def wfSts (ro : Cx) (sc : List (Nat × Ty)) : List St → Bool
     | .push x y fld => sc.lookup x == some .rl && sc.lookup y == some (if fld then .w else .sl) && wfSts ro sc rest
     | .tot n x _ => sc.lookup x == some .rl && (sc.lookup n).isNone && wfSts ro ((n, .int) :: sc) rest
     | .clr x => sc.lookup x == some .rl && wfSts ro sc rest
+    | .putR nw x y fld => ro.ls && sc.lookup y == some (if fld then .w else .sl) &&
+        (if nw then (sc.lookup x).isNone && wfSts ro ((x, .rb) :: sc) rest else sc.lookup x == some .rb && wfSts ro sc rest)
+    | .sizeR n x => sc.lookup x == some .rb && (sc.lookup n).isNone && wfSts ro ((n, .int) :: sc) rest
     | .pushP i y _ => sc.lookup i == some .rp && sc.lookup y == some .sl && wfSts ro sc rest
     | .totP n i => sc.lookup i == some .rp && (sc.lookup n).isNone && wfSts ro ((n, .int) :: sc) rest
     | .expr e => (tyEx sc e).isSome && wfSts ro sc rest
@@ -145,7 +148,7 @@ def wfSts (ro : Cx) (sc : List (Nat × Ty)) : List St → Bool
     | .brk _ | .cont _ => !ro.ls && wfSts ro sc rest
     | .call x t g args =>
       (match ro.fs[g]? with
-       | some f => f.res == t && t != .ref && t != .rl && argsOk sc args f.params && mtOk f.body 0 args && mlOk sc args f.body
+       | some f => f.res == t && t != .ref && !t.isL && argsOk sc args f.params && mtOk f.body 0 args && mlOk sc args f.body
        | none => false) && (sc.lookup x).isNone && wfSts ro ((x, t) :: sc) rest
     | .mat x r a b =>
       sc.lookup x == some .o && (sc.lookup r).isNone && wfSts ro sc a && wfSts ro ((r, .ref) :: sc) b && wfSts ro sc rest
@@ -158,7 +161,7 @@ def declIds (f : Fn) : List Nat := (infos f).map (·.1)
 def wf (fs : List Fn) (f : Fn) : Bool :=
   decide (declIds f).Nodup &&
     -- a read or mut parameter is a slice or an i64 (the fragment's W parameters are own)
-    f.params.all (fun p => (p.2 == .own && p.1 != .rl && p.1 != .rp) || p.1 == .sl || p.1 == .int || (p.1 == .rp && p.2 == .mt)) &&
+    f.params.all (fun p => (p.2 == .own && !p.1.isL && p.1 != .rp) || p.1 == .sl || p.1 == .int || (p.1 == .rp && p.2 == .mt)) &&
     -- what goes in a list lent is a slice lent: an own one ends with the call
     (stoSts f.body).all (fun e => match f.params[e.2]? with | some (.sl, m) => m != .own | _ => false) &&
     wfSts ⟨((List.range f.params.length).zip f.params).filterMap fun (i, p) => if p.2 == .own then none else some i, f.res, fs, hasL (infos f)⟩
@@ -199,6 +202,17 @@ private def listOk (mid : List St) (good : Bool) : Bool :=
 #guard listOk [.let_ 3 .int false (.take (.var 5)), .clr 2] true
 #guard listOk [.set 5 (.mk (.lit 1))] true
 #guard listOk [.ite (.var 1) [.let_ 6 .sl true (.clone 0), .push 2 6 false] []] false
+-- a struct holding a borrow, the same; and given another slice
+private def stFn (mid : List St) : Fn := ⟨[(.sl, .own), (.int, .rd)], .int,
+  [.let_ 5 .sl true (.clone 0), .putR true 2 5 false] ++ mid ++ [.sizeR 4 2, .ret (.var 4)]⟩
+private def stOk (mid : List St) (good : Bool) : Bool :=
+  wf [] (stFn mid) && (Honk.Verify.checkFn (translate (stFn mid))).isEmpty == good &&
+  (match execs [] 9 (enter [.sl 0, .i 1] [some [7]]) (stFn mid).body with | .ret _ _ => good | .fault => !good | _ => false)
+#guard stOk [] true
+#guard stOk [.let_ 3 .int false (.take (.var 5))] false
+#guard stOk [.let_ 3 .int false (.take (.var 5)), .putR false 2 0 false] true
+#guard stOk [.set 5 (.mk (.lit 1))] true
+#guard stOk [.ite (.var 1) [.let_ 6 .sl true (.clone 0), .putR false 2 6 false] []] false
 -- a list another function fills with the slice lent to it: what the slice
 -- held then is what the list points at, gone once the slice is replaced
 -- (the first of the holes); moved with the call or after it: refused too
@@ -332,7 +346,7 @@ def valOk (k : Char) : Ty → Val → Bool
   | .m, .m _ => true
   | .fn, .fn _ => true
   | .str, .str _ => true
-  | .rl, .rl _ => true
+  | .rl, .rl _ | .rb, .rl _ => true
   | _, _ => false
 
 /-- v has nothing at q: its field there was moved out -/

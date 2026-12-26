@@ -554,6 +554,25 @@ theorem exec_frame {fs : List Fn} {c fuel : Nat}
       · trivial
     · trivial
   | letR x => simp only [exec]; exact h.bind x (by simp [Val.owned])
+  | putR nw x y fld =>
+    have own : ∀ ps, ∀ v, some (Val.rl ps) = some v → c ∉ v.owned := fun ps v e => by cases e; simp [Val.owned]
+    simp only [exec]
+    split
+    · trivial
+    · split
+      · have := h.bind x (v := .rl []) (by simp [Val.owned])
+        exact this.trans (this.1.setSlot x (own _))
+      · split
+        · have := h.setSlot x (own [])
+          exact this.trans (this.1.setSlot x (own _))
+        · trivial
+  | sizeR n x =>
+    simp only [exec]
+    split
+    · split
+      · exact h.bind n (by simp [Val.owned])
+      · trivial
+    · trivial
   | push x y fld =>
     simp only [exec]
     split
@@ -1110,6 +1129,8 @@ theorem exec_len {fs : List Fn} {fuel : Nat}
       · trivial
     · trivial
   | letR x => simp only [exec]; exact LenOut.ok (Kp.of rfl rfl rfl rfl)
+  | putR nw x y fld => simp only [exec]; split; trivial; split; exact LenOut.ok (Kp.of rfl rfl rfl rfl); split; exact LenOut.ok (Kp.of rfl rfl rfl rfl); trivial
+  | sizeR n x => simp only [exec]; split; split; exact LenOut.ok (Kp.of rfl rfl rfl rfl); trivial; trivial
   | push x y fld => simp only [exec]; split <;> first | exact LenOut.ok (Kp.of rfl rfl rfl rfl) | trivial
   | tot n x cs => simp only [exec]; split <;> (try split) <;> first | exact LenOut.ok (Kp.of rfl rfl rfl rfl) | trivial
   | clr x => simp only [exec]; split <;> first | exact LenOut.ok (Kp.of rfl rfl rfl rfl) | trivial

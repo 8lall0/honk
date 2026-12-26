@@ -147,10 +147,12 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let strs := g.vs.filter fun v => v.live && v.ty == .str
   let ls := g.vs.filter fun v => v.ty == .rl && !v.lost
   let rps := g.vs.filter fun v => v.ty == .rp
-  let c ← rand (if g.lists then 56 else 47)
+  let c ← rand (if g.lists then 60 else 47)
   -- where a function fills lists, more of them, and of its calls
   let fills := g.lists && g.fns.any (·.1.any (·.1 == .rp))
   let c ← if fills && (← rand 4) == 0 then pure (if ls.isEmpty then 47 else 19) else pure c
+  -- and of structs holding a borrow
+  let c ← if g.lists && (← rand 5) == 0 then (if g.vs.any (·.ty == .rb) then (56 + ·) <$> rand 4 else pure 56) else pure c
   match c with
   | 0 =>
     let e ← intE g 1
@@ -523,6 +525,25 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     if all.isEmpty then pure (none, g) else
     let x ← pick all
     pure (some (.clr x.id, [s!"{ind d}{name x.id} = []&[]i64\{}"]), setV g x.id fun v => { v with held := [], lost := false })
+  | 56 | 57 =>
+    -- a struct holding a borrow: made, or replaced
+    let ys := g.vs.filter fun v => v.live && (v.ty == .sl || (v.ty == .w && v.fld))
+    if ys.isEmpty then pure (none, g) else
+    let y ← pick ys
+    let src := s!"R\{ it: {name y.id}{if y.ty == .w then ".s" else ""} }"
+    let rs := g.vs.filter fun v => v.ty == .rb
+    if rs.isEmpty || (← rand 3) == 0 then
+      let (x, g1) := newV g .rb true
+      pure (some (.putR true x y.id (y.ty == .w), [s!"{ind d}let mut {name x} = {src}"]), setV g1 x fun v => { v with held := [y.id] })
+    else
+      let x ← pick rs
+      pure (some (.putR false x.id y.id (y.ty == .w), [s!"{ind d}{name x.id} = {src}"]), setV g x.id fun v => { v with held := [y.id], lost := false })
+  | 58 | 59 =>
+    let rs := g.vs.filter fun v => v.ty == .rb && !v.lost
+    if rs.isEmpty then pure (none, g) else
+    let x ← pick rs
+    let (n, g1) := newV g .int false
+    pure (some (.sizeR n x.id, [s!"{ind d}let {name n} = size({name x.id})"]), g1)
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
@@ -614,6 +635,14 @@ func ap(f func(i64) i64, n i64) i64 {
     return f(n)
 }
 
+struct R {
+    it &[]i64
+}
+
+func size(r R) i64 {
+    return len(r.it)
+}
+
 func total(rs []&[]i64) i64 {
     let mut n = 0
     for i in 0..len(rs) {
@@ -648,6 +677,7 @@ def showTy : Ty → String
   | .str => "string"
   | .ref => "&[]i64"
   | .rl | .rp => "[]&[]i64"
+  | .rb => "R"
 
 /-- each mut argument marked with whether its callee changes it, as the
 bodies of fs say -/
@@ -789,6 +819,7 @@ def lit : Ty → String
   | .int => "4"
   | .sl | .ref | .rl | .rp => "mk(1)"
   | .w => "W{ s: mk(1) }"
+  | .rb => "R{ it: mk(1) }"
   | .o => "S(mk(1))"
   | .p => "P{ a: mk(1), b: mk(2) }"
   | .m => "map[i64][]i64{}"

@@ -22,7 +22,7 @@ def kindOf (t : Ty) : Char :=
   match t with
   | .sl | .w | .o | .p | .m | .fn | .str | .rl => 'o'
   | .ref | .rp => 'r'
-  | .int => 'c'
+  | .int | .rb => 'c'
 
 /-- the variables a function declares: parameters (read ones are borrows,
 whatever their type), then each `let` in order -/
@@ -39,7 +39,8 @@ def declsOf : List St → List (Nat × VInfo)
       | .loop _ _ body => declsOf body
       | .call x t _ _ => [(x, ⟨t, kindOf t⟩)]
       | .letR x => [(x, ⟨.rl, 'o'⟩)]
-      | .tot n _ _ | .totP n _ => [(n, ⟨.int, 'c'⟩)]
+      | .tot n _ _ | .totP n _ | .sizeR n _ => [(n, ⟨.int, 'c'⟩)]
+      | .putR nw x _ _ => if nw then [(x, ⟨.rb, 'c'⟩)] else []
       | .mat _ r a b => declsOf a ++ (r, ⟨.ref, 'r'⟩) :: declsOf b
       | _ => []
     here ++ declsOf rest
@@ -162,7 +163,8 @@ def scAfter (sc : List (Nat × Ty)) : St → List (Nat × Ty)
   | .mgetc c ok _ _ => (ok, .int) :: (c, .sl) :: sc
   | .letAp r _ _ _ => (r, .int) :: sc
   | .letR x => (x, .rl) :: sc
-  | .tot n _ _ | .totP n _ => (n, .int) :: sc
+  | .tot n _ _ | .totP n _ | .sizeR n _ => (n, .int) :: sc
+  | .putR nw x _ _ => if nw then (x, .rb) :: sc else sc
   | .call x t _ _ => (x, t) :: sc
   | _ => sc
 
@@ -171,7 +173,7 @@ def scAfterL (sc : List (Nat × Ty)) : List St → List (Nat × Ty)
   | st :: rest => scAfterL (scAfter sc st) rest
 
 /-- the function has a list of borrows (then blocks say what ends) -/
-def hasL (vs : List (Nat × VInfo)) : Bool := vs.any fun v => v.2.ty == .rl || v.2.ty == .rp
+def hasL (vs : List (Nat × VInfo)) : Bool := vs.any fun v => v.2.ty.isL || v.2.ty == .rp
 
 /-- a block's end: its variables, in order -/
 def dsEv (vs : List (Nat × VInfo)) (body : List St) : List Ev :=
@@ -217,6 +219,9 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
       (cs.map (fun q => .arg false (symOf vs q.1) (plQ q) "0" false "") ++ [.arg false (symOf vs x) [] "0" false ""])) "",
       .let_ (symOf vs n) ""]
   | .clr x => [.assign (symOf vs x) [] "", .hnew (symOf vs x) ""]
+  | .putR nw x y fld => .use (symOf vs y) (plP fld) "" :: ((if nw then .let_ (symOf vs x) "" else .assign (symOf vs x) [] "") ::
+      [.hnew (symOf vs x) "", .hold (symOf vs x) (symOf vs y) (plP fld) ""])
+  | .sizeR n x => [.call "size" [.huse (symOf vs x) "", .use (symOf vs x) [] ""] "", .let_ (symOf vs n) ""]
   | .pushP i y ps => [.call "b:append" [.huse (symOf vs i) "", .use (symOf vs i) [] "", .huse (symOf vs i) "",
       .arg true (symOf vs i) [] "0" false "", .use (symOf vs y) [] ""] "", .holdp (symOf vs i) (symOf vs y) [] ps ""]
   | .totP n i => [.call "total" [.huse (symOf vs i) "", .use (symOf vs i) [] "", .huse (symOf vs i) "",
