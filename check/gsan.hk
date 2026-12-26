@@ -136,13 +136,14 @@ define ptr @__asan_default_options() {
 // tsanHooks: each goroutine is a TSan fiber (made when it first runs, in
 // its record's field 31, destroyed when it finishes); a worker's own fiber
 // is thread-local, taken when it enters a goroutine, or made when the
-// thread's own fiber runs a goroutine (main) that leaves. A switch is a
-// release then an acquire on the goroutine's record around a no-sync
-// switch (a syncing switch into a new fiber crashes TSan, LLVM 23), so a
-// worker and the goroutine it runs are ordered: shortcut: goroutines
-// taking turns on one worker are ordered too (through the worker), so
-// races between them are missed, only those across threads found; upgrade
-// by annotating the runtime's handoffs instead.
+// thread's own fiber runs a goroutine (main) that leaves. The
+// switches order a worker after the goroutine it ran (it releases its
+// locks) and a goroutine after whoever started or woke it, but not after
+// the worker, so goroutines taking turns on one worker can race; shortcut:
+// a goroutine that first runs after another left the same worker comes
+// after it (a fiber inherits its maker's past, and may get the other's
+// stack), upgrade if TSan learns to forget a stack. The hooks are not
+// instrumented: they enter on one fiber and leave on another.
 let tsanHooks = `
 @honk_tsan_wf = internal thread_local global ptr null
 declare ptr @__tsan_get_current_fiber()
@@ -152,7 +153,13 @@ declare void @__tsan_switch_to_fiber(ptr, i32)
 declare void @__tsan_release(ptr)
 declare void @__tsan_acquire(ptr)
 
-define private void @honk_san_enter_g(ptr %g) noinline {
+; a finished goroutine's record is cleared for a new one
+@honk_tsan_supp = private constant [19 x i8] c"race:honk_rec_get\0A\00"
+define ptr @__tsan_default_suppressions() {
+  ret ptr @honk_tsan_supp
+}
+
+define private void @honk_san_enter_g(ptr %g) noinline disable_sanitizer_instrumentation {
 entry:
   %cur = call ptr @__tsan_get_current_fiber()
   store ptr %cur, ptr @honk_tsan_wf
@@ -166,13 +173,12 @@ make:
   br label %go
 go:
   %to = load ptr, ptr %fp
-  call void @__tsan_release(ptr %g)
   call void @__tsan_switch_to_fiber(ptr %to, i32 1)
   call void @__tsan_acquire(ptr %g)
   ret void
 }
 
-define private void @honk_san_leave_g(ptr %g) noinline {
+define private void @honk_san_leave_g(ptr %g) noinline disable_sanitizer_instrumentation {
 entry:
   %wf = load ptr, ptr @honk_tsan_wf
   %none = icmp eq ptr %wf, null
@@ -192,7 +198,7 @@ go:
   ret void
 }
 
-define private void @honk_san_free_g(ptr %g) noinline {
+define private void @honk_san_free_g(ptr %g) noinline disable_sanitizer_instrumentation {
 entry:
   %fp = getelementptr %gr, ptr %g, i32 0, i32 31
   %f = load ptr, ptr %fp
@@ -206,11 +212,11 @@ done:
   ret void
 }
 
-define private void @honk_san_back() noinline {
+define private void @honk_san_back() noinline disable_sanitizer_instrumentation {
   ret void
 }
 
-define private void @honk_san_resume_g() noinline {
+define private void @honk_san_resume_g() noinline disable_sanitizer_instrumentation {
   ret void
 }
 `
@@ -235,7 +241,7 @@ func SanitizeIR(ir string, thread bool) string {
             }
             append(mut kept, line)
         }
-        let mut out = markFuncs(strings.Join(kept, "\n"), " sanitize_thread")
+        let mut out = markFuncs(tsanOrders(kept), " sanitize_thread")
         if hooked {
             out += tsanHooks
         }
@@ -281,10 +287,83 @@ func SanitizeIR(ir string, thread bool) string {
 }
 
 // markFuncs adds attr to every function defined in ir.
+// tsanOrders tells TSan what the runtime orders, in calls written beside
+// its own: its locks (a goroutine may take a lock that the worker it leaves
+// releases), a goroutine's start after the p.Go, and its waking
+// after what the waker did. The scheduler itself is not instrumented
+// (markFuncs): its workers' state goes from goroutine to goroutine.
+func tsanOrders(lines []string) string {
+    let mut out []string
+    let mut gives = false // in a function that starts or wakes goroutine %g
+    for l in lines {
+        let mut before = ""
+        let mut after = ""
+        let k = strings.Index(l, " = call i32 @pthread_")
+        if strings.HasPrefix(l, "define ") {
+            gives = strings.Contains(l, " @honk_go_g(ptr %g,") || strings.Contains(l, " @honk_wake_g(ptr %g)")
+        } else if gives && l == "entry:" {
+            after = "%g"
+        } else if strings.Contains(l, " = call i1 @honk_park_rel(ptr %g,") {
+            after = "%g"
+        } else if k >= 0 {
+            let f = l[k + len(" = call i32 @pthread_"):]
+            let args = strings.Split(f[strings.Index(f, "(") + 1:strings.Index(f, ")")], ", ")
+            if strings.HasPrefix(f, "mutex_unlock(") {
+                before = clone(args[0][len("ptr "):])
+            } else if strings.HasPrefix(f, "mutex_lock(") || strings.HasPrefix(f, "mutex_trylock(") {
+                after = clone(args[0][len("ptr "):])
+            } else if strings.HasPrefix(f, "cond_wait(") || strings.HasPrefix(f, "cond_timedwait(") {
+                before = clone(args[1][len("ptr "):])
+                after = before
+            }
+        }
+        if before != "" {
+            append(mut out, "  call void @__tsan_release(ptr " + before + ")")
+        }
+        append(mut out, c11(l))
+        if after != "" {
+            let mut f = "acquire"
+            if l == "entry:" {
+                f = "release"
+            }
+            append(mut out, "  call void @__tsan_" + f + "(ptr " + after + ")")
+        }
+    }
+    return strings.Join(out, "\n")
+}
+
+// c11 has a line use C11's names for pthread's locks and conditions: in
+// glibc the same functions, but TSan does not intercept them. It would count
+// a lock held for ever by the goroutine whose worker released it.
+func c11(l string) string {
+    if !strings.Contains(l, "@pthread_mutex_") && !strings.Contains(l, "@pthread_cond_") {
+        return clone(l)
+    }
+    let mut s = strings.ReplaceAll(strings.ReplaceAll(l, "@pthread_mutex_", "@mtx_"), "@pthread_cond_", "@cnd_")
+    if strings.Contains(s, "@mtx_init(") {
+        s = strings.Replace(strings.Replace(s, ", ptr null)", ", i32 0)", 1), "(ptr, ptr)", "(ptr, i32)", 1)
+    } else if strings.Contains(s, "@cnd_init(") {
+        s = strings.Replace(strings.Replace(s, ", ptr null)", ")", 1), "(ptr, ptr)", "(ptr)", 1)
+    }
+    return s
+}
+
+// tsanSkips reports whether a definition's line is one of the runtime's
+// functions that TSan leaves out: all but those that touch a program's
+// strings, maps and rc values.
+func tsanSkips(line string) bool {
+    let k = strings.Index(line, " @honk_")
+    if k < 0 {
+        return false
+    }
+    let f = line[k + len(" @honk_"):]
+    return !strings.HasPrefix(f, "str_") && !strings.HasPrefix(f, "map_") && !strings.HasPrefix(f, "rc_")
+}
+
 func markFuncs(ir string, attr string) string {
     let mut out = ""
     for line in strings.Split(ir, "\n") {
-        if strings.HasPrefix(line, "define ") && strings.HasSuffix(line, " {") {
+        if strings.HasPrefix(line, "define ") && strings.HasSuffix(line, " {") && !(attr == " sanitize_thread" && tsanSkips(line)) {
             let head = line[0:len(line) - 2]
             let at = strings.Index(head, " !dbg ")
             if at >= 0 {

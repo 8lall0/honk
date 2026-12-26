@@ -1,0 +1,22 @@
+// expect: argument 1 is borrowed, but a goroutine outlives the call
+// the shop lent to a goroutine, and changed meanwhile
+module main
+
+import "fmt"
+import "routine"
+import "thread"
+
+struct Shop {
+    stock map[string]i64
+}
+
+func count(s Shop) {
+    fmt.Println(s.stock.has("lamp"))
+}
+
+func main() {
+    let p = thread.NewPool(routine.NumCPU())
+    let mut shop = Shop{}
+    p.Go(count(shop))
+    shop.stock.set("lamp", 1)
+}

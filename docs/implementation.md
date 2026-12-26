@@ -1668,6 +1668,21 @@ was unbounded; out-of-order CRYPTO data is capped at 64 KB
 names and testdata dirs (std/'s fuzz inputs are bytes; seed
 regenerated: the old compiler embedded them).
 
+**ThreadSanitizer** (`-sanitize thread`; pools since 2026-12-26): each
+goroutine is a TSan fiber (gsan.hk `tsanHooks`). The hooks must not be
+instrumented (`disable_sanitizer_instrumentation`): clang adds
+`__tsan_func_entry/exit` to every function of the module, and a hook
+enters on one fiber and leaves on another, which broke the new fiber's
+shadow stack (the crash pools had). `tsanOrders` writes the runtime's
+orders beside its calls: a lock's release and acquire, a goroutine's start
+(honk_go_g), a wake (honk_wake_g to honk_park_rel's return). Its locks go
+by C11's names (mtx_lock is pthread_mutex_lock in glibc), which TSan does
+not intercept: a goroutine takes a lock that the worker it leaves
+releases, and TSan would count it held for ever. The runtime's functions,
+but the ones on strings, maps and rc, are not instrumented. The examples
+with goroutines run with 0 reports; scripts/racesweep.py tries each way of
+sharing with threads and with pools.
+
 ## Network poller
 
 **Network poller** (2026-11-13, phase 2; Linux): sockets are

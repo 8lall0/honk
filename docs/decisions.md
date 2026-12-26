@@ -1729,6 +1729,17 @@ with the suite and scripts/verify.sh green:
     or context switches. strings.Repeat in Honk was 3x slower, since a
     Honk string cannot reserve capacity, so it stays. Each group's reason,
     invariant and checks: implementation.md "Runtime IR".
+- A real program (done, 2026-12-26; step 5): examples/shop, an HTTP shop
+  whose stock is shared by goroutines on a pool behind a sync.Mutex. Bought
+  in one step it never sells what is not there; in two steps (/careless:
+  look, then take) it does, and the load finds it out: Honk refuses data
+  races, not race conditions. The unsafe versions are refused
+  (examples/errors/shop_*). Found while writing it: rc.update from two
+  goroutines panics, by design, but the message did not name sync.Mutex; a
+  value moved into a goroutine in a loop was said to be "moved on another
+  path"; a field called as a method had no hint. All three say it now. And
+  goroutines on pools can be checked by ThreadSanitizer at last: the crash
+  was our own hooks being instrumented (implementation.md, Sanitizers).
 - The runtime and the assembly, by testing (done, 2026-12-26; the rest of
   step 4): scripts/chansweep.py writes random programs of 2 to 4 processes
   on two channels (send, recv, close, select), each a goroutine on a pool of

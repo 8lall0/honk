@@ -1,0 +1,26 @@
+// expect: use of moved value shop
+// the shop sent to a goroutine, and still read here
+module main
+
+import "fmt"
+import "routine"
+import "thread"
+
+struct Shop {
+    stock map[string]i64
+}
+
+func sell(shops chan Shop) {
+    let mut s, _ = recv(shops)
+    s.stock.set("lamp", 0)
+}
+
+func main() {
+    let p = thread.NewPool(routine.NumCPU())
+    let shops = make(chan Shop, 1)
+    let mut shop = Shop{}
+    shop.stock.set("lamp", 1)
+    send(shops, shop)
+    p.Go(sell(shops))
+    fmt.Println(len(shop.stock))
+}

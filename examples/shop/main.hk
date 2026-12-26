@@ -1,0 +1,400 @@
+// A small shop: stock, carts and orders behind HTTP, served by goroutines
+// on a pool that share one Shop behind a sync.Mutex. Many buyers go for the
+// last items at once: the stock never goes below zero, and sold + left is
+// what there was. The compiler refuses to share the Shop without the Mutex
+// (no data race: examples/errors/shop_*); it does not see that a purchase which looks in one step and
+// takes in another sells the same item twice (a race condition): /careless
+// does that, and the load finds it out.
+//
+//     shop                 the test below, once
+//     shop -seconds 60     the load again and again
+//     shop -listen :8080   serve
+module main
+
+import "context"
+import "encoding/json"
+import "errors"
+import "flag"
+import "fmt"
+import "io"
+import "net"
+import "net/http"
+import "os"
+import "routine"
+import "strconv"
+import "sync"
+import "thread"
+import "time"
+
+struct Line {
+    Item  string
+    Count i64
+}
+
+struct Order {
+    ID    i64
+    Lines []Line
+    Total i64
+}
+
+struct Item {
+    Name  string
+    Price i64
+    Left  i64
+}
+
+struct Shop {
+    stock  map[string]Item
+    carts  map[i64][]Line
+    orders []Order
+    last   i64 // the last id given
+}
+
+func newShop(left i64) Shop {
+    let mut s = Shop{}
+    s.stock.set("lamp", Item{ Name: "lamp", Price: 30, Left: left })
+    s.stock.set("chair", Item{ Name: "chair", Price: 45, Left: left })
+    return s
+}
+
+func (s mut Shop) newCart() i64 {
+    s.last++
+    s.carts.set(s.last, []Line{})
+    return s.last
+}
+
+func (s mut Shop) add(cart i64, line own Line) string {
+    if !s.stock.has(line.Item) {
+        return "no such item"
+    }
+    if line.Count < 1 || line.Count > 100 {
+        return "a count is 1 to 100"
+    }
+    let lines, ok = s.carts.getMut(cart)
+    if !ok {
+        return "no such cart"
+    }
+    append(mut lines, line)
+    return ""
+}
+
+// short is the first item of lines the stock has too few of, or "". A cart
+// may hold an item twice, so the counts are added up.
+func (s Shop) short(lines []Line) string {
+    let mut want map[string]i64
+    for l in lines {
+        let n, _ = want.get(l.Item)
+        want.set(l.Item, n + l.Count)
+        let it, _ = s.stock.get(l.Item)
+        if it.Left < n + l.Count {
+            return l.Item
+        }
+    }
+    return ""
+}
+
+// take sells the cart: out of the stock, into the orders.
+func (s mut Shop) take(cart i64) i64 {
+    let lines, ok = s.carts.getClone(cart)
+    if !ok {
+        return 0
+    }
+    s.carts.del(cart)
+    let mut total = 0
+    for l in lines {
+        let it, _ = s.stock.getMut(l.Item)
+        it.Left -= l.Count
+        total += it.Price * l.Count
+    }
+    s.last++
+    append(mut s.orders, Order{ ID: s.last, Lines: lines, Total: total })
+    return s.last
+}
+
+// buy sells a whole cart or nothing, in one step.
+func buy(shop sync.Mutex[Shop], cart i64) (i64, string) {
+    let mut id = 0
+    let mut why = ""
+    shop.Lock(func(s mut Shop) {
+        let lines, ok = s.carts.getClone(cart)
+        if !ok || len(lines) == 0 {
+            why = "no such cart, or an empty one"
+            return
+        }
+        let item = s.short(lines)
+        if item != "" {
+            why = "sold out: " + item
+            return
+        }
+        id = s.take(cart)
+    })
+    return id, why
+}
+
+// careless looks, then takes: somebody else can buy in between.
+func careless(shop sync.Mutex[Shop], cart i64) (i64, string) {
+    let mut why = ""
+    shop.Lock(func(s mut Shop) {
+        let lines, ok = s.carts.getClone(cart)
+        if !ok || len(lines) == 0 {
+            why = "no such cart, or an empty one"
+            return
+        }
+        let item = s.short(lines)
+        if item != "" {
+            why = "sold out: " + item
+        }
+    })
+    if why != "" {
+        return 0, why
+    }
+    time.Sleep(time.Millisecond) // the card is charged
+    let mut id = 0
+    shop.Lock(func(s mut Shop) {
+        id = s.take(cart)
+    })
+    return id, ""
+}
+
+func reply[T any](w mut http.ResponseWriter, v T) {
+    let data, err = json.Marshal(v)
+    if err != error.No {
+        http.Error(mut w, str(err), http.StatusInternalServerError)
+        return
+    }
+    w.Header.Set("Content-Type", "application/json")
+    let _, _ = w.Write(data)
+}
+
+struct Made {
+    ID i64
+}
+
+func cartID(r http.Request) i64 {
+    let id, err = strconv.Atoi(r.PathValue("id"))
+    if err != error.No {
+        return 0
+    }
+    return id
+}
+
+func routes(shop sync.Mutex[Shop]) http.ServeMux {
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("GET /stock", func(w mut http.ResponseWriter, _r mut http.Request) {
+        let mut items []Item
+        shop.Lock(func(s mut Shop) {
+            for _, it in s.stock {
+                append(mut items, it)
+            }
+        })
+        reply(mut w, items)
+    })
+    mux.HandleFunc("POST /cart", func(w mut http.ResponseWriter, _r mut http.Request) {
+        let mut id = 0
+        shop.Lock(func(s mut Shop) {
+            id = s.newCart()
+        })
+        reply(mut w, Made{ ID: id })
+    })
+    mux.HandleFunc("POST /cart/{id}/add", func(w mut http.ResponseWriter, r mut http.Request) {
+        let mut line Line
+        let body, rerr = io.ReadAll(mut r.Body)
+        if rerr != error.No {
+            http.Error(mut w, str(rerr), http.StatusBadRequest)
+            return
+        }
+        let err = json.Unmarshal(body, mut line)
+        if err != error.No {
+            http.Error(mut w, str(err), http.StatusBadRequest)
+            return
+        }
+        let id = cartID(r)
+        let mut why = ""
+        shop.Lock(func(s mut Shop) {
+            why = s.add(id, line)
+        })
+        if why != "" {
+            http.Error(mut w, why, http.StatusBadRequest)
+            return
+        }
+        reply(mut w, Made{ ID: id })
+    })
+    mux.HandleFunc("POST /cart/{id}/buy", func(w mut http.ResponseWriter, r mut http.Request) {
+        let id, why = buy(shop, cartID(r))
+        if why != "" {
+            http.Error(mut w, why, http.StatusConflict)
+            return
+        }
+        reply(mut w, Made{ ID: id })
+    })
+    mux.HandleFunc("POST /careless/{id}/buy", func(w mut http.ResponseWriter, r mut http.Request) {
+        let id, why = careless(shop, cartID(r))
+        if why != "" {
+            http.Error(mut w, why, http.StatusConflict)
+            return
+        }
+        reply(mut w, Made{ ID: id })
+    })
+    return mux
+}
+
+// post is a POST's status and the id in its answer.
+func post(c http.Client, url string, body string) (i64, i64, error) {
+    let mut resp, ?err = c.Post(url, "application/json", []u8(body))
+    let data, ?rerr = io.ReadAll(mut resp.Body)
+    let mut made Made
+    if resp.StatusCode == http.StatusOK {
+        let ?jerr = json.Unmarshal(data, mut made)
+    }
+    return resp.StatusCode, made.ID, error.No
+}
+
+// buyer fills carts and buys them until the shop is out of what it wants,
+// and says how many orders it got.
+func buyer(base own string, door own string, k i64, got chan i64) error {
+    let mut c = http.NewClient()
+    let mut n = 0
+    for {
+        let _, cart, ?err = post(c, base + "/cart", "")
+        let mut wants = []string{"lamp", "chair"}
+        if k % 2 == 0 {
+            wants = []string{"chair", "lamp"}
+        }
+        for w in wants {
+            let st, _, ?err2 = post(c, fmt.Sprintf("%v/cart/%v/add", base, cart), fmt.Sprintf("{\"Item\": %q, \"Count\": %v}", w, 1 + n % 2))
+            if st != http.StatusOK {
+                return fmt.Errorf("add: status %v", st)
+            }
+        }
+        let st, _, ?err3 = post(c, fmt.Sprintf("%v/%v/%v/buy", base, door, cart), "")
+        if st == http.StatusConflict {
+            break
+        }
+        if st != http.StatusOK {
+            return fmt.Errorf("buy: status %v", st)
+        }
+        n++
+    }
+    send(got, n)
+    return error.No
+}
+
+// audit counts what was sold against what is left: how many lamps and
+// chairs were sold, the least that is left of either, and whether sold +
+// left is still what there was.
+func audit(shop sync.Mutex[Shop], start i64) (i64, i64, bool) {
+    let mut sold map[string]i64
+    let mut least = start
+    let mut right = true
+    let mut all = 0
+    shop.Lock(func(s mut Shop) {
+        for o in s.orders {
+            for l in o.Lines {
+                let n, _ = sold.get(l.Item)
+                sold.set(l.Item, n + l.Count)
+                all += l.Count
+            }
+        }
+        for name, it in s.stock {
+            let n, _ = sold.get(name)
+            right = right && n + it.Left == start
+            least = min(least, it.Left)
+        }
+    })
+    return all, least, right
+}
+
+func serve(srv own http.Server, l own net.Listener) error {
+    return srv.Serve(l)
+}
+
+struct Result {
+    orders i64
+    sold   i64
+    least  i64
+    right  bool
+}
+
+// load opens a shop and lets buyers buy it empty through door ("cart", or
+// "careless").
+func load(workers thread.Pool, buyers i64, start i64, door string) (Result, error) {
+    let shop = sync.NewMutex(newShop(start))
+    let l, ?err = net.Listen("tcp", "127.0.0.1:0")
+    let base = "http://" + str(l.Addr())
+    let ctx, stop = context.WithCancel(context.Background())
+    let srv = http.Server{ Pool: workers, Handler: routes(shop), Context: ctx }
+    let served = workers.Go(serve(srv, l))
+    let got = make(chan i64, buyers)
+    let mut ends []chan error
+    for k in 0..buyers {
+        append(mut ends, workers.Go(buyer(base, door, k, got)))
+    }
+    for e in ends {
+        let berr, _ = recv(e)
+        if berr != error.No {
+            return Result{}, berr
+        }
+    }
+    let mut r = Result{}
+    for _ in 0..buyers {
+        let n, _ = recv(got)
+        r.orders += n
+    }
+    r.sold, r.least, r.right = audit(shop, start)
+    stop()
+    let serr, _ = recv(served)
+    if !errors.Is(serr, http.ErrServerClosed) {
+        return r, serr
+    }
+    return r, error.No
+}
+
+struct Config {
+    Seconds i64    `flag:"seconds" usage:"repeat the load for this long"`
+    Listen  string `flag:"listen" usage:"serve on this address"`
+}
+
+// honest is the load through the door that buys in one step: nothing but
+// what there was may be sold.
+func honest(workers thread.Pool) error {
+    let r, ?err = load(workers, 16, 200, "cart")
+    if !r.right || r.least < 0 {
+        return fmt.Errorf("sold %v, least left %v, right %v", r.sold, r.least, r.right)
+    }
+    return error.No
+}
+
+func main() error {
+    let mut cfg = Config{}
+    let mut fs = flag.NewFlagSet("shop")
+    let ?ferr = flag.ParseInto(mut fs, mut cfg, os.Args()[1:])
+    let workers = thread.NewPool(routine.NumCPU())
+    if cfg.Listen != "" {
+        let srv = http.Server{ Pool: workers, Addr: cfg.Listen, Handler: routes(sync.NewMutex(newShop(1000))) }
+        return srv.ListenAndServe()
+    }
+    let ?err = honest(workers)
+    fmt.Println("one step: never sold what was not there")
+
+    // looking and taking apart oversells, sooner or later
+    let mut caught = false
+    for _ in 0..50 {
+        let r, ?lerr = load(workers, 16, 20, "careless")
+        if r.least < 0 {
+            caught = true
+            break
+        }
+    }
+    fmt.Println("two steps: oversold:", caught)
+
+    let end = time.Now().Add(time.Duration(cfg.Seconds) * time.Second)
+    let mut rounds = 0
+    for time.Now().Before(end) {
+        let ?herr = honest(workers)
+        rounds++
+    }
+    if rounds > 0 {
+        fmt.Println(rounds, "more loads")
+    }
+    return error.No
+}

@@ -73,8 +73,8 @@ declare i64 @llvm.umin.i64(i64, i64)
 @.view3 = private unnamed_addr constant [14 x i8] c"] with length "
 @.view4 = private unnamed_addr constant [49 x i8] c"string view does not fall on character boundaries"
 @.rc1 = private unnamed_addr constant [40 x i8] c"use of a zero rc (make one with rc(v))\00\00"
-@.rc2 = private unnamed_addr constant [55 x i8] c"rc value is being updated, so it cannot be borrowed now"
-@.rc3 = private unnamed_addr constant [56 x i8] c"rc value is borrowed, so it cannot be updated or set now"
+@.rc2 = private unnamed_addr constant [99 x i8] c"rc value is being updated, so it cannot be borrowed now (goroutines sharing it: a sync.Mutex waits)"
+@.rc3 = private unnamed_addr constant [100 x i8] c"rc value is borrowed, so it cannot be updated or set now (goroutines sharing it: a sync.Mutex waits)"
 @.badrune = private unnamed_addr constant [30 x i8] c"rune: not a valid code point: "
 
 !0 = !{!"branch_weights", i32 1, i32 1000000}
@@ -595,7 +595,7 @@ try:
   %ok = extractvalue { i64, i1 } %r, 1
   br i1 %ok, label %done, label %loop
 busy:
-  %m = call %str @honk_static(ptr @.rc2, i64 55)
+  %m = call %str @honk_static(ptr @.rc2, i64 99)
   call void @honk_panic(%str %m, %str %pos)
   unreachable
 done:
@@ -616,7 +616,7 @@ entry:
   %ok = extractvalue { i64, i1 } %r, 1
   br i1 %ok, label %done, label %busy
 busy:
-  %m = call %str @honk_static(ptr @.rc3, i64 56)
+  %m = call %str @honk_static(ptr @.rc3, i64 100)
   call void @honk_panic(%str %m, %str %pos)
   unreachable
 done:

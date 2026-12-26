@@ -1,0 +1,23 @@
+// expect: shop is moved here, so the loop's next turn does not have it
+// one shop changed by two goroutines through a captured variable
+module main
+
+import "fmt"
+import "routine"
+import "thread"
+
+struct Shop {
+    stock map[string]i64
+}
+
+func main() {
+    let p = thread.NewPool(routine.NumCPU())
+    let mut shop = Shop{}
+    shop.stock.set("lamp", 1)
+    for _ in 0..2 {
+        p.Go(func() {
+            shop.stock.set("lamp", 0)
+        }())
+    }
+    fmt.Println(shop.stock.has("lamp"))
+}

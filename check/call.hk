@@ -558,6 +558,11 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
                 c.info.Types.set(f.Id, ft)
                 return c.callSig(p, call, ft, newCallInfo(CallValue), c.selString(f))
             }
+            if i >= 0 {
+                c.errorf(f.Pos, fmt.Sprintf("%v is a field of %v, not a method: write %v", f.Name, c.ts.str(base), c.selString(f)))
+                c.argsOnly(p, call)
+                return TInvalid
+            }
         }
         if c.promoAmbig.has(fmt.Sprintf("%v.%v", n, f.Name)) {
             c.errorf(f.Pos, fmt.Sprintf("ambiguous selector %v: method %v is promoted from two embedded fields at the same depth (name the field: x.Field.%v())", c.selString(f), f.Name, f.Name))

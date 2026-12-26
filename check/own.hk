@@ -838,7 +838,9 @@ func (c mut Checker) ouse(sym i64, pos syntax.Pos, st mut OState) {
     c.opartUse(sym, "", pos, mut st)
     let s, _ = st.st.get(sym)
     let at, _ = st.at.get(sym)
-    if s == sMoved {
+    if (s == sMoved || s == sMaybe) && at.Line == pos.Line && at.Col == pos.Col {
+        c.errorf(pos, fmt.Sprintf("%v is moved here, so the loop's next turn does not have it (clone it for each, or share it: a sync.Mutex)", c.syms[sym].Name))
+    } else if s == sMoved {
         c.errorf(pos, fmt.Sprintf("use of moved value %v (moved at %v:%v)", c.syms[sym].Name, at.Line, at.Col))
     } else if s == sMaybe {
         c.errorf(pos, fmt.Sprintf("%v may have been moved (at %v:%v) on another path; it is only usable where it is known to be owned", c.syms[sym].Name, at.Line, at.Col))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Race sweep (absolute memory safety plan A2b): every way a value reaches
-another thread (a thread.Spawn call's read or own argument, a captured
-variable of a closure the thread runs, a send to it, a holder of borrows
+another thread, or a goroutine on a pool (a call's read or own argument, a
+captured variable of a closure the thread runs, a send to it, a holder of borrows
 ([]&T, map[string]&T) captured) crossed with every borrowing source (as
 scripts/flowsweep.py: map get/getMut/entry, &T and &mut T results, (&T,
 bool) results, local borrows, views, and the place itself) and six value
@@ -16,7 +16,6 @@ refusal is tried again with that exact message silenced (HONK_OWN_MUTATE)
 and honkverify judging the build: what the Lean verifier does not refuse
 by itself is listed (A3 of the plan empties it; not a failure yet).
 
-OS threads only: goroutines on pools under TSan are A6's (limits.md).
 Usage: scripts/racesweep.py [-lean VERIFIER] HONK WORKDIR (WORKDIR is cleared)
 """
 import os, re, shutil, subprocess, sys
@@ -163,6 +162,14 @@ func main() {
 
 
 def programs():
+    """each program with an OS thread, then with a goroutine on a pool"""
+    for name, text, control in threaded():
+        yield name, text, control
+        head = 'func main() {\n'
+        yield name + '_pool', text.replace(head, head + '    let gp = thread.NewPool(2)\n').replace('thread.Spawn(', 'gp.Go('), control
+
+
+def threaded():
     for tn, (T, MK, USE) in TYPES.items():
         pre = PRE.replace('@USE@', USE)
         for hn, hand in HAND:
@@ -240,17 +247,19 @@ for l in (refused, clean, faults, gaps, odd):
 
 # the net itself: a racing program (a borrow captured by the thread) built
 # with its refusal silenced, the verifier and the validator off, must be reported by TSan
-plant = os.path.join(W, 'slice_capture_local')
-pm = firstMsg(run([HONK, 'check', plant]))
-pb = run([HONK, 'build', '-sanitize', 'thread', '-o', os.path.join(plant, 'planted'), plant],
-         {'HONK_OWN_MUTATE': pm, 'HONK_VERIFY': '0', 'HONK_VALIDATE': '0', 'HONK_CACHE': 'off'})
-# TSan sees the race when the two accesses' histories meet: up to 5 runs
-caught = pb.returncode == 0 and any('ThreadSanitizer: data race' in run([os.path.join(plant, 'planted')]).stderr for _ in range(5))
-if not caught:
-    odd.append(('slice_capture_local', 'the planted race was not reported by TSan'))
+caught = True
+for name in ('slice_capture_local', 'slice_capture_local_pool'):
+    plant = os.path.join(W, name)
+    pm = firstMsg(run([HONK, 'check', plant]))
+    pb = run([HONK, 'build', '-sanitize', 'thread', '-o', os.path.join(plant, 'planted'), plant],
+             {'HONK_OWN_MUTATE': pm, 'HONK_VERIFY': '0', 'HONK_VALIDATE': '0', 'HONK_CACHE': 'off'})
+    # TSan sees the race when the two accesses' histories meet: up to 5 runs
+    if pb.returncode != 0 or not any('ThreadSanitizer: data race' in run([os.path.join(plant, 'planted')]).stderr for _ in range(5)):
+        caught = False
+        odd.append((name, 'the planted race was not reported by TSan'))
 
 total = len(refused) + len(clean) + len(faults)
-print(f'racesweep: {total} programs: {len(refused)} refused, {len(clean)} accepted and clean under TSan, {len(faults)} accepted and racing; a planted race {"caught" if caught else "MISSED"}')
+print(f'racesweep: {total} programs: {len(refused)} refused, {len(clean)} accepted and clean under TSan, {len(faults)} accepted and racing; planted races {"caught" if caught else "MISSED"}')
 for n, m in faults:
     print('  RACE', n, m)
 for n in clean:
