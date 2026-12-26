@@ -1,0 +1,132 @@
+// expect: a holds a borrow of itself (a, taken at
+module main
+
+import "fmt"
+
+struct Two {
+    a  []string
+    s  string
+    rs []&string
+}
+
+func burn() i64 {
+    let mut a []string
+    for i in 0..64 {
+        append(mut a, "burn" + str(i))
+    }
+    return len(a)
+}
+
+func show(r &string) {
+    fmt.Println(burn())
+    fmt.Println("[" + r + "]")
+}
+
+func mt(t mut Two) {
+    t.a = []string{"new" + str(1)}
+    show(t.rs[0])
+}
+
+func mts(t mut Two) {
+    t.s = "new" + str(1)
+    show(t.rs[0])
+}
+
+func ow(t own Two) {
+    t.a = []string{"new" + str(1)}
+    show(t.rs[0])
+}
+
+func ows(t own Two) {
+    t.s = "new" + str(1)
+    show(t.rs[0])
+}
+
+func (t mut Two) meth() {
+    t.a[0] = "new" + str(1)
+    show(t.rs[0])
+}
+
+func part(a mut []string, rs []&string) {
+    a[0] = "new" + str(1)
+    show(rs[0])
+}
+
+struct Node {
+    name string
+    next []&Node
+}
+
+func nn(s string) Node {
+    return Node{ name: s + str(1), next: []&Node{} }
+}
+
+func ren(a mut Node) {
+    a.name = "new" + str(1)
+    show(a.next[0].next[0].name)
+}
+
+func link(a mut Node, b &Node) {
+    append(mut a.next, b)
+}
+
+interface Ch {
+    ch(t mut Two)
+}
+
+struct K {
+    n i64
+}
+
+func (k K) ch(t mut Two) {
+    t.a = []string{"new" + str(k.n)}
+    show(t.rs[0])
+}
+
+func via(t mut Two, k Ch) {
+    k.ch(mut t)
+}
+
+func give(rs mut []&string, t mut Two) {
+    t.a = []string{"new" + str(1)}
+    show(rs[0])
+}
+
+struct Box2 {
+    t Two
+}
+
+func mb(b mut Box2) {
+    b.t.a = []string{"new" + str(1)}
+    show(b.t.rs[0])
+}
+
+func swp(xs mut []Two) {
+    xs[0].a = []string{"new" + str(1)}
+    show(xs[1].rs[0])
+}
+
+func ren2(a mut Node) {
+    let r = a.next[0].next[0].name
+    a.name = "new" + str(1)
+    show(r)
+}
+
+struct M {
+    a  []string
+    ms []&mut []string
+}
+
+func rm(m M) {
+    let r = m.a[0]
+    m.ms[0][0] = "new" + str(1)
+    show(r)
+}
+
+func main() {
+    let mut a = nn("a")
+    let mut b = nn("b")
+    append(mut b.next, a)
+    append(mut a.next, b)
+    ren2(mut a)
+}

@@ -1,0 +1,69 @@
+// Holders of &mut borrows passed to calls: what a call is lent only to read
+// is not taken for stored in them. And a value that borrows from itself, and
+// chains of holders, read.
+module main
+
+import "fmt"
+
+struct M {
+    ms []&mut []i64
+    n  i64
+}
+
+func inc(ms mut []&mut []i64) {
+    ms[0][0] = ms[0][0] + 1
+}
+
+func incr(m M) {
+    m.ms[0][0] = m.ms[0][0] + 1
+}
+
+func both(m mut M, k i64, ys []i64) {
+    m.ms[0][0] = k + len(ys)
+}
+
+func (m mut M) step(k i64) {
+    m.ms[0][0] = m.ms[0][0] + k
+}
+
+func run(f func()) {
+    f()
+}
+
+func main() {
+    let mut a = []i64{1}
+    let ys = []i64{1, 2}
+    let mut ms []&mut []i64
+    append(mut ms, a)
+    inc(mut ms)
+    let mut m = M{ ms: ms, n: 2 }
+    incr(m)
+    both(mut m, 5, ys)
+    m.step(2)
+    run(func() {
+        m.step(1)
+    })
+    fmt.Println(a[0])
+    itself()
+}
+
+struct Node {
+    name string
+    next []&Node
+}
+
+func names(n Node, depth i64) string {
+    if depth == 0 {
+        return n.name
+    }
+    return n.name + " " + names(n.next[0], depth - 1)
+}
+
+func itself() {
+    let mut a = Node{ name: "a" + str(1), next: []&Node{} }
+    let mut b = Node{ name: "b" + str(1), next: []&Node{} }
+    append(mut a.next, b)
+    append(mut b.next, a)
+    a.name = "c" + str(2)
+    fmt.Println(names(a, 3))
+}

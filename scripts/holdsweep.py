@@ -26,6 +26,26 @@ struct Ref {
     note string
 }
 
+struct Two {
+    ls []&[]&string
+}
+
+struct Three {
+    ts []&Two
+}
+
+func puttwo(t mut Two, rs []&string) {
+    append(mut t.ls, rs)
+}
+
+func showtwo(t Two) {
+    fmt.Println("[" + t.ls[0][0] + "]")
+}
+
+func takeout(ys mut []&string, t Two) {
+    append(mut ys, t.ls[0][0])
+}
+
 struct Bag {
     rs []Ref
     n  i64
@@ -138,6 +158,21 @@ func chglist(r own []&string, x mut XT) {
     fmt.Println("[" + r[0] + "]")
 }
 
+func chgmut(r mut []&string, x mut XT) {
+    XB
+    fmt.Println("[" + r[0] + "]")
+}
+
+func chgtwo(r Two, x mut XT) {
+    XB
+    fmt.Println("[" + r.ls[0][0] + "]")
+}
+
+func chgtwomut(r mut Two, x mut XT) {
+    XB
+    fmt.Println("[" + r.ls[0][0] + "]")
+}
+
 func (r own Ref) chgm(x mut XT) {
     XB
     fmt.Println("[" + r.it + "]")
@@ -178,6 +213,16 @@ H = {
 'lentmethod':('let mut b Bag','if true {\n        let w = mut b\n        w.add(x)\n    }','fmt.Println("[" + b.rs[0].it + "]")'),
 'lentfield':('let mut b Bag','if true {\n        let w = mut b\n        append(mut w.rs, Ref{ it: XE, note: "n" })\n    }','fmt.Println("[" + b.rs[0].it + "]")'),
 'lenttwice':('let mut b Bag','if true {\n        let w = mut b\n        let v = mut w.rs\n        fillr(mut v, x)\n    }','fmt.Println("[" + b.rs[0].it + "]")'),
+'twoappends':('let o = "o" + str(9)\n    let mut rs []&string','append(mut rs, XE)\n    append(mut rs, o)','fmt.Println("[" + rs[0] + "]")'),
+'twofills':('let o = "o" + str(9)\n    let mut rs []Ref','append(mut rs, Ref{ it: XE, note: "n" })\n    append(mut rs, Ref{ it: o, note: "n" })','fmt.Println("[" + rs[0].it + "]")'),
+'twosets':('let o = "o" + str(9)\n    let mut m map[string]Ref','m.set("k", Ref{ it: XE, note: "n" })\n    m.set("l", Ref{ it: o, note: "n" })','show(m)'),
+'deep':('let mut rs []&string\n    let mut t Two','append(mut rs, XE)\n    append(mut t.ls, rs)','fmt.Println("[" + t.ls[0][0] + "]")'),
+'deeplate':('let mut rs []&string\n    let mut t Two','append(mut t.ls, rs)\n    append(mut rs, XE)','fmt.Println("[" + t.ls[0][0] + "]")'),
+'deeper':('let mut rs []&string\n    let mut t Two\n    let mut h Three','append(mut rs, XE)\n    append(mut t.ls, rs)\n    append(mut h.ts, t)','fmt.Println("[" + h.ts[0].ls[0][0] + "]")'),
+'deepcall':('let mut rs []&string\n    let mut t Two','fill(mut rs, x)\n    puttwo(mut t, rs)','showtwo(t)'),
+'deepout':('let mut rs []&string\n    let mut t Two\n    let mut ys []&string','append(mut rs, XE)\n    append(mut t.ls, rs)\n    takeout(mut ys, t)','fmt.Println("[" + ys[0] + "]")'),
+'loop':('let mut rs []&string','for i in 0..2 {\n        if i == 1 {\n            CHG\n        }\n        if i == 0 {\n            append(mut rs, XE)\n        }\n    }','fmt.Println("[" + rs[0] + "]")'),
+'loopcall':('let mut rs []&string','for i in 0..2 {\n        if i == 1 {\n            CHG\n        }\n        if i == 0 {\n            fill(mut rs, x)\n        }\n    }','fmt.Println("[" + rs[0] + "]")'),
 'closarg':('let mut rs []Ref\n    let f = func(XP) {\n        fillr(mut rs, x)\n    }','f(x)','fmt.Println("[" + rs[0].it + "]")'),
 'temp':('let mut rs []&string','fill(mut rs, XN)','fmt.Println("[" + rs[0] + "]")'),
 'tempref':('let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }','setone(mut r, XN)','fmt.Println("[" + r.it + "]")'),
@@ -203,6 +248,9 @@ C = {
     'read': 'chgread(Ref{ it: XE, note: "n" + str(6) }, mut x)',
     'after': 'chgafter(mut x, Ref{ it: XE, note: "n" + str(6) })',
     'list': 'chglist([]&string{XE}, mut x)',
+    'mutheld': 'let mut rs []&string\n    append(mut rs, XE)\n    chgmut(mut rs, mut x)',
+    'deep': 'let mut rs []&string\n    append(mut rs, XE)\n    let mut t Two\n    append(mut t.ls, rs)\n    chgtwo(t, mut x)',
+    'deepmut': 'let mut rs []&string\n    append(mut rs, XE)\n    let mut t Two\n    append(mut t.ls, rs)\n    chgtwomut(mut t, mut x)',
     'method': 'Ref{ it: XE, note: "n" + str(6) }.chgm(mut x)',
 }
 TAIL = 'func gone(XO) {\n    touch(x)\n}\n\nfunc touch(XP) {\n    fmt.Println(len(XE))\n}\n\nfunc main() {\n    '
@@ -228,13 +276,13 @@ def prog(h, s, b):
                 body[0] = pre + '\n    let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }'
         elif b == 'move':
             body.append('gone(x)')
-        elif b in br:
+        elif b in br and 'CHG' not in do:
             body.append(change)
         body.append(use)
         if b in br:
             body.append('touch(x)')
     text += '\n    '.join(l for l in body if l) + '\n}\n'
-    for k, v in (('XB', change), ('XO', xp.replace('x ', 'x own ', 1)), ('XT', xp[2:]), ('XP', xp), ('YE', 'y' + xe[1:]), ('y.LEN', 'len(%s)' % ('y' + xe[1:])), ('XE', xe), ('XN', new)):
+    for k, v in (('CHG', change), ('XB', change), ('XO', xp.replace('x ', 'x own ', 1)), ('XT', xp[2:]), ('XP', xp), ('YE', 'y' + xe[1:]), ('y.LEN', 'len(%s)' % ('y' + xe[1:])), ('XE', xe), ('XN', new)):
         text = text.replace(k, v)
     return text
 

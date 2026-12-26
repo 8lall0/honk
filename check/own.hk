@@ -738,7 +738,8 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
     }
     let mut head = clone(st)
     let mut exit = OState{}
-    for _ in 0..4 {
+    for _ in 0..64 { // until nothing changes (a few turns; chains of holders take more)
+        let held = len(c.valLocks)
         let mut cs = clone(head)
         if !isNone(s.Cond) {
             c.oread(p, s.Cond, mut cs)
@@ -764,7 +765,7 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
             exit = merge(exit, take(mut ctx.breaks[i]))
         }
         let next = merge(clone(head), end)
-        if sameState(next, head) {
+        if sameState(next, head) && len(c.valLocks) == held {
             break
         }
         head = next
@@ -798,8 +799,9 @@ func (c Checker) defOf(id i64) i64 {
 // ---------- expressions ----------
 
 func (c mut Checker) ouse(sym i64, pos syntax.Pos, st mut OState) {
-    if sym >= 0 && st.bv.has(sym) {
-        c.oholderUse(sym, pos, st)
+    let gone = c.odead(sym, st)
+    if gone >= 0 {
+        c.oholderUse(gone, pos, st)
     }
     if sym >= 0 && c.specLetSym.has(sym) {
         // a speculative borrow: invalidated, it copies instead
@@ -1298,13 +1300,19 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         // append(mut xs, t...), copy(mut xs, ys) where xs holds borrows: xs
         // holds t's (ys's) too
         for i in 1..len(call.Args) {
-            c.oflowTo(call.Args[0].X, call.Args[i].X, mut st)
+            let tpl = c.placeOf(call.Args[0].X)
+            if tpl.isPlace && tpl.root >= 0 {
+                c.oaddValsAt(tpl, c.origins(call.Args[i].X), call.Args[i].X, mut st) // beside what it held
+            }
         }
     } else if c.mapHolderStore(call, ci) {
         // m.set(k, v), m.entry(k) where m holds borrows: m holds k's and v's too
         if call.Fun is syntax.ESelector(sel) {
+            let tpl = c.placeOf(sel.X)
             for a in call.Args {
-                c.oflowTo(sel.X, a.X, mut st)
+                if tpl.isPlace && tpl.root >= 0 {
+                    c.oaddValsAt(tpl, c.origins(a.X), a.X, mut st)
+                }
             }
         }
     } else if ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod || ci.Kind == CallValue || ci.Kind == CallIface {
@@ -1368,6 +1376,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         }
         if pl.isPlace && pl.root >= 0 && !c.info.TakeBorrows.has(exprId(x)) {
             if known && !c.isCopy(t) {
+                c.oselfLent(root, path, exprString(x), exprPos(x), fname, st)
                 for i in 0..len(borrows) {
                     if borrows[i].root == root && pathsOverlap(borrows[i].path, path) {
                         c.errorf(exprPos(x), fmt.Sprintf("%v: cannot move %v while %v is borrowed in the same call", fname, exprString(x), borrows[i].desc))
@@ -1384,7 +1393,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         let n0 = len(borrows)
         let mut mine []BRec
         if known && c.ts.holdsBorrow(t) && !c.oBuiltin {
-            for l in c.origins(x) {
+            for l in c.oheld(x, st) {
                 if l.root < 0 || l.root == pl.root {
                     continue // behind x itself: a parameter's targets
                 }
@@ -1406,7 +1415,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     }
     c.oread(p, x, mut st)
     if c.closureLit(x) >= 0 {
-        c.oclosureArg(x, mut borrows, fname) // its captures, not the binding
+        c.oclosureArg(x, mut borrows, st, fname) // its captures, not the binding
         return
     }
     let srcs = c.exprSrcArgs(x)
@@ -1429,6 +1438,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         return
     }
     if bmut && !direct && mode == syntax.ModeRead {
+        c.oselfLent(root, path, exprString(x), exprPos(x), fname, st)
         // a value holding a &mut T, read: the callee may change what it
         // points at (behind x itself, for a parameter)
         let targets = c.argTargets(x, pl)
@@ -1444,7 +1454,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         // one argument's elements may borrow the same place)
         let n0 = len(borrows)
         let mut mine []BRec
-        for l in c.origins(x) {
+        for l in c.oheld(x, st) {
             if l.root == pl.root || l.root == root && strings.Contains(l.path, ".&") {
                 continue // behind x itself (a parameter's targets, or what x, a local borrow, names): not x's storage
             }
@@ -1479,6 +1489,9 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         return // a copy-type value passed in read mode is a copy, not a borrow
     }
     let isMut = mode == syntax.ModeMut || direct
+    if isMut {
+        c.oselfLent(root, path, exprString(x), exprPos(x), fname, st)
+    }
     let mut pre = ""
     if thru {
         pre = ".&"
@@ -1653,6 +1666,24 @@ func (c mut Checker) oborrowArg(b own BRec, pos syntax.Pos, borrows mut []BRec, 
     append(mut borrows, b)
 }
 
+// oselfLent: root's path is lent to be changed, or moved into a call. Whoever gets it takes what it
+// holds and what it owns for apart, so it must not hold a borrow of itself,
+// directly or through what it borrows.
+func (c mut Checker) oselfLent(root i64, path string, what string, pos syntax.Pos, fname string, st OState) {
+    if root < 0 || !c.ts.holdsBorrow(c.syms[root].Type) {
+        return
+    }
+    for r in c.oreach(root, st) {
+        for v in c.valLocks {
+            if v.sym == r && st.valActive(v) && v.root == root && !strings.Contains(v.path, ".&") && pathsOverlap(v.path, path) {
+                let me = c.syms[root].Name
+                c.errorf(pos, fmt.Sprintf("%v: cannot pass %v to be changed or moved: %v holds a borrow of itself (%v, taken at %v:%v)", fname, what, me, vplaceText(me, v.path), v.at.Line, v.at.Col))
+                return
+            }
+        }
+    }
+}
+
 // closureLit is the literal of a closure that borrows: a borrowing literal
 // or a let-bound one; -1 otherwise.
 func (c Checker) closureLit(e syntax.Expr) i64 {
@@ -1697,7 +1728,7 @@ func (c Checker) closureCaps(lit i64) []i64 {
 // oclosureArg: a closure passed to a call (or called) borrows its
 // captures for the call: mut those it changes, read the others (copy
 // values read are copies, as for arguments).
-func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname0 string) {
+func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, st OState, fname0 string) {
     let mut fname = fname0
     if fname == ".it" {
         fname = "the loop" // range over a function: its iterator (rangefunc.hk)
@@ -1725,6 +1756,9 @@ func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname0 strin
         }
         let mut chain []i64
         let root, path = c.resolve(s, "", mut chain)
+        if isMut {
+            c.oselfLent(root, path, c.syms[s].Name, exprPos(x), fname, st)
+        }
         let desc = fmt.Sprintf("%v (captured by %v)", c.syms[s].Name, closureName(x))
         let mut word = "read"
         if isMut {
@@ -2092,8 +2126,9 @@ func (c mut Checker) oborrowUse(sym i64, pos syntax.Pos, st mut OState) {
         // a borrow value inside a holder (o is O.A(b)): the holder's must be valid
         let mut ch []i64
         for l in c.resolveAll(sym, "", mut ch) {
-            if l.root >= 0 && l.root != sym && st.bv.has(l.root) {
-                c.oholderUse(l.root, pos, st)
+            let gone = c.odead(l.root, st)
+            if l.root != sym && gone >= 0 {
+                c.oholderUse(gone, pos, st)
                 return
             }
         }
@@ -2214,8 +2249,9 @@ func (c mut Checker) oplaceRead(p load.Program, e syntax.Expr, st mut OState) bo
         return false
     }
     let pos = exprPos(e)
-    if st.bv.has(pl.root) {
-        c.oholderUse(pl.root, pos, st) // a holder of borrows whose targets changed
+    let gone = c.odead(pl.root, st)
+    if gone >= 0 {
+        c.oholderUse(gone, pos, st) // a holder of borrows whose targets changed
     }
     let s, _ = st.st.get(pl.root)
     if s != sOwned {

@@ -1370,8 +1370,7 @@ func (c mut Checker) vlend(e syntax.Expr, loaded bool) bool {
     let pos = vpos(exprPos(e))
     c.vopen("call b:hold " + pos)
     if c.vlocalHolder(pl.root) {
-        let cs, _ = c.vcands.getClone(pl.root)
-        for cd in cs {
+        for cd in c.vheldAll(pl.root) {
             c.vemit(fmt.Sprintf("arg read %v %v 0 - %v", cd.root, vpath(cd.path), pos))
         }
     }
@@ -1745,6 +1744,13 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
         }
         return
     }
+    if bmut && !direct && mode == syntax.ModeRead && pl.isPlace && c.vlocalHolder(pl.root) {
+        // the holder, then what the callee may change through it: one argument
+        append(mut c.vlines, fmt.Sprintf("huse %v %v", c.vsym(pl.root), vpos(pos)))
+        append(mut c.vlines, fmt.Sprintf("arg read %v %v %v - %v", c.vsym(pl.root), vpath(pl.path), idx, vpos(pos)))
+        let _b = c.vtargets(x, pl.root, "c")
+        return
+    }
     if bmut && !direct && mode == syntax.ModeRead && c.vtargets(x, pl.root, idx) {
         return // lent as what lies behind it
     }
@@ -1812,7 +1818,7 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
         // place): each a mut borrow of the call, as own.hk counts them
         let cs, _ = c.vcands.getClone(pl.root)
         for cd in cs {
-            c.vemit(fmt.Sprintf("arg mut %v %v %v - %v", cd.root, vpath(cd.path), idx, vpos(pos)))
+            c.vemit(fmt.Sprintf("arg mut %v %v c - %v", cd.root, vpath(cd.path), vpos(pos))) // (c: of the argument before)
         }
     }
 }
@@ -1979,8 +1985,7 @@ func (c mut Checker) vclosureArg(x syntax.Expr, pos syntax.Pos) {
     for s in c.closureCaps(lit) {
         if c.vlocalHolder(s) {
             // what a captured holder holds is read whenever the closure runs
-            let cs, _ = c.vcands.getClone(s)
-            for cd in cs {
+            for cd in c.vheldAll(s) {
                 c.vemit(fmt.Sprintf("arg %v %v %v c - %v", vword(slices.Contains(changed, s) && c.ts.holdsMutBorrow(c.syms[s].Type)), cd.root, vpath(cd.path), vpos(pos)))
             }
         } else if slices.Contains(changed, s) && c.ts.holdsMutBorrow(c.syms[s].Type) {

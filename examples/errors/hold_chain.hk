@@ -1,0 +1,44 @@
+// expect: a holds borrows of part of x[0], which was changed at
+module main
+
+import "fmt"
+
+struct A {
+    rs []&string
+}
+
+struct B {
+    ns []&A
+}
+
+struct C {
+    bs []&B
+}
+
+func burn() i64 {
+    let mut a []string
+    for i in 0..64 {
+        append(mut a, "burn" + str(i))
+    }
+    return len(a)
+}
+
+func showb(b B) {
+    fmt.Println(burn())
+    fmt.Println("[" + b.ns[0].rs[0] + "]")
+}
+
+func showc(c C) {
+    fmt.Println(burn())
+    fmt.Println("[" + c.bs[0].ns[0].rs[0] + "]")
+}
+
+func main() {
+    let mut x = []string{"t" + str(1)}
+    let mut a A
+    let mut b B
+    append(mut a.rs, x[0])
+    append(mut b.ns, a)
+    x = []string{"n" + str(2)}
+    showb(b)
+}

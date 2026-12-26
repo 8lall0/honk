@@ -1,0 +1,59 @@
+// expect: t holds a borrow of itself (part of t.a[0]
+module main
+
+import "fmt"
+
+struct Two {
+    a  []string
+    s  string
+    rs []&string
+}
+
+func burn() i64 {
+    let mut a []string
+    for i in 0..64 {
+        append(mut a, "burn" + str(i))
+    }
+    return len(a)
+}
+
+func show(r &string) {
+    fmt.Println(burn())
+    fmt.Println("[" + r + "]")
+}
+
+func mt(t mut Two) {
+    t.a = []string{"new" + str(1)}
+    show(t.rs[0])
+}
+
+func mts(t mut Two) {
+    t.s = "new" + str(1)
+    show(t.rs[0])
+}
+
+func ow(t own Two) {
+    t.a = []string{"new" + str(1)}
+    show(t.rs[0])
+}
+
+func ows(t own Two) {
+    t.s = "new" + str(1)
+    show(t.rs[0])
+}
+
+func (t mut Two) meth() {
+    t.a[0] = "new" + str(1)
+    show(t.rs[0])
+}
+
+func part(a mut []string, rs []&string) {
+    a[0] = "new" + str(1)
+    show(rs[0])
+}
+
+func main() {
+    let mut t = Two{ a: []string{"b" + str(1)}, s: "s" + str(1), rs: []&string{} }
+    append(mut t.rs, t.a[0])
+    mt(mut t)
+}

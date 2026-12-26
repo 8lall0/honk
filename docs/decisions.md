@@ -2152,6 +2152,29 @@ value sent or spawned.
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
   bad_loop_unsigned.
+- **Borrows of itself, and chains of holders: an eighth and a ninth hole**
+  (2026-12-26). Whoever is lent a value `mut` takes what it holds and what it
+  owns for apart. A value holding a borrow of itself (`append(mut t.rs,
+  t.a[0])`) broke that: the callee changed t.a and read t.rs[0], freed; both
+  checkers accepted it, through a method, a function value, an interface, a
+  field, or with the borrow made by a callee. Now a value that holds a borrow
+  of itself, or of what holds one (oreach), may be read and changed in the
+  function that made it, but not lent `mut`, nor moved into a call
+  (oselfLent; Verify.lean's hvSelf); a function cannot make a parameter one,
+  nor a closure a captured variable.
+  Chains: b holds a borrow of a, a of x; x replaced, b read: freed. Both
+  checkers looked one step deep. A use of a holder now asks that all it leads
+  to is there (odead; `huse` in selfBad), and a call given a holder reads all
+  of it (oheld, vheldAll, hvLent).
+  A read argument beside a holder of only `&mut` borrows is no longer taken
+  for stored in it (mutOnly), refused since the first holes' fix.
+  own.hk alone also forgot, at a second `append` or map `set`, what the
+  holder held before (the verifier refused those builds), and what a loop's
+  earlier turn had stored (ofor now repeats until the held borrows are the
+  same too, not four times at most). The new rules in
+  Verify.lean only refuse more, before the proven step (evLeaf), so
+  checkFn_sound stands as it was. Found by asking what Rust's lifetimes can
+  express; scripts/selfsweep.py (272 programs) chains and loops in holdsweep.
 - **A holder filled through a local borrow** (2026-12-26). `let w = mut b;
   w.add(x)` was refused while b was empty (b against itself: oarg compared
   what w holds with the name w, not with b), and what a call stores through w

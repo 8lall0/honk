@@ -1305,6 +1305,53 @@ func (ts Types) holdsB(t i64, wantMut bool, busy mut map[i64]bool) bool {
     return false
 }
 
+// oreach is sym and the variables the borrows it holds lead to, holders of
+// borrows themselves (b holds a borrow of a, a one of x: what b shows is
+// there only while x is).
+func (c Checker) oreach(sym i64, st OState) []i64 {
+    let mut seen = []i64{sym}
+    for let mut i = 0; i < len(seen); i++ {
+        for v in c.valLocks {
+            if v.sym == seen[i] && v.root >= 0 && st.valActive(v) && !slices.Contains(seen, v.root) {
+                append(mut seen, v.root)
+            }
+        }
+    }
+    return seen
+}
+
+// odead is a holder reached from sym whose borrows are gone, or -1.
+func (c Checker) odead(sym i64, st OState) i64 {
+    if len(st.bv) == 0 || sym < 0 {
+        return -1
+    }
+    for s in c.oreach(sym, st) {
+        if st.bv.has(s) {
+            return s
+        }
+    }
+    return -1
+}
+
+// oheld is origins and what those hold in turn: all a call given e may read.
+func (c Checker) oheld(e syntax.Expr, st OState) []OLock {
+    let mut out = c.origins(e)
+    let mut seen []i64
+    for let mut i = 0; i < len(out); i++ {
+        let r = out[i].root
+        if r < 0 || slices.Contains(seen, r) {
+            continue
+        }
+        append(mut seen, r)
+        for v in c.valLocks {
+            if v.sym == r && v.root >= 0 && st.valActive(v) {
+                append(mut out, OLock{ sym: -1, root: v.root, path: v.path })
+            }
+        }
+    }
+    return out
+}
+
 // oholderUse reports a use of a holder of borrow values whose targets
 // changed (OState.bv).
 func (c mut Checker) oholderUse(sym i64, pos syntax.Pos, st OState) {
@@ -1556,6 +1603,10 @@ func (c mut Checker) ocloStore(sym i64, ls []OLock, e syntax.Expr, via i64) {
         let ps, _ = c.info.Params.getClone(lit)
         let mut list, _ = c.cloStores.getClone(lit)
         for l in ls {
+            if l.root == sym && !strings.Contains(l.path, ".&") {
+                c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v in a closure: %v would borrow from itself", exprString(e), c.syms[sym].Name, c.syms[sym].Name))
+                continue
+            }
             if slices.Contains(ps, l.root) {
                 c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v: it borrows %v, a parameter of this closure, which may end before %v does (a closure called directly can take %v as a mut parameter)", exprString(e), c.syms[sym].Name, c.syms[l.root].Name, c.syms[sym].Name, c.syms[sym].Name))
                 continue
@@ -1592,6 +1643,10 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
                 c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v: it borrows a local of this function, which its caller cannot know of", exprString(e), c.syms[sym].Name))
                 return
             }
+            if l.root == sym && !strings.Contains(l.path, ".&") {
+                c.errorf(exprPos(e), fmt.Sprintf("cannot store a borrow of %v into %v: %v would borrow from itself, which its caller cannot know of", exprString(e), c.syms[sym].Name, c.syms[sym].Name))
+                return
+            }
             let why = c.paramLasts(c.oFn, sym, l)
             if why != "" {
                 c.errorf(exprPos(e), fmt.Sprintf("cannot store a borrow of %v into %v: %v", exprString(e), c.syms[sym].Name, why))
@@ -1600,6 +1655,16 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
         }
         // (and its value locks: what it holds must still be there when
         // the function returns, oparamHolders)
+    }
+    for l in ls {
+        if l.root >= 0 && st.st.has(l.root) && c.lockOf(l.root) < 0 {
+            let s, _ = st.st.get(l.root)
+            if s == sMoved {
+                // e moved in, borrowing from itself: gone where it was
+                st.bv.set(sym, exprPos(e))
+                c.holderWhy.set(sym, vplaceText(c.syms[l.root].Name, l.path))
+            }
+        }
     }
     let gen = st.valGen(sym)
     for l in ls {
@@ -1915,6 +1980,9 @@ func (c mut Checker) ocallFlows(call syntax.CallExpr, ci CallInfo, st mut OState
                 continue
             }
             let ht = c.typeOf(args[i])
+            if c.readOnlyArg(ci, args[j], modes[j]) && c.ts.mutOnly(ht) {
+                continue
+            }
             if c.callTemp(args[j], ht) {
                 c.errorf(exprPos(args[j]), fmt.Sprintf("%v may keep a borrow of %v, a temporary (gone at the end of this statement): store it in a variable first", exprString(args[i]), exprString(args[j])))
                 continue

@@ -726,9 +726,53 @@ def wPlaces (ls : List Lock) : Ev → List (Int × Path)
 def wBad (ws : List (Int × List Path)) (ls : List Lock) (e : Ev) : Bool :=
   (wPlaces ls e).any fun (r, p) => !wOk ws r p
 
-/-- the step of a leaf: within the write sets, then the event's own -/
+/-- the variables the borrows held by those of xs lead to, n steps on -/
+def hvReach (hv : List ((Int × Int × Path) × St)) : Nat → List Int → List Int
+  | 0, xs => xs
+  | n + 1, xs =>
+    let ys := ((hv.filter fun (k, _) => xs.contains k.1 && !xs.contains k.2.1).map (·.1.2.1)).eraseDups
+    if ys.isEmpty then xs else hvReach hv n (ys ++ xs)
+
+/-- y holds, itself or through what it borrows, a borrow of x's place p -/
+def hvInto (hv : List ((Int × Int × Path) × St)) (y x : Int) (p : Path) : Bool :=
+  let into := hv.filter fun (k, _) => k.2.1 == x && !k.2.2.contains (.fld "&") && hvOverlap k.2.2 p
+  !into.isEmpty && (let rs := hvReach hv hv.length [y]; into.any fun (k, _) => rs.contains k.1)
+
+/-- ... x itself: whoever is lent x to change takes what it holds and what it
+owns for apart -/
+def hvSelf (hv : List ((Int × Int × Path) × St)) (x : Int) (p : Path) : Bool := hvInto hv x x p
+
+/-- r's place q joins a call's arguments, mut or not: one of them holds a
+borrow of what another may change -/
+def hvLent (hv : List ((Int × Int × Path) × St)) (fr : Frame) (r : Int) (q : Path) (m : Bool) : Bool :=
+  !hv.isEmpty && (m && fr.any (fun (r', _, _, _) => r' != r && hvInto hv r' r q) ||
+    fr.any (fun (r', q', m', _) => m' && r' != r && hvInto hv r r' q'))
+
+/-- what the holders' entries refuse beyond the event's own step: a value
+holding a borrow of itself lent to be changed or moved into a call, or made
+of a parameter (its caller would not know); an argument that holds what
+another changes (not what a closure's captures, or the `&mut` borrows of a
+holder just given, lead to, index `c`: one argument); a use of a holder that leads to one whose borrows are gone -/
+def selfBad (ls : List Lock) (fr : Frame) (v : VS) : Ev → Bool
+  | .arg m s p i _ _ => let (r, q, _) := resolve ls s.id p; m && hvSelf v.hv r q || i != "c" && hvLent v.hv fr r q m
+  | .argw s p _ _ _ _ => let (r, q, _) := resolve ls s.id p; hvSelf v.hv r q || hvLent v.hv fr r q true
+  | .argown s p _ => let (r, q, _) := resolve ls s.id p; hvSelf v.hv r q
+  | .argclo caps _ => caps.any fun (m, s) =>
+      let (r, q, _) := resolve ls s.id []; m && hvSelf v.hv r q || hvLent v.hv fr r q m
+  | .huse h _ => v.hv.any (·.2 != .owned) &&
+      (let rs := hvReach v.hv v.hv.length [h.id]; v.hv.any fun (k, s) => s != .owned && rs.contains k.1)
+  | .holdp h s p _ _ => let (r, q, _) := resolve ls s.id p; r == h.id && !q.contains (.fld "&")
+  | _ => false
+
+def heldPos : Ev → String
+  | .arg _ _ _ _ _ pos | .argw _ _ _ _ _ pos | .argown _ _ pos | .argclo _ pos | .huse _ pos | .holdp _ _ _ _ pos => pos
+  | _ => "?"
+
+/-- the step of a leaf: within the write sets, nothing borrowing from
+itself lent to be changed, then the event's own -/
 def evLeaf (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Ctx × VS :=
   if wBad c.writes c.locks e then (err c "?" "a change outside the function's write set", v)
+  else if selfBad c.locks (frame c) v e then (err c (heldPos e) "a borrow held through another is gone, or a value holding a borrow of itself is lent mut, moved in, or made of a parameter", v)
   else evLeaf0 ks c v e
 
 /-- the end of a call: what it borrowed must have survived its later

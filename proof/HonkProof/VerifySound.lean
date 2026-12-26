@@ -369,6 +369,8 @@ theorem evLeaf_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLe
   unfold evLeaf
   split
   · exact Keeps.err _ _ _
+  split
+  · exact Keeps.err _ _ _
   · exact evLeaf0_keeps ks c v e
 
 theorem keeps_all (n : Nat) :
@@ -2123,7 +2125,9 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
   rw [sh_writes hlk, sh_locks hlk]
   by_cases hb : wBad c.writes c.locks e = true
   · rw [hb] at hok; exact (errs_err_ne hok).elim
-  · simp only [hb, Bool.false_eq_true, ite_false] at hok ⊢
+  by_cases hs : selfBad c.locks (frame c) v e = true
+  · simp only [hb, Bool.false_eq_true, ite_false, hs, ite_true] at hok; exact (errs_err_ne hok).elim
+  · simp only [hb, hs, Bool.false_eq_true, ite_false] at hok ⊢
     exact leaf_sound0 ks c v e m hl hap hlk hok
 
 /-! ## Loop frames only grow -/
@@ -2466,6 +2470,8 @@ theorem evLeaf0_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evL
 
 theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLeaf ks c v e).1 := by
   unfold evLeaf
+  split
+  · exact Grows.of_errOnly (ErrOnly.err _ _ _)
   split
   · exact Grows.of_errOnly (ErrOnly.err _ _ _)
   · exact evLeaf0_grows ks c v e
@@ -3124,7 +3130,7 @@ mutual
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
         simp only [ev] at hok ⊢
-        simp only [evLeaf, evLeaf0, wBad, wPlaces, List.any_nil, Bool.false_eq_true, ite_false] at hok ⊢
+        simp only [evLeaf, evLeaf0, wBad, selfBad, wPlaces, List.any_nil, Bool.false_eq_true, ite_false] at hok ⊢
         split at hok
         · rename_i i hi
           have hfw := fwd_modify c.loops i (fun x => (x.fst, x.2.fst ++ [v], x.2.snd)) (fun f => ⟨rfl, List.prefix_append _ _, List.prefix_refl _⟩)
@@ -3137,7 +3143,7 @@ mutual
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
         simp only [ev] at hok ⊢
-        simp only [evLeaf, evLeaf0, wBad, wPlaces, List.any_nil, Bool.false_eq_true, ite_false] at hok ⊢
+        simp only [evLeaf, evLeaf0, wBad, selfBad, wPlaces, List.any_nil, Bool.false_eq_true, ite_false] at hok ⊢
         split at hok
         · rename_i i hi
           have hfw := fwd_modify c.loops i (fun x => (x.fst, x.2.fst, x.2.snd ++ [v])) (fun f => ⟨rfl, List.prefix_refl _, List.prefix_append _ _⟩)

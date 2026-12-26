@@ -1,0 +1,33 @@
+// expect: rs holds borrows of part of x[0], which was changed at
+module main
+
+import "fmt"
+
+func put(rs mut []&string, x &string) {
+    append(mut rs, x)
+}
+
+func main() {
+    let mut x = []string{"t" + str(1)}
+    let y = "y" + str(1)
+    let mut rs []&string
+    let mut qs []&string
+    let mut ps []&string
+    let mut os []&string
+    let mut ms []&string
+    append(mut rs, y)
+    append(mut qs, y)
+    append(mut ps, y)
+    append(mut os, y)
+    append(mut ms, y)
+    for i in 0..8 {
+        x = []string{"n" + str(i)}
+        put(mut rs, x[0])
+    }
+    let mut a []string
+    for i in 0..64 {
+        append(mut a, "burn" + str(i))
+    }
+    fmt.Println(len(a), len(rs), len(x))
+    fmt.Println("[" + rs[len(rs) - 1] + "]")
+}

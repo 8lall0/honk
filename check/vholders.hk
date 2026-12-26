@@ -87,6 +87,24 @@ func (c mut Checker) vresolve(root i64, path string) []VCand {
     return out
 }
 
+// vheldAll is every place holder h may point at, and those these hold.
+func (c Checker) vheldAll(h i64) []VCand {
+    let mut out, _ = c.vcands.getClone(h)
+    let mut seen = []i64{h}
+    for let mut i = 0; i < len(out); i++ {
+        let r = c.vsymId(out[i].root)
+        if r < 0 || slices.Contains(seen, r) {
+            continue
+        }
+        append(mut seen, r)
+        let more, _ = c.vcands.getClone(r)
+        for cd in more {
+            append(mut out, clone(cd))
+        }
+    }
+    return out
+}
+
 // vaddCands records that holder h may point at cs.
 func (c mut Checker) vaddCands(h i64, cs []VCand) {
     let mut have, _ = c.vcands.getClone(h)
@@ -363,7 +381,7 @@ func (c mut Checker) vcallFlows(call syntax.CallExpr, ci CallInfo) {
             continue
         }
         for j in 0..len(args) {
-            if j == i {
+            if j == i || c.readOnlyArg(ci, args[j], modes[j]) && c.ts.mutOnly(c.typeOf(args[i])) {
                 continue
             }
             c.vflowArg(tpl.root, args[j], call.Pos)
@@ -663,8 +681,7 @@ func (c mut Checker) vholderEvent(line string) bool {
     if k < 0 && ts[0] == "arg" && ts[1] == "read" && c.vlocalHolder(h) {
         // a holder read by a call: what it holds is read for the call too
         // (a mut argument of it in the same call conflicts, as in own.hk)
-        let cs, _ = c.vcands.getClone(h)
-        for cd in cs {
+        for cd in c.vheldAll(h) {
             let mut out = clone(ts)
             out[at] = clone(cd.root)
             out[at + 1] = vpath(cd.path)

@@ -77,6 +77,28 @@ func (ts Types) storable(h i64, a i64) ([]i64, bool) {
     return out, wild
 }
 
+// mutOnly reports whether every borrow a holder of type h can keep is a
+// &mut T (none known not to be): what a call is lent only to read cannot
+// end up in it.
+func (ts Types) mutOnly(h i64) bool {
+    let mut parts map[i64]bool
+    let mut targets map[i64]bool
+    let mut wild = false
+    ts.partTypes(h, true, mut parts, mut targets, mut wild)
+    for p in parts.keys() {
+        if ts.kind(p) == KBorrow && !ts.list[p].Mut || ts.kind(p) == KFunc {
+            return false
+        }
+    }
+    return !wild
+}
+
+// readOnlyArg: argument x of mode, holding no borrows, is only lent to be
+// read to a function known by name (a function value may store any).
+func (c Checker) readOnlyArg(ci CallInfo, x syntax.Expr, mode i64) bool {
+    return ci.Kind != CallValue && mode == syntax.ModeRead && !c.info.TakeBorrows.has(exprId(x)) && !c.ts.holdsBorrow(c.typeOf(x))
+}
+
 // mayStore reports whether a holder of type h can borrow part of an a.
 func (ts Types) mayStore(h i64, a i64) bool {
     let ls, wild = ts.storable(h, a)
