@@ -1,0 +1,38 @@
+// Two threads share, through an rc, a closure that changes what it
+// captured: the second to call it while it runs is stopped.
+module main
+
+import "fmt"
+import "thread"
+
+func keep(started chan bool, gate chan bool) func(bool) i64 {
+    let mut seen []string
+    return func(wait bool) i64 {
+        append(mut seen, "call " + str(len(seen)))
+        if wait {
+            send(started, true)
+            let _, _ = recv(gate)
+        }
+        return len(seen)
+    }
+}
+
+func hold(r rc func(bool) i64) {
+    r.read(func(f func(bool) i64) {
+        let _ = f(true)
+    })
+}
+
+func main() {
+    let started = make(chan bool)
+    let gate = make(chan bool)
+    let r = rc(keep(started, gate))
+    r.read(func(f func(bool) i64) {
+        fmt.Println(f(false), f(false))
+    })
+    thread.Spawn(hold(r))
+    let _, _ = recv(started)
+    r.read(func(f func(bool) i64) {
+        fmt.Println(f(false))
+    })
+}

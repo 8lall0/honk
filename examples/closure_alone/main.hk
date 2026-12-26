@@ -1,0 +1,102 @@
+// An own closure that changes what it captured runs once at a time: an rc
+// can lend one to itself (errors at run time: closure_reentered,
+// closure_shared), and here each kind of parameter and result goes through
+// such a closure, called twice in a row and cloned.
+module main
+
+import "fmt"
+
+struct P {
+    name string
+    xs   []i64
+}
+
+struct Keep {
+    str  func(string) string
+    list func([]i64) []i64
+    bump func(mut []i64)
+    take func(own P) P
+    view func(P) &string
+    find func(P) (&[]i64, bool)
+    two  func(P, string, i64) (i64, string)
+    none func()
+}
+
+func make() Keep {
+    let mut seen []string
+    let mut n = 0
+    let mut last = P{ name: "none" }
+    let mut a = 0
+    let mut b = 0
+    let mut c = 0
+    let mut d = 0
+    let mut log []string
+    return Keep{
+        str: func(s string) string {
+            append(mut seen, s)
+            return s + str(len(seen))
+        },
+        list: func(xs []i64) []i64 {
+            n += len(xs)
+            let mut r = clone(xs)
+            append(mut r, n)
+            return r
+        },
+        bump: func(xs mut []i64) {
+            a++
+            append(mut xs, a)
+        },
+        take: func(p own P) P {
+            let old = take(mut last)
+            last = p
+            return old
+        },
+        view: func(p P) &string {
+            b++
+            return p.name
+        },
+        find: func(p P) (&[]i64, bool) {
+            c++
+            return p.xs, c > 1
+        },
+        two: func(p P, s string, k i64) (i64, string) {
+            d += k
+            return d, p.name + s
+        },
+        none: func() {
+            append(mut log, "x")
+            if len(log) > 1 {
+                return
+            }
+            fmt.Println("first")
+        },
+    }
+}
+
+func use(k Keep, p P) {
+    let mut xs = []i64{1, 2}
+    for i in 0..2 {
+        fmt.Println(k.str("s"), k.list(p.xs))
+        k.bump(mut xs)
+        let old = k.take(P{ name: "p" + str(i) })
+        fmt.Println(xs, old.name, k.view(p))
+        let ys, ok = k.find(p)
+        if ok {
+            fmt.Println("found", ys)
+        }
+        let n, s = k.two(p, "!", 5)
+        fmt.Println(n, s)
+        k.none()
+    }
+}
+
+func main() {
+    let p = P{ name: "ann", xs: []i64{7, 8} }
+    let k = make()
+    use(k, p)
+    let r = rc(clone(k)) // its own state, from here
+    use(k, p)
+    r.read(func(q Keep) {
+        use(q, p)
+    })
+}

@@ -1,0 +1,33 @@
+// A closure that changes what it captured, reached again through an rc
+// while it runs: xs would be freed under the loop that reads it.
+module main
+
+import "fmt"
+
+struct Node {
+    f func(i64)
+}
+
+func main() {
+    let r = rc(Node{ f: func(_ i64) {
+    } })
+    let me = r
+    let mut xs = []string{"a" + str(1), "b" + str(2)}
+    let f = func(n i64) {
+        if n == 1 {
+            xs = []string{"new" + str(n)}
+            return
+        }
+        for x in xs {
+            fmt.Println(x)
+            me.read(func(k Node) {
+                k.f(1)
+            })
+            fmt.Println(x)
+        }
+    }
+    r.set(Node{ f: f })
+    r.read(func(k Node) {
+        k.f(0)
+    })
+}

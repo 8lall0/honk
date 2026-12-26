@@ -251,6 +251,8 @@ Several enums of a module may have a variant of the same name (`Empty`, `None`, 
 
 A function type such as `func(i64, i64) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own. So an `own` closure may keep only values that can be cloned (a `File` cannot: keep it in an `rc`), except a closure started at once by `p.Go` or `thread.Spawn` (`p.Go(func() { ... }())`), which is never cloned. Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
 
+An own closure that changes what it captured **runs once at a time**. Only an `rc` can lend one twice (to two goroutines, or to the closure itself while it runs); calling or cloning it while it runs then panics, as `r.update` does on a value already borrowed. Goroutines that must wait for each other put it in a `sync.Mutex`. A closure that only reads its captures has no such limit.
+
 ```
 func less(a i64, b i64) bool {
     return a < b

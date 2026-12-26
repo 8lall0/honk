@@ -382,7 +382,7 @@ func (g mut Gen) runtime() string {
     append(mut sb, decl)
     append(mut sb, strings.Replace(strings.Replace(rt, "{{WRITE}}", write, 1), "{{TBAA}}", tbaaNodes, 1))
     append(mut sb, ifaceRuntimeIR())
-    append(mut sb, fnRuntimeIR())
+    append(mut sb, fnRuntimeIR(g.usesGo || g.schedUsed))
     append(mut sb, unicodeRuntimeIR())
     if g.goos == "none" {
         // freestanding: no OS services (files, threads, processes, sockets,
@@ -1780,7 +1780,20 @@ bad:
 // it, and the last release drops the captures and frees it. The count is
 // atomic: closures can go to other goroutines. A borrowing closure's env is
 // on the stack with a huge negative count, so it is never freed.
-func fnRuntimeIR() string {
+// changing closures run alone: the flag is an atomic only in a program with
+// goroutines or threads (sched).
+func fnRuntimeIR(sched bool) string {
+    let mut enter = `  %old = load i64, ptr %p
+  %ok = icmp eq i64 %old, 0
+  store i64 1, ptr %p
+`
+    let mut leave = "  store i64 0, ptr %p\n"
+    if sched {
+        enter = `  %r = cmpxchg ptr %p, i64 0, i64 1 acquire monotonic
+  %ok = extractvalue { i64, i1 } %r, 1
+`
+        leave = "  store atomic i64 0, ptr %p release, align 8\n"
+    }
     return `; honk_fn_clone clones a function value: an own closure's env through
 ; its clone function (a new env, captures cloned); a named function, a
 ; literal without captures or a borrowing closure (env on the stack, no
@@ -1801,6 +1814,24 @@ copy:
   ret %fn %r
 same:
   ret %fn %f
+}
+
+; fn_enter and fn_leave surround a call (or a clone) of an own closure that
+; changes its captures: an rc lends one to several goroutines at once, or to
+; the closure itself. %p is its flag, after the captures in its env
+define private void @honk_fn_enter(ptr %p, %str %pos) {
+entry:
+` + enter + `  br i1 %ok, label %in, label %busy
+in:
+  ret void
+busy:
+  %m = call %str @honk_static(ptr @.fnbusy, i64 152)
+  call void @honk_panic(%str %m, %str %pos)
+  unreachable
+}
+
+define private void @honk_fn_leave(ptr %p) {
+` + leave + `  ret void
 }
 
 define private void @honk_fn_retain(ptr %env) {

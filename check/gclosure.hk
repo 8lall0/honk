@@ -199,7 +199,15 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
             append(mut fields, "ptr")
         }
     }
+    // an own closure that changes its captures runs once at a time: an rc
+    // lends it to several goroutines, or to itself. Its flag is after the
+    // env proper, which a clone copies whole without reading the flag
+    let busy = g.c.ownLit(fl) && g.c.changesCaptures(fl.Id)
     let envT = sp("{ %s }", strings.Join(fields, ", "))
+    let mut allT = clone(envT)
+    if busy {
+        allT = sp("{ %s, i64 }", envT)
+    }
 
     // the environment, built where the literal is
     let mut env = "null"
@@ -216,7 +224,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
                 dropName = sp("@\"lit.%d.drop\"", str(g.lits))
             }
             env = g.newTmp()
-            g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", env, g.sizeOf(envT)))
+            g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", env, g.sizeOf(allT)))
             g.emit(sp("store i64 1, ptr %s", env))
         } else if g.c.info.BorrowLits.has(fl.Id) {
             // returned for a &func: the env is in the caller's slot (after the
@@ -238,7 +246,12 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         let mut cloneName = "null"
         if g.c.ownLit(fl) {
             cloneName = sp("@\"lit.%d.clone\"", str(g.lits))
-            g.envClone(cloneName, envT, caps, fl.Pos)
+            g.envClone(cloneName, envT, caps, busy, fl.Pos)
+        }
+        if busy {
+            let fp = g.newTmp()
+            g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", fp, allT, env))
+            g.emit(sp("store i64 0, ptr %s", fp))
         }
         let cp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", cp, envT, env))
@@ -319,7 +332,14 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         g.dbgSP = g.dbgSubprogram(sp("func literal at %s", g.c.posText(fl.Pos)), "", fl.Pos, false)
         dbgRef = sp(" !dbg !%d", str(g.dbgSP))
     }
-    let mut header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fl.Pos), name, strings.Join(params, ", "),
+    let mut code = clone(name)
+    let mut runParams = clone(params)
+    if busy {
+        code = name[0:len(name) - 1] + ".run\""
+        runParams = clone(params[1:len(params)]) // the env last: %pN is argument N, as in a named function
+        append(mut runParams, "ptr %env")
+    }
+    let mut header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fl.Pos), code, strings.Join(runParams, ", "),
         g.probeAttr(), dbgRef)
     for i in 0..len(caps) {
         let t = g.c.syms[caps[i]].Type
@@ -356,12 +376,15 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         g.declare(syms[i], sp("%%p%d", str(i)), pt.T, fl.Pos, pt.Mode == syntax.ModeOwn)
         g.dbgArg = 0
     }
+    let mut marks = ""
     if len(refs) > 0 {
-        header += "; byref " + strings.Join(refs, " ") + "\n"
+        marks = "; byref " + strings.Join(refs, " ") + "\n"
     }
+    header += marks
     for r in g.results {
         if g.c.ts.kind(r) == KBorrow || g.c.ts.isStrView(r) {
             header += "; lends\n" // it returns a borrow (gvalidate.hk)
+            marks += "; lends\n"
             break
         }
     }
@@ -381,9 +404,13 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     let lname = sp("func literal at %s", g.c.posText(fl.Pos))
     append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)))
     let text = sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.stackCheck(lname, fl.Pos), bigAggregates(g.body))
+    let rt = g.resultType(fl.Pos)
     truncate(mut g.litBodies, len(g.litBodies) - 1)
     g.restoreFn(saved)
     append(mut g.helperDefs, text)
+    if busy {
+        g.runAlone(name, code, rt, params, runParams, marks, allT, fl.Pos)
+    }
 
     // the value
     let a = g.newTmp()
@@ -391,6 +418,40 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     g.emit(sp("%s = insertvalue %%fn undef, ptr %s, 0", a, name))
     g.emit(sp("%s = insertvalue %%fn %s, ptr %s, 1", b, a, env))
     return b, sig, g.c.ownLit(fl)
+}
+
+// changesCaptures: the literal changes what it captures.
+func (c Checker) changesCaptures(lit i64) bool {
+    if !c.info.MutCaptures.has(lit) {
+        return false
+    }
+    let muts, _ = c.info.MutCaptures.get(lit)
+    return len(muts) > 0
+}
+
+// runAlone emits name, the code of an own closure that changes its
+// captures: code (the literal's) between honk_fn_enter, which panics when
+// the closure runs already, and honk_fn_leave. It is a function of its own
+// so that every way out of code comes back here (a stop, a panic that
+// unwinds the goroutine).
+func (g mut Gen) runAlone(name string, code string, rt string, params []string, runParams []string, marks string, allT string, pos syntax.Pos) {
+    let mut h = Helper{}
+    h.put(sp("define private %s %s(%s) {\nentry:\n%s", rt, name, strings.Join(params, ", "), marks))
+    let fp = h.t()
+    h.line(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 1", fp, allT))
+    h.line(sp("call void @honk_fn_enter(ptr %s, %%str %s)", fp, g.strConst(g.c.posText(pos))))
+    if rt == "void" {
+        h.line(sp("call void %s(%s)", code, strings.Join(runParams, ", ")))
+        h.line(sp("call void @honk_fn_leave(ptr %s)", fp))
+        h.line("ret void")
+    } else {
+        let r = h.t()
+        h.line(sp("%s = call %s %s(%s)", r, rt, code, strings.Join(runParams, ", ")))
+        h.line(sp("call void @honk_fn_leave(ptr %s)", fp))
+        h.line(sp("ret %s %s", rt, r))
+    }
+    h.put("}\n\n")
+    append(mut g.helperDefs, h.sb)
 }
 
 // envDrop emits the drop function of an own closure's env: it drops the
@@ -417,11 +478,20 @@ func (g mut Gen) envDrop(name string, envT string, caps []i64, pos syntax.Pos) {
 // of its own. A closure may own a capture that cannot be cloned (a file, a
 // value with a drop method and no clone): cloning that closure panics,
 // naming it (std shares function values instead of cloning them).
-func (g mut Gen) envClone(name string, envT string, caps []i64, pos syntax.Pos) {
+// A closure that changes its captures must not be running (busy: its flag).
+func (g mut Gen) envClone(name string, envT string, caps []i64, busy bool, pos syntax.Pos) {
     let mut h = Helper{}
     h.put(sp("define private ptr %s(ptr %%p) {\nentry:\n", name))
+    let mut flag = ""
+    let mut allT = clone(envT)
+    if busy {
+        allT = sp("{ %s, i64 }", envT)
+        flag = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 1", flag, allT))
+        h.line(sp("call void @honk_fn_enter(ptr %s, %%str %s)", flag, g.strConst(g.c.posText(pos))))
+    }
     let n = h.t()
-    h.line(sp("%s = call ptr @honk_alloc(i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64))", n, envT))
+    h.line(sp("%s = call ptr @honk_alloc(i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64))", n, allT))
     h.line(sp("call void @llvm.memcpy.p0.p0.i64(ptr %s, ptr %%p, i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64), i1 false)", n, envT))
     h.line(sp("store i64 1, ptr %s", n))
     for i in 0..len(caps) {
@@ -447,6 +517,12 @@ func (g mut Gen) envClone(name string, envT string, caps []i64, pos syntax.Pos) 
         let v = h.t()
         h.line(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(t), src))
         h.line(sp("store %s %s, ptr %s", lt, v, dst))
+    }
+    if busy {
+        let idle = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", idle, allT, n))
+        h.line(sp("store i64 0, ptr %s", idle))
+        h.line(sp("call void @honk_fn_leave(ptr %s)", flag))
     }
     h.line(sp("ret ptr %s", n))
     h.put("}\n\n")

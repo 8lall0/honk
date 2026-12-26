@@ -24,14 +24,16 @@
 # slot, preemption), its planted bugs caught. proof/tla/Shutdown.tla:
 # the program's end (main's walk against goroutines parking, sleeping
 # and ending: every one unwound once, main always ends), its planted bugs
-# caught. Exit status 1 otherwise.
+# caught. proof/tla/All.tla: workers.All (std to come): the caller leaves only
+# when no call can touch what it lent, also stopped or panicking, on a pool
+# of one slot too; its planted bugs caught. Exit status 1 otherwise.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 J=$("$ROOT/scripts/tools.sh" tla2tools) || exit 1
 export TMPDIR="${TMPDIR:-/var/tmp}" # work files on disk: /tmp is often RAM
 T=$(mktemp -d "$TMPDIR/honk-tla.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$ROOT/proof/tla/RunQ.tla" "$ROOT/proof/tla/Host.tla" "$ROOT/proof/tla/Wake.tla" "$ROOT/proof/tla/Pool.tla" "$ROOT/proof/tla/Shutdown.tla" "$T/"
+cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$ROOT/proof/tla/RunQ.tla" "$ROOT/proof/tla/Host.tla" "$ROOT/proof/tla/Wake.tla" "$ROOT/proof/tla/Pool.tla" "$ROOT/proof/tla/Shutdown.tla" "$ROOT/proof/tla/All.tla" "$T/"
 cd "$T"
 java -cp "$J" pcal.trans -nocfg Chan.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
 java -cp "$J" pcal.trans -nocfg ChanFull.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
@@ -193,5 +195,26 @@ shut 1 nowait5 fail
 shut 1 nocas fail
 shut 3 sleepout fail
 shut 3 nosignal fail
+every() { # scenario lim bug expect(pass|fail): proof/tla/All.tla, workers.All's wait for its calls
+    printf 'SPECIFICATION Spec\nCONSTANTS\n    Scenario = %s\n    Lim = %s\n    Bug = "%s"\nINVARIANTS\n    Borrowed\nPROPERTIES\n    Ends\nCHECK_DEADLOCK FALSE\n' "$1" "$2" "$3" > a.cfg
+    if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config a.cfg All.tla > tlc.log 2>&1; then got=pass; else got=fail; fi
+    # a planted bug must break what it is about, not the model's text
+    why=$(grep -oE 'Invariant [A-Za-z]* is violated|Temporal propert[a-z]* [A-Za-z]* *w[a-z]* violated' tlc.log | head -1)
+    if [ "$got" = "$4" ] && { [ "$got" = pass ] || [ -n "$why" ]; }; then
+        echo "ok    All Scenario=$1 Lim=$2 Bug=$3: $got (${why:+$why, }$(grep 'distinct states found' tlc.log | tail -1 | grep -o '[0-9,]* distinct states'))"
+    else
+        echo "FAIL  All Scenario=$1 Lim=$2 Bug=$3: $got, want $4"
+        grep -E "Error|violated" tlc.log | head -5
+        fails=$((fails + 1))
+    fi
+}
+for sc in 1 2 3; do
+    every $sc 1 none pass
+    every $sc 2 none pass
+done
+every 2 1 leaves fail
+every 2 2 ownpanic fail
+every 2 1 spins fail
+every 1 1 nosend fail
 echo "$fails failed"
 [ "$fails" -eq 0 ]

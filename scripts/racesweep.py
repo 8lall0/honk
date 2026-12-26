@@ -11,7 +11,9 @@ what it was given: a program that shares it must be refused.
 An accepted program is built with -sanitize thread (ThreadSanitizer) and
 run: clean means it copied or moved (listed); a report or a crash is a
 hole (exit 1). The control group shares an rc T between the threads
-(read and update): accepted, and clean under TSan. With -lean, each
+(read and update): accepted, and clean under TSan. A closure that changes
+what it captured, reached through an rc by both threads, runs or is cloned
+in one at a time (a panic says so): never a race. With -lean, each
 refusal is tried again with that exact message silenced (HONK_OWN_MUTATE)
 and honkverify judging the build: what the Lean verifier does not refuse
 by itself is listed (A3 of the plan empties it; not a failure yet).
@@ -161,9 +163,101 @@ func main() {
 '''
 
 
+# a closure that changes its captures in an rc: held how (its type, made of
+# f, called as), and what the two threads do with it
+CHOLD = {
+    'func': ('func() i64', 'f', 'k()'),
+    'struct': ('C', 'C{ f: f }', 'k.f()'),
+    'list': ('[]func() i64', 'fs', 'k[0]()'),
+    'enum': ('G', 'G.F(f)', 'callg(k)'),
+    'iface': ('Caller', 'C{ f: f }', 'k.Call()'),
+}
+CUSE = {
+    'read': 'a.read(func(k K) {\n            n += CALL\n        })',
+    'clone': 'if side {\n            let k = a.get()\n            n += CALL\n        } else {\n            a.read(func(k K) {\n                n += CALL\n            })\n        }',
+}
+CLOS = '''module main
+
+import "fmt"
+import "thread"
+
+struct C {
+    f func() i64
+}
+
+func (c C) Call() i64 {
+    return c.f()
+}
+
+interface Caller {
+    Call() i64
+}
+
+enum G {
+    F(func() i64)
+    None
+}
+
+func callg(g G) i64 {
+    if g is G.F(f) {
+        return f()
+    }
+    return 0
+}
+
+func mk() func() i64 {
+    let mut xs = []string{"a" + str(1)}
+    return func() i64 {
+        for x in xs {
+            if len(x) > 3 {
+                break
+            }
+        }
+        xs = []string{"b" + str(len(xs)), "c"}
+        return len(xs)
+    }
+}
+
+func work(a rc K, side bool, done chan i64) {
+    let mut n = 0
+    for _i in 0..20000 {
+        USE
+    }
+    if side {
+        send(done, n)
+    }
+}
+
+func main() {
+    let f = mk()
+    LIST
+    let a = rc(MAKE)
+    let done = make(chan i64, 1)
+    thread.Spawn(work(a, true, done))
+    work(a, false, done)
+    let r, _ = recv(done)
+    fmt.Println(r > 0)
+}
+'''
+
+
+def closures():
+    for hn, (k, make, call) in CHOLD.items():
+        for un, use in CUSE.items():
+            if hn == 'iface':
+                if un == 'clone':
+                    continue  # an interface value has no clone
+                make = 'mkc(f)'
+            t = CLOS.replace('USE', use).replace('CALL', call).replace('MAKE', make)
+            t = t.replace('LIST', 'let mut fs []func() i64\n    append(mut fs, f)' if hn == 'list' else 'fmt.Print("")')
+            if hn == 'iface':
+                t = t.replace('func work(', 'func mkc(f own func() i64) Caller {\n    return C{ f: f }\n}\n\nfunc work(')
+            yield 'closure_%s_%s' % (hn, un), re.sub(r'\bK\b', k, t), True
+
+
 def programs():
     """each program with an OS thread, then with a goroutine on a pool"""
-    for name, text, control in threaded():
+    for name, text, control in list(threaded()) + list(closures()):
         yield name, text, control
         head = 'func main() {\n'
         yield name + '_pool', text.replace(head, head + '    let gp = thread.NewPool(2)\n').replace('thread.Spawn(', 'gp.Go('), control
@@ -232,7 +326,7 @@ def judge(p):
         x = run([os.path.join(d, 'x')])
     # an rc conflict panics by design (the spec's defined outcomes): the
     # rc control group meets one when the update and a read overlap
-    defined = 'rc value is being updated' in x.stderr or 'rc value is borrowed' in x.stderr
+    defined = 'rc value is being updated' in x.stderr or 'rc value is borrowed' in x.stderr or 'a closure that changes what it captured' in x.stderr
     if 'ThreadSanitizer' in x.stderr or (x.returncode != 0 and not defined):
         rep = [l for l in x.stderr.splitlines() if 'WARNING' in l or 'SUMMARY' in l][:2]
         faults.append((name, rep or [f'exit {x.returncode}']))

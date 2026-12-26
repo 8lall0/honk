@@ -74,7 +74,8 @@ a line here, the spec in step.
   returned, sent) except **Borrowed results** `&T`/`&mut T` (`from`),
   holders (`[]&T`, borrowing structs, boxes/maps of borrows), `&string`
   views, `&func` iterators. **Local borrows** `let t = mut place`.
-- **Closures** borrow captures; kept ones move them in. **Temporaries**
+- **Closures** borrow captures; kept ones move them in, and run once at a
+  time if they change them (panic; only an rc lends one twice). **Temporaries**
   drop at statement end. **Partial moves**. **Write sets** on.
 - **Concurrency**: `p.Go(f(x))` on a `thread.Pool`, `thread.Spawn`, chans,
   `select`; no default pool.

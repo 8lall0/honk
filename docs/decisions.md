@@ -1330,6 +1330,29 @@ repeat `mut x`; a move into an own parameter is not marked (2026-11-25).
 Borrows are second-class: parameters and local bindings, never stored,
 returned, sent or passed own.
 
+## Closures that change their captures run once at a time
+
+**Closures that change their captures run once at a time** (2026-12-26, a
+hole found while planning workers.All). Calling a closure only borrows it,
+so `rc.read` lent one to several goroutines at once, or to itself while it
+ran: a data race on its captures, or a list freed under the loop reading it
+(ASan: double free, use after free; no `rc.update` anywhere). Such a
+closure (Info.MutCaptures) now has a flag after its env, taken by a call
+and by a clone: found taken, it panics (`honk_fn_enter`), like an rc
+conflict. Waiting instead would deadlock the closure that reaches itself.
+- The literal's code is `lit.N.run`; `lit.N` takes the flag, calls it and
+  gives it back, so every way out passes there, a goroutine's panic
+  included. `.run` takes the env last: the validator matches arguments to
+  "; byref" parameters by position.
+- An atomic only in programs with goroutines or threads (8x on a call that
+  does nothing else); a plain word otherwise, not measurable. Closures that
+  only read their captures, and borrowing ones, pay nothing.
+- The env is a struct of its own inside `{ env, flag }`: a clone copies it
+  whole and does not read the flag, which another thread may be trying.
+- scripts/racesweep.py shares closures too (alone, in a struct, a list, an
+  enum, behind an interface; called and cloned). examples/closure_alone,
+  closure_reentered, closure_shared.
+
 ## Borrows through function values, interfaces and borrowing closures
 
 **Borrows through function values and interfaces** (2026-12-22, user's
