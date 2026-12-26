@@ -1,0 +1,50 @@
+// expect: x is passed as a copy, which ends with this call
+module main
+
+import "fmt"
+
+struct P {
+    n i64
+}
+
+struct Q {
+    n i64
+    m i64
+}
+
+struct B {
+    a i64
+    b i64
+    c i64
+    d i64
+}
+
+struct S {
+    s string
+}
+
+struct R {
+    it &i64
+    n  i64
+}
+
+func burn(n i64) i64 {
+    let mut a [64]i64
+    for i in 0..64 {
+        a[i] = n + i
+    }
+    return a[n]
+}
+
+func fill(ns mut []&i64, x i64) {
+    append(mut ns, x)
+}
+
+func main() {
+    let a = 5
+    let mut ns []&i64
+    fill(mut ns, a)
+    let z = burn(3)
+    fmt.Println(z)
+    fmt.Println("[" + fmt.Sprint(ns[0]) + "]")
+}

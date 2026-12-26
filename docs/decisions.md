@@ -2152,6 +2152,32 @@ value sent or spawned.
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
   bad_loop_unsigned.
+- **What a call may leave in a holder: a seventh hole; the links judge
+  stores** (2026-12-26). A function may store a borrow of a parameter in a
+  holder it is lent, on the word that its caller keeps what it passed. That
+  was assumed, not checked, for a parameter passed as a copy (a number, a
+  struct of numbers: the borrow pointed into the ended frame; ASan is silent
+  there, wrong values showed it), one taken own, a slice made for `...T`, a
+  temporary argument or receiver, what an argument owns beside the borrows
+  it holds, and a borrowing call's result read as an argument. Now
+  (check/lasts.hk): inside the function paramLasts refuses those that end
+  with the call; at the call callTemp refuses a temporary a part of which the
+  holder's type can borrow (mayStore); argOrigins adds the last two. The
+  verifier's input: holdp lists only parameters that last; `bad
+  temporary-kept-by-a-call`.
+  **The verifier no longer takes the caller's word for a store**
+  (VerifyLink.lean): what a callee may store is read off the callee's own
+  holdp lines (storesOf), a closure's off its body (cloStoresOf), and a
+  function value may store any argument (dynStores); a call without a hold
+  covering it is refused. link_stores proves that an accepted call holds
+  every place the callee may have stored. Given the facts written by the
+  compilers that had the holes, it refuses each closure and function value
+  one tried, with no rule of its own for them. It found the last hole by itself:
+  a number passed as a borrow (`x &i64`) and stored was recorded by neither
+  checker, which skipped numbers (hold_number_ref). Planted faults:
+  HONK_VERIFY_MUTATE=flows, cloflows. holdsweep: 934 programs, 0 wrong;
+  examples/errors/hold_param_*, hold_arg_*, hold_recv_temporary,
+  examples/borrow_store_params; proof/tests/verify/*link_store*.
 - **Holders filled by closures: a sixth hole; four false refusals**
   (2026-12-26). A closure that calls another one stores what that one stores:
   neither checker noted it, and `h()` calling `f()` that appends a borrow

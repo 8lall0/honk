@@ -1592,6 +1592,11 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
                 c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v: it borrows a local of this function, which its caller cannot know of", exprString(e), c.syms[sym].Name))
                 return
             }
+            let why = c.paramLasts(c.oFn, sym, l)
+            if why != "" {
+                c.errorf(exprPos(e), fmt.Sprintf("cannot store a borrow of %v into %v: %v", exprString(e), c.syms[sym].Name, why))
+                return
+            }
         }
         // (and its value locks: what it holds must still be there when
         // the function returns, oparamHolders)
@@ -1842,20 +1847,39 @@ func typeWritesBorrow(t syntax.TypeExpr) bool {
 // ocallFlows: a callee may store into a mut argument holding borrows what
 // its other arguments borrow (or the arguments themselves), so the caller's
 // holder holds all of that afterwards (a superset: Stack[&T].Push).
-func (c Checker) argOrigins(x syntax.Expr) []OLock {
+func (c Checker) argOrigins(x syntax.Expr, h i64) []OLock {
     let none []OLock
     let t = c.typeOf(x)
-    if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) || isTypeArg(x) {
+    if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) && !c.info.TakeBorrows.has(exprId(x)) || isTypeArg(x) {
         return none
     }
-    if c.ts.holdsBorrow(t) || c.info.TakeBorrows.has(exprId(x)) {
-        return c.origins(x)
-    }
-    let pl = c.placeOf(x)
-    if !pl.isPlace || pl.root < 0 || pl.constant {
-        return none
-    }
+    let mut out []OLock
     let mut ch []i64
+    let pl = c.placeOf(x)
+    if c.ts.holdsBorrow(t) || c.info.TakeBorrows.has(exprId(x)) {
+        for l in c.origins(x) {
+            append(mut out, l)
+        }
+        if c.info.TakeBorrows.has(exprId(x)) || c.ts.kind(t) == KBorrow || !c.ts.mayStore(h, t) || !pl.isPlace || pl.root < 0 {
+            return out
+        }
+        // and what it owns beside them
+        for l in c.resolveAll(pl.root, pl.path + inside, mut ch) {
+            append(mut out, l)
+        }
+        return out
+    }
+    for sa in c.exprSrcArgs(x) { // a borrowing call's result, read: its sources
+        let spl = c.placeOf(sa.X)
+        if spl.isPlace && spl.root >= 0 && !spl.constant {
+            for l in c.resolveAll(spl.root, spl.path + sa.Path + inside, mut ch) {
+                append(mut out, l)
+            }
+        }
+    }
+    if len(out) > 0 || !pl.isPlace || pl.root < 0 || pl.constant {
+        return out
+    }
     return c.resolveAll(pl.root, pl.path + inside, mut ch) // inside it: a part may be stored
 }
 
@@ -1887,7 +1911,12 @@ func (c mut Checker) ocallFlows(call syntax.CallExpr, ci CallInfo, st mut OState
             if j == i {
                 continue
             }
-            let ls = c.argOrigins(args[j])
+            let ht = c.typeOf(args[i])
+            if c.callTemp(args[j], ht) {
+                c.errorf(exprPos(args[j]), fmt.Sprintf("%v may keep a borrow of %v, a temporary (gone at the end of this statement): store it in a variable first", exprString(args[i]), exprString(args[j])))
+                continue
+            }
+            let ls = c.argOrigins(args[j], ht)
             if len(ls) == 0 {
                 continue
             }

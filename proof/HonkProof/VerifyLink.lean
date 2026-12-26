@@ -162,6 +162,18 @@ structure Site where
   /-- the locks taken right after the call (`borrow`/`hold` of a binding of
   its result): source symbol and path -/
   locks : List (String × Path) := []
+  /-- the holds written right after the call: holder, source, path (`none`:
+  whatever the source, a local holder, holds) -/
+  flows : List (String × String × Option Path) := []
+  /-- the closures lent to it, by id -/
+  clos : List String := []
+  /-- past the lines binding its result: what follows is only what it stored -/
+  used : Bool := false
+  /-- the holder read last, and the arguments given what it holds: index, holder -/
+  reads : Option String := none
+  given : List (String × String) := []
+  /-- the arguments lent `mut`, by index -/
+  muts : List String := []
 
 /-- the call sites of an IR file's lines, innermost call owning each line;
 a call's site stays open after its block while the lines binding its
@@ -176,8 +188,14 @@ partial def sitesOf (ls : List (List String)) : List Site := Id.run do
     let l := noPos l0
     -- the closed call's binding lines; any other line ends them
     match last, l with
-    | some s, ["borrow", _, src, p] => last := some { s with locks := (src, parsePath p) :: s.locks }; continue
-    | some s, ["hold", _, src, p] => last := some { s with locks := (src, parsePath p) :: s.locks }; continue
+    | some s, ["borrow", _, src, p] =>
+      -- (past a use: the next statement's)
+      if s.used then out := s :: out; last := none
+      else last := some { s with locks := (src, parsePath p) :: s.locks }; continue
+    | some s, ["hold", h, src, p] => last := some { s with locks := (if s.used then [] else [(src, parsePath p)]) ++ s.locks, flows := (h, src, some (parsePath p)) :: s.flows }; continue
+    | some s, "holdp" :: h :: src :: p :: _ => last := some { s with flows := (h, src, some (parsePath p)) :: s.flows }; continue
+    | some s, ["holds", h, g] => last := some { s with flows := (h, g, none) :: s.flows }; continue
+    | some s, ["huse", _] | some s, ("capchange" :: _) => last := some { s with used := true }; continue
     | some _, ("let" :: _) | some _, ("assign" :: _) | some _, ("hnew" :: _) => continue
     | some s, _ => out := s :: out; last := none
     | none, _ => pure ()
@@ -199,10 +217,13 @@ partial def sitesOf (ls : List (List String)) : List Site := Id.run do
           | none :: r => none :: go r
         go st
       match l with
+      | ["argclo"] => stack := add (fun st => { st with clos := (l0.find? (·.startsWith "#")).getD "" :: st.clos }) stack
       | "argw" :: s :: p :: i :: _ :: ws =>
-        let f := fun (st : Site) => { st with argws := (i, ws.map parsePath) :: st.argws, lent := i :: st.lent, places := (i, s, parsePath p) :: st.places }
+        let f := fun (st : Site) => { st with argws := (i, ws.map parsePath) :: st.argws, lent := i :: st.lent, places := (i, s, parsePath p) :: st.places, muts := i :: st.muts }
         stack := add f stack
-      | ["arg", _, s, p, i, _] => stack := add (fun st => { st with lent := i :: st.lent, places := (i, s, parsePath p) :: st.places }) stack
+      | ["arg", m, s, p, i, _] => stack := add (fun st => { st with lent := i :: st.lent, places := (i, s, parsePath p) :: st.places, muts := (if m == "mut" then [i] else []) ++ st.muts, given := (st.reads.map (i, ·)).toList ++ st.given }) stack
+      | ["huse", g] => stack := add (fun st => { st with reads := some g }) stack
+      | ["use", g, _] => stack := add (fun st => { st with reads := st.reads.filter (· == g) }) stack
       | "callsrc" :: ss => stack := add (fun s => { s with srcs := some (ss.map parseSrcIdx) }) stack
       | _ => pure ()
   if let some s := last then out := s :: out
@@ -238,6 +259,143 @@ def writesOf (f : Fn) (idx : String) : Option (List Path) :=
   | none => none
   | some (s, _, _) => (f.writes.find? (·.1 == s.id)).map (·.2)
 
+/-! ## Stores: what a callee puts in a holder it is given, the caller holds -/
+
+/-- what function `fid` may put in its parameter `into`: a borrow of its
+parameter `src`, at `path` (its body's `holdp` lines, which its own check
+judges) -/
+structure Store where
+  fid : String
+  into : String
+  src : String
+  path : Path
+
+/-- every store of the file, read off the callees, not off their callers -/
+def storesOf (ls : List (List String)) : List Store := Id.run do
+  let mut fid := ""
+  let mut ps : List (String × String) := []
+  let mut out : List Store := []
+  for l0 in ls do
+    match noPos l0 with
+    | "fn" :: f :: _ => fid := f; ps := []
+    | "param" :: s :: i :: _ => ps := (s, i) :: ps
+    | "holdp" :: h :: s :: p :: _ =>
+      if let (some (_, i), some (_, j)) := (ps.find? (·.1 == h), ps.find? (·.1 == s)) then
+        out := { fid, into := i, src := j, path := parsePath p } :: out
+    | _ => pure ()
+  return out
+
+/-- the symbols each function makes as holders (`hnew`), by its header -/
+def holdersOf (ls : List (List String)) : List (String × String) := Id.run do
+  let mut header := ""
+  let mut out : List (String × String) := []
+  for l0 in ls do
+    match noPos l0 with
+    | "fn" :: _ :: h => header := " ".intercalate h
+    | ["hnew", h] => if !out.contains (header, h) then out := (header, h) :: out
+    | _ => pure ()
+  return out
+
+/-- a store of the callee, held by the caller after the call: the holder it
+lent holds the place it passed, or all that place holds -/
+def storeHeld (st : Site) (w : Store) : Bool :=
+  (st.places.filter (·.1 == w.into)).all fun (_, h, _) =>
+    (st.places.filter (·.1 == w.src)).all fun (_, s, p) =>
+      h == s || st.flows.any fun (h', s', l) => h' == h &&
+        match l with
+        | none => s' == s || st.given.contains (w.src, s')
+        | some l => s' == s && (lockCovers l (p ++ w.path) || lockCovers l (p ++ [.fld "&"] ++ w.path))
+
+/-- what a closure's body stores in holders it did not make, by its id: the
+holds of its events (those of the calls it makes among them, so the
+closures it calls count), but for its own variables and parameters (a
+`holdp` whose holder is one of the parameters it lists) -/
+def cloStoresOf (ls : List (List String)) : List (String × String × String × Option Path) := Id.run do
+  let mut open_ : List (Option (String × List String)) := []
+  let mut next : Option (String × List String) := none
+  let mut out : List (String × String × String × Option Path) := []
+  for l0 in ls do
+    let l := noPos l0
+    match l with
+    | "fn" :: _ => open_ := []; next := none
+    | "fnlit" :: _ => next := some ((l0.find? (·.startsWith "#")).getD "", [])
+    | ["{"] => open_ := next :: open_; next := none
+    | ["}"] => open_ := open_.drop 1
+    | ["let", s] => open_ := open_.map (·.map fun (i, ms) => (i, s :: ms))
+    | ["hold", h, s, p] =>
+      for o in open_ do
+        if let some (i, ms) := o then
+          if !ms.contains h && !ms.contains s then out := (i, h, s, some (parsePath p)) :: out
+    | ["holds", h, g] =>
+      for o in open_ do
+        if let some (i, ms) := o then
+          if !ms.contains h && !ms.contains g then out := (i, h, g, none) :: out
+    | _ => pure ()
+  return out
+
+/-- a call lent a closure may run it: what its body stores, the caller holds -/
+def cloStoresMatch (cs : List (String × String × String × Option Path)) (st : Site) : List String :=
+  (cs.filter fun (i, h, s, p) => st.clos.contains i && !st.flows.any fun (h', s', l) => h' == h && s' == s &&
+      match l, p with
+      | none, _ => true
+      | some l, some p => lockCovers l p
+      | some _, none => true).map fun (_, h, s, _) =>
+    s!"{st.pos}: a closure lent to this call stores a borrow of {s} in {h}, and the caller does not hold it"
+
+/-- a function value's body is not known: each holder lent `mut` holds what
+every other argument is (`dyn`: holders of the function, by symbol) -/
+def dynStores (holders : List (String × String)) (st : Site) : List String :=
+  let muts := st.places.filter fun (i, h, _) => st.muts.contains i && holders.contains (st.caller, h)
+  muts.flatMap fun (i, h, _) =>
+    (st.places.filter fun (j, s, _) => j != i && j != "f" && j != "c" && s != h).filterMap fun (j, s, _) =>
+      if st.flows.any fun (h', s', l) => h' == h && (s' == s || l.isNone && st.given.contains (j, s')) then none
+      else some s!"{st.pos}: a function value may store argument {j} ({s}) in argument {i} ({h}), and the caller does not hold it"
+
+theorem lockCovers_append {l x : Path} (q : Path) (h : lockCovers l x = true) : lockCovers l (x ++ q) = true := by
+  unfold lockCovers at *
+  have ext : ∀ {a : Path}, a.isPrefixOf x = true → a.isPrefixOf (x ++ q) = true := fun h =>
+    List.isPrefixOf_iff_prefix.mpr ((List.isPrefixOf_iff_prefix.mp h).trans (List.prefix_append x q))
+  simp only [Bool.or_eq_true, Bool.and_eq_true] at *
+  rcases h with h | ⟨h1, h2⟩
+  · exact Or.inl (ext h)
+  · exact Or.inr ⟨h1, ext h2⟩
+
+/-- **link_stores**: when a callee's store is held, for each place `s p` the
+caller passed as its source and each holder `h` it lent to be stored in,
+the caller wrote that `h` holds whatever the callee may have stored,
+wherever inside the source it is (`q`): the holder itself, all that a
+holder it read for that argument holds, or a place covering it -/
+theorem link_stores (st : Site) (w : Store) (hl : storeHeld st w = true) {h s : String} {ph p : Path}
+    (hi : (w.into, h, ph) ∈ st.places) (hs : (w.src, s, p) ∈ st.places) (q : Path) :
+    h = s ∨ ∃ s' l, (h, s', l) ∈ st.flows ∧
+      ((l = none ∧ (s' = s ∨ (w.src, s') ∈ st.given)) ∨
+       ∃ l', l = some l' ∧ s' = s ∧
+        (lockCovers l' (p ++ w.path ++ q) = true ∨ lockCovers l' (p ++ [.fld "&"] ++ w.path ++ q) = true)) := by
+  unfold storeHeld at hl
+  have h1 := List.all_eq_true.mp hl (w.into, h, ph) (List.mem_filter.mpr ⟨hi, by simp⟩)
+  have h2 := List.all_eq_true.mp h1 (w.src, s, p) (List.mem_filter.mpr ⟨hs, by simp⟩)
+  simp only [Bool.or_eq_true, beq_iff_eq] at h2
+  rcases h2 with h2 | h2
+  · exact Or.inl h2
+  · right
+    rcases List.any_eq_true.mp h2 with ⟨⟨h', s', l⟩, hm, hc⟩
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    rcases hc with ⟨rfl, hc⟩
+    refine ⟨s', l, hm, ?_⟩
+    cases l with
+    | none =>
+      left
+      simp only [Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem] at hc
+      exact ⟨rfl, hc⟩
+    | some l' =>
+      right
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+      exact ⟨l', rfl, hc.1, hc.2.imp (lockCovers_append q) (lockCovers_append q)⟩
+
+def storesMatch (stores : List Store) (st : Site) (fid : String) : List String :=
+  (stores.filter fun w => w.fid == fid && !storeHeld st w).map fun w =>
+    s!"{st.pos}: the callee may store a borrow of argument {w.src} in argument {w.into}, and the caller does not hold it"
+
 /-- one site against one callee (`fid`): its errors -/
 def linkTo (fns : List Fn) (facts : Facts) (st : Site) (fid : String) : List String :=
   match fns.find? (·.id == fid) with
@@ -261,6 +419,9 @@ method `i<k>` through every implementation; a function value's `callsrc`
 must lock every argument it lends (`dyn_covered`'s shape). Errors by the
 caller's header, as checkViews'. -/
 def checkLinks (ls : List (List String)) (fns : List Fn) (facts : Facts) : List (String × String) :=
+  let stores := storesOf ls
+  let clos := cloStoresOf ls
+  let holders := holdersOf ls
   (sitesOf ls).flatMap fun st =>
     let errs :=
       if st.callee.startsWith "b:" then []
@@ -271,9 +432,10 @@ def checkLinks (ls : List (List String)) (fns : List Fn) (facts : Facts) : List 
             else some s!"{st.pos}: a call through a function value whose result does not borrow argument {i} it lends"
         | none => []
       else if st.callee.startsWith "i" then
-        (facts.impls.filter (·.1 == st.callee)).flatMap fun (_, fid) => linkTo fns facts st fid
-      else linkTo fns facts st st.callee
-    (errs ++ locksMatch st).map (st.caller, ·)
+        (facts.impls.filter (·.1 == st.callee)).flatMap fun (_, fid) => linkTo fns facts st fid ++ storesMatch stores st fid
+      else linkTo fns facts st st.callee ++ storesMatch stores st st.callee
+    let dyn := if st.callee == "v" && st.clos.isEmpty then dynStores holders st else []
+    (errs ++ locksMatch st ++ cloStoresMatch clos st ++ dyn).map (st.caller, ·)
 
 /-! ## Closures: what a use lends covers what the body changes -/
 

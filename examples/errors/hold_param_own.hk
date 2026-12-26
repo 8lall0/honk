@@ -1,0 +1,41 @@
+// expect: x is taken own, and dropped when this function returns
+module main
+
+import "fmt"
+
+interface Named {
+    name() string
+}
+
+struct S {
+    s string
+    n i64
+}
+
+func (s S) name() string {
+    return s.s
+}
+
+func (s S) into(rs mut []&string) {
+    append(mut rs, s.s)
+}
+
+func burn(n i64) []string {
+    let mut a []string
+    for i in 0..64 {
+        append(mut a, "burn" + str(n + i))
+    }
+    return a
+}
+
+func fill(rs mut []&string, x own []string) {
+    append(mut rs, x[0])
+}
+
+func main() {
+    let mut rs []&string
+    fill(mut rs, []string{"t" + str(5)})
+    let z = burn(3)
+    fmt.Println(len(z))
+    fmt.Println("[" + fmt.Sprint(rs[0]) + "]")
+}

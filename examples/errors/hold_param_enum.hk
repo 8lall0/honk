@@ -1,0 +1,49 @@
+// expect: e is passed as a copy, which ends with this call
+module main
+
+import "fmt"
+
+interface Named {
+    name() string
+}
+
+struct S {
+    s string
+    n i64
+}
+
+func (s S) name() string {
+    return s.s
+}
+
+func (s S) into(rs mut []&string) {
+    append(mut rs, s.s)
+}
+
+func burn(n i64) []string {
+    let mut a []string
+    for i in 0..64 {
+        append(mut a, "burn" + str(n + i))
+    }
+    return a
+}
+
+enum E {
+    A(i64)
+    N
+}
+
+func fill(rs mut []&i64, e E) {
+    if e is A(v) {
+        append(mut rs, v)
+    }
+}
+
+func main() {
+    let mut rs []&i64
+    let s = E.A(5)
+    fill(mut rs, s)
+    let z = burn(3)
+    fmt.Println(len(z))
+    fmt.Println("[" + fmt.Sprint(rs[0]) + "]")
+}

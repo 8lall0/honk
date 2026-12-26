@@ -1,0 +1,49 @@
+// expect: x is passed as a copy, which ends with this call
+module main
+
+import "fmt"
+
+interface Named {
+    name() string
+}
+
+struct S {
+    s string
+    n i64
+}
+
+func (s S) name() string {
+    return s.s
+}
+
+func (s S) into(rs mut []&string) {
+    append(mut rs, s.s)
+}
+
+func burn(n i64) []string {
+    let mut a []string
+    for i in 0..64 {
+        append(mut a, "burn" + str(n + i))
+    }
+    return a
+}
+
+func fill(rs mut []&Named, x Named) {
+    append(mut rs, x)
+}
+
+func first(rs []&Named) string {
+    return rs[0].name()
+}
+
+func main() {
+    let mut ns []&Named
+    let s = S{ s: "t" + str(5), n: 5 }
+    fill(mut ns, s)
+    let y = burn(9)
+    let mut rs = []string{first(ns)}
+    append(mut rs, y[0])
+    let z = burn(3)
+    fmt.Println(len(z))
+    fmt.Println("[" + fmt.Sprint(rs[0]) + "]")
+}

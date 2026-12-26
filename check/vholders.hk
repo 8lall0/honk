@@ -118,7 +118,12 @@ func (c mut Checker) vhold(h i64, root i64, path string, pos syntax.Pos) {
         let ps, _ = c.info.Params.getClone(fid)
         let mut list = ""
         for s in ps {
-            if s >= 0 {
+            // (one that ends with the call is no parameter to keep)
+            let mut lasts = s >= 0
+            for cd in c.vresolve(root, path) {
+                lasts = lasts && (c.vsymId(cd.root) != s || c.paramLasts(fid, h, OLock{ root: s, path: cd.path }) == "")
+            }
+            if lasts {
                 append(mut list, fmt.Sprintf(" %v", s))
             }
         }
@@ -330,6 +335,9 @@ func (c mut Checker) vflowTo(target syntax.Expr, e syntax.Expr, whole bool, pos 
 // other arguments borrow (own.hk's ocallFlows: a superset of what the
 // callee may store).
 func (c mut Checker) vcallFlows(call syntax.CallExpr, ci CallInfo) {
+    if os.Getenv("HONK_VERIFY_MUTATE") == "flows" {
+        return // debug: left out (verify.sh)
+    }
     let mut args []syntax.Expr
     let mut modes []i64
     if ci.HasRecv {
@@ -372,20 +380,34 @@ func (c mut Checker) vcallFlows(call syntax.CallExpr, ci CallInfo) {
 
 // vflowArg: holder h may hold what a call's argument x is, or holds.
 func (c mut Checker) vflowArg(h i64, x syntax.Expr, pos syntax.Pos) {
+    let ht = c.syms[h].Type
+    if c.callTemp(x, ht) {
+        c.vemit("bad temporary-kept-by-a-call " + vpos(exprPos(x)))
+        return
+    }
     let t = c.typeOf(x)
-    if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) || isTypeArg(x) {
+    if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) && !c.info.TakeBorrows.has(exprId(x)) || isTypeArg(x) {
         return
     }
     if c.ts.holdsBorrow(t) || c.info.TakeBorrows.has(exprId(x)) {
         c.vflow(h, x, pos)
-    } else {
-        c.vholdPlace(h, x, inside, pos)
+        if !c.info.TakeBorrows.has(exprId(x)) && c.ts.kind(t) != KBorrow && c.ts.mayStore(ht, t) {
+            c.vholdPlace(h, x, inside, pos) // and what it owns beside its borrows
+        }
+        return
     }
+    for sa in c.exprSrcArgs(x) {
+        c.vholdFrom(h, sa.X, sa.Path, true, pos) // a borrowing call's result, read
+    }
+    c.vholdPlace(h, x, inside, pos)
 }
 
 // vcloFlows: a call may run closure e: the holders it captures then hold
 // what its body's events store in them (vlitStores).
 func (c mut Checker) vcloFlows(e syntax.Expr, call syntax.CallExpr) {
+    if os.Getenv("HONK_VERIFY_MUTATE") == "cloflows" {
+        return // debug: left out (verify.sh)
+    }
     let stores, _ = c.vcloStores.getClone(c.closureLit(e))
     for l in stores {
         if l.val {

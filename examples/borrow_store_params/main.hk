@@ -1,0 +1,72 @@
+// What a function may leave in a list of borrows it is lent: a borrow of a
+// parameter that is still there after the call.
+module main
+
+import "fmt"
+
+struct S {
+    s string
+    n i64
+}
+
+func (s S) into(rs mut []&string) {
+    append(mut rs, s.s)
+}
+
+func number(ns mut []&i64, x &i64) {
+    append(mut ns, x)
+}
+
+func text(rs mut []&string, x string) {
+    append(mut rs, x)
+}
+
+func first(rs mut []&string, x []string) {
+    append(mut rs, x[0])
+}
+
+func every(rs mut []&string, xs ...string) {
+    for i in 0..len(xs) {
+        append(mut rs, xs[i])
+    }
+}
+
+func one[T any](rs mut []&T, xs []T) {
+    append(mut rs, xs[1])
+}
+
+func at0(xs []string) &string {
+    return xs[0]
+}
+
+// it only reads the string: a temporary is fine for a list of numbers
+func count(ns mut []&i64, label string, x &i64) i64 {
+    append(mut ns, x)
+    return len(label)
+}
+
+func main() {
+    let xs = []string{"a" + str(1), "b" + str(2)}
+    let ks = []i64{7, 8}
+    let s = S{ s: "s" + str(3), n: 4 }
+    let mut rs []&string
+    let mut ns []&i64
+    s.into(mut rs)
+    text(mut rs, xs[1])
+    text(mut rs, at0(xs))
+    text(mut rs, "lit")
+    first(mut rs, xs)
+    first(mut rs, xs[1:])
+    every(mut rs, xs[0], s.s)
+    one(mut rs, xs)
+    one(mut ns, ks)
+    number(mut ns, s.n)
+    fmt.Println(count(mut ns, "l" + str(5), ks[0]))
+    for r in rs {
+        fmt.Print(r, " ")
+    }
+    for n in ns {
+        fmt.Print(n, " ")
+    }
+    fmt.Println()
+}

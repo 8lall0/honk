@@ -192,6 +192,14 @@ The whole-program composition (each call running its callee) is argued in proof/
 
 ## The verifier's input (verify.hk)
 
+- A store the writer leaves out is missed by the links (VerifyLink.lean) when
+  the argument stored is a copy (a string, a small struct): its place is not
+  among the call's lines. The same for a store made in the function itself
+  (append, an assignment), which no callee's facts speak of.
+- A function cannot store be given a temporary beside a holder it could
+  store it in, even if it does not: a call with a holder lent mut refuses any
+  temporary whose type has a part the holder could borrow; a `let` first.
+
 - verify.hk, which writes the ownership IR honkverify judges, is
   unproven Honk code written per statement form: a form it writes no
   event for is accepted by the Lean verifier whatever own.hk does (the

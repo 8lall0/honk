@@ -1,0 +1,32 @@
+// expect: rs holds borrows of part of r, which was changed at
+module main
+
+import "fmt"
+
+struct Ref {
+    it   &string
+    note string
+}
+
+func fill(rs mut []&string, r Ref) {
+    append(mut rs, r.note)
+}
+
+func burn(n i64) []string {
+    let mut a []string
+    for i in 0..64 {
+        append(mut a, "burn" + str(n + i))
+    }
+    return a
+}
+
+func main() {
+    let b = "b" + str(1)
+    let mut r = Ref{ it: b, note: "t" + str(5) }
+    let mut rs []&string
+    fill(mut rs, r)
+    r = Ref{ it: b, note: "n" }
+    let z = burn(3)
+    fmt.Println(len(z), len(r.note))
+    fmt.Println("[" + fmt.Sprint(rs[0]) + "]")
+}

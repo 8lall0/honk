@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 CPUS = int(os.environ.get('PYTHON_CPU_COUNT', 4))
 # what own.hk says of a borrow or a move (any other error is the sweep's own)
 OWNERSHIP = ('changed at|is borrowed|also borrowed|changes it|holds borrows|cannot move|moved value|have been moved|'
-             'would lose that change|ends with its block|may end before')
+             'would lose that change|ends with its block|may end before|may keep a borrow of')
 # refused by its form, before the ownership pass (which then judges nothing)
 FORM = 'outlives the call; take it own|is a borrowed function|this closure is kept'
 

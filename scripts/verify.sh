@@ -212,6 +212,15 @@ done
 grep "^flowsweep" "$W/flow.out"
 grep "^aliassweep" "$W/alias.out"
 grep "^holdsweep" "$W/hold.out"
+# holds left out where a call or a closure stores a borrow: the links (VerifyLink) miss them
+for m in flows cloflows; do
+    ex=examples/closure_writes_through
+    [ $m = flows ] && ex=examples/borrow_store_params
+    HONK_VERIFY_MUTATE=$m HONKROOT=$ROOT "$HONK" check -verify-ir "$W/$m.ir" "$ex" > /dev/null 2>&1
+    if "$V" "$W/$m.ir" > "$W/$m.out" || ! grep -q "the caller does not hold it" "$W/$m.out"; then
+        echo "verify: HONK_VERIFY_MUTATE=$m: missed"; fail=1
+    fi
+done
 # a planted fault: of a kept borrow's sources only the first is held
 if HONK_VERIFY_MUTATE=holds HONK_VERIFIER=$V python3 scripts/holdsweep.py "$HONK" "$W/hold" either > "$W/holds.out"; then
     echo "holdsweep: HONK_VERIFY_MUTATE=holds: missed"; fail=1

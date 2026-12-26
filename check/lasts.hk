@@ -1,0 +1,147 @@
+module check
+
+// What a call may leave in a holder of borrows it was lent (mut): a borrow
+// of a parameter, which must be there when the call is over, whatever the
+// caller passed. Inside the function (paramLasts): not a parameter taken
+// own, nor one passed as a copy. At the call (ocallFlows, vcallFlows): not
+// a temporary (mayStore).
+
+import "fmt"
+import "strings"
+import "syntax"
+
+// partTypes collects in parts the types of what a value of t owns, and in
+// targets those its borrows point at (through: also behind them, where a
+// &mut lets a borrow be stored); wild: some of it is not known here.
+func (ts Types) partTypes(t i64, through bool, parts mut map[i64]bool, targets mut map[i64]bool, wild mut bool) {
+    if t < 0 || parts.has(t) {
+        return
+    }
+    parts.set(t, true)
+    match ts.list[t].Kind {
+        KBorrow {
+            targets.set(ts.elem(t), true)
+            if through {
+                ts.partTypes(ts.elem(t), through, mut parts, mut targets, mut wild)
+            }
+        }
+        KNamed {
+            let n = ts.list[t].Named
+            if ts.named[n].Kind == NIface {
+                wild = true
+                return
+            }
+            for f in ts.named[n].Fields {
+                ts.partTypes(f, through, mut parts, mut targets, mut wild)
+            }
+            for vf in ts.named[n].VFields {
+                for f in vf {
+                    ts.partTypes(f, through, mut parts, mut targets, mut wild)
+                }
+            }
+        }
+        KSlice, KArray, KPointer, KMap, KRc, KWeak, KChan {
+            ts.partTypes(ts.list[t].Elem, through, mut parts, mut targets, mut wild)
+            if ts.list[t].Kind == KMap {
+                ts.partTypes(ts.list[t].Val, through, mut parts, mut targets, mut wild)
+            }
+        }
+        else {
+        }
+    }
+}
+
+// storable lists the types of parts of an a that a holder of type h can
+// borrow; wild when it may borrow some that are not known here.
+func (ts Types) storable(h i64, a i64) ([]i64, bool) {
+    let mut hp map[i64]bool
+    let mut targets map[i64]bool
+    let mut hw = false
+    ts.partTypes(h, true, mut hp, mut targets, mut hw)
+    let mut parts map[i64]bool
+    let mut none map[i64]bool
+    let mut aw = false
+    ts.partTypes(a, false, mut parts, mut none, mut aw)
+    let mut out []i64
+    let mut wild = false
+    for t in targets.keys() {
+        let elem = ts.u(t)
+        for p in parts.keys() {
+            if p == t || ts.u(p) == elem {
+                append(mut out, t)
+                break
+            }
+        }
+        wild = wild || aw && !ts.numberLike(t)
+    }
+    return out, wild
+}
+
+// mayStore reports whether a holder of type h can borrow part of an a.
+func (ts Types) mayStore(h i64, a i64) bool {
+    let ls, wild = ts.storable(h, a)
+    return wild || len(ls) > 0
+}
+
+// paramLasts: may l, a borrow of a parameter of the function being checked
+// (fn), be left in holder h, which the caller lent? "" or why not.
+func (c mut Checker) paramLasts(fn i64, h i64, l OLock) string {
+    let s = l.root
+    let t = c.syms[s].Type
+    if s == h || strings.Contains(l.path, ".&") || c.ts.kind(t) == KBorrow {
+        return "" // behind a borrow: the caller's
+    }
+    let name = c.syms[s].Name
+    if c.syms[s].Owned {
+        return fmt.Sprintf("%v is taken own, and dropped when this function returns", name)
+    }
+    if c.syms[s].Mut {
+        return ""
+    }
+    let ps, _ = c.info.Params.get(fn)
+    let sig, _ = c.info.Sigs.get(fn)
+    let variadic = c.ts.list[sig].Variadic && len(ps) > 0 && ps[len(ps) - 1] == s
+    if !variadic && c.ts.isIface(t) && l.path != "" {
+        return "" // inside an interface: the caller's value, not the copy of the pair
+    }
+    if !variadic && !c.isCopy(t) && !c.ts.isIface(t) {
+        return "" // passed by its address
+    }
+    // a copy, or a slice made for the call: only a string's text, which the
+    // caller's own keeps, is still there
+    let ls, wild = c.ts.storable(c.syms[h].Type, t)
+    let mut text = !wild
+    for x in ls {
+        text = text && c.ts.u(x) == TString
+    }
+    if text {
+        return ""
+    }
+    if variadic {
+        return fmt.Sprintf("%v is a slice made for this call (take a slice, not ...)", name)
+    }
+    return fmt.Sprintf("%v is passed as a copy, which ends with this call (take it as &%v)", name, c.ts.str(t))
+}
+
+// callTemp reports whether argument x is made for the call, and a holder of
+// type h could borrow part of it.
+func (c Checker) callTemp(x syntax.Expr, h i64) bool {
+    let t = c.typeOf(x)
+    if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) || isTypeArg(x) || c.info.TakeBorrows.has(exprId(x)) {
+        return false
+    }
+    if x is syntax.EString(_) {
+        return false // in the program's constants
+    }
+    let pl = c.placeOf(x)
+    if pl.constant || pl.isPlace && pl.root >= 0 {
+        return false
+    }
+    for sa in c.exprSrcArgs(x) {
+        let spl = c.placeOf(sa.X)
+        if !spl.constant && (!spl.isPlace || spl.root < 0) {
+            return true
+        }
+    }
+    return len(c.exprSrcArgs(x)) == 0 && c.ts.mayStore(h, t)
+}

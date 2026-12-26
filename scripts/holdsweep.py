@@ -175,6 +175,8 @@ H = {
 'eithervalue':('let y = XN\n    let g = either','let r = Ref{ it: g(y, x), note: "n" }','fmt.Println("[" + r.it + "]")'),
 'iface':('let mut rs []&string\n    let g = K{ n: 1 }','viaiface(mut rs, x, g)','fmt.Println("[" + rs[0] + "]")'),
 'closarg':('let mut rs []Ref\n    let f = func(XP) {\n        fillr(mut rs, x)\n    }','f(x)','fmt.Println("[" + rs[0].it + "]")'),
+'temp':('let mut rs []&string','fill(mut rs, XN)','fmt.Println("[" + rs[0] + "]")'),
+'tempref':('let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }','setone(mut r, XN)','fmt.Println("[" + r.it + "]")'),
 'closparam':('let mut rs []Ref','withtmp(func(XP) {\n        fillr(mut rs, x)\n    })','fmt.Println("[" + rs[0].it + "]")'),
 'closparamset':('let base = "b" + str(8)\n    let mut r = Ref{ it: base, note: "n" }','withtmp(func(XP) {\n        r.it = XE\n    })','fmt.Println("[" + r.it + "]")'),
 'closepass':('let mut rs []&string','runit(func() {\n        fill(mut rs, x)\n    })','fmt.Println("[" + rs[0] + "]")'),
@@ -185,9 +187,9 @@ H = {
 'closure':('let mut rs []Ref\n    let f = func() {\n        fillr(mut rs, x)\n    }','f()','fmt.Println("[" + rs[0].it + "]")'),
 }
 
-# a closure storing a borrow of its own parameter: never right, as who runs
-# it may drop the parameter at once
-PARAM = ('closarg', 'closparam', 'closparamset')
+# never right: a closure storing a borrow of its own parameter, as who runs it
+# may drop it at once; a borrow of an argument made for the call
+PARAM = ('closarg', 'closparam', 'closparamset', 'temp', 'tempref')
 
 # a call that changes what a holder it is given points into
 C = {

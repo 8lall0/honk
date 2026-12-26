@@ -1,0 +1,37 @@
+// expect: a temporary (gone at the end of this statement): store it in a variable first
+module main
+
+import "fmt"
+
+interface Named {
+    name() string
+}
+
+struct S {
+    s string
+    n i64
+}
+
+func (s S) name() string {
+    return s.s
+}
+
+func (s S) into(rs mut []&string) {
+    append(mut rs, s.s)
+}
+
+func burn(n i64) []string {
+    let mut a []string
+    for i in 0..64 {
+        append(mut a, "burn" + str(n + i))
+    }
+    return a
+}
+
+func main() {
+    let mut rs []&string
+    S{ s: "t" + str(5), n: 5 }.into(mut rs)
+    let z = burn(3)
+    fmt.Println(len(z))
+    fmt.Println("[" + fmt.Sprint(rs[0]) + "]")
+}

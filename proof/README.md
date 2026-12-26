@@ -288,6 +288,16 @@ lend and change what the list says.
   a result returned, passed on or dropped is judged where it is used.
   **`link_srcs`**: whatever the callee may return (`inSrc`, `retOk`'s rule
   by parameter index, the `&` case included), the caller locked.
+- **Stores.** A callee lent a holder of borrows `mut` may leave a borrow of
+  another parameter in it, which its own `holdp` lines say; the caller must
+  write that its holder holds it (`hold`, `holds`, `holdp` right after the
+  call), or its later change of what it passed goes unjudged. The links read
+  each callee's stores from the callee (`storesOf`), a closure's from its
+  body, for each call it is lent to (`cloStoresOf`), and take a function
+  value to store every argument it is lent (`dynStores`). **`link_stores`**:
+  an accepted call holds each place the callee may have stored, or
+  something around it. Not seen: a store of an argument passed as a copy
+  (its place is not among the call's lines), and one a function makes itself.
 - **Dynamic calls.** An interface method call is linked to every
   implementation (`impl` facts); a function value's `callsrc` must lock
   every argument it lends. **`dyn_covered`**: a caller locking the whole
