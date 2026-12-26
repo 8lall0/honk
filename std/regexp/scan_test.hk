@@ -1,0 +1,37 @@
+module regexp
+
+import "strings"
+import "testing"
+
+// The AVX2 pair scan finds what a loop over the bytes finds, or stops with
+// fewer than 33 bytes left, before any pair: wherever the pair is, and not
+// when it lies past the string's end.
+func TestPairScan(t mut testing.T) {
+    if !hasAVX2() {
+        t.Skip("no AVX2")
+    }
+    let pr = [8]u8{'a', 'c', 'e', 'b', 'd', 'f', 32, 0}
+    for pair in []string{"ab", "CD", "eF"} {
+        for n in 0..140 {
+            for k in 0..n + 3 {
+                let big = strings.Repeat("a", k) + pair + strings.Repeat("d", 143 - k)
+                let s = big[:n]
+                for at in []i64{0, n / 3, n} {
+                    let mut want = n
+                    for i in at..n - 1 {
+                        let a = s[i] | 32
+                        let b = s[i + 1] | 32
+                        if a == 'a' && b == 'b' || a == 'c' && b == 'd' || a == 'e' && b == 'f' {
+                            want = i
+                            break
+                        }
+                    }
+                    let i, found = pairScanAVX2(s, at, pr)
+                    if found && i != want || !found && (i < at || i > want || n - i >= 33) {
+                        t.Fatalf("%v at %v of %v, from %v: %v %v, want %v", pair, k, n, at, i, found, want)
+                    }
+                }
+            }
+        }
+    }
+}

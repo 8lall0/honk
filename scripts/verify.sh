@@ -30,6 +30,8 @@
 #     ASan with the text it borrowed;
 #   - scripts/gensweep.py: generated code broken one instruction at a time,
 #     which the translation validator must refuse;
+#   - scripts/chansweep.py: random channel programs on pools and threads,
+#     every outcome one that a model of the channels allows;
 #   - scripts/selfsweep.py: a value made to hold a borrow of itself, then
 #     lent mut, moved, changed or read: refused by each checker alone, or
 #     clean under ASan;
@@ -209,6 +211,9 @@ wait $hold || { fail=1; grep -v "^holdsweep" "$W/hold.out" | head -40; }
 wait $gens || { fail=1; grep -v "^gensweep" "$W/gensweep.out" | head -40; }
 wait $self || { fail=1; grep -v "^selfsweep" "$W/self.out" | head -40; }
 tail -2 "$W/matrix.out"
+# alone: it wants the cores, so that its processes meet
+python3 scripts/chansweep.py "$HONK" 40 "$(date +%j)" > "$W/chan.out" || { fail=1; grep -v "^chansweep" "$W/chan.out" | head -40; }
+tail -1 "$W/chan.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees
 # A5: verify.hk against the Lean translation of the core fragment
 python3 scripts/transdiff.py "$HONK" 300 "$(date +%j)" 10 > "$W/trans.out" || { fail=1; cat "$W/trans.out"; }

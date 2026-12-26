@@ -13,6 +13,8 @@
 #             the ownership matrix
 #   tla       the runtime's channel protocol model-checked by TLC
 #             (scripts/tla.sh; java and a pinned tla2tools download)
+#   chansweep random channel programs against a model of what they may do
+#             (scripts/chansweep.py), and with the runtime broken on purpose
 #   diff      differential execution: NIGHTLY_DIFF generated programs
 #             (default 300) built six ways (scripts/diffexec.py)
 #   interop   TLS/HTTP against curl, openssl and Go (scripts/interop.sh)
@@ -68,6 +70,8 @@ model() {
 }
 step model model
 step tla scripts/tla.sh
+step chansweep python3 scripts/chansweep.py ./honk 150 "$(date +%j)"
+step chanplant python3 scripts/chansweep.py -plant ./honk 30 "$(date +%j)"
 step diff python3 scripts/diffexec.py ./honk "$DIFF" "$(date +%j)000" 14
 step interop scripts/interop.sh
 step deps scripts/deps-test.sh

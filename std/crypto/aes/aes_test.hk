@@ -1,0 +1,65 @@
+module aes
+
+import "bytes"
+import "testing"
+
+// noise is n bytes that repeat nothing, from seed.
+func noise(n i64, seed u64) []u8 {
+    let mut s = seed
+    let mut out []u8
+    for _ in 0..n {
+        s ^= s << 13
+        s ^= s >> 7
+        s ^= s << 17
+        append(mut out, u8(s & 255))
+    }
+    return out
+}
+
+// The AES instructions agree with the portable code, for every key size,
+// and write nothing beside their output: whole buffers are compared, with
+// bytes before and after it. The counter wraps within the longer runs.
+func TestAsm(t mut testing.T) {
+    for keyLen in []i64{16, 24, 32} {
+        let hw, _ = NewCipher(noise(keyLen, 7))
+        let mut soft = hw
+        soft.hw = false
+        for i in 0..50 {
+            let src = noise(24, u64(i + 1))
+            let mut a = noise(40, 99)
+            let mut b = clone(a)
+            hw.Encrypt(mut a, src)
+            soft.Encrypt(mut b, src)
+            if !bytes.Equal(a, b) {
+                t.Fatalf("key %v, block %v: Encrypt differs", keyLen, i)
+            }
+            hw.Decrypt(mut a, src)
+            soft.Decrypt(mut b, src)
+            if !bytes.Equal(a, b) {
+                t.Fatalf("key %v, block %v: Decrypt differs", keyLen, i)
+            }
+        }
+        for n in 0..700 {
+            let src = noise(n, u64(n + 1))
+            let at = n % 19
+            let mut a = noise(at + n + 64, 5)
+            let mut b = clone(a)
+            let mut ca = [16]u8{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 255, 255, 255, 240}
+            let mut cb = ca
+            hw.CTR32(mut a, at, src, mut ca)
+            soft.CTR32(mut b, at, src, mut cb)
+            if !bytes.Equal(a, b) || ca != cb {
+                t.Fatalf("key %v, length %v: CTR32 differs", keyLen, n)
+            }
+            // the fused loop's encryption (its GHASH: crypto/cipher's tests)
+            let mut c = noise(at + n + 64, 5)
+            let before = clone(c)
+            let mut cc = [16]u8{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 255, 255, 255, 240}
+            let mut y [16]u8
+            let done = hw.CTR32GHASH(mut c, at, src, mut cc, noise(256, 3), mut y, n % 2 == 0)
+            if !bytes.Equal(c[:at + done], a[:at + done]) || !bytes.Equal(c[at + done:], before[at + done:]) {
+                t.Fatalf("key %v, length %v: CTR32GHASH differs, or wrote past its %v bytes", keyLen, n, done)
+            }
+        }
+    }
+}

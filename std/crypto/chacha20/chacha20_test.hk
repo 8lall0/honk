@@ -1,0 +1,39 @@
+module chacha20
+
+import "bytes"
+import "testing"
+
+// Four blocks at once (std/simd) and eight (AVX2 asm) agree with one at a
+// time, on every length to 1700 bytes, in one call and in two, across the
+// counter's wrap, and write nothing past the end.
+func TestWide(t mut testing.T) {
+    let mut src []u8
+    for i in 0..1700 {
+        append(mut src, u8(i * 7 % 251))
+    }
+    for n in 0..1700 {
+        let mut outs [][]u8
+        for way in 0..3 {
+            let mut c, err = NewUnauthenticatedCipher(src[n % 100:n % 100 + 32], src[:12])
+            if err != error.No {
+                t.Fatal(err)
+            }
+            c.hw = c.hw && way > 0
+            c.avx2 = c.avx2 && way > 1
+            c.SetCounter(0xfffffffa)
+            // two calls: the second starts within a block
+            let mut dst = make([]u8, n + 64)
+            c.XORKeyStreamAt(mut dst, 0, src[:n / 3])
+            c.XORKeyStreamAt(mut dst, n / 3, src[n / 3:n])
+            for b in dst[n:] {
+                if b != 0 {
+                    t.Fatalf("length %v, way %v: wrote past the end", n, way)
+                }
+            }
+            append(mut outs, dst)
+        }
+        if !bytes.Equal(outs[1], outs[0]) || !bytes.Equal(outs[2], outs[0]) {
+            t.Fatalf("length %v: the ways differ", n)
+        }
+    }
+}

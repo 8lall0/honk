@@ -297,6 +297,15 @@ The whole-program composition (each call running its callee) is argued in proof/
   to checked Honk (implementation.md "Runtime IR"). A string capacity
   builtin would let strings.Repeat move at the IR's speed (and help
   Builder, Join and padding): not decided.
+- scripts/chansweep.py compares the runtime with a model of the channels
+  on programs that always end: blocked goroutines at the program's end,
+  panics, timers and sockets are left to the examples (stop_drops,
+  chan_drop...). Which of several waiters is served first cannot be seen by
+  a program, so it is not judged. It takes the interleavings that happen
+  (about 3 of 4 allowed outcomes are seen), not all of them.
+- The assembly's tests (std/crypto, std/regexp) compare it with the
+  portable code and look for writes beside its output; a read past its
+  input's end is not looked for.
 - The TLA+ models (proof/tla) run with sequentially consistent atomics:
   the IR's Dekker pairs are seq_cst on both sides (park_rel's state 5 and
   dead, the walk's dead and state, a goroutine's end: the count and dead),

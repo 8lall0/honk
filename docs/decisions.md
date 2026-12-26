@@ -1729,6 +1729,15 @@ with the suite and scripts/verify.sh green:
     or context switches. strings.Repeat in Honk was 3x slower, since a
     Honk string cannot reserve capacity, so it stays. Each group's reason,
     invariant and checks: implementation.md "Runtime IR".
+- The runtime and the assembly, by testing (done, 2026-12-26; the rest of
+  step 4): scripts/chansweep.py writes random programs of 2 to 4 processes
+  on two channels (send, recv, close, select), each a goroutine on a pool of
+  1 to 3 threads, an OS thread or main, and a reference model lists every
+  outcome allowed: 0 others seen, and all 10 mistakes planted in the
+  runtime's IR (a waiter claimed twice, a goroutine stolen by two, a channel
+  released before its goroutine parks...) are noticed. The AES, SHA-256,
+  ChaCha20 and regexp scan assembly had no test of its own beside the
+  portable code: now each has, with guard bytes around what it writes.
 - The validator tested by breaking its input (done, 2026-12-26; step 4 of
   the plan, testing only): scripts/gensweep.py breaks the generated code
   of ten programs one instruction at a time, the way a backend bug would,
