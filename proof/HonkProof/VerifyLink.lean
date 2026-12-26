@@ -165,6 +165,10 @@ structure Site where
   /-- the holds written right after the call: holder, source, path (`none`:
   whatever the source, a local holder, holds) -/
   flows : List (String × String × Option Path) := []
+  /-- the arguments passed as a copy (a string's text may be kept), by the
+  parameter's index, and those that are no place (constants) -/
+  copies : List (String × String × Path) := []
+  consts : List String := []
   /-- the closures lent to it, by id -/
   clos : List String := []
   /-- past the lines binding its result: what follows is only what it stored -/
@@ -223,7 +227,12 @@ partial def sitesOf (ls : List (List String)) : List Site := Id.run do
         stack := add f stack
       | ["arg", m, s, p, i, _] => stack := add (fun st => { st with lent := i :: st.lent, places := (i, s, parsePath p) :: st.places, muts := (if m == "mut" then [i] else []) ++ st.muts, given := (st.reads.map (i, ·)).toList ++ st.given }) stack
       | ["huse", g] => stack := add (fun st => { st with reads := some g }) stack
-      | ["use", g, _] => stack := add (fun st => { st with reads := st.reads.filter (· == g) }) stack
+      | ["use", g, p] =>
+        let tag := (l0.find? (·.startsWith "#a")).map (·.drop 2 |>.toString)
+        stack := add (fun st => { st with reads := st.reads.filter (· == g), copies := (tag.map (·, g, parsePath p)).toList ++ st.copies }) stack
+      | ["block"] =>
+        if let some t := l0.find? (·.startsWith "#k") then
+          stack := add (fun st => { st with consts := (t.drop 2).toString :: st.consts }) stack
       | "callsrc" :: ss => stack := add (fun s => { s with srcs := some (ss.map parseSrcIdx) }) stack
       | _ => pure ()
   if let some s := last then out := s :: out
@@ -297,10 +306,12 @@ def holdersOf (ls : List (List String)) : List (String × String) := Id.run do
   return out
 
 /-- a store of the callee, held by the caller after the call: the holder it
-lent holds the place it passed, or all that place holds -/
+lent holds the place it passed, or all that place holds. An argument the
+call's lines say nothing of may not be stored -/
 def storeHeld (st : Site) (w : Store) : Bool :=
+  (st.consts.contains w.src || (st.places ++ st.copies).any (·.1 == w.src)) &&
   (st.places.filter (·.1 == w.into)).all fun (_, h, _) =>
-    (st.places.filter (·.1 == w.src)).all fun (_, s, p) =>
+    ((st.places ++ st.copies).filter (·.1 == w.src)).all fun (_, s, p) =>
       h == s || st.flows.any fun (h', s', l) => h' == h &&
         match l with
         | none => s' == s || st.given.contains (w.src, s')
@@ -347,9 +358,21 @@ every other argument is (`dyn`: holders of the function, by symbol) -/
 def dynStores (holders : List (String × String)) (st : Site) : List String :=
   let muts := st.places.filter fun (i, h, _) => st.muts.contains i && holders.contains (st.caller, h)
   muts.flatMap fun (i, h, _) =>
-    (st.places.filter fun (j, s, _) => j != i && j != "f" && j != "c" && s != h).filterMap fun (j, s, _) =>
+    ((st.places ++ st.copies).filter fun (j, s, _) => j != i && j != "f" && j != "c" && s != h).filterMap fun (j, s, _) =>
       if st.flows.any fun (h', s', l) => h' == h && (s' == s || l.isNone && st.given.contains (j, s')) then none
       else some s!"{st.pos}: a function value may store argument {j} ({s}) in argument {i} ({h}), and the caller does not hold it"
+
+/-- an argument the callee may have stored is described: a place of the
+caller, or none (a constant) -/
+theorem store_described (st : Site) (w : Store) (hl : storeHeld st w = true) :
+    w.src ∈ st.consts ∨ ∃ s p, (w.src, s, p) ∈ st.places ++ st.copies := by
+  unfold storeHeld at hl
+  have h := (Bool.and_eq_true _ _ ▸ hl).1
+  rcases Bool.or_eq_true _ _ ▸ h with h | h
+  · exact Or.inl (by simpa using h)
+  · rcases List.any_eq_true.mp h with ⟨⟨i, s, p⟩, hm, he⟩
+    have : i = w.src := by simpa using he
+    exact Or.inr ⟨s, p, this ▸ hm⟩
 
 theorem lockCovers_append {l x : Path} (q : Path) (h : lockCovers l x = true) : lockCovers l (x ++ q) = true := by
   unfold lockCovers at *
@@ -366,13 +389,13 @@ the caller wrote that `h` holds whatever the callee may have stored,
 wherever inside the source it is (`q`): the holder itself, all that a
 holder it read for that argument holds, or a place covering it -/
 theorem link_stores (st : Site) (w : Store) (hl : storeHeld st w = true) {h s : String} {ph p : Path}
-    (hi : (w.into, h, ph) ∈ st.places) (hs : (w.src, s, p) ∈ st.places) (q : Path) :
+    (hi : (w.into, h, ph) ∈ st.places) (hs : (w.src, s, p) ∈ st.places ++ st.copies) (q : Path) :
     h = s ∨ ∃ s' l, (h, s', l) ∈ st.flows ∧
       ((l = none ∧ (s' = s ∨ (w.src, s') ∈ st.given)) ∨
        ∃ l', l = some l' ∧ s' = s ∧
         (lockCovers l' (p ++ w.path ++ q) = true ∨ lockCovers l' (p ++ [.fld "&"] ++ w.path ++ q) = true)) := by
   unfold storeHeld at hl
-  have h1 := List.all_eq_true.mp hl (w.into, h, ph) (List.mem_filter.mpr ⟨hi, by simp⟩)
+  have h1 := List.all_eq_true.mp (Bool.and_eq_true _ _ ▸ hl).2 (w.into, h, ph) (List.mem_filter.mpr ⟨hi, by simp⟩)
   have h2 := List.all_eq_true.mp h1 (w.src, s, p) (List.mem_filter.mpr ⟨hs, by simp⟩)
   simp only [Bool.or_eq_true, beq_iff_eq] at h2
   rcases h2 with h2 | h2

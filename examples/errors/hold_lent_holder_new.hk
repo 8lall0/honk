@@ -1,0 +1,25 @@
+// expect: b holds borrows of part of s, which was changed at
+module main
+
+import "fmt"
+
+struct Bag {
+    rs []&string
+}
+
+func (b mut Bag) add(x &string) {
+    append(mut b.rs, x)
+}
+
+func main() {
+    let mut s = "t" + str(5)
+    let mut b = Bag{}
+    if true {
+        let w = mut b
+        let v = mut w
+        v.add(s)
+    }
+    s = "n" + str(6)
+    fmt.Println(len(b.rs), len(s))
+    fmt.Println("[" + b.rs[len(b.rs) - 1] + "]")
+}

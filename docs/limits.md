@@ -98,7 +98,7 @@ not constant expressions (Go's min of constants is one), so not usable in a top-
 
 ## Borrow values (Phase 2)
 
-a dynamic call (function value, interface) borrows every borrowed argument and the function value (false refusals; `make(s)(0)` cannot be let-bound); no `&func` result in a function literal (method values' synthesized ones only forward), no `&mut func`; a dynamic `&func` call's slot is sized for the program's largest borrowing closure (stack cost); a call passing a holder mut makes it hold what every other argument borrows (a superset of what the callee may store); a closure cannot store a borrow of its own parameter in a captured holder, even when it is only called directly, with values that live long enough; nothing can be stored through a local borrow of a holder (`let w = mut b`, then `w.add(x)` or `append(mut w.rs, ...)`): "w is also borrowed in the same call"; `m.get(k)` of a copy type V copies, so it cannot be returned as a `&V`.
+a dynamic call (function value, interface) borrows every borrowed argument and the function value (false refusals; `make(s)(0)` cannot be let-bound); no `&func` result in a function literal (method values' synthesized ones only forward), no `&mut func`; a dynamic `&func` call's slot is sized for the program's largest borrowing closure (stack cost); a call passing a holder mut makes it hold what every other argument borrows (a superset of what the callee may store); a closure cannot store a borrow of its own parameter in a captured holder, even when it is only called directly, with values that live long enough (it can take the holder as a `mut` parameter); `m.get(k)` of a copy type V copies, so it cannot be returned as a `&V`.
 
 ## Holders in containers (item 3)
 
@@ -192,10 +192,9 @@ The whole-program composition (each call running its callee) is argued in proof/
 
 ## The verifier's input (verify.hk)
 
-- A store the writer leaves out is missed by the links (VerifyLink.lean) when
-  the argument stored is a copy (a string, a small struct): its place is not
-  among the call's lines. The same for a store made in the function itself
-  (append, an assignment), which no callee's facts speak of.
+- A store made in the function itself (append, an assignment) that the writer
+  leaves out is missed by the links (VerifyLink.lean): no callee's facts
+  speak of it.
 - A function cannot store be given a temporary beside a holder it could
   store it in, even if it does not: a call with a holder lent mut refuses any
   temporary whose type has a part the holder could borrow; a `let` first.

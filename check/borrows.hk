@@ -1557,7 +1557,7 @@ func (c mut Checker) ocloStore(sym i64, ls []OLock, e syntax.Expr, via i64) {
         let mut list, _ = c.cloStores.getClone(lit)
         for l in ls {
             if slices.Contains(ps, l.root) {
-                c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v: it borrows %v, a parameter of this closure, which may end before %v does", exprString(e), c.syms[sym].Name, c.syms[l.root].Name, c.syms[sym].Name))
+                c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v: it borrows %v, a parameter of this closure, which may end before %v does (a closure called directly can take %v as a mut parameter)", exprString(e), c.syms[sym].Name, c.syms[l.root].Name, c.syms[sym].Name, c.syms[sym].Name))
                 continue
             }
             let mut found = false
@@ -1647,10 +1647,13 @@ func (c mut Checker) oflowTo(target syntax.Expr, e syntax.Expr, st mut OState) {
         // set whole: what it held before is gone (on this path)
         c.onewGen(tpl.root, exprId(target), mut st)
     }
-    let ls = c.origins(e)
+    c.oaddValsAt(tpl, c.origins(e), e, mut st)
+}
+
+// oaddValsAt: the holder at tpl holds ls; through a local borrow (an is
+// binding, let w = mut h.x) the holder it points into holds them too.
+func (c mut Checker) oaddValsAt(tpl PlaceInfo, ls []OLock, e syntax.Expr, st mut OState) {
     c.oaddVals(tpl.root, ls, e, mut st)
-    // through a local borrow (an is binding, let w = mut h.x): the holder
-    // it points into holds them too
     let mut ch []i64
     let r, _ = c.resolve(tpl.root, tpl.path, mut ch)
     if r >= 0 && r != tpl.root {
@@ -1922,7 +1925,7 @@ func (c mut Checker) ocallFlows(call syntax.CallExpr, ci CallInfo, st mut OState
             }
             let tpl = c.placeOf(args[i])
             if tpl.isPlace && tpl.root >= 0 {
-                c.oaddVals(tpl.root, ls, args[j], mut st)
+                c.oaddValsAt(tpl, ls, args[j], mut st)
             }
         }
     }

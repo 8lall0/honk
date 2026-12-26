@@ -1551,6 +1551,8 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
     let builtin0 = c.vInBuiltin
     let callee0 = c.vCallee
     let runs0 = c.vRuns
+    let stores0 = c.vStores
+    let stores = (ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod || ci.Kind == CallValue || ci.Kind == CallIface) && c.mutHolderArg(call, ci)
     let runs = ci.Kind != CallBuiltin && ci.Kind != CallVariant // it runs a function, not a conversion or a value made
     let srcs = c.srcArgs(call, ci)
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
@@ -1561,6 +1563,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         if rf is syntax.ESelector(sel) {
             c.vInBuiltin = ci.Kind == CallBuiltin
             c.vRuns = runs
+            c.vStores = stores
             c.vCallee = -1
             if ci.Kind == CallMethod {
                 c.vCallee = ci.Func
@@ -1590,6 +1593,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         }
         c.vInBuiltin = ci.Kind == CallBuiltin
         c.vRuns = runs
+        c.vStores = stores
         c.vCallee = -1
         if (ci.Kind == CallFunc || ci.Kind == CallMethod) && !ci.Variadic {
             c.vCallee = ci.Func
@@ -1600,11 +1604,18 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
             want = ci.Params[i].T
         }
         c.varg(p, call.Args[i].X, mode, fmt.Sprintf("%v", i), want, isSrcArg(srcs, call.Args[i].X))
+        if stores && ci.Variadic && i >= len(ci.Params) {
+            let vpl = c.placeOf(call.Args[i].X)
+            if vpl.isPlace && vpl.root >= 0 && !vpl.constant {
+                c.vemit(fmt.Sprintf("use %v %v #a%v %v", c.vsym(vpl.root), vpath(vpl.path), len(ci.Params) - 1, vpos(exprPos(call.Args[i].X)))) // in the last parameter's slice
+            }
+        }
         c.vConv = ""
     }
     c.vcallSrcs(call, ci)
     c.vInBuiltin = builtin0
     c.vRuns = runs0
+    c.vStores = stores0
     c.vCallee = callee0
     c.vclose()
     if ci.Kind == CallBuiltin && (ci.Name == "append" || ci.Name == "copy") && len(call.Args) >= 2 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
@@ -1741,11 +1752,19 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
         c.vheldArg(x, idx, pos)
     }
     if !pl.isPlace || pl.root < 0 || pl.constant {
+        if c.vStores {
+            c.vopen("block #k" + idx) // argument idx is no place: nothing to hold (callTemp)
+            c.vclose()
+        }
         return
     }
     // a &T read (h.k.Do(...), f(h.k)): the call reads what it points at
     let deref = known && !taken && c.ts.kind(t) == KBorrow && (mode == syntax.ModeRead && !bmut || c.info.DerefArgs.has(exprId(x)))
     if mode == syntax.ModeRead && known && c.isCopy(t) && !taken && !direct && !src && !deref {
+        if c.vStores && !c.ts.numberLike(t) {
+            // but the callee may keep its text: which argument it is
+            c.vemit(fmt.Sprintf("use %v %v #a%v %v", c.vsym(pl.root), vpath(pl.path), idx, vpos(pos)))
+        }
         return // a copy passed to read is a copy, not a borrow
     }
     let word = vword(mode == syntax.ModeMut || direct)

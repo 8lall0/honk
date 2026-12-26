@@ -1445,8 +1445,8 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         let n0 = len(borrows)
         let mut mine []BRec
         for l in c.origins(x) {
-            if l.root == pl.root {
-                continue // behind x itself (a parameter's targets): not x's storage
+            if l.root == pl.root || l.root == root && strings.Contains(l.path, ".&") {
+                continue // behind x itself (a parameter's targets, or what x, a local borrow, names): not x's storage
             }
             let mut prior = clone(borrows)
             truncate(mut prior, n0)

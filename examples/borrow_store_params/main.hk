@@ -45,7 +45,37 @@ func count(ns mut []&i64, label string, x &i64) i64 {
     return len(label)
 }
 
+struct Bag {
+    rs []&string
+}
+
+func (b mut Bag) add(x &string) {
+    append(mut b.rs, x)
+}
+
+// through a local borrow of the holder, empty at first
+func lent(s string, t string) {
+    let mut b Bag
+    if true {
+        let w = mut b
+        w.add(s)
+        append(mut w.rs, t)
+        let v = mut w.rs
+        text(mut v, s)
+    }
+    // a closure is lent the list too
+    let f = func(rs mut []&string, x string) {
+        append(mut rs, x)
+    }
+    f(mut b.rs, t)
+    for r in b.rs {
+        fmt.Print(r, " ")
+    }
+    fmt.Println()
+}
+
 func main() {
+    lent("p" + str(1), "q" + str(2))
     let xs = []string{"a" + str(1), "b" + str(2)}
     let ks = []i64{7, 8}
     let s = S{ s: "s" + str(3), n: 4 }

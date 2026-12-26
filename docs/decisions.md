@@ -2152,6 +2152,13 @@ value sent or spawned.
   backend bug could have passed. Now each is shown first (`nonneg`,
   `allocated`); tests/validate/bad_sub_negative, bad_mul_unallocated,
   bad_loop_unsigned.
+- **A holder filled through a local borrow** (2026-12-26). `let w = mut b;
+  w.add(x)` was refused while b was empty (b against itself: oarg compared
+  what w holds with the name w, not with b), and what a call stores through w
+  was noted by own.hk on w only, so a later change of x went unseen there;
+  the verifier's input had it, and refused. oaddValsAt notes both, for calls
+  as for assignments. A closure storing a borrow of its own parameter stays
+  refused, also when only called directly: it can take the holder `mut`.
 - **What a call may leave in a holder: a seventh hole; the links judge
   stores** (2026-12-26). A function may store a borrow of a parameter in a
   holder it is lent, on the word that its caller keeps what it passed. That
@@ -2172,7 +2179,11 @@ value sent or spawned.
   covering it is refused. link_stores proves that an accepted call holds
   every place the callee may have stored. Given the facts written by the
   compilers that had the holes, it refuses each closure and function value
-  one tried, with no rule of its own for them. It found the last hole by itself:
+  one tried, with no rule of its own for them. An argument passed as a copy
+  (a string, a small struct) is tagged in the call's lines, so its store is
+  judged too, and a store of an argument no line speaks of is refused: with
+  flows left out every shape of holdsweep is noticed for all 6 sources (3
+  before). It found the last hole by itself:
   a number passed as a borrow (`x &i64`) and stored was recorded by neither
   checker, which skipped numbers (hold_number_ref). Planted faults:
   HONK_VERIFY_MUTATE=flows, cloflows. holdsweep: 934 programs, 0 wrong;

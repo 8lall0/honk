@@ -296,8 +296,10 @@ lend and change what the list says.
   body, for each call it is lent to (`cloStoresOf`), and take a function
   value to store every argument it is lent (`dynStores`). **`link_stores`**:
   an accepted call holds each place the callee may have stored, or
-  something around it. Not seen: a store of an argument passed as a copy
-  (its place is not among the call's lines), and one a function makes itself.
+  something around it. An argument passed as a copy whose text may be kept is
+  named by a tag (`use s p #a<idx>`), one that is no place by `block
+  #k<idx>`; a store of an argument no line speaks of is refused
+  (**`store_described`**). Not seen: a store a function makes itself.
 - **Dynamic calls.** An interface method call is linked to every
   implementation (`impl` facts); a function value's `callsrc` must lock
   every argument it lends. **`dyn_covered`**: a caller locking the whole
