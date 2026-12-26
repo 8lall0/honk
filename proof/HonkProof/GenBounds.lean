@@ -57,6 +57,8 @@ structure Pt where
   view : List (V × V × V)
   /-- x = a - b -/
   sub : List (Nat × V × V)
+  /-- x = llvm.umin(a, b) -/
+  min : List (Nat × V × V)
   /-- x is the length of header k -/
   len : List (Nat × Nat)
   /-- a factor of a product allocated (allocated) -/
@@ -83,6 +85,7 @@ structure World (P : Pt) (ρ : Nat → Int) (L : Nat → Int) : Prop where
   neg : ∀ x, x ∈ P.neg → ¬ ev ρ x < 0
   view : ∀ lo hi n, (lo, hi, n) ∈ P.view → 0 ≤ ev ρ lo ∧ ev ρ lo ≤ ev ρ hi ∧ ev ρ hi ≤ ev ρ n
   sub : ∀ x a b, (x, a, b) ∈ P.sub → ρ x = wrap (ev ρ a - ev ρ b)
+  min : ∀ x a b, (x, a, b) ∈ P.min → ρ x = if u (ev ρ a) ≤ u (ev ρ b) then ev ρ a else ev ρ b
   len : ∀ x k, (x, k) ∈ P.len → ρ x = L k
   hdr : ∀ k, 0 ≤ L k ∧ I64 (L k)
   alloc : ∀ x, x ∈ P.alloc → 0 ≤ ev ρ x
@@ -129,6 +132,8 @@ inductive LE (P : Pt) : V → B → Prop where
   | ule {x r b} : (.ule, x, r, true) ∈ P.cmp → Bound P r b → LE P x b
   | sgt {x r b} : (.sgt, x, r, false) ∈ P.cmp → Bound P r b → NN P x → LE P x b
   | sle {x r b} : (.sle, x, r, true) ∈ P.cmp → Bound P r b → NN P x → LE P x b
+  | minl {x p q b} : (x, p, q) ∈ P.min → LE P p b → NN P q → LE P (.v x) b
+  | minr {x p q b} : (x, p, q) ∈ P.min → LE P q b → NN P p → LE P (.v x) b
   | lt {x b} : LT P x b → LE P x b
 
 /-- lt: 0 ≤ i < b, for a count b -/
@@ -140,6 +145,8 @@ inductive LT (P : Pt) : V → B → Prop where
   | ugt {i l b} : (.ugt, l, i, true) ∈ P.cmp → Bound P l b → LT P i b
   | slt {i r b} : (.slt, i, r, true) ∈ P.cmp → Bound P r b → NN P i → LT P i b
   | sgt {i l b} : (.sgt, l, i, true) ∈ P.cmp → Bound P l b → NN P i → LT P i b
+  /-- r the smaller of two counts (vMin) -/
+  | sltMin {i r b} : (.slt, i, r, true) ∈ P.cmp → LE P r b → NN P i → LT P i b
   | rev {i c x m} : (i, .c c, x) ∈ P.sub → 0 ≤ c → c < m → LT P x (.val (.c (c + 1))) → LT P (.v i) (.val (.c m))
   | down {i n0 b} : (i, n0) ∈ P.down → LE P n0 b → LT P (.v i) b
 end
@@ -183,6 +190,13 @@ theorem ult_ok {a b : Int} (ha : I64 a) (hb : 0 ≤ b) (h : u a < u b) (hb' : I6
 
 theorem ule_ok {a b : Int} (ha : I64 a) (hb : 0 ≤ b) (h : u a ≤ u b) (hb' : I64 b) : 0 ≤ a ∧ a ≤ b := by
   unfold I64 at *; unfold u at h; split at h <;> split at h <;> omega
+
+/-- the smaller, unsigned, of two numbers that are not negative -/
+theorem umin_ok {a b : Int} (ha : 0 ≤ a) (hb : 0 ≤ b) :
+    0 ≤ (if u a ≤ u b then a else b) ∧ (if u a ≤ u b then a else b) ≤ a ∧ (if u a ≤ u b then a else b) ≤ b := by
+  have ea : u a = a := by unfold u; split <;> omega
+  have eb : u b = b := by unfold u; split <;> omega
+  rw [ea, eb]; split <;> omega
 
 theorem ev_c (ρ : Nat → Int) (n : Int) : ev ρ (.c n) = n := rfl
 theorem bv_c (ρ L : Nat → Int) (n : Int) : bv ρ L (.val (.c n)) = n := rfl
@@ -234,6 +248,12 @@ theorem le_ok {P ρ L} (w : World P ρ L) {x : V} {b : B} : LE P x b → Cnt ρ 
     have := nn_ok w hn; have := nfact w h; have := bound_ev w hb; simp only [Op.holds] at *; omega
   | .sle h hb hn, _ => by
     have := nn_ok w hn; have := fact w h; have := bound_ev w hb; simp only [Op.holds] at *; omega
+  | .minl h hp hq, hc => by
+    have a := le_ok w hp hc; have c := nn_ok w hq
+    show 0 ≤ ρ _ ∧ ρ _ ≤ _; rw [w.min _ _ _ h]; have := umin_ok a.1 c; omega
+  | .minr h hq hp, hc => by
+    have a := le_ok w hq hc; have c := nn_ok w hp
+    show 0 ≤ ρ _ ∧ ρ _ ≤ _; rw [w.min _ _ _ h]; have := umin_ok c a.1; omega
   | .lt h, hc => by have := lt_ok w h hc; omega
 
 theorem lt_ok {P ρ L} (w : World P ρ L) {x : V} {b : B} : LT P x b → Cnt ρ L b → 0 ≤ ev ρ x ∧ ev ρ x < bv ρ L b
@@ -254,6 +274,8 @@ theorem lt_ok {P ρ L} (w : World P ρ L) {x : V} {b : B} : LT P x b → Cnt ρ 
     have := nn_ok w hn; have := fact w h; have := bound_ev w hb; simp only [Op.holds] at *; omega
   | .sgt h hb hn, _ => by
     have := nn_ok w hn; have := fact w h; have := bound_ev w hb; simp only [Op.holds] at *; omega
+  | .sltMin h hr hn, hc => by
+    have := nn_ok w hn; have := fact w h; have := le_ok w hr hc; simp only [Op.holds] at *; omega
   | .rev (c := c) hs h0 hm hx, _ => by
     have ⟨a, b⟩ := lt_ok w hx (by unfold Cnt; rw [bv_c]; omega)
     rw [bv_c] at b ⊢

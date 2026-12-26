@@ -1,5 +1,6 @@
 ; a view s[lo:hi] under its view check
 define private %str @"t.view"(%str %s, i64 %lo, i64 %hi) {
+; lends
 start:
   %d = extractvalue %str %s, 0
   %n = extractvalue %str %s, 1

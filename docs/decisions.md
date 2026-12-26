@@ -1729,6 +1729,27 @@ with the suite and scripts/verify.sh green:
     or context switches. strings.Repeat in Honk was 3x slower, since a
     Honk string cannot reserve capacity, so it stays. Each group's reason,
     invariant and checks: implementation.md "Runtime IR".
+- The validator tested by breaking its input (done, 2026-12-26; step 4 of
+  the plan, testing only): scripts/gensweep.py breaks the generated code
+  of ten programs one instruction at a time, the way a backend bug would,
+  17 kinds, and `honk validate` must refuse each: 10240 places, 0 accepted
+  (of the first 534 tried, 304 were wrong). What it found, all in the
+  validator, no backend bug: an instruction or a runtime call it did not
+  know passed, though its rule said the contrary (now a list: a new one is
+  refused until somebody says what it does); `xs[0]` with no check; the
+  length of a bulk copy (append(mut a, b...), copy) and its elements copied
+  without a count; goroutines on a pool (`honk_go_g`), whose arguments the
+  hand-off rule had not looked at since they were renamed; a struct whose
+  third field is -1 taken for a view; a cmpxchg not counted as a write.
+  New: one owner per value. What a function gives away (passed by value,
+  returned, stored for good, sent) must be its own, and the slot it leaves
+  must not drop it: a load that hands the value over is to dropStep what a
+  drop is, a field moved out or a value given twice is judged by paths. For
+  it Gen marks every parameter that only borrows ("; byref": small structs
+  read by value too, and literals), SplitIR sends the mark along with the
+  declaration, and a literal returning a borrow says "; lends". A bug of
+  the compiler came out too: `copy(mut a, b)` of two lists of strings, a
+  valid program, was refused by the validator (examples/validate_copies).
 - S6 (user's choices 2026-12-24: all three properties, staged; the
   validator in Honk inside the compiler, a Lean port later; on by default
   if cheap): translation validation of the backend, check/gvalidate.hk

@@ -9,6 +9,12 @@ entry:
 start:
   %h = load %slice, ptr %p0
   %d = extractvalue %slice %h, 0
+  %n = extractvalue %slice %h, 1
+  %c = icmp uge i64 0, %n
+  br i1 %c, label %panic, label %ok
+panic:
+  unreachable
+ok:
   %e = getelementptr i64, ptr %d, i64 0
   store ptr %e, ptr %r
   %v = load ptr, ptr %r

@@ -319,7 +319,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         g.dbgSP = g.dbgSubprogram(sp("func literal at %s", g.c.posText(fl.Pos)), "", fl.Pos, false)
         dbgRef = sp(" !dbg !%d", str(g.dbgSP))
     }
-    let header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fl.Pos), name, strings.Join(params, ", "),
+    let mut header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fl.Pos), name, strings.Join(params, ", "),
         g.probeAttr(), dbgRef)
     for i in 0..len(caps) {
         let t = g.c.syms[caps[i]].Type
@@ -341,8 +341,12 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         }
     }
     let mut syms, _ = g.c.info.Params.getClone(fl.Id)
+    let mut refs []string // what it only borrows, as in a named function
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
+        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && (g.byPtr(pt.T) || g.needsDrop(pt.T))) || g.dynSrc(sig, i) || g.c.ts.isStrView(pt.T) {
+            append(mut refs, sp("%%p%d", str(i)))
+        }
         if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) || g.dynSrc(sig, i) {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T })
             g.dbgBorrow(syms[i], sp("%%p%d", str(i)), pt.T, i + 2)
@@ -351,6 +355,15 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         g.dbgArg = i + 2 // the env comes first
         g.declare(syms[i], sp("%%p%d", str(i)), pt.T, fl.Pos, pt.Mode == syntax.ModeOwn)
         g.dbgArg = 0
+    }
+    if len(refs) > 0 {
+        header += "; byref " + strings.Join(refs, " ") + "\n"
+    }
+    for r in g.results {
+        if g.c.ts.kind(r) == KBorrow || g.c.ts.isStrView(r) {
+            header += "; lends\n" // it returns a borrow (gvalidate.hk)
+            break
+        }
     }
     // the captures and parameters first, as in a named function
     let paramStores = clone(g.body[len("start:\n"):len(g.body)])

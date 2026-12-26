@@ -239,11 +239,11 @@ for l in (refused, clean, faults, gaps, odd):
     l.sort()
 
 # the net itself: a racing program (a borrow captured by the thread) built
-# with its refusal silenced and the verifier off must be reported by TSan
+# with its refusal silenced, the verifier and the validator off, must be reported by TSan
 plant = os.path.join(W, 'slice_capture_local')
 pm = firstMsg(run([HONK, 'check', plant]))
 pb = run([HONK, 'build', '-sanitize', 'thread', '-o', os.path.join(plant, 'planted'), plant],
-         {'HONK_OWN_MUTATE': pm, 'HONK_VERIFY': '0', 'HONK_CACHE': 'off'})
+         {'HONK_OWN_MUTATE': pm, 'HONK_VERIFY': '0', 'HONK_VALIDATE': '0', 'HONK_CACHE': 'off'})
 # TSan sees the race when the two accesses' histories meet: up to 5 runs
 caught = pb.returncode == 0 and any('ThreadSanitizer: data race' in run([os.path.join(plant, 'planted')]).stderr for _ in range(5))
 if not caught:

@@ -17,7 +17,8 @@ move:
   call void @"t.take"(%str %v)
   br label %loop
 loop:
-  store %str %s, ptr %t
+  %n = call %str @"t.new"()
+  store %str %n, ptr %t
   call void @honk_str_free(ptr %t)
   br i1 %c, label %loop, label %exit
 exit:

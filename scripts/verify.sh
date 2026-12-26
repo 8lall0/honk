@@ -28,6 +28,8 @@
 #     or a method, or given to a call beside what it points into, which is
 #     then changed or ends: refused by each checker alone, or clean under
 #     ASan with the text it borrowed;
+#   - scripts/gensweep.py: generated code broken one instruction at a time,
+#     which the translation validator must refuse;
 #   - scripts/selfsweep.py: a value made to hold a borrow of itself, then
 #     lent mut, moved, changed or read: refused by each checker alone, or
 #     clean under ASan;
@@ -201,8 +203,10 @@ wait $live || { fail=1; grep -v "^livesweep" "$W/live.out" | head -40; }
 wait $gen || { fail=1; grep -v "^livesweep" "$W/gen.out" | head -40; }
 HONK_VERIFIER=$V python3 scripts/holdsweep.py "$HONK" "$W/hold" > "$W/hold.out" & hold=$!
 HONK_VERIFIER=$V python3 scripts/selfsweep.py "$HONK" "$W/self" > "$W/self.out" & self=$!
+python3 scripts/gensweep.py "$HONK" 150 "$(date +%j)" > "$W/gensweep.out" & gens=$!
 wait $race || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }
 wait $hold || { fail=1; grep -v "^holdsweep" "$W/hold.out" | head -40; }
+wait $gens || { fail=1; grep -v "^gensweep" "$W/gensweep.out" | head -40; }
 wait $self || { fail=1; grep -v "^selfsweep" "$W/self.out" | head -40; }
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees
@@ -218,6 +222,7 @@ grep "^flowsweep" "$W/flow.out"
 grep "^aliassweep" "$W/alias.out"
 grep "^holdsweep" "$W/hold.out"
 grep "^selfsweep" "$W/self.out"
+grep "^gensweep" "$W/gensweep.out"
 # holds left out where a call or a closure stores a borrow: the links (VerifyLink) miss them
 for m in flows cloflows; do
     ex=examples/closure_writes_through

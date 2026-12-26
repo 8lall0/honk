@@ -358,8 +358,12 @@ func unitText(lines []string, u i64, types []string, decls []string, named []str
             let j, _ = fnAt.get(name)
             if funcs[j].unit != u {
                 let mut d = declOf(lines[funcs[j].first])
-                if strings.HasPrefix(funcs[j].mark, "; borrows ") {
-                    d = funcs[j].mark + "\n" + d // its sources, for its callers' ValidateIR
+                if funcs[j].mark != "" {
+                    d = funcs[j].mark + "\n" + d // its sources, or a native, for its callers' ValidateIR
+                }
+                let lent = lines[funcs[j].first + 2] // after "entry:"
+                if strings.HasPrefix(lent, "; byref ") {
+                    d = lent + "\n" + d // what it only borrows, likewise
                 }
                 append(mut fdecls, d)
             }

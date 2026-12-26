@@ -33,7 +33,7 @@ definitions, references, hover, call hierarchy on .hk files).
 ./honk build -sanitize address|-g|-noopt|-emit-llvm|-os none ...   # ASan, DWARF, IR, freestanding
 HONK_CACHE=off / HONK_STRESS=1 / HONK_WRITESETS=0 / HONK_OS, HONK_EXEC   # no cache / 100 us slices / no write sets / cross targets
 scripts/verify.sh  scripts/fuzz.sh  scripts/bench.sh  scripts/nightly.sh  scripts/ci-local.sh  scripts/tla.sh   # header comment of each says what
-python3 scripts/{diffexec,interpdiff,verifydiff,callmatrix,ownmatrix,ownmutate,bare}.py ./honk ...   # differential/oracle sweeps
+python3 scripts/{diffexec,interpdiff,verifydiff,callmatrix,ownmatrix,ownmutate,gensweep,bare}.py ./honk ...   # differential/oracle sweeps
 ```
 
 `.claude/tools/honkdev.sh` runs the sequences (lint, rebuild, twostep,

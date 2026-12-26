@@ -1,0 +1,54 @@
+module main
+
+import "fmt"
+
+struct Box {
+    name string
+    xs   []i64
+}
+
+func sum(xs []i64) i64 {
+    let mut n = 0
+    for i in 0..len(xs) {
+        n += xs[i]
+    }
+    return n
+}
+
+func first(b Box) &[]i64 from b.xs {
+    return b.xs
+}
+
+func keep(b own Box, f bool) i64 {
+    if f {
+        let c = b
+        return len(c.xs)
+    }
+    return len(b.name)
+}
+
+func main() {
+    let mut a = []i64{1, 2, 3}
+    let b = []i64{4, 5}
+    append(mut a, b...)
+    append(mut a, 6)
+    let n = copy(mut a, b[0:1])
+    let mut arr [4]i64
+    arr[n] = 7
+    let zs = make([]i64, n + 3)
+    fmt.Println(len(zs))
+    let mut m map[string][]i64
+    m.set("x", clone(a))
+    let v, ok = m.get("x")
+    if ok {
+        fmt.Println(len(v))
+    }
+    let box = Box{ name: fmt.Sprintf("n%v", n), xs: a }
+    let r = first(box)
+    fmt.Println(sum(r), arr[1], len(box.name[0:1]))
+    let mut ss = []string{"a", "b"}
+    let ts = []string{fmt.Sprintf("c%v", n)}
+    append(mut ss, ts...)
+    let k = copy(mut ss, ts)
+    fmt.Println(ss[0], k, keep(box, true))
+}

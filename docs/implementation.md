@@ -83,7 +83,8 @@ freestanding libc) nor the natives' bodies (a `; native` line before
 their `define`, which SplitIR keeps). It parses each function into
 blocks, builds dominators (Cooper-Harvey-Kennedy) and checks bounds:
 
-- An address `getelementptr T, ptr p, i64 i` with i not 0 needs p's
+- An address `getelementptr T, ptr p, i64 i` (i = 0 too, off a header's
+  data) needs p's
   element count and a proof that 0 <= i < count. Counts: a header's
   length, when the data pointer and the length come from one header
   value (`extractvalue` 0 and 1 of it) or are loaded from one header
@@ -112,6 +113,10 @@ blocks, builds dominators (Cooper-Harvey-Kennedy) and checks bounds:
   `{ ptr @g, i64 n, i64 c }` need n <= @g's length; a length stored in
   place (truncate) needs `or(n < 0, n > len)` false with len loaded from
   that header.
+- A `memmove` of n * sizeof(T) needs n at most the count of both buffers
+  (the smaller of two lengths, `llvm.umin`, is), and a clone of each
+  element when T owns memory. An instruction or a call that is in neither
+  list (`vPlain`, `vRuntime`) is refused.
 - Headers loaded from memory or returned by the runtime are trusted: the
   induction is that every header generated code builds is judged, and the
   runtime keeps them (docs/implementation.md, "Runtime IR").
@@ -142,6 +147,17 @@ earlier version picking one state per set refused 37k blocks of correct
 IR). Cost: the validator 0.93 s over the compiler's IR (0.71 s with
 bounds alone). HONK_GEN_MUTATE=drops makes dropVar leave the flag set:
 refused.
+
+Moves (2026-12-26, `gives`, `kept`, `moves`): what a function gives away
+is traced back (`handed`) through the aggregates it was built from and the
+temporaries it was loaded from. A whole load of a slot that is given away
+counts as a drop in the dataflow above, so the flag must be cleared after
+it; a field of a slot, or a value both stored in a slot and given away,
+must have no path to the slot's drop that clears no flag; and
+borrowedOrigin must find it owned. The parameters a function only borrows
+are on its `; byref` line. scripts/gensweep.py breaks generated code to
+test all of it. The validator takes 2.3 s of one core on the compiler's IR
+(1.4 s before), spread over the build's workers.
 
 Borrowed results (stage 3, `borrows`): Gen's `borrowsMark` writes
 `; borrows R from I...` before a function with &T results (result

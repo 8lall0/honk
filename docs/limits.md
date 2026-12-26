@@ -160,11 +160,24 @@ The whole-program composition (each call running its callee) is argued in proof/
   judged as unflagged.
 - The validator judges the backend against what the checker accepted:
   a checker hole (2026-12-24, `xs, ok = m.get(k)`) passes it.
-- Drops: only slots (allocas) are followed, not values dropped through a
-  field's or element's address (drop.T's bodies, a struct local's field);
-  that a load of a slot is a move (and so must clear its flag) is the
-  checker's, not judged; a call given the slot's address is taken to keep
-  its value (append in place), not to free it.
+- Drops: only slots (allocas) are followed over every path; a value
+  dropped through a field's or element's address is judged for a second
+  drop and for what it is set to, not for a use after the drop. A call
+  given the slot's address is taken to keep its value (append in place),
+  not to free it (honk_chan_send apart).
+- Moves: a value passed to a function value, or to a method through an
+  interface, is not judged as moved: the call does not say whether it
+  takes the value or reads it; what a select sends neither. A value lent
+  to a buffer made for one call (a box, fmt's arguments) and dropped
+  before the call uses it is not seen. That a parameter only borrows
+  ("; byref") is Gen's word, from the function's type; a native's
+  parameters are taken as read.
+- What a runtime function does with its arguments is its contract: the
+  validator has a list of the ones it knows, and refuses a call of any
+  other, but a wrong argument to a known one (honk_slice_extend's size) is
+  only partly judged.
+- gensweep breaks what a pattern can find, in ten programs: it shows that
+  the rules bite, not that no other kind of backend bug passes.
 - Types are trusted: that an object of an address's type lies at it
   (struct fields, a header's element size against the buffer's) is not
   checked, only indexing; a header's data pointer is untyped, so a fresh

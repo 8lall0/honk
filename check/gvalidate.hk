@@ -61,6 +61,8 @@ struct vFn {
     loaned  map[string][]i64 // a function value's call -> its borrowed results ("; loaned")
     consts  map[string]bool  // the module's constant globals this function loads
     byref   map[string]bool  // owned origins: the parameters that borrow the caller's places ("; byref")
+    temps   map[string]bool  // the buffers this function frees itself, their contents not dropped
+    lends   bool             // moves: a literal that returns a borrow ("; lends")
     stores  map[string][]i64 // owned origins: the stores into each address, by instruction
 }
 
@@ -76,6 +78,7 @@ func ValidateIR(ir string) []string {
     let mut globals map[string]i64
     let lines = strings.Split(ir, "\n")
     let mut callees map[string][]i64
+    let mut reads map[string]bool // "mod.f %p1": a parameter it only borrows ("; byref")
     let mut bres map[string][]i64 // each marked function's borrowed result positions
     for k in 1..len(lines) {
         if strings.HasPrefix(lines[k - 1], "; borrows ") {
@@ -90,8 +93,41 @@ func ValidateIR(ir string) []string {
             for f in strings.Fields(srcs) {
                 let n, _ = vInt(f)
                 append(mut idx, n)
+                reads.set(sp("%s %%p%d", vFnName(lines[k]), str(n)), true)
             }
             callees.set(vFnName(lines[k]), idx)
+        }
+    }
+    let mut fname = ""
+    let mut byref = "" // of a function another unit defines: before its declaration
+    for k in 0..len(lines) {
+        let line = lines[k]
+        if k > 0 && lines[k - 1] == "; native" {
+            reads.set(vFnName(line), true) // docs/natives.md says what each takes
+        }
+        let mut ps = ""
+        if strings.HasPrefix(line, "define ") {
+            fname = vFnName(line)
+        } else if line == "}" {
+            fname = ""
+        } else if strings.HasPrefix(line, "declare ") {
+            ps = byref
+            byref = ""
+        } else if strings.HasPrefix(line, "; byref ") {
+            if fname != "" {
+                ps = clone(line)
+            } else {
+                byref = clone(line)
+            }
+        }
+        if ps != "" {
+            let mut of = clone(fname)
+            if of == "" {
+                of = vFnName(line)
+            }
+            for p in strings.Fields(clone(ps[len("; byref "):len(ps)])) {
+                reads.set(of + " " + p, true)
+            }
         }
     }
     let mut consts map[string]bool
@@ -151,7 +187,23 @@ func ValidateIR(ir string) []string {
         for e in v.bounds(globals) {
             append(mut errs, sp("%s: %s", name, e))
         }
-        for e in v.drops(bres) {
+        let given = v.gives(reads, mark != "" || v.lends)
+        for g in given {
+            if !vOwning(g.t) {
+                continue
+            }
+            let why = v.borrowedOrigin(g.x, bres, g.at)
+            // a wrapper (a method's or a function's as a value) may return the
+            // borrow of what it calls: its callers are told ("; loaned"); and
+            // one takes an own receiver out of the interface's box, whose
+            // shell its caller frees
+            let thunk = strings.HasPrefix(name, "thunk.")
+            if why != "" && !((thunk || strings.HasSuffix(name, ".fv")) && strings.HasPrefix(why, "result ") && strings.HasPrefix(v.ins[g.at].text, "ret ")) &&
+                !(thunk && strings.Contains(why, "through %self")) {
+                append(mut errs, sp("%s: a borrow given away as if owned (%s): %s", name, why, vShow(v.ins[g.at])))
+            }
+        }
+        for e in v.drops(bres, given) {
             append(mut errs, sp("%s: %s", name, e))
         }
         for e in v.handoffs(bres) {
@@ -302,7 +354,7 @@ func vTyped(s string) (string, string) {
 }
 
 func vIsEffect(t string) bool {
-    if strings.HasPrefix(t, "store ") {
+    if strings.HasPrefix(t, "store ") || strings.HasPrefix(t, "cmpxchg ") || strings.HasPrefix(t, "atomicrmw ") {
         return true
     }
     let at = strings.Index(t, "call ")
@@ -327,6 +379,10 @@ func vParse(name string, body []string) vFn {
             for r in strings.Fields(clone(line[len("; byref "):len(line)])) {
                 v.byref.set(clone(r), true)
             }
+            continue
+        }
+        if line == "; lends" {
+            v.lends = true
             continue
         }
         if line[0] != ' ' {
@@ -458,6 +514,21 @@ func vParse(name string, body []string) vFn {
         }
     }
     v.dominators()
+    for x in v.ins {
+        if strings.HasPrefix(x.text, "call void @honk_sys_free(ptr %") {
+            let b = clone(x.text[len("call void @honk_sys_free(ptr "):len(x.text) - 1])
+            let from = v.defOf(b)
+            v.temps.set(b, true)
+            if strings.HasPrefix(from, "load ptr, ptr ") {
+                // through the slot that keeps it for the way out
+                let js, _ = v.stores.getClone(clone(from[len("load ptr, ptr "):len(from)]))
+                for j in js {
+                    let _, val = vTyped(clone(v.ins[j].text[len("store "):strings.LastIndex(v.ins[j].text, ", ptr ")]))
+                    v.temps.set(val, true)
+                }
+            }
+        }
+    }
     return v
 }
 
@@ -820,6 +891,21 @@ func (v vFn) viewArgs(i i64) (string, string, string, string) {
     return clone(vals[0]), clone(vals[1]), clone(vals[2]), ""
 }
 
+// vMin is "a b" when t is the smaller of a and b, or "".
+func vMin(t string) string {
+    let pre = "call i64 @llvm.umin.i64("
+    if !strings.HasPrefix(t, pre) {
+        return ""
+    }
+    let args = vSplit(clone(t[len(pre):len(t) - 1]))
+    if len(args) != 2 {
+        return ""
+    }
+    let _, a = vTyped(args[0])
+    let _, b = vTyped(args[1])
+    return a + " " + b
+}
+
 // lt proves 0 <= i < the count named by b (a bound) at instruction at.
 func (v vFn) lt(i string, b string, at i64, d i64) bool {
     if d > 8 {
@@ -829,6 +915,13 @@ func (v vFn) lt(i string, b string, at i64, d i64) bool {
     let m, bc = vInt(b)
     if isc && bc {
         return n >= 0 && n < m
+    }
+    // below the smaller of two counts, each no negative number (copy)
+    for f in v.facts(at) {
+        let op, l, r = vIcmp(v.defOf(f.c))
+        if op == "slt" && l == i && f.val && vMin(v.defOf(r)) != "" && v.le(r, b, at, d + 1) && v.nonneg(i, at, d + 1) {
+            return true
+        }
     }
     for f in v.facts(at) {
         let op, l, r = vIcmp(v.defOf(f.c))
@@ -890,6 +983,11 @@ func (v vFn) le(x string, b string, at i64, d i64) bool {
     let m, bc = vInt(b)
     if isc && bc {
         return n >= 0 && n <= m
+    }
+    let mins = vMin(v.defOf(x))
+    if mins != "" {
+        let p, q, _ = strings.Cut(mins, " ")
+        return (v.le(p, b, at, d + 1) && v.nonneg(q, at, d + 1)) || (v.le(q, b, at, d + 1) && v.nonneg(p, at, d + 1))
     }
     for i in v.views {
         if !v.dominates(i, at) {
@@ -1096,10 +1194,156 @@ func vShow(x vIns) string {
     return sp("%s = %s", x.def, x.text)
 }
 
+// vPlain are the instructions that compute, load, store or branch: what a
+// load or a store may touch is judged at the address it is given.
+let vPlain = " br ret unreachable switch load store cmpxchg alloca getelementptr extractvalue insertvalue phi select icmp fcmp" +
+    " add sub mul sdiv udiv srem urem shl lshr ashr and or xor zext sext trunc" +
+    " fadd fsub fmul fdiv frem fneg fpext fptrunc sitofp uitofp fptosi fptoui ptrtoint "
+
+// vRuntime are the runtime functions and intrinsics Gen may call, each with
+// a contract (docs/implementation.md) this file's rules already know or
+// that frees, keeps and writes nothing but what its arguments own. A new
+// one is refused until it is added here: does it free, or take a length?
+let vRuntime = " honk_alloc honk_append_bytes honk_bool_str honk_bytes honk_bytes_str honk_chan_close honk_chan_len" +
+    " honk_chan_new honk_chan_recv honk_chan_release honk_chan_retain honk_chan_send honk_decode_rune honk_env_free" +
+    " honk_err_clone_at honk_err_free honk_error_new honk_error_text honk_fn_clone honk_fn_name honk_fn_release honk_go_env honk_go_g honk_go_rec honk_has_method" +
+    " honk_iface_drop honk_int_base honk_int_str honk_map_copy honk_map_entry honk_map_find honk_map_free honk_map_insert" +
+    " honk_map_len honk_map_remove honk_method honk_panic honk_panic_at honk_panic_at_g honk_panic_conv honk_panic_conv_g" +
+    " honk_panic_err honk_panic_g honk_panic_neg honk_panic_neg_g honk_print honk_quote honk_rc_read honk_rc_release honk_rc_retain honk_rc_unread" +
+    " honk_rc_live honk_rc_unweak honk_rc_unwrite honk_rc_upgrade honk_rc_weak_retain honk_rc_write honk_cb_enter honk_cb_leave" +
+    " honk_rune_check honk_rune_str honk_select honk_should_stop honk_slice_extend honk_slice_push honk_spawn" +
+    " honk_str_append honk_str_append_rune honk_str_clone_at honk_str_cmp honk_str_concat honk_str_concat_n honk_str_eq" +
+    " honk_str_free honk_str_free_val honk_str_index honk_str_new_from honk_str_view_check honk_sys_free honk_unwind" +
+    " honk_view_check honk_wrap llvm.memcpy.p0.p0.i64 llvm.memmove.p0.p0.i64 llvm.memset.p0.i64 "
+
+// vCallee is the function a call names: @"mod.f", @honk_x, or %f for a
+// function value; "asm" for inline asm.
+func vCallee(t string) string {
+    if strings.Contains(t, " asm ") {
+        return "asm"
+    }
+    let mut quoted = false
+    let mut from = 0
+    for i in 0..len(t) {
+        if t[i] == '"' {
+            quoted = !quoted
+        } else if !quoted && t[i] == ' ' {
+            from = i + 1
+        } else if !quoted && t[i] == '(' {
+            return clone(t[from:i])
+        }
+    }
+    return ""
+}
+
+// vUnknown says why an instruction is none this file knows ("" if it is).
+func vUnknown(t string) string {
+    if strings.HasPrefix(t, "#dbg_") {
+        return ""
+    }
+    let mut op, _, _ = strings.Cut(t, " ")
+    if op == "tail" {
+        op = "call"
+    }
+    if op == "call" {
+        let f = vCallee(t)
+        if f == "asm" {
+            return "" // trusted std's (docs/natives.md)
+        }
+        if strings.HasPrefix(f, "@llvm.") {
+            // arithmetic, that touches no memory
+            for ok in []string{".with.overflow.", "@llvm.umin.", "@llvm.trunc.f", "@llvm.minimum.f", "@llvm.maximum.f", "@llvm.dbg.", "@llvm.vector.reduce.and."} {
+                if strings.Contains(f, ok) {
+                    return ""
+                }
+            }
+        }
+        if strings.HasPrefix(f, "@") && !strings.HasPrefix(f, "@\"") && !strings.Contains(vRuntime, " " + f[1:len(f)] + " ") {
+            return "a call of a function the validator does not know"
+        }
+        if !strings.HasPrefix(f, "@") && !strings.HasPrefix(f, "%") {
+            return "a call not understood"
+        }
+    } else if !strings.Contains(vPlain, " " + op + " ") {
+        return "an instruction the validator does not know"
+    }
+    // addresses computed inside an operand: sizeof only
+    let mut rest = clone(t)
+    for {
+        let _, after, more = strings.Cut(rest, "getelementptr (")
+        if !more {
+            break
+        }
+        let e, _, _ = strings.Cut(after, ") to i64)")
+        if !strings.HasSuffix(e, ", ptr null, i64 1") && !strings.HasSuffix(e, ", ptr null, i32 1") {
+            return "an address computed in an operand"
+        }
+        rest = clone(after)
+    }
+    if strings.Contains(t, "inttoptr") {
+        return "an address made from a number"
+    }
+    return ""
+}
+
+// moved judges a memmove (append(mut a, b...), copy): n elements of T, n
+// at most the count of both buffers.
+func (v vFn) moved(i i64, t string, globals map[string]i64) string {
+    let args = vSplit(clone(t[strings.Index(t, "(") + 1:len(t) - 1]))
+    if len(args) != 4 {
+        return "a copy not understood"
+    }
+    let _, bytes = vTyped(args[2])
+    let n, size, ismul = vBin(v.defOf(bytes), "mul")
+    let el = v.sizeofType(size)
+    if !ismul || el == "" {
+        return "a copy of an unknown size"
+    }
+    for k in 0..2 {
+        let _, p = vTyped(args[k])
+        let b = v.count(p, el, globals)
+        if b == "" || !v.le(n, b, i, 0) {
+            return "a copy not proven inside its buffers"
+        }
+    }
+    if !strings.Contains(el, "%") {
+        return "" // plain values (or borrows)
+    }
+    // elements that own memory: each one copied is counted once more
+    let _, dst = vTyped(args[0])
+    let _, src = vTyped(args[1])
+    for x in v.ins {
+        let f = vCallee(x.text)
+        if strings.HasPrefix(x.text, "call ") && (f == "@honk_str_clone_at" || f == "@honk_err_clone_at" || strings.HasPrefix(f, "@\"clone.")) {
+            let b = v.gepBase(clone(x.text[strings.LastIndex(x.text, "(ptr ") + len("(ptr "):len(x.text) - 1]))
+            if b == dst || b == src {
+                return ""
+            }
+        }
+    }
+    return "elements copied without a count of their own"
+}
+
 func (v vFn) boundsAt(i i64, t string, globals map[string]i64) string {
-    let why = v.constHeaders(t, globals)
+    let mut why = ""
+    if !strings.HasPrefix(v.name, "clib.") { // a C function's wrapper: what C does is trusted
+        why = vUnknown(t)
+    }
+    if why == "" {
+        why = v.constHeaders(t, globals)
+    }
     if why != "" {
         return why
+    }
+    if strings.HasPrefix(t, "call void @llvm.memmove.") {
+        return v.moved(i, t, globals)
+    }
+    if strings.HasPrefix(t, "call void @llvm.memcpy.") || strings.HasPrefix(t, "call void @llvm.memset.") {
+        // a whole value's load and store (bigAggregates): sizeof(T)
+        if !strings.Contains(t, ", i64 ptrtoint (ptr getelementptr (") {
+            return "a copy of an unknown size"
+        }
+        return ""
     }
     if strings.HasPrefix(t, "getelementptr ") {
         return v.gep(i, t, globals)
@@ -1192,8 +1436,8 @@ func (v vFn) gep(i i64, t0 string, globals map[string]i64) string {
     if base == "null" && len(parts) == 3 && first == "1" {
         return "" // sizeof
     }
-    if first != "0" {
-        // an element of a buffer
+    // a buffer's element, element 0 too: it may be empty
+    if first != "0" || (len(parts) == 3 && v.fieldKey(base, 0) != "") {
         let b = v.count(base, ty, globals)
         if b == "" {
             return "an element address off a buffer of unknown size"
@@ -1424,7 +1668,7 @@ func (v vFn) cap(c string, count string, at i64) string {
 // dropped value (a later guarded drop would free it again). Clearing the
 // flag ends the value (a move or a drop). Bits: 1 (false, gone),
 // 2 (false, held), 4 (true, gone), 8 (true, held).
-func (v vFn) drops(bres map[string][]i64) []string {
+func (v vFn) drops(bres map[string][]i64, given []vGive) []string {
     let mut errs []string
     let mut allocas map[string]bool
     let mut loadOf map[string]string // %b = load i1|ptr, ptr %a
@@ -1439,7 +1683,7 @@ func (v vFn) drops(bres map[string][]i64) []string {
     let mut slots map[string]i64
     let mut names []string
     let mut flagOf []string
-    let mut act []i64 // per instruction: 0 none, 1 drop, 2 flag true, 3 flag false, 4 store, 5 load
+    let mut act []i64 // per instruction: 0 none, 1 drop, 2 flag true, 3 flag false, 4 store, 5 load, 6 sent
     let mut on []i64  // its slot
     for i in 0..len(v.ins) {
         let a = vDropped(v.ins[i].text, allocas, loadOf)
@@ -1474,6 +1718,12 @@ func (v vFn) drops(bres map[string][]i64) []string {
     if len(names) == 0 {
         return errs
     }
+    let mut gs = v.kept(slots)
+    append(mut gs, given...)
+    let mut gone map[string]bool
+    for g in gs {
+        v.handed(g.x, slots, mut gone)
+    }
     let mut flags map[string]i64
     for k in 0..len(names) {
         if flagOf[k] != "" {
@@ -1497,6 +1747,15 @@ func (v vFn) drops(bres map[string][]i64) []string {
                 }
             }
         }
+        if strings.HasPrefix(t, "call void @honk_chan_send(") {
+            // the value goes to the channel: its flag is clear by now
+            let args = vSplit(clone(t[strings.Index(t, "(") + 1:len(t) - 1]))
+            let _, a = vTyped(args[1])
+            if slots.has(a) {
+                on[i], _ = slots.get(a)
+                act[i] = 6
+            }
+        }
         if act[i] == 0 && (strings.HasPrefix(t, "store ") || strings.HasPrefix(t, "load ")) {
             let at = strings.LastIndex(t, ", ptr ")
             if at > 0 {
@@ -1506,10 +1765,18 @@ func (v vFn) drops(bres map[string][]i64) []string {
                     act[i] = 4
                     if strings.HasPrefix(t, "load ") {
                         act[i] = 5
+                        if gone.has(v.ins[i].def) {
+                            // a move: the value is gone from the slot as after a
+                            // drop, so its flag is cleared, or a new one stored
+                            act[i] = 1
+                        }
                     }
                 }
             }
         }
+    }
+    for e in v.moves(slots, flagOf, act, on, gs) {
+        append(mut errs, e)
     }
     // owned origins (A4): what a dropped slot is set to must not be a
     // borrow: a borrowed result, or a value loaded through one (a shallow
@@ -1585,6 +1852,229 @@ func (v vFn) drops(bres map[string][]i64) []string {
     return errs
 }
 
+// vGive is a value given to another owner by instruction at.
+struct vGive {
+    at i64
+    t  string // its type
+    x  string
+}
+
+// gives is what this function gives away: what it returns (but borrowed
+// results), what it passes to a compiled function that does not say it only
+// borrows it ("; byref"; a drop and a clone get the address of what they
+// work on), a map's new key, a string freed.
+func (v vFn) gives(reads map[string]bool, borrows bool) []vGive {
+    let mut out []vGive
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
+        if strings.HasPrefix(t, "ret ") && t != "ret void" && !borrows {
+            let vt, x = vTyped(clone(t[len("ret "):len(t)]))
+            if (vOwning(vt) || vEnum(vt)) {
+                append(mut out, vGive{ at: i, t: vt, x: x })
+            }
+        }
+        if strings.HasPrefix(t, "call void @honk_sys_free(ptr %") {
+            let x = clone(t[len("call void @honk_sys_free(ptr "):len(t) - 1])
+            if strings.HasPrefix(v.defOf(x), "call ptr @honk_alloc(") {
+                append(mut out, vGive{ at: i, t: "ptr", x: x })
+            }
+        }
+        if strings.HasPrefix(t, "call void @honk_chan_send(") {
+            let sent = vSplit(clone(t[strings.Index(t, "(") + 1:len(t) - 1]))
+            let _, a = vTyped(sent[1])
+            let js, _ = v.stores.getClone(a)
+            for j in js {
+                let st = v.ins[j].text
+                let vt, x = vTyped(clone(st[len("store "):strings.LastIndex(st, ", ptr ")]))
+                if (vOwning(vt) || vEnum(vt)) {
+                    append(mut out, vGive{ at: i, t: vt, x: x })
+                }
+            }
+        }
+        if !strings.HasPrefix(t, "call ") {
+            continue
+        }
+        let f = vCallee(t)
+        if reads.has(vFnName(t)) || vHelper(f) ||
+            !(strings.HasPrefix(f, "@\"") || f == "@honk_str_free_val" || f == "@honk_map_insert" || f == "@honk_wrap") {
+            continue
+        }
+        let args = vSplit(clone(t[strings.Index(t, f + "(") + len(f) + 1:len(t) - 1]))
+        for k in 0..len(args) {
+            let vt, x = vTyped(args[k])
+            if (vOwning(vt) || vEnum(vt)) && !(f == "@honk_map_insert" && vt == "ptr") && !(f == "@honk_wrap" && k > 0) && !reads.has(sp("%s %%p%d", vFnName(t), str(k))) {
+                append(mut out, vGive{ at: i, t: vt, x: x })
+            }
+        }
+    }
+    return out
+}
+
+// vIsView reports whether the insertvalue d (of these parts) makes a string's
+// or a slice's header a view (capacity -1): it borrows, and no drop frees it.
+func vIsView(d string, parts []string) bool {
+    return parts[2] == "2" && parts[1] == "i64 -1" && (strings.HasPrefix(d, "insertvalue %str ") || strings.HasPrefix(d, "insertvalue %slice "))
+}
+
+// vHelper reports whether f is a helper Gen writes for a type, given the
+// address of what it reads, copies or drops.
+func vHelper(f string) bool {
+    for p in []string{"drop.", "clone.", "text.", "eq.", "zero.", "cmp.", "hash."} {
+        if strings.HasPrefix(f, "@\"" + p) {
+            return true
+        }
+    }
+    return false
+}
+
+// vEnum reports whether t may be an enum's, which hides what it owns:
+// { its tag, [N x i64] }.
+func vEnum(t string) bool {
+    return strings.HasPrefix(t, "{ i64, [") && strings.HasSuffix(t, " x i64] }")
+}
+
+// vOwning reports whether a value of type t may own memory.
+func vOwning(t string) bool {
+    return strings.Contains(t, "%") || strings.Contains(t, "ptr")
+}
+
+// kept is what this function stores for good: in one of slots, or outside
+// its own frame (an element, a map's entry, a box, a caller's place, what a
+// goroutine is given).
+func (v vFn) kept(slots map[string]i64) []vGive {
+    let mut out []vGive
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
+        if !strings.HasPrefix(t, "store ") {
+            continue
+        }
+        let at = strings.LastIndex(t, ", ptr ")
+        let vt, x = vTyped(clone(t[len("store "):at]))
+        if !(vOwning(vt) || vEnum(vt)) {
+            continue
+        }
+        let base = v.gepBase(clone(t[at + len(", ptr "):len(t)]))
+        let d = v.defOf(base)
+        if slots.has(base) || (strings.HasPrefix(d, "call ptr @honk_alloc(") && v.newMemory(base)) ||
+            (d != "" && !strings.HasPrefix(d, "alloca ") && !strings.HasPrefix(d, "call ptr @honk_alloc(")) {
+            append(mut out, vGive{ at: i, t: vt, x: x })
+        }
+    }
+    return out
+}
+
+// moves judges what leaves a slot other than whole through a load
+// (dropStep does those): a value has one owner. A field moved out of a slot
+// that is dropped whole, or a value stored in a slot and given away as well,
+// must not reach the slot's drop, unless its flag is cleared or it is given
+// a new value first.
+func (v vFn) moves(slots map[string]i64, flagOf []string, act []i64, on []i64, gs []vGive) []string {
+    let mut errs []string
+    let mut drops [][]i64 // of each slot
+    let mut clears [][]i64
+    for k in 0..len(flagOf) {
+        let mut ds []i64
+        let mut cs []i64
+        for i in 0..len(act) {
+            if on[i] == k && act[i] == 1 && !strings.HasPrefix(v.ins[i].text, "load ") {
+                append(mut ds, i)
+            } else if on[i] == k && (act[i] == 3 || act[i] == 4) {
+                append(mut cs, i)
+            }
+        }
+        append(mut drops, ds)
+        append(mut clears, cs)
+    }
+    for g in gs {
+        let mut parts map[string]bool
+        v.handed(g.x, slots, mut parts)
+        for x in parts.keys() {
+            let l = v.defIndex(x)
+            let d = v.defOf(x)
+            let mut from = -1
+            let mut k = -1
+            let mut place = ""
+            if strings.HasPrefix(d, "load ") {
+                place = clone(d[strings.LastIndex(d, ", ptr ") + len(", ptr "):len(d)])
+                let base = v.gepBase(place)
+                let vt, _ = vTyped(clone(d[len("load "):len(d)]))
+                if base != place && slots.has(base) && vOwning(vt) {
+                    k, _ = slots.get(base)
+                    from = l
+                }
+            }
+            if from >= 0 {
+                let mut bars = clone(clears[k])
+                for j in 0..len(v.ins) { // a new value in the field
+                    let t = v.ins[j].text
+                    if strings.HasPrefix(t, "store ") {
+                        let a = clone(t[strings.LastIndex(t, ", ptr ") + len(", ptr "):len(t)])
+                        if a == place || v.defOf(a) == v.defOf(place) {
+                            append(mut bars, j)
+                        }
+                    }
+                }
+                for dr in drops[k] {
+                    if v.path(from, dr, bars) {
+                        append(mut errs, sp("a part moved out of a value still dropped whole: %s", vShow(v.ins[from])))
+                        break
+                    }
+                }
+                continue
+            }
+            // x itself in a slot, and given away too
+            for i in 0..len(act) {
+                if act[i] != 4 || i == g.at || !strings.Contains(v.ins[i].text, " " + x + ", ptr ") {
+                    continue
+                }
+                let mut bars = clone(clears[on[i]])
+                append(mut bars, l)
+                for dr in drops[on[i]] {
+                    // given, then dropped; or dropped, then given
+                    if (v.path(i, g.at, bars) && v.path(g.at, dr, bars)) || (v.path(i, dr, bars) && v.path(dr, g.at, []i64{l})) {
+                        append(mut errs, sp("a value given away and still dropped by its slot: %s", vShow(v.ins[g.at])))
+                        break
+                    }
+                }
+            }
+        }
+    }
+    return errs
+}
+
+// handed adds x to out, and what it was made from.
+func (v vFn) handed(x string, slots map[string]i64, out mut map[string]bool) {
+    if !strings.HasPrefix(x, "%") || out.has(x) {
+        return
+    }
+    let d = v.defOf(x)
+    if strings.HasPrefix(d, "load ptr, ") && v.counted(x, v.defIndex(x)) {
+        return // a counted copy of a handle: the slot keeps its own
+    }
+    out.set(clone(x), true)
+    if strings.HasPrefix(d, "insertvalue ") {
+        let _, rest = vTyped(clone(d[len("insertvalue "):len(d)]))
+        let parts = vSplit(rest)
+        if vIsView(d, parts) {
+            return // a view, that no drop frees: a borrow
+        }
+        let _, val = vTyped(parts[1])
+        v.handed(clone(parts[0]), slots, mut out)
+        v.handed(val, slots, mut out)
+    } else if strings.HasPrefix(d, "load ") {
+        let a = clone(d[strings.LastIndex(d, ", ptr ") + len(", ptr "):len(d)])
+        if slots.has(a) || !strings.HasPrefix(v.defOf(a), "alloca ") {
+            return
+        }
+        let js, _ = v.stores.getClone(a)
+        for j in js {
+            let st = v.ins[j].text
+            let _, val = vTyped(clone(st[len("store "):strings.LastIndex(st, ", ptr ")]))
+            v.handed(val, slots, mut out)
+        }
+    }
+}
+
 // stillIn reports whether the buffer instruction i frees, loaded from slot
 // a, is what a holds there: no store to a may run between the two.
 func (v vFn) stillIn(a string, i i64) bool {
@@ -1635,6 +2125,38 @@ func (v vFn) reaches(a i64, b i64, l i64) bool {
     return false
 }
 
+// path reports whether one leads from instruction a to b past none of bars.
+func (v vFn) path(a i64, b i64, bars []i64) bool {
+    let mut seen map[i64]bool
+    let mut work = []i64{a + 1}
+    for len(work) > 0 {
+        let from = work[len(work) - 1]
+        truncate(mut work, len(work) - 1)
+        if from >= len(v.ins) || seen.has(from) {
+            continue
+        }
+        seen.set(from, true)
+        let x = v.ins[from].blk
+        let mut i = from
+        let mut stopped = false
+        for i < len(v.ins) && v.ins[i].blk == x && !stopped {
+            if i == b {
+                return true
+            }
+            for k in bars {
+                stopped = stopped || k == i
+            }
+            i++
+        }
+        if !stopped {
+            for s in v.succ[x] {
+                append(mut work, v.first[s])
+            }
+        }
+    }
+    return false
+}
+
 // newMemory reports whether address a lies in the element a container just
 // grew by (append, a map's set), or in a new buffer. One this function
 // frees itself (honk_sys_free) is not judged: a list of borrows for one
@@ -1642,13 +2164,7 @@ func (v vFn) reaches(a i64, b i64, l i64) bool {
 func (v vFn) newMemory(a string) bool {
     let d = v.defOf(v.gepBase(a))
     if strings.HasPrefix(d, "call ptr @honk_alloc(") {
-        let free = "call void @honk_sys_free(ptr " + v.gepBase(a) + ")"
-        for x in v.ins {
-            if x.text == free {
-                return false
-            }
-        }
-        return true
+        return !v.temps.has(v.gepBase(a))
     }
     return strings.HasPrefix(d, "call ptr @honk_slice_push(") || strings.HasPrefix(d, "call ptr @honk_map_insert(")
 }
@@ -1659,12 +2175,29 @@ func (v vFn) newMemory(a string) bool {
 func (v vFn) owners(bres map[string][]i64) []string {
     let mut errs []string
     let mut owned map[string]bool
-    for x in v.ins {
-        let t = x.text
+    let mut dropsOf map[string][]i64
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
         if strings.HasPrefix(t, "call void @honk_str_free(ptr %") || strings.HasPrefix(t, "call void @honk_err_free(ptr %") || strings.HasPrefix(t, "call void @\"drop.") {
             let a = clone(t[strings.LastIndex(t, "(ptr ") + len("(ptr "):len(t) - 1])
             if !strings.HasPrefix(v.defOf(a), "alloca ") {
+                let mut js, _ = dropsOf.getClone(a)
+                append(mut js, i)
+                dropsOf.set(clone(a), js)
                 owned.set(a, true)
+            }
+        }
+    }
+    for a in dropsOf.keys() {
+        // the same place dropped again, nothing stored in it between
+        let js, _ = dropsOf.getClone(a)
+        let mut bars, _ = v.stores.getClone(a)
+        append(mut bars, v.defIndex(a))
+        for i in js {
+            for j in js {
+                if len(js) > 1 && i != j && v.path(i, j, bars) {
+                    append(mut errs, sp("a place dropped twice: %s", vShow(v.ins[j])))
+                }
             }
         }
     }
@@ -1676,7 +2209,7 @@ func (v vFn) owners(bres map[string][]i64) []string {
         let at = strings.LastIndex(t, ", ptr ")
         let a = clone(t[at + len(", ptr "):len(t)])
         let vt, val = vTyped(clone(t[len("store "):at]))
-        if !owned.has(a) && !(strings.Contains(vt, "%") && v.newMemory(a)) {
+        if !owned.has(a) && !(vOwning(vt) && v.newMemory(a)) {
             continue
         }
         let why = v.borrowedOrigin(val, bres, i)
@@ -1743,6 +2276,12 @@ func (v vFn) dropStep(b i64, in []i64, act []i64, on []i64, errs mut []string, r
             3 {
                 st[k] = 1
             }
+            6 {
+                if s & 12 != 0 {
+                    why = "a value sent with its drop flag set"
+                }
+                st[k] = 1
+            }
             4 {
                 let mut u = 0
                 if s & 12 != 0 {
@@ -1785,7 +2324,7 @@ func (v vFn) borrowedOrigin(x string, bres map[string][]i64, at i64) string {
 
 // handoffs (A4): what another thread receives must be owned. A value
 // sent (stored in the slot honk_chan_send is given) or handed to a spawn
-// (stored in the environment honk_spawn or honk_go is given, at any
+// (stored in the environment honk_spawn or honk_go_g is given, at any
 // field) must not be a borrow (borrowedOrigin): a borrow would be shared
 // with the thread that lent it, or freed by both.
 func (v vFn) handoffs(bres map[string][]i64) []string {
@@ -1796,7 +2335,7 @@ func (v vFn) handoffs(bres map[string][]i64) []string {
         let mut what = ""
         if strings.HasPrefix(t, "call void @honk_chan_send(") {
             what = "a send"
-        } else if strings.HasPrefix(t, "call void @honk_spawn(") || strings.HasPrefix(t, "call void @honk_go(") {
+        } else if strings.HasPrefix(t, "call void @honk_spawn(") || strings.HasPrefix(t, "call void @honk_go_g(") {
             what = "a spawn"
         }
         if what == "" {
@@ -1804,8 +2343,12 @@ func (v vFn) handoffs(bres map[string][]i64) []string {
         }
         let open = strings.Index(t, "(")
         let args = vSplit(clone(t[open + 1:len(t) - 1]))
-        if len(args) >= 2 {
-            let _, a = vTyped(args[1])
+        let mut k = 1
+        if strings.HasPrefix(t, "call void @honk_go_g(") {
+            k = 2 // the goroutine's record, its trampoline, its environment
+        }
+        if len(args) > k {
+            let _, a = vTyped(args[k])
             targets.set(a, what)
         }
     }
@@ -1891,11 +2434,11 @@ func (v vFn) unboxed(b string) bool {
 }
 
 // counted reports whether pointer x (an rc or weak handle loaded from
-// memory) gets a count of its own: honk_rc_retain, honk_rc_weak_retain or
-// honk_rc_upgrade of it (a copy of the handle, weak.upgrade()), on every
+// memory) gets a count of its own: honk_rc_retain, honk_rc_weak_retain,
+// honk_chan_retain or honk_rc_upgrade of it (a copy of the handle, weak.upgrade()), on every
 // path to instruction at, where it is kept, or in at's own block.
 func (v vFn) counted(x string, at i64) bool {
-    for c in []string{"@honk_rc_retain(ptr ", "@honk_rc_weak_retain(ptr ", "@honk_rc_upgrade(ptr "} {
+    for c in []string{"@honk_chan_retain(ptr ", "@honk_rc_retain(ptr ", "@honk_rc_weak_retain(ptr ", "@honk_rc_upgrade(ptr "} {
         for i in 0..len(v.ins) {
             if strings.Contains(v.ins[i].text, c + x + ")") && (v.dominates(i, at) || v.ins[i].blk == v.ins[at].blk) {
                 return true
@@ -1968,7 +2511,7 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
     if pos < 0 && v.lent.has(x) {
         return ""
     }
-    if pos < 0 && v.byref.has(x) {
+    if v.byref.has(x) {
         return "parameter " + x + ", a borrow of the caller's place"
     }
     let d = v.defOf(x)
@@ -1994,8 +2537,8 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
         if pos < 0 {
             // the whole aggregate: each part it was built from; a header of
             // capacity -1 is a view, that no drop frees
-            if parts[2] == "2" && parts[1] == "i64 -1" {
-                return ""
+            if vIsView(d, parts) {
+                return "a view"
             }
             let vt, val = vTyped(parts[1])
             if strings.Contains(vt, "ptr") || strings.Contains(vt, "%") { // else a plain value: it owns nothing
