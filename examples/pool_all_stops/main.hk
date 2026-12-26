@@ -1,0 +1,66 @@
+// p.All when things go wrong: a call that panics stops alone, the others
+// end first, then the caller panics too; on a pool of one thread; and a
+// program that ends while calls run unwinds them all before their caller.
+module main
+
+import "fmt"
+import "thread"
+import "time"
+
+func slow(xs mut []string, ms i64) string {
+    for i in 0..ms {
+        append(mut xs, "x" + str(i))
+        time.Sleep(time.Millisecond)
+    }
+    return "s" + str(len(xs))
+}
+
+func bad(n i64) string {
+    let xs = []string{"q" + str(n)}
+    if n > 1 {
+        panic("bad")
+    }
+    return clone(xs[0])
+}
+
+struct Note {
+    name string
+    done chan string
+}
+
+func (n mut Note) drop() {
+    send(n.done, n.name + " dropped")
+}
+
+func outer(p thread.Pool, started bool, done chan string) {
+    let mut a = []string{"a" + str(1)}
+    let _n = Note{ name: "caller", done: done }
+    if started {
+        let x, y = p.All(bad(2), slow(mut a, 20))
+        fmt.Println("not reached", x, y)
+    } else {
+        let x, y = p.All(slow(mut a, 20), bad(2))
+        fmt.Println("not reached", x, y)
+    }
+}
+
+func ends(p thread.Pool) {
+    let mut a = []string{"a" + str(1)}
+    let mut b = []string{"b" + str(1)}
+    let x, y = p.All(slow(mut a, 100000), slow(mut b, 100000))
+    fmt.Println("not reached", x, y)
+}
+
+func main() {
+    let one = thread.NewPool(1)
+    let done = make(chan string, 2)
+    one.Go(outer(one, true, done))
+    let v, _ = recv(done)
+    fmt.Println(v)
+    one.Go(outer(one, false, done))
+    let w, _ = recv(done)
+    fmt.Println(w)
+    one.Go(ends(one))
+    time.Sleep(20 * time.Millisecond)
+    fmt.Println("main ends")
+}

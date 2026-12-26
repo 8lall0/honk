@@ -4144,7 +4144,16 @@ enter:
   ; lock, released below once g is off its stack
   call void @honk_san_back()
   store ptr null, ptr @honk_cur
-  store atomic ptr null, ptr %wcur release, align 8
+  ; then a mark of the monitor's it left with (it reads cur after marking)
+  store atomic ptr null, ptr %wcur seq_cst, align 8
+  %prep = getelementptr %gr, ptr %ge, i32 0, i32 11
+  %pre = load atomic i64, ptr %prep seq_cst, align 8
+  %marked = icmp ne i64 %pre, 0
+  br i1 %marked, label %unmark, label %offed
+unmark:
+  call void @honk_unmark(ptr %ge)
+  br label %offed
+offed:
   %stp = getelementptr %gr, ptr %ge, i32 0, i32 10
   %st = load i64, ptr %stp
   switch i64 %st, label %release [ i64 2, label %finished  i64 3, label %again  i64 5, label %parkrel ]
@@ -4584,6 +4593,83 @@ swap:
   %pre = call %str @honk_static(ptr @.gopanic, i64 20)
   %full = call %str @honk_str_concat(%str %pre, %str %msg)
   %r = insertvalue %err zeroinitializer, %str %full, 0
+  ret %err %r
+}
+
+; go_all starts a call of p.All: its environment is in its caller's frame,
+; which honk_all_wait keeps until it ends (the validator checks that the
+; wait follows: vFn.waited)
+define private void @honk_go_all(ptr %fn, ptr %env, i64 %pool, %str %name) {
+  %g = call ptr @honk_go_rec(i64 %pool, %str %name)
+  call void @honk_go_g(ptr %g, ptr %fn, ptr %env, i64 %pool, %str %name)
+  ret void
+}
+
+; all_err is what a call started by p.All tells its caller when it ends:
+; the message of the panic that stopped it, or the zero error
+define private %err @honk_all_err() {
+entry:
+  %g = call ptr @honk_cur_g()
+  %pnp = getelementptr %gr, ptr %g, i32 0, i32 26
+  %pn = load i64, ptr %pnp
+  %panicked = icmp ne i64 %pn, 0
+  br i1 %panicked, label %msg, label %none
+msg:
+  %msgp = getelementptr %gr, ptr %g, i32 0, i32 27
+  %m = load %str, ptr %msgp
+  %pre = call %str @honk_static(ptr @.gopanic, i64 20)
+  %full = call %str @honk_str_concat(%str %pre, %str %m)
+  %r = insertvalue %err zeroinitializer, %str %full, 0
+  ret %err %r
+none:
+  ret %err zeroinitializer
+}
+
+; all_wait takes a message from each of the n calls p.All started, and
+; gives the first that panicked. They use the caller's frame, so it never
+; leaves before: stopped at the program's end, when a wait is abandoned,
+; it goes to the back of the pool's queue and looks again (All.tla)
+define private %err @honk_all_wait(ptr %c, i64 %n, %str %pos) {
+entry:
+  %m = alloca %err
+  %first = alloca %err
+  store %err zeroinitializer, ptr %first
+  %size = ptrtoint ptr getelementptr (%err, ptr null, i64 1) to i64
+  br label %loop
+loop:
+  %left = phi i64 [ %n, %entry ], [ %left, %again ], [ %l1, %next ]
+  %some = icmp sgt i64 %left, 0
+  br i1 %some, label %take, label %done
+take:
+  %ok = call i1 @honk_chan_recv(ptr %c, ptr %m, i64 %size, %str %pos)
+  br i1 %ok, label %got, label %again
+again:
+  call void @honk_yield()
+  br label %loop
+got:
+  %l1 = sub i64 %left, 1
+  %e = load %err, ptr %m
+  %em = extractvalue %err %e, 0
+  %ep = extractvalue %str %em, 0
+  %bad = icmp ne ptr %ep, null
+  br i1 %bad, label %keep, label %next
+keep:
+  %f = load %err, ptr %first
+  %fm = extractvalue %err %f, 0
+  %fp = extractvalue %str %fm, 0
+  %had = icmp ne ptr %fp, null
+  br i1 %had, label %drop, label %set
+drop:
+  call void @honk_err_drop_val(%err %e)
+  br label %next
+set:
+  store %err %e, ptr %first
+  br label %next
+next:
+  br label %loop
+done:
+  call void @honk_chan_release(ptr %c)
+  %r = load %err, ptr %first
   ret %err %r
 }
 
@@ -5411,6 +5497,22 @@ out:
   ret ptr %r
 }
 
+; unmark takes back the monitor's mark on a goroutine that left its thread
+; before it looked: @honk_attention would stay raised, and every loop of
+; the program on its slow path (one run in 40 of a blur, 4x slower)
+define private void @honk_unmark(ptr %g) noinline cold {
+entry:
+  %pp = getelementptr %gr, ptr %g, i32 0, i32 11
+  %was = atomicrmw xchg ptr %pp, i64 0 seq_cst, align 8
+  %set = icmp ne i64 %was, 0
+  br i1 %set, label %sub, label %out
+sub:
+  %_at = atomicrmw sub ptr @honk_attention, i64 1 monotonic, align 8
+  br label %out
+out:
+  ret void
+}
+
 ; host_calm takes back a woken main's count in @honk_attention, if any
 define private void @honk_host_calm() {
 entry:
@@ -5661,11 +5763,17 @@ busy:
   br i1 %long, label %preempt, label %wloop
 preempt:
   %pp = getelementptr %gr, ptr %cur, i32 0, i32 11
-  %was = atomicrmw xchg ptr %pp, i64 1 monotonic, align 8
+  %was = atomicrmw xchg ptr %pp, i64 1 seq_cst, align 8
   %fresh = icmp eq i64 %was, 0
   br i1 %fresh, label %attend, label %wloop
 attend:
   %at = atomicrmw add ptr @honk_attention, i64 1 monotonic, align 8
+  ; it may have left its thread meanwhile, without seeing the mark
+  %cur2 = load atomic ptr, ptr %curp seq_cst, align 8
+  %still = icmp eq ptr %cur2, %cur
+  br i1 %still, label %wloop, label %late
+late:
+  call void @honk_unmark(ptr %cur)
   br label %wloop
 rest:
   %mg = load ptr, ptr @honk_main_g

@@ -99,6 +99,221 @@ struct goArg {
     byRef bool // passed as the address of its slot (a read []T: variadic arguments)
 }
 
+// heldCall is a call with its arguments evaluated, not made yet (p.All).
+struct heldCall {
+    callee  string
+    args    []string // "type value"
+    rt      string
+    results []i64
+    pending []string // flags of its owned arguments (pend)
+    buf     string   // its variadic arguments' buffer, freed after it
+    name    string
+    pos     syntax.Pos
+}
+
+// poolId is the runtime's id of the Pool x, which must hold threads.
+func (g mut Gen) poolId(p load.Program, x syntax.Expr, ci CallInfo) string {
+    let pos = exprPos(x)
+    let pv = g.value(p, x)
+    let id1 = g.newTmp()
+    g.emit(sp("%s = extractvalue %s %s, 0", id1, g.typeOf(ci.Recv.T, pos), pv))
+    let zero = g.newTmp()
+    g.emit(sp("%s = icmp eq i64 %s, 0", zero, id1))
+    g.panicIf(zero, sp("thread: %s on the zero Pool (create one with thread.NewPool)", ci.Name), pos)
+    let id = g.newTmp()
+    g.emit(sp("%s = sub i64 %s, 1", id, id1))
+    return id
+}
+
+// callAll emits p.All(f(args), g(args)...): every call's arguments are
+// evaluated, then all calls but the last start as goroutines on the pool,
+// the last runs here (so that an All inside another needs no thread of a
+// full pool), and honk_all_wait takes one message from each started call
+// before anything else can happen: they use this frame (proof/tla/All.tla).
+// A started call's environment and result are in this frame too.
+func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
+    let mut rs []i64
+    g.schedUsed = true
+    if !g.usesGo {
+        g.sawGo = true // a std function's: generate again with stop checks
+    }
+    let mut pool = "0"
+    if call.Fun is syntax.ESelector(sel) {
+        pool = g.poolId(p, sel.X, ci)
+    }
+    let outer = take(mut g.held) // an All in an argument of another
+    let mut calls []heldCall
+    for a in call.Args {
+        if a.X is syntax.ECall(inner) {
+            g.holdCall = true
+            let _, _ = g.call(p, inner)
+            g.holdCall = false
+            for h in take(mut g.held) {
+                append(mut calls, clone(h))
+            }
+        }
+    }
+    g.held = outer
+    let n = len(calls)
+    let ch = g.newTmp()
+    let ps = g.strConst(g.c.posText(call.Pos))
+    g.emit(sp("%s = call ptr @honk_chan_new(i64 %d, i64 %s, ptr @honk_err_free)", ch, str(n - 1), g.sizeOf("%err")))
+    let mut slots []string // each call's result
+    for i in 0..n {
+        g.unpend(calls[i].pending)
+        let mut slot = ""
+        if len(calls[i].results) > 0 {
+            slot = g.alloca(calls[i].rt)
+            g.emit(sp("store %s zeroinitializer, ptr %s", calls[i].rt, slot))
+        }
+        append(mut slots, slot)
+        if i < n - 1 {
+            g.startHeld(calls[i], slot, ch, pool)
+            continue
+        }
+        g.markCall(calls[i].pos)
+        let text = sp("call %s %s(%s)", calls[i].rt, calls[i].callee, strings.Join(calls[i].args, ", "))
+        if slot == "" {
+            g.emit(text)
+        } else {
+            let v = g.newTmp()
+            g.emit(sp("%s = %s", v, text))
+            g.emit(sp("store %s %s, ptr %s", calls[i].rt, v, slot))
+        }
+    }
+    let err = g.newTmp()
+    g.emit(sp("%s = call %%err @honk_all_wait(ptr %s, i64 %d, %%str %s)", err, ch, str(n - 1), ps))
+    // the results, in order, as one value
+    let mut vals []string
+    for i in 0..n {
+        if calls[i].buf != "" {
+            g.emit(sp("call void @honk_sys_free(ptr %s)", calls[i].buf))
+        }
+        if slots[i] == "" {
+            continue
+        }
+        let v = g.newTmp()
+        g.emit(sp("%s = load %s, ptr %s", v, calls[i].rt, slots[i]))
+        for k in 0..len(calls[i].results) {
+            append(mut rs, calls[i].results[k])
+            if len(calls[i].results) == 1 {
+                append(mut vals, clone(v))
+                continue
+            }
+            let e = g.newTmp()
+            g.emit(sp("%s = extractvalue %s %s, %d", e, calls[i].rt, v, str(k)))
+            append(mut vals, e)
+        }
+    }
+    let rt = g.resultTypeOf(rs, call.Pos)
+    let mut v = ""
+    if len(vals) == 1 {
+        v = clone(vals[0])
+    } else if len(vals) > 1 {
+        v = "undef"
+        for i in 0..len(vals) {
+            let nv = g.newTmp()
+            g.emit(sp("%s = insertvalue %s %s, %s %s, %d", nv, rt, v, g.typeOf(rs[i], call.Pos), vals[i], str(i)))
+            v = nv
+        }
+    }
+    // this goroutine stopped, or its own call panicked: unwind now
+    let mut owned []string
+    append(mut owned, g.pend(err, TError, call.Pos))
+    g.stopCheckResult(v, rt, rs)
+    // another call panicked: so does this one, with its message
+    for i in 0..len(vals) {
+        append(mut owned, g.pend(vals[i], rs[i], call.Pos))
+    }
+    let m = g.newTmp()
+    let mp = g.newTmp()
+    let bad = g.newTmp()
+    g.emit(sp("%s = extractvalue %%err %s, 0", m, err))
+    g.emit(sp("%s = extractvalue %%str %s, 0", mp, m))
+    g.emit(sp("%s = icmp ne ptr %s, null", bad, mp))
+    let panics = g.newLabel("panic")
+    let fine = g.newLabel("ok")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", bad, panics, fine))
+    g.startBlock(panics)
+    g.panicCall(sp("call void @%s(%%str %s, %%str %s)", g.panicFn("honk_panic"), m, ps))
+    g.startBlock(fine)
+    g.unpend(owned)
+    return v, rs
+}
+
+// startHeld starts call h as a goroutine on pool, its environment in this
+// frame: the arguments, where its result goes and the channel it tells.
+func (g mut Gen) startHeld(h heldCall, slot string, ch string, pool string) {
+    let mut fields []string
+    let mut vals []string
+    append(mut fields, "ptr")
+    append(mut vals, clone(h.callee))
+    for a in h.args {
+        let ty, v = vTyped(a)
+        append(mut fields, ty)
+        append(mut vals, v)
+    }
+    append(mut fields, "ptr")
+    append(mut vals, clone(ch))
+    if slot != "" {
+        append(mut fields, "ptr")
+        append(mut vals, clone(slot))
+    }
+    let envT = sp("{ %s }", strings.Join(fields, ", "))
+    let env = g.alloca(envT)
+    for i in 0..len(fields) {
+        let f = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", f, envT, env, str(i)))
+        g.emit(sp("store %s %s, ptr %s", fields[i], vals[i], f))
+    }
+    g.emit(sp("call void @honk_chan_retain(ptr %s)", ch))
+
+    g.goSites = g.goSites + 1
+    let tramp = sp("@\"go.%d\"", str(g.goSites))
+    let mut t = Helper{}
+    t.put(sp("define private void %s(ptr %%env) {\nentry:\n", tramp))
+    let mut got []string
+    for i in 0..len(fields) {
+        let f = t.t()
+        let v = t.t()
+        t.line(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", f, envT, str(i)))
+        t.line(sp("%s = load %s, ptr %s", v, fields[i], f))
+        append(mut got, sp("%s %s", fields[i], v))
+    }
+    if g.lines && h.pos.Line > 0 {
+        t.put(sp("; dbg %d %d %d\n", str(h.pos.File), str(h.pos.Line), str(h.pos.Col)))
+    }
+    let nargs = len(h.args)
+    let _, f = vTyped(got[0])
+    let text = sp("call %s %s(%s)", h.rt, f, strings.Join(got[1:nargs + 1], ", "))
+    let _, c = vTyped(got[nargs + 1])
+    if slot == "" {
+        t.line(text)
+    } else {
+        let r = t.t()
+        t.line(sp("%s = %s", r, text))
+        t.line(sp("store %s %s, %s", h.rt, r, got[nargs + 2]))
+    }
+    // its end, a panic's message with it; the caller's frame may go now
+    let e = t.t()
+    let es = t.t()
+    t.line(sp("%s = alloca %%err", es))
+    t.line(sp("%s = call %%err @honk_all_err()", e))
+    t.line(sp("store %%err %s, ptr %s", e, es))
+    t.line(sp("call void @honk_chan_send(ptr %s, ptr %s, ptr @honk_err_free, %%str %s)", c, es, g.strConst(g.c.posText(h.pos))))
+    t.line(sp("call void @honk_chan_release(ptr %s)", c))
+    t.line("ret void")
+    t.put("}\n\n")
+    append(mut g.helperDefs, t.sb)
+
+    let name = g.strConst(h.name)
+    if g.goos == "none" {
+        g.emit(sp("call void @honk_go(ptr %s, ptr %s, i64 %s, %%str %s)", tramp, env, pool, name))
+        return
+    }
+    g.emit(sp("call void @honk_go_all(ptr %s, ptr %s, i64 %s, %%str %s)", tramp, env, pool, name))
+}
+
 // goStart starts call on the thread pool with the given id: go f(args) or
 // p.Go(f(args)); id is the go expression. The arguments are evaluated here
 // and moved into an environment that a per-site trampoline unpacks on the

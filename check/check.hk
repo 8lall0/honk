@@ -65,6 +65,7 @@ let CallPoolGo = 7       // p.Go(f(args)) on a thread.Pool
 let CallIface = 8        // x.M(...) on an interface value
 let CallRcMethod = 9     // r.read(f) ... on an rc T
 let CallThreadSpawn = 10 // thread.Spawn(f(args)): f on a new OS thread
+let CallPoolAll = 11     // p.All(f(args), g(args)...): all of them at once, waited for
 
 struct CallInfo {
     Kind     i64
@@ -263,6 +264,7 @@ struct Checker {
     specMovedSym    map[i64]bool      // variables some speculative move kept (verify.hk: owned)
     specBorrowSym   map[i64]bool      // speculative borrow bindings kept (verify.hk: borrows)
     redundant       []RedundantAt     // clone(s) and own s of strings (copies): RedundantText
+    callBorrows     []BRec            // what the last call walked borrowed (ocallAll)
     callReads       []map[i64]bool    // the calls being walked: the roots their read arguments name
     ownRan          bool              // the ownership pass ran (no type errors)
     vlines          []string          // honk check -verify: the ownership IR being written (verify.hk)

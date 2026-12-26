@@ -24,7 +24,7 @@
 # slot, preemption), its planted bugs caught. proof/tla/Shutdown.tla:
 # the program's end (main's walk against goroutines parking, sleeping
 # and ending: every one unwound once, main always ends), its planted bugs
-# caught. proof/tla/All.tla: workers.All (std to come): the caller leaves only
+# caught. proof/tla/All.tla: p.All: the caller leaves only
 # when no call can touch what it lent, also stopped or panicking, on a pool
 # of one slot too; its planted bugs caught. Exit status 1 otherwise.
 set -u
@@ -195,7 +195,7 @@ shut 1 nowait5 fail
 shut 1 nocas fail
 shut 3 sleepout fail
 shut 3 nosignal fail
-every() { # scenario lim bug expect(pass|fail): proof/tla/All.tla, workers.All's wait for its calls
+every() { # scenario lim bug expect(pass|fail): proof/tla/All.tla, p.All's wait for its calls
     printf 'SPECIFICATION Spec\nCONSTANTS\n    Scenario = %s\n    Lim = %s\n    Bug = "%s"\nINVARIANTS\n    Borrowed\nPROPERTIES\n    Ends\nCHECK_DEADLOCK FALSE\n' "$1" "$2" "$3" > a.cfg
     if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config a.cfg All.tla > tlc.log 2>&1; then got=pass; else got=fail; fi
     # a planted bug must break what it is about, not the model's text

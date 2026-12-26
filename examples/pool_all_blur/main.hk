@@ -1,0 +1,83 @@
+// A blur split over the threads of a pool with p.All: each half of the
+// output goes to one call, which halves it again; every call reads the
+// whole input. No copies, no channels, and the compiler checks that no two
+// calls write the same row.
+module main
+
+import "fmt"
+import "os"
+import "strconv"
+import "thread"
+
+struct Image {
+    w  i64
+    h  i64
+    px []f32
+}
+
+func picture(w i64, h i64) Image {
+    let mut px = make([]f32, w * h)
+    let mut z u32 = 1
+    for i in 0..len(px) {
+        z = wrapAdd(wrapMul(z, 1664525), 1013904223)
+        px[i] = f32(z >> 24)
+    }
+    return Image{ w: w, h: h, px: px }
+}
+
+// rows blurs the rows from y0 on into out: each pixel is the mean of the
+// (2r+1)² around it, the edges repeated.
+func rows(img Image, r i64, y0 i64, out mut []f32) {
+    let w = img.w
+    let n = f32((2 * r + 1) * (2 * r + 1))
+    for i in 0..len(out) / w {
+        let y = y0 + i
+        for x in 0..w {
+            let mut sum f32 = 0.0
+            for dy in -r..r + 1 {
+                let row = min(max(y + dy, 0), img.h - 1) * w
+                for dx in -r..r + 1 {
+                    sum += img.px[row + min(max(x + dx, 0), w - 1)]
+                }
+            }
+            out[i * w + x] = sum / n
+        }
+    }
+}
+
+func blur(p thread.Pool, img Image, r i64, y0 i64, out mut []f32, parts i64) {
+    let h = len(out) / img.w
+    if parts < 2 || h < 2 {
+        rows(img, r, y0, mut out)
+        return
+    }
+    let half = h / 2
+    let k = half * img.w
+    p.All(blur(p, img, r, y0, mut out[:k], parts / 2), blur(p, img, r, y0 + half, mut out[k:], parts - parts / 2))
+}
+
+func main() {
+    let mut w = 320
+    let mut threads = 4
+    let args = os.Args()
+    if len(args) > 2 {
+        w, _ = strconv.Atoi(args[1])
+        threads, _ = strconv.Atoi(args[2])
+    }
+    let img = picture(w, w * 3 / 4)
+    let p = thread.NewPool(threads)
+    let mut one = make([]f32, len(img.px))
+    rows(img, 3, 0, mut one)
+    let mut out = make([]f32, len(img.px))
+    blur(p, img, 3, 0, mut out, threads * 4)
+    fmt.Println(len(out), out[0], out[len(out) / 2], slicesEqual(one, out))
+}
+
+func slicesEqual(a []f32, b []f32) bool {
+    for i in 0..len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return len(a) == len(b)
+}

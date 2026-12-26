@@ -1833,6 +1833,8 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []i64) {
         }
         g.stopCheckResult(v, rt, types)
         return v, types
+    } else if k == CallPoolAll {
+        return g.callAll(p, call, ci)
     } else if k == CallThreadSpawn {
         let ge, _ = g.c.info.PoolGos.get(call.Id)
         if call.Args[0].X is syntax.ECall(inner) {
@@ -1846,14 +1848,7 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []i64) {
         }
     } else if k == CallPoolGo {
         if call.Fun is syntax.ESelector(sel) {
-            let pv = g.value(p, sel.X)
-            let id1 = g.newTmp()
-            g.emit(sp("%s = extractvalue %s %s, 0", id1, g.typeOf(ci.Recv.T, call.Pos), pv))
-            let zero = g.newTmp()
-            g.emit(sp("%s = icmp eq i64 %s, 0", zero, id1))
-            g.panicIf(zero, "thread: Go on the zero Pool (create one with thread.NewPool)", call.Pos)
-            let id = g.newTmp()
-            g.emit(sp("%s = sub i64 %s, 1", id, id1))
+            let id = g.poolId(p, sel.X, ci)
             let ge, _ = g.c.info.PoolGos.get(call.Id)
             if call.Args[0].X is syntax.ECall(inner) {
                 let v, t = g.goStart(p, ge, call.Pos, inner, id)
@@ -2162,6 +2157,8 @@ func (g mut Gen) callMayAlias(call syntax.CallExpr, ci CallInfo) bool {
 }
 
 func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
+    let hold = g.holdCall // p.All: the call is prepared, not made (callAll)
+    g.holdCall = false
     let mut args []string
     let mut pending []string // flags of owned arguments not passed yet (see pend)
     let mut callee = ""
@@ -2191,7 +2188,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
                 // a borrowed result may point into it: the original, by address
                 let addr, _ = g.subjectRead(p, sel.X)
                 append(mut args, "ptr " + addr)
-            } else if ci.Recv.Mode == syntax.ModeRead && g.c.isCopy(ci.Recv.T) && g.needsDrop(ci.Recv.T) && (g.callMayAlias(call, ci) || g.c.info.KeptOperands.has(exprId(sel.X))) && !g.c.info.DerefArgs.has(exprId(sel.X)) {
+            } else if ci.Recv.Mode == syntax.ModeRead && g.c.isCopy(ci.Recv.T) && g.needsDrop(ci.Recv.T) && (hold || g.callMayAlias(call, ci) || g.c.info.KeptOperands.has(exprId(sel.X))) && !g.c.info.DerefArgs.has(exprId(sel.X)) {
                 // a counted copy receiver: counted, as the call or its
                 // arguments may change the original
                 let ra = g.countedArg(p, sel.X)
@@ -2202,7 +2199,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
                     g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(ci.Recv.T, call.Pos), ra))
                     append(mut args, sp("%s %s", g.typeOf(ci.Recv.T, call.Pos), v))
                 }
-            } else if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.c.ts.u(ci.Recv.T) != TString && g.callMayAlias(call, ci) {
+            } else if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.c.ts.u(ci.Recv.T) != TString && (hold || g.callMayAlias(call, ci)) {
                 // a large copy receiver: a copy, by address
                 let addr, t = g.subjectRead(p, sel.X)
                 let v = g.newTmp()
@@ -2248,7 +2245,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     if ci.Variadic && !ci.Spread {
         nfixed = ci.VarStart
     }
-    let mayAlias = g.callMayAlias(call, ci)
+    let mayAlias = hold || g.callMayAlias(call, ci)
     let savedRoots = take(mut g.mutRoots)
     let savedAll = g.aliasAll
     let savedKnown = g.rootsKnown
@@ -2261,7 +2258,8 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
             continue
         }
         g.noAlias = !mayAlias
-        g.callRoots(call, ci) // again: an argument's own calls change them
+        g.callRoots(call, ci)           // again: an argument's own calls change them
+        g.aliasAll = g.aliasAll || hold // the other calls of p.All change theirs meanwhile
         let mut si = i
         if ci.HasRecv {
             si = i + 1
@@ -2281,10 +2279,12 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     g.mutRoots = savedRoots
     g.aliasAll = savedAll
     g.rootsKnown = savedKnown
-    g.unpend(pending)
+    if !hold {
+        g.unpend(pending)
+    }
     let mut borrowed = ""
     if ci.Variadic && !ci.Spread {
-        let a, b = g.varArgs(p, call, ci, call.Pos)
+        let a, b = g.varArgs(p, call, ci, hold, call.Pos)
         borrowed = b
         append(mut args, a)
     }
@@ -2296,6 +2296,10 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     if !bitsCall && (ci.Kind == CallFunc || ci.Kind == CallMethod) && ci.Func >= 0 && g.pureFunc(p, ci.Func) {
         bitsCall = true
         g.pureNames.set(callee, true)
+    }
+    if hold {
+        append(mut g.held, heldCall{ callee: callee, args: args, rt: rt, results: clone(results), pending: pending, buf: borrowed, name: exprString(call.Fun), pos: call.Pos })
+        return "", results
     }
     if !bitsCall {
         g.markCall(call.Pos)
@@ -2337,7 +2341,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
 // slice owns them and is passed by value; otherwise it borrows them: its
 // buffer holds copies of the arguments' bits, is passed by pointer, and is
 // freed (returned as borrowed) after the call, without dropping anything.
-func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos syntax.Pos) (string, string) {
+func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, hold bool, pos syntax.Pos) (string, string) {
     let start = ci.VarStart
     let n = len(call.Args) - start
     let mode = ci.VarMode
@@ -2366,13 +2370,14 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos 
         append(mut g.temps, cvar{ addr: slot, t: -1, flag: bufFlag })
     }
     let mut ownPending []string
-    let mayAlias = g.callMayAlias(call, ci)
+    let mayAlias = hold || g.callMayAlias(call, ci)
     let savedRoots = take(mut g.mutRoots)
     let savedAll = g.aliasAll
     let savedKnown = g.rootsKnown
     for i in 0..n {
         let pt = ci.Params[start + i].T
         g.callRoots(call, ci)
+        g.aliasAll = g.aliasAll || hold
         let mut v = ""
         if mode == syntax.ModeOwn {
             let mv, mt = g.moveTo(p, call.Args[start + i].X, pt)

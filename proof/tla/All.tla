@@ -1,5 +1,5 @@
 ---------------------------- MODULE All ----------------------------
-(* workers.All(f(xs), g(ys), ...) (safety plan, step 7): several calls at
+(* p.All(f(xs), g(ys), ...) (safety plan, step 7): several calls at
    once, which borrow the caller's variables, on a pool of Lim threads.
 
    The caller starts every call but one as a goroutine on the pool, runs

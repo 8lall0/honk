@@ -16,6 +16,8 @@
 #     is refused, an accepted program runs clean under ASan; with -lean it
 #     lists what the Lean verifier does not refuse by itself (absolute
 #     memory safety plan A1; the list A3 empties);
+#   - scripts/allsweep.py: calls run at once by p.All, what they share and
+#     what they change, under ASan and TSan
 #   - scripts/racesweep.py: every way a value reaches another thread x
 #     every borrowing source x six value types, the source overwritten
 #     while the thread reads: sharing is refused, an accepted program
@@ -201,6 +203,7 @@ wait $flow || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
 HONK_VERIFIER=$V python3 scripts/aliassweep.py "$HONK" "$W/alias" > "$W/alias.out" & alias=$!
 HONK_VERIFIER=$V python3 scripts/livesweep.py "$HONK" "$W/live" > "$W/live.out" & live=$!
 python3 scripts/racesweep.py -lean "$V" "$HONK" "$W/race" > "$W/race.out" & race=$!
+python3 scripts/allsweep.py "$HONK" "$W/all" > "$W/all.out" & all=$!
 wait $alias || { fail=1; grep -v "^aliassweep" "$W/alias.out"; }
 HONK_VERIFIER=$V python3 scripts/livesweep.py -generic "$HONK" "$W/gen" > "$W/gen.out" & gen=$!
 wait $live || { fail=1; grep -v "^livesweep" "$W/live.out" | head -40; }
@@ -252,6 +255,8 @@ grep "^livesweep" "$W/live.out"
 grep "^livesweep" "$W/gen.out"
 grep "^runsweep" "$W/run.out"
 grep "^racesweep" "$W/race.out"
+wait $all || { fail=1; cat "$W/all.out"; }
+grep "^allsweep" "$W/all.out"
 tail -1 "$W/calls.out"
 # random ownership programs: both checkers, and ASan on some both accept
 SEED=${VERIFY_SEED:-$(date +%j)}

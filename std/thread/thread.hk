@@ -59,6 +59,14 @@ func (p Pool) must() i64 {
 // p.Go returns the chan error that receives it. On the zero Pool it
 // panics.
 //
+// p.All(f(args), g(args)...) runs calls at once on the pool and waits for
+// all of them, so they may borrow the caller's variables: one of them may
+// change a value, or any of them read it. It returns their results in
+// order; if one panics, the others end first, then the caller panics.
+//
+//     let total, longest = workers.All(sum(xs), widest(names))
+//     workers.All(fill(mut xs[:k]), fill(mut xs[k:]))
+//
 // thread.Spawn(f(args)) starts f on a new OS thread of its own, with the
 // same rules. A thread is not a goroutine: it needs no scheduler (a
 // program with threads only starts none), blocking (a channel, a sleep)

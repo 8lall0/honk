@@ -1,0 +1,88 @@
+// p.All(f(a), g(b)): calls that run at once on a pool and are waited for,
+// so they may borrow: read one value from many, change separate fields or
+// ranges, return results in order, and call p.All themselves.
+module main
+
+import "fmt"
+import "thread"
+
+struct P {
+    a    []i64
+    name string
+}
+
+func sum(xs []i64) i64 {
+    let mut n = 0
+    for x in xs {
+        n += x
+    }
+    return n
+}
+
+func fill(xs mut []i64, v i64) {
+    for i in 0..len(xs) {
+        xs[i] = v
+    }
+}
+
+func names(p P, s string) (string, []i64) {
+    return p.name + s, clone(p.a)
+}
+
+func grow(xs mut []i64) i64 {
+    append(mut xs, 5)
+    return len(xs)
+}
+
+func eat(p own P) i64 {
+    return len(p.a)
+}
+
+func sort2(p thread.Pool, xs mut []i64) {
+    if len(xs) < 2 {
+        return
+    }
+    let mut i = 0
+    for j in 1..len(xs) {
+        if xs[j] < xs[0] {
+            i++
+            swap(mut xs, i, j)
+        }
+    }
+    swap(mut xs, 0, i)
+    let k = i + 1
+    if len(xs) < 1000 {
+        sort2(p, mut xs[:i])
+        sort2(p, mut xs[k:])
+        return
+    }
+    p.All(sort2(p, mut xs[:i]), sort2(p, mut xs[k:]))
+}
+
+func main() {
+    let p = thread.NewPool(4)
+    let mut xs = []i64{1, 2, 3, 4}
+    let mut q = P{ a: []i64{7, 8}, name: "ann" }
+    let a, b = p.All(sum(xs), sum(xs[1:]))
+    fmt.Println(a, b)
+    p.All(fill(mut xs[:2], 8), fill(mut xs[2:], 9))
+    fmt.Println(xs)
+    let s, ys, n = p.All(names(q, "!" + str(a)), grow(mut xs))
+    fmt.Println(s, ys, n)
+    let m, t = p.All(grow(mut q.a), eat(P{ a: []i64{1}, name: "x" + str(n) }))
+    fmt.Println(m, t, q.a)
+    let mut big []i64
+    let mut z = 12345
+    for _ in 0..200000 {
+        z = (z * 1103515245 + 12345) & 2147483647
+        append(mut big, z)
+    }
+    sort2(p, mut big)
+    let mut bad = 0
+    for i in 1..len(big) {
+        if big[i - 1] > big[i] {
+            bad++
+        }
+    }
+    fmt.Println(len(big), bad)
+}

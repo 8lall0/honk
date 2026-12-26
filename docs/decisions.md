@@ -3461,6 +3461,41 @@ dropping a taken value) must be caught. Nothing new found.
 honk_spawn directly (no honk_go: coroutine/worker code unreferenced,
 though park/sleep still reference some).
 
+## Calls at once (p.All)
+
+**p.All** (2026-12-26, step 7; the user's choice over lifetimes: `workers`
+is a pool the program made): `let a, b = p.All(f(x), g(y))` runs the calls
+at once and waits, so they may borrow. What scoped threads and rayon's join
+give Rust, without lifetimes.
+- Checked as one call, by the rules there were. Each call is walked as any
+  other (its moves, write sets, views and links), then what it borrowed is
+  lent again to the frame of the p.All (own.hk `ocallAll`, verify.hk
+  `vcallAll`): two calls clash as two arguments of one call do, and
+  distinct.hk compares ranges and elements across the calls. Lean's checker
+  is unchanged. Closures per call would be sound too, but they borrow whole
+  variables: two halves of a list were refused.
+- Generated (`callAll`, gsched.hk): the arguments of all the calls, then a
+  goroutine for each but the last, which runs here. Environments and results
+  are in the caller's frame; each started call sends one message on a
+  counted channel with room for all, and `honk_all_wait` takes them all,
+  also when the program ends or the caller's own call panicked
+  (proof/tla/All.tla). The validator demands that wait in the same block as
+  the starts. A read argument of a copy type is counted: another call may
+  change the original meanwhile.
+- scripts/allsweep.py: 35 pairs written by hand and 14 types read by two
+  calls, or read and changed; ASan and ThreadSanitizer. honkverify refuses
+  every clash with own.hk silenced.
+- examples/pool_all, pool_all_blur, pool_all_stops, errors/pool_all_*. The
+  blur, 2400x1800 on 12 threads: 74 ms, Go 62, Rust 47-58 (one thread: 263,
+  287-324, 214-229).
+
+**A mark left behind** (2026-12-26, found measuring it): the monitor marks a
+goroutine that ran for a slice and raises @honk_attention; one that ended or
+blocked before looking left it raised for good, and every loop of the
+program on its slow path (4 to 5 times slower on a blur; one run in 40, all
+of them with HONK_STRESS=1). The worker takes the mark back when a goroutine
+leaves its thread, the monitor when it finds it gone (`honk_unmark`).
+
 ## Thread pools
 
 **Thread pools**: `thread.NewPool(n)` (thread.New() removed 2026-11-19);

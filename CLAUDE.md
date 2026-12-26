@@ -33,7 +33,7 @@ definitions, references, hover, call hierarchy on .hk files).
 ./honk build -sanitize address|-g|-noopt|-emit-llvm|-os none ...   # ASan, DWARF, IR, freestanding
 HONK_CACHE=off / HONK_STRESS=1 / HONK_WRITESETS=0 / HONK_OS, HONK_EXEC   # no cache / 100 us slices / no write sets / cross targets
 scripts/verify.sh  scripts/fuzz.sh  scripts/bench.sh  scripts/nightly.sh  scripts/ci-local.sh  scripts/tla.sh   # header comment of each says what
-python3 scripts/{diffexec,interpdiff,verifydiff,callmatrix,ownmatrix,ownmutate,gensweep,chansweep,rangesweep,bare}.py ./honk ...   # differential/oracle sweeps
+python3 scripts/{diffexec,interpdiff,verifydiff,callmatrix,ownmatrix,ownmutate,gensweep,chansweep,allsweep,rangesweep,bare}.py ./honk ...   # differential/oracle sweeps
 ```
 
 `.claude/tools/honkdev.sh` runs the sequences (lint, rebuild, twostep,
@@ -77,7 +77,8 @@ a line here, the spec in step.
 - **Closures** borrow captures; kept ones move them in, and run once at a
   time if they change them (panic; only an rc lends one twice). **Temporaries**
   drop at statement end. **Partial moves**. **Write sets** on.
-- **Concurrency**: `p.Go(f(x))` on a `thread.Pool`, `thread.Spawn`, chans,
+- **Concurrency**: `p.Go(f(x))` on a `thread.Pool`, `p.All(f(x), g(y))` (at
+  once, waited for: may borrow, checked as one call), `thread.Spawn`, chans,
   `select`; no default pool.
 - **Compile-time reflection**: `match type`, std/reflect; no runtime reflect.
 - **Modules**: honk.mod, a dir = a module, capitalized exports, std imports

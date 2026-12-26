@@ -1,0 +1,20 @@
+// expect: p.All: cannot borrow xs as read while xs is also borrowed in the same call
+module main
+
+import "fmt"
+import "thread"
+
+func bump(xs mut []i64) {
+    append(mut xs, 1)
+}
+
+func sum(xs []i64) i64 {
+    return len(xs)
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    let mut xs = []i64{1}
+    let n = p.All(bump(mut xs), sum(xs))
+    fmt.Println(n)
+}

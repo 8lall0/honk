@@ -1523,6 +1523,10 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         return
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
+    if ci.Kind == CallPoolAll {
+        c.vcallAll(p, call)
+        return
+    }
     if ci.Kind == CallThreadSpawn || ci.Kind == CallPoolGo {
         c.vthreadFlows(call)
     }
@@ -2142,6 +2146,56 @@ func (c mut Checker) vletFlows(s syntax.LetStmt) {
         for i in 0..len(s.Names) {
             if s.Names[i].Name != "_" && i < len(ci.Results) && c.ts.kind(ci.Results[i]) == KBorrow {
                 c.vflowEv("own", "borrow", s.Pos)
+            }
+        }
+    }
+}
+
+// vcallAll writes p.All(f(args), g(args)...) as ocallAll judges it: a call
+// of an unknown function, in whose block each call is written as any other,
+// then the borrows of its block again, lent to all of them together.
+func (c mut Checker) vcallAll(p load.Program, call syntax.CallExpr) {
+    if call.Fun is syntax.ESelector(sel) {
+        c.vread(p, sel.X)
+    }
+    c.vopen(fmt.Sprintf("call v %v", vpos(call.Pos)))
+    for a in call.Args {
+        let from = len(c.vlines)
+        c.vread(p, a.X)
+        let mut lent []string
+        let mut depth = 0
+        let mut clo = false // in an argclo's block
+        for i in from..len(c.vlines) {
+            let l = c.vlines[i]
+            if l == "{" {
+                depth++
+            } else if l == "}" {
+                depth--
+                if clo && depth == 1 {
+                    append(mut lent, "}")
+                    clo = false
+                }
+                continue
+            }
+            if clo {
+                append(mut lent, clone(l))
+            } else if depth == 1 && strings.HasPrefix(l, "argclo ") {
+                append(mut lent, clone(l))
+                clo = true
+            } else if depth == 1 && (strings.HasPrefix(l, "arg ") || strings.HasPrefix(l, "argw ") || strings.HasPrefix(l, "huse ")) {
+                append(mut lent, strings.Replace(l, " view ", " - ", 1)) // views: the call itself was judged
+            }
+        }
+        for l in lent {
+            append(mut c.vlines, clone(l))
+        }
+    }
+    c.vclose()
+    for a in call.Args {
+        if a.X is syntax.ECall(inner) {
+            c.vclosureCall(inner.Fun, call.Pos) // lent again: changed again
+            for x in inner.Args {
+                c.vclosureCall(x.X, call.Pos)
             }
         }
     }

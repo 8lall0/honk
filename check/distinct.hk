@@ -13,8 +13,24 @@ import "syntax"
 // places of one variable. A first pass reading the arguments where they
 // are, so most calls copy nothing.
 func (c Checker) distinctCandidates(call syntax.CallExpr) bool {
-    let ci, _ = c.info.Calls.get(call.Id)
     let mut roots []i64
+    return c.distinctRoots(call, mut roots)
+}
+
+// distinctRoots adds the roots of call's borrowed arguments (of p.All's
+// calls: all of theirs) to roots, and reports whether one was there.
+func (c Checker) distinctRoots(call syntax.CallExpr, roots mut []i64) bool {
+    let ci, _ = c.info.Calls.get(call.Id)
+    if ci.Kind == CallPoolAll {
+        for a in call.Args {
+            if a.X is syntax.ECall(inner) {
+                if c.distinctRoots(inner, mut roots) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
         if ci.Recv.Mode != syntax.ModeOwn {
             let r = c.distinctRoot(call.Fun)
@@ -107,26 +123,39 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
     if !c.distinctCandidates(call) {
         return // fewer than two borrowed places of one variable: nothing to tell apart
     }
-    let ci, _ = c.info.Calls.get(call.Id)
     let mut xs []&syntax.Expr // borrowed from the call: no copies
     let mut modes []i64
-    if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
-        let rf = recvFun(call.Fun)
-        if rf is syntax.ESelector(sel) {
-            append(mut xs, sel.X)
-            append(mut modes, ci.Recv.Mode)
+    let mut calls []&syntax.CallExpr // p.All's calls: their arguments together
+    let ck, _ = c.info.Calls.get(call.Id)
+    if ck.Kind == CallPoolAll {
+        for a in call.Args {
+            if a.X is syntax.ECall(inner) {
+                append(mut calls, inner)
+            }
         }
+    } else {
+        append(mut calls, call)
     }
-    for i in 0..len(call.Args) {
-        if isTypeArg(call.Args[i].X) {
-            continue
+    for cl in calls {
+        let ci, _ = c.info.Calls.get(cl.Id)
+        if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
+            let rf = recvFun(cl.Fun)
+            if rf is syntax.ESelector(sel) {
+                append(mut xs, sel.X)
+                append(mut modes, ci.Recv.Mode)
+            }
         }
-        let mut mode = call.Args[i].Mode
-        if i < len(ci.Params) {
-            mode = ci.Params[i].Mode
+        for i in 0..len(cl.Args) {
+            if isTypeArg(cl.Args[i].X) {
+                continue
+            }
+            let mut mode = cl.Args[i].Mode
+            if i < len(ci.Params) {
+                mode = ci.Params[i].Mode
+            }
+            append(mut xs, cl.Args[i].X)
+            append(mut modes, mode)
         }
-        append(mut xs, call.Args[i].X)
-        append(mut modes, mode)
     }
     for x in xs {
         if !c.pureExpr(x) {

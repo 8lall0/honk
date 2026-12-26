@@ -300,6 +300,14 @@ The whole-program composition (each call running its callee) is argued in proof/
   to checked Honk (implementation.md "Runtime IR"). A string capacity
   builtin would let strings.Repeat move at the IR's speed (and help
   Builder, Join and padding): not decided.
+- p.All: calls of interface methods, built-ins and C functions must be
+  wrapped in a function, and a call's result cannot borrow. A tiny call costs
+  about 1.5 us of the pool (fib(25) in 250,000 p.Alls: 0.4 s, Go's
+  goroutines and WaitGroup 0.03): split work into pieces of 50 us or more. A
+  program that ends while one of the calls is in native code (a blocking
+  read) waits for it.
+- No test looks at the time a leftover preemption mark costs (honk_unmark):
+  it was measured by hand.
 - scripts/chansweep.py compares the runtime with a model of the channels
   on programs that always end: blocked goroutines at the program's end,
   panics, timers and sockets are left to the examples (stop_drops,

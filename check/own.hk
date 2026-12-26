@@ -1212,6 +1212,10 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         return
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
+    if ci.Kind == CallPoolAll {
+        c.ocallAll(p, call, mut st)
+        return
+    }
     let mut borrows []BRec
     let mut temps []i64
     let mut held Held
@@ -1324,13 +1328,8 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     // what the call borrows must survive its later arguments: a nested
     // call there that changes or moves it (f(xs[0], g(mut xs))) would
     // leave the borrow dangling
-    for k in 0..len(temps) {
-        let s, _ = st.st.get(temps[k])
-        let dangles = borrows[k].ptr || !stablePath(borrows[k].path) || c.movedOut(borrows[k].root, borrows[k].path, st)
-        if s != sOwned && dangles && len(c.errs) == errs0 {
-            let at, _ = st.at.get(temps[k])
-            c.errorf(at, fmt.Sprintf("%v: %v is borrowed for the call by an earlier argument, and this argument changes it; compute it first (let v = ...)", name, borrows[k].desc))
-        }
+    if len(c.errs) == errs0 {
+        c.odangling(borrows, temps, st, name)
     }
     c.odropTemps(temps, mut st)
     c.oheldEnd(held, mut st)
@@ -1345,6 +1344,50 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         c.ocloFlows(call.Args[i].X, mut st)
     }
     truncate(mut c.callReads, len(c.callReads) - 1)
+    c.callBorrows = borrows
+}
+
+// odangling reports a place borrowed by a call's earlier argument that a
+// later one changed (temps[k] is borrows[k]'s lock).
+func (c mut Checker) odangling(borrows []BRec, temps []i64, st OState, name string) {
+    let errs0 = len(c.errs)
+    for k in 0..len(temps) {
+        let s, _ = st.st.get(temps[k])
+        let dangles = borrows[k].ptr || !stablePath(borrows[k].path) || c.movedOut(borrows[k].root, borrows[k].path, st)
+        if s != sOwned && dangles && len(c.errs) == errs0 {
+            let at, _ = st.at.get(temps[k])
+            c.errorf(at, fmt.Sprintf("%v: %v is borrowed for the call by an earlier argument, and this argument changes it; compute it first (let v = ...)", name, borrows[k].desc))
+        }
+    }
+}
+
+// ocallAll walks p.All(f(args), g(args)...): each call as any other, then
+// what it borrowed is lent for all of them, as one call's arguments: the
+// calls run at once, so what one changes no other may touch.
+func (c mut Checker) ocallAll(p load.Program, call syntax.CallExpr, st mut OState) {
+    let name = closureName(call.Fun)
+    let mut lent []BRec
+    let mut temps []i64
+    if call.Fun is syntax.ESelector(sel) {
+        c.oread(p, sel.X, mut st)
+    }
+    c.distinctPlan(call)
+    let errs0 = len(c.errs)
+    for a in call.Args {
+        c.oread(p, a.X, mut st)
+        let mine = take(mut c.callBorrows)
+        let prior = clone(lent)
+        for b in mine {
+            let mut others = clone(prior) // its own arguments were checked with it
+            c.oborrowArg(clone(b), exprPos(a.X), mut others, name)
+            append(mut lent, clone(b))
+        }
+        c.otempLocks(lent, mut temps, mut st)
+    }
+    if len(c.errs) == errs0 {
+        c.odangling(lent, temps, st, name)
+    }
+    c.odropTemps(temps, mut st)
 }
 
 // oarg walks argument x of mode for parameter idx (-1: the receiver) of
