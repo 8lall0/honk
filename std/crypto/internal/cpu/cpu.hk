@@ -9,11 +9,11 @@ module cpu
 import "os"
 
 func generic() bool {
-    return os.Getenv("HONK_CRYPTO") == "generic"
+    return os.GOARCH() == "wasm64" || os.Getenv("HONK_CRYPTO") == "generic"
 }
 
 // Asm reports whether to use asm that needs no particular instruction
-// (bignum loops): always, unless HONK_CRYPTO=generic.
+// (bignum loops): always, unless HONK_CRYPTO=generic or on WebAssembly.
 func Asm() bool {
     return !generic()
 }

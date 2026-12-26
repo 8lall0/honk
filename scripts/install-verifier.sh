@@ -78,6 +78,8 @@ CXXF="$PM -O3 -std=c++20 -DNDEBUG -DLEAN_MULTI_THREAD -DLEAN_EXPORTING -DLEAN_BU
 } > "$B/jobs"
 # shellcheck disable=SC2016
 xargs -P "$J" -L 1 sh -c 'o=$1; shift; "$@" -o "'"$B"'/o/$o" || { echo "install-verifier: $* failed" >&2; exit 255; }' sh < "$B/jobs"
-"$CXX" -o "$OUT.tmp" "$B"/o/*.o -lpthread -ldl -lrt -lm
+# (LDFLAGS=-static for a release: no library versions to match)
+# shellcheck disable=SC2086
+"$CXX" ${LDFLAGS:-} -o "$OUT.tmp" "$B"/o/*.o -lpthread -ldl -lrt -lm
 mv "$OUT.tmp" "$OUT"
 echo "install-verifier: $OUT"

@@ -252,6 +252,11 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     if entrySym >= 0 {
         let _entry = g.fnNameById(g.c.syms[entrySym].Func)
     }
+    // the platform's functions, compiled even if it is in std (-os wasm):
+    // the runtime calls them
+    for name, id in clone(g.platformIds) {
+        g.platformFns.set(clone(name), g.fnNameById(id))
+    }
     if trace {
         g.tracePrint = g.traceFunc(p, "Print")
         g.traceOverflow = g.traceFunc(p, "Overflow")
@@ -297,9 +302,6 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         append(mut out, sp("@honk_zero = internal global [%d x i8] zeroinitializer, align 16\n@honk_zero_n = internal global i64 %d\n", str(g.zeroSize), str(g.zeroSize)))
     }
     append(mut out, "\n")
-    for name, id in clone(g.platformIds) {
-        g.platformFns.set(clone(name), g.fnNameById(id))
-    }
     let rt = g.runtime()
     append(mut out, rt)
     let names = g.externs.keys()
@@ -314,6 +316,16 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     append(mut out, funcs)
     if goos != "linux" || !debug {
         append(mut out, g.usedGlobal([]string{})) // (else with gdb's script, dbgScript)
+    }
+    if g.arch == "wasm64" {
+        for name in g.externs.keys() {
+            if !strings.HasPrefix(name, "js_") { // honk.js's (std/internal/wasm)
+                g.errorf(syntax.Pos{}, name + " is a C function, which -os wasm does not have")
+            }
+        }
+    }
+    if g.arch == "wasm64" && g.usesGo {
+        g.errorf(syntax.Pos{}, "goroutines and threads do not work with -os wasm: call the functions directly")
     }
     if goos == "none" {
         // freestanding: _start (the board's link.ld places .text.boot first)
@@ -438,6 +450,9 @@ func (g mut Gen) platformSetup(p load.Program) {
 // stack at the linker's __stack_top, the FP/SIMD unit on, .bss
 // (__bss_start..__bss_end) zeroed, then honk_start.
 func startAsm(arch string) string {
+    if arch == "wasm64" {
+        return "" // honk.js calls honk_start
+    }
     if arch != "arm64" {
         return "; -os none: no _start for " + arch + " yet\n"
     }
@@ -633,7 +648,7 @@ func (g Gen) platformMsg(fd i64, pos syntax.Pos, subject string, what string) (s
     if len(chain) > 0 {
         via = sp(" (through %s)", strings.Join(chain, " → "))
     }
-    let msg = sp("%s: %s needs %s, which -os none does not have%s", g.c.posText(at), subject, what, via)
+    let msg = sp("%s: %s needs %s, which %s does not have%s", g.c.posText(at), subject, what, g.osFlag(), via)
     return g.c.posText(at) + "|" + what, msg, len(chain)
 }
 

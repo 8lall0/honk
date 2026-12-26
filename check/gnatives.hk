@@ -43,13 +43,21 @@ func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig i64) str
         if need != "" {
             // a panic if ever called; an error if called directly (checkHosted)
             append(mut g.hostedFns, hostedFn{ fd: fd.Id, pos: fd.Pos, what: clone(need) })
-            let msg = g.strConst(sp("%s needs %s, which -os none does not have", g.displayName(fd.Id), need))
+            let msg = g.strConst(sp("%s needs %s, which %s does not have", g.displayName(fd.Id), need, g.osFlag()))
             let at = g.strConst(g.c.posText(fd.Pos))
             return sp("define private %s %s(%s) {\nentry:\n  call void @honk_panic(%%str %s, %%str %s)\n  unreachable\n}\n\n", rt, name, strings.Join(params, ", "), msg, at)
         }
     }
     let body = g.nativeBody(key)
     return sp("define private %s %s(%s) {\nentry:%s%s\n}\n\n", rt, name, strings.Join(params, ", "), loads, body)
+}
+
+// osFlag is the -os a program without an operating system was built with.
+func (g Gen) osFlag() string {
+    if g.arch == "wasm64" {
+        return "-os wasm"
+    }
+    return "-os none"
 }
 
 // hostedNeed is what native key needs that a freestanding program (-os
@@ -85,7 +93,7 @@ func (g Gen) hostedNeed(key string) string {
     if strings.HasPrefix(key, "std/testing.fuzz_") {
         return "libFuzzer"
     }
-    if key == "std/crypto/rand.fill" && !g.platformFns.has("random") {
+    if key == "std/crypto/rand.fill" && !g.platformIds.has("random") {
         return "randomness (the platform module has no func random(buf mut []u8) bool)"
     }
     return ""
@@ -396,7 +404,20 @@ func (g mut Gen) runtime() string {
         append(mut sb, irDefine(osRuntimeTemplate(), "@honk_cstr(")) // C strings for C functions (FFI)
         append(mut sb, freestandingChanIR(g.vectorKinds.has("irq") || g.vectorKinds.has("fiq")))
         append(mut sb, irDefine(schedIR(), "@honk_panic_err(")) // a panicked goroutine's error result
-        append(mut sb, g.ctxIR())                               // the context switch (module asm; honk_go's)
+        if g.arch == "wasm64" {
+            // no interrupts, and no goroutines yet (generate refuses them)
+            append(mut sb, "define private void @honk_ctx_switch(ptr %from, ptr %to) {\n  unreachable\n}\n\ndefine private ptr @honk_ctx_init(ptr %top, ptr %g) {\n  unreachable\n}\n")
+            let mut kept []string
+            for l in strings.Split(sb, "\n") {
+                if strings.Contains(l, "%f = call i64 asm sideeffect") {
+                    append(mut kept, "  %f = add i64 0, 0")
+                } else if !strings.Contains(l, " asm sideeffect ") {
+                    append(mut kept, l)
+                }
+            }
+            return dedupeDecls(strings.Join(kept, "\n"))
+        }
+        append(mut sb, g.ctxIR()) // the context switch (module asm; honk_go's)
         return dedupeDecls(sb)
     }
     append(mut sb, g.osRuntime())

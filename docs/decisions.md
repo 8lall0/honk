@@ -693,6 +693,22 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## WebAssembly
+
+**WebAssembly** (2026-12-26, user's call: 64-bit first, goroutines later,
+everything in the page, no server): `-os wasm` is `-os none` on `wasm64`,
+with a board that comes with std (std/internal/wasm): its memory, output,
+clock and random bytes are imports that `honk.js`, written beside the
+program, gives it in a page or Node. 64-bit because lengths and addresses
+are i64 everywhere in Honk; Safari lacks it for now. The stack is at the
+bottom of memory (`--stack-first`): an overflow leaves the memory and traps,
+it never writes over data. What a page does not have (files, sockets,
+processes, threads, goroutines, C functions) is refused at build time.
+int128.c holds the 128-bit arithmetic LLVM calls, normally compiler-rt's.
+The `_wasm64.hk` files of crypto and regexp point at the portable code.
+`honk run` starts Node. scripts/bare.py with HONK_OS=wasm runs every
+example: 156 as on Linux (stdout, stderr, exit code), the others refused.
+
 ## std/reflect
 
 **std/reflect** (2026-11-30, Phase 3 of the simplification plan, user's

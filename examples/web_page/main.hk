@@ -1,0 +1,130 @@
+// The program behind page/index.html, built with -os wasm: the page gives
+// it a job on stdin and reads the answer from stdout.
+//
+//   words              then a text: its most used words
+//   mandelbrot         then x y step width height: the picture's pixels, RGBA
+//
+// Without a job (the tests) it shows both, the picture as text.
+module main
+
+import "fmt"
+import "io"
+import "math"
+import "os"
+import "slices"
+import "strconv"
+import "strings"
+
+let limit = 400
+
+// escape is how many steps the point takes to leave the circle of radius
+// 16, smoothed (a whole number gives bands of color); limit if it stays.
+func escape(cx f64, cy f64) f64 {
+    let mut x = 0.0
+    let mut y = 0.0
+    for n in 0..limit {
+        let x2 = x * x
+        let y2 = y * y
+        if x2 + y2 > 256.0 {
+            return f64(n) + 1.0 - math.Log2(math.Log2(x2 + y2) / 2.0)
+        }
+        y = 2.0 * x * y + cy
+        x = x2 - y2 + cx
+    }
+    return f64(limit)
+}
+
+func shade(t f64, phase f64) u8 {
+    return u8(127.5 + 127.5 * math.Cos(6.28318 * (t + phase)))
+}
+
+// picture is width x height pixels, (x, y) in the upper left corner.
+func picture(x f64, y f64, step f64, width i64, height i64) []u8 {
+    let mut px = make([]u8, width * height * 4)
+    for row in 0..height {
+        for col in 0..width {
+            let at = (row * width + col) * 4
+            let n = escape(x + f64(col) * step, y + f64(row) * step)
+            if n < f64(limit) {
+                let t = math.Sqrt(n) * 0.16
+                px[at] = shade(t, 0.55)
+                px[at + 1] = shade(t, 0.65)
+                px[at + 2] = shade(t, 0.8)
+            }
+            px[at + 3] = 255
+        }
+    }
+    return px
+}
+
+struct Word {
+    text  string
+    count i64
+}
+
+func topWords(text string, n i64) []Word {
+    let mut counts map[string]i64
+    for w in strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+        return !(r == '\'' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r > '~')
+    }) {
+        let c, _ = counts.get(w)
+        counts.set(w, c + 1)
+    }
+    let mut words []Word
+    for w, c in counts {
+        append(mut words, Word{ text: str(w), count: c })
+    }
+    slices.SortStableFunc(mut words, func(a Word, b Word) i64 {
+        return b.count - a.count
+    })
+    if len(words) > n {
+        truncate(mut words, n)
+    }
+    return words
+}
+
+func job(input string) error {
+    let kind, rest, _ = strings.Cut(input, "\n")
+    if kind == "words" {
+        for w in topWords(rest, 8) {
+            fmt.Println(w.count, w.text)
+        }
+        return error.No
+    }
+    let args = strings.Fields(rest)
+    if kind != "mandelbrot" || len(args) != 5 {
+        return error("a job is words or mandelbrot")
+    }
+    let x, ?err = strconv.ParseFloat(args[0])
+    let y, ?err = strconv.ParseFloat(args[1])
+    let step, ?err = strconv.ParseFloat(args[2])
+    let width, ?err = strconv.Atoi(args[3])
+    let height, ?err = strconv.Atoi(args[4])
+    let mut out = os.Stdout()
+    let _, err = out.Write(picture(x, y, step, width, height))
+    return err
+}
+
+func main() error {
+    let mut stdin = os.Stdin()
+    let data, ?err = io.ReadAll(mut stdin)
+    let input, ?err = string(data)
+    if input != "" {
+        return job(input)
+    }
+    for w in topWords("The dog saw the other dog, and the other dog ran.", 3) {
+        fmt.Println(w.count, w.text)
+    }
+    for row in 0..11 {
+        let mut line = ""
+        for col in 0..44 {
+            if escape(-2.1 + f64(col) * 0.065, -1.2 + f64(row) * 0.24) < f64(limit) {
+                append(mut line, ".")
+            } else {
+                append(mut line, "#")
+            }
+        }
+        fmt.Println(line)
+    }
+    return error.No
+}

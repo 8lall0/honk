@@ -93,8 +93,8 @@ func (c mut Checker) nativeDecl(fd syntax.FuncDecl, m i64) {
         c.errorf(fd.Pos, fmt.Sprintf("%v has no body: only trusted modules can declare native functions", funcName(fd)))
     } else if fd.HasRecv {
         c.errorf(fd.Pos, fmt.Sprintf("method %v needs a body: only plain functions can be native", funcName(fd)))
-    } else if !c.natives.has(key) && !isStdPath(c.modPaths[m]) {
-        c.externDecl(fd) // a C function
+    } else if !c.natives.has(key) && (!isStdPath(c.modPaths[m]) || c.modPaths[m] == "std/internal/wasm") {
+        c.externDecl(fd) // a C function (std/internal/wasm: one of honk.js)
     } else if !c.natives.has(key) && !strings.HasPrefix(key, "std/simd.v_") {
         c.errorf(fd.Pos, fmt.Sprintf("%v has no body and this interpreter has no native implementation of %v", funcName(fd), key))
     }

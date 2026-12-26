@@ -47,7 +47,7 @@ func FormatDiag(fileNames []string, d syntax.Diag) string {
 }
 
 func isArch(a string) bool {
-    return a == "amd64" || a == "arm64"
+    return a == "amd64" || a == "arm64" || a == "wasm64"
 }
 
 struct loader {
@@ -220,7 +220,7 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
         return l.failed()
     }
     if !isArch(arch) {
-        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64 or arm64)", strconv.Quote(arch)))
+        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64, arm64 or wasm64)", strconv.Quote(arch)))
         return l.failed()
     }
     l.root = root
@@ -254,7 +254,11 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
     // float text (str(x), %v) is std/internal/fp's, compiled when used
     l.load("std/internal/fp", "std/internal/fp", syntax.Pos{ File: mainFile })
     // a freestanding program's board: trusted (it reaches the hardware)
-    let platform, platDir, _arch = PlatformOf(abs)
+    let mut platform, platDir, _arch = PlatformOf(abs)
+    if platform == "" && arch == "wasm64" {
+        platform = "std/internal/wasm" // -os wasm: no board to name
+        platDir = platform
+    }
     if platform != "" {
         l.trusted.set(platform, true)
         l.load(platform, platDir, syntax.Pos{ File: mainFile })

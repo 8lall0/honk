@@ -6,6 +6,7 @@ import "check"
 import "crypto/sha256"
 import "os/exec"
 import "flag"
+import "embed"
 import "fmt"
 import "io"
 import "load"
@@ -21,7 +22,7 @@ import "thread"
 import "time"
 
 // Version is this release of honk.
-let Version = "0.1.0"
+let Version = "0.2.0"
 
 func main() {
     let args = os.Args()
@@ -222,6 +223,24 @@ func targetOS() string {
 // with argv[0] = argv0.
 func programCommand(exe string, args []string, argv0 string) exec.Cmd {
     let wrapper = os.Getenv("HONK_EXEC")
+    if wrapper == "" && targetOS() == "wasm" {
+        // a WebAssembly program: Node runs it, with this compiler's honk.js
+        // (the cache is shared with others: named by its contents)
+        let text = []u8(embed.File("std/internal/wasm/honk.js"))
+        let sum = sha256.Sum256(text)
+        let js = path.Join(path.Dir(exe), fmt.Sprintf("honk-%x.js", sum[:8]))
+        let _, missing = os.Stat(js)
+        if missing != error.No {
+            let tmp = js + "." + str(os.Getpid())
+            let err = os.WriteFile(tmp, text)
+            if err == error.No {
+                let _ = os.Rename(tmp, js)
+            }
+        }
+        let mut cmd = exec.Command("node", "--stack-size=7000", js, exe)
+        cmd.Env = os.Environ()
+        return cmd
+    }
     if wrapper == "" {
         let mut cmd = exec.Command(exe, args...)
         cmd.Args[0] = argv0
@@ -241,7 +260,7 @@ func programCommand(exe string, args []string, argv0 string) exec.Cmd {
 // checkCmd is honk check: errors on stderr, exit 1 if there are any.
 func checkCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("check")
-    fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64 or wasm64")
     fs.Bool("verify", false, "judge each function's ownership again with the checker written in Lean (honkverify)")
     fs.String("verify-ir", "", "write the ownership IR -verify judges to this file")
     fs.String("func", "", "print the ownership IR of the functions of this name (Name, Type.Name or a suffix after a dot)")
@@ -390,9 +409,9 @@ func printFuncs(text string, name string, ll bool) i64 {
 // with clang and returns the exit code.
 func build(args []string) i64 {
     let mut fs = flag.NewFlagSet("build")
-    fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64 or wasm64")
     fs.String("o", "", "the executable to write (default: the directory's name)")
-    fs.String("os", targetOS(), "target operating system: windows, linux or darwin")
+    fs.String("os", targetOS(), "target operating system: windows, linux, darwin or wasm (a page or Node)")
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
     fs.String("func", "", "with -emit-llvm: print the LLVM IR of the functions of this name to stdout (Name, Type.Name or a suffix after a dot)")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
@@ -422,8 +441,12 @@ func build(args []string) i64 {
         goos = "none"
         arch = platArch
     }
+    if goos == "wasm" { // no operating system: std/internal/wasm is its platform
+        goos = "none"
+        arch = "wasm64"
+    }
     if goos != "windows" && goos != "linux" && goos != "darwin" && goos != "none" {
-        eprintln(fmt.Sprintf("honk build: unsupported -os %v (windows, linux, darwin, or none with a platform line in honk.mod)", goos))
+        eprintln(fmt.Sprintf("honk build: unsupported -os %v (windows, linux, darwin, wasm, or none with a platform line in honk.mod)", goos))
         return usageError("build")
     }
     let emit = fs.GetBool("emit-llvm")
@@ -434,6 +457,8 @@ func build(args []string) i64 {
             append(mut out, ".ll")
         } else if goos == "windows" {
             append(mut out, ".exe")
+        } else if arch == "wasm64" {
+            append(mut out, ".wasm")
         }
     }
     // nothing changed since the last build of the same arguments: done
@@ -485,6 +510,9 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if cc == "" {
         cc = defaultClang()
     }
+    if arch == "wasm64" {
+        return clangWasm(ir, out, cc, opt)
+    }
     if arch != "arm64" {
         eprintln("honk build: -os none supports arm64 for now")
         return 2
@@ -516,6 +544,49 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     cmd.Stdout = os.Stdout()
     cmd.Stderr = os.Stderr()
     let err = cmd.Run()
+    let _ = os.Remove(llPath)
+    if err != error.No {
+        eprintErr(error(fmt.Sprintf("honk build: %v: %v", cc, err)))
+        return 1
+    }
+    return 0
+}
+
+// clangWasm compiles ir to the WebAssembly module out (64-bit) and writes
+// honk.js, which runs it in a page or Node, beside it. The stack is at the
+// bottom of the memory: an overflow goes below address 0, which traps.
+func clangWasm(ir string, out string, cc string, opt string) i64 {
+    let llPath = out + ".honk.ll"
+    let mut werr = os.WriteFile(llPath, []u8(ir))
+    if werr == error.No {
+        // renamed into place: another build may be writing it, a run reading it
+        let js = path.Join(path.Dir(out), "honk.js")
+        let tmp = js + "." + str(os.Getpid())
+        werr = os.WriteFile(tmp, []u8(embed.File("std/internal/wasm/honk.js")))
+        if werr == error.No {
+            werr = os.Rename(tmp, js)
+        }
+    }
+    let wide = out + ".honk.c" // 128-bit arithmetic
+    if werr == error.No {
+        werr = os.WriteFile(wide, []u8(embed.File("std/internal/wasm/int128.c")))
+    }
+    if werr != error.No {
+        eprintErr(werr)
+        return 1
+    }
+    let mut args = []string{"--target=wasm64-unknown-unknown", "-ffreestanding", "-nostdlib", "-fuse-ld=lld", opt, "-Wno-override-module", "-mbulk-memory",
+        "-msimd128", llPath, wide, "-o", out, "-Wl,--no-entry", "-Wl,--export=honk_start", "-Wl,--allow-undefined", "-Wl,--stack-first",
+        "-Wl,-z,stack-size=8388608", "-Wl,--gc-sections", "-Wl,--strip-debug"}
+    if opt == "-O2" {
+        append(mut args, "-mllvm")
+        append(mut args, unswitch)
+    }
+    let mut cmd = exec.Command(cc, args...)
+    cmd.Stdout = os.Stdout()
+    cmd.Stderr = os.Stderr()
+    let err = cmd.Run()
+    let _ = os.Remove(wide)
     let _ = os.Remove(llPath)
     if err != error.No {
         eprintErr(error(fmt.Sprintf("honk build: %v: %v", cc, err)))
@@ -986,7 +1057,7 @@ func keepUnit(obj string, dst string, out string) {
 // returns the program's exit code.
 func run(args []string) i64 {
     let mut fs = flag.NewFlagSet("run")
-    fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64 or wasm64")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (no line tables: a smaller executable, a faster build)")
     fs.Int("units", 0, "1: compile one module (no parallel units: slower to build, sometimes faster to run)")
@@ -1012,6 +1083,10 @@ func run(args []string) i64 {
     if platArch != "" {
         goos = "none"
         arch = platArch
+    }
+    if goos == "wasm" {
+        goos = "none"
+        arch = "wasm64"
     }
     let prof, perr = profileEnv(fs.GetString("cpuprofile"), goos, fs.GetBool("notrace"))
     if perr != "" {
@@ -1046,7 +1121,7 @@ func run(args []string) i64 {
         }
         exe = keepExe(stamp, exe, goos, prog)
     }
-    if goos == "none" && os.Getenv("HONK_EXEC") == "" {
+    if goos == "none" && arch != "wasm64" && os.Getenv("HONK_EXEC") == "" {
         removeTemp(exe)
         eprintln("honk run: a freestanding image runs on its board or an emulator: set HONK_EXEC (for the QEMU virt board: scripts/qemu-virt.sh)")
         return 2
@@ -1229,7 +1304,7 @@ func initCmd(args []string) i64 {
 // editors (see check/symbols.hk); type errors do not stop it.
 func symbolsCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("symbols")
-    fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64 or wasm64")
     let pe = parseFlags("symbols", mut fs, args)
     if pe >= 0 {
         return pe

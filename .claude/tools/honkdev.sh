@@ -11,7 +11,8 @@
 #                      (when ./honk is broken or after a revert)
 #   quick FILTER...    lint + the tests whose name contains a FILTER (a
 #                      substring, no regex: one run per FILTER)
-#   full               lint + every test + bootstrap/seed + bare.py (if qemu)
+#   full               lint + every test + bootstrap/seed + bare.py (if qemu),
+#                      and on WebAssembly (if node)
 #   seed               regenerate seed/ and check that it builds HEAD again
 #
 # Output: one summary line per step; the logs are in $HONKDEV_LOG
@@ -58,6 +59,12 @@ bare() {
     return "${PIPESTATUS[0]}"
 }
 
+wasm() {
+    if ! command -v node >/dev/null; then echo "skipped: no node"; return 0; fi
+    HONK_OS=wasm python3 scripts/bare.py ./honk | grep -v '^  new'
+    return "${PIPESTATUS[0]}"
+}
+
 case "${1:-}" in
 lint) lint ;;
 rebuild) lint; step rebuild self_build ;;
@@ -74,8 +81,10 @@ full)
     # side by side: a step that fails ends only its own subshell
     (step bootstrap ./honk run tests -run nothing -bootstrap -seed) & boot=$!
     (step bare bare) & emu=$!
+    (step wasm wasm) & web=$!
     wait $boot; b=$?
-    wait $emu && [ $b = 0 ] ;;
+    wait $emu; e=$?
+    wait $web && [ $b = 0 ] && [ $e = 0 ] ;;
 seed)
     step update-seed ./honk run tests -update-seed
     step bootstrap ./honk run tests -run nothing -bootstrap -seed ;;

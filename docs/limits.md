@@ -12,6 +12,10 @@ Go's nil slices/maps encode as null, Honk's empty ones as []/{} (no nil in the l
 
 As needs a clonable T (no interface targets); a value whose type misses Error() reports the constraint twice (the call, then From's body).
 
+## WebAssembly (-os wasm)
+
+64-bit memory only (no Safari); no goroutines, threads, pools, files, network or processes, no C functions (each refused at build time); a page passes text on stdin and reads stdout, it cannot call a Honk function; time.Sleep blocks its thread: run it in a worker; crypto uses the portable code, not checked for constant time on WebAssembly; memory freed is reused but never given back to the page, and a size class is up to twice the size asked; no stack traces, no -g; Node 24 or newer for honk run; the 8 MB stack is fixed, and an engine's own stack may end first (both stop the program with "stack overflow").
+
 ## Freestanding (-os none)
 
 arm64 only; no OS threads (thread.Spawn, time.AfterFunc refused); goroutines: fixed 256 KB stacks, main's stack unchecked, leaf functions not stack-checked (a leaf frame over 16 KB could pass the bound), pools' sizes ignored (Size() 1), preemption only with a board timer interrupt, a real deadlock hangs (waits for an interrupt) when the board has an irq handler, std/interrupt events are u64 only and Raise drops them when the buffer is full; errors from platformSetup have no position; panics have no stack traces; no .data copy from flash (images run from RAM); _start stays the compiler's (a board cannot write its own reset code: no top-level asm); exception handlers only for the current EL (lower ELs' slots panic), not nested; export funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first through a method table and only later directly may be judged before the direct reference is seen (then it panics instead of an error); os.Executable/Getpid/Hostname refused rather than given a value; the QEMU board has no randomness (no virtio-rng driver).

@@ -5,13 +5,16 @@ exit code compared with expected.out. Programs that need hosted services
 (files, goroutines, the network...) fail to build: they are listed apart.
 Exit status 1 when a program that builds gives a different result, or (a
 run without a filter) when a program of scripts/bare-ok.txt does not run
-identically any more; programs that newly do are listed, to add there."""
+identically any more; programs that newly do are listed, to add there.
+
+HONK_OS=wasm bare.py ...: the same in Node, with -os wasm (scripts/wasm-ok.txt)."""
 import os, subprocess, sys, concurrent.futures as cf
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 honk = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(root, "honk")
 filt = sys.argv[2] if len(sys.argv) > 2 else ""
-env = dict(os.environ, HONK_PLATFORM=os.path.join(root, "examples/bare_virt/board"),
+wasm = os.environ.get("HONK_OS") == "wasm"
+env = dict(os.environ, HONKROOT=root) if wasm else dict(os.environ, HONK_PLATFORM=os.path.join(root, "examples/bare_virt/board"),
            HONK_EXEC=os.path.join(root, "scripts/qemu-virt.sh"), HONKROOT=root)
 
 def expected(d):
@@ -28,7 +31,7 @@ def one(name):
         if os.path.exists(os.path.join(d, skip)):
             return name, "skip", skip
     try:
-        r = subprocess.run([honk, "run", d], env=env, capture_output=True, timeout=120, cwd=d)
+        r = subprocess.run([honk, "run", d], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, cwd=d)
     except subprocess.TimeoutExpired:
         return name, "timeout", ""
     out = r.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
@@ -37,11 +40,13 @@ def one(name):
         return name, "hosted", err.strip().splitlines()[0] if err.strip() else ""
     want, code, werr = expected(d)
     # one UART: the board writes stdout and stderr to the same place
-    if (out == want or out == want + werr) and r.returncode == code:
+    if wasm and out == want and err == werr and r.returncode == code:
+        return name, "ok", ""
+    if not wasm and (out == want or out == want + werr) and r.returncode == code:
         return name, "ok", ""
     # stderr written while stdout is (a goroutine's panic): the same lines,
     # interleaved on the one UART
-    if sorted(out.splitlines()) == sorted((want + werr).splitlines()) and r.returncode == code:
+    if not wasm and sorted(out.splitlines()) == sorted((want + werr).splitlines()) and r.returncode == code:
         return name, "ok", ""
     return name, "differ", f"exit {r.returncode} (want {code}); stderr: {err.strip()[:200]}"
 
@@ -58,13 +63,13 @@ for kind in ("ok", "differ", "timeout", "hosted", "skip"):
         for n, why in items:
             print(f"  {n}: {why}")
 bad = bool(res.get("differ") or res.get("timeout"))
-okfile = os.path.join(root, "scripts", "bare-ok.txt")
+okfile = os.path.join(root, "scripts", "wasm-ok.txt" if wasm else "bare-ok.txt")
 if not filt and os.path.exists(okfile):
     want = {l.strip() for l in open(okfile) if l.strip() and not l.startswith("#")}
     got = {n for n, _ in res.get("ok", [])}
     for n in sorted(want - got):
-        print(f"  regressed: {n} (in scripts/bare-ok.txt)")
+        print(f"  regressed: {n} (in {okfile})")
         bad = True
     for n in sorted(got - want):
-        print(f"  new: {n} runs on the board: add it to scripts/bare-ok.txt")
+        print(f"  new: {n} runs: add it to {okfile}")
 sys.exit(1 if bad else 0)

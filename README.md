@@ -8,6 +8,11 @@ itself. It ships with a Go-like standard library, from `strings` to
 `net/http` over HTTP/3. A Lean proof backs the ownership rules, and
 `honk check -verify` re-checks a whole program against that proof.
 
+> **This is an AI-assisted experiment.** Much of the compiler, the standard
+> library, the proofs and the documentation was written with an AI assistant
+> (Claude), directed by a person. It is young and has few users: try it, but
+> do not rely on it for anything important yet.
+
 ```go
 module main
 
@@ -73,11 +78,18 @@ main.hk:37:33: l borrows inv, which was changed at 36:9 (the change may have dro
 - **Low level when you need it.** Inline `asm` and C functions are
   allowed in modules marked trusted. Portable SIMD lives in `std/simd`.
   `-os none` builds freestanding programs (arm64, tested on QEMU).
+- **WebAssembly.** `honk build -os wasm` makes a program for a web page or
+  Node (64-bit: Chrome and Firefox, not Safari yet; no goroutines yet).
+  `examples/web_page` is a page to open.
 - **Batteries included.** A formatter, test runner, fuzzer (libFuzzer +
   ASan), benchmarks, CPU profiler, DWARF debug info, a language server and
   a module system with versioned dependencies.
 
 ## Getting started
+
+On Linux (x86-64), the [latest release](https://github.com/8lall0/honk/releases)
+has `honk` and `honkverify` ready to run: keep the two side by side; they need
+clang 15 or newer. To build Honk yourself instead:
 
 You need **clang 15 or newer**. On Windows Honk targets MinGW, so a
 Scoop/LLVM clang plus MinGW is enough. `seed/` holds the compiler as
@@ -216,6 +228,11 @@ formatting. See each editor's README to install it.
 
 ## Status
 
-Linux (x86-64, arm64) and Windows run the whole test suite. macOS builds
-in CI but is never run. Freestanding builds are arm64 only. Known gaps are
+Tests run locally, on Linux; Windows and arm64 through Wine and QEMU. macOS
+code is generated but never run. Freestanding builds are arm64 only. Known gaps are
 listed in `docs/limits.md`.
+
+## License
+
+MIT (`LICENSE`). Code and data from other projects, among them Go, Rust's regex
+and Lean, keep their own licenses: `THIRD_PARTY_NOTICES.md`.
