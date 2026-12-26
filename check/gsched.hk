@@ -26,7 +26,20 @@ func (g mut Gen) stopCheckResult(v string, rt string, results []i64) {
     let a = g.newTmp()
     let ne = g.newTmp()
     g.emit(sp("%s = load atomic i64, ptr @honk_attention monotonic, align 8", a))
-    if g.goos == "none" {
+    if g.arch == "wasm64" {
+        // nothing interrupts a page's code: each look counts, and one in
+        // some (honk_tick) reads the clock
+        let k = g.newTmp()
+        let k1 = g.newTmp()
+        let out = g.newTmp()
+        let any = g.newTmp()
+        g.emit(sp("%s = load i64, ptr @honk_ticks", k))
+        g.emit(sp("%s = sub i64 %s, 1", k1, k))
+        g.emit(sp("store i64 %s, ptr @honk_ticks", k1))
+        g.emit(sp("%s = icmp slt i64 %s, 0", out, k1))
+        g.emit(sp("%s = icmp ne i64 %s, 0", any, a))
+        g.emit(sp("%s = or i1 %s, %s", ne, out, any))
+    } else if g.goos == "none" {
         // and a preemption asked by an interrupt (gnatives' honk_irq_exit)
         let pr = g.newTmp()
         let both = g.newTmp()
@@ -311,11 +324,11 @@ func (g mut Gen) postHeld(h heldCall, slot string, prev string, pool string) str
 // handle for each side) that receives it.
 func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.CallExpr, pool string) (string, i64) {
     g.schedUsed = true
-    if g.goos == "none" && pool == "-1" {
+    if g.goos == "none" && pool == "-1" && g.arch != "wasm64" {
         // goroutines run on the one core; an OS thread there is not
         g.platformErrIn(g.fd, pos, "thread.Spawn", "threads")
     }
-    if !g.usesGo && pool != "-1" {
+    if !g.usesGo && (pool != "-1" || g.arch == "wasm64") {
         g.sawGo = true // a std function's go: generate again with stop checks
     }
     let mut ci, _ = g.c.info.Calls.getClone(call.Id)

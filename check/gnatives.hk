@@ -87,7 +87,7 @@ func (g Gen) hostedNeed(key string) string {
     if strings.HasPrefix(key, "std/crypto/x509.") {
         return "the system's certificate store"
     }
-    if key == "std/time.after_func" || key == "std/time.stop_timer" {
+    if (key == "std/time.after_func" || key == "std/time.stop_timer") && g.arch != "wasm64" {
         return "threads"
     }
     if strings.HasPrefix(key, "std/testing.fuzz_") {
@@ -210,6 +210,9 @@ func (g mut Gen) nativeBody(key string) string {
     if isFixed {
         if strings.HasPrefix(key, "std/routine.") || strings.HasPrefix(key, "std/thread.") || key == "std/time.after_func" || key == "std/time.stop_timer" {
             g.schedUsed = true
+            if g.arch == "wasm64" && !g.usesGo && strings.HasPrefix(key, "std/time.") {
+                g.sawGo = true // a timer's function runs as a goroutine there
+            }
         }
         return fixed
     }
@@ -404,9 +407,10 @@ func (g mut Gen) runtime() string {
         append(mut sb, irDefine(osRuntimeTemplate(), "@honk_cstr(")) // C strings for C functions (FFI)
         append(mut sb, freestandingChanIR(g.vectorKinds.has("irq") || g.vectorKinds.has("fiq")))
         append(mut sb, irDefine(schedIR(), "@honk_panic_err(")) // a panicked goroutine's error result
+        append(mut sb, irDefine(schedIR(), "@honk_check_threads("))
         if g.arch == "wasm64" {
-            // no interrupts, and no goroutines yet (generate refuses them)
-            append(mut sb, "define private void @honk_ctx_switch(ptr %from, ptr %to) {\n  unreachable\n}\n\ndefine private ptr @honk_ctx_init(ptr %top, ptr %g) {\n  unreachable\n}\n")
+            append(mut sb, wasmCtxIR()) // (no interrupts: the asm lines go)
+            append(mut sb, wasmTimersIR())
             let mut kept []string
             for l in strings.Split(sb, "\n") {
                 if strings.Contains(l, "%f = call i64 asm sideeffect") {
@@ -418,6 +422,8 @@ func (g mut Gen) runtime() string {
             return dedupeDecls(strings.Join(kept, "\n"))
         }
         append(mut sb, g.ctxIR()) // the context switch (module asm; honk_go's)
+        // time slices end by interrupts, and AfterFunc is refused
+        append(mut sb, "define private void @honk_tick() alwaysinline {\n  ret void\n}\n\ndefine private void @honk_timers_due(i64 %now, ptr %waitp) alwaysinline {\n  ret void\n}\n")
         return dedupeDecls(sb)
     }
     append(mut sb, g.osRuntime())
@@ -1719,6 +1725,109 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
     return sb
 }
 
+// wasmTimersIR is what stands for the board's timer interrupt on
+// WebAssembly (honk_tick: every 1000 looks, the interrupt's judgement of
+// the time slice), time.AfterFunc and thread.Spawn: goroutines too, but
+// outside the list main waits for when it returns.
+func wasmTimersIR() string {
+    let sched = schedIR()
+    let mut sb = `
+@honk_ticks = internal global i64 1000
+@honk_timers = internal global %slice zeroinitializer
+@honk_next_timer = internal global i64 0
+@.s.timer = private unnamed_addr constant [14 x i8] c"time.AfterFunc"
+
+define private void @honk_tick() {
+entry:
+  %n = load i64, ptr @honk_ticks
+  %left = icmp sge i64 %n, 0
+  br i1 %left, label %out, label %judge
+judge:
+  store i64 1000, ptr @honk_ticks
+  call void @honk_irq_enter()
+  call void @honk_irq_exit(i64 1)
+  br label %out
+out:
+  ret void
+}
+
+define private void @honk_spawn(ptr %fn, ptr %env, %str %name) {
+  call void @honk_go(ptr %fn, ptr %env, i64 0, %str %name)
+  %gs = load %slice, ptr @honk_gs
+  %buf = extractvalue %slice %gs, 0
+  %n = extractvalue %slice %gs, 1
+  %last = sub i64 %n, 1
+  %gp = getelementptr ptr, ptr %buf, i64 %last
+  %g = load ptr, ptr %gp
+  call void @honk_ptrs_remove(ptr @honk_gs, ptr %g)
+  store i64 %last, ptr @honk_live
+  %kp = getelementptr %gr, ptr %g, i32 0, i32 24
+  store i64 1, ptr %kp
+  ret void
+}
+
+define private void @honk_spawn_locked(ptr %fn, ptr %env, %str %name) {
+  call void @honk_spawn(ptr %fn, ptr %env, %str %name)
+  ret void
+}
+
+; the monitor's part: the next look for due ones is no later than now
+define private void @honk_monitor_on() {
+  store i64 0, ptr @honk_first_due
+  ret void
+}
+
+`
+    for f in []string{"@honk_after_func(", "@honk_stop_timer(", "@honk_timer_run(", "@honk_timers_due("} {
+        append(mut sb, strings.Replace(irDefine(sched, f), "  call void @honk_cond_signal(ptr @honk_mon)\n", "", 1))
+    }
+    return sb
+}
+
+// wasmCtxIR is the context switch on WebAssembly: honk.js's js_switch
+// suspends the engine's stack it is called on and starts or resumes the
+// other (JSPI), and sets the stack pointer to the other's block. A context
+// is where the goroutine's stack starts, for good (main's: null); its
+// first 8 bytes hold the goroutine, for honk_g_enter. One that ended is
+// thrown away: js_switch does not come back to it.
+func wasmCtxIR() string {
+    return `
+declare void @js_switch(ptr, ptr, ptr, i64)
+
+define private void @honk_ctx_switch(ptr %from, ptr %to) {
+entry:
+  %f = load ptr, ptr %from
+  %z = load ptr, ptr @honk_zombie
+  %cur = getelementptr %gr, ptr %z, i32 0, i32 7
+  %ended = icmp eq ptr %cur, %from
+  %e = zext i1 %ended to i64
+  %main = icmp eq ptr %to, null
+  br i1 %main, label %go, label %have
+have:
+  %g0 = load ptr, ptr %to
+  br label %go
+go:
+  %g = phi ptr [ null, %entry ], [ %g0, %have ]
+  call void @js_switch(ptr %f, ptr %to, ptr %g, i64 %e)
+  ret void
+}
+
+define private ptr @honk_ctx_init(ptr %top, ptr %g) {
+  %t = ptrtoint ptr %top to i64
+  %a = and i64 %t, -16
+  %si = sub i64 %a, 16
+  %sp = inttoptr i64 %si to ptr
+  store ptr %g, ptr %sp
+  ret ptr %sp
+}
+
+define void @honk_g_enter(ptr %g) {
+  call void @honk_g_start(ptr %g)
+  unreachable
+}
+`
+}
+
 func (g Gen) execRuntime() string {
     if g.goos == "windows" {
         return execCommonIR() + execWindowsIR()
@@ -2152,13 +2261,13 @@ func (g mut Gen) freestandingNative(key string) string {
         }
         "std/thread.new_pool" {
             // one core: every pool runs on it (the size is kept, not used)
-            return "\n  ret i64 0"
+            return "\n  call void @honk_check_threads(i64 %p0)\n  %r = call i64 @honk_pool_add(i64 %p0)\n  ret i64 %r"
         }
         "std/thread.pool_size" {
-            return "\n  ret i64 1"
+            return "\n  %pp = call ptr @honk_pool_at(i64 %p0)\n  %r = load i64, ptr %pp\n  ret i64 %r"
         }
         "std/thread.pool_resize" {
-            return "\n  ret void"
+            return "\n  call void @honk_check_threads(i64 %p1)\n  %pp = call ptr @honk_pool_at(i64 %p0)\n  store i64 %p1, ptr %pp\n  ret void"
         }
         "std/time.zone_offset" {
             return "\n  ret i64 0"
@@ -2190,9 +2299,9 @@ func freestandingChanIR(irqWakes bool) string {
         let end = at + 1 + strings.Index(sched[at + 1:], "\n")
         append(mut sb, clone(sched[at + 1:end + 1]))
     }
-    let names = []string{"deadlock", "sendclosed", "closeclosed", "closezero", "nothread"}
+    let names = []string{"deadlock", "sendclosed", "closeclosed", "closezero", "nothread", "threads"}
     let texts = []string{"all goroutines are asleep - deadlock!", "send on closed channel", "close of closed channel", "close of zero channel",
-        "cannot start a thread"}
+        "cannot start a thread", "thread: a pool needs between 1 and 4096 threads, not "}
     for i in 0..len(names) {
         append(mut sb, sp("@.sb.%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", names[i], str(len(texts[i])), llEscape(texts[i])))
         append(mut sb, sp("@.s.%s = private constant %%str { ptr @.sb.%s, i64 %d, i64 0 }\n", names[i], names[i], str(len(texts[i]))))
@@ -2271,6 +2380,8 @@ func freestandingSchedIR(irqWakes bool) string {
 @honk_gs = internal global %slice zeroinitializer ; them
 @honk_runq = internal global %slice zeroinitializer
 @honk_sleepers = internal global %slice zeroinitializer
+@honk_timer_next = internal global i64 0
+@honk_first_due = internal global i64 0 ; no sleeper's deadline is earlier
 @honk_zombie = internal global ptr null ; an ended goroutine whose stack is freed by the next to run
 @honk_stack_size = internal global i64 262144
 @honk_stack_lo = internal global ptr null ; the running goroutine's stack bound + 16 KB (functions check it; null: main, unchecked)
@@ -2415,6 +2526,7 @@ define private void @honk_sched_init() {
 ; go: a goroutine record (zeroed: runnable), its stack, its first context
 ; (honk_ctx_init: it starts in honk_g_start), at the end of the run queue
 define private void @honk_go(ptr %fn, ptr %env, i64 %pool, %str %name) {
+entry:
   %sz = ptrtoint ptr getelementptr (%gr, ptr null, i64 1) to i64
   %g = call ptr @honk_alloc(i64 %sz)
   %id = load i64, ptr @honk_next_id
@@ -2428,7 +2540,34 @@ define private void @honk_go(ptr %fn, ptr %env, i64 %pool, %str %name) {
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   store ptr %env, ptr %ep
   %ss = load i64, ptr @honk_stack_size
-  %stack = call ptr @honk_alloc(i64 %ss)
+  br label %find
+find:
+  ; (not zeroed: most of it is never touched)
+  %tries = phi i64 [ 0, %entry ], [ %tries1, %others ]
+  %stack = call ptr @honk_sys_realloc(ptr null, i64 %ss)
+  %none = icmp eq ptr %stack, null
+  br i1 %none, label %full, label %have
+full:
+  ; no memory: the goroutines ready to run go first (one that ends gives
+  ; its stack back), unless this is inside the scheduler
+  %tries1 = add i64 %tries, 1
+  %md = load i64, ptr @honk_mask_depth
+  %inside = icmp ne i64 %md, 0
+  %rq = load %slice, ptr @honk_runq
+  %rn = extractvalue %slice %rq, 1
+  %alone = icmp eq i64 %rn, 0
+  %long = icmp sgt i64 %tries, 1000
+  %s1 = or i1 %inside, %alone
+  %stop = or i1 %s1, %long
+  br i1 %stop, label %oom, label %others
+others:
+  call void @honk_yield()
+  br label %find
+oom:
+  %om = call %str @honk_static(ptr @.oom, i64 13)
+  call void @honk_panic(%str %om, %str zeroinitializer)
+  unreachable
+have:
   %skp = getelementptr %gr, ptr %g, i32 0, i32 8
   store ptr %stack, ptr %skp
   %szp = getelementptr %gr, ptr %g, i32 0, i32 9
@@ -2443,6 +2582,29 @@ define private void @honk_go(ptr %fn, ptr %env, i64 %pool, %str %name) {
   call void @honk_ptrs_push(ptr @honk_gs, ptr %g)
   call void @honk_ptrs_push(ptr @honk_runq, ptr %g)
   ret void
+}
+
+@honk_pools = internal global %slice zeroinitializer ; the pools' sizes
+
+define private i64 @honk_pool_add(i64 %n) {
+  %v = inttoptr i64 %n to ptr
+  %s = load %slice, ptr @honk_pools
+  %id = extractvalue %slice %s, 1
+  call void @honk_ptrs_push(ptr @honk_pools, ptr %v)
+  ret i64 %id
+}
+
+define private ptr @honk_pool_at(i64 %id) {
+  %s = load %slice, ptr @honk_pools
+  %buf = extractvalue %slice %s, 0
+  %p = getelementptr i64, ptr %buf, i64 %id
+  ret ptr %p
+}
+
+define private i64 @honk_gs_len() {
+  %gs = load %slice, ptr @honk_gs
+  %n = extractvalue %slice %gs, 1
+  ret i64 %n
 }
 
 ; g_start runs a new goroutine's function on its stack, then ends it
@@ -2469,10 +2631,9 @@ calm:
   br label %ended
 ended:
   call void @honk_lock()
-  %l = load i64, ptr @honk_live
-  %l1 = sub i64 %l, 1
-  store i64 %l1, ptr @honk_live
   call void @honk_ptrs_remove(ptr @honk_gs, ptr %g)
+  %nl = call i64 @honk_gs_len()
+  store i64 %nl, ptr @honk_live
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   store i64 2, ptr %stp
   store ptr %g, ptr @honk_zombie
@@ -2684,16 +2845,31 @@ body:
   %i1 = add i64 %i, 1
   br label %loop
 done:
-  ret i64 %best
+  ; the timers: their deadlines are the time left at 0
+  store i64 9223372036854775807, ptr @honk_timer_next
+  call void @honk_timers_due(i64 0, ptr @honk_timer_next)
+  %tn = load i64, ptr @honk_timer_next
+  %notimer = icmp eq i64 %tn, 9223372036854775807
+  %nosleep = icmp eq i64 %best, 0
+  %sooner = icmp slt i64 %tn, %best
+  %usetn = or i1 %nosleep, %sooner
+  %both = select i1 %usetn, i64 %tn, i64 %best
+  %r = select i1 %notimer, i64 %best, i64 %both
+  ret i64 %r
 }
 
 ; wake_due makes the sleepers whose time has come runnable
 define private void @honk_wake_due() {
 entry:
   %now = call i64 @honk_sys_mono_ns()
+  %first = load i64, ptr @honk_first_due
+  %early = icmp ult i64 %now, %first
+  br i1 %early, label %out, label %fire
+fire:
+  call void @honk_timers_due(i64 %now, ptr @honk_timer_next)
   br label %loop
 loop:
-  %i = phi i64 [ 0, %entry ], [ %i1, %keep ], [ %i, %wake ]
+  %i = phi i64 [ 0, %fire ], [ %i1, %keep ], [ %i, %wake ]
   %s = load %slice, ptr @honk_sleepers
   %buf = extractvalue %slice %s, 0
   %n = extractvalue %slice %s, 1
@@ -2713,6 +2889,13 @@ keep:
   %i1 = add i64 %i, 1
   br label %loop
 done:
+  ; the earliest of those left; none: any later deadline is earlier
+  %f0 = call i64 @honk_first_wake()
+  %f1 = sub i64 %f0, 1
+  %f2 = call i64 @llvm.umax.i64(i64 %f0, i64 %f1)
+  store i64 %f2, ptr @honk_first_due
+  br label %out
+out:
   ret void
 }
 
@@ -2837,6 +3020,9 @@ start:
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   call void @honk_lock()
   store i64 4, ptr %stp
+  %fd = load i64, ptr @honk_first_due
+  %fd1 = call i64 @llvm.umin.i64(i64 %fd, i64 %end)
+  store i64 %fd1, ptr @honk_first_due
   call void @honk_ptrs_push(ptr @honk_sleepers, ptr %g)
   call void @honk_resched(ptr %g)
   call void @honk_unlock()
@@ -2900,6 +3086,7 @@ entry:
   br i1 %inh, label %no, label %look
 look:
   %g = call ptr @honk_cur_g()
+  call void @honk_tick()
   %pre = load volatile i64, ptr @honk_preempt
   %asked = icmp ne i64 %pre, 0
   br i1 %asked, label %yield, label %judge
@@ -2986,7 +3173,11 @@ entry:
   br i1 %nosched, label %no, label %have
 have:
   %g = call ptr @honk_cur_g()
-  %main = icmp eq ptr %g, @honk_main_rec
+  %kp = getelementptr %gr, ptr %g, i32 0, i32 24
+  %kind = load i64, ptr %kp
+  %thread = icmp ne i64 %kind, 0 ; (its panic ends the program, as main's)
+  %ismain = icmp eq ptr %g, @honk_main_rec
+  %main = or i1 %ismain, %thread
   %dead = call i1 @honk_is_dead()
   %up = getelementptr %gr, ptr %g, i32 0, i32 5
   %u = load i64, ptr %up

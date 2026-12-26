@@ -1,0 +1,65 @@
+module main
+
+import "fmt"
+import "thread"
+
+struct Big {
+    x i64
+    a [60000]i64
+    y i64
+}
+
+// big calls nothing and never looks into its value, which is larger than a
+// goroutine's stack on WebAssembly: it must stop there, not write over the
+// memory below (honkdev.sh's wasm step; built with -noopt, which keeps b)
+func big(n i64) i64 {
+    let mut b Big
+    b.x = n
+    return b.x ^ b.y
+}
+
+func wait(c chan i64, d chan i64) {
+    let v, _ = recv(c)
+    send(d, v)
+}
+
+func run(out chan i64) {
+    let f = pick(5)
+    send(out, f(5) ^ f(6) ^ f(7))
+}
+
+func other(n i64) i64 {
+    return n
+}
+
+// a function value: called through a pointer, so never merged into run
+func pick(n i64) func(i64) i64 {
+    if n == 5 {
+        return big
+    }
+    return other
+}
+
+func main() {
+    let p = thread.NewPool(1)
+    let c = make(chan i64, 0)
+    let out = make(chan i64, 0)
+    let mut keep []string
+    for i in 0..2000 {
+        append(mut keep, fmt.Sprint("value", i))
+    }
+    p.Go(wait(c, out))
+    p.Go(run(out))
+    let v, _ = recv(out)
+    fmt.Println(v)
+    let mut bad = 0
+    for i, s in keep {
+        if s != fmt.Sprint("value", i) {
+            bad++
+        }
+    }
+    fmt.Println("damaged:", bad)
+    send(c, 3)
+    let w, _ = recv(out)
+    fmt.Println(w)
+}

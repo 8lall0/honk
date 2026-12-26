@@ -22,7 +22,7 @@ import "thread"
 import "time"
 
 // Version is this release of honk.
-let Version = "0.2.0"
+let Version = "0.3.0"
 
 func main() {
     let args = os.Args()
@@ -237,7 +237,7 @@ func programCommand(exe string, args []string, argv0 string) exec.Cmd {
                 let _ = os.Rename(tmp, js)
             }
         }
-        let mut cmd = exec.Command("node", "--stack-size=7000", js, exe)
+        let mut cmd = exec.Command("node", "--stack-size=7000", "--wasm-stack-switching-stack-size=7000", js, exe)
         cmd.Env = os.Environ()
         return cmd
     }
@@ -576,7 +576,7 @@ func clangWasm(ir string, out string, cc string, opt string) i64 {
         return 1
     }
     let mut args = []string{"--target=wasm64-unknown-unknown", "-ffreestanding", "-nostdlib", "-fuse-ld=lld", opt, "-Wno-override-module", "-mbulk-memory",
-        "-msimd128", llPath, wide, "-o", out, "-Wl,--no-entry", "-Wl,--export=honk_start", "-Wl,--allow-undefined", "-Wl,--stack-first",
+        "-msimd128", llPath, wide, "-o", out, "-Wl,--no-entry", "-Wl,--export=honk_start", "-Wl,--export-if-defined=honk_g_enter", "-Wl,--export=__stack_pointer", "-Wl,--allow-undefined", "-Wl,--stack-first", "-Wl,--max-memory=17179869184",
         "-Wl,-z,stack-size=8388608", "-Wl,--gc-sections", "-Wl,--strip-debug"}
     if opt == "-O2" {
         append(mut args, "-mllvm")

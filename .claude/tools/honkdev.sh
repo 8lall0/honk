@@ -62,7 +62,13 @@ bare() {
 wasm() {
     if ! command -v node >/dev/null; then echo "skipped: no node"; return 0; fi
     HONK_OS=wasm python3 scripts/bare.py ./honk | grep -v '^  new'
-    return "${PIPESTATUS[0]}"
+    [ "${PIPESTATUS[0]}" = 0 ] || return 1
+    ./honk build -os wasm -noopt -o "$LOG/stack.wasm" tests/wasm/stack || return 1
+    node "$LOG/honk.js" "$LOG/stack.wasm" 2>&1 | grep -q 'stack overflow in main.big' || { echo "a frame larger than a goroutine's stack was not stopped"; return 1; }
+    set --
+    command -v google-chrome-stable >/dev/null && set -- chrome
+    command -v firefox >/dev/null && set -- "$@" firefox
+    [ $# = 0 ] || node scripts/browsers.mjs ./honk "$@"
 }
 
 case "${1:-}" in

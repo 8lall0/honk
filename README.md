@@ -79,7 +79,8 @@ main.hk:37:33: l borrows inv, which was changed at 36:9 (the change may have dro
   allowed in modules marked trusted. Portable SIMD lives in `std/simd`.
   `-os none` builds freestanding programs (arm64, tested on QEMU).
 - **WebAssembly.** `honk build -os wasm` makes a program for a web page or
-  Node (64-bit: Chrome and Firefox, not Safari yet; no goroutines yet).
+  Node (64-bit: Chrome and Firefox, not Safari yet), goroutines included, on
+  one thread; files and network are not there yet.
   `examples/web_page` is a page to open.
 - **Batteries included.** A formatter, test runner, fuzzer (libFuzzer +
   ASan), benchmarks, CPU profiler, DWARF debug info, a language server and

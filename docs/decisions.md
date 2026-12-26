@@ -703,11 +703,19 @@ program, gives it in a page or Node. 64-bit because lengths and addresses
 are i64 everywhere in Honk; Safari lacks it for now. The stack is at the
 bottom of memory (`--stack-first`): an overflow leaves the memory and traps,
 it never writes over data. What a page does not have (files, sockets,
-processes, threads, goroutines, C functions) is refused at build time.
+processes, C functions) is refused at build time.
+Goroutines (0.3) run one at a time on the freestanding scheduler; the engine
+keeps a waiting one's calls (JSPI) and `js_switch` in honk.js goes from one
+to the next (proof/tla/Switch.tla). A long loop gives way by counting its
+looks at `@honk_ticks`, since nothing can interrupt it; every 12 ms the
+page's own events go first. A function with a large frame checks the stack
+before it writes there, leaf or not: below a goroutine's stack lies the
+memory of others, not a guard page.
 int128.c holds the 128-bit arithmetic LLVM calls, normally compiler-rt's.
 The `_wasm64.hk` files of crypto and regexp point at the portable code.
 `honk run` starts Node. scripts/bare.py with HONK_OS=wasm runs every
-example: 156 as on Linux (stdout, stderr, exit code), the others refused.
+example: 181 as on Linux (stdout, stderr, exit code), the others refused;
+scripts/browsers.mjs runs the same ones in Chrome and Firefox.
 
 ## std/reflect
 

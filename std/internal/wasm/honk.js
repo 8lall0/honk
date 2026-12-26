@@ -17,6 +17,21 @@ class Exit {
     }
 }
 
+// jspi: the engine can suspend a program (Chrome 137, Firefox 153, Node 25
+// and later): goroutines need it, and sleeping without blocking the page.
+const jspi = typeof WebAssembly.promising === "function"
+
+// later runs f after the events that wait
+const later = typeof setImmediate === "function" ? setImmediate : (() => {
+    const { port1, port2 } = new MessageChannel()
+    const fs = []
+    port1.onmessage = () => fs.shift()()
+    return f => {
+        fs.push(f)
+        port2.postMessage(0)
+    }
+})()
+
 const inNode = typeof process !== "undefined" && !!process.versions?.node
 
 async function compiled(program) {
@@ -42,7 +57,10 @@ export async function run(program, options = {}) {
     if (typeof stdin === "string") {
         stdin = new TextEncoder().encode(stdin)
     }
-    let memory
+    let memory, stackPointer, enter, stop
+    let turn = performance.now() // since when the page's own work waits
+    const suspended = new Map() // the goroutines waiting: their stack → how to resume it
+    const gone = new Error("the goroutine ended")
     const bytes = (p, n) => new Uint8Array(memory.buffer, Number(p), Number(n))
     const env = {
         js_write(fd, p, n) {
@@ -67,12 +85,38 @@ export async function run(program, options = {}) {
         },
         js_now: () => performance.timeOrigin + performance.now(),
         js_sleep(ms) {
+            if (jspi) {
+                return new Promise(wake => setTimeout(wake, ms))
+            }
             try {
                 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
             } catch { // a page's main thread cannot block: wait busily
                 const end = performance.now() + ms
                 while (performance.now() < end);
             }
+        },
+        // js_switch suspends the goroutine on the stack `from` (or drops it:
+        // it ended) and starts or resumes the one on `to`, whose record is g.
+        // Only one runs at a time: `to` goes on once this one is suspended
+        js_switch(from, to, g, ended) {
+            const next = suspended.get(to)
+            suspended.delete(to)
+            const mine = stackPointer.value
+            stackPointer.value = next ? next.at : to
+            const go = next ? next.resume : () => enter(g).catch(stop)
+            // now and then the page's own work first (events, drawing)
+            if (performance.now() - turn > 12) {
+                later(() => {
+                    turn = performance.now()
+                    go()
+                })
+            } else {
+                queueMicrotask(go)
+            }
+            if (ended) {
+                throw gone
+            }
+            return new Promise(resume => suspended.set(from, { resume, at: mine }))
         },
         js_random(p, n) {
             const b = bytes(p, n)
@@ -92,16 +136,39 @@ export async function run(program, options = {}) {
             return BigInt(memory.buffer.byteLength)
         },
     }
+    const imports = WebAssembly.Module.imports(module).map(i => i.name)
+    const goes = imports.includes("js_switch")
+    if (goes && !jspi) {
+        throw new Error("honk: this program uses goroutines, which need a newer browser (WebAssembly JSPI)")
+    }
+    // a program that never waits runs on the caller's stack, a larger one
+    const waits = jspi && (goes || imports.includes("js_sleep"))
+    if (waits) {
+        env.js_sleep = new WebAssembly.Suspending(env.js_sleep)
+        env.js_switch = new WebAssembly.Suspending(env.js_switch)
+    }
     const instance = await WebAssembly.instantiate(module, { env })
     memory = instance.exports.memory
+    stackPointer = instance.exports.__stack_pointer
+    enter = goes ? WebAssembly.promising(instance.exports.honk_g_enter) : null
     try {
-        instance.exports.honk_start()
+        // the program ends with main, or where a goroutine exits or traps
+        await new Promise((done, failed) => {
+            stop = e => {
+                if (e !== gone) {
+                    failed(e)
+                }
+            }
+            const start = instance.exports.honk_start
+            waits ? WebAssembly.promising(start)().then(done, failed) : done(start())
+        })
     } catch (e) {
         if (e instanceof Exit) {
             return e.code
         }
-        if (e instanceof RangeError || e instanceof WebAssembly.RuntimeError) {
-            const deep = e instanceof RangeError || /memory access out of bounds/.test(e.message)
+        const over = e instanceof RangeError || e?.name === "InternalError" // Firefox's name for it
+        if (over || e instanceof WebAssembly.RuntimeError) {
+            const deep = over || /memory access out of bounds/.test(e.message)
             const text = `panic: ${deep ? "stack overflow" : e.message}\n`
             options.write ? options.write(2, new TextEncoder().encode(text)) : sinks[2](text)
             return 2

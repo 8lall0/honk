@@ -324,9 +324,6 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             }
         }
     }
-    if g.arch == "wasm64" && g.usesGo {
-        g.errorf(syntax.Pos{}, "goroutines and threads do not work with -os wasm: call the functions directly")
-    }
     if goos == "none" {
         // freestanding: _start (the board's link.ld places .text.boot first)
         // runs honk_start, which runs main and exits through the board
@@ -1209,10 +1206,20 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         // a leaf (it calls no function): its callers need no stop check
         // after calling it, and it needs no stack check (it cannot recurse)
         g.leafs.set(g.fnName(p, fd.Id), true)
-        return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, bigAggregates(g.body))
+        // unless its frame may be larger than the 16 KB the check leaves
+        // below the bound: arrays, structs, very long bodies
+        if g.goos != "none" || (!strings.Contains(g.allocas, "alloca [") && !strings.Contains(g.allocas, "alloca {") && len(g.body) < 16000) {
+            return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, bigAggregates(g.body))
+        }
     }
-    return sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.stackCheck(traceName(g.fnName(p, fd.Id)), fd.Pos),
-        bigAggregates(g.body))
+    let check = g.stackCheck(traceName(g.fnName(p, fd.Id)), fd.Pos)
+    if g.goos == "none" {
+        // nothing below the stack stops a write there: the check comes
+        // before the parameters' stores, which may be large
+        let body = strings.TrimPrefix(g.body, "start:\n")
+        return sp("%s%s%s%sstart:\n%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, check, paramStores, bigAggregates(body))
+    }
+    return sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, check, bigAggregates(g.body))
 }
 
 // borrowsMark is the line ValidateIR (gvalidate.hk) reads before a
@@ -1290,10 +1297,11 @@ func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
     }
     // -os none: goroutines' stacks are heap blocks with no guard below;
     // the scheduler keeps the running one's bound + 16 KB in @honk_stack_lo
+    // (compared as signed: a frame larger than the address wraps below 0)
     g.useIntrinsic("declare ptr @llvm.stacksave.p0()")
     let msg = g.strConst("stack overflow in " + fname)
     let pos = g.strConst(g.c.posText(at))
-    return sp("  %%sk.sp = call ptr @llvm.stacksave.p0()\n  %%sk.lo = load ptr, ptr @honk_stack_lo\n  %%sk.low = icmp ult ptr %%sk.sp, %%sk.lo\n  br i1 %%sk.low, label %%sk.over, label %%start, !prof !0\nsk.over:\n  store ptr null, ptr @honk_stack_lo\n  call void @honk_panic(%%str %s, %%str %s)\n  unreachable\n", msg, pos)
+    return sp("  %%sk.sp = call ptr @llvm.stacksave.p0()\n  %%sk.lo = load ptr, ptr @honk_stack_lo\n  %%sk.low = icmp slt ptr %%sk.sp, %%sk.lo\n  br i1 %%sk.low, label %%sk.over, label %%start, !prof !0\nsk.over:\n  store ptr null, ptr @honk_stack_lo\n  call void @honk_panic(%%str %s, %%str %s)\n  unreachable\n", msg, pos)
 }
 
 // traceName is a function's name in stack traces (and DWARF), from its
