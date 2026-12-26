@@ -177,13 +177,12 @@ def run(case):
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "main.hk"), "w") as f:
         f.write(PRELUDE + "func main() {\n    " + setup + "    " + body + "\n}\n")
-    r = subprocess.run([HONK, "check", d], capture_output=True, text=True)
+    ir = os.path.join(d, "ir")  # one run gives the verdict and the IR
+    r = subprocess.run([HONK, "check"] + (["-verify-ir", ir] if VERIFIER else []) + [d], capture_output=True, text=True)
     rejected = r.returncode != 0
     msg = (r.stdout + r.stderr).strip().splitlines()[:1]
     vrej = None
     if VERIFIER:
-        ir = os.path.join(d, "ir")
-        subprocess.run([HONK, "check", "-verify-ir", ir, d], capture_output=True, text=True)
         if os.path.exists(ir) and os.path.getsize(ir) > 0:
             v = subprocess.run([VERIFIER, ir], capture_output=True, text=True)
             vrej = v.returncode != 0

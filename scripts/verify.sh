@@ -91,22 +91,32 @@ for f in proof/tests/verify/*.ir; do
     if [ "${n%%_*}" = "$got" ]; then irok=$((irok + 1)); else echo "verify: $f: $got"; fail=1; fi
 done
 echo "verify: $irok hand-written IR files judged as named"
+# each CMD in the background, one per CPU at a time; a failed one leaves
+# $W/failed. "wait" after the last
+JOBS=$(nproc)
+jobs=0
+par() {
+    { "$@" || : > "$W/failed"; } &
+    jobs=$((jobs + 1))
+    [ $((jobs % JOBS)) != 0 ] || wait
+}
 judge() { # name dir
     if ! HONKROOT=$ROOT "$HONK" check -verify-ir "$W/$1.ir" "$2" > "$W/$1.err" 2>&1; then
         echo "CHECK FAILED $2"; return 1
     fi
     "$V" "$W/$1.ir" > "$W/$1.out" 2>&1 || { echo "REFUSED $2"; cat "$W/$1.out"; return 1; }
 }
-judge self . || fail=1
+par judge self .
 for d in examples/*/; do
     n=$(basename "$d")
     [ "$n" = errors ] && continue
     [ -f "$d/honk.mod" ] || continue
-    judge "ex_$n" "$d" || fail=1
+    par judge "ex_$n" "$d"
 done
 for d in $(find std -name '*_test.hk' -printf '%h\n' | sort -u); do
-    judge "std_$(echo "$d" | tr / _)" "$d" || fail=1
+    par judge "std_$(echo "$d" | tr / _)" "$d"
 done
+wait
 n=$(cat "$W"/*.out | awk '/^honkverify:/ {f += $2} END {print f}')
 echo "verify: $n functions judged (std counted once per program)"
 # checkFn_sound speaks of every function judged (simpleL decides its premise)
@@ -121,25 +131,31 @@ if [ "$pend" != 0 ]; then
     grep -h 'pending (not judged yet)$' "$W"/*.out | head
     echo "verify: a program uses a pending form"; fail=1
 fi
-agree=0
-for f in examples/errors/*.hk; do
+neg() { # file: refused by own.hk, so by the verifier
+    f=$1
     d=$W/neg/$(basename "$f" .hk)
     mkdir -p "$d"
     cp "$f" "$d/main.hk"
     echo "module test" > "$d/honk.mod"
-    HONKROOT=$ROOT "$HONK" check -verify-ir "$d/ir" "$d" > /dev/null 2> "$d/err" && continue
-    [ -s "$d/ir" ] || continue # a type error: no ownership pass
+    HONKROOT=$ROOT "$HONK" check -verify-ir "$d/ir" "$d" > /dev/null 2> "$d/err" && return 0
+    [ -s "$d/ir" ] || return 0 # a type error: no ownership pass
     if grep -qE 'which owns its own copy of it|which cannot be cloned|which it only has a copy of' "$d/err"; then
-        continue # rules about what a closure means, not memory safety: not the verifier's
+        return 0 # rules about what a closure means, not memory safety: not the verifier's
     fi
     if grep -q '^bad internal-' "$d/ir"; then
-        echo "INTERNAL $f: $(grep -m1 '^bad internal-' "$d/ir")"; fail=1 # not a verdict
+        echo "INTERNAL $f: $(grep -m1 '^bad internal-' "$d/ir")"; return 1 # not a verdict
     elif "$V" "$d/ir" > "$d/out"; then
-        echo "MISSED $f: $(head -1 "$d/err")"; fail=1
+        echo "MISSED $f: $(head -1 "$d/err")"; return 1
     else
-        agree=$((agree + 1))
+        : > "$d/agree"
     fi
+}
+for f in examples/errors/*.hk; do
+    par neg "$f"
 done
+wait
+[ ! -e "$W/failed" ] || fail=1
+agree=$(ls "$W"/neg/*/agree | wc -l)
 echo "verify: $agree ownership errors refused by both"
 # S3b: builds run the verifier; with own.hk's move rule silenced, a use
 # after move gets past own.hk and must fail the build (and build without it)
@@ -167,13 +183,18 @@ done
 echo "verify: calls linked to their callees (planted write-set and source drops refused)"
 # S6: translation validation; a backend leaving out its checks is refused
 mkdir -p "$W/s6"
-for m in bounds drops borrows; do
-    if HONK_GEN_MUTATE=$m HONK_VERIFY=0 HONK_CACHE=off "$HONK" build -o "$W/s6/x" . > "$W/s6/$m.out" 2>&1; then
-        echo "verify: HONK_GEN_MUTATE=$m: the validator missed it"; fail=1
+broken() { # a backend that leaves out m
+    m=$1
+    if HONK_GEN_MUTATE=$m HONK_VERIFY=0 HONK_CACHE=off "$HONK" build -o "$W/s6/x-$m" . > "$W/s6/$m.out" 2>&1; then
+        echo "verify: HONK_GEN_MUTATE=$m: the validator missed it"; return 1
     elif ! grep -q "breaks a rule of translation validation" "$W/s6/$m.out"; then
-        echo "verify: HONK_GEN_MUTATE=$m: refused for another reason:"; head -5 "$W/s6/$m.out"; fail=1
+        echo "verify: HONK_GEN_MUTATE=$m: refused for another reason:"; head -5 "$W/s6/$m.out"; return 1
     fi
+}
+for m in bounds drops borrows; do
+    par broken $m
 done
+wait
 if ! HONK_VERIFY=0 "$HONK" build -o "$W/s6/x" . > "$W/s6/ok.out" 2>&1; then
     echo "verify: the compiler's build was refused by the validator:"; head -5 "$W/s6/ok.out"; fail=1
 fi
@@ -217,6 +238,7 @@ wait $hold || { fail=1; grep -v "^holdsweep" "$W/hold.out" | head -40; }
 wait $gens || { fail=1; grep -v "^gensweep" "$W/gensweep.out" | head -40; }
 wait $range || { fail=1; grep -v "^rangesweep" "$W/range.out" | head -40; }
 wait $self || { fail=1; grep -v "^selfsweep" "$W/self.out" | head -40; }
+wait $all || { fail=1; cat "$W/all.out"; }
 tail -2 "$W/matrix.out"
 # alone: it wants the cores, so that its processes meet
 python3 scripts/chansweep.py "$HONK" 40 "$(date +%j)" > "$W/chan.out" || { fail=1; grep -v "^chansweep" "$W/chan.out" | head -40; }
@@ -225,11 +247,18 @@ tail -1 "$W/chan.out"
 # A5: verify.hk against the Lean translation of the core fragment
 python3 scripts/transdiff.py "$HONK" 300 "$(date +%j)" 10 > "$W/trans.out" || { fail=1; cat "$W/trans.out"; }
 tail -1 "$W/trans.out"
-for m in srcs payload argown writes field maprecv cap callee lastuse instance hold flows; do
+planted() {
+    m=$1
     if TMPDIR=$W HONK_VERIFY_MUTATE=$m python3 scripts/transdiff.py "$HONK" 200 1 12 > /dev/null 2>&1; then
-        echo "verify: transdiff missed a planted fault in verify.hk ($m)"; fail=1
+        echo "verify: transdiff missed a planted fault in verify.hk ($m)"; return 1
     fi
+}
+JOBS=4 # each runs PYTHON_CPU_COUNT programs at a time
+for m in srcs payload argown writes field maprecv cap callee lastuse instance hold flows; do
+    par planted $m
 done
+wait
+[ ! -e "$W/failed" ] || fail=1
 grep "^flowsweep" "$W/flow.out"
 grep "^aliassweep" "$W/alias.out"
 grep "^holdsweep" "$W/hold.out"
@@ -255,7 +284,6 @@ grep "^livesweep" "$W/live.out"
 grep "^livesweep" "$W/gen.out"
 grep "^runsweep" "$W/run.out"
 grep "^racesweep" "$W/race.out"
-wait $all || { fail=1; cat "$W/all.out"; }
 grep "^allsweep" "$W/all.out"
 tail -1 "$W/calls.out"
 # random ownership programs: both checkers, and ASan on some both accept

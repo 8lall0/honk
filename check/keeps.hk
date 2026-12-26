@@ -153,14 +153,23 @@ func (c mut Checker) kNote(p load.Program, call syntax.CallExpr, ci CallInfo, i 
     }
     let mut chain []i64
     let root, _ = c.resolve(pl.root, pl.path, mut chain)
-    if !c.kParams.has(root) || !c.keepsAt(p, ci, i, mode) {
+    if !c.kParams.has(root) {
+        return
+    }
+    if ci.Kind == CallIface {
+        c.wReads(-1)
+    } else {
+        c.wReads(ci.Func)
+    }
+    if !c.keepsAt(p, ci, i, mode) {
         return
     }
     let idx, _ = c.kParams.get(root)
     let key = fmt.Sprintf("%v|%v", c.fn, idx)
     if !c.keeps.has(key) {
         c.keeps.set(key, true)
-        c.wChanged = true
+        c.wGrew()
+        c.wAgain(-1)
     }
 }
 

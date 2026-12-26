@@ -1055,7 +1055,10 @@ where a `T` is (DerefArgs) is written through its pointer (`.&`).
 errors/borrow_holder_arg_targets. Cost measured: honk check of the
 compiler 1.04 s → 1.58 s (+50%; the old ~15% note was low); a worklist
 over the summary passes (re-walking only callers of grown summaries) was
-slower and was dropped. On by default the same day (user's call,
+slower and was dropped. It is in since 2026-12-26 (`wCallers`, `wDirty`):
+honk check of the compiler 8.7 -> 3.9 s of CPU on a busy machine, small
+programs about 25% less; the skipped walks added nothing, so the sets come
+in the same order (677 programs, the same IR and messages). On by default the same day (user's call,
 knowing the cost): `HONK_WRITESETS=0` turns them off, for ownmatrix's
 oracle too.
 
@@ -3521,6 +3524,16 @@ scaled in place: 5.5 times faster; the blur 76 -> 70 ms on 12 threads (Go
 counter, and `noalias readonly` on read parameters (no time won). A trap when
 measuring: a loop whose result is not used is deleted, and a constant radius
 makes another loop.
+
+**LLVM's loop unswitching at -O2** (2026-12-26, main.hk `unswitch`): -O2
+leaves out the step that takes an unchanging test out of a loop (-O3 has it),
+and Honk's checks are such tests: `w - 1` overflowing was asked at every
+pixel, merged with the check beside it. The blur on 12 threads: 14% fewer
+instructions, 95 -> 83 ms (Go 79; two threads to a core make instructions
+count); crypto up to 11% faster; build time and size as before. Only when
+units are compiled: also when linking, functions grew before they were
+inlined (counting words in a map 10 to 17% slower). -O3 gives nothing more
+here.
 
 ## Thread pools
 

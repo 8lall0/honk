@@ -23,7 +23,9 @@ let wMaxPaths = 12
 
 // writeSummaries computes every function's write sets: passes of the
 // ownership walk with no speculation and no errors kept, from "changes
-// nothing" up to a fixed point (the least one, so recursion works).
+// nothing" up to a fixed point (the least one, so recursion works). After
+// the first pass only a function that read a summary grown since is walked
+// again: another walk of the others would add nothing.
 // $HONK_WRITESETS=0 turns them off (every mut argument changes all of
 // itself, as before 2026-12-03).
 func (c mut Checker) writeSummaries(p load.Program) {
@@ -49,6 +51,9 @@ func (c mut Checker) writeSummaries(p load.Program) {
         }
     }
     let mark = len(c.errs)
+    for id in c.wBodies.keys() {
+        c.wDirty.set(id, true)
+    }
     for _ in 0..16 {
         c.wChanged = false
         for m in p.Modules {
@@ -75,12 +80,44 @@ func (c mut Checker) writeSummaries(p load.Program) {
 }
 
 func (c mut Checker) wRun(p load.Program, fd syntax.FuncDecl) {
+    if !c.wDirty.has(fd.Id) {
+        return
+    }
+    c.wDirty.del(fd.Id) // before the walk: it may call itself
     c.fn = fd.Id
     c.specOff = true
     c.specReset()
     c.ownFunc(p, fd)
     c.specOff = false
     c.specReset()
+}
+
+// wReads: the function being walked reads callee's summary (-1: which
+// parameters any interface method keeps).
+func (c mut Checker) wReads(callee i64) {
+    if !c.wPass {
+        return
+    }
+    if !c.wCallers.has(callee) {
+        c.wCallers.set(callee, []i64{})
+    }
+    let by, _ = c.wCallers.getMut(callee)
+    if len(by) == 0 || by[len(by) - 1] != c.fn { // once per walk
+        append(mut by, c.fn)
+    }
+}
+
+// wGrew: the summary of the function being walked grew.
+func (c mut Checker) wGrew() {
+    c.wChanged = true
+    c.wAgain(c.fn)
+}
+
+func (c mut Checker) wAgain(callee i64) {
+    let by, _ = c.wCallers.getClone(callee)
+    for id in by {
+        c.wDirty.set(id, true)
+    }
 }
 
 // wStart notes the mut parameters of fd, about to be walked.
@@ -135,7 +172,7 @@ func (c mut Checker) wNote(root i64, path string) {
     }
     sort.Strings(mut kept)
     c.writes.set(key, kept)
-    c.wChanged = true
+    c.wGrew()
 }
 
 // wNormal: a path as the caller sees it: index groups and constant

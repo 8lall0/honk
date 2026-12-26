@@ -16,6 +16,7 @@ Usage: scripts/aliassweep.py [-all] HONK WORKDIR (WORKDIR is cleared)
 """
 import itertools, os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
+from batch import build, groups
 
 args = sys.argv[1:]
 ALL = args[:1] == ['-all']
@@ -24,6 +25,7 @@ if ALL:
 HONK, W = os.path.abspath(args[0]), args[1]
 shutil.rmtree(W, ignore_errors=True)
 os.makedirs(W)
+VERIFIER = os.environ.get('HONK_VERIFIER') or os.path.join(os.path.dirname(HONK), 'honkverify')
 
 # T, a fresh value, what is printed of y, how x changes, copy type
 TYPES = {
@@ -165,15 +167,21 @@ def judge(job):
     os.makedirs(d)
     open(os.path.join(d, 'honk.mod'), 'w').write('module main\n')
     open(os.path.join(d, 'main.hk'), 'w').write(src)
-    r = subprocess.run([HONK, 'build', '-sanitize', 'address', '-o', os.path.join(d, 'x'), d], capture_output=True, text=True)
+    ir = os.path.join(d, 'ir')
+    r = subprocess.run([HONK, 'check', '-verify-ir', ir, d], capture_output=True, text=True)
     err = r.stdout + r.stderr
     if r.returncode:
-        if 'verifier refused' in err or 'internal error' in err:
-            return key, 'MISSED', err
         ok = 'borrow' in err or 'changes it' in err or 'was changed' in err
         return key, 'refused' if ok else 'INVALID', err
-    r = subprocess.run([os.path.join(d, 'x')], capture_output=True, text=True, timeout=60)
-    os.remove(os.path.join(d, 'x'))
+    r = subprocess.run([VERIFIER, ir], capture_output=True, text=True)
+    os.remove(ir)
+    return key, 'MISSED' if r.returncode else 'accepted', r.stdout
+
+
+def execute(key, cmd):
+    if isinstance(cmd, str):
+        return key, 'BUILD', cmd
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     if r.returncode:
         return key, 'FAULT', r.stderr
     # a copy keeps its value; a borrow of a variable or field may see the new one
@@ -196,7 +204,14 @@ for i, (ty, pl, rd, ch) in enumerate(itertools.product(TYPES, PLACES, READS, CHA
             break
 count = {}
 with ThreadPoolExecutor(int(os.environ.get('PYTHON_CPU_COUNT', 4))) as ex:
-    for key, verdict, text in ex.map(judge, jobs):
+    src = {key: s for _, key, s in jobs}
+    res = list(ex.map(judge, jobs))
+    ok = [(r[0], src[r[0]]) for r in res if r[1] == 'accepted']
+    for cmds in ex.map(lambda g: build(HONK, ['-sanitize', 'address'], g[1], os.path.join(W, 'batch%d' % g[0])), enumerate(groups(ok))):
+        res += ex.map(execute, cmds, cmds.values())
+    for key, verdict, text in res:
+        if verdict == 'accepted':
+            continue
         count[verdict] = count.get(verdict, 0) + 1
         if verdict not in ('refused', 'clean'):
             print('%s %s: %s' % (verdict, ' '.join(map(str, key)), ' | '.join(text.strip().split('\n')[:2])[:230]))

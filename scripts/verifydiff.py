@@ -464,27 +464,33 @@ class Gen:
         return "\n".join(out)
 
 
+def faulted(r):
+    """a sanitizer's report, or a crash without one (the runtime's own
+    SIGSEGV handler comes first)"""
+    return "AddressSanitizer" in r.stderr or "LeakSanitizer" in r.stderr or r.returncode < 0 or \
+        r.returncode not in (0, 1) and "panic: " not in r.stderr  # honk run exits 2 for both
+
+
 def verdict(honk, verifier, d):
-    r = subprocess.run([honk, "check", d], capture_output=True, text=True)
-    honk_ok = r.returncode == 0
     ir = os.path.join(d, "ir")
-    subprocess.run([honk, "check", "-verify-ir", ir, d], capture_output=True, text=True)
+    r = subprocess.run([honk, "check", "-verify-ir", ir, d], capture_output=True, text=True)
+    honk_ok = r.returncode == 0
     if not os.path.exists(ir) or os.path.getsize(ir) == 0:
-        return "typeerr", (r.stdout + r.stderr).strip().splitlines()[:1]
+        return "typeerr", (r.stdout + r.stderr).strip().splitlines()[:1], honk_ok
     v = subprocess.run([verifier, ir], capture_output=True, text=True)
     v_ok = v.returncode == 0
     msg = [l for l in v.stdout.splitlines() if l.startswith("    ")][:2] + (r.stdout + r.stderr).strip().splitlines()[:1]
     if honk_ok == v_ok:
-        return "agree", None
+        return "agree", None, honk_ok
     if honk_ok:
         s = subprocess.run([honk, "run", "-sanitize", "address", d], capture_output=True, text=True, timeout=300)
-        fault = "AddressSanitizer" in s.stderr
-        return ("hole-confirmed" if fault else "hole"), msg
+        fault = faulted(s)
+        return ("hole-confirmed" if fault else "hole"), msg, honk_ok
     if any(k in (r.stdout + r.stderr) for k in ("which owns its own copy of it", "which cannot be cloned")):
         # honk refuses by a rule about what a closure means (its own copy
         # of a variable, a clonable function value), not memory safety
-        return "agree", None
-    return "gap", msg
+        return "agree", None, honk_ok
+    return "gap", msg, honk_ok
 
 
 def main():
@@ -503,8 +509,7 @@ def main():
         os.makedirs(d)
         open(os.path.join(d, "honk.mod"), "w").write("module p\n")
         open(os.path.join(d, "main.hk"), "w").write(g.program())
-        k, msg = verdict(honk, verifier, d)
-        accepted = subprocess.run([honk, "check", d], capture_output=True).returncode == 0
+        k, msg, accepted = verdict(honk, verifier, d)
         return i, k, msg, accepted
 
     with ThreadPoolExecutor(os.cpu_count()) as ex:
@@ -530,7 +535,7 @@ def main():
         d = os.path.join(work, f"p{i}")
         r = subprocess.run([honk, "run", "-sanitize", "address", d], capture_output=True, text=True, timeout=600,
                            env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1"))
-        return i, "AddressSanitizer" in r.stderr or "LeakSanitizer" in r.stderr, r.stderr
+        return i, faulted(r), r.stderr + f"SUMMARY: exit {r.returncode}"
 
     if both:
         with ThreadPoolExecutor(os.cpu_count()) as ex:

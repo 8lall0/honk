@@ -524,6 +524,14 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     return 0
 }
 
+// unswitch has LLVM take a test that is the same in every iteration out of
+// its loop, with two copies of the loop, as -O3 does and -O2 does not: a
+// check of a value that does not change stayed inside, merged with the
+// others (a blur: 14% fewer instructions; builds as fast, a little smaller).
+// Not when linking: functions grew before they were inlined across units
+// (counting words in a map: 10 to 17% slower).
+let unswitch = "-enable-nontrivial-unswitch"
+
 // clang compiles ir to the executable out.
 // optLevel is clang's optimization: -O2, -O1 with debug info (lines and
 // calls stay where they are), -O0 with -noopt.
@@ -539,8 +547,8 @@ func optLevel(debug bool, noopt bool) string {
 
 // san is a sanitizer build: "address" (AddressSanitizer), "thread"
 // (ThreadSanitizer) or "fuzzer"
-// (ASan and libFuzzer's coverage, for honk test -fuzz), on Linux; one
-// module (no parallel units: build speed is not the point).
+// (ASan and libFuzzer's coverage, for honk test -fuzz; one module: its
+// driver is a weak reference), on Linux.
 func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units i64, san string) i64 {
     let mut cc = explicit
     if cc == "" {
@@ -613,12 +621,19 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         }
         append(mut target, fl)
     }
-    if units != 1 && goos != "darwin" && san == "" {
+    if units != 1 && goos != "darwin" && san != "fuzzer" {
         let _, lerr = exec.LookPath("ld.lld")
         if lerr == error.No {
-            let parts = check.SplitIR(ir)
+            let mut parts []string
+            let mut flags = clone(target)
+            if san == "" {
+                parts = check.SplitIR(ir)
+                append(mut flags, "-flto=thin")
+            } else {
+                parts = check.SplitIR(sanIR) // plain objects: speed is not the point, the cache is
+            }
             if len(parts) > 1 {
-                return clangUnits(parts, out, cc, target, linkFlags, libs)
+                return clangUnits(parts, out, cc, flags, linkFlags, libs)
             }
         }
     }
@@ -637,6 +652,10 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         return 1
     }
     let mut ccArgs = clone(target)
+    if opt == "-O2" {
+        append(mut ccArgs, "-mllvm")
+        append(mut ccArgs, unswitch)
+    }
     append(mut ccArgs, llPath)
     append(mut ccArgs, "-o")
     append(mut ccArgs, out)
@@ -675,10 +694,13 @@ func compileUnits(todo chan i64, results chan bool, cc own string, target own []
             }
         }
         let mut args = clone(target)
-        append(mut args, "-flto=thin")
         // a wrapper's linker flags are no use here (not a warning)
         append(mut args, "-Wno-unused-command-line-argument")
         append(mut args, "-c")
+        if slices.Contains(target, "-O2") {
+            append(mut args, "-mllvm")
+            append(mut args, unswitch)
+        }
         append(mut args, lls[i])
         append(mut args, "-o")
         append(mut args, objs[i])
@@ -714,8 +736,8 @@ func buildCache() string {
 }
 
 // clangUnits compiles the units of a split module (check.SplitIR) in
-// parallel, as ThinLTO bitcode, and links them with lld, which optimizes
-// them in parallel too, inlining across them.
+// parallel, as ThinLTO bitcode (objects in sanitizer builds), and links
+// them with lld, which optimizes them in parallel too, inlining across them.
 func clangUnits(parts []string, out string, cc string, target []string, linkFlags []string, libs []string) i64 {
     let gp = thread.NewPool(routine.NumCPU())
     let jobs = routine.NumCPU()
@@ -826,7 +848,6 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
     let mut code = 0
     if !failed {
         let mut args = clone(target)
-        append(mut args, "-flto=thin")
         append(mut args, "-fuse-ld=lld")
         append(mut args, fmt.Sprintf("-Wl,--thinlto-jobs=%v", jobs))
         // lld reuses a unit's optimized code when its bitcode and imports are unchanged
@@ -879,7 +900,7 @@ func ccStamp(cc string, target []string) string {
     for t in target {
         stamp += "\0" + t
     }
-    return stamp + "\0-flto=thin -c"
+    return stamp + "\0-c" + unswitch
 }
 
 // unitHash is the cache key of a unit's text compiled under stamp.

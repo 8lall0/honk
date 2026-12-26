@@ -19,6 +19,7 @@ HONK_VERIFIER (proof/.lake/build/bin/honkverify): the Lean checker must
 give the same verdicts. ASAN=0 skips the runs."""
 import os, subprocess, sys, shutil
 from concurrent.futures import ThreadPoolExecutor
+from batch import build, groups
 
 HONK, WORK = sys.argv[1], sys.argv[2]
 
@@ -200,28 +201,30 @@ def run(case):
     out = []
     with open(os.path.join(d, "main.hk"), "w") as f:
         f.write(program(fa, fb))
-    r = subprocess.run([HONK, "check", d], capture_output=True, text=True)
+    ir = os.path.join(d, "ir")  # one run gives the verdict and the IR
+    r = subprocess.run([HONK, "check"] + (["-verify-ir", ir] if VERIFIER else []) + [d], capture_output=True, text=True)
     rejected = r.returncode != 0
     msg = (r.stdout + r.stderr).strip().splitlines()[:1]
     if rejected == ok:
         out.append(("HOLE " if ok is False else "FALSE") + f" {name} | {msg[0][:150] if msg else ''}")
     if VERIFIER:
-        ir = os.path.join(d, "ir")
-        subprocess.run([HONK, "check", "-verify-ir", ir, d], capture_output=True, text=True)
         if os.path.exists(ir) and os.path.getsize(ir) > 0:
             v = subprocess.run([VERIFIER, ir], capture_output=True, text=True)
             if (v.returncode != 0) == ok:
                 out.append(f"VERIFIER {name}: expected {'accepted' if ok else 'rejected'}")
         else:
             out.append(f"VERIFIER {name}: no IR")
-    if not rejected and runs:
-        x = os.path.join(d, "x")
-        p = subprocess.run([HONK, "build", "-sanitize", "address", "-units", "1", "-o", x, d], capture_output=True, text=True)
-        if p.returncode:
-            out.append(f"BUILD {name}: {(p.stdout + p.stderr)[:200]}")
+    return name, ok, checked, [] if rejected else runs, out, program(fa, fb)
+
+
+def execute(res, x):
+    name, ok, checked, runs, out, _ = res
+    if runs:
+        if isinstance(x, str):
+            out.append(f"BUILD {name}: {x[:200]}")
             runs = []
         for i, j, same in runs:
-            p = subprocess.run([x, str(i), str(j)], capture_output=True, text=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
+            p = subprocess.run(x + [str(i), str(j)], capture_output=True, text=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
             txt = p.stdout + p.stderr
             if "AddressSanitizer" in txt:
                 out.append(f"ASAN {name} i={i} j={j}: " + [l for l in txt.splitlines() if "AddressSanitizer" in l][0][:120])
@@ -242,6 +245,12 @@ if __name__ == "__main__":
     open(os.path.join(WORK, "honk.mod"), "w").write("module m\n")
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         res = list(ex.map(run, cases()))
+        # the number of the program in its batch comes before i and j
+        ok = [(r[0], r[5].replace("os.Args()[k]", "os.Args()[k + 1]").replace("module m\n", "module main\n")) for r in res if r[3]]
+        cmds = {}
+        for c in ex.map(lambda g: build(HONK, ["-sanitize", "address", "-units", "1"], g[1], os.path.join(WORK, f"batch{g[0]}")), enumerate(groups(ok))):
+            cmds.update(c)
+        res = list(ex.map(lambda r: execute(r, cmds.get(r[0])), res))
     bad = [l for r in res for l in r[4]]
     for l in bad:
         print(l)

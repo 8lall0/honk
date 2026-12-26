@@ -11,6 +11,7 @@ Usage: scripts/allsweep.py HONK WORKDIR (WORKDIR is cleared)
 """
 import os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
+from batch import build, groups
 
 HONK, W = os.path.abspath(sys.argv[1]), sys.argv[2]
 shutil.rmtree(W, ignore_errors=True)
@@ -316,13 +317,16 @@ def judge(prog):
         return name, 'refused', '', gap
     if want == 'refused':
         return name, 'accepted', 'must be refused', False
+    return name, 'accepted', None, text
+
+
+def execute(name, want, cmds):
     seen = set()
-    for san in ('address', 'thread'):
-        b, o = run([HONK, 'build', '-sanitize', san, '-o', d + '/' + san, d])
-        if b:
-            return name, 'does not build', o[:200], False
+    for cmd in cmds:
+        if isinstance(cmd, str):
+            return name, 'does not build', cmd[:200], False
         for _ in range(2):
-            x, o = run([d + '/' + san])
+            x, o = run(cmd)
             if 'Sanitizer' in o or x < 0:
                 return name, 'faults', o[:300], False
             seen.add('panic' if x else 'ok')
@@ -332,7 +336,16 @@ def judge(prog):
 
 
 with ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as ex:
-    res = list(ex.map(judge, programs()))
+    progs = list(programs())
+    want = {p[0]: p[2] for p in progs}
+    res = list(ex.map(judge, progs))
+    ok = [(r[0], r[3]) for r in res if r[2] is None]
+    built = {}
+    for cmds in ex.map(lambda g: build(HONK, ['-sanitize', g[1]], g[2], os.path.join(W, 'batch%d%s' % g[:2])),
+                       [(i, san, g) for i, g in enumerate(groups(ok)) for san in ('address', 'thread')]):
+        for name, cmd in cmds.items():
+            built.setdefault(name, []).append(cmd)
+    res = [r for r in res if r[2] is not None] + list(ex.map(lambda n: execute(n, want[n], built[n]), built))
 
 # the net: a clash with own.hk's refusal silenced and the verifier off races
 d = os.path.join(W, 'slice_rw')

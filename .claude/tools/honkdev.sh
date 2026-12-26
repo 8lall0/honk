@@ -71,8 +71,11 @@ quick)
 full)
     lint
     step tests ./honk run tests
-    step bootstrap ./honk run tests -run nothing -bootstrap -seed
-    step bare bare ;;
+    # side by side: a step that fails ends only its own subshell
+    (step bootstrap ./honk run tests -run nothing -bootstrap -seed) & boot=$!
+    (step bare bare) & emu=$!
+    wait $boot; b=$?
+    wait $emu && [ $b = 0 ] ;;
 seed)
     step update-seed ./honk run tests -update-seed
     step bootstrap ./honk run tests -run nothing -bootstrap -seed ;;

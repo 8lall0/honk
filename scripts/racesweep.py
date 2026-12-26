@@ -23,6 +23,7 @@ Usage: scripts/racesweep.py [-lean VERIFIER] HONK WORKDIR (WORKDIR is cleared)
 import os, re, shutil, subprocess, sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from batch import build, groups
 
 args = sys.argv[1:]
 lean = None
@@ -296,8 +297,10 @@ def firstMsg(r):
     return first.split(': ', 1)[1] if ': ' in first else first
 
 
-faults, clean, gaps, refused, odd = [], [], [], [], []
-alone = threading.Lock()  # TSan runs one at a time: a loaded machine could hide a race
+faults, clean, gaps, refused, odd, accepted = [], [], [], [], [], []
+# TSan runs four at a time: a loaded machine could hide a race, but each
+# sleeps most of its second (TSan's wait at the exit)
+alone = threading.Semaphore(4)
 
 
 def judge(p):
@@ -318,12 +321,15 @@ def judge(p):
             if b.returncode == 0:
                 gaps.append((name, msg))
         return
-    b = run([HONK, 'build', '-sanitize', 'thread', '-o', os.path.join(d, 'x'), d])
-    if b.returncode != 0:
-        odd.append((name, 'accepted but did not build: ' + (b.stdout + b.stderr).strip()[:120]))
+    accepted.append((name, text))
+
+
+def execute(name, cmd):
+    if isinstance(cmd, str):
+        odd.append((name, 'accepted but did not build: ' + cmd.strip()[:120]))
         return
     with alone:
-        x = run([os.path.join(d, 'x')])
+        x = run(cmd)
     # an rc conflict panics by design (the spec's defined outcomes): the
     # rc control group meets one when the update and a read overlap
     defined = 'rc value is being updated' in x.stderr or 'rc value is borrowed' in x.stderr or 'a closure that changes what it captured' in x.stderr
@@ -336,6 +342,12 @@ def judge(p):
 
 with ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as ex:  # half: each build is parallel itself
     list(ex.map(judge, programs()))
+    accepted.sort()
+    # programs with and without a pool apart: a pool brings its runtime along
+    gs = groups([p for p in accepted if 'NewPool' in p[1]]) + groups([p for p in accepted if 'NewPool' not in p[1]])
+    built = ex.map(lambda g: build(HONK, ['-sanitize', 'thread'], g[1], os.path.join(W, 'batch%d' % g[0])), enumerate(gs))
+    for cmds in built:
+        list(ex.map(execute, cmds, cmds.values()))
 for l in (refused, clean, faults, gaps, odd):
     l.sort()
 
@@ -345,10 +357,11 @@ caught = True
 for name in ('slice_capture_local', 'slice_capture_local_pool'):
     plant = os.path.join(W, name)
     pm = firstMsg(run([HONK, 'check', plant]))
-    pb = run([HONK, 'build', '-sanitize', 'thread', '-o', os.path.join(plant, 'planted'), plant],
-             {'HONK_OWN_MUTATE': pm, 'HONK_VERIFY': '0', 'HONK_VALIDATE': '0', 'HONK_CACHE': 'off'})
+    # beside a clean program, as the others are built
+    pb = build(HONK, ['-sanitize', 'thread'], [accepted[0], (name, open(os.path.join(plant, 'main.hk')).read())], os.path.join(plant, 'planted'),
+               {'HONK_OWN_MUTATE': pm, 'HONK_VERIFY': '0', 'HONK_VALIDATE': '0', 'HONK_CACHE': 'off'})[name]
     # TSan sees the race when the two accesses' histories meet: up to 5 runs
-    if pb.returncode != 0 or not any('ThreadSanitizer: data race' in run([os.path.join(plant, 'planted')]).stderr for _ in range(5)):
+    if isinstance(pb, str) or not any('ThreadSanitizer: data race' in run(pb).stderr for _ in range(5)):
         caught = False
         odd.append((name, 'the planted race was not reported by TSan'))
 

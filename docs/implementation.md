@@ -1578,6 +1578,11 @@ the compiler), `clang -c` of the changed unit, and lld re-optimizing the
 units that import from it (regex: the engine inlined into main). mold
 instead of lld: same times (the LTO backend dominates; 0.1 s cached).
 
+Sanitizer builds (`-sanitize address|thread`, 2026-12-26) are split and
+cached the same way, their units compiled to plain objects (no ThinLTO):
+the sanitizer's flag is part of the key. Same small program again 2.6 ->
+0.7 s (address), 2.4 -> 1.0 s (thread). Fuzzer builds stay one module.
+
 No-op builds (noop.hk): a successful `honk build`, `run` or `test` writes a stamp,
 `noop/<sha256>` keyed by the compiler (path, size, time), the clang, the
 working directory, the arguments, the HONK_ variables and the output;
