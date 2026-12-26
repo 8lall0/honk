@@ -7,6 +7,7 @@ module check
 
 import "fmt"
 import "load"
+import "slices"
 import "strings"
 import "syntax"
 
@@ -1942,6 +1943,14 @@ func (c Checker) resolve(root0 i64, path0 string, chain mut []i64) (i64, string)
 // sources (a borrowed result from a, b): every storage it may name, each as
 // an OLock's root and path. chain receives the borrows it went through.
 func (c Checker) resolveAll(root i64, path string, chain mut []i64) []OLock {
+    let mut via []i64
+    return c.resolveVia(root, path, mut chain, mut via)
+}
+
+// resolveVia: via are the holders whose value locks lead here. One met
+// again (append(mut rs, rs[0]), rs a parameter) is a parameter's own
+// contents: its path, kept as it is.
+func (c Checker) resolveVia(root i64, path string, chain mut []i64, via mut []i64) []OLock {
     let mut out []OLock
     let mut found = false
     for i in 0..len(c.ownLocks) {
@@ -1950,7 +1959,7 @@ func (c Checker) resolveAll(root i64, path string, chain mut []i64) []OLock {
                 append(mut chain, root)
             }
             found = true
-            let sub = c.resolveAll(c.ownLocks[i].root, c.ownLocks[i].path + path, mut chain)
+            let sub = c.resolveVia(c.ownLocks[i].root, c.ownLocks[i].path + path, mut chain, mut via)
             for l in sub {
                 append(mut out, l)
             }
@@ -1963,21 +1972,23 @@ func (c Checker) resolveAll(root i64, path string, chain mut []i64) []OLock {
     // locks say it points to; with none known (a parameter), root's own
     // path, kept as it is
     let k = strings.Index(path, ".&")
-    if k >= 0 {
+    if k >= 0 && !slices.Contains(via, root) {
         let rest = clone(path[k + 2:len(path)])
         let mut through = false
+        append(mut via, root)
         for i in 0..len(c.valLocks) {
             if c.valLocks[i].sym == root {
                 if !through {
                     append(mut chain, root)
                 }
                 through = true
-                let sub = c.resolveAll(c.valLocks[i].root, c.valLocks[i].path + rest, mut chain)
+                let sub = c.resolveVia(c.valLocks[i].root, c.valLocks[i].path + rest, mut chain, mut via)
                 for l in sub {
                     append(mut out, l)
                 }
             }
         }
+        truncate(mut via, len(via) - 1)
         if through {
             return out
         }

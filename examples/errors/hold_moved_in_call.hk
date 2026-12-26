@@ -1,0 +1,30 @@
+// expect: cannot move q while rs is borrowed in the same call
+module main
+
+import "fmt"
+
+func total(rs []&[]i64) i64 {
+    let mut n = 0
+    for i in 0..len(rs) {
+        n += rs[i][0]
+    }
+    return n
+}
+
+func drop(q own []i64) i64 {
+    return len(q)
+}
+
+func eat(rs mut []&[]i64, q own []i64) i64 {
+    let k = drop(q)
+    let n = total(rs)
+    return n + k
+}
+
+func main() {
+    let mut rs []&[]i64
+    let q = []i64{7}
+    append(mut rs, q)
+    // eat drops q, then reads rs
+    fmt.Println(eat(mut rs, q))
+}

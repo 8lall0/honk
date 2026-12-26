@@ -40,6 +40,8 @@ inductive Ty where
   | str
   /-- `[]&[]i64`: a list of borrows (it owns none of what it points at) -/
   | rl
+  /-- a parameter `mut []&[]i64`: the caller's list -/
+  | rp
   deriving DecidableEq, Repr, Inhabited
 
 inductive Mode where
@@ -96,8 +98,9 @@ inductive Ex where
 
 /-- where a borrow in a list points: a variable, or a W's field (fld). The
 place, not the slice it held then: after `append(mut rs, x); x = y`, rs[0]
-is the new slice -/
-abbrev Place := Nat × Bool
+is the new slice. Third, some c: not the place but the slice c found there,
+which a function lent the list and the slice left in it -/
+abbrev Place := Nat × Bool × Option Nat
 
 /-- an argument of a call of the program's functions -/
 inductive Arg where
@@ -112,6 +115,9 @@ inductive Arg where
   | str (x : Nat) (mv : Bool)
   | lit (n : Int)
   | int (x : Nat)
+  /-- a list of borrows lent to be changed; w as in mt; ys: the variables
+  whose slices the call may leave in it (the slices lent beside it) -/
+  | ml (x : Nat) (w : Bool) (ys : List Nat)
   deriving Repr, Inhabited
 
 inductive St where
@@ -149,6 +155,12 @@ inductive St where
   | tot (n x : Nat) (cs : List Place)
   /-- `x = []&[]i64{}` -/
   | clr (x : Nat)
+  /-- `append(mut i, y)`, i a `mut []&[]i64` parameter and y a read one: the
+  caller's list keeps the slice the caller lent (ps: the function's
+  parameters, the translation's) -/
+  | pushP (i y : Nat) (ps : List Int)
+  /-- `let n = total(i)`, i such a parameter -/
+  | totP (n i : Nat)
   | expr (e : Ex)
   | ite (c : Ex) (a b : List St)
   | ret (e : Ex)
@@ -199,12 +211,22 @@ structure St8 where
   env : List (Nat × Option Val)
   /-- the variables each open block declared (to drop at its end) -/
   scopes : List (List Nat)
+  /-- what the function was called with -/
+  prm : List Val := []
+  /-- the cells the lists it was lent pointed at then: parameter, cell -/
+  lent : List (Nat × Nat) := []
+  /-- what it put in them: list parameter, slice parameter -/
+  sto : List (Nat × Nat) := []
   deriving Inhabited
 
 inductive Out where
   | ok (s : St8)
   | ret (v : Val) (s : St8)
   | fault
+  /-- a fault too: a list parameter's borrow left dangling, or one put in
+  it that ends with the function. Apart, for it is excluded another way (the
+  caller keeps what it lent: CoreFrame) -/
+  | lost
   /-- out of fuel: not a fault -/
   | stop
   /-- a break or a continue leaving its blocks for the loop -/
@@ -270,11 +292,17 @@ def Val.cellOf : Val → Option Nat
 def Val.at (v : Val) (fld : Bool) : Option Nat :=
   if fld then (match v with | .w c => c | _ => none) else v.cellOf
 
-/-- what a list's borrow points at, now -/
+/-- the cell a list's borrow points at, now -/
+def St8.plCell (s : St8) (q : Place) : Option Nat :=
+  match q.2.2 with
+  | some c => some c
+  | none => match s.slot q.1 with
+    | some (some v) => v.at q.2.1
+    | _ => none
+
+/-- the length of what a list's borrow points at -/
 def St8.plLen (s : St8) (q : Place) : Option Int :=
-  match s.slot q.1 with
-  | some (some v) => (v.at q.2).bind fun c => (s.cell c).map fun xs => xs.length
-  | _ => none
+  (s.plCell q).bind fun c => (s.cell c).map fun xs => xs.length
 
 /-- the lengths of all a list points at; `none`: a borrow left dangling -/
 def St8.total (s : St8) : List Place → Option Int
@@ -460,6 +488,10 @@ def argVal (s : St8) : Arg → Option (Val × St8)
   | .own x | .int x => eval s (.var x)
   | .str x mv => eval s (.cpy x mv)
   | .lit n => some (.i n, s)
+  | .ml x _ _ =>
+    match s.read x with
+    | some (.rl _) => some (.i 0, s) -- the list itself: lentOf, giveBack
+    | _ => none
 
 def argVals (s : St8) : List Arg → Option (List Val × St8)
   | [] => some ([], s)
@@ -469,9 +501,59 @@ def argVals (s : St8) : List Arg → Option (List Val × St8)
     some (v :: vs, s2)
 
 /-- a function's first state: its arguments bound in its outer block -/
-def enter (args : List Val) (heap : List (Option (List Int))) : St8 :=
+def enter (args : List Val) (heap : List (Option (List Int))) (lent : List (Nat × Nat) := []) : St8 :=
   (List.range args.length).zip args |>.foldl (fun acc (iv : Nat × Val) => acc.bind iv.1 iv.2)
-    { heap := heap, env := [], scopes := [[]] }
+    { heap := heap, env := [], scopes := [[]], prm := args, lent := lent }
+
+/-- the list lent by a call (one at most): its place among the arguments -/
+def mlOf : Nat → List Arg → Option (Nat × Nat)
+  | _, [] => none
+  | i, .ml x _ _ :: _ => some (i, x)
+  | i, _ :: as => mlOf (i + 1) as
+
+/-- the cells the list lent points at -/
+def St8.lentOf (s : St8) (args : List Arg) : Option (List (Nat × Nat)) :=
+  match mlOf 0 args with
+  | none => some []
+  | some (i, x) =>
+    match s.slot x with
+    | some (some (.rl ps)) => (ps.mapM s.plCell).map fun cs => cs.map fun c => (i, c)
+    | _ => none
+
+/-- what the callee put in list parameter i: the slices lent to it -/
+def newPl (args : List Arg) (vs : List Val) (i : Nat) (sto : List (Nat × Nat)) : Option (List Place) :=
+  (sto.filter (·.1 == i)).mapM fun (e : Nat × Nat) =>
+    match args[e.2]?, vs[e.2]? with
+    | some (Arg.rd y), some (Val.ref c) => some (y, false, some c)
+    | _, _ => none
+
+/-- ... is in the caller's list after the call -/
+def St8.giveBack (s : St8) (args : List Arg) (vs : List Val) (sto : List (Nat × Nat)) : Option St8 :=
+  match mlOf 0 args with
+  | none => some s
+  | some (i, x) =>
+    match s.slot x, newPl args vs i sto with
+    | some (some (.rl ps)), some qs => some (s.setSlot x (some (.rl (ps ++ qs))))
+    | _, _ => none
+
+/-- the slice a read parameter was lent (it is never assigned) -/
+def St8.prmCell (s : St8) (y : Nat) : Option Nat :=
+  match s.prm[y]? with
+  | some (.ref c) => some c
+  | _ => none
+
+/-- the lengths of cells; `none`: one is gone -/
+def St8.lens (s : St8) : List (Option Nat) → Option Int
+  | [] => some 0
+  | none :: _ => none
+  | some c :: cs => do
+    let xs ← s.cell c
+    let r ← s.lens cs
+    some (xs.length + r)
+
+/-- the lengths of all the caller's list i points at, as lent and as filled -/
+def St8.lentTotal (s : St8) (i : Nat) : Option Int :=
+  s.lens (((s.lent.filter (·.1 == i)).map fun e => some e.2) ++ (s.sto.filter (·.1 == i)).map fun e => s.prmCell e.2)
 
 mutual
 /-- run a block's statements (fuel: each statement costs one) -/
@@ -597,8 +679,8 @@ def exec (fs : List Fn) (fuel : Nat) (s : St8) : St → Out
     | _ => .fault
   | .letR x => .ok (s.bind x (.rl []))
   | .push x y fld =>
-    match s.read x, s.plLen (y, fld) with
-    | some (.rl ps), some _ => .ok (s.setSlot x (some (.rl (ps ++ [(y, fld)]))))
+    match s.read x, s.plLen (y, fld, none) with
+    | some (.rl ps), some _ => .ok (s.setSlot x (some (.rl (ps ++ [(y, fld, none)]))))
     | _, _ => .fault
   | .tot n x _ =>
     match s.read x with
@@ -611,6 +693,14 @@ def exec (fs : List Fn) (fuel : Nat) (s : St8) : St → Out
     match s.slot x with
     | some _ => .ok (s.setSlot x (some (.rl [])))
     | none => .fault
+  | .pushP i y _ =>
+    match s.prmCell y with
+    | some _ => .ok { s with sto := s.sto ++ [(i, y)] }
+    | none => .lost -- y is no slice lent: it would end with the function
+  | .totP n i =>
+    match s.lentTotal i with
+    | some k => .ok (s.bind n (.i k))
+    | none => .lost
   | .expr e =>
     match eval s e with
     | some (v, s1) =>
@@ -666,9 +756,15 @@ def exec (fs : List Fn) (fuel : Nat) (s : St8) : St → Out
       match fuel with
       | 0 => .stop
       | n + 1 =>
-        match execs fs n (enter vs s1.heap) f.body with
-        | .ret v s2 => .ok (St8.bind { s1 with heap := s2.heap } x v)
-        | .fault => .fault
+        match s1.lentOf args with
+        | none => .fault
+        | some lent =>
+        match execs fs n (enter vs s1.heap lent) f.body with
+        | .ret v s2 =>
+          match St8.giveBack { s1 with heap := s2.heap } args vs s2.sto with
+          | some s3 => .ok (s3.bind x v)
+          | none => .fault
+        | .fault | .lost => .fault
         -- out of fuel; or a body that ends with no return or jumps out of
         -- no loop, which the compiler refuses (and no memory fault)
         | _ => .stop

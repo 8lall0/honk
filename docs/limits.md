@@ -248,8 +248,10 @@ The whole-program composition (each call running its callee) is argued in proof/
   `&mut`) cannot be passed on: what lies behind it has no finite list.
 - Lists of borrows in the core fragment (A5.11) are local `[]&[]i64` ones
   in functions without `break` or `continue`. Not proven, only compared by
-  the sweeps: a local borrow put in one, a list copied, returned or filled
-  by a call, and structs, maps and closures that hold borrows.
+  the sweeps: a local borrow put in one, a list copied or returned, one
+  passed on by a function it was lent to, two lists lent to one call, a
+  call that may keep a `mut` argument, and structs, maps and closures that
+  hold borrows.
 - The core fragment's semantics grows a slice in place: a change never
   moves its buffer, so `translate_sound` says nothing of a borrow into a
   buffer that a later append moves (Core has no borrow of an element yet;

@@ -45,6 +45,9 @@ structure GS where
   nm : List Nat := []
   /-- the function has lists of borrows (and then no break or continue) -/
   lists : Bool := false
+  /-- the slices lent to the function, and how many parameters it has -/
+  lent : List Nat := []
+  npar : Nat := 0
   deriving Inhabited
 
 def name (x : Nat) : String := s!"_v{x}"
@@ -75,7 +78,7 @@ partial def showEx : Ex → String
 
 def showArg : Arg → String
   | .rd x | .own x | .int x | .str x _ => name x
-  | .mt x _ => s!"mut {name x}"
+  | .mt x _ | .ml x _ _ => s!"mut {name x}"
   | .lit n => toString n
 
 def pick {α} [Inhabited α] (xs : List α) : Gen α := do
@@ -143,7 +146,11 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let mutFs := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .fn
   let strs := g.vs.filter fun v => v.live && v.ty == .str
   let ls := g.vs.filter fun v => v.ty == .rl && !v.lost
+  let rps := g.vs.filter fun v => v.ty == .rp
   let c ← rand (if g.lists then 56 else 47)
+  -- where a function fills lists, more of them, and of its calls
+  let fills := g.lists && g.fns.any (·.1.any (·.1 == .rp))
+  let c ← if fills && (← rand 4) == 0 then pure (if ls.isEmpty then 47 else 19) else pure c
   match c with
   | 0 =>
     let e ← intE g 1
@@ -266,7 +273,8 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     -- a call of one of the program's functions; what it moves in is not
     -- lent to it too, so the own arguments are taken first
     if g.fns.isEmpty then pure (none, g) else
-    let k ← rand g.fns.length
+    let fill := (List.range g.fns.length).filter fun k => (g.fns.getD k ([], .int)).1.any (·.1 == .rp)
+    let k ← if !fill.isEmpty && !ls.isEmpty && (← rand 3) != 0 then pick fill else rand g.fns.length
     let (ps, res) := g.fns.getD k ([], .int)
     if ps.isEmpty then pure (none, g) else -- a generic function over an unknown T
     let mut g1 := g
@@ -285,13 +293,19 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     let mut muts : List (Nat × Nat) := []
     let mut g2 := g1
     for i in [0:ps.length] do
-      if (ps.getD i (.int, .rd)).2 == .mt then
+      if ps.getD i (.int, .rd) == (.sl, .mt) then
         let cs := g2.vs.filter fun v => v.live && v.isMut && !v.locked && v.ty == .sl
         if cs.isEmpty then ok := false
         else
           let y ← pick cs
           muts := (i, y.id) :: muts
           g2 := setV g2 y.id fun v => { v with live := false }
+    -- a list lent to be filled: one that holds nothing moved in or lent mut
+    let into := (loseLists g1).vs.filter fun v => v.ty == .rl && !v.lost && !muts.any (v.held.contains ·.2)
+    let mut lst : Option Nat := none
+    if ps.any (·.1 == .rp) then
+      if into.isEmpty then ok := false else lst := some (← pick into).id
+    let rds := if lst.isSome then (readable g2).filter (·.ty == .sl) else readable g2
     let mut args : List Arg := []
     let ints := g1.vs.filter fun v => v.live && v.ty == .int
     for i in [0:ps.length] do
@@ -300,11 +314,22 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
       | some y, _ => args := args ++ [if p.1 == .str then .str y true else if p.1 == .int then .int y else .own y]
       | _, some y => args := args ++ [.mt y false] -- its write set: annot
       | _, _ =>
-        if p.1 == .int then
+        if p.1 == .rp then args := args ++ [.ml (lst.getD 0) false []]
+        else if p.1 == .int then
           args := args ++ [← if ints.isEmpty || (← rand 2) == 0 then pure (.lit (← rand 10)) else do pure (.int (← pick ints).id)]
-        else if (readable g2).isEmpty then ok := false
-        else args := args ++ [.rd (← pick (readable g2)).id]
+        else if rds.isEmpty then ok := false
+        else args := args ++ [.rd (← pick rds).id]
     if !ok then pure (none, g) else
+    -- what the callee may leave in the list: the slices lent beside it
+    let ys := args.filterMap fun
+      | .rd y | .mt y _ => some y
+      | _ => none
+    args := args.map fun
+      | .ml x w _ => .ml x w ys
+      | a => a
+    g1 := match lst with
+      | some x => setV g1 x fun v => { v with held := v.held ++ (ys.eraseDups.filter (!v.held.contains ·)) }
+      | none => g1
     let (x, g3) := newV g1 res (res != .int)
     let m := if res != .int then "mut " else ""
     pure (some (.call x res k args, [s!"{ind d}let {m}{name x} = g{g.nm.getD k k}({", ".intercalate (args.map showArg)})"]), g3)
@@ -468,8 +493,13 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     let (n, g1) := newV g .int false
     pure (some (.let_ n .int false (.slen x.id), [s!"{ind d}let {name n} = len({name x.id})"]), g1)
   | 47 | 48 | 49 | 50 | 51 =>
-    -- a list of borrows: a slice's (a parameter's too) or a W's field
-    if ls.isEmpty then
+    -- a list of borrows: a slice's (a parameter's too) or a W's field; the
+    -- caller's takes only what is lent
+    if !rps.isEmpty && !g.lent.isEmpty && (← rand 2) == 0 then
+      let i ← pick rps
+      let y ← pick g.lent
+      pure (some (.pushP i.id y ((List.range g.npar).map Int.ofNat), [s!"{ind d}append(mut {name i.id}, {name y})"]), g)
+    else if ls.isEmpty then
       let (x, g1) := newV g .rl true
       pure (some (.letR x, [s!"{ind d}let mut {name x} []&[]i64"]), g1)
     else
@@ -480,7 +510,11 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
       pure (some (.push x.id y.id (y.ty == .w), [s!"{ind d}append(mut {name x.id}, {name y.id}{if y.ty == .w then ".s" else ""})"]),
         setV g x.id fun v => { v with held := if v.held.contains y.id then v.held else v.held ++ [y.id] })
   | 52 | 53 | 54 =>
-    if ls.isEmpty then pure (none, g) else
+    if !rps.isEmpty && (← rand 2) == 0 then
+      let i ← pick rps
+      let (n, g1) := newV g .int false
+      pure (some (.totP n i.id, [s!"{ind d}let {name n} = total({name i.id})"]), g1)
+    else if ls.isEmpty then pure (none, g) else
     let x ← pick ls
     let (n, g1) := newV g .int false
     pure (some (.tot n x.id [], [s!"{ind d}let {name n} = total({name x.id})"]), g1) -- its places: annot
@@ -613,7 +647,7 @@ def showTy : Ty → String
   | .fn => "func(i64) i64"
   | .str => "string"
   | .ref => "&[]i64"
-  | .rl => "[]&[]i64"
+  | .rl | .rp => "[]&[]i64"
 
 /-- each mut argument marked with whether its callee changes it, as the
 bodies of fs say -/
@@ -622,6 +656,7 @@ partial def annot (fs : List Fn) (body : List St) : List St := body.map fun
     let cb := ((fs[g]?).map (·.body)).getD []
     .call x t g (((List.range args.length).zip args).map fun
       | (i, .mt y _) => .mt y (chgSts i cb)
+      | (i, .ml y _ ys) => .ml y (chgSts i cb) ys
       | (_, a) => a)
   | .ite c a b => .ite c (annot fs a) (annot fs b)
   | .loop l c b => .loop l c (annot fs b)
@@ -630,7 +665,10 @@ partial def annot (fs : List Fn) (body : List St) : List St := body.map fun
 
 /-- the places a body puts in list x -/
 partial def putIn (x : Nat) (body : List St) : List Place := body.flatMap fun
-  | .push z y fld => if z == x then [(y, fld)] else []
+  | .push z y fld => if z == x then [(y, fld, none)] else []
+  | .call _ _ _ args => args.flatMap fun
+    | .ml z _ ys => if z == x then ys.map (·, false, some 0) else []
+    | _ => []
   | .ite _ a b | .mat _ _ a b => putIn x a ++ putIn x b
   | .loop _ _ b => putIn x b
   | _ => []
@@ -657,11 +695,19 @@ def genFn (fname : String) (fns : List (List (Ty × Mode) × Ty)) (ps : List (Ty
   -- a read parameter is never moved
   let vs := ((List.range ps.length).zip ps).map fun (i, p) =>
     ({ id := i, ty := p.1, isMut := p.2 == .mt, live := true, locked := p.2 == .rd && p.1 != .int, fld := true, par := p.2 == .mt } : V)
-  let g0 : GS := { vs := vs, next := ps.length, fns := fns, nm := nm }
-  let mut r ← genSts { g0 with lists := (← rand 3) == 0 } 0 size []
+  let lent := ((List.range ps.length).zip ps).filterMap fun (i, p) => if p == (.sl, .rd) then some i else none
+  let g0 : GS := { vs := vs, next := ps.length, fns := fns, nm := nm, lent := lent, npar := ps.length }
+  let must := ps.any (·.1 == .rp) || fns.any (·.1.any (·.1 == .rp))
+  let mut r ← genSts { g0 with lists := must || (← rand 3) == 0 } 0 size []
   for _ in [0:20] do
     if idleL r.1 r.1 then r ← genSts { g0 with lists := true } 0 size []
-  if idleL r.1 r.1 then r ← genSts g0 0 size []
+  let rp := (ps.findIdx? (·.1 == .rp))
+  if idleL r.1 r.1 then r ← if rp.isSome then pure ([], [], g0) else genSts g0 0 size []
+  -- a list lent that nothing is put in has no lines either
+  if let some i := rp then
+    if (stoSts r.1).isEmpty then
+      let y := lent.headD 0
+      r := (.pushP i y ((List.range ps.length).map Int.ofNat) :: r.1, s!"    append(mut {name i}, {name y})" :: r.2.1, r.2.2)
   let (body, lines, g) := r
   let owned := g.vs.filter fun v => v.live && !v.locked && !v.par && v.ty == .sl
   let e ← if res == .int then intE g 1
@@ -741,7 +787,7 @@ partial def genT (g : GS) (d : Nat) (size : Nat) (calls : List Nat) : Gen (List 
 /-- a fresh value of type t, in main -/
 def lit : Ty → String
   | .int => "4"
-  | .sl | .ref | .rl => "mk(1)"
+  | .sl | .ref | .rl | .rp => "mk(1)"
   | .w => "W{ s: mk(1) }"
   | .o => "S(mk(1))"
   | .p => "P{ a: mk(1), b: mk(2) }"
@@ -769,6 +815,9 @@ def genProgram (size : Nat) : Gen (List Fn × String) := do
     let mut ps : List (Ty × Mode) := []
     for _ in [0:1 + (← rand 4)] do
       ps := ps ++ [(params ++ [(Ty.sl, Mode.mt), (Ty.sl, Mode.mt)]).getD (← rand (params.length + 2)) (.int, .rd)]
+    -- one that fills a list of its caller's
+    if (← rand 3) == 0 then
+      ps := (if (← rand 2) == 0 then [(.rp, .mt), (.sl, .rd)] else [(.sl, .rd), (.rp, .mt)]) ++ ps.take 2
     fns := fns ++ [(ps, if (← rand 2) == 0 then .int else .sl)]
   let mut fs : List Fn := []
   let mut src := header

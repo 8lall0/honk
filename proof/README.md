@@ -921,6 +921,17 @@ what pointed into it (`dies_run`, `Rel.endScope`); `sim_push` adds one,
 parameter is never a local borrow (`Rel.prm`), so a list that points at one
 points at the parameter itself.
 
+A list lent to a call: in the callee it is no value of the relation. Core
+keeps what the caller lent (`St8.lent`) and what the function put in
+(`St8.sto`) apart; reading one that dangles is `.lost`, which `execs_lost`
+excludes with no help from the machine: every cell in it is the caller's,
+and a function never frees one (`execs_frame`). In the caller, `huse` after
+the call says every place of the list still has its slice once all the
+arguments are taken, so the cells lent are live and no argument's own
+(`list_lent`), and each slice left in the list is a place whose entry
+points at what is inside the variable (`.?`, a place with a captured
+cell): replacing the variable ends it.
+
 Holders lent to a call (2026-12-26): the checker refuses a value that holds
 a borrow of itself passed mut or own (`selfBad`), and follows chains of
 holders (`hvReach`): a holds a borrow of b, b one of c, and c is replaced.

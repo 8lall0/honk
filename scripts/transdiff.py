@@ -7,7 +7,7 @@ fragment (proof/HonkProof/Core.lean: i64, []i64, map[i64][]i64, a struct P of tw
 struct W with one []i64 field; let, let mut, local borrows, assignment, field assignment,
 calls with read, mut and own arguments, a borrowed result and a
 (&[]i64, bool) one bound by let, if/else, loops, match, calls of the
-program's own functions, closures passed to a call, kept closures made, called, moved and replaced, strings made, copied and joined, generic functions at two types each, lists of borrows filled, read and emptied, return), printed as Honk, each
+program's own functions, closures passed to a call, kept closures made, called, moved and replaced, strings made, copied and joined, generic functions at two types each, lists of borrows filled (by a call too), read and emptied, return), printed as Honk, each
 with the IR the Lean translation gives it (CoreTrans.lean). Each is run
 through `honk check -verify-ir` and each function's IR (check/verify.hk's)
 compared with Lean's, normalised: positions dropped, symbols renumbered
@@ -56,7 +56,11 @@ def norm(lines):
             if k not in ids:
                 ids[k] = str(len(ids))
             return ids[k] + ('s' if k in strs else m.group(2))
-        res.append(SYM.sub(sub, l))
+        l = SYM.sub(sub, l)
+        if l.startswith('holdp '):  # the parameters it may point into, bare
+            p = l.split()
+            l = ' '.join(p[:4] + [ids.get(x, x) for x in p[4:]])
+        res.append(l)
     return res
 
 
@@ -147,9 +151,13 @@ def honk_fns(irpath):
             inf = False
             continue
         l = re.sub(r' (@[0-9:]+|#[0-9]+)(?= |$)', '', l)
+        l = re.sub(r'^block #k\d+$', 'block #k', l)
         if l.startswith('call ') and l[5:] in names:
             l = 'call ' + names[l[5:]]
         lines.append(l)
+        # an argument that is no place, beside a list: the tag is for VerifyLink
+        if lines[-3:-1] == ['block #k', '{'] and l == '}':
+            del lines[-3:]
     return lines
 
 

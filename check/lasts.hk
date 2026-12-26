@@ -99,6 +99,14 @@ func (c Checker) readOnlyArg(ci CallInfo, x syntax.Expr, mode i64) bool {
     return ci.Kind != CallValue && mode == syntax.ModeRead && !c.info.TakeBorrows.has(exprId(x)) && !c.ts.holdsBorrow(c.typeOf(x))
 }
 
+// movedArg: argument x of mode, holding no borrows (nor a func or an
+// interface that could), is the callee's own and ends with it: no holder
+// the callee is lent can keep a borrow of it (paramLasts).
+func (c Checker) movedArg(x syntax.Expr, mode i64) bool {
+    let t = c.typeOf(x)
+    return mode == syntax.ModeOwn && !c.info.TakeBorrows.has(exprId(x)) && !c.ts.holdsBorrow(t) && c.ts.kind(t) != KFunc && !c.hasIface(t)
+}
+
 // mayStore reports whether a holder of type h can borrow part of an a.
 func (ts Types) mayStore(h i64, a i64) bool {
     let ls, wild = ts.storable(h, a)

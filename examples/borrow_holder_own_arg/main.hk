@@ -1,0 +1,34 @@
+module main
+
+import "fmt"
+
+func total(rs []&[]i64) i64 {
+    let mut n = 0
+    for i in 0..len(rs) {
+        n += rs[i][0]
+    }
+    return n
+}
+
+func drop(q own []i64) i64 {
+    return len(q)
+}
+
+func eat(rs mut []&[]i64, q own []i64) i64 {
+    let k = drop(q)
+    let n = total(rs)
+    return n + k
+}
+
+func main() {
+    // a call lent a list of borrows and given a slice of its own: it cannot
+    // keep a borrow of what ends with it
+    let mut rs []&[]i64
+    let q = []i64{7}
+    let z = []i64{1}
+    append(mut rs, q)
+    fmt.Println(eat(mut rs, z))
+    fmt.Println(eat(mut rs, []i64{1, 2}))
+    fmt.Println(eat(mut rs, clone(q)))
+    fmt.Println(total(rs), len(q))
+}

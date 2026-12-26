@@ -2320,6 +2320,23 @@ value sent or spawned.
   only where it is used: the validator now asks it too (bad_loop_down).
   That the Honk code is these rules, and the facts it feeds them, are not
   proven (limits.md).
+- A5.11, lists of borrows, second part (done, 2026-12-26): a list lent to a
+  call that fills it (`fill(mut rs, xs)`) joins the core fragment. The
+  callee knows only that what it puts there was lent to it; the caller
+  points its list at what each slice holds at the call (`hold x y .?`),
+  which is gone once the variable is replaced, not at the variable: that
+  was the first of the holes. `translate_sound` now also says that a list a
+  function was lent never dangles inside it (Core's `.lost`), because no
+  function frees a cell of its caller's (`execs_frame`, `execs_lost`). With
+  the old rule, or with no line at all, a program that Core faults on is
+  accepted (`fillOk`'s guards in CoreSound.lean fail). transdiff writes such
+  functions and calls; planted fault: HONK_VERIFY_MUTATE=flows. Two bugs of
+  the compiler came out of it: `append(mut rs, rs[0])`, rs a parameter, sent
+  it round in a circle until it crashed (`resolveVia` stops at a holder met
+  again on its own path); and a call that was lent a list and given an own
+  slice was refused as if the list could keep it, which ends with the call
+  (`movedArg`). A list that points at something moved in the same call is
+  refused: a `huse` line follows the arguments.
 - A5.11, lists of borrows, first part (done, 2026-12-26): a local
   `[]&[]i64` joins the core fragment, made, filled by `append` with a slice
   variable or a struct's field, read by a call and emptied. This is where

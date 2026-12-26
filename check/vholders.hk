@@ -383,8 +383,14 @@ func (c mut Checker) vcallFlows(call syntax.CallExpr, ci CallInfo) {
         if !tpl.isPlace || tpl.root < 0 {
             continue
         }
+        // the callee reads what the holder points at: still there once all
+        // the arguments are taken (a later one may move it in)
+        c.vemit(fmt.Sprintf("huse %v %v", c.vsym(tpl.root), vpos(call.Pos)))
         for j in 0..len(args) {
             if j == i || c.readOnlyArg(ci, args[j], modes[j]) && c.ts.mutOnly(c.typeOf(args[i])) {
+                continue
+            }
+            if c.movedArg(args[j], modes[j]) {
                 continue
             }
             c.vflowArg(tpl.root, args[j], call.Pos)

@@ -1,0 +1,43 @@
+// expect: rs holds borrows of p, which was changed at
+module main
+
+import "fmt"
+
+func total(rs []&[]i64) i64 {
+    let mut n = 0
+    for i in 0..len(rs) {
+        n += rs[i][0]
+    }
+    return n
+}
+
+func self(rs mut []&[]i64) i64 {
+    append(mut rs, rs[0])
+    append(mut rs, rs[1])
+    return total(rs)
+}
+
+func swap(a mut []&[]i64, b mut []&[]i64) i64 {
+    append(mut a, b[0])
+    append(mut b, a[0])
+    append(mut a, b[1])
+    return total(a) + total(b)
+}
+
+func gone(q own []i64) i64 {
+    return len(q)
+}
+
+func main() {
+    let mut p = []i64{5}
+    let q = []i64{7}
+    let mut rs []&[]i64
+    let mut ts []&[]i64
+    append(mut rs, q)
+    append(mut ts, p)
+    append(mut rs, rs[0])
+    fmt.Println(self(mut rs))
+    fmt.Println(swap(mut rs, mut ts))
+    fmt.Println(gone(p))
+    fmt.Println(total(rs))
+}

@@ -173,6 +173,16 @@ func chgtwomut(r mut Two, x mut XT) {
     fmt.Println("[" + r.ls[0][0] + "]")
 }
 
+func eatmut(r mut []&string, x own XT) {
+    gone(x)
+    fmt.Println("[" + r[0] + "]")
+}
+
+func eatfirst(x own XT, r mut []&string) {
+    gone(x)
+    fmt.Println("[" + r[0] + "]")
+}
+
 func (r own Ref) chgm(x mut XT) {
     XB
     fmt.Println("[" + r.it + "]")
@@ -250,6 +260,8 @@ C = {
     'list': 'chglist([]&string{XE}, mut x)',
     'mutheld': 'let mut rs []&string\n    append(mut rs, XE)\n    chgmut(mut rs, mut x)',
     'deep': 'let mut rs []&string\n    append(mut rs, XE)\n    let mut t Two\n    append(mut t.ls, rs)\n    chgtwo(t, mut x)',
+    'eatmut': 'let mut rs []&string\n    append(mut rs, XE)\n    eatmut(mut rs, x)',
+    'eatfirst': 'let mut rs []&string\n    append(mut rs, XE)\n    eatfirst(x, mut rs)',
     'deepmut': 'let mut rs []&string\n    append(mut rs, XE)\n    let mut t Two\n    append(mut t.ls, rs)\n    chgtwomut(mut t, mut x)',
     'method': 'Ref{ it: XE, note: "n" + str(6) }.chgm(mut x)',
 }
@@ -264,7 +276,7 @@ def prog(h, s, b):
     if h.startswith('chg'):
         body = ['let mut x = ' + new, C[h[3:]], 'x = ' + other, 'touch(x)']
         if b == 'ok':  # another variable changes
-            body[1:2] = ['let mut y = ' + other, C[h[3:]].replace('mut x', 'mut y'), 'y = ' + other, 'touch(y)']
+            body[1:2] = ['let mut y = ' + other, C[h[3:]].replace('mut x', 'mut y').replace(', x)', ', y)').replace('(x, ', '(y, '), 'y = ' + other, 'touch(y)']
     else:
         pre, do, use = H[h]
         body = [('let mut x = ' if b in br else 'let x = ') + new, pre, do]
