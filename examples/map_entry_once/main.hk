@@ -1,0 +1,85 @@
+// m.entry(k) computes k once, also when k is a call that gives another key
+// each time: computed again, the second key's entry is not in the map.
+module main
+
+import "fmt"
+
+struct Point {
+    x    i64
+    name string
+}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+func number(calls mut i64) i64 {
+    calls++
+    return calls
+}
+
+func text(calls mut i64) string {
+    calls++
+    return fmt.Sprint("key", calls)
+}
+
+func point(calls mut i64) Point {
+    calls++
+    return Point{ x: calls, name: fmt.Sprint("p", calls) }
+}
+
+func color(calls mut i64) Color {
+    calls++
+    if calls == 1 {
+        return Color.Green
+    }
+    return Color.Blue
+}
+
+func views(words []&string, calls mut i64) i64 {
+    let mut m map[&string]i64
+    for _ in 0..3 {
+        m.entry(words[number(mut calls)][:2]) += 10
+    }
+    return len(m)
+}
+
+func main() {
+    let mut calls = 0
+    let mut ints map[i64]i64
+    for _ in 0..5 {
+        ints.entry(number(mut calls))++
+    }
+    ints.entry(number(mut calls)) += 5
+    fmt.Println(calls, ints)
+
+    calls = 0
+    let mut texts map[string][]string
+    append(mut texts.entry(text(mut calls)), "a")
+    append(mut texts.entry(text(mut calls)), "b")
+    append(mut texts.entry("key1"), "c")
+    texts.entry(text(mut calls)) = []string{"d"}
+    fmt.Println(calls, texts, len(texts.entry(text(mut calls))))
+
+    calls = 0
+    let mut points map[Point]string
+    append(mut points.entry(point(mut calls)), "one")
+    append(mut points.entry(point(mut calls)), "two")
+    append(mut points.entry(Point{ x: 1, name: "p1" }), " more")
+    for p, s in points {
+        fmt.Println(p.x, p.name, s)
+    }
+
+    calls = 0
+    let mut colors map[Color]i64
+    colors.entry(color(mut calls))++
+    let green, _ = colors.get(Color.Green)
+    let blue, _ = colors.get(Color.Blue)
+    fmt.Println(calls, green, blue)
+
+    calls = -1
+    let line = "red green blue gray"
+    fmt.Println(views([]&string{line[0:3], line[4:9], line[10:14]}, mut calls), calls)
+}

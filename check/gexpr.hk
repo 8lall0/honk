@@ -2702,21 +2702,32 @@ func (g mut Gen) mapSet(p load.Program, addr string, mt i64, keyX syntax.Expr, v
     g.emit(sp("store %s %s, ptr %s", vt, v, vp))
     g.terminate(sp("br label %%%s", end))
     g.startBlock(add)
+    let mut kv = ""
+    if enc {
+        kv = g.newTmp()
+        g.emit(sp("%s = load %s, ptr %s", kv, g.typeOf(key, pos), kaddr))
+    }
+    let _ = g.mapAdd(mt, addr, ik, sk, kv, v, pos)
+    g.terminate(sp("br label %%%s", end))
+    g.startBlock(end)
+}
+
+// mapAdd inserts an absent key (ik or sk, the map's own; kv is an encoded
+// key's value) with the value v: the address of the entry's value.
+func (g mut Gen) mapAdd(mt i64, addr string, ik string, sk string, kv string, v string, pos syntax.Pos) string {
+    let es, isStr = g.mapArgs(mt)
+    let et = g.mapEntryType(mt)
     let e = g.newTmp()
     let np = g.newTmp()
     g.emit(sp("%s = call ptr @honk_map_insert(ptr %s, i64 %s, %%str %s, i1 %s, i64 %s)", e, addr, ik, sk, isStr, es))
     g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", np, et, e))
-    g.emit(sp("store %s %s, ptr %s", vt, v, np))
-    if enc {
+    g.emit(sp("store %s %s, ptr %s", g.typeOf(g.c.ts.list[mt].Val, pos), v, np))
+    if kv != "" {
         let kp = g.newTmp()
-        let kv = g.newTmp()
-        let klt = g.typeOf(key, pos)
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, et, e))
-        g.emit(sp("%s = load %s, ptr %s", kv, klt, kaddr))
-        g.emit(sp("store %s %s, ptr %s", klt, kv, kp))
+        g.emit(sp("store %s %s, ptr %s", g.typeOf(g.c.ts.list[mt].Elem, pos), kv, kp))
     }
-    g.terminate(sp("br label %%%s", end))
-    g.startBlock(end)
+    return np
 }
 
 func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
@@ -2763,19 +2774,58 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             return g.mapValueOrEnd(out, end, v, found, vt, ci.Results, pos), clone(ci.Results)
         }
         "entry" {
-            // &mut V: k's entry, inserted as a zero value when absent
-            let mut kx, _ = g.c.info.GetMutKeys.getClone(call.Id)
+            // &mut V: k's entry, inserted as a zero value when absent. The
+            // key is computed once: another time it could be another key
+            // (m.entry(next(mut n))), whose entry is not there
             let mut zx, _ = g.c.info.GetMutZeros.getClone(call.Id)
-            let _m, _idx, had = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
+            let kt = g.typeOf(key, pos)
+            let mut kaddr = ""
+            let mut ik = "0"
+            let mut sk = ""
+            if enc {
+                let a, _ = g.subject(p, call.Args[0].X)
+                kaddr = a
+                sk = g.encodeKey(kaddr, key)
+            } else {
+                let ik0, sk0 = g.mapKey(p, call.Args[0].X, mt, false)
+                ik = ik0
+                sk = sk0
+            }
+            let m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
+            let hit = g.newLabel("entry.hit")
             let ins = g.newLabel("entry.insert")
             let join = g.newLabel("entry.join")
-            g.terminate(sp("br i1 %s, label %%%s, label %%%s", had, join, ins))
+            g.terminate(sp("br i1 %s, label %%%s, label %%%s", found, hit, ins))
+            g.startBlock(hit)
+            if enc {
+                g.emit(sp("call void @honk_str_free_val(%%str %s)", sk))
+            }
+            let at = g.mapValueAt(m, idx, es, et)
+            g.terminate(sp("br label %%%s", join))
             g.startBlock(ins)
-            g.mapSet(p, addr, mt, kx, zx, pos)
+            // the map gets its own copy of the key (a view is kept as it is)
+            let mut kv = ""
+            if g.c.ts.isStrView(key) {
+                if strings.HasPrefix(sk, "%") {
+                    g.emit("; lent " + sk) // for gvalidate, as moveTo's
+                }
+            } else if g.c.ts.u(key) == TString {
+                let slot = g.alloca("%str")
+                g.emit(sp("store %%str %s, ptr %s", sk, slot))
+                sk = g.newTmp()
+                g.emit(sp("%s = call %%str @honk_str_clone_at(ptr %s)", sk, slot))
+            } else if enc {
+                kv = g.newTmp()
+                g.emit(sp("%s = call %s %s(ptr %s)", kv, kt, g.cloneFn(key), kaddr))
+            }
+            let zero, _ = g.moveTo(p, zx, val)
+            let np = g.mapAdd(mt, addr, ik, sk, kv, zero, pos)
+            let from = g.curLabel()
             g.terminate(sp("br label %%%s", join))
             g.startBlock(join)
-            let at, _ = g.mapBorrow(p, call.Args[0].X, addr, mt, "null")
-            return at, clone(ci.Results)
+            let r = g.newTmp()
+            g.emit(sp("%s = phi ptr [ %s, %%%s ], [ %s, %%%s ]", r, at, hit, np, from))
+            return r, clone(ci.Results)
         }
         "set" {
             g.mapSet(p, addr, mt, call.Args[0].X, call.Args[1].X, pos)

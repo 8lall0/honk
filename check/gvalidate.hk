@@ -216,6 +216,9 @@ func ValidateIR(ir string) []string {
         for e in v.waited() {
             append(mut errs, sp("%s: %s", name, e))
         }
+        for e in v.nulls() {
+            append(mut errs, sp("%s: %s", name, e))
+        }
         for e in v.owners(bres) {
             append(mut errs, sp("%s: %s", name, e))
         }
@@ -2320,7 +2323,7 @@ func (v vFn) dropStep(b i64, in []i64, act []i64, on []i64, errs mut []string, r
 }
 
 // borrowedOrigin reports why x is a borrow ("" when it is not known to
-// be one): a result of honk_map_entry, a result of a function marked
+// be one): a result of honk_map_entry or honk_map_insert, a result of a function marked
 // "; borrows" at a borrowed position, a read or mut parameter ("; byref"),
 // a pointer derived from one (GEPs,
 // phis, selects, results packed and unpacked), or (deep) a value loaded
@@ -2348,6 +2351,57 @@ func (v vFn) waited() []string {
     }
     if open >= 0 {
         append(mut errs, sp("a call of p.All is not waited for in its block: %s", vShow(v.ins[open])))
+    }
+    return errs
+}
+
+// nulls: an address that is null on one way in (a phi with a null, as a
+// map's entry not found) is used only after a comparison with null. Not a
+// harmless crash: LLVM takes the null way for impossible, and leaves the
+// other one's address, of an entry that is not there.
+func (v vFn) nulls() []string {
+    let mut errs []string
+    let mut maybe map[string]bool
+    for x in v.ins {
+        if strings.HasPrefix(x.text, "phi ptr [") && strings.Contains(x.text, "[ null, ") {
+            maybe.set(clone(x.def), true)
+        }
+    }
+    if len(maybe) == 0 {
+        return errs
+    }
+    let mut asked map[string][]i64
+    for i, x in v.ins {
+        if strings.HasPrefix(x.text, "icmp ") && strings.HasSuffix(x.text, ", null") {
+            for f in strings.Fields(clone(x.text[0:len(x.text) - len(", null")])) {
+                if maybe.has(f) {
+                    append(mut asked.entry(f), i)
+                }
+            }
+        }
+    }
+    for i, x in v.ins {
+        let mut a = ""
+        if strings.HasPrefix(x.text, "load ") || strings.HasPrefix(x.text, "store ") || strings.HasPrefix(x.text, "getelementptr ") {
+            for part in vSplit(clone(x.text)) {
+                let p = strings.TrimSpace(part)
+                if strings.HasPrefix(p, "ptr %") && maybe.has(p[len("ptr "):len(p)]) {
+                    a = clone(p[len("ptr "):len(p)])
+                }
+            }
+        }
+        if a == "" {
+            continue
+        }
+        let mut known = false
+        if asked.has(a) {
+            for j in asked.entry(a) {
+                known = known || v.dominates(j, i)
+            }
+        }
+        if !known {
+            append(mut errs, sp("an address that may be null: %s", vShow(v.ins[i])))
+        }
     }
     return errs
 }
@@ -2444,7 +2498,7 @@ func (v vFn) takenAt(a string, l i64, at i64) bool {
 // are moved out, not copied (unbox, and Gen's moves out of boxes).
 func (v vFn) unboxed(b string) bool {
     let d = v.defOf(b)
-    let fresh = strings.HasPrefix(d, "call ptr @") && !strings.HasPrefix(d, "call ptr @honk_map_entry(")
+    let fresh = strings.HasPrefix(d, "call ptr @") && !strings.HasPrefix(d, "call ptr @honk_map_entry(") && !strings.HasPrefix(d, "call ptr @honk_map_insert(")
     let mut local = false
     if strings.HasPrefix(d, "load ptr, ptr ") {
         local = strings.HasPrefix(v.defOf(v.gepBase(clone(d[len("load ptr, ptr "):len(d)]))), "alloca ") // a slot or its field
@@ -2675,7 +2729,7 @@ func (v vFn) borrowedAt(x string, pos i64, bres map[string][]i64, at i64, seen m
         return ""
     }
     let name = vFnName(rest) // a quoted name may hold "(": not cut there
-    if name == "honk_map_entry" {
+    if name == "honk_map_entry" || name == "honk_map_insert" {
         return "a map entry"
     }
     let callee = "@" + name
@@ -2985,7 +3039,7 @@ func (v vFn) boxedFrom(x string, from string, to i64) string {
 
 // tracedCall judges a call's result: a function marked borrowing points
 // into its source arguments (its own body judged in turn), honk_map_entry
-// into its map; a function value's result into its pointer arguments.
+// and honk_map_insert into their map; a function value's result into its pointer arguments.
 func (v vFn) tracedCall(x string, t string, seen mut map[string]bool) string {
     let _, rest = vTyped(clone(t[len("call "):len(t)]))
     let mut from = 0 // a quoted name may hold "(": the arguments start after it
@@ -3021,7 +3075,7 @@ func (v vFn) tracedCall(x string, t string, seen mut map[string]bool) string {
     }
     let args = vSplit(clone(rest[open + 1:close]))
     let mut srcs []i64
-    if callee == "@honk_map_entry" {
+    if callee == "@honk_map_entry" || callee == "@honk_map_insert" {
         append(mut srcs, 0)
     } else if strings.HasPrefix(callee, "@") {
         let name = vFnName(callee)

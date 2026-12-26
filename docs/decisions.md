@@ -456,6 +456,12 @@ key first inserted with a zero value (Info.GetMutKeys = clone(k),
 GetMutZeros = .zero(); gen inserts with mapSet on the missing path, then
 mapBorrow), Go's `counts[k]++` idiom. examples/map_get.
 
+m.entry(k) computes k once and looks it up once (2026-12-26): until 0.3.0
+its code was generated for the lookup, the insertion and the lookup after
+it, so a k that is a call giving another key each time (`m.entry(next(mut
+n))++`) read and wrote outside the map. gvalidate refuses an address that
+may be null (`nulls`), which that code used. examples/map_entry_once.
+
 ## Coherence quick fixes
 
 **Coherence quick fixes** (2026-11-20): `held(v)` gets arms only for

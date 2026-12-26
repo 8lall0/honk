@@ -732,14 +732,8 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             // zero value if absent (counts: let n = m.entry(w) then n++)
             recvMode = syntax.ModeMut
             if len(call.Args) == 1 {
-                let mut kc = c.rCall("clone", c.rCopy(call.Args[0].X), call.Pos)
-                if c.ts.kind(key) == KBorrow {
-                    kc = c.rCopy(call.Args[0].X) // a borrow key is copied as it is
-                }
-                c.valueOf(p, kc, key, "m.entry")
                 let z = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: call.Pos, Fun: new(c.rId(".zero", call.Pos)) })
                 c.valueOf(p, z, val, "m.entry")
-                c.info.GetMutKeys.set(call.Id, kc)
                 c.info.GetMutZeros.set(call.Id, z)
             }
             append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
