@@ -2419,7 +2419,11 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, hold
 func (g mut Gen) mapKey(p load.Program, x syntax.Expr, mt i64, own_ bool) (string, string) {
     let key = g.c.ts.list[mt].Elem
     if g.c.ts.isStrView(key) {
-        return "0", g.value(p, x) // a view: stored as it is, never freed by the map
+        let v = g.value(p, x) // a view: stored as it is, never freed by the map
+        if own_ && strings.HasPrefix(v, "%") {
+            g.emit("; lent " + v) // for gvalidate, as moveTo's
+        }
+        return "0", v
     }
     if g.c.ts.u(key) == TString {
         let mut sk = ""

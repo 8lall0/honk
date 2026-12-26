@@ -26,6 +26,16 @@ func count(text string) map[&string]i64 {
     return m
 }
 
+// initials counts first letters: a key may be a part of a view.
+func initials(words []&string) map[&string]i64 {
+    let mut m map[&string]i64
+    for w in words {
+        m.entry(w[:1])++
+        m.set(w[:1], m.entry(w[:1]))
+    }
+    return m
+}
+
 // index maps each entry's name to the entry.
 func index(es []Entry) map[string]&Entry {
     let mut m map[string]&Entry
@@ -53,6 +63,8 @@ func show(e Expr) string {
 
 func main() {
     let text = "the cat and the dog and the bird"
+    let first = initials(strings.FieldsRef(text))
+    fmt.Println("initials:", len(first))
     let counts = count(text)
     let mut keys []string
     for k, n in counts {

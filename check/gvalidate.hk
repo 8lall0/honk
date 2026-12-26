@@ -1213,7 +1213,7 @@ let vPlain = " br ret unreachable switch load store cmpxchg alloca getelementptr
 // one is refused until it is added here: does it free, or take a length?
 let vRuntime = " honk_alloc honk_append_bytes honk_bool_str honk_bytes honk_bytes_str honk_chan_close honk_chan_len" +
     " honk_chan_new honk_chan_recv honk_chan_release honk_chan_retain honk_chan_send honk_decode_rune honk_env_free" +
-    " honk_all_err honk_all_wait honk_post honk_err_clone_at honk_err_free honk_error_new honk_error_text honk_fn_clone honk_fn_enter honk_fn_leave honk_fn_name honk_fn_release honk_go_env honk_go_g honk_go_rec honk_has_method" +
+    " honk_all_err honk_all_wait honk_post honk_err_clone_at honk_err_free honk_error_new honk_error_text honk_fn_clone honk_fn_enter honk_fn_leave honk_fn_name honk_fn_release honk_go honk_go_env honk_go_g honk_go_rec honk_has_method" +
     " honk_iface_drop honk_int_base honk_int_str honk_map_copy honk_map_entry honk_map_find honk_map_free honk_map_insert" +
     " honk_map_len honk_map_remove honk_method honk_panic honk_panic_at honk_panic_at_g honk_panic_conv honk_panic_conv_g" +
     " honk_panic_err honk_panic_g honk_panic_neg honk_panic_neg_g honk_print honk_quote honk_rc_read honk_rc_release honk_rc_retain honk_rc_unread" +
@@ -1259,7 +1259,8 @@ func vUnknown(t string) string {
         }
         if strings.HasPrefix(f, "@llvm.") {
             // arithmetic, that touches no memory
-            for ok in []string{".with.overflow.", "@llvm.umin.", "@llvm.trunc.f", "@llvm.minimum.f", "@llvm.maximum.f", "@llvm.dbg.", "@llvm.vector.reduce.and."} {
+            for ok in []string{".with.overflow.", "@llvm.umin.", "@llvm.trunc.f", "@llvm.minimum.f", "@llvm.maximum.f", "@llvm.dbg.", "@llvm.vector.reduce.and.",
+                "@llvm.stacksave."} {
                 if strings.Contains(f, ok) {
                     return ""
                 }
@@ -2353,8 +2354,8 @@ func (v vFn) waited() []string {
 
 // handoffs (A4): what another thread receives must be owned. A value
 // sent (stored in the slot honk_chan_send is given) or handed to a spawn
-// (stored in the environment honk_spawn or honk_go_g is given, at any
-// field) must not be a borrow (borrowedOrigin): a borrow would be shared
+// (stored in the environment honk_spawn, honk_go_g or, freestanding,
+// honk_go is given, at any field) must not be a borrow (borrowedOrigin): a borrow would be shared
 // with the thread that lent it, or freed by both.
 func (v vFn) handoffs(bres map[string][]i64) []string {
     let mut errs []string
@@ -2364,7 +2365,7 @@ func (v vFn) handoffs(bres map[string][]i64) []string {
         let mut what = ""
         if strings.HasPrefix(t, "call void @honk_chan_send(") {
             what = "a send"
-        } else if strings.HasPrefix(t, "call void @honk_spawn(") || strings.HasPrefix(t, "call void @honk_go_g(") {
+        } else if strings.HasPrefix(t, "call void @honk_spawn(") || strings.HasPrefix(t, "call void @honk_go_g(") || strings.HasPrefix(t, "call void @honk_go(") {
             what = "a spawn"
         }
         if what == "" {

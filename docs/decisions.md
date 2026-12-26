@@ -713,6 +713,9 @@ before it writes there, leaf or not: below a goroutine's stack lies the
 memory of others, not a guard page.
 The heap (wasm.hk) has no block headers: a page of 64 KB holds blocks of one
 size, and a table says which (examples/alloc_churn tests it).
+Until 2026-12-26 (0.3.0 and before) builds with -os none and -os wasm left
+out the validator of the generated IR (S6); they run it now, and verify.sh
+checks that they do.
 int128.c holds the 128-bit arithmetic LLVM calls, normally compiler-rt's.
 The `_wasm64.hk` files of crypto and regexp point at the portable code.
 `honk run` starts Node. scripts/bare.py with HONK_OS=wasm runs every

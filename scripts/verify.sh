@@ -195,6 +195,14 @@ for m in bounds drops borrows; do
     par broken $m
 done
 wait
+# the targets without an operating system are built by another path
+for t in wasm none; do
+    if HONK_PLATFORM="$PWD/examples/bare_virt/board" HONK_GEN_MUTATE=bounds HONK_VERIFY=0 HONK_CACHE=off "$HONK" build -os $t -o "$W/s6/x-$t" examples/arrays > "$W/s6/$t.out" 2>&1; then
+        echo "verify: -os $t: the generated IR is not judged"; fail=1
+    elif ! grep -q "breaks a rule of translation validation" "$W/s6/$t.out"; then
+        echo "verify: -os $t: refused for another reason:"; head -5 "$W/s6/$t.out"; fail=1
+    fi
+done
 if ! HONK_VERIFY=0 "$HONK" build -o "$W/s6/x" . > "$W/s6/ok.out" 2>&1; then
     echo "verify: the compiler's build was refused by the validator:"; head -5 "$W/s6/ok.out"; fail=1
 fi
