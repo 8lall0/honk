@@ -28,7 +28,7 @@ types); `none`: ill-typed or out of scope -/
 def tyEx (sc : List (Nat × Ty)) : Ex → Option Ty
   | .lit _ => some .int
   -- a borrow is not taken (Honk: "cannot move out of r"); a string is copied or moved by `cpy`
-  | .var x => if sc.lookup x == some .ref || sc.lookup x == some .str then none else sc.lookup x
+  | .var x => if sc.lookup x == some .ref || sc.lookup x == some .str || sc.lookup x == some .rl then none else sc.lookup x
   | .fld x => if sc.lookup x == some .w then some .sl else none
   | .fldP x _ => if sc.lookup x == some .p then some .sl else none
   | .mkP x y => if sc.lookup x == some .sl && sc.lookup y == some .sl then some .p else none
@@ -63,6 +63,8 @@ structure Cx where
   ro : List Nat
   res : Ty
   fs : List Fn
+  /-- the function has a list of borrows -/
+  ls : Bool
 
 /-- an argument fits a parameter -/
 def argOk (sc : List (Nat × Ty)) : Arg → Ty × Mode → Bool
@@ -113,14 +115,19 @@ def wfSts (ro : Cx) (sc : List (Nat × Ty)) : List St → Bool
     | .letAp r n b e =>
       pureEx b && tyEx ((n, .int) :: sc) b == some .int && tyEx sc e == some .int && r != n &&
         (sc.lookup r).isNone && (sc.lookup n).isNone && wfSts ro ((r, .int) :: sc) rest
+    | .letR x => ro.ls && (sc.lookup x).isNone && wfSts ro ((x, .rl) :: sc) rest
+    | .push x y fld => sc.lookup x == some .rl && sc.lookup y == some (if fld then .w else .sl) && wfSts ro sc rest
+    | .tot n x _ => sc.lookup x == some .rl && (sc.lookup n).isNone && wfSts ro ((n, .int) :: sc) rest
+    | .clr x => sc.lookup x == some .rl && wfSts ro sc rest
     | .expr e => (tyEx sc e).isSome && wfSts ro sc rest
     | .ite c a b => tyEx sc c == some .int && wfSts ro sc a && wfSts ro sc b && wfSts ro sc rest
     | .ret e => tyEx sc e == some ro.res && wfSts ro sc rest
     | .loop _ c body => tyEx sc c == some .int && wfSts ro sc body && wfSts ro sc rest
-    | .brk _ | .cont _ => wfSts ro sc rest
+    -- (not modelled yet: what a jump ends, in a function with lists)
+    | .brk _ | .cont _ => !ro.ls && wfSts ro sc rest
     | .call x t g args =>
       (match ro.fs[g]? with
-       | some f => f.res == t && t != .ref && argsOk sc args f.params && mtOk f.body 0 args
+       | some f => f.res == t && t != .ref && t != .rl && argsOk sc args f.params && mtOk f.body 0 args
        | none => false) && (sc.lookup x).isNone && wfSts ro ((x, t) :: sc) rest
     | .mat x r a b =>
       sc.lookup x == some .o && (sc.lookup r).isNone && wfSts ro sc a && wfSts ro ((r, .ref) :: sc) b && wfSts ro sc rest
@@ -133,8 +140,8 @@ def declIds (f : Fn) : List Nat := (infos f).map (·.1)
 def wf (fs : List Fn) (f : Fn) : Bool :=
   decide (declIds f).Nodup &&
     -- a read or mut parameter is a slice or an i64 (the fragment's W parameters are own)
-    f.params.all (fun p => p.2 == .own || p.1 == .sl || p.1 == .int) &&
-    wfSts ⟨((List.range f.params.length).zip f.params).filterMap fun (i, p) => if p.2 == .own then none else some i, f.res, fs⟩
+    f.params.all (fun p => (p.2 == .own && p.1 != .rl) || p.1 == .sl || p.1 == .int) &&
+    wfSts ⟨((List.range f.params.length).zip f.params).filterMap fun (i, p) => if p.2 == .own then none else some i, f.res, fs, hasL (infos f)⟩
       ((List.range f.params.length).zip (f.params.map (·.1))) f.body
 
 -- a use before the declaration, a borrow taken, a read parameter
@@ -160,6 +167,18 @@ private def strFn (mv : Bool) : Fn := ⟨[(.str, .own)], .int, [.let_ 1 .str tru
 -- a result of any type but a borrow; a string argument moved in, then read
 #guard wf [⟨[(.w, .own)], .w, [.ret (.var 0)]⟩] ⟨[(.w, .own)], .int, [.call 1 .w 0 [.own 0], .ret (.lit 0)]⟩
 #guard !wf [⟨[(.sl, .own)], .ref, []⟩] ⟨[(.sl, .own)], .int, [.call 1 .ref 0 [.own 0], .ret (.lit 0)]⟩
+-- a list of borrows: read after what it points at moved, or ended with its
+-- block: refused, and a fault; emptied first, or the slice replaced: accepted
+private def listFn (mid : List St) : Fn := ⟨[(.sl, .own), (.int, .rd)], .int,
+  [.let_ 5 .sl true (.clone 0), .letR 2, .push 2 5 false] ++ mid ++ [.tot 4 2 [(5, false), (6, false)], .ret (.var 4)]⟩
+private def listOk (mid : List St) (good : Bool) : Bool :=
+  wf [] (listFn mid) && (Honk.Verify.checkFn (translate (listFn mid))).isEmpty == good &&
+  (match execs [] 9 (enter [.sl 0, .i 1] [some [7]]) (listFn mid).body with | .ret _ _ => good | .fault => !good | _ => false)
+#guard listOk [] true
+#guard listOk [.let_ 3 .int false (.take (.var 5))] false
+#guard listOk [.let_ 3 .int false (.take (.var 5)), .clr 2] true
+#guard listOk [.set 5 (.mk (.lit 1))] true
+#guard listOk [.ite (.var 1) [.let_ 6 .sl true (.clone 0), .push 2 6 false] []] false
 #guard !(Honk.Verify.checkFn (translate ⟨[(.str, .own)], .int, [.call 1 .str 0 [.str 0 true], .ret (.slen 0)]⟩)).isEmpty
 #guard (Honk.Verify.checkFn (translate ⟨[(.str, .own)], .int, [.call 1 .str 0 [.str 0 false], .ret (.slen 0)]⟩)).isEmpty
 
@@ -274,6 +293,7 @@ def valOk (k : Char) : Ty → Val → Bool
   | .m, .m _ => true
   | .fn, .fn _ => true
   | .str, .str _ => true
+  | .rl, .rl _ => true
   | _, _ => false
 
 /-- v has nothing at q: its field there was moved out -/
@@ -299,6 +319,17 @@ def RefOk (s : St8) (m : Own) (x c : Nat) : Prop :=
   | some l => m.own x = true → ∃ y : Nat, l.root = y ∧ holdsAt s y l.path c
   | none => s.live c = true ∧ unowned s c
 
+/-- holder x has the machine's entry for the borrow of y's p, or one of x's
+is already lost (then using x is the fault) -/
+def HoldsPl (m : Own) (x y : Nat) (p : Path) : Prop :=
+  (∃ e ∈ m.hv, e.1 = x ∧ e.2.2.2 = false) ∨ ((x : Int), (y : Int), p, true) ∈ m.hv
+
+/-- a borrow in list x: while the machine counts it valid, the place holds
+a slice, and is no local borrow's (the caller's, for a read parameter) -/
+def PlOk (s : St8) (m : Own) (x : Nat) (q : Place) : Prop :=
+  HoldsPl m x q.1 (plP q.2) ∧ ((∀ e ∈ m.hv, e.1 = x → e.2.2.2 = true) →
+    lockOf m.locks q.1 = none ∧ ∃ c, holdsAt s q.1 (plP q.2) c)
+
 /-- temporaries are negative, numbered downward: every one in a frame or a
 lock at or above the counter (an inner call's are below an outer's) -/
 def TempOk (m : Own) : Prop :=
@@ -320,6 +351,10 @@ structure Rel (kd : Nat → Char) (sc : List (Nat × Ty)) (s : St8) (m : Own) : 
   temp : TempOk m
   roots : ∀ (x : Nat) l, lockOf m.locks x = some l → ∃ y : Nat, l.root = y ∧ lockOf m.locks y = none ∧ s.slot y ≠ none
   writes : m.writes = []
+  /-- what a list of borrows points at -/
+  lists : ∀ x ps, s.slot x = some (some (.rl ps)) → ∀ q ∈ ps, PlOk s m x q
+  /-- a slice variable, a parameter's too, is no local borrow -/
+  prm : ∀ x : Nat, sc.lookup x = some .sl → lockOf m.locks x = none
 
 theorem Val.owned_sub {v : Val} {c : Nat} (h : c ∈ v.owned) : c ∈ cellsOf v := by
   cases v with
@@ -330,6 +365,7 @@ theorem Val.owned_sub {v : Val} {c : Nat} (h : c ∈ v.owned) : c ∈ cellsOf v 
   | m => simpa [Val.owned, cellsOf] using h
   | i => simp [Val.owned] at h
   | ref => simp [Val.owned] at h
+  | rl => simp [Val.owned] at h
 
 /-- a slot's value whose cells are live reads back -/
 theorem read_of_live {s : St8} {x : Nat} {v : Val} (hs : s.slot x = some (some v))
@@ -338,6 +374,7 @@ theorem read_of_live {s : St8} {x : Nat} {v : Val} (hs : s.slot x = some (some v
   rw [hs]
   cases v with
   | i => rfl
+  | rl => rfl
   | sl c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this
             obtain ⟨xs, hx⟩ := this; simp [hx]
   | ref c => have := hl c (by simp [cellsOf]); simp only [St8.live, Option.isSome_iff_exists] at this

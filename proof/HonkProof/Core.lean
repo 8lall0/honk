@@ -38,6 +38,8 @@ inductive Ty where
   | fn
   /-- a string: a counted, immutable text (its value here: one handle on it) -/
   | str
+  /-- `[]&[]i64`: a list of borrows (it owns none of what it points at) -/
+  | rl
   deriving DecidableEq, Repr, Inhabited
 
 inductive Mode where
@@ -92,6 +94,11 @@ inductive Ex where
   | cat (x y : Nat)
   deriving Repr, Inhabited
 
+/-- where a borrow in a list points: a variable, or a W's field (fld). The
+place, not the slice it held then: after `append(mut rs, x); x = y`, rs[0]
+is the new slice -/
+abbrev Place := Nat × Bool
+
 /-- an argument of a call of the program's functions -/
 inductive Arg where
   /-- a slice lent (a read parameter) -/
@@ -133,6 +140,15 @@ inductive St where
   /-- `let r = ap(func(n i64) i64 { return b }, e)`: b runs once, in the
   call, on the variables themselves (captured by borrow) -/
   | letAp (r n : Nat) (b e : Ex)
+  /-- `let mut x []&[]i64`: an empty list of borrows -/
+  | letR (x : Nat)
+  /-- `append(mut x, y)` (`fld`: `y.s`): x holds a borrow of the place -/
+  | push (x y : Nat) (fld : Bool)
+  /-- `let n = total(x)`: the lengths of all x points at. cs: what the
+  function puts in x anywhere, lent with it (the translation's) -/
+  | tot (n x : Nat) (cs : List Place)
+  /-- `x = []&[]i64{}` -/
+  | clr (x : Nat)
   | expr (e : Ex)
   | ite (c : Ex) (a b : List St)
   | ret (e : Ex)
@@ -173,6 +189,8 @@ inductive Val where
   /-- a string: its handle's cell, holding the text (Honk counts the
   handles on one text instead: CoreCount.lean) -/
   | str (c : Nat)
+  /-- a list of borrows: the places it points at -/
+  | rl (ps : List Place)
   deriving DecidableEq, Repr, Inhabited
 
 structure St8 where
@@ -240,13 +258,31 @@ def St8.read (s : St8) (x : Nat) : Option Val :=
     | .o none => some v
     | .p a b => if (a.toList ++ b.toList).all fun c => (s.cell c).isSome then some v else none
     | .m kv => if (kv.map (·.2)).all fun c => (s.cell c).isSome then some v else none
-    | .i _ => some v
+    | .i _ | .rl _ => some v
   | _ => none
 
 /-- the cell of a slice-like value (a slice or a borrow of one) -/
 def Val.cellOf : Val → Option Nat
   | .sl c | .ref c => some c
   | _ => none
+
+/-- the cell at a place of a value: a slice, or a W's field (fld) -/
+def Val.at (v : Val) (fld : Bool) : Option Nat :=
+  if fld then (match v with | .w c => c | _ => none) else v.cellOf
+
+/-- what a list's borrow points at, now -/
+def St8.plLen (s : St8) (q : Place) : Option Int :=
+  match s.slot q.1 with
+  | some (some v) => (v.at q.2).bind fun c => (s.cell c).map fun xs => xs.length
+  | _ => none
+
+/-- the lengths of all a list points at; `none`: a borrow left dangling -/
+def St8.total (s : St8) : List Place → Option Int
+  | [] => some 0
+  | q :: ps => do
+    let n ← s.plLen q
+    let r ← s.total ps
+    some (n + r)
 
 /-- evaluate an expression; `none` is a fault. Moves empty their source. -/
 def eval (s : St8) : Ex → Option (Val × St8)
@@ -413,7 +449,7 @@ def Out.close : Out → Out
   | o => o
 
 def isOwned : Val → Bool
-  | .sl _ | .w _ | .o _ | .p _ _ | .m _ | .fn _ | .str _ => true
+  | .sl _ | .w _ | .o _ | .p _ _ | .m _ | .fn _ | .str _ | .rl _ => true
   | _ => false
 
 /-- an argument's value: a borrow of the slice lent, or the value taken -/
@@ -559,6 +595,22 @@ def exec (fs : List Fn) (fuel : Nat) (s : St8) : St → Out
         | none => .fault
       | _ => .fault
     | _ => .fault
+  | .letR x => .ok (s.bind x (.rl []))
+  | .push x y fld =>
+    match s.read x, s.plLen (y, fld) with
+    | some (.rl ps), some _ => .ok (s.setSlot x (some (.rl (ps ++ [(y, fld)]))))
+    | _, _ => .fault
+  | .tot n x _ =>
+    match s.read x with
+    | some (.rl ps) =>
+      match s.total ps with
+      | some k => .ok (s.bind n (.i k))
+      | none => .fault
+    | _ => .fault
+  | .clr x =>
+    match s.slot x with
+    | some _ => .ok (s.setSlot x (some (.rl [])))
+    | none => .fault
   | .expr e =>
     match eval s e with
     | some (v, s1) =>

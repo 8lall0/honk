@@ -30,6 +30,10 @@ structure V where
   outer : Bool := false
   /-- a mut parameter: changed and lent, never moved nor assigned -/
   par : Bool := false
+  /-- a list of borrows: the variables it points into -/
+  held : List Nat := []
+  /-- one of them moved, or went out of scope: not used until cleared -/
+  lost : Bool := false
   deriving Inhabited
 
 structure GS where
@@ -39,6 +43,8 @@ structure GS where
   fns : List (List (Ty × Mode) × Ty) := []
   /-- each one's number in the source: a generic function's instances share it -/
   nm : List Nat := []
+  /-- the function has lists of borrows (and then no break or continue) -/
+  lists : Bool := false
   deriving Inhabited
 
 def name (x : Nat) : String := s!"_v{x}"
@@ -107,8 +113,14 @@ def merge (before a b : GS) : GS :=
     vs := before.vs.map fun v =>
       let va := (a.vs.find? (·.id == v.id)).getD v
       let vb := (b.vs.find? (·.id == v.id)).getD v
-      { v with live := va.live && vb.live, locked := va.locked || vb.locked, fld := va.fld && vb.fld, fld2 := va.fld2 && vb.fld2 },
+      { v with live := va.live && vb.live, locked := va.locked || vb.locked, fld := va.fld && vb.fld, fld2 := va.fld2 && vb.fld2,
+               lost := va.lost || vb.lost, held := va.held ++ vb.held.filter (!va.held.contains ·) },
     next := max a.next b.next }
+
+/-- the lists that point into a variable moved away, or (vars) gone -/
+def loseLists (g : GS) : GS :=
+  { g with vs := g.vs.map fun v =>
+      if v.held.any fun y => !(g.vs.any fun u => u.id == y && u.live && u.fld) then { v with lost := true } else v }
 
 /-- a statement leaves for, or goes on with, the loop labelled l -/
 partial def jumpsTo (l : String) : St → Bool
@@ -130,7 +142,8 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
   let kept := g.vs.filter fun v => v.live && v.ty == .fn
   let mutFs := g.vs.filter fun v => v.isMut && !v.locked && v.ty == .fn
   let strs := g.vs.filter fun v => v.live && v.ty == .str
-  let c ← rand 47
+  let ls := g.vs.filter fun v => v.ty == .rl && !v.lost
+  let c ← rand (if g.lists then 56 else 47)
   match c with
   | 0 =>
     let e ← intE g 1
@@ -454,6 +467,28 @@ partial def genSt (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (Op
     let x ← pick strs
     let (n, g1) := newV g .int false
     pure (some (.let_ n .int false (.slen x.id), [s!"{ind d}let {name n} = len({name x.id})"]), g1)
+  | 47 | 48 | 49 | 50 | 51 =>
+    -- a list of borrows: a slice's (a parameter's too) or a W's field
+    if ls.isEmpty then
+      let (x, g1) := newV g .rl true
+      pure (some (.letR x, [s!"{ind d}let mut {name x} []&[]i64"]), g1)
+    else
+      let x ← pick ls
+      let ys := g.vs.filter fun v => v.live && (v.ty == .sl || (v.ty == .w && v.fld))
+      if ys.isEmpty then pure (none, g) else
+      let y ← pick ys
+      pure (some (.push x.id y.id (y.ty == .w), [s!"{ind d}append(mut {name x.id}, {name y.id}{if y.ty == .w then ".s" else ""})"]),
+        setV g x.id fun v => { v with held := if v.held.contains y.id then v.held else v.held ++ [y.id] })
+  | 52 | 53 | 54 =>
+    if ls.isEmpty then pure (none, g) else
+    let x ← pick ls
+    let (n, g1) := newV g .int false
+    pure (some (.tot n x.id [], [s!"{ind d}let {name n} = total({name x.id})"]), g1) -- its places: annot
+  | 55 =>
+    let all := g.vs.filter fun v => v.ty == .rl
+    if all.isEmpty then pure (none, g) else
+    let x ← pick all
+    pure (some (.clr x.id, [s!"{ind d}{name x.id} = []&[]i64\{}"]), setV g x.id fun v => { v with held := [], lost := false })
   | _ =>
     -- a loop: its body reads, borrows, assigns and grows outer variables,
     -- and moves one only to assign it again at once (genSts), so each turn
@@ -478,6 +513,7 @@ partial def genSts (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (L
     let back := g.vs.filter fun v => v.outer && v.live && v.isMut && !v.locked && !v.par && (v.ty == .sl || (v.ty == .w && v.fld))
     if !back.isEmpty && (← rand 6) == 0 then
       let x ← pick back
+      g := { g with vs := g.vs.map fun v => if v.held.contains x.id then { v with lost := true } else v }
       let e ← intE (setV g x.id fun v => { v with live := false }) 1 -- x is moved when e is read
       let (y, g') := newV g .int false
       g := g'
@@ -488,7 +524,7 @@ partial def genSts (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (L
         ss := ss ++ [.let_ y .int false (.take (.fld x.id)), .setF x.id (.mk e)]
         ls := ls ++ [s!"{ind d}let {name y} = take({name x.id}.s)", s!"{ind d}{name x.id}.s = mk({showEx e})"]
     let (r, g') ← genSt g d size labs
-    g := g'
+    g := loseLists g'
     match r with
     | some (st, l) =>
       ss := ss ++ [st]
@@ -496,7 +532,7 @@ partial def genSts (g : GS) (d : Nat) (size : Nat) (labs : List String) : Gen (L
     | none => pure ()
   -- in a loop, a list may end with a break or a continue (last: nothing
   -- after it), of the innermost loop or of a labelled one around it
-  if !labs.isEmpty then
+  if !labs.isEmpty && !g.lists then
     let l ← if (← rand 2) == 0 then pure "-" else pick labs
     let t := if l == "-" then "" else " " ++ l
     match ← rand 5 with
@@ -544,6 +580,14 @@ func ap(f func(i64) i64, n i64) i64 {
     return f(n)
 }
 
+func total(rs []&[]i64) i64 {
+    let mut n = 0
+    for i in 0..len(rs) {
+        n += len(rs[i])
+    }
+    return n
+}
+
 func mk(n i64) []i64 {
     return []i64{n}
 }
@@ -569,6 +613,7 @@ def showTy : Ty → String
   | .fn => "func(i64) i64"
   | .str => "string"
   | .ref => "&[]i64"
+  | .rl => "[]&[]i64"
 
 /-- each mut argument marked with whether its callee changes it, as the
 bodies of fs say -/
@@ -583,13 +628,41 @@ partial def annot (fs : List Fn) (body : List St) : List St := body.map fun
   | .mat x r a b => .mat x r (annot fs a) (annot fs b)
   | st => st
 
+/-- the places a body puts in list x -/
+partial def putIn (x : Nat) (body : List St) : List Place := body.flatMap fun
+  | .push z y fld => if z == x then [(y, fld)] else []
+  | .ite _ a b | .mat _ _ a b => putIn x a ++ putIn x b
+  | .loop _ _ b => putIn x b
+  | _ => []
+
+/-- a list nothing is put in: verify.hk writes no line about it but its
+making (it holds nothing), the translation writes them all -/
+partial def idleL (whole body : List St) : Bool := body.any fun
+  | .letR x => (putIn x whole).isEmpty
+  | .ite _ a b | .mat _ _ a b => idleL whole a || idleL whole b
+  | .loop _ _ b => idleL whole b
+  | _ => false
+
+/-- each total lent all its list may point at, as verify.hk writes it -/
+partial def annotL (whole body : List St) : List St := body.map fun
+  | .tot n x _ => .tot n x (putIn x whole).eraseDups
+  | .ite c a b => .ite c (annotL whole a) (annotL whole b)
+  | .loop l c b => .loop l c (annotL whole b)
+  | .mat x r a b => .mat x r (annotL whole a) (annotL whole b)
+  | st => st
+
 /-- a function of the program: its body made of random statements -/
 def genFn (fname : String) (fns : List (List (Ty × Mode) × Ty)) (ps : List (Ty × Mode)) (res : Ty) (size : Nat)
     (nm : List Nat := []) : Gen (Fn × String) := do
   -- a read parameter is never moved
   let vs := ((List.range ps.length).zip ps).map fun (i, p) =>
     ({ id := i, ty := p.1, isMut := p.2 == .mt, live := true, locked := p.2 == .rd && p.1 != .int, fld := true, par := p.2 == .mt } : V)
-  let (body, lines, g) ← genSts { vs := vs, next := ps.length, fns := fns, nm := nm } 0 size []
+  let g0 : GS := { vs := vs, next := ps.length, fns := fns, nm := nm }
+  let mut r ← genSts { g0 with lists := (← rand 3) == 0 } 0 size []
+  for _ in [0:20] do
+    if idleL r.1 r.1 then r ← genSts { g0 with lists := true } 0 size []
+  if idleL r.1 r.1 then r ← genSts g0 0 size []
+  let (body, lines, g) := r
   let owned := g.vs.filter fun v => v.live && !v.locked && !v.par && v.ty == .sl
   let e ← if res == .int then intE g 1
     else if owned.isEmpty || (← rand 3) == 0 then do pure (.mk (← intE g 1))
@@ -597,7 +670,7 @@ def genFn (fname : String) (fns : List (List (Ty × Mode) × Ty)) (ps : List (Ty
   let sig := ", ".intercalate (((List.range ps.length).zip ps).map fun (i, p) =>
     s!"{name i} {if p.2 == .own then "own " else if p.2 == .mt then "mut " else ""}{showTy p.1}")
   let src := s!"\nfunc {fname}({sig}) {showTy res} \{\n" ++ "\n".intercalate (lines ++ [s!"    return {showEx e}"]) ++ "\n}\n"
-  pure ({ params := ps, res := res, body := body ++ [.ret e] }, src)
+  pure ({ params := ps, res := res, body := annotL body body ++ [.ret e] }, src)
 
 /-! ### Generic functions
 
@@ -668,7 +741,7 @@ partial def genT (g : GS) (d : Nat) (size : Nat) (calls : List Nat) : Gen (List 
 /-- a fresh value of type t, in main -/
 def lit : Ty → String
   | .int => "4"
-  | .sl | .ref => "mk(1)"
+  | .sl | .ref | .rl => "mk(1)"
   | .w => "W{ s: mk(1) }"
   | .o => "S(mk(1))"
   | .p => "P{ a: mk(1), b: mk(2) }"

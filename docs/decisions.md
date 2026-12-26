@@ -2320,6 +2320,17 @@ value sent or spawned.
   only where it is used: the validator now asks it too (bad_loop_down).
   That the Honk code is these rules, and the facts it feeds them, are not
   proven (limits.md).
+- A5.11, lists of borrows, first part (done, 2026-12-26): a local
+  `[]&[]i64` joins the core fragment, made, filled by `append` with a slice
+  variable or a struct's field, read by a call and emptied. This is where
+  the holes of the last days were. A borrow in a list is a place, not the
+  buffer found there: after `append(mut rs, x); x = y` the list reads the
+  new x, and Core says so. `translate_sound` holds with it: a list whose
+  borrows are all marked valid points only at live slices, and one that
+  points at a slice moved away, or gone with its block, is never read. In
+  a function with such a list the translation writes what ends with each
+  block. transdiff compares the lines with verify.hk's; planted fault:
+  HONK_VERIFY_MUTATE=hold (the borrow put in is not recorded).
 - A5.10, generics (done, 2026-12-25): Honk compiles a generic function once
   per type, and verify.hk writes the IR of each instance, and of the
   function over an unknown T (a value that is only moved), so an instance

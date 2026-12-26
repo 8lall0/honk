@@ -912,6 +912,20 @@ A5.10: generic functions are judged instance by instance, so they need no
 rule of their own; calls now give back a value of any type but a borrow
 (`RetOk`, `TmpOk.of`) and take strings (`cpy_stp`).
 
+A5.11 adds a local list of borrows. Its value is a list of places, and the
+relation says of each (`PlOk`): the machine holds an entry for it, and while
+the list has no lost entry the place has a live slice. Every step loses
+entries where it frees or moves (`HvExc`, `HvMono`), and a block's end marks
+what pointed into it (`dies_run`, `Rel.endScope`); `sim_push` adds one,
+`sim_tot` reads them all, `sim_clr` and `sim_letR` start over. A slice
+parameter is never a local borrow (`Rel.prm`), so a list that points at one
+points at the parameter itself.
+
+Holders lent to a call (2026-12-26): the checker refuses a value that holds
+a borrow of itself passed mut or own (`selfBad`), and follows chains of
+holders (`hvReach`): a holds a borrow of b, b one of c, and c is replaced.
+Both only refuse more than what `checkFn_sound` needs.
+
 A6 starts with the translation validator (check/gvalidate.hk):
 GenBounds.lean proves the arithmetic of its bounds rules (`lt_ok`,
 `up_ok`, `down_ok`), GenDrops.lean its drop states over every path

@@ -20,7 +20,7 @@ structure VInfo where
 
 def kindOf (t : Ty) : Char :=
   match t with
-  | .sl | .w | .o | .p | .m | .fn | .str => 'o'
+  | .sl | .w | .o | .p | .m | .fn | .str | .rl => 'o'
   | .ref => 'r'
   | .int => 'c'
 
@@ -38,6 +38,8 @@ def declsOf : List St → List (Nat × VInfo)
       | .ite _ a b => declsOf a ++ declsOf b
       | .loop _ _ body => declsOf body
       | .call x t _ _ => [(x, ⟨t, kindOf t⟩)]
+      | .letR x => [(x, ⟨.rl, 'o'⟩)]
+      | .tot n _ _ => [(n, ⟨.int, 'c'⟩)]
       | .mat _ r a b => declsOf a ++ (r, ⟨.ref, 'r'⟩) :: declsOf b
       | _ => []
     here ++ declsOf rest
@@ -55,6 +57,9 @@ def tyOf (vs : List (Nat × VInfo)) (x : Nat) : Ty :=
   ((vs.find? (·.1 == x)).map (·.2.ty)).getD .int
 
 def fldS : Path := [.fld "s"]
+
+/-- a place's path -/
+def plP (fld : Bool) : Path := if fld then fldS else []
 
 /-- a P's field -/
 def fldP (sec : Bool) : Path := [.fld (if sec then "b" else "a")]
@@ -131,6 +136,29 @@ def capsOf (n : Nat) (b : Ex) : List Nat := ((exVars b).filter (· != n)).eraseD
 def capEvs (vs : List (Nat × VInfo)) (n : Nat) (b : Ex) : List (Bool × Sym) :=
   ((capsOf n b).filter (tyOf vs · != .int)).map fun x => ((exMuts b).contains x, symOf vs x)
 
+/-- the scope after a statement (as wfSts extends it) -/
+def scAfter (sc : List (Nat × Ty)) : St → List (Nat × Ty)
+  | .let_ x t _ _ => (x, t) :: sc
+  | .letB x _ _ | .letBP x _ _ => (x, .ref) :: sc
+  | .letPick r ok _ => (ok, .int) :: (r, .ref) :: sc
+  | .mgetc c ok _ _ => (ok, .int) :: (c, .sl) :: sc
+  | .letAp r _ _ _ => (r, .int) :: sc
+  | .letR x => (x, .rl) :: sc
+  | .tot n _ _ => (n, .int) :: sc
+  | .call x t _ _ => (x, t) :: sc
+  | _ => sc
+
+def scAfterL (sc : List (Nat × Ty)) : List St → List (Nat × Ty)
+  | [] => sc
+  | st :: rest => scAfterL (scAfter sc st) rest
+
+/-- the function has a list of borrows (then blocks say what ends) -/
+def hasL (vs : List (Nat × VInfo)) : Bool := vs.any (·.2.ty == .rl)
+
+/-- a block's end: its variables, in order -/
+def dsEv (vs : List (Nat × VInfo)) (body : List St) : List Ev :=
+  if hasL vs then (scAfterL [] body).reverse.map fun p => .dies (symOf vs p.1) "" else []
+
 mutual
 def sts (vs : List (Nat × VInfo)) : List St → List Ev
   | [] => []
@@ -164,19 +192,26 @@ def stm (vs : List (Nat × VInfo)) : St → List Ev
     [.call "ap" ((capsOf n b).map (fun x => .use (symOf vs x) [] "") ++
       [.fnlit ((capsOf n b).map (symOf vs)) muts (ex vs b ++ [.ret ""]), .argclo (capEvs vs n b) ""] ++ ex vs e) ""] ++
     (if muts.isEmpty then [] else [.capchange none muts ""]) ++ [.let_ (symOf vs r) ""]
+  | .letR x => [.let_ (symOf vs x) "", .hnew (symOf vs x) ""]
+  | .push x y fld => [.call "b:append" [.huse (symOf vs x) "", .use (symOf vs x) [] "", .huse (symOf vs x) "",
+      .arg true (symOf vs x) [] "0" false "", .use (symOf vs y) (plP fld) ""] "", .hold (symOf vs x) (symOf vs y) (plP fld) ""]
+  | .tot n x cs => [.call "total" (.huse (symOf vs x) "" :: .use (symOf vs x) [] "" :: .huse (symOf vs x) "" ::
+      (cs.map (fun q => .arg false (symOf vs q.1) (plP q.2) "0" false "") ++ [.arg false (symOf vs x) [] "0" false ""])) "",
+      .let_ (symOf vs n) ""]
+  | .clr x => [.assign (symOf vs x) [] "", .hnew (symOf vs x) ""]
   | .expr e => ex vs e
   | .ite c a b =>
-    [.block (ex vs c ++ [.ite [.block (sts vs a)] (if b.isEmpty then [] else [.block (sts vs b)]) ""])]
+    [.block (ex vs c ++ [.ite [.block (sts vs a ++ dsEv vs a)] (if b.isEmpty then [] else [.block (sts vs b ++ dsEv vs b)]) ""])]
   | .ret e => ex vs e ++ [.ret ""]
-  | .loop lab c body => [.block [.loop lab true (ex vs c) (sts vs body) [] ""]]
+  | .loop lab c body => [.block [.loop lab true (ex vs c) (sts vs body ++ dsEv vs body) [] ""]]
   | .brk l => [.brk l ""]
   | .cont l => [.cont l ""]
   | .call x _ g args => [.call s!"g{g}" (argEvs vs 0 args) "", .let_ (symOf vs x) ""]
   | .mat x r a b =>
     -- one if per arm, each in a block; the last one's else is never taken: a return
-    [.block [.block [.use (symOf vs x) [] "", .ite [.block (sts vs a)]
+    [.block [.block [.use (symOf vs x) [] "", .ite [.block (sts vs a ++ dsEv vs a)]
       [.block [.use (symOf vs x) [] "", .borrow (symOf vs r) (symOf vs x) payS "",
-        .ite [.block (sts vs b)] [.block [.ret ""]] ""]] ""]]]
+        .ite [.block (sts vs b ++ dsEv vs b)] [.block [.ret ""]] ""]] ""]]]
 end
 
 /-- an expression that changes variable x's slice -/
@@ -255,6 +290,10 @@ partial def showEv : Ev → List String
       (b.flatMap showEv) ++ ["}", "{"] ++ (p.flatMap showEv) ++ ["}"]
   | .brk l _ => [s!"break {l}"]
   | .cont l _ => [s!"continue {l}"]
+  | .dies s _ => [s!"dies {showSym s}"]
+  | .hnew s _ => [s!"hnew {showSym s}"]
+  | .huse s _ => [s!"huse {showSym s}"]
+  | .hold h s p _ => [s!"hold {showSym h} {showSym s} {showP p}"]
   | .bad w _ => if w == "borrow-into-own" then ["flow own borrow"] else [s!"bad {w}"]
   | _ => ["?"]
 

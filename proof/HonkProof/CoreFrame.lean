@@ -544,6 +544,24 @@ theorem exec_frame {fs : List Fn} {c fuel : Nat}
       · rename_i s2 h2; exact mput_frame h (fun d e => by cases e) h2
       · trivial
     · trivial
+  | letR x => simp only [exec]; exact h.bind x (by simp [Val.owned])
+  | push x y fld =>
+    simp only [exec]
+    split
+    · exact h.setSlot x (fun v e => by cases e; simp [Val.owned])
+    · trivial
+  | tot n x cs =>
+    simp only [exec]
+    split
+    · split
+      · exact h.bind n (by simp [Val.owned])
+      · trivial
+    · trivial
+  | clr x =>
+    simp only [exec]
+    split
+    · exact h.setSlot x (fun v e => by cases e; simp [Val.owned])
+    · trivial
   | mgetc a ok x n =>
     simp only [exec]
     split
@@ -1018,6 +1036,10 @@ theorem exec_len {fs : List Fn} {fuel : Nat}
       · rename_i h2; exact mput_len h2
       · trivial
     · trivial
+  | letR x => simp only [exec]; exact Nat.le_refl _
+  | push x y fld => simp only [exec]; split <;> first | exact Nat.le_refl _ | trivial
+  | tot n x cs => simp only [exec]; split <;> (try split) <;> first | exact Nat.le_refl _ | trivial
+  | clr x => simp only [exec]; split <;> first | exact Nat.le_refl _ | trivial
   | mgetc a ok x n =>
     simp only [exec]
     split
