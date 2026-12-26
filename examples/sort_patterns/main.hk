@@ -57,6 +57,40 @@ func shape(r mut rand.Rand, kind i64, n i64) []i64 {
     return xs
 }
 
+// numbers sorts values of one number type (made from an i64) in every length
+// up to 70 and a long one, against insertion; how many come out wrong.
+func numbers[T ordered](r mut rand.Rand, of func(i64) T) i64 {
+    let mut bad = 0
+    for n in 0..72 {
+        let mut size = n
+        if n == 71 {
+            size = 5000
+        }
+        let mut a []T
+        for _ in 0..size {
+            append(mut a, of(r.IntN(size + 3) - 2))
+        }
+        let mut want []T
+        for x in a {
+            let mut at = len(want)
+            append(mut want, x)
+            for at > 0 && (x < want[at - 1] || (x != x && want[at - 1] == want[at - 1])) {
+                want[at] = want[at - 1]
+                at--
+            }
+            want[at] = x
+        }
+        slices.Sort(mut a)
+        for i in 0..size {
+            if a[i] != want[i] && (a[i] == a[i] || want[i] == want[i]) {
+                bad++
+                break
+            }
+        }
+    }
+    return bad
+}
+
 func main() {
     let mut r = rand.New(7, 9)
     let mut bad = 0
@@ -81,6 +115,16 @@ func main() {
         }
     }
     fmt.Println("int runs:", runs, "wrong:", bad)
+
+    let mut r2 = rand.New(3, 5)
+    fmt.Println("other numbers, wrong:", numbers(mut r2, func(x i64) u8 { return u8(x & 255) }), numbers(mut r2, func(x i64) i32 { return i32(x) }),
+        numbers(mut r2, func(x i64) u64 { return u64(x & 1023) }), numbers(mut r2, func(x i64) f32 { return f32(x) / 3.0 }),
+        numbers(mut r2, func(x i64) f64 {
+            if x % 5 == 0 {
+                return math.NaN()
+            }
+            return f64(x)
+    }))
 
     // floats: NaN first, as Go
     let mut fs = []f64{3, math.NaN(), -1, math.Inf(1), 0, math.NaN(), -math.Inf(1), 2.5}

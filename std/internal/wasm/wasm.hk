@@ -2,6 +2,7 @@
 // random bytes of a program in a browser or Node, asked of honk.js.
 module wasm
 
+import "math/bits"
 import "volatile"
 
 func js_write(fd i64, data []u8, n i64)
@@ -12,58 +13,111 @@ func js_sleep(ms f64)
 func js_random(p mut []u8, n i64)
 func js_grow(pages i64) i64
 
-let classes = 40
+// The heap: pages of 64 KB, each given to one class of blocks, whose number
+// is in a table (a byte for each page of the 16 GB there can be). A block
+// has no header: its address says its page. A free block holds the next free
+// one of its class.
+//   classes 0..31   16, 32, ... 512 bytes, many to a page
+//   classes 32..37  1 KB, 2 KB, ... 32 KB
+//   classes 38..    1, 2, 4... whole pages (the table has the first one's)
+let (
+    small = 32
+    paged = 38
+    classes = 57
+    page = u64(65536)
+)
 
+// At __heap_base: the first page never given, the free blocks' lists, the
+// table.
 func state() u64 {
     return symbolAddr("__heap_base")
 }
 
+func listOf(c i64) u64 {
+    return state() + 8 + u64(c) * 8
+}
+
+func entryOf(addr u64) u64 {
+    return state() + 8 + u64(classes) * 8 + addr / page
+}
+
 func classOf(n u64) i64 {
-    let mut c = 0
-    let mut cap = u64(16)
-    for cap < n {
-        cap <<= 1
-        c++
+    if n <= 512 {
+        if n == 0 {
+            return 0
+        }
+        return i64((n - 1) >> 4)
     }
-    return c
+    return bits.Len64(n - 1) - 10 + small
+}
+
+func sizeOf(c i64) u64 {
+    if c < small {
+        return (u64(c) + 1) << 4
+    }
+    return u64(1024) << (c - small)
+}
+
+// pages gives n new pages in a row, or 0
+func pages(n u64) u64 {
+    let mut at = volatile.Load64(state())
+    if at == 0 {
+        at = (entryOf(u64(1) << 34) / page + 1) * page
+    }
+    let end = at + n * page
+    let have = u64(js_grow(0))
+    if end > have && js_grow(i64((end - have + page - 1) / page)) < 0 {
+        return 0
+    }
+    volatile.Store64(state(), end)
+    return at
 }
 
 func alloc(size i64) u64 {
-    let c = classOf(u64(size))
-    if c >= classes {
+    if size < 0 || size > (1 << 34) {
         return 0
     }
-    let head = state() + 16 + u64(c) * 8
+    let c = classOf(u64(size))
+    let head = listOf(c)
     let free = volatile.Load64(head)
     if free != 0 {
         volatile.Store64(head, volatile.Load64(free))
         return free
     }
-    let mut next = volatile.Load64(state())
-    if next == 0 {
-        next = (state() + 16 + u64(classes) * 8 + 15) & 0xFFFFFFFFFFFFFFF0
-    }
-    let end = next + 16 + (u64(16) << c)
-    if end > volatile.Load64(state() + 8) {
-        let have = u64(js_grow(0))
-        if end > have {
-            let got = js_grow(i64((end - have + 65535) / 65536))
-            if got < 0 {
-                return 0
-            }
+    return fresh(c)
+}
+
+// fresh gives a block of class c from a new page; the page's others are
+// free, in the order of their addresses.
+func fresh(c i64) u64 {
+    let n = sizeOf(c)
+    if c >= paged {
+        let at = pages(n / page)
+        if at != 0 {
+            volatile.Store8(entryOf(at), u8(c))
         }
-        volatile.Store64(state() + 8, u64(js_grow(0)))
+        return at
     }
-    volatile.Store64(state(), end)
-    volatile.Store64(next, u64(c))
-    return next + 16
+    let at = pages(1)
+    if at == 0 {
+        return 0
+    }
+    volatile.Store8(entryOf(at), u8(c))
+    let mut last = at + n
+    for last + 2 * n <= at + page {
+        volatile.Store64(last, last + n)
+        last += n
+    }
+    volatile.Store64(last, 0)
+    volatile.Store64(listOf(c), at + n)
+    return at
 }
 
 func free(addr u64) {
     if addr == 0 {
         return
     }
-    let head = state() + 16 + volatile.Load64(addr - 16) * 8
+    let head = listOf(i64(volatile.Load8(entryOf(addr))))
     volatile.Store64(addr, volatile.Load64(head))
     volatile.Store64(head, addr)
 }
@@ -72,7 +126,7 @@ func realloc(addr u64, size i64) u64 {
     if addr == 0 {
         return alloc(size)
     }
-    let capacity = u64(16) << volatile.Load64(addr - 16)
+    let capacity = sizeOf(i64(volatile.Load8(entryOf(addr))))
     if u64(size) <= capacity {
         return addr
     }

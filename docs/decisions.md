@@ -711,6 +711,8 @@ looks at `@honk_ticks`, since nothing can interrupt it; every 12 ms the
 page's own events go first. A function with a large frame checks the stack
 before it writes there, leaf or not: below a goroutine's stack lies the
 memory of others, not a guard page.
+The heap (wasm.hk) has no block headers: a page of 64 KB holds blocks of one
+size, and a table says which (examples/alloc_churn tests it).
 int128.c holds the 128-bit arithmetic LLVM calls, normally compiler-rt's.
 The `_wasm64.hk` files of crypto and regexp point at the portable code.
 `honk run` starts Node. scripts/bare.py with HONK_OS=wasm runs every

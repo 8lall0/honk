@@ -1,0 +1,76 @@
+// Blocks of every size made, grown and dropped in random order, each filled
+// with its own number: one that overlapped another would show. (It is the
+// test of the allocators written in Honk: -os wasm, -os none.)
+module main
+
+import "fmt"
+import "math/rand"
+
+struct Block {
+    id   i64
+    data []i64
+}
+
+func (b Block) whole() bool {
+    for i, x in b.data {
+        if x != b.id * 1000003 + i {
+            return false
+        }
+    }
+    return true
+}
+
+func (b mut Block) grow(n i64) {
+    for _ in 0..n {
+        let at = len(b.data)
+        append(mut b.data, b.id * 1000003 + at)
+    }
+}
+
+// size favours small blocks, around the allocators' limits too
+func size(r mut rand.Rand) i64 {
+    let k = r.IntN(100)
+    if k < 70 {
+        return r.IntN(70)
+    }
+    if k < 95 {
+        return 60 + r.IntN(1000)
+    }
+    return 4000 + r.IntN(20000)
+}
+
+func main() {
+    let mut r = rand.New(11, 13)
+    let mut blocks []Block
+    let mut bad = 0
+    let mut made = 0
+    let mut total = 0
+    for step in 0..60000 {
+        let k = r.IntN(10)
+        if len(blocks) < 50 || (k < 5 && len(blocks) < 1500) {
+            let mut b = Block{ id: step, data: []i64{} }
+            b.grow(size(mut r))
+            append(mut blocks, b)
+            made++
+        } else if k < 7 {
+            let i = r.IntN(len(blocks))
+            blocks[i].grow(r.IntN(40))
+        } else {
+            let i = r.IntN(len(blocks))
+            let last = len(blocks) - 1
+            swap(mut blocks, i, last)
+            if !blocks[last].whole() {
+                bad++
+            }
+            total += len(blocks[last].data)
+            truncate(mut blocks, last)
+        }
+    }
+    for b in blocks {
+        if !b.whole() {
+            bad++
+        }
+        total += len(b.data)
+    }
+    fmt.Println("made:", made, "numbers:", total, "damaged:", bad)
+}

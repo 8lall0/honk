@@ -1,7 +1,8 @@
 module slices
 
 // Sorting: Go's pdqsort, in two copies (as Go's zsortordered.go and
-// zsortfunc.go): the natural order compared inline, and a cmp function.
+// zsortfunc.go): the natural order compared inline (numbers without
+// branches on it), and a cmp function.
 // Only cmp(a, b) < 0 is asked (sort's less functions pass through it).
 
 let (
@@ -55,6 +56,97 @@ func breakPatterns[T any](xs mut []T, a i64, b i64) {
     }
 }
 
+// shortRange is the length sorted without partitions: numbers have a
+// sorting network for it.
+func shortRange[T ordered]() i64 {
+    match type T {
+        ~string {
+            return 12
+        }
+        else {
+            return 20
+        }
+    }
+}
+
+func shortSortOrdered[T ordered](xs mut []T, a i64, b i64) {
+    match type T {
+        ~string {
+            insertionSortOrdered(mut xs, a, b)
+        }
+        else {
+            shortSortNumbers(mut xs[a:b])
+        }
+    }
+}
+
+// orderPair puts xs[i] and xs[j] in order, with no branch on the values.
+func orderPair[T ordered](xs mut []T, i i64, j i64) {
+    let a = xs[i]
+    let b = xs[j]
+    let mut lo = a
+    let mut hi = b
+    if less(b, a) {
+        lo = b
+        hi = a
+    }
+    xs[i] = lo
+    xs[j] = hi
+}
+
+// shortSortNumbers sorts the first 8 by a sorting network (19 pairs, the
+// fewest there are), then inserts the rest.
+func shortSortNumbers[T ordered](xs mut []T) {
+    let mut from = 1
+    if len(xs) >= 8 {
+        from = 8
+        orderPair(mut xs, 0, 2)
+        orderPair(mut xs, 1, 3)
+        orderPair(mut xs, 4, 6)
+        orderPair(mut xs, 5, 7)
+        orderPair(mut xs, 0, 4)
+        orderPair(mut xs, 1, 5)
+        orderPair(mut xs, 2, 6)
+        orderPair(mut xs, 3, 7)
+        orderPair(mut xs, 0, 1)
+        orderPair(mut xs, 2, 3)
+        orderPair(mut xs, 4, 5)
+        orderPair(mut xs, 6, 7)
+        orderPair(mut xs, 2, 4)
+        orderPair(mut xs, 3, 5)
+        orderPair(mut xs, 1, 4)
+        orderPair(mut xs, 3, 6)
+        orderPair(mut xs, 1, 2)
+        orderPair(mut xs, 3, 4)
+        orderPair(mut xs, 5, 6)
+    }
+    for i in from..len(xs) {
+        let v = xs[i]
+        let mut j = i
+        for j > 0 && less(v, xs[j - 1]) {
+            xs[j] = xs[j - 1]
+            j--
+        }
+        xs[j] = v
+    }
+}
+
+// splitNumbers moves the elements less than pivot to the front, and says
+// how many. Which way a number goes is no branch, which random numbers
+// would mispredict half of the time: xs[l:r] are the others seen so far.
+func splitNumbers[T ordered](xs mut []T, pivot T) i64 {
+    let mut l = 0
+    for r in 0..len(xs) {
+        let v = xs[r]
+        xs[r] = xs[l]
+        xs[l] = v
+        if less(v, pivot) {
+            l++
+        }
+    }
+    return l
+}
+
 // insertionSortOrdered sorts xs[a:b] by insertion (short ranges).
 func insertionSortOrdered[T ordered](xs mut []T, a i64, b i64) {
     for let mut i = a + 1; i < b; i++ {
@@ -103,8 +195,8 @@ func pdqsortOrdered[T ordered](xs mut []T, a0 i64, b0 i64, limit0 i64) {
     let mut wasPartitioned = true
     for {
         let length = b - a
-        if length <= 12 {
-            insertionSortOrdered(mut xs, a, b)
+        if length <= shortRange[T]() {
+            shortSortOrdered(mut xs, a, b)
             return
         }
         if limit == 0 {
@@ -166,19 +258,26 @@ func partitionOrdered[T ordered](xs mut []T, a i64, b i64, pivot i64) (i64, bool
     swap(mut xs, i, j)
     i++
     j--
-    for {
-        for i <= j && less(xs[i], xs[a]) {
-            i++
+    match type T {
+        ~string {
+            for {
+                for i <= j && less(xs[i], xs[a]) {
+                    i++
+                }
+                for i <= j && !less(xs[j], xs[a]) {
+                    j--
+                }
+                if i > j {
+                    break
+                }
+                swap(mut xs, i, j)
+                i++
+                j--
+            }
         }
-        for i <= j && !less(xs[j], xs[a]) {
-            j--
+        else {
+            j = i - 1 + splitNumbers(mut xs[i:j + 1], xs[a])
         }
-        if i > j {
-            break
-        }
-        swap(mut xs, i, j)
-        i++
-        j--
     }
     swap(mut xs, j, a)
     return j, false
