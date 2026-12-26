@@ -367,15 +367,15 @@ theorem resolve_nolock {ls : List Lock} {r : Int} (p : Path) (h : lockOf ls r = 
 
 /-- resolving through a borrow whose root has no lock: the root, the
 borrow's path first -/
-theorem resolve_lock {ls : List Lock} {r : Int} {l : Lock} (p : Path) (h : lockOf ls r = some l)
-    (hn : lockOf ls l.root = none) : Honk.Verify.resolve ls r p = (l.root, l.path ++ p, [r]) := by
+theorem resolve_lock {ls : List Lock} {r : Int} {l : Lock} (h : lockOf ls r = some l)
+    (hn : lockOf ls l.root = none) : Honk.Verify.resolve ls r [] = (l.root, l.path, [r]) := by
   unfold Honk.Verify.resolve
   have : ls.length + 1 = (ls.length) + 1 := rfl
   cases hl : ls.length with
   | zero =>
     have : ls = [] := List.eq_nil_of_length_eq_zero hl
     subst this; simp [lockOf] at h
-  | succ n => simp [Honk.Verify.resolveF, h, hn]
+  | succ n => simp [Honk.Verify.resolveF, Honk.Verify.join, h, hn]
 
 theorem lockOf_mem {ls : List Lock} {x : Int} {l : Lock} (h : lockOf ls x = some l) : l ∈ ls ∧ l.sym = x := by
   unfold lockOf at h
@@ -2005,7 +2005,7 @@ theorem Rel.place {vs kd sc s m} (hw : Wf vs kd sc) (h : Rel kd sc s m) {x : Nat
     obtain ⟨y', hy', hh⟩ := hr ho
     have : y' = y := by omega
     subst this
-    have hres := resolve_lock [] hl (by rw [hy]; exact hn)
+    have hres := resolve_lock hl (by rw [hy]; exact hn)
     refine ⟨y', by rw [hres]; simp [hy], hn, v, c, hrd, hc, by rw [hres]; simpa using hh⟩
 
 /-- the machine after `argw x - 0 - -` in a frame with no borrow: x's
@@ -5068,7 +5068,7 @@ theorem sim_arg {vs kd sc} (hw : Wf vs kd sc) {a : Arg} {p : Ty × Mode} {i : Na
     obtain ⟨y, hry, hny, v, c, hrd, hcv, hhold⟩ := h.place hw hx hsl hrf
     -- what the callee may change: x's borrows go, or none does
     obtain ⟨mk, hmk, hk, hl, hc, htm, hown⟩ : ∃ mk, (if w then [[]] else []).foldl (fun m' w =>
-          Honk.Verify.hkill m.locks x ([] ++ w) (Honk.Verify.kill m.locks x ([] ++ w) m')) m = mk ∧ MStep m mk ∧
+          Honk.Verify.hkill m.locks x (Honk.Verify.join [] w) (Honk.Verify.kill m.locks x (Honk.Verify.join [] w) m')) m = mk ∧ MStep m mk ∧
         mk.locks = m.locks ∧ mk.calls = m.calls ∧ mk.temp = m.temp ∧ ∀ z : Int, mk.own z = true → m.own z = true := by
       cases w with
       | false => exact ⟨m, rfl, MStep.refl m h.temp, rfl, rfl, rfl, fun _ hz => hz⟩
@@ -5109,7 +5109,7 @@ theorem sim_arg {vs kd sc} (hw : Wf vs kd sc) {a : Arg} {p : Ty × Mode} {i : Na
     have nf1 := nf_leaf_next (Leaf.use _ _ _) nf0 hu
     obtain ⟨ps, _, hrd⟩ := list_read hw h hx hrf
     obtain ⟨mk, hmk, hk, hl, hc, htm, hown⟩ : ∃ mk, (if w then [[]] else []).foldl (fun m' w =>
-          Honk.Verify.hkill m.locks x ([] ++ w) (Honk.Verify.kill m.locks x ([] ++ w) m')) m = mk ∧ MStep m mk ∧
+          Honk.Verify.hkill m.locks x (Honk.Verify.join [] w) (Honk.Verify.kill m.locks x (Honk.Verify.join [] w) m')) m = mk ∧ MStep m mk ∧
         mk.locks = m.locks ∧ mk.calls = m.calls ∧ mk.temp = m.temp ∧ ∀ z : Int, mk.own z = true → m.own z = true := by
       cases w with
       | false => exact ⟨m, rfl, MStep.refl m h.temp, rfl, rfl, rfl, fun _ hz => hz⟩

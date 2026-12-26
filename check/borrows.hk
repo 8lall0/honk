@@ -544,6 +544,25 @@ func (c Checker) borrowCallOf(e syntax.Expr) (CallInfo, bool) {
     return CallInfo{}, false
 }
 
+// boxSteps: the boxes a call goes through to lend x to a parameter or a
+// receiver of type want: what is lent is what they hold (c.wipe() with c a
+// *Q changes c.*'s fields, not c's), "" when x is passed as it is.
+func (c Checker) boxSteps(x syntax.Expr, want i64) string {
+    if want <= 0 || !c.info.Types.has(exprId(x)) || c.ts.kind(want) == KBorrow {
+        return ""
+    }
+    let mut t = c.typeOf(x)
+    if c.ts.kind(t) == KBorrow {
+        t = c.ts.elem(t)
+    }
+    let mut out = ""
+    for c.ts.kind(t) == KPointer && !c.ts.assignable(t, want) {
+        append(mut out, ".*")
+        t = c.ts.elem(t)
+    }
+    return out
+}
+
 // srcArgs lists what the borrowed results of call (described by ci)
 // borrow: its source arguments, from the callee's Info.Sources.
 func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
@@ -556,7 +575,7 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
             let mt = c.ts.derefAll(c.typeOf(sel.X))
             let copied = c.ts.kind(mt) == KMap && len(ci.Results) > 0 && ci.Results[0] == c.ts.list[mt].Val && c.ts.kind(ci.Results[0]) == KBorrow
             if c.ts.hasBorrow(ci.Results) && !copied {
-                append(mut out, SrcArg{ X: sel.X, Path: "[*]" })
+                append(mut out, SrcArg{ X: sel.X, Path: c.boxSteps(sel.X, mt) + "[*]" })
             } else if copied || len(ci.Results) > 0 && c.ts.holdsBorrow(c.typeOf(sel.X)) && c.ts.holdsBorrow(ci.Results[0]) {
                 append(mut out, SrcArg{ X: sel.X, Path: ".&" })
             }
@@ -584,7 +603,7 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
         if ci.HasRecv {
             if i == 0 {
                 if call.Fun is syntax.ESelector(sel) {
-                    append(mut out, SrcArg{ X: sel.X, Path: s.Path })
+                    append(mut out, SrcArg{ X: sel.X, Path: c.boxSteps(sel.X, ci.Recv.T) + s.Path })
                 }
                 continue
             }
@@ -595,6 +614,9 @@ func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
             if call.Args[i].X is syntax.ESelector(_) && i < len(ci.Params) && c.ts.kind(ci.Params[i].T) == KBorrow && c.ts.kind(c.typeOf(call.Args[i].X)) == KBorrow {
                 // a & field passed to a &T parameter: the callee gets what it borrows
                 sp_ = ".&" + s.Path
+            }
+            if i < len(ci.Params) {
+                sp_ = c.boxSteps(call.Args[i].X, ci.Params[i].T) + sp_
             }
             append(mut out, SrcArg{ X: call.Args[i].X, Path: sp_ })
         }
@@ -1686,7 +1708,7 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
 }
 
 func vpathText(path string) string {
-    return strings.ReplaceAll(strings.ReplaceAll(path, ".&", ""), "[*]", "[...]")
+    return strings.ReplaceAll(strings.ReplaceAll(strings.Join(splitPath(path), ""), ".&", ""), "[*]", "[...]")
 }
 
 // vplaceText names the place root+path in a message (part of x when the

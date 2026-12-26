@@ -1023,11 +1023,15 @@ func (c mut Checker) vcallSrcs(call syntax.CallExpr, ci CallInfo) {
         } else if recv is syntax.ESelector(sel) {
             if (ci.HasRecv || ci.Kind == CallIface) && exprId(sel.X) == id {
                 idx = "r"
+                path = clone(path[len(c.boxSteps(sel.X, ci.Recv.T)):]) // the receiver is what the boxes hold
             }
         }
         for i in 0..len(call.Args) {
             if idx == "" && exprId(call.Args[i].X) == id {
                 idx = str(i)
+                if i < len(ci.Params) && ci.Kind != CallValue && ci.Kind != CallIface {
+                    path = clone(path[len(c.boxSteps(call.Args[i].X, ci.Params[i].T)):])
+                }
                 if strings.HasPrefix(path, ".&") && ci.Kind != CallValue && ci.Kind != CallIface && i < len(ci.Params) && c.ts.kind(ci.Params[i].T) == KBorrow {
                     path = clone(path[2:]) // a & field lent to a &T parameter: the parameter is what it points at
                 }
@@ -1785,7 +1789,9 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
     if deref {
         path = path + ".&" // a &T passed where a T is: what it points at
     }
-    if word == "read" && !taken && (idx == "r" || idx == "f" || !src) && c.passedPtr(t) {
+    let boxes = c.boxSteps(x, want)
+    append(mut path, boxes)
+    if word == "read" && !taken && boxes == "" && (idx == "r" || idx == "f" || !src) && c.passedPtr(t) {
         path = path + inside // passed as the pointer it holds: gone when replaced
     }
     let mut wpaths = ""

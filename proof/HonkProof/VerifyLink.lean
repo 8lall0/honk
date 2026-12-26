@@ -257,7 +257,7 @@ def locksMatch (st : Site) : List String :=
       match st.places.find? (·.1 == i) with
       | none => none
       | some (_, s, p) =>
-        if st.locks.any (fun (s', l) => s' == s && (lockCovers l (p ++ q) || lockCovers l (p ++ [.fld "&"] ++ q)))
+        if st.locks.any (fun (s', l) => s' == s && (lockCovers l (norm (p ++ q)) || lockCovers l (norm (p ++ [.fld "&"] ++ q))))
         then none
         else some s!"{st.pos}: the call's result is bound without locking argument {i} ({s}), which callsrc says it borrows"
 
@@ -315,7 +315,7 @@ def storeHeld (st : Site) (w : Store) : Bool :=
       h == s || st.flows.any fun (h', s', l) => h' == h &&
         match l with
         | none => s' == s || st.given.contains (w.src, s')
-        | some l => s' == s && (lockCovers l (p ++ w.path) || lockCovers l (p ++ [.fld "&"] ++ w.path))
+        | some l => s' == s && (lockCovers l (norm (p ++ w.path)) || lockCovers l (norm (p ++ [.fld "&"] ++ w.path)))
 
 /-- what a closure's body stores in holders it did not make, by its id: the
 holds of its events (those of the calls it makes among them, so the
@@ -393,7 +393,7 @@ theorem link_stores (st : Site) (w : Store) (hl : storeHeld st w = true) {h s : 
     h = s ∨ ∃ s' l, (h, s', l) ∈ st.flows ∧
       ((l = none ∧ (s' = s ∨ (w.src, s') ∈ st.given)) ∨
        ∃ l', l = some l' ∧ s' = s ∧
-        (lockCovers l' (p ++ w.path ++ q) = true ∨ lockCovers l' (p ++ [.fld "&"] ++ w.path ++ q) = true)) := by
+        (lockCovers l' (norm (p ++ w.path) ++ q) = true ∨ lockCovers l' (norm (p ++ [.fld "&"] ++ w.path) ++ q) = true)) := by
   unfold storeHeld at hl
   have h1 := List.all_eq_true.mp (Bool.and_eq_true _ _ ▸ hl).2 (w.into, h, ph) (List.mem_filter.mpr ⟨hi, by simp⟩)
   have h2 := List.all_eq_true.mp h1 (w.src, s, p) (List.mem_filter.mpr ⟨hs, by simp⟩)

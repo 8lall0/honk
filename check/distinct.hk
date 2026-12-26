@@ -1,10 +1,11 @@
 // Distinct elements by a check at run time: a call may borrow two
-// elements of one container when only their indexes tell them apart
-// (swap(mut xs[i], mut xs[j])); the call first compares the indexes and
-// panics when they are equal.
+// elements, or two ranges, of one container when only their indexes tell
+// them apart (swap(mut xs[i], mut xs[j]), fill(mut xs[:k], mut xs[k:])); the
+// call first compares the indexes and panics when they share an element.
 module check
 
 import "fmt"
+import "strings"
 import "syntax"
 
 // distinctCandidates reports whether call has two arguments (or the
@@ -69,21 +70,23 @@ func (c Checker) distinctRoot(fun syntax.Expr) i64 {
     return -1
 }
 
-// DCheck: before the call, a and b (indexes) must differ.
+// DCheck: before the call, a and b must share no element. Each is an
+// element or a range of the container (an xs[i] or an xs[lo:hi]).
 struct DCheck {
-    a   syntax.Expr
-    b   syntax.Expr
+    a   syntax.IndexExpr
+    b   syntax.IndexExpr
     msg string
     pos syntax.Pos
 }
 
 struct DArg {
-    x     &syntax.Expr // borrowed from the call
-    root  i64
-    segs  []string
-    mut_  bool
-    group i64
-    at    i64 // the position of the index the checks compare, or -1
+    x      &syntax.Expr // borrowed from the call
+    root   i64
+    segs   []string
+    mut_   bool
+    group  i64
+    range_ bool // its path ends with a range
+    at     i64  // the position of the index the checks compare, or -1
 }
 
 // distinctPlan runs before a call's arguments are walked (own.hk). Two
@@ -136,13 +139,13 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
             continue
         }
         let pl = c.placeOf(xs[i])
-        if !pl.isPlace || pl.root < 0 || pl.constant || pl.view || pl.stringByte || !c.info.Types.has(exprId(xs[i])) {
+        if !pl.isPlace || pl.root < 0 || pl.constant || pl.stringByte || !c.info.Types.has(exprId(xs[i])) {
             continue
         }
         if modes[i] == syntax.ModeRead && c.isCopy(c.typeOf(xs[i])) {
             continue
         }
-        append(mut args, DArg{ x: xs[i], root: pl.root, segs: splitPath(pl.path), mut_: modes[i] == syntax.ModeMut, group: -1, at: -1 })
+        append(mut args, DArg{ x: xs[i], root: pl.root, segs: splitPath(pl.path), range_: strings.HasSuffix(pl.path, ":]"), mut_: modes[i] == syntax.ModeMut, group: -1, at: -1 })
     }
     // union the pairs a check tells apart; a pair that no check can is
     // left to own.hk's error
@@ -197,8 +200,8 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
                 }
                 let ex, _ = indexAt(c, args[x].x, args[a].at)
                 let ey, _ = indexAt(c, args[y].x, args[a].at)
-                append(mut mine, DCheck{ a: ex, b: ey, pos: exprPos(args[y].x),
-                    msg: fmt.Sprintf("%v and %v are the same element, borrowed twice by one call", exprString(args[x].x), exprString(args[y].x)) })
+                let msg = distinctMsg(ex, ey, exprString(args[x].x), exprString(args[y].x))
+                append(mut mine, DCheck{ a: ex, b: ey, msg: msg, pos: exprPos(args[y].x) })
             }
         }
         if !good {
@@ -212,6 +215,9 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
             let mut path = ""
             for s in segs {
                 path += s
+            }
+            if args[m].range_ {
+                path = path[0:len(path) - 1] + ":]"
             }
             paths.set(exprId(args[m].x), path)
         }
@@ -227,6 +233,15 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
     if len(checks) > 0 {
         c.info.DistChecks.set(call.Id, checks)
     }
+}
+
+// distinctMsg is the panic when a and b (of the arguments x and y) share an
+// element.
+func distinctMsg(a syntax.IndexExpr, b syntax.IndexExpr, x string, y string) string {
+    if a.Slice || b.Slice {
+        return fmt.Sprintf("%v and %v overlap, borrowed by one call", x, y)
+    }
+    return fmt.Sprintf("%v and %v are the same element, borrowed twice by one call", x, y)
 }
 
 // indexApart: the places a and b (overlapping) may differ first at an
@@ -274,9 +289,11 @@ func conflicting(a DArg, b DArg) bool {
     return true
 }
 
-// distinctAt: where a check tells a and b apart (the first index
-// segment where they may differ: one of the two is not a constant, both
-// indexes pure), or -1 when they do not conflict or no check can.
+// distinctAt: where a check tells a and b apart (the first index segment
+// where they may differ: one of the two is not a constant, or a range), or
+// -1 when they do not conflict or no check can. An index written the same
+// in both is one value (the arguments run nothing): m[i][:k] and m[i][k:]
+// are told apart by their ranges.
 func (c Checker) distinctAt(a DArg, b DArg) i64 {
     if !conflicting(a, b) {
         return -1
@@ -292,31 +309,29 @@ func (c Checker) distinctAt(a DArg, b DArg) i64 {
         if a.segs[i][0] != '[' || b.segs[i][0] != '[' {
             return -1
         }
-        let _, okA = indexAt(c, a.x, i)
-        let _, okB = indexAt(c, b.x, i)
+        let ia, okA = indexAt(c, a.x, i)
+        let ib, okB = indexAt(c, b.x, i)
         if !okA || !okB {
             return -1
+        }
+        if !ia.Slice && !ib.Slice && exprString(ia.Index) == exprString(ib.Index) && i + 1 < n {
+            continue
         }
         return i
     }
     return -1 // one place holds the other whole
 }
 
-// indexAt is the index expression of the element segment at position k
-// of e's path (as placeOf writes it).
-func indexAt(c Checker, e syntax.Expr, k i64) (syntax.Expr, bool) {
+// indexAt is the element or range (xs[i], xs[lo:hi]) that the segment at
+// position k of e's path stands for (as placeOf writes it). An element of
+// a range has none: its index counts from the range's start.
+func indexAt(c Checker, e syntax.Expr, k i64) (syntax.IndexExpr, bool) {
     match e {
         syntax.EIndex(x) {
-            if x.Slice {
-                return syntax.ENone, false
-            }
             let base = c.placeOf(x.X)
-            let mut at = len(splitPath(base.path))
-            if c.ts.kind(c.typeOf(x.X)) == KPointer {
-                at++
-            }
-            if at == k {
-                return unbox(clone(x.Index)), true
+            let at = len(splitPath(base.path)) + len(c.ts.boxesOf(c.typeOf(x.X))) / 2
+            if at == k && !base.view {
+                return clone(x), true
             }
             return indexAt(c, x.X, k)
         }
@@ -326,7 +341,7 @@ func indexAt(c Checker, e syntax.Expr, k i64) (syntax.Expr, bool) {
         else {
         }
     }
-    return syntax.ENone, false
+    return syntax.IndexExpr{}, false
 }
 
 // pureExpr: evaluating e runs nothing and changes nothing (literals,

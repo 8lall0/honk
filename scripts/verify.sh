@@ -32,6 +32,8 @@
 #     which the translation validator must refuse;
 #   - scripts/chansweep.py: random channel programs on pools and threads,
 #     every outcome one that a model of the channels allows;
+#   - scripts/rangesweep.py: borrows through a range or a box, then what
+#     they borrow changed: refused, or clean under ASan
 #   - scripts/selfsweep.py: a value made to hold a borrow of itself, then
 #     lent mut, moved, changed or read: refused by each checker alone, or
 #     clean under ASan;
@@ -205,10 +207,12 @@ wait $live || { fail=1; grep -v "^livesweep" "$W/live.out" | head -40; }
 wait $gen || { fail=1; grep -v "^livesweep" "$W/gen.out" | head -40; }
 HONK_VERIFIER=$V python3 scripts/holdsweep.py "$HONK" "$W/hold" > "$W/hold.out" & hold=$!
 HONK_VERIFIER=$V python3 scripts/selfsweep.py "$HONK" "$W/self" > "$W/self.out" & self=$!
+HONK_VERIFIER=$V python3 scripts/rangesweep.py "$HONK" "$W/range" > "$W/range.out" & range=$!
 python3 scripts/gensweep.py "$HONK" 150 "$(date +%j)" > "$W/gensweep.out" & gens=$!
 wait $race || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }
 wait $hold || { fail=1; grep -v "^holdsweep" "$W/hold.out" | head -40; }
 wait $gens || { fail=1; grep -v "^gensweep" "$W/gensweep.out" | head -40; }
+wait $range || { fail=1; grep -v "^rangesweep" "$W/range.out" | head -40; }
 wait $self || { fail=1; grep -v "^selfsweep" "$W/self.out" | head -40; }
 tail -2 "$W/matrix.out"
 # alone: it wants the cores, so that its processes meet
@@ -227,6 +231,7 @@ grep "^flowsweep" "$W/flow.out"
 grep "^aliassweep" "$W/alias.out"
 grep "^holdsweep" "$W/hold.out"
 grep "^selfsweep" "$W/self.out"
+grep "^rangesweep" "$W/range.out"
 grep "^gensweep" "$W/gensweep.out"
 # holds left out where a call or a closure stores a borrow: the links (VerifyLink) miss them
 for m in flows cloflows; do

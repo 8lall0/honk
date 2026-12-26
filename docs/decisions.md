@@ -1740,6 +1740,20 @@ with the suite and scripts/verify.sh green:
   path"; a field called as a method had no hint. All three say it now. And
   goroutines on pools can be checked by ThreadSanitizer at last: the crash
   was our own hooks being instrumented (implementation.md, Sanitizers).
+- Ranges and boxes in places (2026-12-26, found while starting step 6): two
+  holes both checkers had. An element of a range (`xs[1:3][0].v`, also
+  through a let of the range or a function lent it) was the place
+  `xs[*][0].v`, one index too many, so changing `xs[1].v` did not end the
+  borrow. A range is now the segment `[*:]`, and the index after it adds
+  nothing (`splitPath`, Lean's `norm`). A box lent to a parameter or a
+  receiver of what it holds (`c.wipe()`, `wipe(mut c)` with c a *T) was
+  recorded without the step into the box, so the callee's changes did not
+  reach borrows inside; `boxSteps` adds it to arguments, receivers and the
+  sources of borrowed results, one per box. scripts/rangesweep.py (1200
+  programs: way to borrow x change x use, over ranges and boxes) had 341
+  wrong before, 115 of them faults under ASan, 0 now. Valid programs that
+  honkverify alone refused (a `from` method through a box, its result
+  bound) are accepted.
 - The runtime and the assembly, by testing (done, 2026-12-26; the rest of
   step 4): scripts/chansweep.py writes random programs of 2 to 4 processes
   on two channels (send, recv, close, select), each a goroutine on a pool of
@@ -2566,7 +2580,7 @@ groups them, rewrites each one's index segment to `[#g:n]`
 group never overlap, otherwise like `[*]`) and records the pairs
 (`Info.DistChecks`); the backend compares the indexes before the call
 (`g.call`: panic "xs[i] and xs[j] are the same element, borrowed
-twice by one call"). Views, a slice vs its element, different
+twice by one call"). A slice vs its element, different
 variables and impure indexes stay errors (a hint names the fix).
 Verify.lean: `Seg.chk g n` with the same overlap rule (the proofs
 were generic in segMatch: only segMatch_comm/segMatch_self changed).
@@ -2574,6 +2588,18 @@ scripts/callmatrix.py (verify.sh, ci-local, nightly): 14 argument
 forms paired both ways against its own oracle, callees that free what
 an alias would reach, ASan runs with equal/different indexes; a
 compiler without the backend's comparison fails it (53 ASan reports).
+**Ranges too** (2026-12-26, step 6, user's call): `f(mut xs[:k], mut
+xs[k:])` and a range beside an element are told apart by the same check,
+"they share no element" (`Gen.shareElem`: each starts before the other's
+end and neither is empty). A range in a group is `[#g:n:]` (Lean's `rchk`,
+a range as `[*:]` is). An index written the same in both arguments is one
+value, so the check goes to the next one (`m[i][:k]`, `m[i][k:]`); two
+arguments that are the same place to the letter are refused, where they
+always panicked. An element of a range is checked as the whole range.
+callmatrix has 21 forms, each program run with i and j from 0 to 4 against
+the elements each side has (4881 runs under ASan: overlapping, touching,
+empty, out of bounds); a check off by one gives 31 ASan reports. Not
+done: ranges that always overlap by their constants are found when run.
 
 ## `*T` zero value is lazy
 

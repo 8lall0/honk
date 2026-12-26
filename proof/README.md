@@ -941,6 +941,17 @@ a borrow of itself passed mut or own (`selfBad`), and follows chains of
 holders (`hvReach`): a holds a borrow of b, b one of c, and c is replaced.
 Both only refuse more than what `checkFn_sound` needs.
 
+Ranges and boxes (2026-12-26): a range of a list is the path `[*:]`
+(`Seg.rng`), and an index after it adds nothing: `[*:][0].v` is `[*].v`.
+`parsePath` (`norm`) and the joining of a borrow's path with one below it
+(`join`) apply it, so a borrow of a range indexed later is judged as the
+element it is. It was written `[*][0].v`, which no
+change of `[1].v` overlaps. The proofs are over any resolved place and did
+not change; the core fragment has no ranges (`join p [] = p`). What a box holds is written `.*` wherever a call goes through
+it (the writer's `boxSteps`): `c.wipe()` with c a *T changes `c.*`'s fields.
+Two ranges of one list in a call are members of a checked group
+(`[#g:n:]`, `Seg.rchk`), with `chk`'s overlap rule.
+
 A6 starts with the translation validator (check/gvalidate.hk):
 GenBounds.lean proves the arithmetic of its bounds rules (`lt_ok`,
 `up_ok`, `down_ok`), GenDrops.lean its drop states over every path

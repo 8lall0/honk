@@ -1360,9 +1360,14 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     let t = c.typeOf(x)
     // a &T passed where a T is: the call borrows what it points to
     let thru = c.info.DerefArgs.has(exprId(x)) && c.ts.kind(t) == KBorrow
-    if thru {
-        append(mut pl.path, ".&")
+    let mut boxes = ""
+    if mode != syntax.ModeOwn {
+        boxes = c.boxSteps(x, want)
     }
+    if thru {
+        boxes = ".&" + boxes
+    }
+    append(mut pl.path, boxes)
     let taken = c.info.TakeBorrows.has(exprId(x))
     if taken {
         pl.path = c.takenPath(x, pl)
@@ -1495,10 +1500,8 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     if isMut {
         c.oselfLent(root, path, exprString(x), exprPos(x), fname, st)
     }
-    let mut pre = ""
-    if thru {
-        pre = ".&"
-    } else if taken && c.info.BoxBorrows.has(exprId(x)) {
+    let mut pre = boxes
+    if pre == "" && taken && c.info.BoxBorrows.has(exprId(x)) {
         pre = ".*"
     }
     if isMut {
@@ -1518,7 +1521,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     }
     let mut ch []i64
     let at = c.resolveAll(pl.root, pl.path, mut ch)
-    let ptr = !isMut && !taken && (idx < 0 || !src) && c.passedPtr(t)
+    let ptr = !isMut && !taken && !strings.HasSuffix(boxes, ".*") && (idx < 0 || !src) && c.passedPtr(t)
     if len(at) < 2 && !thru {
         c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: pl.path, ptr: ptr }, exprPos(x), mut borrows, fname)
         return
@@ -1661,7 +1664,7 @@ func (c mut Checker) oborrowArg(b own BRec, pos syntax.Pos, borrows mut []BRec, 
             }
             let mut hint = ""
             if b.var >= 0 && borrows[i].var == b.var && indexApart(borrows[i].own_, b.own_) {
-                hint = "; elements apart only by their indexes are checked at run time when the call's arguments run nothing (compute the indexes first: let k = ...)"
+                hint = "; elements or ranges apart only by their indexes are checked at run time when the call's arguments run nothing (compute the indexes first: let k = ...)"
             }
             c.errorf(pos, fmt.Sprintf("%v: cannot borrow %v as %v while %v is also borrowed in the same call (one mut borrow, or many read borrows)%v", fname, b.desc, word, borrows[i].desc, hint))
         }

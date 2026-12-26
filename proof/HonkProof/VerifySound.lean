@@ -741,7 +741,7 @@ def leafStep0 (m : Own) : Ev → Out
     if m.hv.any (fun e => e.1 == h.id && !retOk e.2.1 e.2.2.1 srcs) then .fault else .normal m
   | .argw s p _ _ ws _ =>
     if aliasFault m.frame (resolve m.locks s.id p).1 (resolve m.locks s.id p).2.1 true then .fault
-    else .normal (tempM (ws.foldl (fun m' w => hkill m.locks s.id (p ++ w) (kill m.locks s.id (p ++ w) m')) m)
+    else .normal (tempM (ws.foldl (fun m' w => hkill m.locks s.id (join p w) (kill m.locks s.id (join p w) m')) m)
       (resolve m.locks s.id p).1 (resolve m.locks s.id p).2.1 true)
   | _ => .normal m
 
@@ -1043,13 +1043,13 @@ theorem approx_chg {v : VS} {m : Own} (h : Approx v m) (ip : Bool) (ls : List Lo
 
 /-- a mut argument's changes along a write set, on both sides -/
 theorem approx_chgs (ls : List Lock) (s : Int) (p : Path) : ∀ (ws : List Path) {v : VS} {m : Own}, Approx v m →
-    Approx (ws.foldl (fun v w => hvKill true ls s (p ++ w) (changePlace ls s (p ++ w) v)) v)
-      (ws.foldl (fun m' w => hkill ls s (p ++ w) (kill ls s (p ++ w) m')) m)
+    Approx (ws.foldl (fun v w => hvKill true ls s (join p w) (changePlace ls s (join p w) v)) v)
+      (ws.foldl (fun m' w => hkill ls s (join p w) (kill ls s (join p w) m')) m)
   | [], _, _, h => h
-  | w :: t, _, _, h => approx_chgs ls s p t (approx_chg h true ls s (p ++ w))
+  | w :: t, _, _, h => approx_chgs ls s p t (approx_chg h true ls s (join p w))
 
 theorem chgs_sh (ls : List Lock) (s : Int) (p : Path) (ws : List Path) (m : Own) :
-    (ws.foldl (fun m' w => hkill ls s (p ++ w) (kill ls s (p ++ w) m')) m).sh = m.sh :=
+    (ws.foldl (fun m' w => hkill ls s (join p w) (kill ls s (join p w) m')) m).sh = m.sh :=
   foldl_own_field (·.sh) _ _ (fun m _ => chg_sh _ _ _ m) m
 
 /-- what the checker still calls owned after a change, it did before -/
@@ -1393,7 +1393,8 @@ theorem beq_comm' {α} [BEq α] [LawfulBEq α] (a b : α) : (a == b) = (b == a) 
 
 theorem segMatch_comm (a b : Seg) : segMatch a b = segMatch b a := by
   cases a <;> cases b
-  case chk.chk g n g' n' => simp only [segMatch, bne]; rw [beq_comm' g g', beq_comm' n n']
+  case chk.chk g n g' n' | chk.rchk g n g' n' | rchk.chk g n g' n' | rchk.rchk g n g' n' =>
+    simp only [segMatch, bne]; rw [beq_comm' g g', beq_comm' n n']
   all_goals simp only [segMatch, Seg.isIndex, Seg.wild, Bool.or_comm, Bool.and_true, Bool.and_false,
     Bool.false_and, Bool.or_false, Bool.false_or, Bool.or_true, Bool.true_or]
   all_goals first | rfl | exact beq_comm' _ _

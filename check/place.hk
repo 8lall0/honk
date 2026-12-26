@@ -21,6 +21,17 @@ struct PlaceInfo {
     borrowed   bool // reached through a borrow value (&T): never moved out of
 }
 
+// boxesOf: the steps through a value of type t's boxes, one ".*" each.
+func (ts Types) boxesOf(t0 i64) string {
+    let mut t = t0
+    let mut out = ""
+    for ts.kind(t) == KPointer {
+        append(mut out, ".*")
+        t = ts.elem(t)
+    }
+    return out
+}
+
 func noPlace() PlaceInfo {
     return PlaceInfo{ root: -1 }
 }
@@ -80,7 +91,7 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
             }
             if c.ts.kind(c.typeOf(s.X)) == KPointer {
                 base.derefed = true
-                append(mut base.path, ".*")
+                append(mut base.path, c.ts.boxesOf(sxt))
             }
             append(mut base.path, ".")
             append(mut base.path, s.Name)
@@ -110,15 +121,18 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
                     base.direct = false
                     return base
                 }
-                return PlaceInfo{ isPlace: true, root: base.root, view: true, mutable: base.mutable, derefed: base.derefed || c.ts.kind(xt) == KPointer,
-                    path: base.path + "[*]" }
+                let ptr = c.ts.kind(xt) == KPointer
+                if ptr {
+                    append(mut base.path, c.ts.boxesOf(xt))
+                }
+                return PlaceInfo{ isPlace: true, root: base.root, view: true, mutable: base.mutable, derefed: base.derefed || ptr, path: base.path + "[*:]" }
             }
             if c.ts.u(c.ts.derefAll(xt)) == TString {
                 return PlaceInfo{ isPlace: true, root: base.root, stringByte: true, path: base.path + "[*]" }
             }
             if c.ts.kind(xt) == KPointer {
                 base.derefed = true
-                append(mut base.path, ".*")
+                append(mut base.path, c.ts.boxesOf(xt))
             }
             if c.info.IndexVals.has(exprId(x.Index)) {
                 // a constant index, by value (also a named constant)
@@ -152,7 +166,7 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
                     if !base.isPlace {
                         return noPlace()
                     }
-                    append(mut base.path, "[*]")
+                    append(mut base.path, c.boxSteps(call.Args[0].X, c.ts.derefAll(c.typeOf(call.Args[0].X))) + "[*]")
                     // a key and a value do not overlap
                     append(mut base.path, "." + clone(f.Name[1:len(f.Name)]))
                     base.direct = false
@@ -201,15 +215,31 @@ func checkGroup(seg string) string {
     return clone(seg[2:k])
 }
 
+//
+// "[*:]" is a range of elements (xs[lo:hi]): an index after it picks one of
+// them, which is still some element of xs, so xs[1:3][0].v is [*].v. The
+// mark stays in the text (a borrow of a range may be indexed later) and the
+// segments are without it. Verify.lean's norm is the same rule.
 func splitPath(p string) []string {
     let mut segs []string
     let mut i = 0
+    let mut ranged = false // the last segment is a range
     for i < len(p) {
         let mut j = i + 1
         for j < len(p) && p[j] != '.' && p[j] != '[' {
             j++
         }
-        append(mut segs, clone(p[i:j]))
+        let index = p[i] == '['
+        let mark = index && p[j - 2] == ':'
+        if ranged && index {
+            ranged = mark
+        } else if mark {
+            append(mut segs, p[i:j - 2] + "]")
+            ranged = true
+        } else {
+            append(mut segs, clone(p[i:j]))
+            ranged = false
+        }
         i = j
     }
     return segs

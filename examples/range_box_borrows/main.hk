@@ -1,0 +1,42 @@
+// Borrows through a range or a box, beside changes of something else: what
+// the checkers keep apart (a neighbour field, a method through a box while a
+// borrow of another part lives).
+module main
+
+import "fmt"
+
+struct Team {
+    names []string
+    notes []string
+}
+
+func (t mut Team) note(s string) {
+    append(mut t.notes, clone(s))
+}
+
+func (t Team) all() &[]string from t.names {
+    return t.names
+}
+
+func note(t mut Team, s string) {
+    append(mut t.notes, clone(s))
+}
+
+func main() {
+    let mut teams = []Team{Team{ names: []string{"a"} }, Team{ names: []string{"b", "c"} }, Team{ names: []string{"d"} }}
+    for n in teams[1:3][0].names {
+        note(mut teams[1], "seen")
+        fmt.Println(n, len(teams[1].notes))
+    }
+    let mut box *Team
+    box.names = []string{"x", "y"}
+    let r = box.all()
+    box.note("first")
+    note(mut box, "second")
+    fmt.Println(r, box.notes)
+    let mut deep **Team
+    deep.names = []string{"z"}
+    let d = deep.all()
+    deep.note("third")
+    fmt.Println(d, deep.notes)
+}

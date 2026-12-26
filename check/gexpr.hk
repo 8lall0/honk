@@ -531,6 +531,66 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, i64, bool) {
     return "", 0, false
 }
 
+// shareElem: a and b, elements or ranges of one container, share an
+// element (an i1). An empty range shares none; an index out of bounds is
+// reported by the argument itself.
+func (g mut Gen) shareElem(p load.Program, a syntax.IndexExpr, b syntax.IndexExpr) string {
+    if !a.Slice && !b.Slice {
+        let x = g.indexInt(p, a.Index)
+        let y = g.indexInt(p, b.Index)
+        let eq = g.newTmp()
+        g.emit(sp("%s = icmp eq i64 %s, %s", eq, x, y))
+        return eq
+    }
+    let alo, ahi = g.rangeEnds(p, a)
+    let blo, bhi = g.rangeEnds(p, b)
+    let mut all = "true"
+    for k in 0..4 {
+        // each starts before the other's end, and neither is empty
+        let mut x = alo
+        let mut y = bhi
+        if k == 1 || k == 3 {
+            x = blo
+        }
+        if k == 1 || k == 2 {
+            y = ahi
+        }
+        let lt = g.newTmp()
+        let both = g.newTmp()
+        g.emit(sp("%s = icmp slt i64 %s, %s", lt, x, y))
+        g.emit(sp("%s = and i1 %s, %s", both, all, lt))
+        all = both
+    }
+    return all
+}
+
+// rangeEnds: the first element of x and the one past its last. An element
+// ends past itself (at the largest index it is out of bounds anyway: the
+// sum wraps and shares nothing).
+func (g mut Gen) rangeEnds(p load.Program, x syntax.IndexExpr) (string, string) {
+    let mut lo = "0"
+    if !(x.Index is syntax.ENone) {
+        lo = g.indexInt(p, x.Index)
+    }
+    if !x.Slice {
+        let next = g.newTmp()
+        g.emit(sp("%s = add i64 %s, 1", next, lo))
+        return lo, next
+    }
+    if !(x.Hi is syntax.ENone) {
+        return lo, g.indexInt(p, x.Hi)
+    }
+    let base, bt = g.subject(p, x.X)
+    if g.c.ts.kind(bt) == KArray {
+        return lo, str(g.c.ts.list[bt].Len)
+    }
+    let np = g.newTmp()
+    let n = g.newTmp()
+    g.emit(sp("%s = getelementptr %%slice, ptr %s, i32 0, i32 1", np, base))
+    g.emit(sp("%s = load i64, ptr %s, !tbaa !902, !range !917", n, np))
+    return lo, n
+}
+
 // view makes the header of x[lo:hi] (a []T, or a string with cap -1: a
 // view is never dropped, and clone copies it) and returns its address.
 func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, i64, bool) {
@@ -1739,16 +1799,12 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []i64) {
     }
     let mut ci, _ = g.c.info.Calls.getClone(call.Id)
     if g.c.info.DistChecks.has(call.Id) {
-        // elements told apart only by their indexes (distinct.hk): the
-        // indexes must differ (the arguments are pure: these are the
-        // values they use)
+        // elements and ranges told apart only by their indexes
+        // (distinct.hk): they must share no element (the arguments are
+        // pure: these are the values they use)
         let mut checks, _ = g.c.info.DistChecks.getClone(call.Id)
         for d in checks {
-            let a = g.indexInt(p, d.a)
-            let b = g.indexInt(p, d.b)
-            let eq = g.newTmp()
-            g.emit(sp("%s = icmp eq i64 %s, %s", eq, a, b))
-            g.panicIf(eq, d.msg, d.pos)
+            g.panicIf(g.shareElem(p, d.a, d.b), d.msg, d.pos)
         }
     }
     if g.c.info.EmbedDirs.has(call.Id) {

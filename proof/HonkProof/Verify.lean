@@ -32,10 +32,15 @@ inductive Seg where
   | fld (name : String)
   | ix (n : Nat)
   | star
+  /-- a range of elements (`[*:]`, xs[lo:hi]): any index, and an index
+  after it picks one of these (`norm`) -/
+  | rng
   | deref
   /-- an index a check at run time tells apart from the other members of
   its group (a call's arguments: distinct.hk); any index to the rest -/
   | chk (g n : Nat)
+  /-- a range told apart so (`[#g:n:]`) -/
+  | rchk (g n : Nat)
   /-- somewhere inside (a borrowing call's result: a field or element of
   its source, not known which): only holders' entries use it -/
   | inside
@@ -137,7 +142,7 @@ def parseSym (t : String) : Sym :=
   { id := (String.ofList (cs.take (cs.length - 1))).toInt!, kind := cs.getLast?.getD 'c' }
 
 /-- a path as the compiler writes it: `.f`, `[3]`, `[*]`, `.*` -/
-def parsePath (t : String) : Path := Id.run do
+def parsePath0 (t : String) : Path := Id.run do
   if t == "-" then return []
   let mut toks : List String := []
   let mut cur := ""
@@ -151,17 +156,58 @@ def parsePath (t : String) : Path := Id.run do
     if tk == ".*" then .deref
     else if tk == ".?" then .inside
     else if tk == "[*]" then .star
+    else if tk == "[*:]" then .rng
     else if tk.startsWith "[#" then
       match ((tk.drop 2).toString.takeWhile (· != ']')).toString.splitOn ":" with
       | [g, n] => match g.toNat?, n.toNat? with
         | some g, some n => .chk g n
         | _, _ => .star
+      | [g, n, ""] => match g.toNat?, n.toNat? with
+        | some g, some n => .rchk g n
+        | _, _ => .rng
       | _ => .star
     else if tk.startsWith "[" then
       match ((tk.drop 1).toString.takeWhile (· != ']')).toString.toNat? with
       | some n => .ix n
       | none => .star
     else .fld (tk.drop 1).toString
+
+def Seg.isIndex : Seg → Bool
+  | .ix _ | .star | .rng | .chk _ _ | .rchk _ _ => true
+  | _ => false
+
+def Seg.isRange : Seg → Bool
+  | .rng | .rchk _ _ => true
+  | _ => false
+
+/-- some element of a range -/
+def Seg.elem : Seg → Seg
+  | .rng => .star
+  | .rchk g n => .chk g n
+  | s => s
+
+/-- an element of a range is an element of what the range is of: the index
+after a range adds nothing (xs[1:3][0].v is xs[*].v, xs[1:3][0:1] a range
+of xs); r: the range just before, if any -/
+def normR : Option Seg → Path → Path
+  | r, [] => r.toList
+  | none, s :: t => if s.isRange then normR (some s) t else s :: normR none t
+  | some r, s :: t =>
+    if s.isRange then normR (some r) t
+    else if s.isIndex then r.elem :: normR none t
+    else r :: s :: normR none t
+
+def norm (p : Path) : Path := normR none p
+
+/-- the place q below p; a range at p's end takes q's first index -/
+def join (p q : Path) : Path :=
+  match q with
+  | [] => p
+  | _ => if p.any Seg.isRange then norm (p ++ q) else p ++ q
+
+@[simp] theorem join_nil (p : Path) : join p [] = p := rfl
+
+def parsePath (t : String) : Path := norm (parsePath0 t)
 
 /-- a source of a borrowed result: `<sym id>=<path>` -/
 def parseSrc (t : String) : Int × Path :=
@@ -328,27 +374,26 @@ partial def parseFns (ls : List (List String)) (acc : List Fn) (facts : Facts :=
 
 /-! ## Places -/
 
-def Seg.isIndex : Seg → Bool
-  | .ix _ | .star | .chk _ _ => true
-  | _ => false
-
 /-- an index that may be any (but, for a checked one, its group's others) -/
 def Seg.wild : Seg → Bool
-  | .star | .chk _ _ => true
+  | .star | .rng | .chk _ _ | .rchk _ _ => true
   | _ => false
 
 def Seg.show : Seg → String
   | .fld n => "." ++ n
   | .ix n => s!"[{n}]"
   | .star => "[*]"
+  | .rng => "[*:]"
   | .deref => ".*"
   | .chk g n => s!"[#{g}:{n}]"
+  | .rchk g n => s!"[#{g}:{n}:]"
   | .inside => ".?"
 
 def showPath (p : Path) : String := String.join (p.map Seg.show)
 
 def segMatch : Seg → Seg → Bool
-  | .chk g n, .chk g' n' => g != g' || n == n'
+  | .chk g n, .chk g' n' | .chk g n, .rchk g' n' | .rchk g n, .chk g' n' | .rchk g n, .rchk g' n' =>
+    g != g' || n == n'
   | a, b => a == b || (a.isIndex && b.isIndex && (a.wild || b.wild))
 
 /-- two places overlap when one's path is a prefix of the other's, an
@@ -462,7 +507,7 @@ def resolveF : Nat → List Lock → Int → Path → List Int → Int × Path �
   | 0, _, r, p, ch => (r, p, ch)
   | n + 1, ls, r, p, ch =>
     match lockOf ls r with
-    | some l => resolveF n ls l.root (l.path ++ p) (r :: ch)
+    | some l => resolveF n ls l.root (join l.path p) (r :: ch)
     | none => (r, p, ch)
 
 def resolve (ls : List Lock) (r : Int) (p : Path) : Int × Path × List Int :=
@@ -681,7 +726,7 @@ def evLeaf0 (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
     (if v.hv.all (fun (k, _) => k.1 != h.id || retOk k.2.1 k.2.2 srcs) then c
      else err c pos s!"holder {h.id} is returned, but it holds a borrow not inside a source", v)
   | .argw s p _ _ ws pos =>
-    let v := ws.foldl (fun v w => hvKill true c.locks s.id (p ++ w) (changePlace c.locks s.id (p ++ w) v)) v
+    let v := ws.foldl (fun v w => hvKill true c.locks s.id (join p w) (changePlace c.locks s.id (join p w) v)) v
     let (r, q, _) := resolve c.locks s.id p
     let c := if conflicts (frame c) r q true then
       err c pos s!"{s.id}{showPath p} is borrowed mut while the same call borrows it" else c
@@ -717,7 +762,7 @@ def wPlaces (ls : List Lock) : Ev → List (Int × Path)
   | .move s p _ _ | .change s p _ | .assign s p _ =>
     [((resolve ls s.id p).1, (resolve ls s.id p).2.1)]
   | .arg true s p _ _ _ => [((resolve ls s.id p).1, (resolve ls s.id p).2.1)]
-  | .argw s p _ _ ws _ => ws.map fun w => ((resolve ls s.id (p ++ w)).1, (resolve ls s.id (p ++ w)).2.1)
+  | .argw s p _ _ ws _ => ws.map fun w => ((resolve ls s.id (join p w)).1, (resolve ls s.id (join p w)).2.1)
   | .capmove s _ => [((resolve ls s.id []).1, (resolve ls s.id []).2.1)]
   | .capchange _ ss _ => ss.map fun s => ((resolve ls s.id []).1, (resolve ls s.id []).2.1)
   | _ => []
