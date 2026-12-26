@@ -2,9 +2,10 @@
 (* p.All(f(xs), g(ys), ...) (safety plan, step 7): several calls at
    once, which borrow the caller's variables, on a pool of Lim threads.
 
-   The caller starts every call but one as a goroutine on the pool, runs
-   the last itself, then takes one message per started call from a channel
-   with room for all of them. A started call sends once, when it has ended:
+   How a call gets a thread, or is taken back by its caller, is Job.tla's:
+   here a worker takes every call but the last. The caller starts them as
+   goroutines on the pool, runs the last itself, then takes one message per
+   started call from a channel with room for all of them. A started call sends once, when it has ended:
    returned, unwound by its panic, or stopped with the program; it never
    waits. Then the caller goes on: its frame, with what the calls borrowed,
    may go.

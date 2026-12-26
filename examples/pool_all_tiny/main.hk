@@ -1,0 +1,73 @@
+module main
+
+// p.All with calls too small to be worth a thread: they are posted, and
+// the caller runs those nobody took. Any of them may still have to run
+// elsewhere: two that wait for each other, more than the board has room for.
+
+import "fmt"
+import "thread"
+
+func fib(p thread.Pool, n i64) i64 {
+    if n < 2 {
+        return n
+    }
+    let a, b = p.All(fib(p, n - 1), fib(p, n - 2))
+    return a + b
+}
+
+func ask(a chan i64, b chan i64) i64 {
+    send(a, 1)
+    let v, _ = recv(b)
+    return v
+}
+
+func answer(a chan i64, b chan i64) i64 {
+    let v, _ = recv(a)
+    send(b, 2)
+    return v
+}
+
+// deep posts one call at each level, all waiting for the last: more than
+// the 32 a thread may have posted.
+func deep(p thread.Pool, n i64, gate chan bool) i64 {
+    if n == 0 {
+        close(gate)
+        return 0
+    }
+    let a, b = p.All(gated(gate), deep(p, n - 1, gate))
+    return a + b
+}
+
+func gated(gate chan bool) i64 {
+    let _, _ = recv(gate)
+    return 1
+}
+
+// owned: a call takes a value and gives one back, wherever it runs.
+func owned(s own string, n i64) string {
+    return s + fmt.Sprint(n)
+}
+
+func main() {
+    for threads in []i64{1, 2, 8} {
+        let p = thread.NewPool(threads)
+        fmt.Println(threads, "threads:", fib(p, 20))
+        let mut met = 0
+        for _ in 0..300 {
+            let x = make(chan i64, 0)
+            let y = make(chan i64, 0)
+            let u, v = p.All(ask(x, y), answer(x, y))
+            met += u + v
+            let w, z = p.All(answer(x, y), ask(x, y))
+            met += w + z
+        }
+        fmt.Println("met", met)
+        fmt.Println("deep", deep(p, 100, make(chan bool, 0)))
+        let mut n = 0
+        for i in 0..300 {
+            let a, b, c = p.All(owned("a", i), owned("b", i), owned("c", i))
+            n += len(a) + len(b) + len(c)
+        }
+        fmt.Println("owned", n)
+    }
+}

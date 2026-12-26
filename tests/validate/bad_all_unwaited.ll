@@ -6,10 +6,10 @@ entry:
   br label %start
 start:
   %t2 = call ptr @honk_chan_new(i64 1, i64 40, ptr @honk_err_free)
-  call void @honk_go_all(ptr @"go.1", ptr %t1, i64 0, %str { ptr @.s.1, i64 1, i64 0 })
+  call void @honk_post(ptr %t1)
   br i1 %p0, label %out, label %wait
 wait:
-  %t3 = call %err @honk_all_wait(ptr %t2, i64 1, %str { ptr @.s.1, i64 1, i64 0 })
+  %t3 = call %err @honk_all_wait(ptr %t1, %str { ptr @.s.1, i64 1, i64 0 })
   ret void
 out:
   ret void

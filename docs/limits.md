@@ -301,9 +301,8 @@ The whole-program composition (each call running its callee) is argued in proof/
   builtin would let strings.Repeat move at the IR's speed (and help
   Builder, Join and padding): not decided.
 - p.All: calls of interface methods, built-ins and C functions must be
-  wrapped in a function, and a call's result cannot borrow. A tiny call costs
-  about 1.5 us of the pool (fib(25) in 250,000 p.Alls: 0.4 s, Go's
-  goroutines and WaitGroup 0.03): split work into pieces of 50 us or more. A
+  wrapped in a function, and a call's result cannot borrow. After a panic in
+  one call the others may stop early, at their next stop check. A
   program that ends while one of the calls is in native code (a blocking
   read) waits for it.
 - No test looks at the time a leftover preemption mark costs (honk_unmark):

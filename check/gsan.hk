@@ -290,7 +290,8 @@ func SanitizeIR(ir string, thread bool) string {
 // tsanOrders tells TSan what the runtime orders, in calls written beside
 // its own: its locks (a goroutine may take a lock that the worker it leaves
 // releases), a goroutine's start after the p.Go, and its waking
-// after what the waker did. The scheduler itself is not instrumented
+// after what the waker did, a call of p.All after its post and its caller
+// after its end. The scheduler itself is not instrumented
 // (markFuncs): its workers' state goes from goroutine to goroutine.
 func tsanOrders(lines []string) string {
     let mut out []string
@@ -305,6 +306,14 @@ func tsanOrders(lines []string) string {
             after = "%g"
         } else if strings.Contains(l, " = call i1 @honk_park_rel(ptr %g,") {
             after = "%g"
+        } else if strings.HasPrefix(l, "  %x = cmpxchg ptr %sp, ptr null, ptr %j ") {
+            before = "%j" // honk_post: whoever claims the call sees its arguments
+        } else if strings.HasPrefix(l, "  %x = cmpxchg ptr %sp, ptr %j, ptr inttoptr ") {
+            after = "%j" // honk_take_posted
+        } else if strings.HasPrefix(l, "  %c = atomicrmw xchg ptr %dp, ptr inttoptr ") {
+            before = "%dp" // honk_call_main: the caller sees what it did
+        } else if strings.HasPrefix(l, "  %d = load atomic ptr, ptr %dp acquire") || strings.HasPrefix(l, "  %y = cmpxchg ptr %dp, ptr null, ptr %c ") {
+            after = "%dp" // honk_all_wait
         } else if k >= 0 {
             let f = l[k + len(" = call i32 @pthread_"):]
             let args = strings.Split(f[strings.Index(f, "(") + 1:strings.Index(f, ")")], ", ")

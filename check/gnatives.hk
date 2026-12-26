@@ -2492,6 +2492,76 @@ out:
   ret void
 }
 
+; the calls p.All posted (honk_post): on one core the caller runs them
+; itself, unless something waits first (honk_resched): each then gets a
+; goroutine, as it does when the board is full
+%pcall = type { ptr, ptr, ptr, ptr, %str, i64, %err }
+@honk_board = internal global [32 x ptr] zeroinitializer
+@honk_posts = internal global i64 0 ; since honk_resched looked: 0 is none
+
+define private void @honk_post_go(ptr %j) {
+  %slp = getelementptr %pcall, ptr %j, i32 0, i32 2
+  %nmp = getelementptr %pcall, ptr %j, i32 0, i32 4
+  %nm = load %str, ptr %nmp
+  %pp = getelementptr %pcall, ptr %j, i32 0, i32 5
+  %id = load i64, ptr %pp
+  store ptr null, ptr %slp
+  call void @honk_go(ptr @honk_call_main, ptr %j, i64 %id, %str %nm)
+  ret void
+}
+
+define private void @honk_post(ptr %j) {
+entry:
+  %n = load i64, ptr @honk_posts
+  %n1 = add i64 %n, 1
+  store i64 %n1, ptr @honk_posts
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %next ]
+  %sp = getelementptr ptr, ptr @honk_board, i64 %i
+  %o = load ptr, ptr %sp
+  %free = icmp eq ptr %o, null
+  br i1 %free, label %put, label %next
+next:
+  %i1 = add i64 %i, 1
+  %more = icmp slt i64 %i1, 32
+  br i1 %more, label %loop, label %full
+put:
+  store ptr %j, ptr %sp
+  %slp = getelementptr %pcall, ptr %j, i32 0, i32 2
+  store ptr %sp, ptr %slp
+  ret void
+full:
+  call void @honk_post_go(ptr %j)
+  ret void
+}
+
+define private void @honk_posts_go() {
+entry:
+  %n = load i64, ptr @honk_posts
+  %none = icmp eq i64 %n, 0
+  br i1 %none, label %out, label %start
+start:
+  store i64 0, ptr @honk_posts
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %i1, %next ]
+  %sp = getelementptr ptr, ptr @honk_board, i64 %i
+  %j = load ptr, ptr %sp
+  %free = icmp eq ptr %j, null
+  br i1 %free, label %next, label %go
+go:
+  store ptr null, ptr %sp
+  call void @honk_post_go(ptr %j)
+  br label %next
+next:
+  %i1 = add i64 %i, 1
+  %more = icmp slt i64 %i1, 32
+  br i1 %more, label %loop, label %out
+out:
+  ret void
+}
+
 ; resched switches from cur to the next goroutine to run: the run queue's
 ; first (the sleepers due join it), else the first sleeper once due (the board sleeps until then),
 ; else every goroutine waits: the deadlock panic. cur runs again when
@@ -2500,6 +2570,7 @@ define private void @honk_resched(ptr %cur) {
 entry:
   call void @honk_lock()
   call void @honk_wake_due()
+  call void @honk_posts_go()
   br label %look
 look:
   %q = load %slice, ptr @honk_runq

@@ -1,0 +1,17 @@
+module main
+
+import "fmt"
+import "thread"
+
+func waits(c chan i64) i64 {
+    let v, _ = recv(c)
+    return v
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    let c = make(chan i64, 0)
+    let d = make(chan i64, 0)
+    let a, b = p.All(waits(c), waits(d))
+    fmt.Println(a, b)
+}

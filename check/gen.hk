@@ -2325,6 +2325,39 @@ func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
     g.startBlock(end)
 }
 
+// stopEvery: how many iterations of a loop that runs nothing pass between
+// two looks at @honk_attention (some microseconds; a slice is 10 ms).
+let stopEvery = 1024
+
+// runsNothing reports whether a loop's code has no loop inside and no call
+// but LLVM's on values and the panics: its iterations are short.
+func runsNothing(code string) bool {
+    if strings.Contains(code, "\nfor.head") {
+        let _, inner, _ = strings.Cut(code, "\nfor.head")
+        if strings.Contains(inner, "\nfor.head") {
+            return false
+        }
+    }
+    let mut rest = code
+    for {
+        let _, call, found = strings.Cut(rest, "call ")
+        if !found {
+            return true
+        }
+        let end = strings.Index(call, "(")
+        let f = call[0:max(end, 0)]
+        let at = strings.Index(f, "@")
+        if at < 0 {
+            return false
+        }
+        let name = f[at:]
+        if !strings.HasPrefix(name, "@honk_panic") && name != "@honk_unwind" && (!strings.HasPrefix(name, "@llvm.") || strings.HasPrefix(name, "@llvm.mem")) {
+            return false
+        }
+        rest = call
+    }
+}
+
 func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     let mut sc []cvar
     append(mut g.scopes, sc) // the scope of the init variable
@@ -2335,6 +2368,20 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     let body = g.newLabel("for.body")
     let post = g.newLabel("for.post")
     let end = g.newLabel("for.end")
+    // a loop that runs nothing else looks at @honk_attention every
+    // stopEvery iterations: a loop around this one (chunk), so that LLVM
+    // sees no atomic load in it (it would reload everything after one, and
+    // not vectorize)
+    let checks = g.usesGo && !g.noStops && !g.boundedLoop(s)
+    let mut left = ""
+    let mut chunk = ""
+    if checks {
+        chunk = g.newLabel("for.chunk")
+        left = g.alloca("i64")
+        g.startBlock(chunk)
+        g.emit(sp("store i64 %d, ptr %s", str(stopEvery), left))
+    }
+    let from = len(g.body)
     g.startBlock(head)
     // the condition's temporaries live until the end of the iteration (or
     // the loop's exit); break and continue drop them too
@@ -2359,10 +2406,25 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     if !isNoStmt(s.Post) {
         g.stmt(p, s.Post)
     }
-    if !g.boundedLoop(s) {
+    if checks && runsNothing(g.body[from:]) {
+        let n = g.newTmp()
+        let n1 = g.newTmp()
+        let more = g.newTmp()
+        let look = g.newLabel("for.look")
+        g.emit(sp("%s = load i64, ptr %s", n, left))
+        g.emit(sp("%s = sub i64 %s, 1", n1, n))
+        g.emit(sp("store i64 %s, ptr %s", n1, left))
+        g.emit(sp("%s = icmp sgt i64 %s, 0", more, n1))
+        g.terminate(sp("br i1 %s, label %%%s, label %%%s", more, head, look))
+        g.startBlock(look)
         g.stopCheck()
+        g.terminate(sp("br label %%%s", chunk))
+    } else {
+        if checks {
+            g.stopCheck()
+        }
+        g.terminate(sp("br label %%%s", head))
     }
-    g.terminate(sp("br label %%%s", head))
     g.startBlock(end)
     g.dropTop()
     truncate(mut g.scopes, len(g.scopes) - 1)

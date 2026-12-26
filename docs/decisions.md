@@ -3474,13 +3474,12 @@ give Rust, without lifetimes.
   distinct.hk compares ranges and elements across the calls. Lean's checker
   is unchanged. Closures per call would be sound too, but they borrow whole
   variables: two halves of a list were refused.
-- Generated (`callAll`, gsched.hk): the arguments of all the calls, then a
-  goroutine for each but the last, which runs here. Environments and results
-  are in the caller's frame; each started call sends one message on a
-  counted channel with room for all, and `honk_all_wait` takes them all,
+- Generated (`callAll`, gsched.hk): the arguments of all the calls, then
+  each but the last is posted (`honk_post`), and the last runs here. Records
+  and results are in the caller's frame; `honk_all_wait` settles them all,
   also when the program ends or the caller's own call panicked
   (proof/tla/All.tla). The validator demands that wait in the same block as
-  the starts. A read argument of a copy type is counted: another call may
+  the posts. A read argument of a copy type is counted: another call may
   change the original meanwhile.
 - scripts/allsweep.py: 35 pairs written by hand and 14 types read by two
   calls, or read and changed; ASan and ThreadSanitizer. honkverify refuses
@@ -3495,6 +3494,33 @@ blocked before looking left it raised for good, and every loop of the
 program on its slow path (4 to 5 times slower on a blur; one run in 40, all
 of them with HONK_STRESS=1). The worker takes the mark back when a goroutine
 leaves its thread, the monitor when it finds it gone (`honk_unmark`).
+
+**Posted calls** (2026-12-26, the user's wish: tiny calls should not cost a
+goroutine). A goroutine for each call cost 1.5 us, Go's 0.35. Now a call is a
+record in the caller's frame and a pointer to it on the pool's board (16
+parts of 32 slots, a part for each worker). The caller, done with its own
+call, takes the pointer back by a compare-and-swap and runs the call itself;
+an idle worker claims it the same way and only then makes a goroutine for it
+(rayon's join, without its queues: any goroutine may take its own back in any
+order, also after it moved to another thread). Nobody reads a record before
+claiming it, so a pointer read long ago is harmless, also to a frame that is
+gone and back (proof/tla/Job.tla, 7 planted mistakes). A call waits in a
+channel only for one that a worker has. A full board gives a goroutine at
+once. A posted call counts as work when a worker goes to sleep, a thread
+blocks or a deadlock is looked for. fib(25), 120,000 p.Alls: 390 -> 2.3 ms on
+one thread, 365 -> 1.4 on 12 (Go 90 and 32); the blur is unchanged. -os none
+posts too: a goroutine only when something waits.
+
+**Loops that run nothing look less often** (2026-12-26): in programs with
+goroutines every iteration loaded @honk_attention, and LLVM neither
+vectorizes a loop with an atomic load nor keeps what it read before it. A loop
+with no call and no loop inside looks every 1024 iterations (`stopEvery`,
+`runsNothing` in gen.hk; under a few us, a slice is 10 ms). A list of f32
+scaled in place: 5.5 times faster; the blur 76 -> 70 ms on 12 threads (Go
+60-65). Tried and not kept: a bound for each 1024 iterations instead of a
+counter, and `noalias readonly` on read parameters (no time won). A trap when
+measuring: a loop whose result is not used is deleted, and a constant radius
+makes another loop.
 
 ## Thread pools
 

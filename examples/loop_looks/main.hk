@@ -1,0 +1,74 @@
+module main
+
+// A loop that runs nothing looks only now and then whether its goroutine
+// must pause or stop: it still does, on a pool of one thread and when main
+// returns, also around continue and labels.
+
+import "fmt"
+import "thread"
+
+// spin never ends by itself.
+func spin(started chan bool, n i64) {
+    send(started, true)
+    let mut x = n
+    for {
+        x = wrapAdd(wrapMul(x, 5), 1)
+        if x % 3 == 0 {
+            continue
+        }
+        x = x ^ 7
+    }
+}
+
+func scale(xs mut []f32, k f32) {
+    for i in 0..len(xs) {
+        xs[i] = xs[i] * k + 1.0
+    }
+}
+
+func total(xs []i64, skip i64) i64 {
+    let mut s = 0
+    for i, x in xs {
+        if i % skip == 0 {
+            continue
+        }
+        if x < 0 {
+            break
+        }
+        s += x
+    }
+    return s
+}
+
+func hello(done chan i64) {
+    send(done, 42)
+}
+
+func main() {
+    let p = thread.NewPool(1)
+    let started = make(chan bool, 1)
+    p.Go(spin(started, 1))
+    let _, _ = recv(started)
+    // the only thread is spin's: it must give it back
+    let done = make(chan i64, 1)
+    p.Go(hello(done))
+    let v, _ = recv(done)
+    fmt.Println("hello", v)
+
+    // around the number of iterations between two looks
+    for n in []i64{0, 1, 2, 1023, 1024, 1025, 2047, 2048, 2049, 5000} {
+        let mut xs = make([]i64, n)
+        let mut fs = make([]f32, n)
+        for i in 0..n {
+            xs[i] = i
+            fs[i] = f32(i)
+        }
+        scale(mut fs, 2.0)
+        let mut f f64 = 0.0
+        for x in fs {
+            f += f64(x)
+        }
+        fmt.Println(n, total(xs, 7), f)
+    }
+    // main returns while spin still runs: the program ends
+}
