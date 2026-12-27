@@ -16,6 +16,7 @@ fill, goroutines are stolen, and main runs some while it waits.
 The values are heap strings, so one freed early or twice shows too.
 
 Usage: scripts/chansweep.py [-plant] HONK [N] [SEED]
+HONK_OS=wasm: the program built for WebAssembly and run in Node (one thread).
 -plant: the runtime's IR broken in known ways, which the sweep must notice.
 """
 import collections, os, random, re, shutil, subprocess, sys, tempfile
@@ -252,7 +253,8 @@ def judge(exe, allowed, stress, limit=120):
     """the wrong outcomes, how many right ones were seen"""
     env = dict(os.environ, **({'HONK_STRESS': '1'} if stress else {}))
     try:
-        r = subprocess.run([exe], capture_output=True, text=True, timeout=limit, env=env)
+        cmd = ['node', W + '/honk.js', exe] if os.environ.get('HONK_OS') == 'wasm' else [exe]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit, env=env)
         out, end = r.stdout, '' if r.returncode == 0 else f'exit {r.returncode}: {r.stderr.strip()[:300]}'
     except subprocess.TimeoutExpired as e:
         out, end = (e.stdout or b'').decode(), 'hung'

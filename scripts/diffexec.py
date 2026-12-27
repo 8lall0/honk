@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """diffexec.py HONK [N] [SEED] [SIZE]: differential execution. N random
 programs (scripts/progen.py) are each built several ways (-O2 with
-parallel units, -units 1, -noopt, -g, -sanitize address, and arm64 under
-qemu-aarch64 when an aarch64 glibc is in $SYSROOT, default
+parallel units, -units 1, -noopt, -g, -sanitize address, WebAssembly in
+Node when there is a node, and arm64 under qemu-aarch64 when an aarch64 glibc is in $SYSROOT, default
 /usr/aarch64-linux-gnu), run, and compared: stdout, the exit status and
 the first line of stderr (a panic's message) must be the same in every
 build, and the sanitizer must report nothing. Honk has no undefined
@@ -34,6 +34,8 @@ def main():
             f.write(f"#!/bin/sh\nexec clang --target=aarch64-linux-gnu --sysroot={sysroot} -static -Wl,--no-warnings \"$@\"\n")
         os.chmod(cc, 0o755)
         configs.append(("arm64", ["-arch", "arm64", "-cc", cc]))
+    if shutil.which("node"):
+        configs.append(("wasm", ["-os", "wasm"]))
     with open(os.path.join(work, "honk.mod"), "w") as f:
         f.write("module d\n")
 
@@ -51,7 +53,7 @@ def main():
             b = subprocess.run([honk, "build", "-o", exe] + flags + [d], capture_output=True, text=True, env=env)
             if b.returncode != 0:
                 return s, f"build {name} failed: {b.stderr.strip()[:300]}"
-            cmd = [exe] if name != "arm64" else ["qemu-aarch64", exe]
+            cmd = {"arm64": ["qemu-aarch64", exe], "wasm": ["node", os.path.join(d, "honk.js"), exe]}.get(name, [exe])
             renv = dict(env, ASAN_OPTIONS="detect_leaks=1")
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, env=renv, timeout=120, cwd=d)
