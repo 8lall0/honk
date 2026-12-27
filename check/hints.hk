@@ -1,0 +1,303 @@
+module check
+
+import "fmt"
+import "load"
+import "sort"
+import "strings"
+import "syntax"
+
+// What an error says to write instead: the name that was probably meant,
+// how to make a variable changeable. Each returns " (...)", or "".
+
+// nearest is the candidate closest to name: the same letters in another
+// case, or one or two letters off (one in a name of up to four), or "".
+func nearest(name string, cands own []string) string {
+    sort.Strings(mut cands) // the same answer every time
+    let mut best = ""
+    let mut dist = 2
+    if len(name) > 4 {
+        dist = 3
+    }
+    if len(name) < 3 {
+        dist = 1
+    }
+    for c in cands {
+        if c == name || strings.HasPrefix(c, ".") {
+            continue
+        }
+        if strings.EqualFold(c, name) {
+            return c
+        }
+        let d = editDistance(name, c)
+        if d < dist {
+            best = c
+            dist = d
+        }
+    }
+    return best
+}
+
+// editDistance counts the letters to add, remove, replace or swap with the
+// next one to make b from a.
+func editDistance(a string, b string) i64 {
+    let mut before []i64
+    let mut prev []i64
+    for j in 0..len(b) + 1 {
+        append(mut prev, j)
+        append(mut before, 0)
+    }
+    for i in 1..len(a) + 1 {
+        let mut row = []i64{i}
+        for j in 1..len(b) + 1 {
+            let mut d = prev[j - 1]
+            if a[i - 1] != b[j - 1] {
+                d++
+            }
+            d = min(d, min(prev[j], row[j - 1]) + 1)
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = min(d, before[j - 2] + 1)
+            }
+            append(mut row, d)
+        }
+        before = prev
+        prev = row
+    }
+    return prev[len(b)]
+}
+
+func didYouMean(name string, cands own []string) string {
+    let n = nearest(name, cands)
+    if n == "" {
+        return ""
+    }
+    return fmt.Sprintf(" (did you mean %v?)", n)
+}
+
+// undefinedHint is for a name that means nothing here.
+func (c Checker) undefinedHint(name string) string {
+    if name == "println" || name == "print" || name == "printf" {
+        return fmt.Sprintf(" (write fmt.P%v, and import \"fmt\")", name[1:])
+    }
+    if name == "None" || name == "Some" || name == "Ok" || name == "Err" {
+        return " (there is no Option or Result: return two values, (T, bool) or (T, error))"
+    }
+    for path in load.StdModules() {
+        if path == name || strings.HasSuffix(path, "/" + name) {
+            return fmt.Sprintf(" (import \"%v\" after the module line)", path)
+        }
+    }
+    let mut cands []string
+    for s in c.scopes {
+        for k in s.keys() {
+            append(mut cands, k)
+        }
+    }
+    for k in c.fileImports[c.mod][c.file].keys() {
+        append(mut cands, k)
+    }
+    for k in c.modScopes[c.mod].keys() {
+        append(mut cands, k)
+    }
+    for k in []string{"len", "append", "clone", "panic", "make", "take", "send", "recv", "close", "string"} {
+        append(mut cands, k)
+    }
+    return didYouMean(name, cands)
+}
+
+// memberHint is for a name module imp does not have.
+func (c Checker) memberHint(imp i64, name string) string {
+    let mut cands []string
+    for k in c.modScopes[imp].keys() {
+        if exported(k) {
+            append(mut cands, k)
+        }
+    }
+    return didYouMean(name, cands)
+}
+
+// partHint is for a field or method a value of type t does not have; x is
+// the value as written.
+func (c Checker) partHint(t i64, x string, name string) string {
+    if c.ts.u(t) == TString || c.ts.kind(t) == KSlice || c.ts.kind(t) == KArray || c.ts.kind(t) == KMap {
+        if name == "len" || name == "length" || name == "size" || name == "Len" || name == "count" {
+            return fmt.Sprintf(" (write len(%v))", x)
+        }
+    }
+    if c.ts.kind(t) == KSlice && (name == "push" || name == "append" || name == "add" || name == "Append") {
+        return fmt.Sprintf(" (write append(mut %v, v))", x)
+    }
+    if name == "clone" {
+        return fmt.Sprintf(" (write clone(%v))", x)
+    }
+    if c.ts.u(t) == TString {
+        return " (a string has no methods: see the module strings, as in strings.ToUpper(s))"
+    }
+    let n = c.ts.namedOf(t)
+    if n < 0 {
+        return ""
+    }
+    let mine = c.ts.named[n].Mod == c.mod
+    let mut cands []string
+    for f in c.ts.named[n].FieldNames {
+        if mine || exported(f) {
+            append(mut cands, f)
+        }
+    }
+    for m in c.ts.named[n].Methods.keys() {
+        if mine || exported(m) {
+            append(mut cands, m)
+        }
+    }
+    return didYouMean(name, cands)
+}
+
+// typeHint is for a type name that means nothing here.
+func (c Checker) typeHint(m i64, name string) string {
+    match name {
+        "String", "str" {
+            return " (write string)"
+        }
+        "usize", "uint", "uintptr" {
+            return " (integers name their width: write i64, or u64)"
+        }
+        "isize" {
+            return " (write i64)"
+        }
+        "char" {
+            return " (write rune)"
+        }
+        "double", "float64" {
+            return " (write f64)"
+        }
+        "float32" {
+            return " (write f32)"
+        }
+        "Vec" {
+            return " (a list of i64 is []i64)"
+        }
+        "HashMap" {
+            return " (write map[K]V)"
+        }
+        "Box" {
+            return " (a box of T is *T)"
+        }
+        "Rc", "Arc" {
+            return " (a shared T is rc T)"
+        }
+        "Option", "Result" {
+            return " (return two values: (T, bool) or (T, error))"
+        }
+        else {
+        }
+    }
+    if strings.HasPrefix(name, "int") || strings.HasPrefix(name, "uint") {
+        let w = strings.ReplaceAll(strings.ReplaceAll(name, "uint", "u"), "int", "i")
+        if basicByName(w) >= 0 {
+            return fmt.Sprintf(" (write %v)", w)
+        }
+    }
+    let mut cands = []string{"string", "bool", "error", "i64", "u8", "f64"}
+    for k in c.modScopes[m].keys() {
+        let s, _ = c.modScopes[m].get(k)
+        if c.syms[s].Kind == SymType {
+            append(mut cands, k)
+        }
+    }
+    return didYouMean(name, cands)
+}
+
+// notMut is why x, whose variable is root, cannot be changed, and what to
+// write so that it can: ": declare x with let mut".
+func (c mut Checker) notMut(x syntax.Expr, root i64) string {
+    if root < 0 || c.syms[root].Kind != SymVar {
+        return ": it is not mutable"
+    }
+    let name = c.syms[root].Name
+    let t = c.syms[root].Type
+    match c.syms[root].Decl {
+        DeclParam {
+            if c.isCopy(t) && x is syntax.EIdent(_) {
+                return fmt.Sprintf(": it is not mutable, being a parameter (copy it, let mut %v2 = %v, or take it as %v mut %v to change the caller's)", name, name, name, c.ts.str(t))
+            }
+            return fmt.Sprintf(": it is not mutable, being a read parameter (take it as %v mut %v)", name, c.ts.str(t))
+        }
+        DeclRange {
+            return fmt.Sprintf(": it is not mutable (for %v in mut ... lets the loop change the elements)", name)
+        }
+        DeclBorrow {
+            return fmt.Sprintf(": it is not mutable, being borrowed (let %v = mut ... borrows it to change it)", name)
+        }
+        DeclBind {
+            return fmt.Sprintf(": it is not mutable (%v is part of a value that is not: declare that with let mut)", name)
+        }
+        else {
+        }
+    }
+    if x is syntax.EIdent(_) {
+        return ": declare it with let mut"
+    }
+    return fmt.Sprintf(": declare %v with let mut", name)
+}
+
+// isRangeItem reports whether v is the element a range loop binds, as
+// range.hk writes it: xs[.i], .val(m, .i).
+func isRangeItem(v syntax.Expr) bool {
+    if v is syntax.EIndex(ix) {
+        if ix.Index is syntax.EIdent(i) {
+            return strings.HasPrefix(i.Name, ".")
+        }
+    }
+    if v is syntax.ECall(call) {
+        if call.Fun is syntax.EIdent(f) {
+            return f.Name == ".val"
+        }
+    }
+    return false
+}
+
+// useHint is how to turn x, of type t, into the type wanted.
+func (c Checker) useHint(x string, t i64, want i64) string {
+    if want == TError && c.ts.u(t) == TString {
+        return fmt.Sprintf(" (write errors.New(%v))", x)
+    }
+    if c.ts.u(want) == TBool && t == TError {
+        return fmt.Sprintf(" (write %v != error.No)", x)
+    }
+    if c.ts.u(want) == TBool && c.ts.isIntType(t) {
+        return fmt.Sprintf(" (write %v != 0)", x)
+    }
+    if want == TString && t == TU8 {
+        return " (a string's byte is a number: the text of one is a view, s[i:i + 1])"
+    }
+    if want == TString && c.ts.isNumeric(t) {
+        return fmt.Sprintf(" (str(%v) is its text)", x)
+    }
+    if c.ts.isIntType(want) && c.ts.u(t) == TString && !strings.HasPrefix(x, "\"") {
+        return fmt.Sprintf(" (strconv.Atoi(%v) reads a number from text)", x)
+    }
+    if c.ts.isNumeric(want) && c.ts.isNumeric(t) && !c.ts.isUntyped(t) && !c.ts.list[t].Defined && !c.ts.list[want].Defined {
+        return fmt.Sprintf(" (write %v(%v))", c.ts.str(want), x)
+    }
+    if c.ts.kind(want) == KPointer && c.ts.elem(want) == t {
+        return fmt.Sprintf(" (new(%v) puts it in a box)", x)
+    }
+    return ""
+}
+
+// copyHint is how to keep name, a value (or a field) of the variable sym
+// that was moved: clone it where it was.
+func (c Checker) copyHint(sym i64, name string) string {
+    let mut busy map[i64]bool
+    if c.ts.clonable(c.syms[sym].Type, mut busy) != "" {
+        return ""
+    }
+    return fmt.Sprintf(": write clone(%v) there to keep %v", name, name)
+}
+
+// boxRecvHint is for a method declared Go's way, func (s *S).
+func (c Checker) boxRecvHint(fd syntax.FuncDecl, rt i64) string {
+    if c.ts.kind(rt) != KPointer {
+        return ""
+    }
+    return fmt.Sprintf(" (write func (%v mut %v) %v to change it)", fd.Recv.Name, c.ts.str(c.ts.elem(rt)), fd.Name)
+}

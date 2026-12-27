@@ -177,7 +177,7 @@ func compileProgram(dir string, arch string, goos string, gen bool, trace bool, 
     let p, errs = loadFor(dir, arch, gen)
     if len(errs) > 0 {
         for i in 0..len(errs) {
-            eprintln(load.FormatDiag(p.FileNames, errs[i]))
+            eprintln(load.ShowDiag(p.Root, p.FileNames, errs[i]))
         }
         return "", false, p
     }
@@ -186,7 +186,7 @@ func compileProgram(dir string, arch string, goos string, gen bool, trace bool, 
     if len(cerrs) > 0 {
         let names = c.FileNames()
         for i in 0..len(cerrs) {
-            eprintln(load.FormatDiag(names, cerrs[i]))
+            eprintln(load.ShowDiag(p.Root, names, cerrs[i]))
         }
         return "", false, p
     }
@@ -295,7 +295,7 @@ func verifyCheck(dir string, arch string, irOut string, only string) i64 {
     let p, errs = loadFor(dir, arch, false)
     if len(errs) > 0 {
         for e in errs {
-            eprintln(load.FormatDiag(p.FileNames, e))
+            eprintln(load.ShowDiag(p.Root, p.FileNames, e))
         }
         return 1
     }
@@ -314,7 +314,7 @@ func verifyCheck(dir string, arch string, irOut string, only string) i64 {
     if len(cerrs) > 0 {
         let names = c.FileNames()
         for e in cerrs {
-            eprintln(load.FormatDiag(names, e))
+            eprintln(load.ShowDiag(p.Root, names, e))
         }
         if (irOut == "" && only == "") || !c.Typed() {
             return 1
@@ -1319,7 +1319,7 @@ func symbolsCmd(args []string) i64 {
     let p, errs = load.LoadModule(dir, archFor(dir, fs.GetString("arch")))
     if len(errs) > 0 {
         for i in 0..len(errs) {
-            eprintln(load.FormatDiag(p.FileNames, errs[i]))
+            eprintln(load.ShowDiag(p.Root, p.FileNames, errs[i]))
         }
         return 1
     }

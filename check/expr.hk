@@ -68,7 +68,7 @@ func (c mut Checker) valueOfType(e syntax.Expr, t i64, want i64, ctx string) i64
                         hint = fmt.Sprintf(" (two defined types convert through their underlying type: %v(own %v), %v being assignable to %v)", c.ts.str(want), exprString(e), c.ts.str(t), c.ts.str(bt))
                     }
                 }
-                c.errorf(exprPos(e), fmt.Sprintf("cannot use %v (%v) as %v in %v%v", exprString(e), c.ts.str(t), c.ts.str(want), ctx, hint))
+                c.errorf(exprPos(e), fmt.Sprintf("cannot use %v (%v) as %v in %v%v", exprString(e), c.ts.str(t), c.ts.str(want), ctx, hint + c.useHint(exprString(e), t, want)))
             }
             return want
         }
@@ -430,7 +430,7 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) i64 {
                 } else if basicByName(id.Name) >= 0 {
                     c.errorf(id.Pos, fmt.Sprintf("%v is a type, not a value", id.Name))
                 } else {
-                    c.errorf(id.Pos, fmt.Sprintf("undefined: %v", id.Name))
+                    c.errorf(id.Pos, fmt.Sprintf("undefined: %v%v", id.Name, c.undefinedHint(id.Name)))
                 }
                 return TInvalid
             }
@@ -476,7 +476,7 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) i64 {
             c.valueOf(p, x.Index, -1, "index")
             c.noteIndexConst(p, x.Index)
             let it = c.typeOf(x.Index)
-            if it != TInvalid && !c.ts.isIntType(it) {
+            if it != TInvalid && !c.ts.isIntType(it) && c.ts.kind(xt) != KMap {
                 c.errorf(exprPos(x.Index), fmt.Sprintf("index must be an integer, not %v", c.ts.str(it)))
             }
             let k = c.ts.kind(xt)
@@ -686,14 +686,14 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) i64 {
             c.errorf(e.Pos, fmt.Sprintf("%v is a method: %v", c.selString(e), why))
             return TInvalid
         }
-        c.errorf(e.Pos, fmt.Sprintf("%v has no field %v", c.ts.str(base), e.Name))
+        c.errorf(e.Pos, fmt.Sprintf("%v has no field %v%v", c.ts.str(base), e.Name, c.partHint(base, exprString(e.X), e.Name)))
         return TInvalid
     }
     if c.ts.kind(base) == KMap {
         c.errorf(e.Pos, fmt.Sprintf("map methods must be called: %v(...)", c.selString(e)))
         return TInvalid
     }
-    c.errorf(e.Pos, fmt.Sprintf("%v (%v) has no field %v", exprString(e.X), c.ts.str(xt), e.Name))
+    c.errorf(e.Pos, fmt.Sprintf("%v (%v) has no field %v%v", exprString(e.X), c.ts.str(xt), e.Name, c.partHint(base, exprString(e.X), e.Name)))
     return TInvalid
 }
 
@@ -827,7 +827,7 @@ func (c mut Checker) structLitOf(p load.Program, e syntax.StructLit, t i64) i64 
         let name = e.Fields[i].Name
         let fi = fieldIndex(c.ts.named[n].FieldNames, name)
         if fi < 0 {
-            c.errorf(e.Fields[i].Pos, fmt.Sprintf("%v has no field %v", c.ts.str(t), name))
+            c.errorf(e.Fields[i].Pos, fmt.Sprintf("%v has no field %v%v", c.ts.str(t), name, c.partHint(t, "x", name)))
             c.expr(p, e.Fields[i].Value)
             continue
         }
@@ -984,6 +984,7 @@ func (c mut Checker) declareBindings(e syntax.IsExpr, vn i64, vi i64, mut_ bool)
         sym.Mut = mut_
         sym.Borrow = true
         sym.Slot = true
+        sym.Decl = DeclBind
         let id = c.declareVar(sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
         if e.Bindings[i].Name[0] != '_' {
@@ -1025,6 +1026,7 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface i64) i64 {
         sym.Type = target
         sym.Mut = pl.isPlace && pl.mutable
         sym.Borrow = true
+        sym.Decl = DeclBind
         let id = c.declareVar(sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
         if e.Bindings[i].Name[0] != '_' {
@@ -1154,7 +1156,21 @@ func (c mut Checker) unify(e syntax.BinaryExpr, lt i64, rt i64) i64 {
             return lt
         }
     }
-    c.errorf(e.Pos, fmt.Sprintf("mismatched types %v and %v in %v (convert one side, e.g. %v(x))", c.ts.str(lt), c.ts.str(rt), e.Op, c.ts.str(defaultType(lt))))
+    let mut hint = fmt.Sprintf("convert one side, e.g. %v(x)", c.ts.str(defaultType(lt)))
+    if c.ts.u(lt) == TString || c.ts.u(rt) == TString {
+        let mut other = exprString(e.R)
+        if c.ts.u(rt) == TString {
+            other = exprString(e.L)
+        }
+        hint = fmt.Sprintf("str(%v) is its text", other)
+    }
+    if e.Op == "<" && c.ts.kind(lt) == KChan {
+        hint = fmt.Sprintf("to send: send(%v, v)", exprString(e.L))
+    }
+    if lt == TError || rt == TError || lt == TUntypedNil || rt == TUntypedNil {
+        hint = "only an error compares with error.No"
+    }
+    c.errorf(e.Pos, fmt.Sprintf("mismatched types %v and %v in %v (%v)", c.ts.str(lt), c.ts.str(rt), e.Op, hint))
     return TInvalid
 }
 

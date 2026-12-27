@@ -57,7 +57,9 @@ func main() {
 Change `inv` while `l` still borrows from it, and the program does not compile:
 
 ```
-main.hk:37:33: l borrows inv, which was changed at 36:9 (the change may have dropped what l points to)
+main.hk:37:33: l borrows inv, which was changed at 35:5 (the change may have dropped what l points to): use l before the change, or keep a clone of it
+            fmt.Println("longest:", l)    // longest: lantern
+                                    ^
 ```
 
 ## Why Honk
@@ -90,22 +92,10 @@ main.hk:37:33: l borrows inv, which was changed at 36:9 (the change may have dro
 
 On Linux (x86-64), the [latest release](https://github.com/8lall0/honk/releases)
 has `honk` and `honkverify` ready to run: keep the two side by side; they need
-clang 15 or newer. To build Honk yourself instead:
+clang 15 or newer.
 
-You need **clang 15 or newer**. On Windows Honk targets MinGW, so a
-Scoop/LLVM clang plus MinGW is enough. `seed/` holds the compiler as
-LLVM IR, so clang alone can build a first `honk`, which then builds the
-current one. Builds need honkverify, the Lean ownership verifier memory
-safety rests on: `scripts/install-verifier.sh` builds it with git and clang
-from `seed/honkverify` (the C Lean wrote for it) and the submodules in
-`vendor/` (Linux for now; elsewhere `HONK_VERIFY=0` builds without it):
-
-```sh
-scripts/install-verifier.sh                                                 # ./honkverify
-clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0    # macOS: seed/honk-darwin.ll
-# Windows: clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows.ll -o honk0.exe
-./honk0 build -o honk .
-```
+To build Honk yourself, you need clang alone: see
+[docs/hacking.md](docs/hacking.md).
 
 Then:
 
@@ -114,9 +104,7 @@ Then:
 ./honk run examples/eval                # one of the ~200 examples
 ```
 
-The standard library is embedded in the binary, so `honk` works from
-anywhere. When working on `std/`, set `HONKROOT` to the repository to use
-it from disk without rebuilding.
+If you know Go or Rust, [Honk on one page](docs/card.md) is the quickest way in.
 
 ## The `honk` command
 

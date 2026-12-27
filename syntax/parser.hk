@@ -5,6 +5,7 @@
 module syntax
 
 import "fmt"
+import "strings"
 
 struct parser {
     toks   []Token
@@ -90,8 +91,12 @@ func (ps mut parser) advance() {
 
 func (ps mut parser) fail(pos Pos, msg own string) {
     if !ps.failed {
+        let mut hint = ""
+        if strings.HasPrefix(msg, "expected ") {
+            hint = ps.habit(msg)
+        }
         ps.failed = true
-        ps.diag = Diag{ Pos: pos, Msg: msg }
+        ps.diag = Diag{ Pos: pos, Msg: msg + hint }
     }
 }
 
@@ -524,6 +529,9 @@ func (ps mut parser) enumDecl() EnumDecl {
             for ps.until(")") {
                 let t = ps.typeExpr()
                 append(mut v.Fields, t)
+                if ps.kind() == TokIdent {
+                    ps.fail(ps.pos(), fmt.Sprintf("a variant's values have types and no names: %v(f64), found %v", vname, ps.describe()))
+                }
                 if !ps.isOp(")") {
                     ps.expectOp(",")
                 }

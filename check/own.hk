@@ -841,9 +841,9 @@ func (c mut Checker) ouse(sym i64, pos syntax.Pos, st mut OState) {
     if (s == sMoved || s == sMaybe) && at.Line == pos.Line && at.Col == pos.Col {
         c.errorf(pos, fmt.Sprintf("%v is moved here, so the loop's next turn does not have it (clone it for each, or share it: a sync.Mutex)", c.syms[sym].Name))
     } else if s == sMoved {
-        c.errorf(pos, fmt.Sprintf("use of moved value %v (moved at %v:%v)", c.syms[sym].Name, at.Line, at.Col))
+        c.errorf(pos, fmt.Sprintf("use of moved value %v (moved at %v:%v)%v", c.syms[sym].Name, at.Line, at.Col, c.copyHint(sym, c.syms[sym].Name)))
     } else if s == sMaybe {
-        c.errorf(pos, fmt.Sprintf("%v may have been moved (at %v:%v) on another path; it is only usable where it is known to be owned", c.syms[sym].Name, at.Line, at.Col))
+        c.errorf(pos, fmt.Sprintf("%v may have been moved (at %v:%v) on another path; it is only usable where it is known to be owned%v", c.syms[sym].Name, at.Line, at.Col, c.copyHint(sym, c.syms[sym].Name)))
     }
 }
 
@@ -1183,7 +1183,7 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
             // a range variable or local borrow (apps/LOG.md E3)
             c.errorf(pos, fmt.Sprintf("cannot move out of %v: it is borrowed, not owned (clone it, or keep the borrow: a &T result, a []&T)", name))
         } else if c.ts.kind(t) != KFunc { // a borrowed function was reported above
-            c.errorf(pos, fmt.Sprintf("cannot move out of %v: it is borrowed, not owned (take it own, or clone it)", name))
+            c.errorf(pos, fmt.Sprintf("cannot move out of %v: it is borrowed, not owned (take it as %v own %v, or write clone(%v))", name, name, c.ts.str(t), name))
         }
     } else if c.capturedHere(pl.root) {
         c.errorf(pos, fmt.Sprintf("cannot move %v out of the closure that captures it (it may be called again); clone it", name))
@@ -1706,7 +1706,7 @@ func (c mut Checker) oborrowArg(b own BRec, pos syntax.Pos, borrows mut []BRec, 
             if b.mut_ {
                 word = "mut"
             }
-            let mut hint = ""
+            let mut hint = ": pass a clone of one, or read what the call needs before it"
             if b.var >= 0 && borrows[i].var == b.var && indexApart(borrows[i].own_, b.own_) {
                 hint = "; elements or ranges apart only by their indexes are checked at run time when the call's arguments run nothing (compute the indexes first: let k = ...)"
             }
@@ -2205,7 +2205,7 @@ func (c mut Checker) oborrowUse(sym i64, pos syntax.Pos, st mut OState) {
         // compoundAssign's borrow: x op= v where v changes x
         c.errorf(pos, fmt.Sprintf("%v: the right side changes %v (at %v:%v), so x op= v would lose that change; compute the right side first (let v = ...)", clone(name[3:len(name)]), base, at.Line, at.Col))
     } else if s == sMoved {
-        c.errorf(pos, fmt.Sprintf("%v borrows %v, which was changed at %v:%v (the change may have dropped what %v points to)", name, base, at.Line, at.Col, name))
+        c.errorf(pos, fmt.Sprintf("%v borrows %v, which was changed at %v:%v (the change may have dropped what %v points to): use %v before the change, or keep a clone of it", name, base, at.Line, at.Col, name, name))
     } else if s == sMaybe {
         c.errorf(pos, fmt.Sprintf("%v borrows %v, which may have been changed at %v:%v on another path", name, base, at.Line, at.Col))
     }
@@ -2278,9 +2278,9 @@ func (c mut Checker) opartUse(sym i64, path string, pos syntax.Pos, st mut OStat
         let at, _ = st.pat.get(keys[i])
         let field = c.syms[sym].Name + moved
         if s == sMoved {
-            c.errorf(pos, fmt.Sprintf("use of moved value %v (moved at %v:%v)", field, at.Line, at.Col))
+            c.errorf(pos, fmt.Sprintf("use of moved value %v (moved at %v:%v)%v", field, at.Line, at.Col, c.copyHint(sym, field)))
         } else {
-            c.errorf(pos, fmt.Sprintf("%v may have been moved (at %v:%v) on another path; it is only usable where it is known to be owned", field, at.Line, at.Col))
+            c.errorf(pos, fmt.Sprintf("%v may have been moved (at %v:%v) on another path; it is only usable where it is known to be owned%v", field, at.Line, at.Col, c.copyHint(sym, field)))
         }
         return
     }

@@ -160,7 +160,7 @@ echo "verify: $agree ownership errors refused by both"
 # S3b: builds run the verifier; with own.hk's move rule silenced, a use
 # after move gets past own.hk and must fail the build (and build without it)
 mkdir -p "$W/s3b" && cp examples/errors/use_after_move.hk "$W/s3b/main.hk" && echo "module main" > "$W/s3b/honk.mod"
-M=$(printf 'use of moved value \x1f (moved at \x1f)')
+M=$(printf 'use of moved value \x1f (moved at \x1f)\x1f')
 if HONK_OWN_MUTATE="$M" HONK_VERIFIER=$V "$HONK" build -o "$W/s3b/x" "$W/s3b" > "$W/s3b.out" 2>&1; then
     echo "verify: a build ran with a use after move the verifier refuses"; fail=1
 elif ! grep -q "ownership verifier refused" "$W/s3b.out"; then

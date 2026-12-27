@@ -1,0 +1,242 @@
+module syntax
+
+import "fmt"
+import "strings"
+
+// habit is what to write instead, where the text that does not parse is how
+// Go or Rust says it: ` (there is no :=: write let x = ...)`, or "". msg is
+// the error about to be reported at the current token.
+func (ps parser) habit(msg string) string {
+    let h = ps.habitText(msg)
+    if h == "" {
+        return ""
+    }
+    return fmt.Sprintf(" (%v)", h)
+}
+
+// tokText is the text of the token k from the current one; of an operator,
+// a name or a keyword only.
+func (ps parser) tokText(k i64) string {
+    let i = ps.cur() + k
+    if i < 0 || i >= len(ps.toks) {
+        return ""
+    }
+    let t = ps.toks[i]
+    if t.Kind == TokIdent || t.Kind == TokKeyword || t.Kind == TokOp {
+        return t.Text
+    }
+    return ""
+}
+
+// lineStart is the first token of the statement the current one is in,
+// counted from the current one.
+func (ps parser) lineStart() i64 {
+    let mut k = 0
+    for ps.cur() + k > 0 {
+        let t = ps.toks[ps.cur() + k - 1]
+        if t.Kind == TokSemi || t.Kind == TokOp && (t.Text == "{" || t.Text == "}") {
+            break
+        }
+        k--
+    }
+    return k
+}
+
+// restHas: text is a token between the current one and the line's end.
+func (ps parser) restHas(text string) bool {
+    for let mut i = ps.cur(); i < len(ps.toks) && ps.toks[i].Kind != TokEOF; i++ {
+        if ps.toks[i].Kind == TokSemi && ps.toks[i].Text == "\n" {
+            return false
+        }
+        if ps.toks[i].Text == text && ps.toks[i].Kind != TokString {
+            return true
+        }
+    }
+    return false
+}
+
+func (ps parser) habitText(msg string) string {
+    let t = ps.tokText(0)
+    let next = ps.tokText(1)
+    let prev = ps.tokText(-1)
+    let start = ps.tokText(ps.lineStart())
+    let wantsType = strings.HasPrefix(msg, "expected a type")
+    let atTop = strings.HasPrefix(msg, "expected func, struct")
+    if start == "for" && ps.restHas("range") {
+        return "write for x in xs { ... }, or for i, x in xs { ... }"
+    }
+    if start == "for" && (t == ":" && next == "=" || t == "=" || prev == "var") {
+        return "write for i in 0..n { ... }, or for let mut i = 0; i < n; i++ { ... }"
+    }
+    if t == "in" && msg == "expected ')', found \"in\"" {
+        return "no parentheses: for x in xs { ... }"
+    }
+    if t == ":" && next == "=" {
+        return "there is no :=: write let x = ..., or let mut x = ... to change it later"
+    }
+    if t == ":" && next == ":" {
+        return "names are joined by a dot: Shape.Circle, strings.Split"
+    }
+    if t == ":" && wantsType {
+        return "the type follows the name, with no colon: x i64"
+    }
+    if t == "=" && next == ">" {
+        if prev == ")" {
+            return "a function literal is func(x i64) i64 { return x + 1 }"
+        }
+        return "a match arm is a block: 1 { ... }"
+    }
+    if t == "-" && next == ">" {
+        return "the result follows the parameters: func f(x i64) i64 { ... }"
+    }
+    if t == "&" && next == "mut" {
+        return "write mut x to lend x and let it be changed"
+    }
+    if t == "&" && ps.tokText(2) == "{" {
+        return fmt.Sprintf("new(%v{...}) puts a value in a box", next)
+    }
+    if t == "&" {
+        return "an argument is lent without a mark: write x, or mut x to let it be changed"
+    }
+    if t == "<" && next == "-" {
+        return "receive with let v, ok = recv(ch)"
+    }
+    if t == "<" && prev == "Vec" {
+        return "a list of i64 is []i64"
+    }
+    if t == "<" {
+        return "type arguments go in brackets: Box[i64]"
+    }
+    if t == "?" && ps.restHas(":") {
+        return "there is no ?: operator: use if and else"
+    }
+    if t == "?" {
+        return "to return early on an error, write let v, ?err = f()"
+    }
+    if t == "!" && (prev == "println" || prev == "print" || prev == "format") {
+        return "there are no macros: use fmt.Println, fmt.Print, fmt.Sprintf"
+    }
+    if t == "!" && prev == "vec" {
+        return "there are no macros: a list is []i64{1, 2}"
+    }
+    if t == "|" && strings.HasPrefix(msg, "expected an expression") {
+        return "a function literal is func(x i64) i64 { return x + 1 }"
+    }
+    if t == "++" || t == "--" {
+        return fmt.Sprintf("x%v is a statement, not a value: put it on a line of its own", t)
+    }
+    if t == "(" && msg == "expected a name, found \"(\"" && start == "let" {
+        return "no parentheses: let a, b = f()"
+    }
+    if t == "(" && prev == "import" {
+        return "one import a line: import \"strings\""
+    }
+    if t == "," && msg == "expected ']', found \",\"" || wantsType && prev == "]" && start == "let" {
+        return "a list names its type: []i64{1, 2}"
+    }
+    if wantsType && (t == "," || t == ")") {
+        return "each parameter has its own type: a i64, b i64"
+    }
+    if start == "type" && wantsType && (t == "struct" || t == "enum" || t == "interface") {
+        return fmt.Sprintf("write %v Name { ... }", t)
+    }
+    if start == "let" && t == "," {
+        return "one value a let: let a = 1, then let b = 2"
+    }
+    if t == "else" {
+        return "else goes on the line of the brace before it: } else {"
+    }
+    if t == "{" && atTop {
+        return "the brace goes on the line of what it opens: func main() {"
+    }
+    if t == "if" || start == "let" && prev == "match" {
+        let mut w = t
+        if prev == "match" {
+            w = prev
+        }
+        return fmt.Sprintf("%v is a statement, not a value: let mut y i64, then assign y in each branch", w)
+    }
+    if t == "mut" && start == "mut" {
+        return "write let mut x = ..."
+    }
+    if t == "as" {
+        return "convert with the type's name: f64(x)"
+    }
+    if t == "and" || t == "or" {
+        return "write && and ||"
+    }
+    if prev == "not" {
+        return "write !x"
+    }
+    if t == "elif" {
+        return "write else if"
+    }
+    if (ps.tokText(-2) == "loop" || ps.tokText(-2) == "unsafe" || ps.tokText(-2) == "do") && prev == "{" {
+        return habitWord(ps.tokText(-2))
+    }
+    if atTop {
+        return habitWord(t)
+    }
+    if prev == start || prev == "mut" && start == "static" {
+        let w = habitWord(start)
+        if w != "" {
+            return w
+        }
+    }
+    if (start == "if" || start == "for") && prev == ")" && strings.HasPrefix(msg, "expected '{'") {
+        return fmt.Sprintf("the body needs braces: %v x { ... }", start)
+    }
+    return ""
+}
+
+// habitWord is what Honk has for a word that starts a declaration or a
+// statement in Go or Rust.
+func habitWord(w string) string {
+    match w {
+        "var", "const", "static" {
+            return "write let x = ..., or let mut x = ... in a function to change it later; at the top level there are only constants"
+        }
+        "fn", "def", "function" {
+            return "write func f(x i64) i64 { ... }"
+        }
+        "impl" {
+            return "a method names its receiver: func (s S) get() i64, func (s mut S) set(x i64)"
+        }
+        "trait" {
+            return "write interface Name { ... }"
+        }
+        "class" {
+            return "write struct Name { ... }, and func (s Name) method()"
+        }
+        "use", "include" {
+            return "write import \"strings\""
+        }
+        "package" {
+            return "write module main"
+        }
+        "pub", "public" {
+            return "a name that starts with a capital letter is exported"
+        }
+        "while" {
+            return "write for cond { ... }"
+        }
+        "loop", "do" {
+            return "write for { ... }"
+        }
+        "switch" {
+            return "write match x { 1 { ... } else { ... } }"
+        }
+        "defer" {
+            return "there is no defer: a value is dropped at the end of its block, and an open file closes itself then"
+        }
+        "try" {
+            return "errors are values: let v, err = f(), or let v, ?err = f() to return early"
+        }
+        "unsafe" {
+            return "there is no unsafe code"
+        }
+        else {
+            return ""
+        }
+    }
+}

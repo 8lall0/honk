@@ -78,6 +78,7 @@ func (c mut Checker) addParam(name string, pos syntax.Pos, pt PType) i64 {
     s.Type = pt.T
     s.Mut = pt.Mode != syntax.ModeRead
     s.Borrow = pt.Mode != syntax.ModeOwn
+    s.Decl = DeclParam
     s.Owned = pt.Mode == syntax.ModeOwn
     if name != "_" {
         return c.declareVar(s)
@@ -307,7 +308,11 @@ func (c mut Checker) exprStmt(p load.Program, s syntax.ExprStmt) {
         }
         else {
             c.expr(p, s.X)
-            c.errorf(s.Pos, fmt.Sprintf("%v is evaluated but not used", exprString(s.X)))
+            let mut hint = ""
+            if len(c.results) > 0 {
+                hint = fmt.Sprintf(" (to return it, write return %v)", exprString(s.X))
+            }
+            c.errorf(s.Pos, fmt.Sprintf("%v is evaluated but not used%v", exprString(s.X), hint))
         }
     }
 }
@@ -431,11 +436,15 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             sym.Owned = false
             sym.Borrow = true
             sym.Slot = true
+            sym.Decl = DeclBorrow
         } else if i < len(callRes) && c.ts.kind(callRes[i]) == KBorrow {
             sym.Owned = false
             sym.Borrow = true
             sym.Slot = true
             sym.Mut = c.ts.list[callRes[i]].Mut // &mut T: changed through it
+        }
+        if isRangeItem(s.Value) {
+            sym.Decl = DeclRange
         }
         let id = c.declareVar(sym)
         c.info.Defs.set(s.Names[i].Id, id)
@@ -481,7 +490,7 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t i64) {
             return
         }
         if !pl.mutable {
-            c.errorf(s.Pos, fmt.Sprintf("cannot borrow %v as mut: it is not mutable (let mut, or a mut parameter)", what))
+            c.errorf(s.Pos, fmt.Sprintf("cannot borrow %v as mut%v", what, c.notMut(s.Value, pl.root)))
             return
         }
         if pl.direct {
@@ -696,10 +705,8 @@ func (c mut Checker) assignTarget(p load.Program, t syntax.Expr, pos syntax.Pos)
         c.errorf(s.Pos, fmt.Sprintf("cannot assign to the view %v: assign its elements", target))
     } else if pl.constant {
         c.errorf(s.Pos, fmt.Sprintf("cannot assign to constant %v", target))
-    } else if !pl.mutable && pl.direct {
-        c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: declare it with let mut", target))
     } else if !pl.mutable {
-        c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: it is not mutable (let mut, or a mut parameter)", target))
+        c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v%v", target, c.notMut(s.Target, pl.root)))
     } else if pl.root >= 0 && c.syms[pl.root].MutVar {
         c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: the arguments of a mut variadic parameter are lent; fill them through type tests (if %v is i64(n) { n = 1 })", target, target))
     } else if pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && c.ts.isIface(tt) && !c.syms[pl.root].Slot && !c.syms[pl.root].TypeParam {

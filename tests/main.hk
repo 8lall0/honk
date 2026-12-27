@@ -583,7 +583,9 @@ func runFailing(path string, name string, honk string) string {
     if code == 0 {
         return fmt.Sprintf("  expected a failure containing %v, but it succeeded; stdout:\n%v", want, out)
     }
-    if !strings.Contains(eout, want) {
+    // the line shown under an error at the first line is the expectation itself
+    let said = strings.ReplaceAll(eout, first, "")
+    if !strings.Contains(said, want) {
         return fmt.Sprintf("  stderr does not contain %v:\n%v", want, eout)
     }
     return ""

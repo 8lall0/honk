@@ -46,6 +46,38 @@ func FormatDiag(fileNames []string, d syntax.Diag) string {
     return fmt.Sprintf("%v:%v:%v: %v", fileNames[f], d.Pos.Line, d.Pos.Col, d.Msg)
 }
 
+// ShowDiag is FormatDiag with the line under it, and a ^ under the place.
+func ShowDiag(root string, fileNames []string, d syntax.Diag) string {
+    let msg = FormatDiag(fileNames, d)
+    let f = d.Pos.File
+    if f <= 0 || f >= len(fileNames) || fileNames[f] == "" {
+        return msg
+    }
+    let mut file = fileNames[f]
+    if !strings.HasPrefix(file, "/") {
+        file = path.Join(root, file)
+    }
+    let data, err = os.ReadFile(file)
+    if err != error.No {
+        return msg // embedded (std), or an editor's unsaved text
+    }
+    let src, _ = string(data)
+    let lines = strings.Split(src, "\n")
+    if d.Pos.Line < 1 || d.Pos.Line > len(lines) {
+        return msg
+    }
+    let line = strings.TrimRight(lines[d.Pos.Line - 1], "\r")
+    let mut pad = ""
+    for i in 0..min(d.Pos.Col - 1, len(line)) {
+        if line[i] == '\t' {
+            pad += "\t"
+        } else if line[i] < 0x80 || line[i] >= 0xC0 {
+            pad += " " // one for a character, however many bytes it has
+        }
+    }
+    return fmt.Sprintf("%v\n    %v\n    %v^", msg, line, pad)
+}
+
 func isArch(a string) bool {
     return a == "amd64" || a == "arm64" || a == "wasm64"
 }

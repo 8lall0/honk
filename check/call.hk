@@ -102,7 +102,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) i64 {
                 if isBuiltinFunc(f.Name) {
                     return c.builtin(p, f.Name, call)
                 }
-                c.errorf(f.Pos, fmt.Sprintf("undefined: %v", f.Name))
+                c.errorf(f.Pos, fmt.Sprintf("undefined: %v%v", f.Name, c.undefinedHint(f.Name)))
                 c.argsOnly(p, call)
                 return TInvalid
             }
@@ -334,7 +334,7 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig i64, ci0 
         }
     }
     if len(call.Args) != len(params) {
-        c.errorf(call.Pos, fmt.Sprintf("%v takes %v argument(s), got %v", name, len(params), len(call.Args)))
+        c.errorf(call.Pos, fmt.Sprintf("%v takes %v argument(s), got %v (it is %v)", name, len(params), len(call.Args), c.ts.str(sig)))
         c.argsOnly(p, call)
     } else {
         let callee = c.viewCallee(ci)
@@ -425,7 +425,7 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
         append(mut c.redundant, RedundantAt{ pos: pos, id: exprId(a.X), kind: "own" })
     }
     if pt.Mode == syntax.ModeMut && a.Mode != syntax.ModeMut {
-        c.errorf(pos, fmt.Sprintf("%v: argument %v is mut; write mut at the call site: %v(mut ...)", fname, i + 1, fname))
+        c.errorf(pos, fmt.Sprintf("%v: argument %v is mut; write mut at the call site: %v(mut %v)", fname, i + 1, fname, exprString(a.X)))
     }
     if isTypeArg(a.X) {
         c.errorf(pos, "a type is not a value here")
@@ -462,7 +462,7 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
         } else if pl.constant {
             c.errorf(pos, fmt.Sprintf("%v: cannot pass constant %v as mut", fname, exprString(a.X)))
         } else if !pl.mutable && !(viaBorrow && c.info.DerefArgs.has(exprId(a.X))) {
-            c.errorf(pos, fmt.Sprintf("%v: cannot pass %v as mut: it is not mutable (declare it with let mut)", fname, exprString(a.X)))
+            c.errorf(pos, fmt.Sprintf("%v: cannot pass %v as mut%v", fname, exprString(a.X), c.notMut(a.X, pl.root)))
         } else if pl.root >= 0 && c.syms[pl.root].MutVar && (pl.direct && !a.Spread || callee == -2) {
             c.errorf(pos, fmt.Sprintf("%v: the arguments of the mut variadic parameter %v are lent: pass one element to a function, not the list, and not to %v", fname, c.syms[pl.root].Name, fname))
         } else if pl.direct {
@@ -536,7 +536,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
     }
     let n = c.ts.methodsOf(base)
     if n < 0 {
-        c.errorf(f.Pos, fmt.Sprintf("%v (%v) has no method %v", exprString(f.X), c.ts.str(xt), f.Name))
+        c.errorf(f.Pos, fmt.Sprintf("%v (%v) has no method %v%v", exprString(f.X), c.ts.str(xt), f.Name, c.partHint(base, exprString(f.X), f.Name)))
         c.argsOnly(p, call)
         return TInvalid
     }
@@ -570,7 +570,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
         if c.promoAmbig.has(fmt.Sprintf("%v.%v", n, f.Name)) {
             c.errorf(f.Pos, fmt.Sprintf("ambiguous selector %v: method %v is promoted from two embedded fields at the same depth (name the field: x.Field.%v())", c.selString(f), f.Name, f.Name))
         } else {
-            c.errorf(f.Pos, fmt.Sprintf("%v has no method %v", c.ts.str(base), f.Name))
+            c.errorf(f.Pos, fmt.Sprintf("%v has no method %v%v", c.ts.str(base), f.Name, c.partHint(base, exprString(f.X), f.Name)))
         }
         c.argsOnly(p, call)
         return TInvalid
@@ -587,7 +587,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
     let pl = c.placeOf(f.X)
     if recv.Mode == syntax.ModeMut && pl.isPlace {
         if pl.constant || !pl.mutable {
-            c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v.%v on %v: declare it with let mut", c.ts.named[n].Name, f.Name, exprString(f.X)))
+            c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v.%v on %v%v", c.ts.named[n].Name, f.Name, exprString(f.X), c.notMut(f.X, pl.root)))
         }
     }
     let mut ci = newCallInfo(CallMethod)
@@ -645,7 +645,7 @@ func (c mut Checker) genericMethodCall(p load.Program, call syntax.CallExpr, f s
     let recv = c.ts.list[sig].Params[0]
     let pl = c.placeOf(f.X)
     if recv.Mode == syntax.ModeMut && pl.isPlace && (pl.constant || !pl.mutable) {
-        c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v on %v: declare it with let mut", name, exprString(f.X)))
+        c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v on %v%v", name, exprString(f.X), c.notMut(f.X, pl.root)))
     }
     let mut ci = newCallInfo(CallMethod)
     ci.Func = inst
@@ -769,7 +769,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
     if recvMode == syntax.ModeMut {
         let pl = c.placeOf(f.X)
         if pl.isPlace && (pl.constant || !pl.mutable) {
-            c.errorf(f.Pos, fmt.Sprintf("cannot call %v: %v is not mutable (declare it with let mut)", c.selString(f), exprString(f.X)))
+            c.errorf(f.Pos, fmt.Sprintf("cannot call %v on %v%v", c.selString(f), exprString(f.X), c.notMut(f.X, pl.root)))
         }
     }
     ps[0] = PType{ Mode: recvMode, T: mt }
@@ -849,7 +849,7 @@ func (c mut Checker) ifaceCall(p load.Program, call syntax.CallExpr, f syntax.Se
     let recv = c.ts.list[sig].Params[0]
     let pl = c.placeOf(f.X)
     if recv.Mode == syntax.ModeMut && pl.isPlace && (pl.constant || !pl.mutable) {
-        c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v.%v on %v: declare it with let mut", c.ts.named[n].Name, f.Name, exprString(f.X)))
+        c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v.%v on %v%v", c.ts.named[n].Name, f.Name, exprString(f.X), c.notMut(f.X, pl.root)))
     }
     let mut ci = newCallInfo(CallIface)
     ci.Name = f.Name

@@ -38,7 +38,15 @@ struct Symbol {
     VIndex    i64  // ... and its index
     Named     i64  // a type's named index
     Import    i64  // an imported module's index
+    Decl      i64  // how a variable was declared (DeclLet...), for the errors
 }
+
+// how a variable was declared
+let DeclLet = 0
+let DeclParam = 1  // a parameter
+let DeclRange = 2  // for x in xs
+let DeclBorrow = 3 // let x = a place: a borrow of it
+let DeclBind = 4   // a pattern's binding: v is V(x)
 
 // EmbedFile is a file read for embed.Dir.
 struct EmbedFile {
@@ -1314,7 +1322,7 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m i64,
             return c.genericType(p, s, t, m, f)
         }
         if s < 0 || c.syms[s].Kind != SymType {
-            c.errorf(t.Pos, fmt.Sprintf("module %v has no type %v", t.Mod, t.Name))
+            c.errorf(t.Pos, fmt.Sprintf("module %v has no type %v%v", t.Mod, t.Name, c.memberHint(target, t.Name)))
             return TInvalid
         }
         if !exported(t.Name) {
@@ -1353,7 +1361,7 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m i64,
         }
         return c.syms[s].Type
     }
-    c.errorf(t.Pos, fmt.Sprintf("unknown type %v", t.Name))
+    c.errorf(t.Pos, fmt.Sprintf("unknown type %v%v", t.Name, c.typeHint(m, t.Name)))
     return TInvalid
 }
 
@@ -1399,7 +1407,7 @@ func (c mut Checker) checkRecursion(p load.Program, m i64) {
             if c.directlyContains(n, n, mut seen) {
                 c.errorf(c.ts.named[n].Pos, fmt.Sprintf("%v contains itself without indirection; use *%v", c.ts.named[n].Name, c.ts.named[n].Name))
             } else if c.zeroCycle(n, n, mut seen2) {
-                c.errorf(c.ts.named[n].Pos, fmt.Sprintf("the zero value of %v is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
+                c.errorf(c.ts.named[n].Pos, fmt.Sprintf("the zero value of %v is infinite: every *T cycle must pass through an enum whose first variant breaks it (enum Link { End, More(*%v) })", c.ts.named[n].Name, c.ts.named[n].Name))
             }
         }
     }
@@ -1438,7 +1446,7 @@ func (c mut Checker) checkInstRecursion() {
             c.errorf(c.ts.named[n].Pos, fmt.Sprintf("%v contains itself without indirection; use *%v", c.ts.named[n].Name, c.ts.named[n].Name))
             reported.set(sym, true)
         } else if c.zeroCycle(n, n, mut seen2) {
-            c.errorf(c.ts.named[n].Pos, fmt.Sprintf("the zero value of %v is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
+            c.errorf(c.ts.named[n].Pos, fmt.Sprintf("the zero value of %v is infinite: every *T cycle must pass through an enum whose first variant breaks it (enum Link { End, More(*%v) })", c.ts.named[n].Name, c.ts.named[n].Name))
             reported.set(sym, true)
         }
     }
@@ -1618,7 +1626,7 @@ func (c mut Checker) genericMethodDecl(p load.Program, fd syntax.FuncDecl, m i64
     let n = c.ts.methodsOf(rt)
     if n < 0 || c.ts.named[n].Kind == NIface || c.ts.named[n].Mod != m {
         if rt != TInvalid {
-            c.errorf(fd.Pos, "methods can only be declared on a struct, enum or defined type of this module")
+            c.errorf(fd.Pos, fmt.Sprintf("methods can only be declared on a struct, enum or defined type of this module%v", c.boxRecvHint(fd, rt)))
         }
         return
     }
@@ -1649,7 +1657,7 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m i64, f i64)
         }
         if n < 0 || c.ts.named[n].Mod != m {
             if rt != TInvalid {
-                c.errorf(fd.Pos, "methods can only be declared on a struct, enum or defined type of this module")
+                c.errorf(fd.Pos, fmt.Sprintf("methods can only be declared on a struct, enum or defined type of this module%v", c.boxRecvHint(fd, rt)))
             }
             return
         }
@@ -1919,7 +1927,7 @@ func (c Checker) lookup(name string, locals bool) i64 {
 func (c mut Checker) member(imp i64, alias string, name string, pos syntax.Pos) i64 {
     let s = c.scopeSym(imp, name)
     if s < 0 {
-        c.errorf(pos, fmt.Sprintf("module %v has no %v", alias, name))
+        c.errorf(pos, fmt.Sprintf("module %v has no %v%v", alias, name, c.memberHint(imp, name)))
         return -1
     }
     if !exported(name) {

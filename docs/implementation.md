@@ -1988,3 +1988,13 @@ arrays in the frame. The twin has a DISubprogram of its own with the same
 name, so stack traces count every call; panic calls are `nomerge`, or LLVM
 made one of a check inlined twice and the trace missed a line
 (errors/panic_trace).
+
+## Error hints
+
+An error that comes from a Go or Rust habit says what Honk writes instead.
+`syntax/habits.hk` looks at the tokens around the first one that does not
+parse (`:=`, `var`, `defer`, `->`, `&mut`, `?`, ...); `check/hints.hk` has the
+checker's: the nearest name, how to make a variable changeable (by how it was
+declared, `Symbol.Decl`), how to convert a value, where to clone. They only
+add text at the end of a message. The commands print the line and a `^` under
+an error (`load.ShowDiag`); the language server sends the message alone.
