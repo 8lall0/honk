@@ -121,6 +121,7 @@ If you know Go or Rust, [Honk on one page](docs/card.md) is the quickest way in.
 | `honk get path@version` | add a dependency (git tags, `honk.sum`, minimal version selection) |
 | `honk mod tidy\|vendor\|verify` | manage dependencies |
 | `honk lsp` | the language server |
+| `honk mcp` | a server for AI assistants: they check, run and test Honk, and read its docs (`honk help mcp`) |
 | `honk help [command]` | everything else |
 
 Exit codes: `0` for success; `1` for a compile error or an error returned

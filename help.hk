@@ -26,6 +26,7 @@ Commands:
     get      add or change the modules a project requires
     mod      download, verify or vendor the required modules
     help     show the help of a command
+    mcp      a server for AI assistants (Model Context Protocol)
     version  print honk's version
 
 Debugging commands:
@@ -243,6 +244,26 @@ diagnostics. Editors start it themselves (editors/vscode; a Claude Code
 plugin in .claude/).
 `
 
+let helpMCP = `Usage: honk mcp
+
+Mcp is a server for AI assistants (the Model Context Protocol, JSON-RPC
+over stdin and stdout). The assistant's program starts it itself, once it
+is told to. In Claude Code:
+
+    claude mcp add honk -- honk mcp
+
+Elsewhere, as an entry of the program's list of servers:
+
+    {"mcpServers": {"honk": {"command": "honk", "args": ["mcp"]}}}
+
+It gives the assistant the page that says how Honk differs from Go and
+Rust, and four tools: check (a directory, or a program given as text), run
+(the same; stopped after 10 seconds), test (stopped after 60) and doc.
+run and test run the program as you, with all you can do: nothing
+confines it. Assistants ask you first, unless you told them not to.
+Directories are relative to the one the server starts in.
+`
+
 let helpDebugscript = `Usage: honk debugscript gdb|lldb
 
 Debugscript prints the script that teaches gdb or lldb Honk's values
@@ -407,6 +428,9 @@ func helpOf(cmd string) string {
         }
         "lsp" {
             return helpLSP
+        }
+        "mcp" {
+            return helpMCP
         }
         "debugscript" {
             return helpDebugscript

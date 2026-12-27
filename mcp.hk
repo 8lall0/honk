@@ -1,0 +1,374 @@
+// honk mcp: a server of the Model Context Protocol over stdio, one JSON-RPC
+// message a line, for AI assistants. It speaks the protocol of 2026-07-28,
+// where every request stands alone, and the ones before, which open with
+// initialize; the results are the same (the older ones allow the fields the
+// newer one added). The tools are this executable's own commands, each run
+// as a process: a program that fails or never ends does not take the server
+// with it.
+module main
+
+import "bufio"
+import "embed"
+import "encoding/json"
+import "fmt"
+import "os"
+import "os/exec"
+import "path"
+import "strings"
+import "thread"
+import "time"
+import "unicode/utf8"
+
+let mcpVersion = "2026-07-28"
+
+let mcpCard = embed.File("docs/card.md")
+
+let mcpCardURI = "honk://card"
+
+let mcpInstructions = "Honk is a small language with Go's syntax and Rust's memory safety. It is not Go: read the page that doc gives for \"card\" (also the resource honk://card) before writing any. Check a program before running it: the errors say what to write instead."
+
+// mcpMost is how many bytes of a command's output an answer holds.
+let mcpMost = 16000
+
+// mcpFlood is how many bytes a program may print before it is stopped.
+let mcpFlood = 50000000
+
+struct mcpMeta {
+    Version string `json:"io.modelcontextprotocol/protocolVersion"`
+}
+
+struct mcpParams {
+    Meta            mcpMeta         `json:"_meta"`
+    ProtocolVersion string          `json:"protocolVersion"`
+    Name            string          `json:"name"`
+    Arguments       json.RawMessage `json:"arguments"`
+    Uri             string          `json:"uri"`
+}
+
+struct mcpMessage {
+    Id     json.RawMessage `json:"id"`
+    Method string          `json:"method"`
+    Params json.RawMessage `json:"params"`
+}
+
+// mcpArgs are the arguments of every tool: each uses some.
+struct mcpArgs {
+    Source string   `json:"source"`
+    Dir    string   `json:"dir"`
+    Args   []string `json:"args"`
+    Stdin  string   `json:"stdin"`
+    Run    string   `json:"run"`
+    Module string   `json:"module"`
+    Name   string   `json:"name"`
+}
+
+let mcpProgram = `"source":{"type":"string","description":"A whole program, as the text of its main.hk (module main)"},"dir":{"type":"string","description":"The directory of the module, instead of source"}`
+
+let mcpTools = `[{"name":"check","title":"Check Honk code","description":"Type and ownership errors of a Honk module, with the line and what to write instead. Give source or dir. Fast: check after every change.","inputSchema":{"type":"object","properties":{` + mcpProgram + `}},"annotations":{"readOnlyHint":true,"openWorldHint":false}},` +
+    `{"name":"run","title":"Run a Honk program","description":"Builds a Honk program and runs it: what it prints (stdout and stderr together) and its exit code. Stopped after 10 seconds. Give source or dir.","inputSchema":{"type":"object","properties":{` + mcpProgram + `,"args":{"type":"array","items":{"type":"string"},"description":"The program's arguments"},"stdin":{"type":"string","description":"The program's input"}}},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}},` +
+    `{"name":"test","title":"Run Honk tests","description":"Runs the tests of a Honk module (its _test.hk files; dir/... for those below too). Each module is stopped after 60 seconds.","inputSchema":{"type":"object","properties":{"dir":{"type":"string","description":"The module's directory"},"run":{"type":"string","description":"Only the tests whose names contain this"}},"required":["dir"]},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}},` +
+    `{"name":"doc","title":"Read Honk documentation","description":"The page on how Honk differs from Go and Rust (module: card), the list of the standard library (module: std), a module (strings), or one declaration (module: strings, name: Split or Builder.WriteString).","inputSchema":{"type":"object","properties":{"module":{"type":"string"},"name":{"type":"string"}},"required":["module"]},"annotations":{"readOnlyHint":true,"openWorldHint":false}}]`
+
+// mcpServe is honk mcp: it answers until its input ends.
+// shortcut: one request at a time, and a cancelled one still finishes
+// (within the tools' time limits); threads when a client needs more.
+func mcpServe() i64 {
+    let mut in = bufio.NewReader(os.Stdin())
+    for {
+        let line, err = in.ReadString('\n')
+        if strings.TrimSpace(line) != "" {
+            let answer = mcpAnswer(line)
+            if answer != "" {
+                let _, werr = os.Stdout().WriteString(answer + "\n")
+                if werr != error.No {
+                    return 1
+                }
+            }
+        }
+        if err != error.No {
+            return 0
+        }
+    }
+}
+
+// mcpAnswer is the answer to one message, "" for a notification.
+func mcpAnswer(line string) string {
+    let mut m = mcpMessage{}
+    let err = json.Unmarshal([]u8(line), mut m)
+    if err != error.No {
+        return mcpError("null", -32700, fmt.Sprintf("parse error: %v", err), "")
+    }
+    if len(m.Id) == 0 {
+        return ""
+    }
+    let id, _ = string(m.Id)
+    let mut p = mcpParams{}
+    if len(m.Params) > 0 {
+        let perr = json.Unmarshal(m.Params, mut p)
+        if perr != error.No {
+            return mcpError(id, -32602, fmt.Sprintf("invalid params: %v", perr), "")
+        }
+    }
+    let v = p.Meta.Version
+    if v != "" && v != mcpVersion {
+        return mcpError(id, -32022, "Unsupported protocol version", fmt.Sprintf(`{"supported":["%v"],"requested":%v}`, mcpVersion, quoteJSON(v)))
+    }
+    match m.Method {
+        "initialize" {
+            let mut use = "2025-11-25"
+            if p.ProtocolVersion == "2025-06-18" || p.ProtocolVersion == "2025-03-26" || p.ProtocolVersion == "2024-11-05" {
+                use = clone(p.ProtocolVersion)
+            }
+            return mcpResult(id, fmt.Sprintf(`"protocolVersion":"%v","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"honk","version":"%v"},"instructions":%v`, use, Version, quoteJSON(mcpInstructions)))
+        }
+        "server/discover" {
+            return mcpResult(id, fmt.Sprintf(`"supportedVersions":["%v"],"capabilities":{"tools":{},"resources":{}},"instructions":%v,`, mcpVersion, quoteJSON(mcpInstructions)) + mcpFresh)
+        }
+        "ping" {
+            return mcpResult(id, "")
+        }
+        "tools/list" {
+            return mcpResult(id, `"tools":` + mcpTools + "," + mcpFresh)
+        }
+        "resources/list" {
+            return mcpResult(id, fmt.Sprintf(`"resources":[{"uri":"%v","name":"card","title":"Honk on one page","description":"How Honk differs from Go and Rust: read it before writing Honk","mimeType":"text/markdown"}],`, mcpCardURI) + mcpFresh)
+        }
+        "resources/templates/list" {
+            return mcpResult(id, `"resourceTemplates":[],` + mcpFresh)
+        }
+        "resources/read" {
+            if p.Uri != mcpCardURI {
+                return mcpError(id, -32602, "Resource not found", fmt.Sprintf(`{"uri":%v}`, quoteJSON(p.Uri)))
+            }
+            return mcpResult(id, fmt.Sprintf(`"contents":[{"uri":"%v","mimeType":"text/markdown","text":%v}],`, mcpCardURI, quoteJSON(mcpCard)) + mcpFresh)
+        }
+        "tools/call" {
+            let mut a = mcpArgs{}
+            if len(p.Arguments) > 0 {
+                let aerr = json.Unmarshal(p.Arguments, mut a)
+                if aerr != error.No {
+                    return mcpError(id, -32602, fmt.Sprintf("invalid arguments: %v", aerr), "")
+                }
+            }
+            if p.Name != "check" && p.Name != "run" && p.Name != "test" && p.Name != "doc" {
+                return mcpError(id, -32602, "Unknown tool: " + p.Name, "")
+            }
+            let text, ok = mcpCall(p.Name, a)
+            return mcpResult(id, fmt.Sprintf(`"content":[{"type":"text","text":%v}],"isError":%v`, quoteJSON(text), !ok))
+        }
+        else {
+            return mcpError(id, -32601, "method not found: " + m.Method, "")
+        }
+    }
+}
+
+// mcpFresh ends a result that a client may keep: it only changes with honk.
+let mcpFresh = `"ttlMs":3600000,"cacheScope":"public"`
+
+func mcpResult(id string, fields string) string {
+    let mut out = fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"result":{"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"honk","version":"%v"}}`, id, Version)
+    if fields != "" {
+        append(mut out, "," + fields)
+    }
+    return out + "}}"
+}
+
+func mcpError(id string, code i64, msg string, data string) string {
+    let mut out = fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"error":{"code":%v,"message":%v`, id, code, quoteJSON(msg))
+    if data != "" {
+        append(mut out, `,"data":` + data)
+    }
+    return out + "}}"
+}
+
+func quoteJSON(s string) string {
+    let b, _ = json.Marshal(s)
+    let t, _ = string(b)
+    return t
+}
+
+// mcpCall runs a tool: its text, and whether it went well.
+func mcpCall(tool string, a mcpArgs) (string, bool) {
+    if tool == "doc" {
+        if a.Module == "" || strings.HasPrefix(a.Module, "-") || strings.HasPrefix(a.Name, "-") {
+            return "give module: card, std, or a module's path", false
+        }
+        if a.Module == "card" {
+            return clone(mcpCard), true
+        }
+        let mut args = []string{"doc", clone(a.Module)}
+        if a.Name != "" {
+            append(mut args, a.Name)
+        }
+        return mcpHonk(args)
+    }
+    if a.Dir != "" && a.Source != "" || a.Dir == "" && a.Source == "" {
+        return "give source (a program's text) or dir (a module's directory), one of them", false
+    }
+    if strings.HasPrefix(a.Dir, "-") {
+        return "dir cannot start with -", false
+    }
+    if tool == "test" {
+        let mut args = []string{"test", "-timeout", "60s"}
+        if a.Run != "" {
+            append(mut args, "-run=" + a.Run)
+        }
+        append(mut args, a.Dir)
+        return mcpHonk(args)
+    }
+    let tmp, terr = mcpTemp()
+    if terr != error.No {
+        return fmt.Sprint(terr), false
+    }
+    let text, ok = mcpProgramCall(tool, a, tmp)
+    let _ = os.RemoveAll(tmp)
+    return text, ok
+}
+
+// mcpTemp makes a directory of its own for one call.
+func mcpTemp() (string, error) {
+    let name = path.Join(os.TempDir(), fmt.Sprintf("honk-mcp-%v-%v", os.Getpid(), time.Now().UnixNano()))
+    let ?err = os.Mkdir(name)
+    return name, error.No
+}
+
+// mcpProgramCall is check and run; tmp holds the source given as text, and
+// the program built.
+func mcpProgramCall(tool string, a mcpArgs, tmp string) (string, bool) {
+    let mut dir = clone(a.Dir)
+    if a.Source != "" {
+        dir = path.Join(tmp, "program")
+        let mut err = os.Mkdir(dir)
+        if err == error.No {
+            err = os.WriteFile(path.Join(dir, "honk.mod"), []u8("module program\n"))
+        }
+        if err == error.No {
+            err = os.WriteFile(path.Join(dir, "main.hk"), []u8(a.Source))
+        }
+        if err != error.No {
+            return fmt.Sprint(err), false
+        }
+    }
+    if tool == "check" {
+        let text, ok = mcpHonk([]string{"check", dir})
+        if ok && text == "" {
+            return "no errors", true
+        }
+        return text, ok
+    }
+    let exe = path.Join(tmp, "app")
+    let text, ok = mcpHonk([]string{"build", "-o", clone(exe), dir})
+    if !ok {
+        return text, false
+    }
+    let mut cmd = programCommand(exe, a.Args, "main")
+    cmd.Stdin = strings.NewReader(a.Stdin)
+    let out, why, err = runLimited(mut cmd, true, 10 * time.Second)
+    let mut end = why
+    if end == "" {
+        end = fmt.Sprintf("exit code %v", cmd.ExitCode())
+        if cmd.ExitCode() < 0 {
+            end = fmt.Sprint(err)
+        }
+    }
+    let mut shown = mcpText(out)
+    if shown != "" && !strings.HasSuffix(shown, "\n") {
+        append(mut shown, "\n")
+    }
+    return shown + "[" + end + "]", err == error.No && why == ""
+}
+
+// mcpHonk runs this honk with args: what it prints, and whether it went well.
+func mcpHonk(args []string) (string, bool) {
+    let exe, eerr = os.Executable()
+    if eerr != error.No {
+        return fmt.Sprint(eerr), false
+    }
+    let mut cmd = exec.Command(exe, args...)
+    let out, err = cmd.CombinedOutput()
+    let mut text = mcpText(out)
+    if text == "" && err != error.No {
+        text = fmt.Sprint(err)
+    }
+    return text, err == error.No
+}
+
+// mcpText is out as text, its middle left out if it is long: the first
+// errors and the last lines (a panic) matter most.
+func mcpText(out []u8) string {
+    if len(out) <= mcpMost {
+        return validText(out)
+    }
+    let half = mcpMost / 2
+    return validText(out[:half]) + fmt.Sprintf("\n[... %v bytes left out ...]\n", len(out) - 2 * half) + validText(out[len(out) - half:])
+}
+
+// validText is b with U+FFFD for each byte that is not UTF-8.
+func validText(b []u8) string {
+    if utf8.Valid(b) {
+        let s, _ = string(b)
+        return s
+    }
+    let mut fixed []u8
+    let mut i = 0
+    for i < len(b) {
+        let r, n = utf8.DecodeRune(b[i:])
+        utf8.AppendRune(mut fixed, r)
+        i += n
+    }
+    let s, _ = string(fixed)
+    return s
+}
+
+// runLimited runs cmd and gives what it printed (stderr too if both), why
+// it was stopped if it was (it ran longer than limit, or printed more than
+// mcpFlood bytes), and its error. The output goes through a file: a program
+// that never stops printing fills neither the memory nor, stopped, the disk.
+func runLimited(cmd mut exec.Cmd, both bool, limit time.Duration) ([]u8, string, error) {
+    let name = path.Join(os.TempDir(), fmt.Sprintf("honk-out-%v-%v", os.Getpid(), time.Now().UnixNano()))
+    let out, ?oerr = os.OpenAppend(name)
+    cmd.Stdout = out
+    if both {
+        let errs, ?eerr = os.OpenAppend(name)
+        cmd.Stderr = errs
+    }
+    let serr = cmd.Start()
+    if serr != error.No {
+        let _ = os.Remove(name)
+        let none []u8
+        return none, "", serr
+    }
+    let done = make(chan bool, 1)
+    let why = make(chan string, 1)
+    thread.Spawn(stopLate(cmd.Process, clone(name), limit, done, why))
+    let err = cmd.Wait()
+    send(done, true)
+    let reason, _ = recv(why)
+    let text, _ = os.ReadFile(name)
+    let _ = os.Remove(name)
+    return text, reason, err
+}
+
+// stopLate kills p after limit, or when the file name has mcpFlood bytes,
+// and says why on why; "" if p is done first.
+func stopLate(p exec.Process, name string, limit time.Duration, done chan bool, why chan string) {
+    let start = time.Now()
+    let mut reason = ""
+    for reason == "" {
+        select {
+            let _, _ = recv(done) {
+                send(why, "")
+                return
+            }
+            let _, _ = recv(time.After(20 * time.Millisecond)) {}
+        }
+        let st, err = os.Stat(name)
+        if time.Since(start) > limit {
+            reason = fmt.Sprintf("stopped after %v", limit)
+        } else if err == error.No && st.Size() > mcpFlood {
+            reason = "stopped: too much output"
+        }
+    }
+    let _ = p.Kill()
+    send(why, reason)
+}

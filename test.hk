@@ -13,7 +13,7 @@ import "strconv"
 import "strings"
 import "time"
 
-let helpTest = `Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address|thread] [-cpuprofile file] [-cc clang] [dir... | dir/...]
+let helpTest = `Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address|thread] [-timeout d] [-cpuprofile file] [-cc clang] [dir... | dir/...]
        honk test -fuzz FuzzXxx [-fuzztime d] [dir]
 
 Test builds the module in each dir (default: the current directory) with
@@ -87,6 +87,8 @@ Flags:
     -benchtime d   how long each benchmark runs (default 1s), or Nx: exactly
                    N iterations
     -count n       run each benchmark n times
+    -timeout d     stop a module's tests after this long, and fail (a
+                   duration: 30s, 5m; default: no limit)
     -sanitize m    address or thread: build with AddressSanitizer or ThreadSanitizer (Linux)
     -cpuprofile f  write a CPU profile of the tests to f, folded stacks to
                    f.folded (one directory; Linux; see honk help run)
@@ -110,6 +112,7 @@ func testCmd(args []string) i64 {
     fs.String("cpuprofile", "", "write a CPU profile of the tests to this file (one directory; Linux)")
     fs.String("bench", "", "also run the benchmarks whose names contain this text (. for all)")
     fs.String("benchtime", "1s", "how long each benchmark runs, or Nx: N iterations")
+    fs.Duration("timeout", time.Duration(0), "stop a module's tests after this long (default: no limit)")
     fs.Int("count", 1, "run each benchmark this many times")
     let pe = parseFlags("test", mut fs, args)
     if pe >= 0 {
@@ -162,7 +165,7 @@ func testCmd(args []string) i64 {
     }
     let mut code = 0
     for i in 0..len(dirs) {
-        if !testDir(dirs[i], fs.GetString("run"), fs.GetBool("v"), fs.GetString("cc"), fs.GetString("sanitize"), prof, extra) {
+        if !testDir(dirs[i], fs.GetString("run"), fs.GetBool("v"), fs.GetString("cc"), fs.GetString("sanitize"), prof, extra, fs.GetDuration("timeout")) {
             code = 1
         }
     }
@@ -262,14 +265,14 @@ func testDirs(dir string, out mut []string) {
 
 // testDir builds and runs the tests of the module in dir, printing its
 // report; false if it failed.
-func testDir(dir string, run string, verbose bool, cc string, san string, prof string, extra []string) bool {
+func testDir(dir string, run string, verbose bool, cc string, san string, prof string, extra []string, limit time.Duration) bool {
     let start = time.Now()
     let exe, ok = buildTest(dir, cc, san, "test")
     if !ok {
         // "none": no test files, reported
         return exe == "none"
     }
-    return runTest(dir, exe, run, verbose, prof, extra, start)
+    return runTest(dir, exe, run, verbose, prof, extra, start, limit)
 }
 
 // buildTest builds the module in dir with its tests (a sanitizer build if
@@ -327,7 +330,7 @@ func buildTest(dir string, cc string, san string, kind string) (string, bool) {
 }
 
 // runTest runs the test executable exe of dir and reports it.
-func runTest(dir string, exe string, run string, verbose bool, prof string, extra []string, start time.Time) bool {
+func runTest(dir string, exe string, run string, verbose bool, prof string, extra []string, start time.Time, limit time.Duration) bool {
     let mut targs []string
     if run != "" {
         append(mut targs, "-test.run")
@@ -347,7 +350,14 @@ func runTest(dir string, exe string, run string, verbose bool, prof string, extr
     }
     cmd.Stdin = os.Stdin()
     cmd.Stderr = os.Stderr()
-    let out, err = cmd.Output()
+    let mut out []u8
+    let mut err error
+    let mut why = ""
+    if limit > time.Duration(0) {
+        out, why, err = runLimited(mut cmd, false, limit)
+    } else {
+        out, err = cmd.Output()
+    }
     removeTemp(exe)
     let text, _ = string(out)
     let lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
@@ -375,7 +385,10 @@ func runTest(dir string, exe string, run string, verbose bool, prof string, extr
     if code != 1 {
         // a panic (2) or a signal: the test that was running did not finish
         if current != "" {
-            fmt.Println(fmt.Sprintf("--- FAIL: %v (panicked)", current))
+            if why == "" {
+                why = "panicked"
+            }
+            fmt.Println(fmt.Sprintf("--- FAIL: %v (%v)", current, why))
         }
         fmt.Println("FAIL")
     }

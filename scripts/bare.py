@@ -27,7 +27,7 @@ def expected(d):
 
 def one(name):
     d = os.path.join(root, "examples", name)
-    for skip in ("check-only", "test", "args", "stdin", "flags", "nosanitize", "lsp", "hosted"):
+    for skip in ("check-only", "test", "args", "stdin", "flags", "nosanitize", "lsp", "mcp", "hosted"):
         if os.path.exists(os.path.join(d, skip)):
             return name, "skip", skip
     try:

@@ -10,7 +10,8 @@
 // it, the args file giving honk test's flags, with durations shown as
 // 0.00s; a flags file holds flags for honk run, like -g; an lsp file is a
 // session of honk lsp: one JSON message per line, $DIR the example's
-// directory, expected.out its answers without their headers); and runs every
+// directory, expected.out its answers without their headers; an mcp file is
+// one of honk mcp, with honk's version as $VERSION and \n and \t undone); and runs every
 // must-fail
 // program in examples/errors (a file x.hk is the main module of a fresh
 // project, a directory is a project), whose first line is
@@ -335,6 +336,12 @@ func runExample(dir string, honk string, update bool, san string) string {
         }
         return runLSP(dir, honk, update)
     }
+    if exists(dir + "/mcp") {
+        if san != "" {
+            return "SKIP " + dir + ": a session of honk mcp"
+        }
+        return runMCP(dir, honk, update)
+    }
     if san != "" && exists(dir + "/nosanitize") {
         // a nosanitize file: why the example cannot run sanitized
         return "SKIP " + dir + ": " + strings.TrimSpace(readText(dir + "/nosanitize"))
@@ -449,6 +456,39 @@ func runLSP(dir string, honk string, update bool) string {
         rest = clone(rest[k + 4 + n:])
     }
     append(mut got, fmt.Sprintf("--- stderr\n%v--- exit %v\n", eout, code))
+    return against(dir, got, update)
+}
+
+// runMCP plays dir's mcp session to honk mcp, as runLSP does; its messages
+// are lines already.
+func runMCP(dir string, honk string, update bool) string {
+    let wd, _ = os.Getwd()
+    let abs = wd + "/" + dir
+    let name = fmt.Sprintf("%v/honk-mcp-session-%v-%v", os.TempDir(), os.Getpid(), strings.ReplaceAll(dir, "/", "_"))
+    let werr = os.WriteFile(name, []u8(strings.ReplaceAll(readText(dir + "/mcp"), "$DIR", abs)))
+    if werr != error.No {
+        return fmt.Sprint(werr)
+    }
+    let none []string
+    let out, eout, code = honkRunEnv(honk, []string{"mcp"}, name, wd, none)
+    let _ = os.Remove(name)
+    // (texts in the JSON with their lines and tabs, to read them here)
+    let mut got = strings.ReplaceAll(strings.ReplaceAll(out, `\n`, "\n"), `\t`, "\t")
+    got = strings.ReplaceAll(got, `"text":"`, "\"text\":\"\n")
+    got = noTimes(strings.ReplaceAll(got, abs, "$DIR"))
+    let key = `"name":"honk","version":"`
+    let at = strings.Index(got, key)
+    if at >= 0 {
+        let from = at + len(key)
+        let v = clone(got[from:from + strings.Index(got[from:], "\"")])
+        got = strings.ReplaceAll(got, key + v, key + "$VERSION")
+    }
+    append(mut got, fmt.Sprintf("--- stderr\n%v--- exit %v\n", eout, code))
+    return against(dir, got, update)
+}
+
+// against compares got with dir's expected.out, or writes it there.
+func against(dir string, got string, update bool) string {
     let golden = dir + "/expected.out"
     if update {
         let err = os.WriteFile(golden, []u8(got))

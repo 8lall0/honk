@@ -766,6 +766,19 @@ pinned submodule no clone fetches by itself (`update = none`). The website
 example: 200 as on Linux (stdout, stderr, exit code), the others refused;
 scripts/browsers.mjs runs the same ones in Chrome and Firefox.
 
+## honk mcp
+
+**honk mcp** (2026-12-27): a Model Context Protocol server over stdio for AI
+assistants, which have never seen Honk: the one-page card (a resource, and
+`doc` with module `card`, as many clients do not show resources), and the
+tools check, run, test and doc. Each is this executable run as a process, so a
+program cannot take the server with it; what it prints goes through a file,
+and it is stopped after 10 s, or 60 for a module's tests, or 50 MB. Both the
+stateless protocol of 2026-07-28 and the ones that open with `initialize`,
+with the same results. `honk test -timeout` came with it. No fmt tool: an
+assistant that writes files runs `honk fmt`. Tried with the official
+TypeScript client, old and new; examples/mcp_session.
+
 ## std/reflect
 
 **std/reflect** (2026-11-30, Phase 3 of the simplification plan, user's
