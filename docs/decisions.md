@@ -756,6 +756,12 @@ out the validator of the generated IR (S6); they run it now, and verify.sh
 checks that they do.
 int128.c holds the 128-bit arithmetic LLVM calls, normally compiler-rt's.
 The `_wasm64.hk` files of crypto and regexp point at the portable code.
+The playground (2026-12-27, user's call: LLVM built by us) compiles in the
+page: `playground/main.hk` is the compiler as WebAssembly, writing the same IR
+as the native one, and `playground/honkcc` LLVM's optimizer, WebAssembly half
+and lld without clang, 6 MB compressed (clang builds: 40 to 100). LLVM is a
+pinned submodule no clone fetches by itself (`update = none`). The website
+(`website/`) is built from the docs and published on the `gh-pages` branch.
 `honk run` starts Node. scripts/bare.py with HONK_OS=wasm runs every
 example: 200 as on Linux (stdout, stderr, exit code), the others refused;
 scripts/browsers.mjs runs the same ones in Chrome and Firefox.

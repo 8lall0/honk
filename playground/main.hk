@@ -1,6 +1,8 @@
 // The playground's half of the compiler: checks the program in the
-// directory given and prints its errors, as honk check does. Runs in the
-// page (honk build -os wasm), with the program's files in memory.
+// directory given and prints its errors, as honk check does; with a second
+// argument, a file, also writes the program there as LLVM IR for
+// WebAssembly. Runs in the page (honk build -os wasm), with the program's
+// files in memory.
 module main
 
 import "check"
@@ -11,12 +13,32 @@ import "syntax"
 
 func main() {
     let args = os.Args()
-    let p, errs = load.LoadModule(args[1], "wasm64")
-    if len(errs) > 0 {
-        show(p.Root, p.FileNames, errs)
+    let build = len(args) > 2
+    let mut p, errs = load.LoadModule(args[1], "wasm64")
+    if build {
+        p, errs = load.Load(args[1], "wasm64")
     }
+    show(p.Root, p.FileNames, errs)
     let c = check.Check(p)
     show(p.Root, c.FileNames(), c.Errors())
+    if !build {
+        return
+    }
+    let mut ir, wrong = check.Generate(p, c, "none", false, false)
+    if len(wrong) == 0 {
+        wrong = check.ValidateIR(ir)
+    }
+    for w in wrong {
+        fmt.Println(w)
+    }
+    if len(wrong) > 0 {
+        os.Exit(1)
+    }
+    let err = os.WriteFile(args[2], []u8(ir))
+    if err != error.No {
+        fmt.Println(err)
+        os.Exit(1)
+    }
 }
 
 // show prints the errors, and ends the program if there are any.

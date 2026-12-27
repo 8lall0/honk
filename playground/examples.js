@@ -135,4 +135,20 @@ func main() {
 }
 `,
     },
+    {
+        name: "Stopped by a check",
+        source: `module main
+
+import "fmt"
+
+func main() {
+    let list = []i64{1, 2, 3}
+    let mut i = 0
+    for {
+        fmt.Println(list[i])
+        i++ // past the end: the program stops, it never reads other memory
+    }
+}
+`,
+    },
 ]

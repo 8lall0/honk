@@ -7,64 +7,86 @@
 <title>Honk playground</title>
 <style>
 :root {
-    color-scheme: light dark;
-    --paper: light-dark(#f7f6f2, #14161f);
-    --ink: light-dark(#1b2140, #e9e8e2);
-    --soft: light-dark(#5a6080, #a3a8bf);
-    --line: light-dark(#d9d7cd, #2d3145);
-    --field: light-dark(#ffffff, #1b1e2b);
-    --accent: light-dark(#a8430c, #f2a65a);
-    --good: light-dark(#1f6b3a, #7fd49b);
+    color-scheme: dark;
+    --paper: #100e0a;
+    --ink: #f4ecd8;
+    --soft: #b9ad92;
+    --line: #38301f;
+    --field: #1a1711;
+    --accent: #e3b341;
+    --good: #f3cf6b;
+    --bad: #f08a5d;
     --code: .92rem/1.5 ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--paper); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.2rem; padding: .7rem 1.1rem; border-bottom: 1px solid var(--line); }
+header a { color: var(--accent); text-decoration: none; }
+header a:hover { text-decoration: underline; }
 h1 { margin: 0; font-size: 1.15rem; letter-spacing: -.01em; }
 label { display: flex; align-items: center; gap: .5rem; color: var(--soft); }
 select { min-height: 2.4rem; padding: 0 .6rem; border: 1px solid var(--line); border-radius: 4px; background: var(--field); color: var(--ink); font: inherit; }
 #state { margin-left: auto; color: var(--soft); }
 #state.good { color: var(--good); }
-#state.bad { color: var(--accent); }
+#state.bad { color: var(--bad); }
 main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: minmax(0, 1fr); }
 .editor { display: grid; grid-template: minmax(0, 1fr) / auto 1fr; overflow: hidden; background: var(--field); }
 #lines { margin: 0; padding: .9rem .6rem .9rem .9rem; overflow: hidden; text-align: right; color: var(--soft); font: var(--code); user-select: none; }
-#lines b { color: var(--accent); }
+#lines b { color: var(--bad); }
 textarea { width: 100%; height: 100%; padding: .9rem .9rem .9rem .4rem; border: 0; resize: none; background: none; color: inherit; font: var(--code); tab-size: 4; white-space: pre; overflow: auto; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-#errors { margin: 0; padding: .9rem; overflow: auto; list-style: none; border-left: 1px solid var(--line); }
+header button { min-height: 2.4rem; padding: 0 1.1rem; border: 1px solid var(--line); border-radius: 4px; background: var(--field); color: inherit; font: inherit; cursor: pointer; }
+header button:disabled { color: var(--soft); cursor: default; }
+#run:enabled { border-color: var(--accent); background: var(--accent); color: var(--paper); font-weight: 600; }
+.side { display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+#errors { flex: 0 1 auto; max-height: 50%; margin: 0; padding: .9rem; overflow: auto; list-style: none; border-bottom: 1px solid var(--line); }
+#errors:empty { display: none; }
+h2 { margin: 0; padding: .7rem .9rem 0; font-size: .85rem; font-weight: 600; color: var(--soft); }
+#output { flex: 1 1 0; min-height: 0; margin: 0; padding: .4rem .9rem .9rem; overflow: auto; font: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; }
 #errors li + li { margin-top: .6rem; }
 #errors button { display: block; width: 100%; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: 4px; background: var(--field); color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 #errors button:hover { border-color: var(--accent); }
 #errors span { display: block; color: var(--soft); font-size: .85rem; }
 @media (max-width: 48rem) {
     main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
-    #errors { border-left: 0; border-top: 1px solid var(--line); }
+    .side { border-left: 0; border-top: 1px solid var(--line); }
+    header { gap: .5rem; }
 }
 </style>
 </head>
 <body>
 <header>
-    <h1>Honk playground</h1>
+    <h1><a href="../">Honk</a> playground</h1>
+    <a href="../docs/">Docs</a>
     <label>Example <select id="examples"></select></label>
-    <span id="state" role="status">Loading the checker…</span>
+    <button id="run" title="Ctrl+Enter">Run</button>
+    <button id="stop" disabled>Stop</button>
+    <span id="state" role="status">Loading the compiler…</span>
 </header>
 <main>
     <div class="editor">
         <pre id="lines" aria-hidden="true"></pre>
         <textarea id="source" aria-label="Honk program" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
     </div>
-    <ul id="errors" aria-label="Errors"></ul>
+    <div class="side">
+        <ul id="errors" aria-label="Errors"></ul>
+        <h2>Output</h2>
+        <pre id="output" tabindex="0" aria-label="The program's output"></pre>
+    </div>
 </main>
 <script type="module">
 import { examples } from "./examples.js"
 
-const [source, lines, errors, state, choice] = ["source", "lines", "errors", "state", "examples"].map(id => document.getElementById(id))
+const [source, lines, errors, state, choice, go, stop, output] =
+    ["source", "lines", "errors", "state", "examples", "run", "stop", "output"].map(id => document.getElementById(id))
 const SLOW = 10000 // ms: a check that takes longer is stopped
-let worker, timer, limit
-let asked = 0 // the last check's number
-let busy = false
-let again = false // the text changed during a check
+const MOST = 200000 // characters of output kept: a program that prints more is stopped
+let compiler, program // workers
+let timer, limit
+let busy = "" // what the compiler does: "load", "check", "run" or nothing
+let next = "" // what it does after that
+let first = true
+let ran = false // a program was run before (LLVM is here)
 let found = []
 
 function say(text, look = "") {
@@ -73,42 +95,68 @@ function say(text, look = "") {
 }
 
 function start() {
-    worker = new Worker("./worker.js", { type: "module" })
-    worker.onmessage = ({ data }) => data.ready ? check() : data.failed ? failed(data.failed) : show(data)
-    worker.onerror = e => failed(e.message ?? "the checker did not load")
+    compiler = new Worker("./worker.js", { type: "module" })
+    compiler.onmessage = ({ data }) => data.ready ? loaded() : data.failed ? failed(data.failed) : done(data)
+    compiler.onerror = e => failed(e.message || "the compiler did not load")
+    busy = "load"
+}
+
+// loaded: checks the text the first time, and later only what was asked (a
+// check that was stopped would be stopped again)
+function loaded() {
+    busy = ""
+    const what = next || (first && "check")
+    first = false
+    what && ask(what)
+}
+
+function buttons() {
+    go.disabled = busy === "run" || next === "run" || !!program
+    stop.disabled = !go.disabled
 }
 
 function failed(why) {
     clearTimeout(limit)
-    busy = false
+    busy = next = ""
     say(why, "bad")
+    buttons()
 }
 
-function check() {
+// ask has the compiler check the text, or also make the program and run it
+function ask(what) {
+    if (what === "run") {
+        clearTimeout(timer) // running checks too
+        output.textContent = ""
+        say(ran ? "Compiling…" : "Compiling (the first time also loads LLVM, 6 MB)…")
+    }
     if (busy) {
-        again = true
+        next = next === "run" ? next : what
+        buttons()
         return
     }
-    busy = true
-    again = false
-    worker.postMessage({ id: ++asked, source: source.value })
-    limit = setTimeout(() => {
-        worker.terminate()
-        failed("The check took too long and was stopped")
-        start()
-    }, SLOW)
+    busy = what
+    next = ""
+    compiler.postMessage({ source: source.value, run: what === "run" })
+    if (what === "check") {
+        limit = setTimeout(() => {
+            compiler.terminate()
+            failed("The check took too long and was stopped")
+            start()
+        }, SLOW)
+    }
+    buttons()
 }
 
-function show({ code, text }) {
+function done({ code, text, run, wasm }) {
     clearTimeout(limit)
-    busy = false
-    if (again) {
-        check()
-        return
+    busy = ""
+    if (wasm) {
+        ran = true
+        launch(wasm)
     }
     found = [...text.matchAll(/^main\.hk:(\d+):(\d+): (.*)$/gm)].map(m => ({ line: +m[1], col: +m[2], msg: m[3] }))
     if (code !== 0 && found.length === 0) {
-        found = [{ line: 1, col: 1, msg: text.trim() || `the checker stopped (exit ${code})` }]
+        found = [{ line: 1, col: 1, msg: text.trim() || `the compiler stopped (exit ${code})` }]
     }
     errors.replaceChildren(...found.map(e => {
         const item = document.createElement("li")
@@ -120,9 +168,70 @@ function show({ code, text }) {
         item.append(go)
         return item
     }))
-    say(found.length === 0 ? "No errors" : found.length === 1 ? "1 error" : `${found.length} errors`, found.length === 0 ? "good" : "bad")
     number()
+    if (next) {
+        ask(next)
+        return
+    }
+    if (!program) {
+        say(found.length === 0 ? "No errors" : found.length === 1 ? "1 error" : `${found.length} errors`, found.length === 0 ? "good" : "bad")
+    }
+    buttons()
 }
+
+function launch(wasm) {
+    let size = 0
+    let waiting = "" // output not on the page yet: it goes there once a frame
+    const flush = () => {
+        output.append(waiting)
+        waiting = ""
+        output.scrollTop = output.scrollHeight
+    }
+    program = new Worker("./program.js", { type: "module" })
+    const start = performance.now()
+    program.onmessage = ({ data }) => {
+        if (data.text !== undefined) {
+            size += data.text.length
+            waiting || requestAnimationFrame(flush)
+            waiting += data.text
+            if (size > MOST) {
+                flush()
+                end("Stopped: too much output", "bad")
+            }
+        } else if (data.failed) {
+            end(data.failed, "bad")
+        } else {
+            end(`Ended with code ${data.code}, ${Math.round(performance.now() - start)} ms`, data.code === 0 ? "good" : "bad")
+        }
+    }
+    program.onerror = e => end(e.message || "the program did not start", "bad")
+    program.postMessage(wasm)
+    say("Running…")
+}
+
+function end(text, look) {
+    program.terminate()
+    program = undefined
+    say(text, look)
+    buttons()
+}
+
+go.onclick = () => ask("run")
+stop.onclick = () => {
+    if (program) {
+        end("Stopped", "bad")
+        return
+    }
+    compiler.terminate()
+    failed("Stopped")
+    start()
+}
+addEventListener("keydown", e => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault()
+        go.disabled || ask("run")
+    }
+})
 
 // select puts the cursor at an error; columns count characters, as Honk does
 function select({ line, col }) {
@@ -146,7 +255,7 @@ function number() {
 function changed() {
     number()
     clearTimeout(timer)
-    timer = setTimeout(check, 250)
+    timer = setTimeout(() => ask("check"), 250)
 }
 
 source.addEventListener("input", changed)
