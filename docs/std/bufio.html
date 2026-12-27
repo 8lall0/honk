@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bufio - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>bufio</h1><pre><code><span class="k">import</span> <span class="s">&quot;bufio&quot;</span></code></pre><p>Package bufio buffers input and output on any io.Reader or io.Writer,
+like Go&#x27;s bufio.</p><div class="decl" id="ScanLines"><pre><code><span class="k">let</span> ScanLines = <span class="n">0</span></code></pre><p>split modes for Scanner.Split</p></div><div class="decl" id="ScanWords"><pre><code><span class="k">let</span> ScanWords = <span class="n">1</span></code></pre></div><div class="decl" id="ErrBufferFull"><pre><code><span class="k">let</span> ErrBufferFull = error(<span class="s">&quot;bufio: buffer full&quot;</span>)</code></pre><p>ErrBufferFull: Peek asked for more than the buffer holds.</p></div><div class="decl" id="NewScanner"><pre><code><span class="k">func</span> NewScanner(r <span class="k">own</span> io.Reader) Scanner</code></pre></div><div class="decl" id="NewReader"><pre><code><span class="k">func</span> NewReader(r <span class="k">own</span> io.Reader) Reader</code></pre><p>NewReader buffers r with 4096 bytes.</p></div><div class="decl" id="NewReaderSize"><pre><code><span class="k">func</span> NewReaderSize(r <span class="k">own</span> io.Reader, size i64) Reader</code></pre><p>NewReaderSize buffers r with size bytes (at least 16).</p></div><div class="decl" id="NewWriter"><pre><code><span class="k">func</span> NewWriter(w <span class="k">own</span> io.Writer) Writer</code></pre></div><div class="decl" id="Scanner"><pre><code><span class="k">struct</span> Scanner {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Scanner reads an io.Reader line by line (or word by word). It owns the
+reader, which is dropped with it (an os.File is closed; Stdin never is).</p><pre><code><span class="k">let</span> <span class="k">mut</span> sc = bufio.NewScanner(os.Stdin())
+<span class="k">for</span> sc.Scan() {
+    print(sc.Text())
+}
+<span class="k">let</span> ?err = sc.Err()</code></pre><div class="decl" id="Scanner.Split"><pre><code><span class="k">func</span> (s <span class="k">mut</span> Scanner) Split(mode i64)</code></pre><p>Split sets how Scan cuts the input: ScanLines (the default) or ScanWords.</p></div><div class="decl" id="Scanner.Scan"><pre><code><span class="k">func</span> (s <span class="k">mut</span> Scanner) Scan() bool</code></pre><p>Scan advances to the next line (without its &quot;\n&quot; or &quot;\r\n&quot;) or word. It
+returns false at the end of the input or on an error; see Err.</p></div><div class="decl" id="Scanner.Text"><pre><code><span class="k">func</span> (s Scanner) Text() string</code></pre><p>Text returns the line or word found by the last Scan.</p></div><div class="decl" id="Scanner.Err"><pre><code><span class="k">func</span> (s Scanner) Err() error</code></pre><p>Err returns the error that stopped Scan, or error.No at the end of the input.</p></div></div><div class="decl" id="Reader"><pre><code><span class="k">struct</span> Reader {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Reader buffers an io.Reader, and is one itself: it reads in big pieces
+and hands them out by byte, rune, line or delimiter. It owns the reader,
+which is dropped with it.</p><pre><code><span class="k">let</span> <span class="k">mut</span> r = bufio.NewReader(os.Stdin())
+<span class="k">let</span> line, ?err = r.ReadString(<span class="s">&#x27;\n&#x27;</span>)</code></pre><div class="decl" id="Reader.Buffered"><pre><code><span class="k">func</span> (b Reader) Buffered() i64</code></pre><p>Buffered is the number of bytes read in and not yet handed out.</p></div><div class="decl" id="Reader.Read"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) Read(p <span class="k">mut</span> []u8) (i64, error)</code></pre><p>Read reads up to len(p) bytes into p: what is buffered, else straight
+from the underlying reader when p is at least as big as the buffer.</p></div><div class="decl" id="Reader.ReadByte"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) ReadByte() (u8, error)</code></pre><p>ReadByte reads one byte.</p></div><div class="decl" id="Reader.UnreadByte"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) UnreadByte() error</code></pre><p>UnreadByte gives back the last byte read (only right after a read).</p></div><div class="decl" id="Reader.ReadRune"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) ReadRune() (rune, i64, error)</code></pre><p>ReadRune reads one UTF-8 rune: the rune and its size (RuneError and 1
+for a byte that is not UTF-8).</p></div><div class="decl" id="Reader.ReadBytes"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) ReadBytes(delim u8) ([]u8, error)</code></pre><p>ReadBytes reads up to and including the first delim: the bytes, and an
+error (io.EOF with what was left) if the input ended before delim.</p></div><div class="decl" id="Reader.ReadString"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) ReadString(delim u8) (string, error)</code></pre><p>ReadString is ReadBytes as a string (an error if it is not UTF-8).</p></div><div class="decl" id="Reader.Peek"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) Peek(n i64) ([]u8, error)</code></pre><p>Peek is a copy of the next n bytes, without reading them (fewer, with
+the error, if the input ends first; ErrBufferFull past the buffer).</p></div><div class="decl" id="Reader.Discard"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) Discard(n i64) (i64, error)</code></pre><p>Discard skips the next n bytes: how many it skipped, and the error if
+the input ended first.</p></div></div><div class="decl" id="Writer"><pre><code><span class="k">struct</span> Writer {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Writer buffers writes to an io.Writer, and is one itself. Dropping it
+flushes what is left (ignoring errors) and drops the writer it owns (an
+os.File is closed); call Flush to see errors. After os.Exit nothing is
+flushed, as in Go.</p><div class="decl" id="Writer.Write"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) Write(data []u8) (i64, error)</code></pre></div><div class="decl" id="Writer.WriteString"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) WriteString(s string) (i64, error)</code></pre></div><div class="decl" id="Writer.WriteRune"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) WriteRune(r rune) (i64, error)</code></pre></div><div class="decl" id="Writer.Buffered"><pre><code><span class="k">func</span> (w Writer) Buffered() i64</code></pre><p>Buffered returns how many bytes wait to be flushed.</p></div><div class="decl" id="Writer.Flush"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) Flush() error</code></pre><p>Flush writes the buffered data to the underlying writer.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

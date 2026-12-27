@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>net/http - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>net/http</h1><pre><code><span class="k">import</span> <span class="s">&quot;net/http&quot;</span></code></pre><p>Package http is an HTTP/1.1, HTTP/2 and HTTP/3 server and client
+(HTTP/2 by ALPN over TLS, HTTP/3 over QUIC), after Go&#x27;s net/http:</p><pre><code><span class="k">let</span> <span class="k">mut</span> mux = http.NewServeMux()
+mux.HandleFunc(<span class="s">&quot;POST /hello/{name}&quot;</span>, <span class="k">func</span>(w <span class="k">mut</span> http.ResponseWriter, r <span class="k">mut</span> http.Request) {
+    <span class="k">let</span> body, _ = io.ReadAll(<span class="k">mut</span> r.Body) <span class="c">// read as it arrives</span>
+    fmt.Fprintln(<span class="k">mut</span> w, <span class="s">&quot;hello,&quot;</span>, r.PathValue(<span class="s">&quot;name&quot;</span>), len(body))
+})
+<span class="k">let</span> ?err = http.ListenAndServe(<span class="s">&quot;:8080&quot;</span>, <span class="k">own</span> mux)</code></pre><pre><code><span class="k">let</span> <span class="k">mut</span> resp, ?err = http.Get(<span class="s">&quot;http://localhost:8080/hello/you&quot;</span>)
+resp.StatusCode                    <span class="c">// 200</span>
+<span class="k">let</span> text, ?rerr = io.ReadAll(<span class="k">mut</span> resp.Body)</code></pre><p>The server runs each connection in its own goroutine with its own copy
+of the ServeMux (a clone: a handler&#x27;s captures must be clonable; state
+shared between connections goes through sync.Mutex, sync.Map or rc
+captures). Responses are framed as Go frames them: small ones get a
+Content-Length, larger ones are streamed chunked; Content-Type is
+sniffed when unset (DetectContentType); headers go out sorted, then
+Date, Content-Length, Content-Type, Connection, Transfer-Encoding.
+Bodies are Body values, io.Readers: a request&#x27;s arrives while its
+handler reads it (HTTP/2 and HTTP/3 windows credited as it is read;
+Server.MaxBodyBytes, if set, bounds it). Deviations from Go: handlers
+are functions taking the request mut (no Handler interface); trailers
+are the Body&#x27;s (Trailer, after io.EOF); a Context field instead of
+Server.Shutdown. Under HTTP/2 and HTTP/3, a response streams once 16
+KB is buffered or on Flush.</p><div class="decl" id="ErrBodyReadAfterClose"><pre><code><span class="k">let</span> ErrBodyReadAfterClose = error(<span class="s">&quot;http: invalid Read on closed Body&quot;</span>)</code></pre><p>ErrBodyReadAfterClose is the error of reading a request&#x27;s body after
+its handler returned (or after Close).</p></div><div class="decl" id="MethodGet"><pre><code><span class="k">let</span> MethodGet = <span class="s">&quot;GET&quot;</span></code></pre><p>the request methods (QUERY: a safe, idempotent request with a body,
+draft-ietf-httpbis-safe-method-w-body)</p></div><div class="decl" id="MethodHead"><pre><code><span class="k">let</span> MethodHead = <span class="s">&quot;HEAD&quot;</span></code></pre></div><div class="decl" id="MethodPost"><pre><code><span class="k">let</span> MethodPost = <span class="s">&quot;POST&quot;</span></code></pre></div><div class="decl" id="MethodPut"><pre><code><span class="k">let</span> MethodPut = <span class="s">&quot;PUT&quot;</span></code></pre></div><div class="decl" id="MethodPatch"><pre><code><span class="k">let</span> MethodPatch = <span class="s">&quot;PATCH&quot;</span></code></pre></div><div class="decl" id="MethodDelete"><pre><code><span class="k">let</span> MethodDelete = <span class="s">&quot;DELETE&quot;</span></code></pre></div><div class="decl" id="MethodConnect"><pre><code><span class="k">let</span> MethodConnect = <span class="s">&quot;CONNECT&quot;</span></code></pre></div><div class="decl" id="MethodOptions"><pre><code><span class="k">let</span> MethodOptions = <span class="s">&quot;OPTIONS&quot;</span></code></pre></div><div class="decl" id="MethodTrace"><pre><code><span class="k">let</span> MethodTrace = <span class="s">&quot;TRACE&quot;</span></code></pre></div><div class="decl" id="MethodQuery"><pre><code><span class="k">let</span> MethodQuery = <span class="s">&quot;QUERY&quot;</span></code></pre></div><div class="decl" id="ErrUseLastResponse"><pre><code><span class="k">let</span> ErrUseLastResponse = error(<span class="s">&quot;net/http: use last response&quot;</span>)</code></pre><p>ErrUseLastResponse, from a Client&#x27;s CheckRedirect, makes Do return the
+redirect response instead of following it.</p></div><div class="decl" id="SameSiteDefaultMode"><pre><code><span class="k">let</span> SameSiteDefaultMode = <span class="n">1</span></code></pre><p>SameSite values.</p></div><div class="decl" id="SameSiteLaxMode"><pre><code><span class="k">let</span> SameSiteLaxMode = <span class="n">2</span></code></pre></div><div class="decl" id="SameSiteStrictMode"><pre><code><span class="k">let</span> SameSiteStrictMode = <span class="n">3</span></code></pre></div><div class="decl" id="SameSiteNoneMode"><pre><code><span class="k">let</span> SameSiteNoneMode = <span class="n">4</span></code></pre></div><div class="decl" id="ErrNoCookie"><pre><code><span class="k">let</span> ErrNoCookie = error(<span class="s">&quot;http: named cookie not present&quot;</span>)</code></pre></div><div class="decl" id="StatusContinue"><pre><code><span class="k">let</span> StatusContinue = <span class="n">100</span></code></pre></div><div class="decl" id="StatusSwitchingProtocols"><pre><code><span class="k">let</span> StatusSwitchingProtocols = <span class="n">101</span></code></pre></div><div class="decl" id="StatusOK"><pre><code><span class="k">let</span> StatusOK = <span class="n">200</span></code></pre></div><div class="decl" id="StatusCreated"><pre><code><span class="k">let</span> StatusCreated = <span class="n">201</span></code></pre></div><div class="decl" id="StatusAccepted"><pre><code><span class="k">let</span> StatusAccepted = <span class="n">202</span></code></pre></div><div class="decl" id="StatusNoContent"><pre><code><span class="k">let</span> StatusNoContent = <span class="n">204</span></code></pre></div><div class="decl" id="StatusPartialContent"><pre><code><span class="k">let</span> StatusPartialContent = <span class="n">206</span></code></pre></div><div class="decl" id="StatusMovedPermanently"><pre><code><span class="k">let</span> StatusMovedPermanently = <span class="n">301</span></code></pre></div><div class="decl" id="StatusFound"><pre><code><span class="k">let</span> StatusFound = <span class="n">302</span></code></pre></div><div class="decl" id="StatusSeeOther"><pre><code><span class="k">let</span> StatusSeeOther = <span class="n">303</span></code></pre></div><div class="decl" id="StatusNotModified"><pre><code><span class="k">let</span> StatusNotModified = <span class="n">304</span></code></pre></div><div class="decl" id="StatusTemporaryRedirect"><pre><code><span class="k">let</span> StatusTemporaryRedirect = <span class="n">307</span></code></pre></div><div class="decl" id="StatusPermanentRedirect"><pre><code><span class="k">let</span> StatusPermanentRedirect = <span class="n">308</span></code></pre></div><div class="decl" id="StatusBadRequest"><pre><code><span class="k">let</span> StatusBadRequest = <span class="n">400</span></code></pre></div><div class="decl" id="StatusUnauthorized"><pre><code><span class="k">let</span> StatusUnauthorized = <span class="n">401</span></code></pre></div><div class="decl" id="StatusForbidden"><pre><code><span class="k">let</span> StatusForbidden = <span class="n">403</span></code></pre></div><div class="decl" id="StatusNotFound"><pre><code><span class="k">let</span> StatusNotFound = <span class="n">404</span></code></pre></div><div class="decl" id="StatusMethodNotAllowed"><pre><code><span class="k">let</span> StatusMethodNotAllowed = <span class="n">405</span></code></pre></div><div class="decl" id="StatusNotAcceptable"><pre><code><span class="k">let</span> StatusNotAcceptable = <span class="n">406</span></code></pre></div><div class="decl" id="StatusRequestTimeout"><pre><code><span class="k">let</span> StatusRequestTimeout = <span class="n">408</span></code></pre></div><div class="decl" id="StatusConflict"><pre><code><span class="k">let</span> StatusConflict = <span class="n">409</span></code></pre></div><div class="decl" id="StatusGone"><pre><code><span class="k">let</span> StatusGone = <span class="n">410</span></code></pre></div><div class="decl" id="StatusLengthRequired"><pre><code><span class="k">let</span> StatusLengthRequired = <span class="n">411</span></code></pre></div><div class="decl" id="StatusRequestEntityTooLarge"><pre><code><span class="k">let</span> StatusRequestEntityTooLarge = <span class="n">413</span></code></pre></div><div class="decl" id="StatusUnsupportedMediaType"><pre><code><span class="k">let</span> StatusUnsupportedMediaType = <span class="n">415</span></code></pre></div><div class="decl" id="StatusTooManyRequests"><pre><code><span class="k">let</span> StatusTooManyRequests = <span class="n">429</span></code></pre></div><div class="decl" id="StatusRequestHeaderFieldsTooLarge"><pre><code><span class="k">let</span> StatusRequestHeaderFieldsTooLarge = <span class="n">431</span></code></pre></div><div class="decl" id="StatusInternalServerError"><pre><code><span class="k">let</span> StatusInternalServerError = <span class="n">500</span></code></pre></div><div class="decl" id="StatusNotImplemented"><pre><code><span class="k">let</span> StatusNotImplemented = <span class="n">501</span></code></pre></div><div class="decl" id="StatusBadGateway"><pre><code><span class="k">let</span> StatusBadGateway = <span class="n">502</span></code></pre></div><div class="decl" id="StatusServiceUnavailable"><pre><code><span class="k">let</span> StatusServiceUnavailable = <span class="n">503</span></code></pre></div><div class="decl" id="StatusGatewayTimeout"><pre><code><span class="k">let</span> StatusGatewayTimeout = <span class="n">504</span></code></pre></div><div class="decl" id="StatusHTTPVersionNotSupported"><pre><code><span class="k">let</span> StatusHTTPVersionNotSupported = <span class="n">505</span></code></pre></div><div class="decl" id="TimeFormat"><pre><code><span class="k">let</span> TimeFormat = <span class="s">&quot;Mon, 02 Jan 2006 15:04:05 GMT&quot;</span></code></pre><p>TimeFormat is the layout of HTTP dates (in UTC).</p></div><div class="decl" id="ErrBodyNotAllowed"><pre><code><span class="k">let</span> ErrBodyNotAllowed = error(<span class="s">&quot;http: request method or response status code does not allow body&quot;</span>)</code></pre><p>ErrBodyNotAllowed is the error of writing a body that the request
+method or the response status does not allow (HEAD, 204, 304).</p></div><div class="decl" id="ErrStreamClosed"><pre><code><span class="k">let</span> ErrStreamClosed = error(<span class="s">&quot;http: stream closed&quot;</span>)</code></pre><p>ErrStreamClosed: an HTTP/2 or HTTP/3 response&#x27;s stream is gone (the
+client reset it, or the connection ended), so its writes fail.</p></div><div class="decl" id="ErrContentLength"><pre><code><span class="k">let</span> ErrContentLength = error(<span class="s">&quot;http: wrote more than the declared Content-Length&quot;</span>)</code></pre><p>ErrContentLength is the error of writing more than the Content-Length
+the handler declared.</p></div><div class="decl" id="ErrNotMultipart"><pre><code><span class="k">let</span> ErrNotMultipart = error(<span class="s">&quot;request Content-Type isn&#x27;t multipart/form-data&quot;</span>)</code></pre></div><div class="decl" id="ErrMissingBoundary"><pre><code><span class="k">let</span> ErrMissingBoundary = error(<span class="s">&quot;no multipart boundary param in Content-Type&quot;</span>)</code></pre></div><div class="decl" id="ErrMissingFile"><pre><code><span class="k">let</span> ErrMissingFile = error(<span class="s">&quot;http: no such file&quot;</span>)</code></pre></div><div class="decl" id="ErrServerClosed"><pre><code><span class="k">let</span> ErrServerClosed = error(<span class="s">&quot;http: Server closed&quot;</span>)</code></pre></div><div class="decl" id="ErrNoPool"><pre><code><span class="k">let</span> ErrNoPool = error(<span class="s">&quot;http: Server.Pool is not set (create one with thread.NewPool)&quot;</span>)</code></pre></div><div class="decl" id="Header"><pre><code>type Header map[string][]string</code></pre><p>Header is a message&#x27;s header fields, keyed canonically
+(&quot;content-type&quot; → &quot;Content-Type&quot;), in the order first set.</p><div class="decl" id="Header.Get"><pre><code><span class="k">func</span> (h Header) Get(key string) string</code></pre><p>Get is key&#x27;s first value, or &quot;&quot;.</p></div><div class="decl" id="Header.Values"><pre><code><span class="k">func</span> (h Header) Values(key string) []string</code></pre><p>Values is all of key&#x27;s values.</p></div><div class="decl" id="Header.Has"><pre><code><span class="k">func</span> (h Header) Has(key string) bool</code></pre><p>Has reports whether key is set.</p></div><div class="decl" id="Header.Set"><pre><code><span class="k">func</span> (h <span class="k">mut</span> Header) Set(key string, value string)</code></pre><p>Set makes value key&#x27;s only value.</p></div><div class="decl" id="Header.Add"><pre><code><span class="k">func</span> (h <span class="k">mut</span> Header) Add(key string, value string)</code></pre><p>Add appends value to key&#x27;s values.</p></div><div class="decl" id="Header.Del"><pre><code><span class="k">func</span> (h <span class="k">mut</span> Header) Del(key string)</code></pre><p>Del removes key.</p></div><div class="decl" id="Header.Keys"><pre><code><span class="k">func</span> (h Header) Keys() []string</code></pre><p>Keys is the keys, in the order first set.</p></div><div class="decl" id="Header.Len"><pre><code><span class="k">func</span> (h Header) Len() i64</code></pre><p>Len is the number of keys.</p></div></div><div class="decl" id="NewBody"><pre><code><span class="k">func</span> NewBody(data []u8) Body</code></pre><p>NewBody is a body that reads data.</p></div><div class="decl" id="NewBodyReader"><pre><code><span class="k">func</span> NewBodyReader(r <span class="k">own</span> io.Reader) Body</code></pre><p>NewBodyReader is a body that reads r, for a request sent as it is read
+(with Content-Length if the request&#x27;s ContentLength is above 0, else
+chunked or as HTTP/2 and HTTP/3 frame it). Such a request is sent
+once: not again after a 307 or 308 redirect (Do returns that
+response), nor on a new connection when a kept-alive one failed. Any
+Body can be sent the same way, a handler&#x27;s request body included.</p></div><div class="decl" id="NewClient"><pre><code><span class="k">func</span> NewClient() Client</code></pre><p>NewClient is a Client that keeps connections alive.</p></div><div class="decl" id="NewRequest"><pre><code><span class="k">func</span> NewRequest(method string, target string, body []u8) (Request, error)</code></pre><p>NewRequest makes a request of method (GET if empty) for target with
+body.</p></div><div class="decl" id="Get"><pre><code><span class="k">func</span> Get(target string) (Response, error)</code></pre><p>Get fetches target.</p></div><div class="decl" id="Head"><pre><code><span class="k">func</span> Head(target string) (Response, error)</code></pre><p>Head fetches target&#x27;s header.</p></div><div class="decl" id="Post"><pre><code><span class="k">func</span> Post(target string, contentType string, body []u8) (Response, error)</code></pre><p>Post sends body, of contentType, to target.</p></div><div class="decl" id="PostForm"><pre><code><span class="k">func</span> PostForm(target string, data url.Values) (Response, error)</code></pre><p>PostForm posts data urlencoded.</p></div><div class="decl" id="Query"><pre><code><span class="k">func</span> Query(target string, contentType string, body []u8) (Response, error)</code></pre><p>Query sends a QUERY request: body, of contentType, is the query (safe
+and idempotent, unlike a POST).</p></div><div class="decl" id="ParseCookie"><pre><code><span class="k">func</span> ParseCookie(line string) ([]Cookie, error)</code></pre><p>ParseCookie parses a Cookie header value: every name=value it holds.</p></div><div class="decl" id="ParseSetCookie"><pre><code><span class="k">func</span> ParseSetCookie(line string) (Cookie, error)</code></pre><p>ParseSetCookie parses a Set-Cookie header value.</p></div><div class="decl" id="SetCookie"><pre><code><span class="k">func</span> SetCookie(w <span class="k">mut</span> ResponseWriter, cookie Cookie)</code></pre><p>SetCookie adds a Set-Cookie header for cookie to w&#x27;s header (nothing
+if its name is invalid).</p></div><div class="decl" id="ServeFile"><pre><code><span class="k">func</span> ServeFile(w <span class="k">mut</span> ResponseWriter, r Request, name string)</code></pre><p>ServeFile answers r with the file or directory name (Go&#x27;s ServeFile): a
+file with its Content-Type (by extension, else sniffed), Content-Length
+and Last-Modified, 304 for an If-Modified-Since it satisfies; a
+directory by its index.html, else a listing; a request whose path holds
+&quot;..&quot; is refused (400). A directory asked without its trailing slash, or
+a file with one, is redirected (301), as is a path ending in
+/index.html. Deviation from Go: no Range requests.</p></div><div class="decl" id="FileServer"><pre><code><span class="k">func</span> FileServer(root string) <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)</code></pre><p>FileServer is a handler serving the files under root by the request&#x27;s
+path (Go&#x27;s FileServer(Dir(root))):</p><pre><code>mux.HandleFunc(<span class="s">&quot;/static/&quot;</span>, http.StripPrefix(<span class="s">&quot;/static&quot;</span>, http.FileServer(<span class="s">&quot;public&quot;</span>)))</code></pre></div><div class="decl" id="StripPrefix"><pre><code><span class="k">func</span> StripPrefix(prefix string, h <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)) <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)</code></pre><p>StripPrefix is a handler that removes prefix from the request&#x27;s path
+(and RawPath) before calling h, and answers 404 to a path without it.</p></div><div class="decl" id="ListenAndServeHTTP3"><pre><code><span class="k">func</span> ListenAndServeHTTP3(addr string, certFile string, keyFile string, handler <span class="k">own</span> ServeMux) error <span class="c">// experimental</span></code></pre><p>ListenAndServeHTTP3 listens on addr (UDP) and serves handler over
+HTTP/3.</p><p>Experimental: HTTP/3 (over net/quic) may still change in incompatible
+ways.</p></div><div class="decl" id="StatusText"><pre><code><span class="k">func</span> StatusText(code i64) string</code></pre><p>StatusText is the text of status code code (Go&#x27;s), or &quot;&quot;.</p></div><div class="decl" id="CanonicalHeaderKey"><pre><code><span class="k">func</span> CanonicalHeaderKey(s string) string</code></pre><p>CanonicalHeaderKey is Go&#x27;s textproto.CanonicalMIMEHeaderKey: the first
+letter and those after a &#x27;-&#x27; upper case, the rest lower; a key with a
+byte that is not a token&#x27;s is returned as it is.</p></div><div class="decl" id="DetectContentType"><pre><code><span class="k">func</span> DetectContentType(data []u8) string</code></pre><p>DetectContentType is Go&#x27;s: the MIME type of data from its first 512
+bytes (WHATWG sniffing), &quot;application/octet-stream&quot; if none fits.</p></div><div class="decl" id="NewCookieJar"><pre><code><span class="k">func</span> NewCookieJar() CookieJar</code></pre><p>NewCookieJar is an empty jar (cookiejar.New is the same).</p></div><div class="decl" id="NewServeMux"><pre><code><span class="k">func</span> NewServeMux() ServeMux</code></pre><p>NewServeMux is an empty ServeMux.</p></div><div class="decl" id="NewRecorder"><pre><code><span class="k">func</span> NewRecorder() ResponseWriter</code></pre><p>NewRecorder is a ResponseWriter that keeps the response instead of
+sending it, for tests (httptest.NewRecorder): call a handler with it,
+then read Result. (Go&#x27;s httptest.ResponseRecorder; here ResponseWriter
+is one type, so recording is one of its modes.)</p></div><div class="decl" id="Error"><pre><code><span class="k">func</span> Error(w <span class="k">mut</span> ResponseWriter, msg string, code i64)</code></pre><p>Error replies with code and msg as plain text (Go&#x27;s http.Error).</p></div><div class="decl" id="NotFound"><pre><code><span class="k">func</span> NotFound(w <span class="k">mut</span> ResponseWriter, r Request)</code></pre><p>NotFound replies 404 page not found.</p></div><div class="decl" id="Redirect"><pre><code><span class="k">func</span> Redirect(w <span class="k">mut</span> ResponseWriter, r Request, target string, code i64)</code></pre><p>Redirect replies with a redirect to target (relative to the request&#x27;s
+path if it is one), code being 301, 302, 303, 307 or 308.</p></div><div class="decl" id="ListenAndServe"><pre><code><span class="k">func</span> ListenAndServe(addr string, handler <span class="k">own</span> ServeMux) error</code></pre><p>ListenAndServe listens on addr and serves handler: Server{Addr: addr,
+Handler: handler, Pool: a pool of one thread per CPU}.ListenAndServe().</p></div><div class="decl" id="Serve"><pre><code><span class="k">func</span> Serve(l <span class="k">own</span> net.Listener, handler <span class="k">own</span> ServeMux) error</code></pre><p>Serve serves handler on the connections l accepts (on a pool of one
+thread per CPU).</p></div><div class="decl" id="ListenAndServeTLS"><pre><code><span class="k">func</span> ListenAndServeTLS(addr string, certFile string, keyFile string, handler <span class="k">own</span> ServeMux) error</code></pre><p>ListenAndServeTLS listens on addr and serves handler over TLS.</p></div><div class="decl" id="Body"><pre><code><span class="k">struct</span> Body {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Body is a message&#x27;s body: Read it until io.EOF (io.ReadAll(mut
+r.Body) reads it whole). A request&#x27;s body is read as the client sends
+it, and is only readable while its handler runs; HTTP/1 sends
+&quot;100 Continue&quot; to a client that expects one at the first Read. A
+response&#x27;s body is read as the server sends it: read to the end, its
+connection serves the client&#x27;s next request; closed (or dropped)
+before, the connection is closed (HTTP/1) or the stream canceled
+(HTTP/2, HTTP/3). After io.EOF, Trailer holds the trailer fields that
+followed the body.</p><div class="decl" id="Body.Read"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Body) Read(buf <span class="k">mut</span> []u8) (i64, error)</code></pre><p>Read reads up to len(buf) bytes of the body; 0 and io.EOF at its end.</p></div><div class="decl" id="Body.Close"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Body) Close() error</code></pre><p>Close ends reading: later Reads fail (ErrBodyReadAfterClose).</p></div><div class="decl" id="Body.Trailer"><pre><code><span class="k">func</span> (b Body) Trailer() Header</code></pre><p>Trailer is the trailer fields that followed the body, once Read
+returned io.EOF.</p></div></div><div class="decl" id="Response"><pre><code><span class="k">struct</span> Response {
+    Status           string <span class="c">// &quot;200 OK&quot;</span>
+    StatusCode       i64
+    Proto            string
+    ProtoMajor       i64
+    ProtoMinor       i64
+    Header           Header
+    Body             Body <span class="c">// the body (an io.Reader)</span>
+    ContentLength    i64  <span class="c">// the declared length; -1 unknown (chunked, or up to the end)</span>
+    TransferEncoding []string
+    Close            bool
+    Request          *Request <span class="c">// the request that brought this response (the last hop&#x27;s)</span>
+}</code></pre><p>Response is a server&#x27;s response to a client&#x27;s request.</p><div class="decl" id="Response.Cookies"><pre><code><span class="k">func</span> (r Response) Cookies() []Cookie</code></pre><p>Cookies is the cookies the response sets (Set-Cookie headers).</p></div></div><div class="decl" id="Client"><pre><code><span class="k">struct</span> Client {
+    Timeout             time.Duration
+    TLSClientConfig     tls.Config    <span class="c">// for https: RootCAs, Certificates, ClientSessionCache...</span>
+    DisableHTTP2        bool          <span class="c">// https: offer only HTTP/1.1 (HTTP/2 by ALPN otherwise)</span>
+    HTTP3               bool          <span class="c">// https: HTTP/3 over QUIC first (TCP if QUIC cannot connect); experimental</span>
+    MaxIdleConnsPerHost i64           <span class="c">// 0: 2, as Go&#x27;s</span>
+    IdleConnTimeout     time.Duration <span class="c">// 0: 90s, as Go&#x27;s</span>
+    Jar                 CookieJar     <span class="c">// cookies kept and sent back (zero: none); cookiejar.New</span>
+    <span class="c">// CheckRedirect decides whether Do follows a redirect, as Go&#x27;s: req is</span>
+    <span class="c">// the next request, via those sent so far (oldest first). An error stops</span>
+    <span class="c">// Do with it, ErrUseLastResponse returns the redirect itself (its Body</span>
+    <span class="c">// unread). Zero: stop after 10 redirects.</span>
+    CheckRedirect <span class="k">func</span>(Request, []Request) error
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Client sends requests. Timeout (ns, 0: none) bounds a whole Do,
+redirects included. A Client from NewClient keeps connections alive
+between requests (up to MaxIdleConnsPerHost idle ones per host, for
+IdleConnTimeout), shared by its copies; the zero Client (used by Get,
+Post...) opens a connection per request.</p><div class="decl" id="Client.Get"><pre><code><span class="k">func</span> (c Client) Get(target string) (Response, error)</code></pre></div><div class="decl" id="Client.Post"><pre><code><span class="k">func</span> (c Client) Post(target string, contentType string, body []u8) (Response, error)</code></pre></div><div class="decl" id="Client.Query"><pre><code><span class="k">func</span> (c Client) Query(target string, contentType string, body []u8) (Response, error)</code></pre></div><div class="decl" id="Client.Do"><pre><code><span class="k">func</span> (c Client) Do(req Request) (Response, error)</code></pre><p>Do sends req and returns the response, following redirects (up to 10, or as CheckRedirect decides):
+303 turns any request but HEAD into a GET without body; 301 and 302 do
+so for a POST or another method (as Go&#x27;s) but not a QUERY, which keeps
+its body; 307 and 308 keep the method and body (a streamed body, sent
+once, cannot go again: Do returns such a redirect as the response). It returns
+once the response&#x27;s header came: read its Body to the end (or Close
+it), so that its connection serves another request.</p></div></div><div class="decl" id="Cookie"><pre><code><span class="k">struct</span> Cookie {
+    Name        string
+    Value       string
+    Quoted      bool <span class="c">// the value was quoted</span>
+    Path        string
+    Domain      string
+    Expires     time.Time
+    RawExpires  string <span class="c">// for reading cookies only</span>
+    MaxAge      i64    <span class="c">// 0: no Max-Age; &lt; 0: delete now (Max-Age=0); &gt; 0: seconds</span>
+    Secure      bool
+    HttpOnly    bool
+    SameSite    i64
+    Partitioned bool
+    Raw         string
+    Unparsed    []string <span class="c">// attribute-value pairs not understood</span>
+}</code></pre><p>Cookie is an HTTP cookie, as a Set-Cookie header (or, with only Name
+and Value, a Cookie header) carries it.</p><div class="decl" id="Cookie.String"><pre><code><span class="k">func</span> (c Cookie) String() string</code></pre><p>String is the cookie as a Cookie header (only Name and Value set) or a
+Set-Cookie header; &quot;&quot; if its name is invalid.</p></div><div class="decl" id="Cookie.Valid"><pre><code><span class="k">func</span> (c Cookie) Valid() error</code></pre><p>Valid reports whether the cookie can be sent as it is.</p></div></div><div class="decl" id="CookieJar"><pre><code><span class="k">struct</span> CookieJar {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>CookieJar keeps cookies for a Client (its Jar field); the zero one
+keeps none.</p><div class="decl" id="CookieJar.SetCookies"><pre><code><span class="k">func</span> (j CookieJar) SetCookies(u url.URL, cookies []Cookie)</code></pre><p>SetCookies keeps cookies u&#x27;s response set (Max-Age &lt; 0 or an Expires
+passed removes a cookie).</p></div><div class="decl" id="CookieJar.Cookies"><pre><code><span class="k">func</span> (j CookieJar) Cookies(u url.URL) []Cookie</code></pre><p>Cookies is what to send to u: matching domain, path and scheme,
+longer paths first, then older ones first.</p></div></div><div class="decl" id="ServeMux"><pre><code><span class="k">struct</span> ServeMux {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>ServeMux routes requests to the handler of the most specific pattern
+that matches (a host before none; literal segments before wildcards,
+{name} before {name...}; a method before none); GET patterns also take
+HEAD. Paths are cleaned first (a redirect to the clean path), and a
+path that only matches with a trailing slash is redirected there (307,
+as Go 1.27&#x27;s).
+Unmatched: 404, or 405 with an Allow header if another method matches.</p><div class="decl" id="ServeMux.HandleFunc"><pre><code><span class="k">func</span> (m <span class="k">mut</span> ServeMux) HandleFunc(pattern string, handler <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request))</code></pre><p>HandleFunc registers handler for pattern; a malformed pattern, or one
+registered already, panics (as Go&#x27;s).</p></div><div class="decl" id="ServeMux.ServeHTTP"><pre><code><span class="k">func</span> (m ServeMux) ServeHTTP(w <span class="k">mut</span> ResponseWriter, r <span class="k">own</span> Request)</code></pre><p>ServeHTTP routes r to its handler, as a server does (Go&#x27;s Handler
+method): for tests, and for a mux inside a handler.</p></div></div><div class="decl" id="Request"><pre><code><span class="k">struct</span> Request {
+    Method           string
+    URL              url.URL
+    Proto            string <span class="c">// &quot;HTTP/1.1&quot;</span>
+    ProtoMajor       i64
+    ProtoMinor       i64
+    Header           Header
+    Body             Body <span class="c">// read as it arrives (an io.Reader)</span>
+    ContentLength    i64  <span class="c">// the declared length; -1 if unknown (chunked)</span>
+    TransferEncoding []string
+    Close            bool                <span class="c">// the connection ends after this exchange</span>
+    Host             string              <span class="c">// the Host header, or the URL&#x27;s host</span>
+    RemoteAddr       string              <span class="c">// the client&#x27;s &quot;ip:port&quot; (server side)</span>
+    RequestURI       string              <span class="c">// the request line&#x27;s target, as sent</span>
+    Pattern          string              <span class="c">// the ServeMux pattern that matched</span>
+    TLS              tls.ConnectionState <span class="c">// over TLS: the handshake&#x27;s state (Version 0: not TLS)</span>
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Request is an HTTP request: received by a server&#x27;s handler, or made by
+NewRequest for a client.</p><div class="decl" id="Request.Cookies"><pre><code><span class="k">func</span> (r Request) Cookies() []Cookie</code></pre><p>Cookies is the cookies the request carries (Cookie headers).</p></div><div class="decl" id="Request.CookiesNamed"><pre><code><span class="k">func</span> (r Request) CookiesNamed(name string) []Cookie</code></pre><p>CookiesNamed is the request&#x27;s cookies named name.</p></div><div class="decl" id="Request.Cookie"><pre><code><span class="k">func</span> (r Request) Cookie(name string) (Cookie, error)</code></pre><p>Cookie is the first cookie named name, or ErrNoCookie.</p></div><div class="decl" id="Request.AddCookie"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Request) AddCookie(c Cookie)</code></pre><p>AddCookie adds c to the request&#x27;s Cookie header (one header, &quot;; &quot;
+between cookies, as Go).</p></div><div class="decl" id="Request.PathValue"><pre><code><span class="k">func</span> (r Request) PathValue(name string) string</code></pre><p>PathValue is the value of wildcard name of the pattern that matched
+(&quot;{id}&quot; in &quot;GET /items/{id}&quot;), or &quot;&quot;.</p></div><div class="decl" id="Request.SetPathValue"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Request) SetPathValue(name string, value string)</code></pre><p>SetPathValue sets what PathValue(name) returns.</p></div><div class="decl" id="Request.ProtoAtLeast"><pre><code><span class="k">func</span> (r Request) ProtoAtLeast(major i64, minor i64) bool</code></pre><p>ProtoAtLeast reports whether the request is at least HTTP/major.minor.</p></div><div class="decl" id="Request.UserAgent"><pre><code><span class="k">func</span> (r Request) UserAgent() string</code></pre><p>UserAgent is the User-Agent header.</p></div><div class="decl" id="Request.Referer"><pre><code><span class="k">func</span> (r Request) Referer() string</code></pre><p>Referer is the Referer header.</p></div><div class="decl" id="Request.FormValue"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Request) FormValue(key string) string</code></pre><p>FormValue is key&#x27;s first value in the body (a urlencoded or multipart
+POST, PUT, PATCH or QUERY), else in the URL&#x27;s query (Go&#x27;s order), or &quot;&quot;.
+The body is read (up to 10 MB) the first time.</p></div><div class="decl" id="Request.PostFormValue"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Request) PostFormValue(key string) string</code></pre><p>PostFormValue is key&#x27;s first value in the body only, or &quot;&quot;.</p></div><div class="decl" id="Request.MultipartReader"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Request) MultipartReader() (multipart.Reader, error)</code></pre><p>MultipartReader is a reader of the body&#x27;s parts (a multipart/form-data
+or multipart/mixed body), read whole first (up to 10 MB).</p></div><div class="decl" id="Request.MultipartForm"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Request) MultipartForm() (multipart.Form, error)</code></pre><p>MultipartForm is the body as a multipart form (Go&#x27;s ParseMultipartForm
+and MultipartForm; parsed on each call).</p></div><div class="decl" id="Request.FormFile"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Request) FormFile(key string) (multipart.FileHeader, error)</code></pre><p>FormFile is the first file of the form named key.</p></div></div><div class="decl" id="ResponseWriter"><pre><code><span class="k">struct</span> ResponseWriter {
+    Header     Header
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>ResponseWriter builds a handler&#x27;s response. Set Header fields before
+the first Write (or WriteHeader); Write&#x27;s data is buffered up to 2 KB,
+then the header goes out and the rest streams (chunked unless the
+handler set Content-Length). A ResponseWriter is an io.Writer.</p><div class="decl" id="ResponseWriter.Result"><pre><code><span class="k">func</span> (w ResponseWriter) Result() Response</code></pre><p>Result is the response a recorder kept: its status (200 if the handler
+set none), header and body.</p></div><div class="decl" id="ResponseWriter.Code"><pre><code><span class="k">func</span> (w ResponseWriter) Code() i64</code></pre><p>Code is the status a recorder kept (200 if none was set).</p></div><div class="decl" id="ResponseWriter.BodyBytes"><pre><code><span class="k">func</span> (w ResponseWriter) BodyBytes() []u8</code></pre><p>BodyBytes is what a recorder&#x27;s handler wrote.</p></div><div class="decl" id="ResponseWriter.Flushed"><pre><code><span class="k">func</span> (w ResponseWriter) Flushed() bool</code></pre><p>Flushed reports whether a recorder&#x27;s handler called Flush.</p></div><div class="decl" id="ResponseWriter.WriteHeader"><pre><code><span class="k">func</span> (w <span class="k">mut</span> ResponseWriter) WriteHeader(code i64)</code></pre><p>WriteHeader sends the status code (once: later calls are ignored).</p></div><div class="decl" id="ResponseWriter.Write"><pre><code><span class="k">func</span> (w <span class="k">mut</span> ResponseWriter) Write(data []u8) (i64, error)</code></pre><p>Write adds data to the body (implicitly WriteHeader(200) first).</p></div><div class="decl" id="ResponseWriter.Flush"><pre><code><span class="k">func</span> (w <span class="k">mut</span> ResponseWriter) Flush()</code></pre><p>Flush sends the header and what is buffered now.</p></div></div><div class="decl" id="Server"><pre><code><span class="k">struct</span> Server {
+    Addr           string
+    Handler        ServeMux
+    ReadTimeout    time.Duration
+    WriteTimeout   time.Duration
+    IdleTimeout    time.Duration
+    MaxHeaderBytes i64        <span class="c">// 0: 1 MB</span>
+    MaxBodyBytes   i64        <span class="c">// a request body&#x27;s limit (0: none): 413 if declared longer, else a Read error</span>
+    TLSConfig      tls.Config <span class="c">// for ServeTLS: client certificates, versions, tickets...</span>
+    <span class="c">// When Context is done, the server shuts down gracefully (Go&#x27;s</span>
+    <span class="c">// Shutdown): it stops accepting, lets each connection finish the</span>
+    <span class="c">// exchange it is in (HTTP/2: GOAWAY), and Serve returns</span>
+    <span class="c">// ErrServerClosed once they are all done (or ShutdownTimeout ns</span>
+    <span class="c">// after, if set).</span>
+    Context         context.Context
+    ShutdownTimeout time.Duration
+    <span class="c">// Pool runs the connections and their handlers as goroutines; it must</span>
+    <span class="c">// be set (thread.NewPool(routine.NumCPU()) is usual), else Serve</span>
+    <span class="c">// returns ErrNoPool.</span>
+    Pool thread.Pool
+}</code></pre><p>Server serves HTTP on its Addr (&quot;:http&quot; if empty) with Handler.
+Timeouts (0: none): ReadTimeout for reading a request,
+WriteTimeout from the end of the request to the end of the response
+(HTTP/2 and HTTP/3: from the handler&#x27;s start; past it, writes fail with
+os.ErrDeadlineExceeded and the stream is reset), IdleTimeout between
+requests on a kept-alive connection (ReadTimeout if 0; HTTP/3: QUIC&#x27;s
+idle timeout, no packet for that long).</p><div class="decl" id="Server.ListenAndServeHTTP3"><pre><code><span class="k">func</span> (s Server) ListenAndServeHTTP3(certFile string, keyFile string) error <span class="c">// experimental</span></code></pre><p>ListenAndServeHTTP3 serves HTTP/3 on Addr (UDP; &quot;:https&quot; if empty)
+with the PEM certificate chain and key of certFile and keyFile (none:
+TLSConfig&#x27;s). Clients find it through an Alt-Svc header (h3=&quot;:port&quot;)
+the handlers of the TCP server may set.</p><p>Experimental: HTTP/3 (over net/quic) may still change in incompatible
+ways.</p></div><div class="decl" id="Server.ServeHTTP3"><pre><code><span class="k">func</span> (s Server) ServeHTTP3(l <span class="k">own</span> quic.Listener) error <span class="c">// experimental</span></code></pre><p>ServeHTTP3 serves HTTP/3 on a QUIC listener (its config&#x27;s NextProtos
+must hold &quot;h3&quot;). IdleTimeout, unless the listener has its own, is
+QUIC&#x27;s: a connection with no packet for that long ends.</p><p>Experimental: HTTP/3 (over net/quic) may still change in incompatible
+ways.</p></div><div class="decl" id="Server.ListenAndServe"><pre><code><span class="k">func</span> (s Server) ListenAndServe() error</code></pre><p>ListenAndServe listens on s.Addr and serves; it returns only on error.</p></div><div class="decl" id="Server.Serve"><pre><code><span class="k">func</span> (s Server) Serve(l <span class="k">own</span> net.Listener) error</code></pre><p>Serve accepts connections from l and serves each in its own goroutine,
+with its own copy of the Handler; it returns only on error. A failed
+Accept (too many open files...) is retried after a pause, as Go does.</p></div><div class="decl" id="Server.ListenAndServeTLS"><pre><code><span class="k">func</span> (s Server) ListenAndServeTLS(certFile string, keyFile string) error</code></pre><p>ListenAndServeTLS is ListenAndServe over TLS (&quot;https&quot;), with the PEM
+certificate chain and key of certFile and keyFile (none: those of
+TLSConfig), on Addr (&quot;:https&quot; if empty).</p></div><div class="decl" id="Server.ServeTLS"><pre><code><span class="k">func</span> (s Server) ServeTLS(l <span class="k">own</span> net.Listener, certFile string, keyFile string) error</code></pre><p>ServeTLS is Serve over TLS with the key pair in certFile and keyFile
+(none: TLSConfig&#x27;s certificates).</p></div><div class="decl" id="Server.ServeTLSWith"><pre><code><span class="k">func</span> (s Server) ServeTLSWith(l <span class="k">own</span> net.Listener, cert tls.Certificate) error</code></pre><p>ServeTLSWith is ServeTLS with a loaded certificate (before TLSConfig&#x27;s).</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

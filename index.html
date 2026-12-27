@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Honk programming language</title>
+<meta name="description" content="A small language with Go's syntax and Rust's memory safety: single ownership, no garbage collector, no lifetime annotations.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="./">Honk</a><a href="docs/">Docs</a><a href="docs/std/">Library</a><a href="playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<main id="main">
+<div class="band">
+<div class="hero">
+    <div>
+        <h1>Memory-safe programs that read like Go</h1>
+        <p class="lead">Honk is a small language with Go's syntax and Rust's memory safety. Each value has one owner. There is no garbage collector, and there are no lifetimes to write.</p>
+        <p class="go"><a href="playground/">Open the playground</a><a href="docs/">Read the docs</a></p>
+        <p class="note">Honk is an AI-assisted experiment: much of it was written with an AI assistant (Claude), directed by a person. It is young. Try it, but do not rely on it for anything important yet.</p>
+    </div>
+    <div class="box shown">
+<pre><code><span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> inv = Inventory{}
+    inv.add(<span class="s">&quot;lantern&quot;</span>)
+    <span class="k">let</span> l = inv.first()    <span class="c">// borrows from inv: no copy</span>
+    inv.add(<span class="s">&quot;tent&quot;</span>)        <span class="c">// may move what l points to</span>
+    fmt.Println(l)
+}</code></pre>
+<pre class="wrong">main.hk:22:17: l borrows inv, which was changed at 21:5 (the change may have dropped what l points to): use l before the change, or keep a clone of it</pre>
+    </div>
+</div>
+</div>
+
+<div class="band gold">
+<h2>Three ways to pass a value</h2>
+<p>That is most of what there is to learn about ownership. The call shows what may happen to your value.</p>
+<table class="owns">
+<thead><tr><th>Function</th><th>Call</th><th>Afterwards</th></tr></thead>
+<tbody>
+<tr><td><code>func count(c Cart)</code></td><td><code>count(c)</code></td><td>It read <code>c</code>. You keep it, unchanged.</td></tr>
+<tr><td><code>func add(c mut Cart)</code></td><td><code>add(mut c)</code></td><td>It may have changed <code>c</code>. You keep it.</td></tr>
+<tr><td><code>func checkout(c own Cart)</code></td><td><code>checkout(c)</code></td><td>It took <code>c</code>. Using <code>c</code> again does not compile.</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="band">
+<h2>Work at the same time, without data races</h2>
+<div class="two">
+<div>
+<p><code>p.All</code> runs calls at once and waits for them, so they can borrow your data instead of copying it. The compiler checks that no two of them touch the same part.</p>
+<p>Goroutines, channels and <code>select</code> are there too, on thread pools your program creates.</p>
+<p>Race conditions and deadlocks are still yours to find: the compiler refuses data races, not a wrong order of correct steps.</p>
+</div>
+<div class="box"><pre><code><span class="k">let</span> p = thread.NewPool(<span class="n">4</span>)
+<span class="k">let</span> <span class="k">mut</span> xs = make([]i64, <span class="n">10</span>)
+
+<span class="c">// each call changes its own half</span>
+p.All(fill(<span class="k">mut</span> xs[:<span class="n">5</span>], <span class="n">1</span>), fill(<span class="k">mut</span> xs[<span class="n">5</span>:], <span class="n">2</span>))
+
+<span class="c">// or many calls read the same list</span>
+<span class="k">let</span> a, b = p.All(sum(xs), largest(xs))</code></pre></div>
+</div>
+</div>
+
+<div class="band gold">
+<h2>What comes with it</h2>
+<dl class="facts">
+<div><dt>Native code</dt><dd>Compiles through LLVM. The compiler is written in Honk.</dd></div>
+<div><dt>Defined behaviour</dt><dd>Overflow, a bad index and division by zero stop the program and name the line.</dd></div>
+<div><dt>Standard library</dt><dd>From <code>strings</code> to TLS and <code>net/http</code> over HTTP/3, <a href="docs/std/">modelled on Go's</a>.</dd></div>
+<div><dt>WebAssembly</dt><dd>Programs run in Chrome, Firefox and Node, goroutines and files included. No network there yet.</dd></div>
+<div><dt>Tools</dt><dd>Formatter, tests, fuzzing, benchmarks, profiler, dependencies and a language server.</dd></div>
+<div><dt>Close to the machine</dt><dd>SIMD, C functions, checked inline assembly, and arm64 programs with no operating system.</dd></div>
+</dl>
+</div>
+
+<div class="band">
+<h2>How the safety is checked</h2>
+<dl class="facts">
+<div><dt>A proof in Lean</dt><dd>The ownership rules are proven sound. A second checker, built from that proof, judges every function again on each native build.</dd></div>
+<div><dt>The generated code</dt><dd>Bounds checks, drops and borrows are checked once more in the LLVM code of each program.</dd></div>
+<div><dt>Random programs</dt><dd>Generated programs are built several ways, run, and compared with a reference interpreter.</dd></div>
+</dl>
+<p>The compiler as a whole is not proven, and the runtime and the assembly are trusted code. The <a href="https://github.com/8lall0/honk/blob/main/proof/README.md">proof's own page</a> says exactly what is covered.</p>
+</div>
+
+<div class="band gold">
+<div class="two">
+<div>
+<h2>Start</h2>
+<p>On Linux (x86-64), take the <a href="https://github.com/8lall0/honk/releases">latest release</a> and keep <code>honk</code> and <code>honkverify</code> side by side. You also need clang 15 or newer.</p>
+<p>Coming from Go or Rust? <a href="docs/card.html">Honk on one page</a> is the quickest way in.</p>
+</div>
+<div class="box"><pre>./honk init hello
+./honk run hello</pre></div>
+</div>
+</div>
+</main>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+</body>
+</html>

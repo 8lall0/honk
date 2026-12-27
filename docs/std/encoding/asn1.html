@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>encoding/asn1 - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>encoding/asn1</h1><pre><code><span class="k">import</span> <span class="s">&quot;encoding/asn1&quot;</span></code></pre><p>Package asn1 implements parsing and writing of DER-encoded ASN.1 data
+structures, as defined in ITU-T Rec X.690, like Go&#x27;s encoding/asn1.</p><p>Marshal and Unmarshal walk Honk values at compile time (no reflection):
+structs are SEQUENCEs of their fields, tagged `asn1:&quot;...&quot;` with Go&#x27;s
+options (optional, explicit, tag:x, application, private, default:x,
+set, omitempty, utf8, ia5, printable, numeric, utc, generalized); slices
+are SEQUENCE OF (SET OF when the type&#x27;s name ends in SET), []u8 an
+OCTET STRING, strings PrintableString or UTF8String, integers INTEGER
+(any defined integer type too), big.Int and *big.Int, bool, time.Time,
+BitString, ObjectIdentifier, Enumerated, Flag, RawValue and RawContent.
+Unmarshal into an any stores the value a universal tag describes.</p><p>Errors carry the sentinels ErrStructure and ErrSyntax (errors.Is), with
+Go&#x27;s texts. Deviations: NullRawValue is a function and NullBytes an
+array (constants cannot hold slices); Unmarshal returns a copy of the
+rest.</p><div class="decl" id="TagBoolean"><pre><code><span class="k">let</span> TagBoolean = <span class="n">1</span></code></pre></div><div class="decl" id="TagInteger"><pre><code><span class="k">let</span> TagInteger = <span class="n">2</span></code></pre></div><div class="decl" id="TagBitString"><pre><code><span class="k">let</span> TagBitString = <span class="n">3</span></code></pre></div><div class="decl" id="TagOctetString"><pre><code><span class="k">let</span> TagOctetString = <span class="n">4</span></code></pre></div><div class="decl" id="TagNull"><pre><code><span class="k">let</span> TagNull = <span class="n">5</span></code></pre></div><div class="decl" id="TagOID"><pre><code><span class="k">let</span> TagOID = <span class="n">6</span></code></pre></div><div class="decl" id="TagEnum"><pre><code><span class="k">let</span> TagEnum = <span class="n">10</span></code></pre></div><div class="decl" id="TagUTF8String"><pre><code><span class="k">let</span> TagUTF8String = <span class="n">12</span></code></pre></div><div class="decl" id="TagSequence"><pre><code><span class="k">let</span> TagSequence = <span class="n">16</span></code></pre></div><div class="decl" id="TagSet"><pre><code><span class="k">let</span> TagSet = <span class="n">17</span></code></pre></div><div class="decl" id="TagNumericString"><pre><code><span class="k">let</span> TagNumericString = <span class="n">18</span></code></pre></div><div class="decl" id="TagPrintableString"><pre><code><span class="k">let</span> TagPrintableString = <span class="n">19</span></code></pre></div><div class="decl" id="TagT61String"><pre><code><span class="k">let</span> TagT61String = <span class="n">20</span></code></pre></div><div class="decl" id="TagIA5String"><pre><code><span class="k">let</span> TagIA5String = <span class="n">22</span></code></pre></div><div class="decl" id="TagUTCTime"><pre><code><span class="k">let</span> TagUTCTime = <span class="n">23</span></code></pre></div><div class="decl" id="TagGeneralizedTime"><pre><code><span class="k">let</span> TagGeneralizedTime = <span class="n">24</span></code></pre></div><div class="decl" id="TagGeneralString"><pre><code><span class="k">let</span> TagGeneralString = <span class="n">27</span></code></pre></div><div class="decl" id="TagBMPString"><pre><code><span class="k">let</span> TagBMPString = <span class="n">30</span></code></pre></div><div class="decl" id="ClassUniversal"><pre><code><span class="k">let</span> ClassUniversal = <span class="n">0</span></code></pre></div><div class="decl" id="ClassApplication"><pre><code><span class="k">let</span> ClassApplication = <span class="n">1</span></code></pre></div><div class="decl" id="ClassContextSpecific"><pre><code><span class="k">let</span> ClassContextSpecific = <span class="n">2</span></code></pre></div><div class="decl" id="ClassPrivate"><pre><code><span class="k">let</span> ClassPrivate = <span class="n">3</span></code></pre></div><div class="decl" id="ErrStructure"><pre><code><span class="k">let</span> ErrStructure = error(<span class="s">&quot;asn1: structure error&quot;</span>)</code></pre><p>ErrStructure is in the errors of valid ASN.1 that does not fit the
+value (&quot;asn1: structure error: ...&quot;, Go&#x27;s StructuralError).</p></div><div class="decl" id="ErrSyntax"><pre><code><span class="k">let</span> ErrSyntax = error(<span class="s">&quot;asn1: syntax error&quot;</span>)</code></pre><p>ErrSyntax is in the errors of invalid ASN.1 (&quot;asn1: syntax error: ...&quot;,
+Go&#x27;s SyntaxError).</p></div><div class="decl" id="NullBytes"><pre><code><span class="k">let</span> NullBytes = [<span class="n">2</span>]u8{<span class="n">5</span>, <span class="n">0</span>}</code></pre><p>NullBytes is the DER encoding of NULL.</p></div><div class="decl" id="ObjectIdentifier"><pre><code>type ObjectIdentifier []i64</code></pre><p>ObjectIdentifier represents an ASN.1 OBJECT IDENTIFIER.</p><div class="decl" id="ObjectIdentifier.Equal"><pre><code><span class="k">func</span> (oi ObjectIdentifier) Equal(other ObjectIdentifier) bool</code></pre><p>Equal reports whether oi and other represent the same identifier.</p></div><div class="decl" id="ObjectIdentifier.String"><pre><code><span class="k">func</span> (oi ObjectIdentifier) String() string</code></pre></div></div><div class="decl" id="Enumerated"><pre><code>type Enumerated i64</code></pre><p>An Enumerated is represented as a plain i64.</p></div><div class="decl" id="Flag"><pre><code>type Flag bool</code></pre><p>A Flag accepts any data and is set to true if present.</p></div><div class="decl" id="RawContent"><pre><code>type RawContent []u8</code></pre><p>RawContent is used to signal that the undecoded, DER data needs to be
+preserved for a struct. To use it, the first field of the struct must
+have this type. It&#x27;s an error for any of the other fields to have this
+type.</p></div><div class="decl" id="NullRawValue"><pre><code><span class="k">func</span> NullRawValue() RawValue</code></pre><p>NullRawValue is a RawValue holding NULL.</p></div><div class="decl" id="Unmarshal"><pre><code><span class="k">func</span> Unmarshal[T any](b []u8, v <span class="k">mut</span> T) ([]u8, error)</code></pre><p>Unmarshal parses the DER-encoded ASN.1 data structure b and fills in v
+(see the package comment for the types). After parsing b, any bytes
+that were leftover and not used to fill v are returned in rest (a
+copy). When parsing a SEQUENCE into a struct, any trailing elements of
+the SEQUENCE that do not have matching fields in val will not be
+included in rest, as these are considered valid elements of the
+SEQUENCE and not trailing data.</p></div><div class="decl" id="UnmarshalWithParams"><pre><code><span class="k">func</span> UnmarshalWithParams[T any](b []u8, v <span class="k">mut</span> T, params string) ([]u8, error)</code></pre><p>UnmarshalWithParams allows field parameters to be specified for the
+top-level element. The form of the params is the same as the field
+tags.</p></div><div class="decl" id="Marshal"><pre><code><span class="k">func</span> Marshal[T any](v T) ([]u8, error)</code></pre><p>Marshal returns the ASN.1 encoding of v (see the package comment for
+the types and the field tags).</p></div><div class="decl" id="MarshalWithParams"><pre><code><span class="k">func</span> MarshalWithParams[T any](v T, params string) ([]u8, error)</code></pre><p>MarshalWithParams allows field parameters to be specified for the
+top-level element. The form of the params is the same as the field
+tags.</p></div><div class="decl" id="BitString"><pre><code><span class="k">struct</span> BitString {
+    Bytes     []u8 <span class="c">// bits packed into bytes.</span>
+    BitLength i64  <span class="c">// length in bits.</span>
+}</code></pre><p>BitString is the structure to use when you want an ASN.1 BIT STRING
+type. A bit string is padded up to the nearest byte in memory and the
+number of valid bits is recorded. Padding bits will be zero.</p><div class="decl" id="BitString.At"><pre><code><span class="k">func</span> (b BitString) At(i i64) i64</code></pre><p>At returns the bit at the given index. If the index is out of range it
+returns 0.</p></div><div class="decl" id="BitString.RightAlign"><pre><code><span class="k">func</span> (b BitString) RightAlign() []u8</code></pre><p>RightAlign returns a slice where the padding bits are at the beginning.</p></div></div><div class="decl" id="RawValue"><pre><code><span class="k">struct</span> RawValue {
+    Class      i64
+    Tag        i64
+    IsCompound bool
+    Bytes      []u8
+    FullBytes  []u8 <span class="c">// includes the tag and length</span>
+}</code></pre><p>A RawValue represents an undecoded ASN.1 object.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

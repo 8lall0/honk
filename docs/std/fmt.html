@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fmt - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>fmt</h1><pre><code><span class="k">import</span> <span class="s">&quot;fmt&quot;</span></code></pre><p>Package fmt formats values, like Go&#x27;s fmt, with Go&#x27;s verbs:
+fmt.Printf(&quot;%s has %d items (%.1f%%)\n&quot;, name, n, pct). A literal
+template is checked when compiling: each verb must fit its argument
+(%d an integer, %s a string, an error or a Stringer, %f a float...), and
+the count must match. A value whose type has a String() string method (a
+Stringer) is printed with it by %v and %s. Deviations from Go: %v of a
+float prints as Println does (2.0, not 2); %T is the type as Honk writes it; no %p, %w or %[n]
+argument indexes; a wrong or extra argument shows its value without its</p><div class="decl" id="type (%!d(x), %!(EXTRA 1, 2)). Unlike Go, Print, Println and Printf return nothing: writing to"><pre><code>type (%!d(x), %!(EXTRA <span class="n">1</span>, <span class="n">2</span>)). Unlike Go, Print, Println and Printf <span class="k">return</span> nothing: writing to</code></pre></div><div class="decl" id="stdout cannot be handled meaningfully, and Honk does not let errors go"><pre><code>stdout cannot be handled meaningfully, and Honk does not <span class="k">let</span> errors go</code></pre></div><div class="decl" id="unused. Fprint* write to any io.Writer and do return (i64, error)."><pre><code>unused. Fprint* write to any io.Writer and do <span class="k">return</span> (i64, error).</code></pre></div><div class="decl" id="Sprint"><pre><code><span class="k">func</span> Sprint(args ...any) string</code></pre><p>Sprint formats its arguments, with a space between two that are not
+strings.</p></div><div class="decl" id="Sprintln"><pre><code><span class="k">func</span> Sprintln(args ...any) string</code></pre><p>Sprintln formats its arguments with spaces between them and a newline.</p></div><div class="decl" id="Sprintf"><pre><code><span class="k">func</span> Sprintf(tmpl string, args ...any) string</code></pre><p>Sprintf formats like Go&#x27;s fmt.Sprintf: each verb (%v, %d, %s, %q, %x,
+%X, %o, %b, %c, %U, %e, %E, %f, %F, %g, %G, %t; %% is a percent sign)
+formats the next argument, with Go&#x27;s flags (+ - # 0 space), width and
+precision (a number or *, taken from an i64 argument). %v prints a
+value as Println does (a Stringer by its String method). A wrong verb
+shows as %!z(value), a missing argument as %!d(MISSING), extra ones as
+%!(EXTRA value, ...). A literal template is checked when compiling:
+the verbs must fit the arguments&#x27; types.</p></div><div class="decl" id="Errorf"><pre><code><span class="k">func</span> Errorf(tmpl string, args ...any) error</code></pre><p>Errorf formats an error. It keeps the sentinels of the errors among its
+arguments: errors.Is(fmt.Errorf(&quot;load %s: %v&quot;, path, err), os.ErrNotExist).
+The errors formatted by %w verbs are wrapped: errors.As looks into them,
+errors.Unwrap gives back the one of a single %w (error.No for several).</p></div><div class="decl" id="Print"><pre><code><span class="k">func</span> Print(args ...any)</code></pre></div><div class="decl" id="Println"><pre><code><span class="k">func</span> Println(args ...any)</code></pre></div><div class="decl" id="Printf"><pre><code><span class="k">func</span> Printf(tmpl string, args ...any)</code></pre></div><div class="decl" id="Fprint"><pre><code><span class="k">func</span> Fprint(w <span class="k">mut</span> io.Writer, args ...any) (i64, error)</code></pre></div><div class="decl" id="Fprintln"><pre><code><span class="k">func</span> Fprintln(w <span class="k">mut</span> io.Writer, args ...any) (i64, error)</code></pre></div><div class="decl" id="Fprintf"><pre><code><span class="k">func</span> Fprintf(w <span class="k">mut</span> io.Writer, tmpl string, args ...any) (i64, error)</code></pre></div><div class="decl" id="Sscan"><pre><code><span class="k">func</span> Sscan(str string, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Sscan scans space-separated values from str into the operands, by
+their types (newlines count as space): the number scanned and the
+first error (io.EOF if the input ends first).</p></div><div class="decl" id="Sscanln"><pre><code><span class="k">func</span> Sscanln(str string, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Sscanln is Sscan that stops at a newline, which must follow the last
+operand.</p></div><div class="decl" id="Sscanf"><pre><code><span class="k">func</span> Sscanf(str string, format string, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Sscanf scans with a format: its text must match the input, its verbs
+(%v %d %b %o %x %c %s %q %f %e %g %t, with widths) read the operands.</p></div><div class="decl" id="Fscan"><pre><code><span class="k">func</span> Fscan(rd <span class="k">mut</span> io.Reader, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Fscan is Sscan from r (read a byte at a time: nothing past the input
+scanned is consumed, but for one rune that ends a value).</p></div><div class="decl" id="Fscanln"><pre><code><span class="k">func</span> Fscanln(rd <span class="k">mut</span> io.Reader, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Fscanln is Sscanln from r.</p></div><div class="decl" id="Fscanf"><pre><code><span class="k">func</span> Fscanf(rd <span class="k">mut</span> io.Reader, format string, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Fscanf is Sscanf from r.</p></div><div class="decl" id="Scan"><pre><code><span class="k">func</span> Scan(a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Scan is Fscan from standard input.</p></div><div class="decl" id="Scanln"><pre><code><span class="k">func</span> Scanln(a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Scanln is Fscanln from standard input.</p></div><div class="decl" id="Scanf"><pre><code><span class="k">func</span> Scanf(format string, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Scanf is Fscanf from standard input.</p></div><div class="decl" id="Stringer"><pre><code><span class="k">interface</span> Stringer {
+    String() string
+}</code></pre><p>Stringer is implemented by types that know how to print themselves.</p></div><div class="decl" id="Scanner"><pre><code><span class="k">interface</span> Scanner {
+    <span class="k">mut</span> Scan(state <span class="k">mut</span> ScanState, verb rune) error
+}</code></pre><p>Scanner is a type that scans itself (as Go&#x27;s): Scan reads its text
+through the state, for the verb (v for Scan and Sscan).</p></div><div class="decl" id="ScanState"><pre><code><span class="k">interface</span> ScanState {
+    <span class="k">mut</span> ReadRune() (rune, i64, error)
+    <span class="k">mut</span> UnreadRune() error
+    <span class="k">mut</span> SkipSpace()
+    <span class="k">mut</span> Token(skipSpace bool, f <span class="k">func</span>(rune) bool) ([]u8, error)
+    Width() (i64, bool)
+}</code></pre><p>ScanState is what a Scanner reads from.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

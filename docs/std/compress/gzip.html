@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>compress/gzip - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>compress/gzip</h1><pre><code><span class="k">import</span> <span class="s">&quot;compress/gzip&quot;</span></code></pre><p>Package gzip reads and writes gzip files (RFC 1952), like Go&#x27;s
+compress/gzip: a header (name, comment, modification time...), DEFLATE
+data, a CRC-32 and the length. A Reader reads concatenated members as
+one stream, as Go&#x27;s does by default (Multistream(false) stops after
+one).</p><pre><code><span class="k">let</span> <span class="k">mut</span> zr, ?err = gzip.NewReader(<span class="k">own</span> f)
+<span class="k">let</span> data, ?rerr = io.ReadAll(<span class="k">mut</span> zr)</code></pre><p>A Writer owns its io.Writer: Finish closes the stream and gives it
+back, and Compress/Decompress work in memory (Honk additions).</p><div class="decl" id="ErrChecksum"><pre><code><span class="k">let</span> ErrChecksum = error(<span class="s">&quot;gzip: invalid checksum&quot;</span>)</code></pre></div><div class="decl" id="ErrHeader"><pre><code><span class="k">let</span> ErrHeader = error(<span class="s">&quot;gzip: invalid header&quot;</span>)</code></pre></div><div class="decl" id="NoCompression"><pre><code><span class="k">let</span> NoCompression = <span class="n">0</span></code></pre></div><div class="decl" id="BestSpeed"><pre><code><span class="k">let</span> BestSpeed = <span class="n">1</span></code></pre></div><div class="decl" id="BestCompression"><pre><code><span class="k">let</span> BestCompression = <span class="n">9</span></code></pre></div><div class="decl" id="DefaultCompression"><pre><code><span class="k">let</span> DefaultCompression = -<span class="n">1</span></code></pre></div><div class="decl" id="HuffmanOnly"><pre><code><span class="k">let</span> HuffmanOnly = -<span class="n">2</span></code></pre></div><div class="decl" id="NewReader"><pre><code><span class="k">func</span> NewReader(r <span class="k">own</span> io.Reader) (Reader, error)</code></pre><p>NewReader reads a gzip stream&#x27;s header from r (io.EOF if r is empty).</p></div><div class="decl" id="NewWriter"><pre><code><span class="k">func</span> NewWriter(w <span class="k">own</span> io.Writer) Writer</code></pre><p>NewWriter writes a gzip stream to w at the default level.</p></div><div class="decl" id="NewWriterLevel"><pre><code><span class="k">func</span> NewWriterLevel(w <span class="k">own</span> io.Writer, level i64) (Writer, error)</code></pre><p>NewWriterLevel writes at level (-2 to 9).</p></div><div class="decl" id="Compress"><pre><code><span class="k">func</span> Compress(data []u8, level i64) ([]u8, error)</code></pre><p>Compress is data gzipped at level (a Honk addition).</p></div><div class="decl" id="Decompress"><pre><code><span class="k">func</span> Decompress(data []u8) ([]u8, error)</code></pre><p>Decompress is the data of a gzip stream (a Honk addition).</p></div><div class="decl" id="Header"><pre><code><span class="k">struct</span> Header {
+    Comment string
+    Extra   []u8
+    ModTime time.Time <span class="c">// the zero Time when unset</span>
+    Name    string
+    OS      u8
+}</code></pre><p>Header is a member&#x27;s metadata.</p></div><div class="decl" id="Reader"><pre><code><span class="k">struct</span> Reader {
+    Header Header
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Reader decompresses a gzip stream.</p><div class="decl" id="Reader.Multistream"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Reader) Multistream(ok bool)</code></pre><p>Multistream sets whether the Reader goes on past the first member.</p></div><div class="decl" id="Reader.Read"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Reader) Read(p <span class="k">mut</span> []u8) (i64, error)</code></pre><p>Read decompresses into p (ErrChecksum if a member&#x27;s trailer does not
+match its data).</p></div><div class="decl" id="Reader.Close"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Reader) Close() error</code></pre><p>Close ends the Reader.</p></div></div><div class="decl" id="Writer"><pre><code><span class="k">struct</span> Writer {
+    Header      Header <span class="c">// set before the first Write</span>
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Writer compresses into a gzip stream.</p><div class="decl" id="Writer.Write"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) Write(p []u8) (i64, error)</code></pre></div><div class="decl" id="Writer.Flush"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) Flush() error</code></pre><p>Flush sends what is pending (see flate.Writer.Flush).</p></div><div class="decl" id="Writer.Close"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) Close() error</code></pre><p>Close ends the stream: the rest of the data, then the CRC and length.</p></div><div class="decl" id="Writer.Finish"><pre><code><span class="k">func</span> (z <span class="k">own</span> Writer) Finish() (io.Writer, error)</code></pre><p>Finish closes the stream and gives the io.Writer back.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

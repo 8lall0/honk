@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crypto/rsa - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>crypto/rsa</h1><pre><code><span class="k">import</span> <span class="s">&quot;crypto/rsa&quot;</span></code></pre><p>Package rsa is RSA signatures (Go&#x27;s crypto/rsa without encryption):
+PKCS #1 v1.5 and PSS (RFC 8017) over SHA-224/256/384/512, with
+keys of 1024 to 8192 bits. The modular exponentiation is Montgomery
+over 64-bit limbs: variable time for public values, constant time for
+private ones (sign.hk). No key generation or encryption.</p><div class="decl" id="ErrVerification"><pre><code><span class="k">let</span> ErrVerification = error(<span class="s">&quot;crypto/rsa: verification error&quot;</span>)</code></pre><p>ErrVerification is the error of a signature that does not verify.</p></div><div class="decl" id="PSSSaltLengthAuto"><pre><code><span class="k">let</span> PSSSaltLengthAuto = <span class="n">0</span></code></pre><p>PSSSaltLengthAuto lets VerifyPSS find the salt&#x27;s length;
+PSSSaltLengthEqualsHash expects the hash&#x27;s.</p></div><div class="decl" id="PSSSaltLengthEqualsHash"><pre><code><span class="k">let</span> PSSSaltLengthEqualsHash = -<span class="n">1</span></code></pre></div><div class="decl" id="VerifyPKCS1v15"><pre><code><span class="k">func</span> VerifyPKCS1v15(pub PublicKey, h i64, hashed []u8, sig []u8) error</code></pre><p>VerifyPKCS1v15 checks a PKCS #1 v1.5 signature of hashed (a digest of
+kind h: crypto.SHA256...).</p></div><div class="decl" id="VerifyPSS"><pre><code><span class="k">func</span> VerifyPSS(pub PublicKey, h i64, digest []u8, sig []u8, saltLength i64) error</code></pre><p>VerifyPSS checks a PSS signature of digest (of kind h), MGF1 with the
+same hash; saltLength is PSSSaltLengthAuto, PSSSaltLengthEqualsHash or
+a length.</p></div><div class="decl" id="SignPKCS1v15"><pre><code><span class="k">func</span> SignPKCS1v15(priv PrivateKey, h i64, hashed []u8) ([]u8, error)</code></pre><p>SignPKCS1v15 signs hashed (a digest of kind h: crypto.SHA256...) with
+PKCS #1 v1.5 padding; deterministic, as in Go.</p></div><div class="decl" id="SignPSS"><pre><code><span class="k">func</span> SignPSS(priv PrivateKey, h i64, digest []u8, saltLength i64) ([]u8, error)</code></pre><p>SignPSS signs digest (of kind h) with PSS, MGF1 with the same hash and
+a random salt of saltLength bytes (PSSSaltLengthEqualsHash: the hash&#x27;s
+size; PSSSaltLengthAuto: as long as the key allows, as Go&#x27;s).</p></div><div class="decl" id="PublicKey"><pre><code><span class="k">struct</span> PublicKey {
+    N []u8
+    E i64
+}</code></pre><p>PublicKey is a modulus (big-endian bytes) and exponent.</p><div class="decl" id="PublicKey.Size"><pre><code><span class="k">func</span> (k PublicKey) Size() i64</code></pre><p>Size is the modulus&#x27;s size in bytes.</p></div></div><div class="decl" id="PrivateKey"><pre><code><span class="k">struct</span> PrivateKey {
+    PublicKey PublicKey
+    D         []u8
+    P         []u8
+    Q         []u8
+    Dp        []u8 <span class="c">// D mod (P-1)</span>
+    Dq        []u8 <span class="c">// D mod (Q-1)</span>
+    Qinv      []u8 <span class="c">// Q⁻¹ mod P</span>
+}</code></pre><p>PrivateKey is an RSA key with its CRT values (all big-endian): what
+PKCS #1&#x27;s RSAPrivateKey holds.</p><div class="decl" id="PrivateKey.Public"><pre><code><span class="k">func</span> (k PrivateKey) Public() PublicKey</code></pre></div><div class="decl" id="PrivateKey.Size"><pre><code><span class="k">func</span> (k PrivateKey) Size() i64</code></pre></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

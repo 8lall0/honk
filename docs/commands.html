@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commands - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../">Honk</a><a href="../docs/" aria-current=page>Docs</a><a href="../docs/std/">Library</a><a href="../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html">The language</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>Commands</h1><p>What <code>honk help</code> says of each command.</p><h2 id="init"><a href="#init">honk init</a></h2><pre>Usage: honk init [-name n] [dir]
+
+Init starts a project in dir (default: the current directory; made if it
+does not exist): it writes honk.mod, &quot;module &lt;name&gt;&quot;, which marks the
+project&#x27;s root, and, if dir holds no .hk file yet, a main.hk that prints a
+greeting, so that &quot;honk run dir&quot; works at once. The name defaults to the
+directory&#x27;s name. Init does nothing if honk.mod exists.
+
+Flags:
+
+    -name n     the project&#x27;s name (one word)
+
+Examples:
+
+    honk init                start a project in the current directory
+    honk init hello          in ./hello, named hello
+    honk init -name app src</pre><h2 id="run"><a href="#run">honk run</a></h2><pre>Usage: honk run [-arch amd64|arm64] [-cpu c] [-cc clang] [-notrace] [-g] [-noopt] [-max-run d] [-cpuprofile f] [dir [args...]]
+
+Run builds the program whose main module is in dir (default: the current
+directory) into a temporary executable, runs it, and exits with its exit
+code. The arguments after dir go to the program: its os.Args() is
+[dir, args...]. Standard input and output are the program&#x27;s.
+
+Flags:
+
+    -arch a     the target architecture: amd64 or arm64 (default: the host&#x27;s)
+    -cpu c      the processor to compile for, as clang&#x27;s -march (x86-64-v3,
+                armv8.2-a, native...; default: the architecture&#x27;s baseline)
+    -cc clang   the clang to use (default: $HONK_CC, else clang on PATH, or the
+                newest clang-NN if clang is older than 15)
+    -notrace    no stack traces in panics (no line tables: a smaller
+                executable, a faster build)
+    -g          debug info: source lines and function names for gdb and lldb
+                (compiled at -O1, so lines and calls stay where they are)
+    -noopt      no optimization (with -g, every variable stays readable)
+    -max-run d  warn on stderr, once per goroutine, about one that runs longer
+                than d without blocking (default 10s, 0: off); the program
+                gets it as HONK_MAX_RUN (nanoseconds), so an executable from
+                honk build can be watched too. Programs that start no
+                goroutine are not watched.
+    -cpuprofile f  profile the program (Linux): every 10 ms of CPU time
+                its stack is sampled; at exit f gets each function&#x27;s flat
+                and cumulative time, most first, and f.folded the folded
+                stacks (flame graphs: flamegraph.pl, speedscope). An
+                executable from honk build profiles itself when
+                HONK_CPUPROFILE names the file.
+
+Exit codes: 0 success; 1 a compile error, or main returned an error
+(&quot;error: &lt;message&gt;&quot; on stderr); 2 a panic (message, position and stack
+trace on stderr).
+
+Another target (run and test; build and check take the same defaults):
+$HONK_OS and $HONK_ARCH replace the host&#x27;s as the default target, and
+$HONK_EXEC names a program that runs the executable instead (an emulator:
+it gets the executable and its arguments, and the program&#x27;s argv[0] in
+$HONK_ARGV0). For example, with a cross clang in $HONK_CC:
+
+    HONK_ARCH=arm64 HONK_EXEC=qemu-aarch64-wrapper honk run tests
+
+Examples:
+
+    honk run                       run the program in the current directory
+    honk run examples/eval         run another one
+    honk run mytool in.txt out.txt pass two arguments to it</pre><h2 id="build"><a href="#build">honk build</a></h2><pre>Usage: honk build [-os o] [-arch amd64|arm64] [-cpu c] [-o file] [-emit-llvm [-func name]] [-cc clang] [-notrace] [-g] [-noopt] [dir]
+
+Build compiles the program whose main module is in dir (default: the current
+directory) to a native executable. It emits LLVM IR and runs clang on it; on
+Windows the target is MinGW (x86_64-w64-windows-gnu), so a clang with the
+MinGW libraries is enough (no Visual Studio).
+
+Build, run and test judge every function&#x27;s ownership again with the Lean
+verifier while code is generated (honkverify: $HONK_VERIFIER, on PATH,
+next to honk or in $HONKROOT; scripts/install-verifier.sh builds it with
+git and clang), and a function it refuses fails the build. Without it the
+build fails: memory safety rests on it. HONK_VERIFY=0 builds without it,
+outside that claim.
+
+Build also judges the LLVM IR it generates before clang (translation
+validation): every index into a buffer must be proven inside it, every
+slice or string header must fit its buffer, every value must be dropped
+at most once and not used after, every borrowed result must point into
+its sources. A refusal is an internal error of the
+compiler (please report it); HONK_VALIDATE=0 turns it off.
+
+Flags:
+
+    -o file     the file to write (default: the directory&#x27;s name, plus .exe
+                on Windows, or .ll with -emit-llvm)
+    -emit-llvm  write the LLVM IR (.ll) instead of an executable
+    -func name  with -emit-llvm: print only the functions named name (or
+                Type.name, mod.Type.name: any suffix after a dot) to stdout
+    -os o       the target operating system: windows, linux, darwin or
+                wasm (a web page or Node: honk.js is written beside
+                the program; default:
+                the host&#x27;s); an executable for another one needs a clang
+                that can link for it, the IR does not
+    -arch a     the target architecture: amd64 or arm64 (default: the host&#x27;s);
+                it picks the _amd64.hk or _arm64.hk files of each module
+    -cpu c      the processor to compile for, as clang&#x27;s -march: x86-64-v2
+                (SSE4.2), x86-64-v3 (AVX2), armv8.2-a, native (this machine)...
+                Without it the executable runs on any processor of the
+                architecture; with it, std/simd&#x27;s vectors and the rest of
+                the code use the newer instructions (and need them)
+    -cc clang   the clang to use (default: $HONK_CC, else clang on PATH, or the
+                newest clang-NN if clang is older than 15)
+    -units 1    compile one module: by default the program is cut into units
+                that clang compiles in parallel and lld links with ThinLTO
+                (needs ld.lld; much faster builds, code across units a
+                little less specialized)
+    -notrace    no stack traces in panics: the executable carries no DWARF
+                line tables (traces read them back when a panic happens;
+                they cost nothing until then, but take space and build
+                time); panics still show message and position
+    -g          debug info (DWARF): gdb and lldb show Honk source lines and
+                function names, and break and step by line; the program is
+                compiled at -O1 instead of -O2, so lines and calls stay put;
+                pretty-printers for gdb come inside on Linux (honk
+                debugscript gdb|lldb prints the scripts for gdb and lldb)
+    -noopt      no optimization at all (-O0): with -g, every variable and
+                parameter stays readable in the debugger
+
+Examples:
+
+    honk build                         build the program in the current directory
+    honk build -o app.exe examples/eval
+    honk build -o . -emit-llvm         just the IR</pre><h2 id="check"><a href="#check">honk check</a></h2><pre>Usage: honk check [-arch amd64|arm64] [-verify | -verify-ir file | -func name] [dir]
+
+Check loads the module in dir (default: the current directory) and the
+modules it imports, and runs the type checker and the ownership checker on
+them, without generating code. dir can be any module: a program&#x27;s main
+module or a library one. Errors go to stderr, one per line, as
+&quot;file:line:column: message&quot; (file relative to the project root), and the
+exit code is 1 if there are any.
+
+Flags:
+
+    -arch a     the target architecture: amd64 or arm64 (default: the host&#x27;s);
+                it picks the _amd64.hk or _arm64.hk files of each module
+    -verify     then judge every function&#x27;s ownership again with the checker
+                written in Lean (honkverify: built by lake build honkverify in
+                the repository&#x27;s proof/, found as $HONK_VERIFIER, on PATH or next to honk);
+                a function it refuses is reported, exit code 1
+    -verify-ir f  write the ownership IR -verify judges to file f (also
+                for a program the ownership checker refused)
+    -func name  print the ownership IR of the functions named name (or
+                Type.name: any suffix after a dot) to stdout</pre><h2 id="test"><a href="#test">honk test</a></h2><pre>Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address|thread] [-cpuprofile file] [-cc clang] [dir... | dir/...]
+       honk test -fuzz FuzzXxx [-fuzztime d] [dir]
+
+Test builds the module in each dir (default: the current directory) with
+its _test.hk files, runs every test in them, and reports each module:
+ok, FAIL, or no test files. dir/... tests every module below dir that has
+_test.hk files.
+
+A test is a function of a _test.hk file in the module itself, so it sees
+the module&#x27;s private names:
+
+    func TestSplit(t mut testing.T) {
+        if len(strings.Split(&quot;a,b&quot;, &quot;,&quot;)) != 2 {
+            t.Error(&quot;want 2 parts&quot;)
+        }
+    }
+
+or func TestX(t mut testing.T) error, failing when it returns an error.
+t.Error, t.Errorf and t.Fail fail the test and let it go on; t.Log and
+t.Logf record lines shown when it fails (or with -v); t.Skip marks it
+skipped. A panic ends the module&#x27;s run (the test that was running is
+named). Tests run in their module&#x27;s directory. Other commands leave
+_test.hk files out, except check.
+
+In the compiler&#x27;s tree, honk test std/net/http tests that standard
+library module itself (its _test.hk files see its private names), built
+with the std/ of that tree.
+
+A benchmark is func BenchmarkXxx(b mut testing.B), its loop run b.N
+times:
+
+    func BenchmarkSplit(b mut testing.B) {
+        b.SetBytes(3)
+        for _ in 0..b.N {
+            let _p = strings.Split(&quot;a,b&quot;, &quot;,&quot;)
+        }
+    }
+
+Benchmarks run only with -bench, after the tests (-run still filters
+those): each starts with b.N = 1 and grows it until a run takes
+-benchtime, then prints b.N, the time per iteration and, after
+b.SetBytes, MB/s. b.ResetTimer, b.StopTimer and b.StartTimer leave setup
+out of the time; b logs and fails as t does.
+
+A fuzz test is func FuzzXxx(f mut testing.F):
+
+    func FuzzParse(f mut testing.F) {
+        f.Add([]u8(&quot;1.5&quot;))
+        f.Fuzz(func(t mut testing.T, data []u8) {
+            let s, ok = string(data)
+            if ok {
+                let _x, _ = strconv.ParseFloat(s, 64)
+            }
+        })
+    }
+
+honk test runs its target on the seeds and on each file of
+testdata/fuzz/FuzzXxx (raw bytes). honk test -fuzz FuzzXxx builds the
+module with AddressSanitizer and libFuzzer&#x27;s coverage and runs the target
+on generated inputs, for -fuzztime (default: until stopped) or until an
+input makes it fail, panic, leak or touch memory it must not: libFuzzer
+then saves the input in testdata/fuzz/FuzzXxx, where honk test finds it
+from then on. Its corpus is kept in $XDG_CACHE_HOME/honk/fuzz (or
+~/.cache/honk/fuzz). Linux only.
+
+Flags:
+
+    -run text      run only the tests whose names contain text
+    -v             report every test, and what passing tests logged
+    -bench text    also run the benchmarks whose names contain text (. for
+                   all), after the tests
+    -benchtime d   how long each benchmark runs (default 1s), or Nx: exactly
+                   N iterations
+    -count n       run each benchmark n times
+    -sanitize m    address or thread: build with AddressSanitizer or ThreadSanitizer (Linux)
+    -cpuprofile f  write a CPU profile of the tests to f, folded stacks to
+                   f.folded (one directory; Linux; see honk help run)
+    -fuzz name     fuzz the fuzz test named name (one directory)
+    -fuzztime d    how long to fuzz (a duration: 30s, 5m; default: until stopped)
+    -cc clang      the clang to use (default: $HONK_CC, else clang on PATH)
+
+Exit codes: 0 every test passed; 1 a test failed or a module did not
+build.</pre><h2 id="fmt"><a href="#fmt">honk fmt</a></h2><pre>Usage: honk fmt [-l] [-w] [path...]
+
+Fmt formats Honk source files: indentation (4 spaces), spacing, at most one
+blank line in a row, aligned struct fields and trailing comments. It keeps
+the line breaks of the source, and never changes what a program means (it
+checks that the formatted file has the same tokens).
+
+A path is a file, or a directory: its .hk files, recursively. Without a
+path, fmt formats standard input to standard output. Without -l or -w, the
+formatted files are printed.
+
+Flags:
+
+    -l   list the files whose formatting differs from fmt&#x27;s
+    -w   write the result back to the files
+
+Examples:
+
+    honk fmt -w .          format every .hk file of the current directory tree
+    honk fmt -l src        list the files that need formatting
+    honk fmt &lt; a.hk        format one file to stdout</pre><h2 id="doc"><a href="#doc">honk doc</a></h2><pre>Usage: honk doc [-all] [-u] [-src] [module] [Name[.Method]]
+
+Doc shows documentation from the source, as go doc: a module&#x27;s doc comment
+(the comments right above its &#x27;module&#x27; line) and its exported
+declarations, or one declaration with its doc comment and, for a type, its
+methods. The module is a standard library module (net/http), a path from
+the project&#x27;s root (util/text), a required module&#x27;s path, or the module in
+the current directory (none given, or &quot;.&quot;). &quot;honk doc std&quot; lists the
+standard library.
+
+A doc comment that starts with &quot;Experimental&quot; marks what it documents (the
+whole module when it is the module&#x27;s doc comment): such an API may still
+change in incompatible ways. honk doc marks them.
+
+Flags:
+
+    -all    every exported declaration with its doc comment
+    -u      unexported declarations, fields and methods too
+    -src    the whole source of the declaration, after its file:line; a
+            bare name that is no function or type shows the methods of
+            that name (honk doc -u -src check olet)
+
+Examples:
+
+    honk doc std
+    honk doc net/http
+    honk doc net/http Client
+    honk doc net/http.Client.Do
+    honk doc -all strings
+    honk doc -u -src check Checker.olet</pre><h2 id="get"><a href="#get">honk get</a></h2><pre>Usage: honk get path[@version]...
+
+Get adds modules from elsewhere to the project, or changes their versions:
+a module is a git repository at path (fetched from https://path, or
+$HONK_GITBASE + path), at a semantic version tag (v1.2.3; none, or
+@latest, takes the highest release tag). It then selects the version of
+every module the requirements reach (each at the highest version anything
+requires, as Go&#x27;s minimal version selection), downloads them into the
+module cache ($HONK_MODCACHE, default ~/.cache/honk/mod), and writes
+honk.mod (the modules named here as requirements, the others marked
+&quot;// indirect&quot;) and honk.sum (each module&#x27;s tree hash).
+
+Programs import a module&#x27;s directories by path: import
+&quot;github.com/user/geo&quot; is its root, &quot;github.com/user/geo/shapes&quot; a
+subdirectory. Building never downloads: run honk get, or honk mod
+download after cloning a project.
+
+To work on a module locally, replace it with a directory in honk.mod
+(Go&#x27;s way): &quot;replace github.com/user/geo =&gt; ../geo&quot; (a relative or
+absolute path to a directory with its own honk.mod). The module stays
+required; it is read from that directory instead of the cache, with no
+honk.sum entry (honk mod verify skips it; honk mod vendor copies it).
+Only the project&#x27;s honk.mod replaces.
+
+Examples:
+
+    honk get github.com/user/geo@v1.2.0
+    honk get github.com/user/geo        the latest release</pre><h2 id="mod"><a href="#mod">honk mod</a></h2><pre>Usage: honk mod download | verify | tidy | vendor
+
+    download   fetch every module honk.mod requires into the module cache,
+               checking the hashes honk.sum has and adding the missing ones
+    verify     check that the cached (or vendored) modules still have
+               honk.sum&#x27;s hashes
+    tidy       keep the requirements the project&#x27;s imports need (its .hk
+               files, tests too): the others leave honk.mod and honk.sum,
+               and indirect ones are marked again
+    vendor     copy every required module into vendor/&lt;path&gt;, listed in
+               vendor/modules.txt: builds then use vendor/ and need no cache
+
+A module is trusted (asm, C functions) only if the project&#x27;s trusted file
+names it (its import path), and only the project&#x27;s honk.mod links C
+libraries.</pre><h2 id="tokens"><a href="#tokens">honk tokens</a></h2><pre>Usage: honk tokens file...
+
+Tokens prints, for each file, one line per token: position, kind, text,
+decoded string value and rune value. For debugging the lexer.</pre><h2 id="ast"><a href="#ast">honk ast</a></h2><pre>Usage: honk ast file...
+
+Ast prints the syntax tree of each file, or the parser&#x27;s error. For
+debugging the parser.</pre><h2 id="ir"><a href="#ir">honk ir</a></h2><pre>Usage: honk ir goos dir...
+
+Ir prints the LLVM IR of each program for the operating system goos
+(windows, linux or darwin) and amd64, or what does not compile. For
+debugging the backend; honk build -emit-llvm writes the IR of one program
+for the host.</pre><h2 id="symbols"><a href="#symbols">honk symbols</a></h2><pre>Usage: honk symbols [-arch amd64|arm64] [dir]
+
+Symbols prints what the checker knows about the module in dir (default: the
+current directory) and the modules it imports, one tab-separated line per
+fact, for editor completion: modules, top-level declarations (exported ones
+only for other modules), struct fields, methods, the module&#x27;s imports, and
+its variables with their types and lines. Type errors do not stop it. See
+check/symbols.hk for the format.</pre><h2 id="lsp"><a href="#lsp">honk lsp</a></h2><pre>Usage: honk lsp
+
+Lsp is a language server (the Language Server Protocol, JSON-RPC over
+stdin and stdout) for editors: it checks the module of a file when the
+file is opened or saved, and reports the checker&#x27;s errors as
+diagnostics. Editors start it themselves (editors/vscode; a Claude Code
+plugin in .claude/).</pre><h2 id="debugscript"><a href="#debugscript">honk debugscript</a></h2><pre>Usage: honk debugscript gdb|lldb
+
+Debugscript prints the script that teaches gdb or lldb Honk&#x27;s values
+(programs built with -g): strings as text, slices and maps with their
+elements, errors as their message, enums as Variant(fields...), and
+interfaces as (Type) value. For gdb it also defines $at(xs, i),
+$get(m, k) and $dyn(v): an element, a map&#x27;s value, an interface&#x27;s value.
+
+gdb finds it inside Linux executables, once their directory is in its
+auto-load safe path (add-auto-load-safe-path dir); elsewhere, source it.
+lldb reads it with command script import, from a file named honk_lldb.py:
+
+    honk debugscript lldb &gt; honk_lldb.py
+    lldb app -o &quot;command script import honk_lldb.py&quot;</pre>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../search.js"></script>
+</body>
+</html>

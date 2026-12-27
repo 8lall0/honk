@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>net/url - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>net/url</h1><pre><code><span class="k">import</span> <span class="s">&quot;net/url&quot;</span></code></pre><p>Package url parses URLs and escapes their parts, a port of Go&#x27;s net/url:</p><pre><code><span class="k">let</span> u, ?err = url.Parse(<span class="s">&quot;http://example.com/a%20b?q=1#top&quot;</span>)
+u.Path            <span class="c">// &quot;/a b&quot;</span>
+u.Query().Get(<span class="s">&quot;q&quot;</span>) <span class="c">// &quot;1&quot;</span></code></pre><p>A URL is [scheme:][//[userinfo@]host][/]path[?query][#fragment]; Parse
+decodes Path and Fragment, String encodes them back. Errors read as
+Go&#x27;s: parse &quot;http://[::1&quot;: missing &#x27;]&#x27; in host. Deviations: User is a
+Userinfo value (Set reports whether the URL has one) instead of a
+pointer; the address check of bracketed hosts is net.ParseIP&#x27;s (a zone
+after % allowed), with a shorter message than Go&#x27;s.</p><div class="decl" id="Values"><pre><code>type Values map[string][]string</code></pre><p>Values maps query keys to their values, in order (Go&#x27;s url.Values).</p><div class="decl" id="Values.Get"><pre><code><span class="k">func</span> (v Values) Get(key string) string</code></pre><p>Get is key&#x27;s first value, or &quot;&quot;.</p></div><div class="decl" id="Values.Set"><pre><code><span class="k">func</span> (v <span class="k">mut</span> Values) Set(key string, value string)</code></pre><p>Set makes value key&#x27;s only value.</p></div><div class="decl" id="Values.Add"><pre><code><span class="k">func</span> (v <span class="k">mut</span> Values) Add(key string, value string)</code></pre><p>Add appends value to key&#x27;s values.</p></div><div class="decl" id="Values.Del"><pre><code><span class="k">func</span> (v <span class="k">mut</span> Values) Del(key string)</code></pre><p>Del removes key.</p></div><div class="decl" id="Values.Has"><pre><code><span class="k">func</span> (v Values) Has(key string) bool</code></pre><p>Has reports whether key is set.</p></div><div class="decl" id="Values.Values"><pre><code><span class="k">func</span> (v Values) Values(key string) []string</code></pre><p>Values is all of key&#x27;s values.</p></div><div class="decl" id="Values.Keys"><pre><code><span class="k">func</span> (v Values) Keys() []string</code></pre><p>Keys is the keys, sorted.</p></div><div class="decl" id="Values.Len"><pre><code><span class="k">func</span> (v Values) Len() i64</code></pre><p>Len is the number of keys.</p></div><div class="decl" id="Values.Encode"><pre><code><span class="k">func</span> (v Values) Encode() string</code></pre><p>Encode is &quot;a=1&amp;b=2&quot; with the keys sorted.</p></div></div><div class="decl" id="User"><pre><code><span class="k">func</span> User(username string) Userinfo</code></pre><p>User is userinfo of username alone.</p></div><div class="decl" id="UserPassword"><pre><code><span class="k">func</span> UserPassword(username string, password string) Userinfo</code></pre><p>UserPassword is userinfo of username and password.</p></div><div class="decl" id="QueryEscape"><pre><code><span class="k">func</span> QueryEscape(s string) string</code></pre><p>QueryEscape escapes s for a query component (&quot;a b&amp;c&quot; → &quot;a+b%26c&quot;).</p></div><div class="decl" id="PathEscape"><pre><code><span class="k">func</span> PathEscape(s string) string</code></pre><p>PathEscape escapes s for one path segment (&quot;a/b c&quot; → &quot;a%2Fb%20c&quot;).</p></div><div class="decl" id="QueryUnescape"><pre><code><span class="k">func</span> QueryUnescape(s string) (string, error)</code></pre><p>QueryUnescape decodes %XX and + (a space).</p></div><div class="decl" id="PathUnescape"><pre><code><span class="k">func</span> PathUnescape(s string) (string, error)</code></pre><p>PathUnescape decodes %XX (+ stays).</p></div><div class="decl" id="Parse"><pre><code><span class="k">func</span> Parse(raw string) (URL, error)</code></pre><p>Parse parses raw, an absolute or relative URL.</p></div><div class="decl" id="ParseRequestURI"><pre><code><span class="k">func</span> ParseRequestURI(raw string) (URL, error)</code></pre><p>ParseRequestURI parses raw as an HTTP request&#x27;s target: an absolute
+URL or an absolute path, with no fragment.</p></div><div class="decl" id="ParseQuery"><pre><code><span class="k">func</span> ParseQuery(query string) (Values, error)</code></pre><p>ParseQuery parses &quot;a=1&amp;b=2&quot; (Go&#x27;s: a pair with &#x27;;&#x27; or a bad escape is
+left out, and the first such error returned).</p></div><div class="decl" id="URL"><pre><code><span class="k">struct</span> URL {
+    Scheme      string
+    Opaque      string   <span class="c">// encoded opaque data (scheme:opaque)</span>
+    User        Userinfo <span class="c">// username and password</span>
+    Host        string   <span class="c">// &quot;host&quot; or &quot;host:port&quot;</span>
+    Path        string   <span class="c">// decoded</span>
+    RawPath     string   <span class="c">// the encoded path, when not the default encoding</span>
+    OmitHost    bool     <span class="c">// the URL had an empty host (&quot;file:///x&quot;)</span>
+    ForceQuery  bool     <span class="c">// the URL ended in &quot;?&quot;</span>
+    RawQuery    string   <span class="c">// encoded, without the &quot;?&quot;</span>
+    Fragment    string   <span class="c">// decoded, without the &quot;#&quot;</span>
+    RawFragment string   <span class="c">// the encoded fragment, when not the default</span>
+}</code></pre><p>URL is a parsed URL (Go&#x27;s url.URL).</p><div class="decl" id="URL.EscapedPath"><pre><code><span class="k">func</span> (u URL) EscapedPath() string</code></pre><p>EscapedPath is the path encoded: RawPath if it encodes Path, else the
+default encoding.</p></div><div class="decl" id="URL.EscapedFragment"><pre><code><span class="k">func</span> (u URL) EscapedFragment() string</code></pre><p>EscapedFragment is the fragment encoded (RawFragment if it encodes it).</p></div><div class="decl" id="URL.String"><pre><code><span class="k">func</span> (u URL) String() string</code></pre><p>String reassembles the URL, encoded.</p></div><div class="decl" id="URL.IsAbs"><pre><code><span class="k">func</span> (u URL) IsAbs() bool</code></pre><p>IsAbs reports whether the URL has a scheme.</p></div><div class="decl" id="URL.Query"><pre><code><span class="k">func</span> (u URL) Query() Values</code></pre><p>Query is RawQuery parsed (malformed pairs left out).</p></div><div class="decl" id="URL.RequestURI"><pre><code><span class="k">func</span> (u URL) RequestURI() string</code></pre><p>RequestURI is what an HTTP request names: path?query (&quot;/&quot; if empty).</p></div><div class="decl" id="URL.Hostname"><pre><code><span class="k">func</span> (u URL) Hostname() string</code></pre><p>Hostname is Host without its port and brackets.</p></div><div class="decl" id="URL.Port"><pre><code><span class="k">func</span> (u URL) Port() string</code></pre><p>Port is Host&#x27;s port, or &quot;&quot;.</p></div><div class="decl" id="URL.ResolveReference"><pre><code><span class="k">func</span> (u URL) ResolveReference(ref URL) URL</code></pre><p>ResolveReference resolves ref against u (RFC 3986 §5.2), as a browser
+follows a link.</p></div></div><div class="decl" id="Userinfo"><pre><code><span class="k">struct</span> Userinfo {
+    Set         bool <span class="c">// whether the URL has userinfo at all</span>
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Userinfo is a URL&#x27;s username and optional password.</p><div class="decl" id="Userinfo.Username"><pre><code><span class="k">func</span> (u Userinfo) Username() string</code></pre></div><div class="decl" id="Userinfo.Password"><pre><code><span class="k">func</span> (u Userinfo) Password() (string, bool)</code></pre><p>Password is the password and whether it was set.</p></div><div class="decl" id="Userinfo.String"><pre><code><span class="k">func</span> (u Userinfo) String() string</code></pre><p>String is the userinfo encoded: &quot;user[:password]&quot;.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Honk on one page - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../">Honk</a><a href="../docs/" aria-current=page>Docs</a><a href="../docs/std/">Library</a><a href="../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html" aria-current=page>Honk on one page</a><ul><li><a href="#if-you-know-go">If you know Go</a></li><li><a href="#if-you-know-rust">If you know Rust</a></li><li><a href="#who-owns-what">Who owns what</a></li><li><a href="#errors-enums-maps">Errors, enums, maps</a></li><li><a href="#at-the-same-time">At the same time</a></li><li><a href="#what-stops-a-program">What stops a program</a></li><li><a href="#commands">Commands</a></li></ul></li><li><a href="spec.html">The language</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>Honk on one page</h1>
+<p>For people who know Go or Rust. Everything here compiles; the details are in
+the <a href="spec.html">spec</a>.</p>
+<p>Honk reads like Go. It has no garbage collector: each value has one owner, and
+is dropped when its owner goes. There are no lifetimes to write.</p>
+<h2 id="if-you-know-go"><a href="#if-you-know-go">If you know Go</a></h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Go</th>
+<th>Honk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>x := 1</code>, <code>var x int</code></td>
+<td><code>let x = 1</code>, <code>let mut x = 1</code> to change it</td>
+</tr>
+<tr>
+<td><code>int</code>, <code>byte</code></td>
+<td><code>i64</code>, <code>u8</code>; no implicit conversions</td>
+</tr>
+<tr>
+<td><code>type T struct {...}</code></td>
+<td><code>struct T {...}</code></td>
+</tr>
+<tr>
+<td><code>x, err := f(); if err != nil { return err }</code></td>
+<td><code>let x, ?err = f()</code></td>
+</tr>
+<tr>
+<td><code>err == nil</code></td>
+<td><code>err == error.No</code>; there is no <code>nil</code></td>
+</tr>
+<tr>
+<td><code>v, ok := m[k]</code>, <code>m[k] = v</code></td>
+<td><code>m.get(k)</code>, <code>m.set(k, v)</code></td>
+</tr>
+<tr>
+<td><code>xs = append(xs, x)</code></td>
+<td><code>append(mut xs, x)</code></td>
+</tr>
+<tr>
+<td><code>ch &lt;- v</code>, <code>v, ok := &lt;-ch</code></td>
+<td><code>send(ch, v)</code>, <code>recv(ch)</code></td>
+</tr>
+<tr>
+<td><code>go f(x)</code></td>
+<td><code>p.Go(f(x))</code>, on a pool made with <code>thread.NewPool(n)</code></td>
+</tr>
+<tr>
+<td><code>defer</code></td>
+<td>not needed for memory: values are dropped by themselves</td>
+</tr>
+<tr>
+<td><code>for i := 0; i &lt; n; i++</code></td>
+<td><code>for i in 0..n</code></td>
+</tr>
+<tr>
+<td>overflow wraps</td>
+<td>overflow panics; <code>wrapAdd</code> and the like wrap</td>
+</tr>
+<tr>
+<td>package variables</td>
+<td>constants only</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="if-you-know-rust"><a href="#if-you-know-rust">If you know Rust</a></h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Rust</th>
+<th>Honk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>f(&amp;x)</code></td>
+<td><code>f(x)</code>: a parameter borrows unless it says otherwise</td>
+</tr>
+<tr>
+<td><code>f(&amp;mut x)</code>, <code>x: &amp;mut T</code></td>
+<td><code>f(mut x)</code>, <code>x mut T</code></td>
+</tr>
+<tr>
+<td><code>f(x)</code>, <code>x: T</code></td>
+<td><code>f(x)</code>, <code>x own T</code></td>
+</tr>
+<tr>
+<td><code>Option&lt;T&gt;</code></td>
+<td>a second <code>bool</code> result, or a generic enum</td>
+</tr>
+<tr>
+<td><code>Result&lt;T, E&gt;</code>, <code>?</code></td>
+<td><code>(T, error)</code>, <code>let v, ?err = f()</code></td>
+</tr>
+<tr>
+<td><code>Box&lt;T&gt;</code>, <code>Arc&lt;T&gt;</code></td>
+<td><code>*T</code>, <code>rc T</code></td>
+</tr>
+<tr>
+<td><code>fn first&lt;'a&gt;(xs: &amp;'a [T]) -&gt; &amp;'a T</code></td>
+<td><code>func first(xs []T) &amp;T</code></td>
+</tr>
+<tr>
+<td><code>thread::scope</code>, <code>rayon::join</code></td>
+<td><code>p.All(f(x), g(y))</code></td>
+</tr>
+<tr>
+<td><code>match</code> as an expression</td>
+<td><code>match</code> is a statement</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="who-owns-what"><a href="#who-owns-what">Who owns what</a></h2>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&quot;fmt&quot;</span>
+
+<span class="k">struct</span> Cart {
+    items []string
+}
+
+<span class="c">// reads c: the caller keeps it</span>
+<span class="k">func</span> count(c Cart) i64 {
+    <span class="k">return</span> len(c.items)
+}
+
+<span class="c">// changes c: the caller writes mut too</span>
+<span class="k">func</span> add(c <span class="k">mut</span> Cart, item <span class="k">own</span> string) {
+    append(<span class="k">mut</span> c.items, item)
+}
+
+<span class="c">// takes c: the caller cannot use it afterwards</span>
+<span class="k">func</span> checkout(c <span class="k">own</span> Cart) []string {
+    <span class="k">return</span> c.items
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> c = Cart{}
+    add(<span class="k">mut</span> c, <span class="s">&quot;lamp&quot;</span>)
+    fmt.Println(count(c))
+    <span class="k">let</span> bought = checkout(c)
+    fmt.Println(bought) <span class="c">// using c here does not compile</span>
+}
+</code></pre>
+<p>To keep a value and give one away, <code>clone(x)</code> it. A borrow lives in a local
+variable and cannot be sent to another goroutine. While it is in use, what it
+points into cannot change.</p>
+<h2 id="errors-enums-maps"><a href="#errors-enums-maps">Errors, enums, maps</a></h2>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&quot;fmt&quot;</span>
+<span class="k">import</span> <span class="s">&quot;strconv&quot;</span>
+
+<span class="k">enum</span> Shape {
+    Circle(f64)
+    Rect(f64, f64)
+}
+
+<span class="k">func</span> area(s Shape) f64 {
+    <span class="k">match</span> s {
+        Circle(r) {
+            <span class="k">return</span> <span class="n">3.14</span> * r * r
+        }
+        Rect(w, h) {
+            <span class="k">return</span> w * h
+        }
+    }
+}
+
+<span class="k">func</span> double(s string) (i64, error) {
+    <span class="k">let</span> n, ?err = strconv.Atoi(s) <span class="c">// returns early with the error</span>
+    <span class="k">return</span> n * <span class="n">2</span>, error.No
+}
+
+<span class="k">func</span> main() {
+    fmt.Println(area(Shape.Rect(<span class="n">2.0</span>, <span class="n">3.0</span>)))
+    <span class="k">let</span> n, err = double(<span class="s">&quot;21&quot;</span>)
+    <span class="k">if</span> err != error.No {
+        fmt.Println(err)
+    }
+    <span class="k">let</span> <span class="k">mut</span> stock map[string]i64
+    stock.set(<span class="s">&quot;lamp&quot;</span>, n)
+    <span class="k">let</span> left, ok = stock.get(<span class="s">&quot;lamp&quot;</span>)
+    fmt.Println(left, ok)
+}
+</code></pre>
+<h2 id="at-the-same-time"><a href="#at-the-same-time">At the same time</a></h2>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&quot;fmt&quot;</span>
+<span class="k">import</span> <span class="s">&quot;thread&quot;</span>
+
+<span class="k">func</span> fill(xs <span class="k">mut</span> []i64, v i64) {
+    <span class="k">for</span> i <span class="k">in</span> <span class="n">0..len</span>(xs) {
+        xs[i] = v
+    }
+}
+
+<span class="k">func</span> sum(xs []i64) i64 {
+    <span class="k">let</span> <span class="k">mut</span> s = <span class="n">0</span>
+    <span class="k">for</span> x <span class="k">in</span> xs {
+        s += x
+    }
+    <span class="k">return</span> s
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> p = thread.NewPool(<span class="n">4</span>)
+    <span class="k">let</span> <span class="k">mut</span> xs = make([]i64, <span class="n">10</span>)
+    <span class="c">// at once, and waited for: the calls may borrow. One changes a value,</span>
+    <span class="c">// or many read it</span>
+    p.All(fill(<span class="k">mut</span> xs[:<span class="n">5</span>], <span class="n">1</span>), fill(<span class="k">mut</span> xs[<span class="n">5</span>:], <span class="n">2</span>))
+    <span class="k">let</span> a, b = p.All(sum(xs), len2(xs))
+    fmt.Println(a, b)
+    <span class="c">// a goroutine goes on by itself: it takes what it uses</span>
+    <span class="k">let</span> done = make(chan i64, <span class="n">1</span>)
+    p.Go(work(xs, done))
+    <span class="k">let</span> total, _ = recv(done)
+    fmt.Println(total)
+}
+
+<span class="k">func</span> len2(xs []i64) i64 {
+    <span class="k">return</span> len(xs)
+}
+
+<span class="k">func</span> work(xs <span class="k">own</span> []i64, done chan i64) {
+    send(done, sum(xs))
+}
+</code></pre>
+<p>The compiler refuses data races. It does not refuse race conditions or
+deadlocks: a wrong order of correct steps is still yours to find.</p>
+<h2 id="what-stops-a-program"><a href="#what-stops-a-program">What stops a program</a></h2>
+<p>Out of range, integer overflow, division by zero and a failed <code>rc</code> update
+panic, with the place. When main returns, goroutines are stopped and what they
+own is dropped.</p>
+<h2 id="commands"><a href="#commands">Commands</a></h2>
+<p><code>honk run dir</code>, <code>honk build -o app dir</code>, <code>honk check dir</code>, <code>honk test dir</code>,
+<code>honk fmt -w dir</code>, <code>honk doc strings.Split</code>, <code>honk help</code>.</p>
+
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../search.js"></script>
+</body>
+</html>

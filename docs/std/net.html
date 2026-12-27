@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>net - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>net</h1><pre><code><span class="k">import</span> <span class="s">&quot;net&quot;</span></code></pre><p>Package net is TCP and UDP networking, a subset of Go&#x27;s net:</p><pre><code><span class="k">let</span> pool = thread.NewPool(routine.NumCPU())
+<span class="k">let</span> <span class="k">mut</span> l, ?err = net.Listen(<span class="s">&quot;tcp&quot;</span>, <span class="s">&quot;127.0.0.1:8080&quot;</span>)
+<span class="k">for</span> {
+    <span class="k">let</span> c, ?err = l.Accept()
+    pool.Go(serve(<span class="k">own</span> c))        <span class="c">// a Conn is an io.Reader and io.Writer</span>
+}</code></pre><pre><code><span class="k">let</span> <span class="k">mut</span> c, ?err = net.Dial(<span class="s">&quot;tcp&quot;</span>, <span class="s">&quot;example.com:80&quot;</span>)
+<span class="k">let</span> _, ?err = c.Write([]u8(<span class="s">&quot;HEAD / HTTP/1.0\r\n\r\n&quot;</span>))</code></pre><p>Addresses are host:port strings (SplitHostPort, JoinHostPort); a host is
+a name, an IPv4 or an IPv6 address (&quot;[::1]:80&quot;), a port a number or a
+service name (http, https, ssh...). Errors read as Go&#x27;s: &quot;dial tcp
+127.0.0.1:1: connect: connection refused&quot;. Listen(&quot;tcp&quot;, &quot;:8080&quot;)
+listens on IPv6 and IPv4 at once, as Go does. On Linux a goroutine
+blocked in Accept, Read or Write waits in the poller (epoll) and leaves
+its thread to others; elsewhere it holds its thread (another one serves
+the pool meanwhile), as a file read does. Deadlines (SetDeadline, DialTimeout)
+fail with os.ErrDeadlineExceeded (&quot;i/o timeout&quot;); a Write waits for
+room before each chunk the system takes, so one large write can pass
+its deadline; unlike Go, a deadline already passed still lets a Read
+take data that has arrived (deadline now: read without waiting). UDP: DialUDP (connected) and ListenUDP (ReadFrom,
+WriteTo). Unix sockets: Listen and Dial with &quot;unix&quot; (not on Windows).
+Deviation from Go: addresses are strings (no net.Addr).</p><div class="decl" id="ErrClosed"><pre><code><span class="k">let</span> ErrClosed = error(<span class="s">&quot;use of closed network connection&quot;</span>)</code></pre><p>ErrClosed is the error of a use of a closed Conn or Listener.</p></div><div class="decl" id="IP"><pre><code>type IP []u8 <span class="c">// 16 bytes (IPv4 mapped into IPv6), or none</span></code></pre><p>IP is an IPv4 or IPv6 address (Go&#x27;s net.IP); IPv4 is held as an
+IPv4-mapped IPv6 address, as Go&#x27;s ParseIP returns it. The zero IP is
+no address.</p><div class="decl" id="IP.String"><pre><code><span class="k">func</span> (ip IP) String() string</code></pre><p>String is ip as Go writes it: dotted for IPv4, RFC 5952 for IPv6
+(&quot;2001:db8::1&quot;), &quot;&lt;nil&gt;&quot; for the zero IP.</p></div><div class="decl" id="IP.Equal"><pre><code><span class="k">func</span> (ip IP) Equal(x IP) bool</code></pre><p>Equal reports whether ip and x are the same address.</p></div><div class="decl" id="IP.IsLoopback"><pre><code><span class="k">func</span> (ip IP) IsLoopback() bool</code></pre><p>IsLoopback reports whether ip is 127.x.x.x or ::1.</p></div><div class="decl" id="IP.IsUnspecified"><pre><code><span class="k">func</span> (ip IP) IsUnspecified() bool</code></pre><p>IsUnspecified reports whether ip is 0.0.0.0 or ::.</p></div></div><div class="decl" id="ParseIP"><pre><code><span class="k">func</span> ParseIP(s string) (IP, bool)</code></pre><p>ParseIP parses an IPv4 (&quot;192.0.2.1&quot;) or IPv6 (&quot;2001:db8::68&quot;,
+&quot;::ffff:192.0.2.1&quot;) address; false if s is neither.</p></div><div class="decl" id="IPv4"><pre><code><span class="k">func</span> IPv4(a u8, b u8, c u8, d u8) IP</code></pre><p>IPv4 is the address a.b.c.d.</p></div><div class="decl" id="SplitHostPort"><pre><code><span class="k">func</span> SplitHostPort(hostport string) (string, string, error)</code></pre><p>SplitHostPort splits &quot;host:port&quot;, &quot;[host]:port&quot; or &quot;[host%zone]:port&quot;
+into host and port (Go&#x27;s, with its errors).</p></div><div class="decl" id="JoinHostPort"><pre><code><span class="k">func</span> JoinHostPort(host string, port string) string</code></pre><p>JoinHostPort is &quot;host:port&quot;, or &quot;[host]:port&quot; if host has a colon.</p></div><div class="decl" id="LookupPort"><pre><code><span class="k">func</span> LookupPort(network string, service string) (i64, error)</code></pre><p>LookupPort is the port number of service on network (a number, or one
+of Go&#x27;s built-in TCP service names).</p></div><div class="decl" id="LookupHost"><pre><code><span class="k">func</span> LookupHost(host string) ([]string, error)</code></pre><p>LookupHost is the addresses of host: itself if it is an address, else
+what the system resolver says.</p></div><div class="decl" id="Listen"><pre><code><span class="k">func</span> Listen(network string, address string) (Listener, error)</code></pre><p>Listen listens on network (&quot;tcp&quot;, &quot;tcp4&quot;, &quot;tcp6&quot;) at address
+(&quot;host:port&quot;; an empty host or port 0: every address, any free port).</p></div><div class="decl" id="Dial"><pre><code><span class="k">func</span> Dial(network string, address string) (Conn, error)</code></pre><p>Dial connects to address on network (&quot;tcp&quot;, &quot;tcp4&quot;, &quot;tcp6&quot;), trying
+each of the host&#x27;s addresses in turn; an empty host is this machine.</p></div><div class="decl" id="DialTimeout"><pre><code><span class="k">func</span> DialTimeout(network string, address string, timeout time.Duration) (Conn, error)</code></pre><p>DialTimeout is Dial giving up after timeout (0: never),
+with os.ErrDeadlineExceeded. Resolving the name is not counted.</p></div><div class="decl" id="DialUDP"><pre><code><span class="k">func</span> DialUDP(network string, address string) (UDPConn, error)</code></pre><p>DialUDP opens a UDP socket to address on network (&quot;udp&quot;, &quot;udp4&quot;,
+&quot;udp6&quot;), the first of the host&#x27;s addresses that suits.</p></div><div class="decl" id="ListenUDP"><pre><code><span class="k">func</span> ListenUDP(network string, address string) (UDPConn, error)</code></pre><p>ListenUDP opens a UDP socket bound to address on network (&quot;udp&quot;,
+&quot;udp4&quot;, &quot;udp6&quot;; an empty host: every address, IPv6 and IPv4 for &quot;udp&quot;;
+port 0: any free port).</p></div><div class="decl" id="Listener"><pre><code><span class="k">struct</span> Listener {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Listener is a TCP listener (Go&#x27;s net.Listener). Dropping it closes it.</p><div class="decl" id="Listener.Accept"><pre><code><span class="k">func</span> (l <span class="k">mut</span> Listener) Accept() (Conn, error)</code></pre><p>Accept waits for the next connection.</p></div><div class="decl" id="Listener.SetDeadline"><pre><code><span class="k">func</span> (l <span class="k">mut</span> Listener) SetDeadline(t time.Time) error</code></pre><p>SetDeadline makes Accept fail with os.ErrDeadlineExceeded once t has
+passed (the zero Time: never).</p></div><div class="decl" id="Listener.Addr"><pre><code><span class="k">func</span> (l Listener) Addr() string</code></pre><p>Addr is the address l listens on (&quot;127.0.0.1:8080&quot;, &quot;[::]:41234&quot;).</p></div><div class="decl" id="Listener.Close"><pre><code><span class="k">func</span> (l <span class="k">mut</span> Listener) Close() error</code></pre><p>Close stops listening.</p></div></div><div class="decl" id="Conn"><pre><code><span class="k">struct</span> Conn {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Conn is a TCP connection (Go&#x27;s net.Conn): an io.Reader and io.Writer.
+Dropping it closes it.</p><div class="decl" id="Conn.Read"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Conn) Read(buf <span class="k">mut</span> []u8) (i64, error)</code></pre><p>Read reads what has arrived, up to len(buf) bytes, waiting for some;
+io.EOF once the other side has closed its end.</p></div><div class="decl" id="Conn.Write"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Conn) Write(data []u8) (i64, error)</code></pre><p>Write sends all of data (or fails, with the count sent).</p></div><div class="decl" id="Conn.Close"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Conn) Close() error</code></pre><p>Close closes the connection.</p></div><div class="decl" id="Conn.CloseWrite"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Conn) CloseWrite() error</code></pre><p>CloseWrite shuts down the sending side: the other end reads io.EOF,
+and this one can still read.</p></div><div class="decl" id="Conn.SetDeadline"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Conn) SetDeadline(t time.Time) error</code></pre><p>SetDeadline sets both the read and the write deadline: past t, Read
+and Write fail with os.ErrDeadlineExceeded (the zero Time: never). A
+deadline is an instant, not a timeout: set it again for each exchange.</p></div><div class="decl" id="Conn.SetReadDeadline"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Conn) SetReadDeadline(t time.Time) error</code></pre><p>SetReadDeadline is SetDeadline for Read only.</p></div><div class="decl" id="Conn.SetWriteDeadline"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Conn) SetWriteDeadline(t time.Time) error</code></pre><p>SetWriteDeadline is SetDeadline for Write only.</p></div><div class="decl" id="Conn.LocalAddr"><pre><code><span class="k">func</span> (c Conn) LocalAddr() string</code></pre><p>LocalAddr is this end&#x27;s address, &quot;ip:port&quot;.</p></div><div class="decl" id="Conn.RemoteAddr"><pre><code><span class="k">func</span> (c Conn) RemoteAddr() string</code></pre><p>RemoteAddr is the other end&#x27;s address, &quot;ip:port&quot;.</p></div></div><div class="decl" id="UDPConn"><pre><code><span class="k">struct</span> UDPConn {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>UDPConn is a UDP socket (Go&#x27;s net.UDPConn): connected by DialUDP (each
+Write sends one datagram to the remote address, each Read receives
+one, truncated to len(buf)), or bound by ListenUDP (ReadFrom and
+WriteTo, with &quot;ip:port&quot; addresses). Dropping it closes it.</p><div class="decl" id="UDPConn.ReadFrom"><pre><code><span class="k">func</span> (c <span class="k">mut</span> UDPConn) ReadFrom(buf <span class="k">mut</span> []u8) (i64, string, error)</code></pre><p>ReadFrom receives a datagram into buf: its length and its sender&#x27;s
+&quot;ip:port&quot;.</p></div><div class="decl" id="UDPConn.WriteTo"><pre><code><span class="k">func</span> (c <span class="k">mut</span> UDPConn) WriteTo(data []u8, addr string) (i64, error)</code></pre><p>WriteTo sends data as one datagram to addr (&quot;ip:port&quot;).</p></div><div class="decl" id="UDPConn.Read"><pre><code><span class="k">func</span> (c <span class="k">mut</span> UDPConn) Read(buf <span class="k">mut</span> []u8) (i64, error)</code></pre><p>Read receives a datagram into buf (its length; 0 for an empty one).</p></div><div class="decl" id="UDPConn.Write"><pre><code><span class="k">func</span> (c <span class="k">mut</span> UDPConn) Write(data []u8) (i64, error)</code></pre><p>Write sends data as one datagram.</p></div><div class="decl" id="UDPConn.Close"><pre><code><span class="k">func</span> (c <span class="k">mut</span> UDPConn) Close() error</code></pre></div><div class="decl" id="UDPConn.SetDeadline"><pre><code><span class="k">func</span> (c <span class="k">mut</span> UDPConn) SetDeadline(t time.Time) error</code></pre></div><div class="decl" id="UDPConn.SetReadDeadline"><pre><code><span class="k">func</span> (c <span class="k">mut</span> UDPConn) SetReadDeadline(t time.Time) error</code></pre></div><div class="decl" id="UDPConn.SetWriteDeadline"><pre><code><span class="k">func</span> (c <span class="k">mut</span> UDPConn) SetWriteDeadline(t time.Time) error</code></pre></div><div class="decl" id="UDPConn.LocalAddr"><pre><code><span class="k">func</span> (c UDPConn) LocalAddr() string</code></pre></div><div class="decl" id="UDPConn.RemoteAddr"><pre><code><span class="k">func</span> (c UDPConn) RemoteAddr() string</code></pre></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

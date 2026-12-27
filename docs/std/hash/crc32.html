@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hash/crc32 - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>hash/crc32</h1><pre><code><span class="k">import</span> <span class="s">&quot;hash/crc32&quot;</span></code></pre><p>Package crc32 is the 32-bit cyclic redundancy check, Go&#x27;s hash/crc32:
+IEEE (zip, gzip, PNG, Ethernet), Castagnoli (iSCSI, ext4) and Koopman,
+each a reversed polynomial with its table.</p><pre><code><span class="k">let</span> sum = crc32.ChecksumIEEE(data)
+<span class="k">let</span> c = crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli))</code></pre><div class="decl" id="Size"><pre><code><span class="k">let</span> Size = <span class="n">4</span></code></pre></div><div class="decl" id="IEEE"><pre><code><span class="k">let</span> IEEE u32 = <span class="n">0xedb88320</span></code></pre></div><div class="decl" id="Castagnoli"><pre><code><span class="k">let</span> Castagnoli u32 = <span class="n">0x82f63b78</span></code></pre></div><div class="decl" id="Koopman"><pre><code><span class="k">let</span> Koopman u32 = <span class="n">0xeb31d82e</span></code></pre></div><div class="decl" id="IEEETable"><pre><code><span class="k">let</span> IEEETable = Table{ t: ieeeT }</code></pre><p>IEEETable is the table of IEEE.</p></div><div class="decl" id="MakeTable"><pre><code><span class="k">func</span> MakeTable(poly u32) Table</code></pre><p>MakeTable is the table of poly (a reversed polynomial).</p></div><div class="decl" id="Update"><pre><code><span class="k">func</span> Update(crc u32, tab Table, p []u8) u32</code></pre><p>Update is the CRC crc continued over p.</p></div><div class="decl" id="Checksum"><pre><code><span class="k">func</span> Checksum(data []u8, tab Table) u32</code></pre><p>Checksum is the CRC of data with tab&#x27;s polynomial.</p></div><div class="decl" id="ChecksumIEEE"><pre><code><span class="k">func</span> ChecksumIEEE(data []u8) u32</code></pre><p>ChecksumIEEE is the IEEE CRC of data.</p></div><div class="decl" id="New"><pre><code><span class="k">func</span> New(tab Table) Digest</code></pre><p>New is a running CRC-32 of tab&#x27;s polynomial.</p></div><div class="decl" id="NewIEEE"><pre><code><span class="k">func</span> NewIEEE() Digest</code></pre><p>NewIEEE is a running IEEE CRC-32.</p></div><div class="decl" id="Table"><pre><code><span class="k">struct</span> Table {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>A Table makes the CRC of one polynomial a byte at a time.</p></div><div class="decl" id="Digest"><pre><code><span class="k">struct</span> Digest {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Digest is a running CRC-32 (a hash.Hash32).</p><div class="decl" id="Digest.Write"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Digest) Write(p []u8) (i64, error)</code></pre></div><div class="decl" id="Digest.Sum"><pre><code><span class="k">func</span> (d Digest) Sum(b []u8) []u8</code></pre><p>Sum appends the CRC to b, big-endian (Go&#x27;s).</p></div><div class="decl" id="Digest.Sum32"><pre><code><span class="k">func</span> (d Digest) Sum32() u32</code></pre></div><div class="decl" id="Digest.Reset"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Digest) Reset()</code></pre></div><div class="decl" id="Digest.Size"><pre><code><span class="k">func</span> (d Digest) Size() i64</code></pre></div><div class="decl" id="Digest.BlockSize"><pre><code><span class="k">func</span> (d Digest) BlockSize() i64</code></pre></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

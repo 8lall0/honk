@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>os/signal - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>os/signal</h1><pre><code><span class="k">import</span> <span class="s">&quot;os/signal&quot;</span></code></pre><p>Package signal delivers signals to the program, like Go&#x27;s os/signal:
+Notify sends each arriving signal of a set on a channel (a full channel
+drops it), instead of the signal&#x27;s default action (ending the program).</p><pre><code><span class="k">let</span> c = make(chan os.Signal, <span class="n">1</span>)
+<span class="k">let</span> relay = signal.Notify(c, os.Interrupt, signal.SIGTERM)
+<span class="k">let</span> s, _ = recv(c)           <span class="c">// wait for Ctrl+C or a kill</span>
+relay.Stop()</code></pre><p>or, for a graceful shutdown, a context canceled by the first signal:</p><pre><code><span class="k">let</span> ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, signal.SIGTERM)</code></pre><p>Deviation from Go: channels cannot be compared in Honk, so Notify
+returns a Relay whose Stop ends the delivery (Go&#x27;s signal.Stop(c)).
+When no Relay wants a signal any more, its default action is back.
+Each Relay is a thread waiting for its signals. On Windows the
+console&#x27;s Ctrl+C and Ctrl+Break are os.Interrupt and closing the
+console, logoff and shutdown SIGTERM; nothing else arrives.</p><div class="decl" id="SIGHUP"><pre><code><span class="k">let</span> SIGHUP os.Signal = <span class="n">1</span></code></pre></div><div class="decl" id="SIGINT"><pre><code><span class="k">let</span> SIGINT os.Signal = <span class="n">2</span></code></pre></div><div class="decl" id="SIGQUIT"><pre><code><span class="k">let</span> SIGQUIT os.Signal = <span class="n">3</span></code></pre></div><div class="decl" id="SIGKILL"><pre><code><span class="k">let</span> SIGKILL os.Signal = <span class="n">9</span></code></pre></div><div class="decl" id="SIGPIPE"><pre><code><span class="k">let</span> SIGPIPE os.Signal = <span class="n">13</span></code></pre></div><div class="decl" id="SIGALRM"><pre><code><span class="k">let</span> SIGALRM os.Signal = <span class="n">14</span></code></pre></div><div class="decl" id="SIGTERM"><pre><code><span class="k">let</span> SIGTERM os.Signal = <span class="n">15</span></code></pre></div><div class="decl" id="Notify"><pre><code><span class="k">func</span> Notify(c chan os.Signal, sigs ...os.Signal) Relay</code></pre><p>Notify sends each arriving signal of sigs (all the catchable ones above
+if none) on c, never waiting: give c room (a buffer of 1 at least).</p></div><div class="decl" id="NotifyContext"><pre><code><span class="k">func</span> NotifyContext(parent context.Context, sigs ...os.Signal) (context.Context, <span class="k">func</span>())</code></pre><p>NotifyContext is a child of parent canceled by the first of sigs to
+arrive (or by stop, or by parent); stop also ends the delivery, giving
+the signals their default action back (a second Ctrl+C ends the
+program, as in Go).</p></div><div class="decl" id="Ignore"><pre><code><span class="k">func</span> Ignore(sigs ...os.Signal)</code></pre><p>Ignore makes the signals do nothing at all (not even end the program).</p></div><div class="decl" id="Reset"><pre><code><span class="k">func</span> Reset(sigs ...os.Signal)</code></pre><p>Reset gives the signals their default action back, whatever Relays
+want them.</p></div><div class="decl" id="Relay"><pre><code><span class="k">struct</span> Relay {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>A Relay delivers signals to one channel until Stop.</p><div class="decl" id="Relay.Stop"><pre><code><span class="k">func</span> (r Relay) Stop()</code></pre><p>Stop ends the delivery to the channel (its signals get their default
+action back once no Relay wants them). Stopping twice does nothing.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sync - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>sync</h1><pre><code><span class="k">import</span> <span class="s">&quot;sync&quot;</span></code></pre><p>Package sync shares values between goroutines. A Mutex owns a value and
+lends it to one goroutine at a time; Map is a map behind a Mutex;
+WaitGroup waits for goroutines to finish. They are handles: copying one
+(or passing it to a goroutine) shares the same state, which is dropped
+with the last copy.</p><p>A Mutex is a channel with room for its one value: Lock receives the value
+(waiting while another goroutine has it), lends it, and sends it back.</p><div class="decl" id="NewMutex"><pre><code><span class="k">func</span> NewMutex[T any](v <span class="k">own</span> T) Mutex[T]</code></pre><p>NewMutex makes a Mutex holding v.</p></div><div class="decl" id="NewMap"><pre><code><span class="k">func</span> NewMap[K comparable, V clonable]() Map[K, V]</code></pre><p>NewMap makes an empty Map.</p></div><div class="decl" id="NewWaitGroup"><pre><code><span class="k">func</span> NewWaitGroup() WaitGroup</code></pre><p>NewWaitGroup makes a WaitGroup with a count of zero.</p></div><div class="decl" id="Mutex"><pre><code><span class="k">struct</span> Mutex[T any] {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Mutex holds a T shared by goroutines; Lock lends it to one at a time.</p><div class="decl" id="Mutex.Lock"><pre><code><span class="k">func</span> (m Mutex[T]) Lock(f <span class="k">func</span>(<span class="k">mut</span> T))</code></pre><p>Lock runs f with the value, while no other goroutine can use it. The
+value cannot escape f: f borrows it.</p></div></div><div class="decl" id="Map"><pre><code><span class="k">struct</span> Map[K comparable, V clonable] {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Map is a map shared by goroutines; every method locks it.</p><div class="decl" id="Map.Set"><pre><code><span class="k">func</span> (s Map[K, V]) Set(k <span class="k">own</span> K, v <span class="k">own</span> V)</code></pre><p>Set sets the value of k.</p></div><div class="decl" id="Map.Get"><pre><code><span class="k">func</span> (s Map[K, V]) Get(k K) (V, bool)</code></pre><p>Get returns a copy of the value of k, and whether it is there.</p></div><div class="decl" id="Map.Has"><pre><code><span class="k">func</span> (s Map[K, V]) Has(k K) bool</code></pre><p>Has reports whether k is in the map.</p></div><div class="decl" id="Map.Delete"><pre><code><span class="k">func</span> (s Map[K, V]) Delete(k K)</code></pre><p>Delete removes k.</p></div><div class="decl" id="Map.Len"><pre><code><span class="k">func</span> (s Map[K, V]) Len() i64</code></pre><p>Len is the number of entries.</p></div><div class="decl" id="Map.Keys"><pre><code><span class="k">func</span> (s Map[K, V]) Keys() []K</code></pre><p>Keys returns the keys, in insertion order.</p></div><div class="decl" id="Map.Update"><pre><code><span class="k">func</span> (s Map[K, V]) Update(k <span class="k">own</span> K, f <span class="k">func</span>(<span class="k">mut</span> V))</code></pre><p>Update runs f on the value of k (the zero value if k is missing), as one
+step that no other goroutine can interleave with.</p></div></div><div class="decl" id="WaitGroup"><pre><code><span class="k">struct</span> WaitGroup {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>WaitGroup waits for a number of goroutines: Add counts them, each calls
+Done, and Wait returns once the count is back to zero.</p><div class="decl" id="WaitGroup.Add"><pre><code><span class="k">func</span> (w WaitGroup) Add(n i64)</code></pre><p>Add adds n to the count.</p></div><div class="decl" id="WaitGroup.Done"><pre><code><span class="k">func</span> (w WaitGroup) Done()</code></pre><p>Done subtracts one from the count.</p></div><div class="decl" id="WaitGroup.Wait"><pre><code><span class="k">func</span> (w WaitGroup) Wait()</code></pre><p>Wait waits until the count is zero.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

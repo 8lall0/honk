@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>context - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>context</h1><pre><code><span class="k">import</span> <span class="s">&quot;context&quot;</span></code></pre><p>Package context carries cancellation across goroutines, like Go&#x27;s
+context (without values): a Context is done when its cancel function
+is called, when its deadline passes, or when its parent is done; then
+its Done channel is closed and Err says why. A Context is a handle:
+copying it (or passing it to a goroutine) shares the same state.</p><p>Each cancelable context keeps its state in a one-slot channel (taken to
+read or change it, then put back) and the done channels of its children,
+which it closes when it is canceled; a child canceled first removes
+itself from its parent.</p><div class="decl" id="Canceled"><pre><code><span class="k">let</span> Canceled = error(<span class="s">&quot;context canceled&quot;</span>)</code></pre><p>Canceled is the error of a context whose cancel function was called.</p></div><div class="decl" id="DeadlineExceeded"><pre><code><span class="k">let</span> DeadlineExceeded = error(<span class="s">&quot;context deadline exceeded&quot;</span>)</code></pre><p>DeadlineExceeded is the error of a context whose deadline passed.</p></div><div class="decl" id="Background"><pre><code><span class="k">func</span> Background() Context</code></pre><p>Background returns the context that is never done: the root of others.</p></div><div class="decl" id="WithCancel"><pre><code><span class="k">func</span> WithCancel(parent Context) (Context, <span class="k">func</span>())</code></pre><p>WithCancel returns a child of parent and the function that cancels it
+(and its children). Calling it more than once does nothing more.</p></div><div class="decl" id="WithTimeout"><pre><code><span class="k">func</span> WithTimeout(parent Context, d time.Duration) (Context, <span class="k">func</span>())</code></pre><p>WithTimeout returns a child of parent that is done after d (or sooner,
+with its parent or its cancel function).</p></div><div class="decl" id="WithDeadline"><pre><code><span class="k">func</span> WithDeadline(parent Context, t time.Time) (Context, <span class="k">func</span>())</code></pre><p>WithDeadline returns a child of parent that is done at t (or sooner,
+with its parent or its cancel function).</p></div><div class="decl" id="Context"><pre><code><span class="k">struct</span> Context {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Context is a cancelable context, or Background (never done).</p><div class="decl" id="Context.Done"><pre><code><span class="k">func</span> (ctx Context) Done() chan bool</code></pre><p>Done returns a channel closed when ctx is done. Background&#x27;s never is.</p></div><div class="decl" id="Context.Err"><pre><code><span class="k">func</span> (ctx Context) Err() error</code></pre><p>Err returns error.No while ctx is not done, then Canceled or
+DeadlineExceeded.</p></div><div class="decl" id="Context.Deadline"><pre><code><span class="k">func</span> (ctx Context) Deadline() (time.Time, bool)</code></pre><p>Deadline returns when ctx will be done by itself, if it has a deadline.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

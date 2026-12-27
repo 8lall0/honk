@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>strconv - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>strconv</h1><pre><code><span class="k">import</span> <span class="s">&quot;strconv&quot;</span></code></pre><p>Package strconv converts between strings and numbers, like Go&#x27;s strconv.
+Error messages match Go&#x27;s: strconv.Atoi: parsing &quot;x&quot;: invalid syntax.</p><div class="decl" id="ErrSyntax"><pre><code><span class="k">let</span> ErrSyntax = error(<span class="s">&quot;invalid syntax&quot;</span>)</code></pre><p>The parse errors carry one of these: errors.Is(err, strconv.ErrSyntax).</p></div><div class="decl" id="ErrRange"><pre><code><span class="k">let</span> ErrRange = error(<span class="s">&quot;value out of range&quot;</span>)</code></pre></div><div class="decl" id="Itoa"><pre><code><span class="k">func</span> Itoa(i i64) string</code></pre><p>Itoa formats an i64 in base 10.</p></div><div class="decl" id="Atoi"><pre><code><span class="k">func</span> Atoi(s string) (i64, error)</code></pre><p>Atoi parses a base-10 i64.</p></div><div class="decl" id="FormatInt"><pre><code><span class="k">func</span> FormatInt(i i64, base i64) string</code></pre><p>FormatInt formats i in base 2 to 36.</p></div><div class="decl" id="FormatUint"><pre><code><span class="k">func</span> FormatUint(u u64, base i64) string</code></pre><p>FormatUint is u in the given base (2 to 36), lowercase letters for
+digits above 9.</p></div><div class="decl" id="ParseInt"><pre><code><span class="k">func</span> ParseInt(s string, base i64) (i64, error)</code></pre><p>ParseInt parses an i64 in base 2 to 36, or base 0 to accept a 0x, 0o
+or 0b prefix (and _ between digits).</p></div><div class="decl" id="ParseUint"><pre><code><span class="k">func</span> ParseUint(s string, base i64) (u64, error)</code></pre><p>ParseUint parses a u64 in base 2 to 36, or base 0 for a prefix, like
+ParseInt but with no sign.</p></div><div class="decl" id="ParseFloat"><pre><code><span class="k">func</span> ParseFloat(s string) (f64, error)</code></pre><p>ParseFloat parses a float like Go&#x27;s ParseFloat(s, 64): decimal or 0x
+hexadecimal (with a p exponent), _ between digits, and &quot;Inf&quot;,
+&quot;+Infinity&quot;, &quot;NaN&quot; in any case. A value too large for a float is ±Inf
+with ErrRange.</p></div><div class="decl" id="ParseFloat32"><pre><code><span class="k">func</span> ParseFloat32(s string) (f32, error)</code></pre><p>ParseFloat32 is Go&#x27;s ParseFloat(s, 32): the nearest f32.</p></div><div class="decl" id="FormatFloat"><pre><code><span class="k">func</span> FormatFloat(f f64, fmt rune, prec i64) string</code></pre><p>FormatFloat formats f with Go&#x27;s verbs: &#x27;f&#x27; (no exponent), &#x27;e&#x27;, &#x27;g&#x27;
+(shortest of the two), &#x27;b&#x27;, &#x27;x&#x27; (and &#x27;E&#x27;, &#x27;G&#x27;, &#x27;X&#x27;); prec -1 uses the
+fewest digits that read back the same value (Go&#x27;s FormatFloat(f, fmt,
+prec, 64)).</p></div><div class="decl" id="FormatFloat32"><pre><code><span class="k">func</span> FormatFloat32(f f32, fmt rune, prec i64) string</code></pre><p>FormatFloat32 is Go&#x27;s FormatFloat(f, fmt, prec, 32): the digits an f32
+needs (FormatFloat32(0.1, &#x27;g&#x27;, -1) is &quot;0.1&quot;).</p></div><div class="decl" id="FormatBool"><pre><code><span class="k">func</span> FormatBool(b bool) string</code></pre></div><div class="decl" id="ParseBool"><pre><code><span class="k">func</span> ParseBool(s string) (bool, error)</code></pre><p>ParseBool accepts 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False.</p></div><div class="decl" id="Quote"><pre><code><span class="k">func</span> Quote(s string) string</code></pre><p>Quote returns s as a double-quoted Honk (and Go) string literal, with
+Go&#x27;s escapes for the runes unicode.IsPrint rejects.</p></div><div class="decl" id="QuoteRune"><pre><code><span class="k">func</span> QuoteRune(r rune) string</code></pre><p>QuoteRune returns r as a single-quoted Go rune literal: &#x27;a&#x27;, &#x27;\n&#x27;, &#x27; &#x27;.</p></div><div class="decl" id="Unquote"><pre><code><span class="k">func</span> Unquote(s string) (string, error)</code></pre><p>Unquote is the inverse of Quote: it accepts &quot;...&quot;, `...` (raw, with \r
+removed) and a single-rune &#x27;...&#x27;. Escapes that make invalid UTF-8 (like
+\xff) are a syntax error, since a Honk string is always valid UTF-8.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

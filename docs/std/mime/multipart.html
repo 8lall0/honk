@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mime/multipart - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>mime/multipart</h1><pre><code><span class="k">import</span> <span class="s">&quot;mime/multipart&quot;</span></code></pre><p>Package multipart is MIME multipart bodies (RFC 2046, RFC 7578), after
+Go&#x27;s mime/multipart, over whole bodies: a Reader parses one (NextPart,
+ReadForm), a Writer builds one. Deviations, as net/http&#x27;s bodies are
+whole: NewReader takes the body as []u8, a Part&#x27;s Body and a
+FileHeader&#x27;s Content are the data, and the Writer keeps what it writes
+(Bytes) with WriteFile/WritePart in place of part writers. Quoted-
+printable parts are decoded, as in Go.</p><div class="decl" id="ErrMessageTooLarge"><pre><code><span class="k">let</span> ErrMessageTooLarge = error(<span class="s">&quot;multipart: message too large&quot;</span>)</code></pre></div><div class="decl" id="NewReader"><pre><code><span class="k">func</span> NewReader(body []u8, boundary string) Reader</code></pre><p>NewReader reads the parts of body, separated by boundary.</p></div><div class="decl" id="NewWriter"><pre><code><span class="k">func</span> NewWriter() Writer</code></pre><p>NewWriter is a Writer with a random boundary.</p></div><div class="decl" id="FileContentDisposition"><pre><code><span class="k">func</span> FileContentDisposition(fieldname string, filename string) string</code></pre><p>FileContentDisposition is the Content-Disposition of a form file.</p></div><div class="decl" id="Header"><pre><code><span class="k">struct</span> Header {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Header is a part&#x27;s MIME header: canonical keys, values in order.</p><div class="decl" id="Header.Get"><pre><code><span class="k">func</span> (h Header) Get(key string) string</code></pre><p>Get is key&#x27;s first value, or &quot;&quot;.</p></div><div class="decl" id="Header.Values"><pre><code><span class="k">func</span> (h Header) Values(key string) []string</code></pre></div><div class="decl" id="Header.Add"><pre><code><span class="k">func</span> (h <span class="k">mut</span> Header) Add(key string, value string)</code></pre></div><div class="decl" id="Header.Set"><pre><code><span class="k">func</span> (h <span class="k">mut</span> Header) Set(key string, value string)</code></pre></div><div class="decl" id="Header.Del"><pre><code><span class="k">func</span> (h <span class="k">mut</span> Header) Del(key string)</code></pre></div><div class="decl" id="Header.Keys"><pre><code><span class="k">func</span> (h Header) Keys() []string</code></pre><p>Keys is the header&#x27;s keys, in the order they came.</p></div></div><div class="decl" id="Part"><pre><code><span class="k">struct</span> Part {
+    Header Header
+    Body   []u8
+}</code></pre><p>Part is one part of a multipart body.</p><div class="decl" id="Part.FormName"><pre><code><span class="k">func</span> (p Part) FormName() string</code></pre><p>FormName is the part&#x27;s form field name (Content-Disposition
+form-data&#x27;s name), or &quot;&quot;.</p></div><div class="decl" id="Part.FileName"><pre><code><span class="k">func</span> (p Part) FileName() string</code></pre><p>FileName is the base of the part&#x27;s file name (Content-Disposition&#x27;s
+filename), or &quot;&quot;.</p></div></div><div class="decl" id="Reader"><pre><code><span class="k">struct</span> Reader {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Reader reads the parts of a multipart body.</p><div class="decl" id="Reader.NextPart"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Reader) NextPart() (Part, error)</code></pre><p>NextPart is the next part (io.EOF after the last); a quoted-printable
+part comes decoded, its Content-Transfer-Encoding removed.</p></div><div class="decl" id="Reader.NextRawPart"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Reader) NextRawPart() (Part, error)</code></pre><p>NextRawPart is NextPart without decoding.</p></div><div class="decl" id="Reader.ReadForm"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Reader) ReadForm() (Form, error)</code></pre><p>ReadForm reads every part: those with a file name into File, the
+others into Value (at most 1000 parts, as Go).</p></div></div><div class="decl" id="FileHeader"><pre><code><span class="k">struct</span> FileHeader {
+    Filename string
+    Header   Header
+    Size     i64
+    Content  []u8
+}</code></pre><p>FileHeader is a file part of a form.</p></div><div class="decl" id="Form"><pre><code><span class="k">struct</span> Form {
+    Value map[string][]string
+    File  map[string][]FileHeader
+}</code></pre><p>Form is a parsed multipart form: field values and files, by name.</p></div><div class="decl" id="Writer"><pre><code><span class="k">struct</span> Writer {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Writer builds a multipart body.</p><div class="decl" id="Writer.Boundary"><pre><code><span class="k">func</span> (w Writer) Boundary() string</code></pre></div><div class="decl" id="Writer.SetBoundary"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) SetBoundary(boundary string) error</code></pre><p>SetBoundary sets the boundary (before any part: 1 to 70 of RFC 2046&#x27;s
+characters, not ending in a space).</p></div><div class="decl" id="Writer.FormDataContentType"><pre><code><span class="k">func</span> (w Writer) FormDataContentType() string</code></pre><p>FormDataContentType is the Content-Type of the form being written.</p></div><div class="decl" id="Writer.WritePart"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) WritePart(header Header, data []u8) error</code></pre><p>WritePart writes a part with header (keys in sorted order) and data.</p></div><div class="decl" id="Writer.WriteField"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) WriteField(fieldname string, value string) error</code></pre><p>WriteField writes a form field.</p></div><div class="decl" id="Writer.WriteFile"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) WriteFile(fieldname string, filename string, data []u8) error</code></pre><p>WriteFile writes a form file (Content-Type application/octet-stream).</p></div><div class="decl" id="Writer.Close"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) Close() error</code></pre><p>Close writes the final boundary.</p></div><div class="decl" id="Writer.Bytes"><pre><code><span class="k">func</span> (w Writer) Bytes() []u8</code></pre><p>Bytes is the body written so far.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

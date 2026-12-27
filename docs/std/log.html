@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>log - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>log</h1><pre><code><span class="k">import</span> <span class="s">&quot;log&quot;</span></code></pre><p>Package log writes log lines, like Go&#x27;s log: each message on its own
+line, after an optional prefix and the date and time.</p><pre><code>log.Printf(<span class="s">&quot;listening on %s&quot;</span>, addr)          <span class="c">// 2026/11/19 13:47:31 listening on :8080</span>
+<span class="k">let</span> lg = log.New(os.Stderr(), <span class="s">&quot;http: &quot;</span>, log.LstdFlags | log.Lmicroseconds)
+lg.Println(<span class="s">&quot;request&quot;</span>, path)</code></pre><p>The package functions write to standard error with LstdFlags (Honk has
+no global mutable state, so there is no SetFlags or SetOutput for them:
+make a Logger). A Logger is a handle: copies share its output, and each
+line is written whole, so goroutines can share one. Fatal* exit with
+status 1 after logging (running no drops, as os.Exit); Panic* panic
+with the message. Deviation from Go: no Llongfile or Lshortfile (the
+caller&#x27;s position is not known to the program).</p><div class="decl" id="Ldate"><pre><code><span class="k">let</span> Ldate = <span class="n">1</span>         <span class="c">// the date in the local time zone: 2009/01/23</span></code></pre></div><div class="decl" id="Ltime"><pre><code><span class="k">let</span> Ltime = <span class="n">2</span>         <span class="c">// the time in the local time zone: 01:23:23</span></code></pre></div><div class="decl" id="Lmicroseconds"><pre><code><span class="k">let</span> Lmicroseconds = <span class="n">4</span> <span class="c">// microseconds after the time: 01:23:23.123123</span></code></pre></div><div class="decl" id="LUTC"><pre><code><span class="k">let</span> LUTC = <span class="n">32</span>         <span class="c">// UTC instead of the local time zone</span></code></pre></div><div class="decl" id="Lmsgprefix"><pre><code><span class="k">let</span> Lmsgprefix = <span class="n">64</span>   <span class="c">// the prefix just before the message, not at the line&#x27;s start</span></code></pre></div><div class="decl" id="LstdFlags"><pre><code><span class="k">let</span> LstdFlags = <span class="n">3</span>     <span class="c">// Ldate | Ltime</span></code></pre></div><div class="decl" id="New"><pre><code><span class="k">func</span> New(out <span class="k">own</span> io.Writer, prefix string, flags i64) Logger</code></pre><p>New makes a Logger writing to out, each line starting with prefix (or
+with prefix before the message, with Lmsgprefix) and the parts flags
+asks for.</p></div><div class="decl" id="Default"><pre><code><span class="k">func</span> Default() Logger</code></pre><p>Default is a Logger writing to standard error with LstdFlags, as the
+package functions do.</p></div><div class="decl" id="Print"><pre><code><span class="k">func</span> Print(args ...any)</code></pre><p>Print logs to standard error, as fmt.Sprint formats.</p></div><div class="decl" id="Printf"><pre><code><span class="k">func</span> Printf(tmpl string, args ...any)</code></pre><p>Printf logs to standard error, as fmt.Sprintf formats.</p></div><div class="decl" id="Println"><pre><code><span class="k">func</span> Println(args ...any)</code></pre><p>Println logs to standard error, as fmt.Sprintln formats.</p></div><div class="decl" id="Fatal"><pre><code><span class="k">func</span> Fatal(args ...any)</code></pre><p>Fatal is Print, then os.Exit(1).</p></div><div class="decl" id="Fatalf"><pre><code><span class="k">func</span> Fatalf(tmpl string, args ...any)</code></pre><p>Fatalf is Printf, then os.Exit(1).</p></div><div class="decl" id="Fatalln"><pre><code><span class="k">func</span> Fatalln(args ...any)</code></pre><p>Fatalln is Println, then os.Exit(1).</p></div><div class="decl" id="Panic"><pre><code><span class="k">func</span> Panic(args ...any)</code></pre><p>Panic is Print, then a panic with the message.</p></div><div class="decl" id="Panicf"><pre><code><span class="k">func</span> Panicf(tmpl string, args ...any)</code></pre><p>Panicf is Printf, then a panic with the message.</p></div><div class="decl" id="Logger"><pre><code><span class="k">struct</span> Logger {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>A Logger writes lines to its output.</p><div class="decl" id="Logger.Flags"><pre><code><span class="k">func</span> (l Logger) Flags() i64</code></pre></div><div class="decl" id="Logger.Prefix"><pre><code><span class="k">func</span> (l Logger) Prefix() string</code></pre></div><div class="decl" id="Logger.SetFlags"><pre><code><span class="k">func</span> (l <span class="k">mut</span> Logger) SetFlags(flags i64)</code></pre></div><div class="decl" id="Logger.SetPrefix"><pre><code><span class="k">func</span> (l <span class="k">mut</span> Logger) SetPrefix(prefix string)</code></pre></div><div class="decl" id="Logger.Print"><pre><code><span class="k">func</span> (l Logger) Print(args ...any)</code></pre><p>Print logs its arguments as fmt.Sprint formats them.</p></div><div class="decl" id="Logger.Printf"><pre><code><span class="k">func</span> (l Logger) Printf(tmpl string, args ...any)</code></pre><p>Printf logs as fmt.Sprintf formats.</p></div><div class="decl" id="Logger.Println"><pre><code><span class="k">func</span> (l Logger) Println(args ...any)</code></pre><p>Println logs as fmt.Sprintln formats.</p></div><div class="decl" id="Logger.Fatal"><pre><code><span class="k">func</span> (l Logger) Fatal(args ...any)</code></pre><p>Fatal is Print, then os.Exit(1).</p></div><div class="decl" id="Logger.Fatalf"><pre><code><span class="k">func</span> (l Logger) Fatalf(tmpl string, args ...any)</code></pre><p>Fatalf is Printf, then os.Exit(1).</p></div><div class="decl" id="Logger.Fatalln"><pre><code><span class="k">func</span> (l Logger) Fatalln(args ...any)</code></pre><p>Fatalln is Println, then os.Exit(1).</p></div><div class="decl" id="Logger.Panic"><pre><code><span class="k">func</span> (l Logger) Panic(args ...any)</code></pre><p>Panic is Print, then a panic with the message.</p></div><div class="decl" id="Logger.Panicf"><pre><code><span class="k">func</span> (l Logger) Panicf(tmpl string, args ...any)</code></pre><p>Panicf is Printf, then a panic with the message.</p></div><div class="decl" id="Logger.Output"><pre><code><span class="k">func</span> (l Logger) Output(s string)</code></pre><p>Output writes one line: the header, then s (and a newline if s has none).</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

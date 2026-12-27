@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>path/filepath - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>path/filepath</h1><pre><code><span class="k">import</span> <span class="s">&quot;path/filepath&quot;</span></code></pre><p>Package filepath manipulates file paths the way the target OS writes
+them, as Go&#x27;s path/filepath: &#x27;/&#x27; on Unix; on Windows &#x27;\&#x27; (and &#x27;/&#x27;
+accepted), drive letters and UNC volumes. Separator and ListSeparator
+are functions here (a constant cannot depend on the OS).</p><div class="decl" id="ErrBadPattern"><pre><code><span class="k">let</span> ErrBadPattern = error(<span class="s">&quot;syntax error in pattern&quot;</span>)</code></pre><p>ErrBadPattern is Match&#x27;s error for a malformed pattern.</p></div><div class="decl" id="SkipDir"><pre><code><span class="k">let</span> SkipDir = error(<span class="s">&quot;skip this directory&quot;</span>)</code></pre><p>SkipDir, returned by a WalkDir function, skips the directory (or the
+rest of the directory holding a file).</p></div><div class="decl" id="SkipAll"><pre><code><span class="k">let</span> SkipAll = error(<span class="s">&quot;skip everything and stop the walk&quot;</span>)</code></pre><p>SkipAll, returned by a WalkDir function, ends the walk.</p></div><div class="decl" id="Separator"><pre><code><span class="k">func</span> Separator() u8</code></pre><p>Separator is the OS&#x27;s path separator: &#x27;/&#x27; or &#x27;\&#x27;.</p></div><div class="decl" id="ListSeparator"><pre><code><span class="k">func</span> ListSeparator() u8</code></pre><p>ListSeparator separates paths in PATH-like lists: &#x27;:&#x27; or &#x27;;&#x27;.</p></div><div class="decl" id="IsPathSeparator"><pre><code><span class="k">func</span> IsPathSeparator(c u8) bool</code></pre><p>IsPathSeparator reports whether c separates path elements.</p></div><div class="decl" id="VolumeName"><pre><code><span class="k">func</span> VolumeName(p string) string</code></pre><p>VolumeName is p&#x27;s leading volume: &quot;C:&quot; or &quot;\\host\share&quot; on Windows,
+&quot;&quot; elsewhere.</p></div><div class="decl" id="FromSlash"><pre><code><span class="k">func</span> FromSlash(p string) string</code></pre><p>FromSlash is p with each &#x27;/&#x27; replaced by the separator.</p></div><div class="decl" id="ToSlash"><pre><code><span class="k">func</span> ToSlash(p string) string</code></pre><p>ToSlash is p with each separator replaced by &#x27;/&#x27;.</p></div><div class="decl" id="Clean"><pre><code><span class="k">func</span> Clean(p string) string</code></pre><p>Clean returns the shortest equivalent path by Go&#x27;s rules: one
+separator between elements, no &quot;.&quot; elements, no &quot;x/..&quot;, no &quot;..&quot; at
+the start of a rooted path; &quot;.&quot; for an empty result.</p></div><div class="decl" id="IsAbs"><pre><code><span class="k">func</span> IsAbs(p string) bool</code></pre><p>IsAbs reports whether p is absolute (&quot;/x&quot;; on Windows &quot;C:\x&quot; or a UNC
+path, not &quot;\x&quot; nor &quot;C:x&quot;).</p></div><div class="decl" id="Join"><pre><code><span class="k">func</span> Join(elems ...string) string</code></pre><p>Join joins the non-empty elements with the separator and cleans the
+result (&quot;&quot; if all are empty).</p></div><div class="decl" id="Split"><pre><code><span class="k">func</span> Split(p string) (string, string)</code></pre><p>Split splits p after its last separator: dir + file == p.</p></div><div class="decl" id="Base"><pre><code><span class="k">func</span> Base(p string) string</code></pre><p>Base is p&#x27;s last element, trailing separators ignored: &quot;.&quot; for &quot;&quot;, the
+separator for a path of separators.</p></div><div class="decl" id="Dir"><pre><code><span class="k">func</span> Dir(p string) string</code></pre><p>Dir is all of p but its last element, cleaned.</p></div><div class="decl" id="Ext"><pre><code><span class="k">func</span> Ext(p string) string</code></pre><p>Ext is the extension of p&#x27;s last element, dot included, or &quot;&quot;.</p></div><div class="decl" id="SplitList"><pre><code><span class="k">func</span> SplitList(p string) []string</code></pre><p>SplitList splits a PATH-like list (empty: no paths); on Windows
+quoted parts may hold &#x27;;&#x27; and lose their quotes.</p></div><div class="decl" id="Abs"><pre><code><span class="k">func</span> Abs(p string) (string, error)</code></pre><p>Abs is p made absolute against the working directory, cleaned.</p></div><div class="decl" id="Rel"><pre><code><span class="k">func</span> Rel(basepath string, targpath string) (string, error)</code></pre><p>Rel is a relative path that joined to basepath names targpath,
+lexically (an error when there is none: one absolute and one not,
+different volumes, or a &quot;..&quot; left in basepath).</p></div><div class="decl" id="Match"><pre><code><span class="k">func</span> Match(pattern string, name string) (bool, error)</code></pre><p>Match reports whether name matches the shell pattern: * (any run of
+non-separators), ?, [range] ([^...] negated), and \ escaping (not on
+Windows, where \ is the separator). The error is ErrBadPattern.</p></div><div class="decl" id="Glob"><pre><code><span class="k">func</span> Glob(pattern string) ([]string, error)</code></pre><p>Glob is the names of the files matching pattern (Match&#x27;s syntax, also
+in directories: a/*/b), in lexical order per directory; a pattern
+without meta characters names the file if it exists. Errors reading
+directories are ignored; the error is ErrBadPattern.</p></div><div class="decl" id="WalkDir"><pre><code><span class="k">func</span> WalkDir(root string, fn <span class="k">func</span>(string, os.DirEntry, error) error) error</code></pre><p>WalkDir calls fn for root and everything below it, in lexical order,
+directories before their contents. fn&#x27;s error stops the walk (WalkDir
+returns it), except SkipDir (skip this directory, or the rest of a
+file&#x27;s directory) and SkipAll (stop, no error). A directory that cannot
+be read is passed to fn a second time with the error; a root that
+cannot be stat&#x27;ed is passed once, with a zero DirEntry.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

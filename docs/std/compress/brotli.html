@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>compress/brotli - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>compress/brotli</h1><pre><code><span class="k">import</span> <span class="s">&quot;compress/brotli&quot;</span></code></pre><p>Package brotli is Brotli compression (RFC 7932), the HTTP
+Content-Encoding &quot;br&quot;: a Reader decompresses any valid stream (static
+dictionary and transforms included); a Writer compresses (quality 0-11
+trades speed for size; its encoder uses LZ77 over a large window with
+one prefix code per category, without block splitting or the static
+dictionary). Go&#x27;s standard library has no brotli; the API follows the
+common Go packages&#x27;: NewReader, NewWriter, NewWriterLevel, Write,
+Flush, Close, plus Finish, Compress and Decompress as in compress/flate.</p><div class="decl" id="ErrCorrupt"><pre><code><span class="k">let</span> ErrCorrupt = error(<span class="s">&quot;brotli: corrupt input&quot;</span>)</code></pre></div><div class="decl" id="BestSpeed"><pre><code><span class="k">let</span> BestSpeed = <span class="n">0</span></code></pre></div><div class="decl" id="BestCompression"><pre><code><span class="k">let</span> BestCompression = <span class="n">11</span></code></pre></div><div class="decl" id="DefaultCompression"><pre><code><span class="k">let</span> DefaultCompression = <span class="n">6</span></code></pre></div><div class="decl" id="NewReader"><pre><code><span class="k">func</span> NewReader(r <span class="k">own</span> io.Reader) Reader</code></pre><p>NewReader decompresses r.</p></div><div class="decl" id="Decompress"><pre><code><span class="k">func</span> Decompress(data []u8) ([]u8, error)</code></pre><p>Decompress is the data of a whole Brotli stream.</p></div><div class="decl" id="NewWriter"><pre><code><span class="k">func</span> NewWriter(w <span class="k">own</span> io.Writer) Writer</code></pre><p>NewWriter compresses at DefaultCompression.</p></div><div class="decl" id="NewWriterLevel"><pre><code><span class="k">func</span> NewWriterLevel(w <span class="k">own</span> io.Writer, level i64) Writer</code></pre><p>NewWriterLevel compresses at quality level (0-11; clamped).</p></div><div class="decl" id="Compress"><pre><code><span class="k">func</span> Compress(data []u8, level i64) ([]u8, error)</code></pre><p>Compress is data compressed at quality level (0-11).</p></div><div class="decl" id="Reader"><pre><code><span class="k">struct</span> Reader {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Reader decompresses a Brotli stream from an io.Reader it owns.</p><div class="decl" id="Reader.Read"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) Read(p <span class="k">mut</span> []u8) (i64, error)</code></pre><p>Read decompresses into p.</p></div><div class="decl" id="Reader.Close"><pre><code><span class="k">func</span> (b <span class="k">mut</span> Reader) Close() error</code></pre><p>Close ends the Reader.</p></div></div><div class="decl" id="Writer"><pre><code><span class="k">struct</span> Writer {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Writer compresses into the io.Writer it owns.</p><div class="decl" id="Writer.Write"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) Write(p []u8) (i64, error)</code></pre><p>Write adds p to the stream.</p></div><div class="decl" id="Writer.Flush"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) Flush() error</code></pre><p>Flush compresses what is pending and sends it, byte-aligned (an empty
+metadata block), so a reader can decompress all written so far.</p></div><div class="decl" id="Writer.Close"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) Close() error</code></pre><p>Close compresses the rest and ends the stream.</p></div><div class="decl" id="Writer.Finish"><pre><code><span class="k">func</span> (z <span class="k">own</span> Writer) Finish() (io.Writer, error)</code></pre><p>Finish closes the stream and gives the io.Writer back.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

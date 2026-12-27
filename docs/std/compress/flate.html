@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>compress/flate - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>compress/flate</h1><pre><code><span class="k">import</span> <span class="s">&quot;compress/flate&quot;</span></code></pre><p>Package flate is DEFLATE (RFC 1951), the compression of gzip, zlib and
+zip, like Go&#x27;s compress/flate: NewReader decompresses any valid
+stream; NewWriter compresses at levels 0 (stored) to 9 (best), -1 being
+the default (6) and -2 Huffman coding only.</p><p>A Writer owns the io.Writer it writes to (Honk has no pointers to hand
+out), so Finish closes the stream and gives the writer back;
+Compress/Decompress do the whole job in memory (Honk additions).</p><div class="decl" id="NoCompression"><pre><code><span class="k">let</span> NoCompression = <span class="n">0</span></code></pre></div><div class="decl" id="BestSpeed"><pre><code><span class="k">let</span> BestSpeed = <span class="n">1</span></code></pre></div><div class="decl" id="BestCompression"><pre><code><span class="k">let</span> BestCompression = <span class="n">9</span></code></pre></div><div class="decl" id="DefaultCompression"><pre><code><span class="k">let</span> DefaultCompression = -<span class="n">1</span></code></pre></div><div class="decl" id="HuffmanOnly"><pre><code><span class="k">let</span> HuffmanOnly = -<span class="n">2</span></code></pre></div><div class="decl" id="ErrUnexpectedEOF"><pre><code><span class="k">let</span> ErrUnexpectedEOF = io.ErrUnexpectedEOF</code></pre></div><div class="decl" id="NewWriter"><pre><code><span class="k">func</span> NewWriter(w <span class="k">own</span> io.Writer, level i64) (Writer, error)</code></pre><p>NewWriter compresses at level (-2 to 9) into w.</p></div><div class="decl" id="Compress"><pre><code><span class="k">func</span> Compress(data []u8, level i64) ([]u8, error)</code></pre><p>Compress is the compression of data at level (a Honk addition).</p></div><div class="decl" id="NewReader"><pre><code><span class="k">func</span> NewReader(r <span class="k">own</span> io.Reader) Reader</code></pre><p>NewReader decompresses r.</p></div><div class="decl" id="Decompress"><pre><code><span class="k">func</span> Decompress(data []u8) ([]u8, error)</code></pre><p>Decompress is the decompression of a whole stream (a Honk addition).</p></div><div class="decl" id="Writer"><pre><code><span class="k">struct</span> Writer {
+    <span class="c">// levels 7-9 (lazy.hk, Go&#x27;s advancedState): win[pos - 1] is held</span>
+    <span class="c">// back (pend) with the match found there, emitted only if the next</span>
+    <span class="c">// position finds no longer one</span>
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Writer compresses what is written to it into the io.Writer it owns.</p><div class="decl" id="Writer.Write"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) Write(p []u8) (i64, error)</code></pre><p>Write adds p to the stream (compressed as enough piles up).</p></div><div class="decl" id="Writer.Flush"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) Flush() error</code></pre><p>Flush compresses what is pending and sends it on, ending with a sync
+marker (an empty stored block), so a reader can decompress everything
+written so far.</p></div><div class="decl" id="Writer.Close"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) Close() error</code></pre><p>Close compresses the rest and ends the stream (the io.Writer stays
+open; it is dropped with the Writer, or given back by Finish).</p></div><div class="decl" id="Writer.WriteRaw"><pre><code><span class="k">func</span> (z <span class="k">mut</span> Writer) WriteRaw(b []u8) error</code></pre><p>WriteRaw writes b to the io.Writer as it is, after the stream&#x27;s
+output so far (gzip and zlib write their headers and trailers so; call
+it before the first Write or after Close).</p></div><div class="decl" id="Writer.Finish"><pre><code><span class="k">func</span> (z <span class="k">own</span> Writer) Finish() (io.Writer, error)</code></pre><p>Finish closes the stream and gives the io.Writer back.</p></div></div><div class="decl" id="Reader"><pre><code><span class="k">struct</span> Reader {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Reader decompresses a DEFLATE stream from an io.Reader it owns.</p><div class="decl" id="Reader.Read"><pre><code><span class="k">func</span> (f <span class="k">mut</span> Reader) Read(p <span class="k">mut</span> []u8) (i64, error)</code></pre><p>Read decompresses into p.</p></div><div class="decl" id="Reader.Close"><pre><code><span class="k">func</span> (f <span class="k">mut</span> Reader) Close() error</code></pre><p>Close ends the Reader (its io.Reader is dropped with it).</p></div><div class="decl" id="Reader.RawBytes"><pre><code><span class="k">func</span> (f <span class="k">mut</span> Reader) RawBytes(n i64) []u8</code></pre><p>RawBytes reads n bytes of the input as they are, after the bits of
+the stream read so far (to a byte boundary): gzip and zlib read their
+headers and trailers so. Fewer at the end of the input.</p></div><div class="decl" id="Reader.AtEOF"><pre><code><span class="k">func</span> (f <span class="k">mut</span> Reader) AtEOF() bool</code></pre><p>AtEOF reports whether the input has no byte left after the stream.</p></div><div class="decl" id="Reader.Restart"><pre><code><span class="k">func</span> (f <span class="k">mut</span> Reader) Restart()</code></pre><p>Restart begins a new stream where the input is (gzip&#x27;s next member).</p></div><div class="decl" id="Reader.Err"><pre><code><span class="k">func</span> (f Reader) Err() error</code></pre><p>Err is the error that stopped the stream (error.No if none).</p></div><div class="decl" id="Reader.Done"><pre><code><span class="k">func</span> (f Reader) Done() bool</code></pre><p>Done reports whether the stream&#x27;s last block has been read.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

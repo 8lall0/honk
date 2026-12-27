@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>encoding/gob - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>encoding/gob</h1><pre><code><span class="k">import</span> <span class="s">&quot;encoding/gob&quot;</span></code></pre><p>Package gob manages streams of gobs: binary values exchanged between an
+Encoder (transmitter) and a Decoder (receiver), in Go&#x27;s encoding/gob
+wire format, so a Honk program and a Go program can talk gob.</p><p>Like Go&#x27;s: a stream is self-describing (each type is sent once, before
+its first value); structs are matched by field name, fields missing on
+either side are ignored; integers are received into any integer type
+of the same signedness that holds the value, floats into f32 or f64;
+pointers (boxes) are flattened. Types implementing GobEncoder,
+encoding.BinaryMarshaler or encoding.TextMarshaler (in that order)
+send their bytes (time.Time and big.Int do, in Go&#x27;s formats).</p><p>The values are walked at compile time (no reflection). Interface
+values carry the concrete type&#x27;s name: an Encoder knows every type the
+program puts in an interface (Go&#x27;s default names: &quot;main.Point&quot;,
+&quot;*main.Point&quot;, &quot;i64&quot;, &quot;[]string&quot;; Encoder.RegisterName changes one), and
+a Decoder decodes the types registered on it (Decoder.Register[T](),
+RegisterName[T](name)): no global registry. Honk has no nil: an empty
+slice or map is not sent as a struct field (Go&#x27;s nil ones are not
+either), and a decoded absent value is the zero value.</p><div class="decl" id="NewDecoder"><pre><code><span class="k">func</span> NewDecoder(r <span class="k">own</span> io.Reader) Decoder</code></pre><p>NewDecoder returns a new decoder that reads from the io.Reader.</p></div><div class="decl" id="NewEncoder"><pre><code><span class="k">func</span> NewEncoder(w <span class="k">own</span> io.Writer) Encoder</code></pre><p>NewEncoder returns a new encoder that will transmit on the io.Writer.</p></div><div class="decl" id="Decoder"><pre><code><span class="k">struct</span> Decoder {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>A Decoder manages the receipt of type and data information read from
+the remote side of a connection. It is safe to use from one goroutine.</p><div class="decl" id="Decoder.Finish"><pre><code><span class="k">func</span> (d <span class="k">own</span> Decoder) Finish() io.Reader</code></pre><p>Finish gives the io.Reader back (with what the Decoder read ahead
+lost).</p></div><div class="decl" id="Decoder.Register"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Decoder) Register[T any]()</code></pre><p>Register makes this Decoder decode interface values holding a T sent
+under Go&#x27;s name for T (&quot;main.Point&quot;, &quot;*main.Point&quot;, &quot;i64&quot;).</p></div><div class="decl" id="Decoder.RegisterName"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Decoder) RegisterName[T any](name string)</code></pre><p>RegisterName makes this Decoder decode interface values sent under
+name as T.</p></div><div class="decl" id="Decoder.Decode"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Decoder) Decode[T any](v <span class="k">mut</span> T) error</code></pre><p>Decode reads the next value from the input stream and stores it in
+v. At the end of the input it returns io.EOF.</p></div><div class="decl" id="Decoder.Skip"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Decoder) Skip() error</code></pre><p>Skip reads the next value and discards it (Go&#x27;s Decode(nil)).</p></div></div><div class="decl" id="Encoder"><pre><code><span class="k">struct</span> Encoder {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>An Encoder manages the transmission of type and data information to
+the other side of a connection. It is safe to use from one goroutine.</p><div class="decl" id="Encoder.Finish"><pre><code><span class="k">func</span> (e <span class="k">own</span> Encoder) Finish() io.Writer</code></pre><p>Finish gives the io.Writer back.</p></div><div class="decl" id="Encoder.RegisterName"><pre><code><span class="k">func</span> (e <span class="k">mut</span> Encoder) RegisterName[T any](name string)</code></pre><p>RegisterName sends the values of type T held in interfaces under name
+(by default Go&#x27;s name for the type: &quot;main.Point&quot;, &quot;*main.Point&quot;, &quot;i64&quot;).</p></div><div class="decl" id="Encoder.Encode"><pre><code><span class="k">func</span> (e <span class="k">mut</span> Encoder) Encode[T any](v T) error</code></pre><p>Encode transmits the data item represented by v, guaranteeing that
+all necessary type information has been transmitted first.</p></div></div><div class="decl" id="GobEncoder"><pre><code><span class="k">interface</span> GobEncoder {
+    GobEncode() ([]u8, error)
+}</code></pre><p>GobEncoder is the interface describing data that provides its own
+representation for encoding values for transmission to a GobDecoder.</p></div><div class="decl" id="GobDecoder"><pre><code><span class="k">interface</span> GobDecoder {
+    <span class="k">mut</span> GobDecode(data []u8) error
+}</code></pre><p>GobDecoder is the interface describing data that provides its own
+routine for decoding transmitted values sent by a GobEncoder.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

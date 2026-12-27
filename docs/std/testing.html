@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>testing - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>testing</h1><pre><code><span class="k">import</span> <span class="s">&quot;testing&quot;</span></code></pre><p>Package testing runs the tests of honk test, like Go&#x27;s testing: a test
+is a function func TestXxx(t mut testing.T) in a _test.hk file of the
+module, and fails when it calls t.Error or t.Errorf (or t.Fail); t.Fatal
+and t.Fatalf (t.FailNow) also stop it, and t.Skip (t.SkipNow) stops it
+skipped. A test may also return error: any but error.No fails it, so
+?err works in tests. Each test runs on a goroutine of its own (a pool
+of the runner&#x27;s): stopping it unwinds only that goroutine, running its
+drops, and a panic in a test fails that test, the others still run.</p><p>A fuzz test is func FuzzXxx(f mut testing.F): it adds seed inputs with
+f.Add and gives f.Fuzz a target, func(t mut testing.T, data []u8), that
+must not fail or panic on any input. honk test runs the target on each
+seed and on each file of testdata/fuzz/FuzzXxx (inputs that failed
+before: raw bytes, one per file); honk test -fuzz FuzzXxx runs it on
+inputs libFuzzer makes, under AddressSanitizer, and saves one that
+fails there.</p><p>A benchmark is func BenchmarkXxx(b mut testing.B): it runs its loop
+b.N times, for i in 0..b.N { ... }. honk test -bench s runs the
+benchmarks whose names contain s (. for all) after the tests, each with
+a growing b.N until it takes -benchtime (1s), and prints the time per
+iteration (and MB/s after b.SetBytes).</p><div class="decl" id="NewM"><pre><code><span class="k">func</span> NewM() M</code></pre><p>NewM reads the options. When fuzzing, libFuzzer reads the same
+arguments: options it does not know are single -name=value words.</p></div><div class="decl" id="T"><pre><code><span class="k">struct</span> T {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>T is one running test: whether it failed, and what it logged.</p><div class="decl" id="T.Run"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Run(name string, f <span class="k">func</span>(<span class="k">mut</span> T)) bool</code></pre><p>Run runs f as a subtest named name (&quot;parent/name&quot;, spaces as _): it
+fails its parent if it fails, and reports whether it passed. Its
+report is shown under the parent&#x27;s (with -v, or if it fails).</p></div><div class="decl" id="T.Helper"><pre><code><span class="k">func</span> (t T) Helper()</code></pre><p>Helper marks the calling function as a test helper (Go&#x27;s; Honk&#x27;s logs
+carry no file positions, so it changes nothing).</p></div><div class="decl" id="T.Cleanup"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Cleanup(f <span class="k">own</span> <span class="k">func</span>())</code></pre><p>Cleanup registers f to run when the test (and its subtests) finish,
+the last registered first.</p></div><div class="decl" id="T.TempDir"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) TempDir() string</code></pre><p>TempDir is a new directory for the test, removed when it finishes.</p></div><div class="decl" id="T.Name"><pre><code><span class="k">func</span> (t T) Name() string</code></pre><p>Name is the test&#x27;s name.</p></div><div class="decl" id="T.FailNow"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) FailNow()</code></pre><p>FailNow marks the test failed and stops it (its goroutine unwinds,
+running its drops; Cleanup functions still run).</p></div><div class="decl" id="T.Fatal"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Fatal(args ...any)</code></pre><p>Fatal is Log then FailNow.</p></div><div class="decl" id="T.Fatalf"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Fatalf(tmpl string, args ...any)</code></pre><p>Fatalf is Logf then FailNow.</p></div><div class="decl" id="T.SkipNow"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) SkipNow()</code></pre><p>SkipNow marks the test skipped (unless it failed) and stops it.</p></div><div class="decl" id="T.Skipf"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Skipf(tmpl string, args ...any)</code></pre><p>Skipf is Logf then SkipNow.</p></div><div class="decl" id="T.Fail"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Fail()</code></pre><p>Fail marks the test failed and lets it go on.</p></div><div class="decl" id="T.Failed"><pre><code><span class="k">func</span> (t T) Failed() bool</code></pre><p>Failed reports whether the test has failed.</p></div><div class="decl" id="T.Error"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Error(args ...any)</code></pre><p>Error logs its arguments (as fmt.Println spaces them) and fails the test.</p></div><div class="decl" id="T.Errorf"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Errorf(tmpl string, args ...any)</code></pre><p>Errorf logs a fmt.Sprintf message and fails the test.</p></div><div class="decl" id="T.Log"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Log(args ...any)</code></pre><p>Log records its arguments; they are shown if the test fails (or with -v).</p></div><div class="decl" id="T.Logf"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Logf(tmpl string, args ...any)</code></pre><p>Logf records a fmt.Sprintf message.</p></div><div class="decl" id="T.Skip"><pre><code><span class="k">func</span> (t <span class="k">mut</span> T) Skip(args ...any)</code></pre><p>Skip is Log then SkipNow.</p></div><div class="decl" id="T.Skipped"><pre><code><span class="k">func</span> (t T) Skipped() bool</code></pre><p>Skipped reports whether Skip was called.</p></div></div><div class="decl" id="M"><pre><code><span class="k">struct</span> M {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>M runs a module&#x27;s tests: honk test generates the calls. It reads its
+options from the program&#x27;s arguments: -test.run s runs only the tests
+whose names contain s, -test.v reports every test.</p><div class="decl" id="M.Run"><pre><code><span class="k">func</span> (m <span class="k">mut</span> M) Run(name string, f <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> T))</code></pre><p>Run runs test f.</p></div><div class="decl" id="M.RunErr"><pre><code><span class="k">func</span> (m <span class="k">mut</span> M) RunErr(name string, f <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> T) error)</code></pre><p>RunErr runs test f, which fails if it returns an error.</p></div><div class="decl" id="M.Fuzz"><pre><code><span class="k">func</span> (m <span class="k">mut</span> M) Fuzz(name string, f <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> F))</code></pre><p>Fuzz runs fuzz test f: its seeds and saved inputs, or libFuzzer&#x27;s
+inputs when it is the test -test.fuzz names.</p></div><div class="decl" id="M.Bench"><pre><code><span class="k">func</span> (m <span class="k">mut</span> M) Bench(name string, f <span class="k">func</span>(<span class="k">mut</span> B))</code></pre><p>Bench runs benchmark f (-test.bench): N grows as Go&#x27;s does, up to 100
+times per round, until a run takes -test.benchtime.</p></div><div class="decl" id="M.Exit"><pre><code><span class="k">func</span> (m M) Exit()</code></pre><p>Exit reports the result and ends the program: status 0 if every test
+passed, else 1.</p></div></div><div class="decl" id="B"><pre><code><span class="k">struct</span> B {
+    T
+    N       i64
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>B is a running benchmark: N is how many times to run its loop. Its T
+logs and fails as a test&#x27;s.</p><div class="decl" id="B.ResetTimer"><pre><code><span class="k">func</span> (b <span class="k">mut</span> B) ResetTimer()</code></pre><p>ResetTimer zeroes the time measured so far (setup before the loop).</p></div><div class="decl" id="B.StopTimer"><pre><code><span class="k">func</span> (b <span class="k">mut</span> B) StopTimer()</code></pre><p>StopTimer stops measuring (work inside the loop that is not to count).</p></div><div class="decl" id="B.StartTimer"><pre><code><span class="k">func</span> (b <span class="k">mut</span> B) StartTimer()</code></pre><p>StartTimer measures again after StopTimer.</p></div><div class="decl" id="B.SetBytes"><pre><code><span class="k">func</span> (b <span class="k">mut</span> B) SetBytes(n i64)</code></pre><p>SetBytes records how many bytes one iteration processes: the report
+adds MB/s.</p></div><div class="decl" id="B.Elapsed"><pre><code><span class="k">func</span> (b B) Elapsed() time.Duration</code></pre><p>Elapsed is the time measured so far.</p></div></div><div class="decl" id="F"><pre><code><span class="k">struct</span> F {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>F is a running fuzz test.</p><div class="decl" id="F.Name"><pre><code><span class="k">func</span> (f F) Name() string</code></pre><p>Name is the test&#x27;s name.</p></div><div class="decl" id="F.Add"><pre><code><span class="k">func</span> (f <span class="k">mut</span> F) Add(data []u8)</code></pre><p>Add adds a seed input.</p></div><div class="decl" id="F.Log"><pre><code><span class="k">func</span> (f <span class="k">mut</span> F) Log(args ...any)</code></pre><p>Log records its arguments, shown if the test fails (or with -v).</p></div><div class="decl" id="F.Fuzz"><pre><code><span class="k">func</span> (f <span class="k">mut</span> F) Fuzz(target <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> T, []u8))</code></pre><p>Fuzz runs target on the seeds, then on each file of
+testdata/fuzz/&lt;test name&gt;; when fuzzing, on libFuzzer&#x27;s inputs (the
+seeds first). A failure (t.Error...) or a panic on an input fails the
+test; when fuzzing, libFuzzer saves the input in testdata/fuzz/&lt;test
+name&gt;, so honk test runs it again from then on.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

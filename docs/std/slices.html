@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>slices - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>slices</h1><pre><code><span class="k">import</span> <span class="s">&quot;slices&quot;</span></code></pre><p>Package slices works on slices of any element type, like Go&#x27;s slices:
+sorting (Sort, SortFunc, SortStableFunc), searching (BinarySearch,
+Contains, Index), comparing (Equal) and more. The natural order is &lt;,
+with NaN first, as in Go; the Func forms take cmp(a, b): negative when
+a comes before b, zero when they are equal, positive after.</p><pre><code>slices.Sort(<span class="k">mut</span> names)
+slices.SortFunc(<span class="k">mut</span> people, <span class="k">func</span>(a Person, b Person) i64 { <span class="k">return</span> a.age - b.age })
+<span class="k">let</span> i, found = slices.BinarySearch(names, <span class="s">&quot;honk&quot;</span>)</code></pre><div class="decl" id="Sort"><pre><code><span class="k">func</span> Sort[T ordered](xs <span class="k">mut</span> []T)</code></pre><p>Sort sorts xs in its natural order. It is Go&#x27;s pattern-defeating
+quicksort: O(n log n), in place, not stable (equal elements of an
+ordered type cannot be told apart anyway).</p></div><div class="decl" id="SortFunc"><pre><code><span class="k">func</span> SortFunc[T any](xs <span class="k">mut</span> []T, cmp <span class="k">func</span>(T, T) i64)</code></pre><p>SortFunc sorts xs by cmp. Not stable.</p></div><div class="decl" id="SortStableFunc"><pre><code><span class="k">func</span> SortStableFunc[T any](xs <span class="k">mut</span> []T, cmp <span class="k">func</span>(T, T) i64)</code></pre><p>SortStableFunc sorts xs by cmp, keeping equal elements in their order.
+It is a merge sort: O(n log n), with a buffer of len(xs).</p></div><div class="decl" id="IsSorted"><pre><code><span class="k">func</span> IsSorted[T ordered](xs []T) bool</code></pre><p>IsSorted reports whether xs is in its natural order.</p></div><div class="decl" id="IsSortedFunc"><pre><code><span class="k">func</span> IsSortedFunc[T any](xs []T, cmp <span class="k">func</span>(T, T) i64) bool</code></pre><p>IsSortedFunc reports whether xs is sorted by cmp.</p></div><div class="decl" id="BinarySearch"><pre><code><span class="k">func</span> BinarySearch[T ordered](xs []T, x T) (i64, bool)</code></pre><p>BinarySearch finds x in sorted xs: the index of the first element &gt;= x
+(len(xs) if there is none), and whether it is x.</p></div><div class="decl" id="BinarySearchFunc"><pre><code><span class="k">func</span> BinarySearchFunc[T any](xs []T, x T, cmp <span class="k">func</span>(T, T) i64) (i64, bool)</code></pre><p>BinarySearchFunc is BinarySearch for xs sorted by cmp.</p></div><div class="decl" id="Index"><pre><code><span class="k">func</span> Index[T comparable](xs []T, v T) i64</code></pre><p>Index is the index of the first element equal to v, or -1.</p></div><div class="decl" id="IndexFunc"><pre><code><span class="k">func</span> IndexFunc[T any](xs []T, f <span class="k">func</span>(T) bool) i64</code></pre><p>IndexFunc is the index of the first element for which f is true, or -1.</p></div><div class="decl" id="Contains"><pre><code><span class="k">func</span> Contains[T comparable](xs []T, v T) bool</code></pre><p>Contains reports whether v is in xs.</p></div><div class="decl" id="ContainsFunc"><pre><code><span class="k">func</span> ContainsFunc[T any](xs []T, f <span class="k">func</span>(T) bool) bool</code></pre><p>ContainsFunc reports whether f is true for an element of xs.</p></div><div class="decl" id="Equal"><pre><code><span class="k">func</span> Equal[T comparable](a []T, b []T) bool</code></pre><p>Equal reports whether a and b have the same length and equal elements.</p></div><div class="decl" id="Reverse"><pre><code><span class="k">func</span> Reverse[T any](xs <span class="k">mut</span> []T)</code></pre><p>Reverse reverses xs in place.</p></div><div class="decl" id="Max"><pre><code><span class="k">func</span> Max[T ordered](xs []T) T</code></pre><p>Max is the largest element of xs in its natural order (a NaN if there
+is one). It panics on an empty slice, as Go&#x27;s does.</p></div><div class="decl" id="Min"><pre><code><span class="k">func</span> Min[T ordered](xs []T) T</code></pre><p>Min is the smallest element of xs in its natural order (a NaN if there
+is one). It panics on an empty slice, as Go&#x27;s does.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

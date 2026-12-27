@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crypto/ecdh - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>crypto/ecdh</h1><pre><code><span class="k">import</span> <span class="s">&quot;crypto/ecdh&quot;</span></code></pre><p>Package ecdh is elliptic-curve Diffie-Hellman over X25519, P-256 and
+P-384 (Go&#x27;s crypto/ecdh): keys made by GenerateKey (from crypto/rand) or
+read with NewPrivateKey/NewPublicKey; ECDH gives the shared secret.</p><div class="decl" id="X25519"><pre><code><span class="k">func</span> X25519() Curve</code></pre></div><div class="decl" id="P256"><pre><code><span class="k">func</span> P256() Curve</code></pre></div><div class="decl" id="P384"><pre><code><span class="k">func</span> P384() Curve</code></pre></div><div class="decl" id="Curve"><pre><code><span class="k">struct</span> Curve {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Curve is one of X25519(), P256(), P384().</p><div class="decl" id="Curve.String"><pre><code><span class="k">func</span> (c Curve) String() string</code></pre></div><div class="decl" id="Curve.GenerateKey"><pre><code><span class="k">func</span> (c Curve) GenerateKey() (PrivateKey, error)</code></pre><p>GenerateKey makes a random private key.</p></div><div class="decl" id="Curve.NewPrivateKey"><pre><code><span class="k">func</span> (c Curve) NewPrivateKey(key []u8) (PrivateKey, error)</code></pre><p>NewPrivateKey is the private key of key: 32 bytes for X25519, a
+scalar in [1, n-1] of the curve&#x27;s size for P-256 and P-384.</p></div><div class="decl" id="Curve.NewPublicKey"><pre><code><span class="k">func</span> (c Curve) NewPublicKey(key []u8) (PublicKey, error)</code></pre><p>NewPublicKey is the public key of key (checked to be on the curve).</p></div></div><div class="decl" id="PrivateKey"><pre><code><span class="k">struct</span> PrivateKey {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>PrivateKey is a private key and its public key.</p><div class="decl" id="PrivateKey.Curve"><pre><code><span class="k">func</span> (k PrivateKey) Curve() Curve</code></pre></div><div class="decl" id="PrivateKey.Bytes"><pre><code><span class="k">func</span> (k PrivateKey) Bytes() []u8</code></pre></div><div class="decl" id="PrivateKey.PublicKey"><pre><code><span class="k">func</span> (k PrivateKey) PublicKey() PublicKey</code></pre></div><div class="decl" id="PrivateKey.ECDH"><pre><code><span class="k">func</span> (k PrivateKey) ECDH(remote PublicKey) ([]u8, error)</code></pre><p>ECDH is the shared secret of k and remote (X25519&#x27;s 32 bytes, or the
+NIST point&#x27;s X coordinate).</p></div></div><div class="decl" id="PublicKey"><pre><code><span class="k">struct</span> PublicKey {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>PublicKey is a public key: X25519&#x27;s 32 bytes, or a NIST point
+uncompressed (04 || X || Y).</p><div class="decl" id="PublicKey.Curve"><pre><code><span class="k">func</span> (k PublicKey) Curve() Curve</code></pre></div><div class="decl" id="PublicKey.Bytes"><pre><code><span class="k">func</span> (k PublicKey) Bytes() []u8</code></pre></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

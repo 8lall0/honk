@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>unicode/utf8 - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>unicode/utf8</h1><pre><code><span class="k">import</span> <span class="s">&quot;unicode/utf8&quot;</span></code></pre><p>Package utf8 is Go&#x27;s unicode/utf8 for Honk strings (always valid UTF-8)
+and []u8 (any bytes): decoding, encoding, counting and validating runes.</p><div class="decl" id="RuneError"><pre><code><span class="k">let</span> RuneError = <span class="s">&#x27;\u{FFFD}&#x27;</span></code></pre><p>RuneError is the replacement character, what decoding gives for bytes
+that are not UTF-8.</p></div><div class="decl" id="UTFMax"><pre><code><span class="k">let</span> UTFMax = <span class="n">4</span></code></pre><p>UTFMax is the most bytes a rune takes.</p></div><div class="decl" id="DecodeRuneInString"><pre><code><span class="k">func</span> DecodeRuneInString(s string) (rune, i64)</code></pre><p>DecodeRuneInString is the first rune of s and its size in bytes ((0, 0)
+for an empty s).</p></div><div class="decl" id="DecodeLastRuneInString"><pre><code><span class="k">func</span> DecodeLastRuneInString(s string) (rune, i64)</code></pre><p>DecodeLastRuneInString is the last rune of s and its size in bytes.</p></div><div class="decl" id="RuneCountInString"><pre><code><span class="k">func</span> RuneCountInString(s string) i64</code></pre><p>RuneCountInString is the number of runes in s.</p></div><div class="decl" id="RuneLen"><pre><code><span class="k">func</span> RuneLen(r rune) i64</code></pre><p>RuneLen is the number of bytes r takes in UTF-8 (-1 if r is not a
+valid code point).</p></div><div class="decl" id="AppendRune"><pre><code><span class="k">func</span> AppendRune(b <span class="k">mut</span> []u8, r rune)</code></pre><p>AppendRune appends r&#x27;s UTF-8 encoding to b.</p></div><div class="decl" id="ValidString"><pre><code><span class="k">func</span> ValidString(s string) bool</code></pre><p>ValidString reports whether s is valid UTF-8: always, for a Honk string
+(kept for Go&#x27;s API).</p></div><div class="decl" id="DecodeRune"><pre><code><span class="k">func</span> DecodeRune(b []u8) (rune, i64)</code></pre><p>DecodeRune is the first rune of b and its size in bytes: (RuneError, 1)
+for bytes that are not UTF-8 (overlong, surrogate, past U+10FFFF, cut
+short), (RuneError, 0) for an empty b, as in Go.</p></div><div class="decl" id="DecodeLastRune"><pre><code><span class="k">func</span> DecodeLastRune(b []u8) (rune, i64)</code></pre><p>DecodeLastRune is the last rune of b and its size in bytes, as
+DecodeRune decodes it.</p></div><div class="decl" id="RuneCount"><pre><code><span class="k">func</span> RuneCount(b []u8) i64</code></pre><p>RuneCount is the number of runes in b (each byte that is not UTF-8
+counts as one).</p></div><div class="decl" id="Valid"><pre><code><span class="k">func</span> Valid(b []u8) bool</code></pre><p>Valid reports whether b is entirely valid UTF-8.</p></div><div class="decl" id="ValidRune"><pre><code><span class="k">func</span> ValidRune(r rune) bool</code></pre><p>ValidRune reports whether r can be encoded in UTF-8 (not a surrogate,
+not past U+10FFFF).</p></div><div class="decl" id="FullRune"><pre><code><span class="k">func</span> FullRune(b []u8) bool</code></pre><p>FullRune reports whether b begins with a whole encoding of a rune (an
+invalid one counts: it decodes as RuneError of size 1).</p></div><div class="decl" id="EncodeRune"><pre><code><span class="k">func</span> EncodeRune(b <span class="k">mut</span> []u8, r rune) i64</code></pre><p>EncodeRune writes r&#x27;s UTF-8 encoding at the start of b (which must have
+room: up to UTFMax bytes) and returns its length; an invalid r writes
+RuneError.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

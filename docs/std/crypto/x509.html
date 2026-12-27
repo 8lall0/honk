@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crypto/x509 - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>crypto/x509</h1><pre><code><span class="k">import</span> <span class="s">&quot;crypto/x509&quot;</span></code></pre><p>Package x509 parses and verifies X.509 certificates (RFC 5280), after
+Go&#x27;s crypto/x509: ParseCertificate, CertPool (SystemCertPool,
+AppendCertsFromPEM), Certificate.Verify (chains to the roots, with
+validity, CA, path length, name constraints and extended key usage
+checks), VerifyHostname. Signatures: RSA PKCS #1 v1.5 and PSS with
+SHA-256/384/512, ECDSA on P-256 and P-384. Deviations: names and keys
+are plain fields (Subject.CommonName...; PublicKeyAlgorithm with
+RSAPublicKey/ECDSAPublicKey); IPs are strings; Ed25519 and P-521 keys
+are parsed but cannot verify; name constraints cover DNS names and IP
+ranges (others are ignored).</p><div class="decl" id="UnknownSignatureAlgorithm"><pre><code><span class="k">let</span> UnknownSignatureAlgorithm = <span class="n">0</span></code></pre><p>signature algorithms (Go&#x27;s x509.SignatureAlgorithm values)</p></div><div class="decl" id="SHA1WithRSA"><pre><code><span class="k">let</span> SHA1WithRSA = <span class="n">3</span></code></pre></div><div class="decl" id="SHA256WithRSA"><pre><code><span class="k">let</span> SHA256WithRSA = <span class="n">4</span></code></pre></div><div class="decl" id="SHA384WithRSA"><pre><code><span class="k">let</span> SHA384WithRSA = <span class="n">5</span></code></pre></div><div class="decl" id="SHA512WithRSA"><pre><code><span class="k">let</span> SHA512WithRSA = <span class="n">6</span></code></pre></div><div class="decl" id="ECDSAWithSHA1"><pre><code><span class="k">let</span> ECDSAWithSHA1 = <span class="n">9</span></code></pre></div><div class="decl" id="ECDSAWithSHA256"><pre><code><span class="k">let</span> ECDSAWithSHA256 = <span class="n">10</span></code></pre></div><div class="decl" id="ECDSAWithSHA384"><pre><code><span class="k">let</span> ECDSAWithSHA384 = <span class="n">11</span></code></pre></div><div class="decl" id="ECDSAWithSHA512"><pre><code><span class="k">let</span> ECDSAWithSHA512 = <span class="n">12</span></code></pre></div><div class="decl" id="SHA256WithRSAPSS"><pre><code><span class="k">let</span> SHA256WithRSAPSS = <span class="n">13</span></code></pre></div><div class="decl" id="SHA384WithRSAPSS"><pre><code><span class="k">let</span> SHA384WithRSAPSS = <span class="n">14</span></code></pre></div><div class="decl" id="SHA512WithRSAPSS"><pre><code><span class="k">let</span> SHA512WithRSAPSS = <span class="n">15</span></code></pre></div><div class="decl" id="PureEd25519"><pre><code><span class="k">let</span> PureEd25519 = <span class="n">16</span></code></pre></div><div class="decl" id="UnknownPublicKeyAlgorithm"><pre><code><span class="k">let</span> UnknownPublicKeyAlgorithm = <span class="n">0</span></code></pre><p>public key algorithms</p></div><div class="decl" id="RSA"><pre><code><span class="k">let</span> RSA = <span class="n">1</span></code></pre></div><div class="decl" id="ECDSA"><pre><code><span class="k">let</span> ECDSA = <span class="n">3</span></code></pre></div><div class="decl" id="Ed25519"><pre><code><span class="k">let</span> Ed25519 = <span class="n">4</span></code></pre></div><div class="decl" id="KeyUsageDigitalSignature"><pre><code><span class="k">let</span> KeyUsageDigitalSignature = <span class="n">1</span></code></pre><p>key usages (bits) and extended key usages</p></div><div class="decl" id="KeyUsageKeyEncipherment"><pre><code><span class="k">let</span> KeyUsageKeyEncipherment = <span class="n">4</span></code></pre></div><div class="decl" id="KeyUsageCertSign"><pre><code><span class="k">let</span> KeyUsageCertSign = <span class="n">32</span></code></pre></div><div class="decl" id="ExtKeyUsageAny"><pre><code><span class="k">let</span> ExtKeyUsageAny = <span class="n">0</span></code></pre></div><div class="decl" id="ExtKeyUsageServerAuth"><pre><code><span class="k">let</span> ExtKeyUsageServerAuth = <span class="n">1</span></code></pre></div><div class="decl" id="ExtKeyUsageClientAuth"><pre><code><span class="k">let</span> ExtKeyUsageClientAuth = <span class="n">2</span></code></pre></div><div class="decl" id="ParsePKCS1PrivateKey"><pre><code><span class="k">func</span> ParsePKCS1PrivateKey(der []u8) (rsa.PrivateKey, error)</code></pre><p>ParsePKCS1PrivateKey parses an RSA key in PKCS #1 form (&quot;RSA PRIVATE
+KEY&quot;).</p></div><div class="decl" id="ParseECPrivateKey"><pre><code><span class="k">func</span> ParseECPrivateKey(der []u8) (ecdsa.PrivateKey, error)</code></pre><p>ParseECPrivateKey parses an EC key in SEC 1 form (&quot;EC PRIVATE KEY&quot;) on
+P-256 or P-384.</p></div><div class="decl" id="ParsePKCS8PrivateKey"><pre><code><span class="k">func</span> ParsePKCS8PrivateKey(der []u8) (any, error)</code></pre><p>ParsePKCS8PrivateKey parses a PKCS #8 key (&quot;PRIVATE KEY&quot;): an
+rsa.PrivateKey or an ecdsa.PrivateKey.</p></div><div class="decl" id="ParseCertificate"><pre><code><span class="k">func</span> ParseCertificate(b []u8) (Certificate, error)</code></pre><p>ParseCertificate parses one DER certificate.</p></div><div class="decl" id="SystemCertPool"><pre><code><span class="k">func</span> SystemCertPool() (CertPool, error)</code></pre><p>SystemCertPool is the system&#x27;s trusted roots.</p></div><div class="decl" id="NewCertPool"><pre><code><span class="k">func</span> NewCertPool() CertPool</code></pre></div><div class="decl" id="Name"><pre><code><span class="k">struct</span> Name {
+    CommonName         string
+    Organization       []string
+    OrganizationalUnit []string
+    Country            []string
+}</code></pre><p>Name is the attributes of a subject or issuer.</p><div class="decl" id="Name.String"><pre><code><span class="k">func</span> (n Name) String() string</code></pre><p>String is the name as Go prints it (RFC 2253 order: CN first).</p></div></div><div class="decl" id="Certificate"><pre><code><span class="k">struct</span> Certificate {
+    Raw                   []u8
+    RawTBSCertificate     []u8
+    RawSubject            []u8
+    RawIssuer             []u8
+    Version               i64
+    SerialNumber          []u8
+    SignatureAlgorithm    i64
+    Signature             []u8
+    PublicKeyAlgorithm    i64
+    RSAModulus            []u8 <span class="c">// RSA keys</span>
+    RSAExponent           i64
+    ECDSACurve            string <span class="c">// &quot;P-256&quot;, &quot;P-384&quot;, &quot;P-521&quot;</span>
+    ECDSAPoint            []u8   <span class="c">// uncompressed</span>
+    Subject               Name
+    Issuer                Name
+    NotBefore             time.Time
+    NotAfter              time.Time
+    KeyUsage              i64
+    ExtKeyUsage           []i64
+    UnknownExtKeyUsage    []string
+    BasicConstraintsValid bool
+    IsCA                  bool
+    MaxPathLen            i64 <span class="c">// -1: no limit (with BasicConstraintsValid)</span>
+    DNSNames              []string
+    IPAddresses           []string
+    EmailAddresses        []string
+    SubjectKeyId          []u8
+    AuthorityKeyId        []u8
+    PermittedDNSDomains   []string
+    ExcludedDNSDomains    []string
+    PermittedIPRanges     []string <span class="c">// &quot;ip/mask&quot; in CIDR form</span>
+    ExcludedIPRanges      []string
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Certificate is a parsed certificate.</p><div class="decl" id="Certificate.CheckSignatureFrom"><pre><code><span class="k">func</span> (c Certificate) CheckSignatureFrom(parent Certificate) error</code></pre><p>CheckSignatureFrom verifies that parent signed c (and may sign).</p></div><div class="decl" id="Certificate.CheckSignature"><pre><code><span class="k">func</span> (c Certificate) CheckSignature(algo i64, signed []u8, signature []u8) error</code></pre><p>CheckSignature verifies signature over signed by c&#x27;s public key.</p></div><div class="decl" id="Certificate.VerifyHostname"><pre><code><span class="k">func</span> (c Certificate) VerifyHostname(host string) error</code></pre><p>VerifyHostname checks that c is valid for host (a name, or an IP
+matched against the IP SANs), as Go&#x27;s: no fallback to the common name.</p></div><div class="decl" id="Certificate.Verify"><pre><code><span class="k">func</span> (c Certificate) Verify(opts VerifyOptions) ([][]Certificate, error)</code></pre><p>Verify builds the chains from c to opts.Roots through
+opts.Intermediates, each checked as Go&#x27;s Verify checks them; the first
+failure explains when no chain is found.</p></div></div><div class="decl" id="VerifyOptions"><pre><code><span class="k">struct</span> VerifyOptions {
+    DNSName       string
+    Intermediates CertPool
+    Roots         CertPool
+    CurrentTime   time.Time
+    KeyUsages     []i64
+}</code></pre><p>VerifyOptions are what Verify checks against: DNSName (if set), the
+Roots (SystemCertPool if empty), the Intermediates, CurrentTime (now if
+zero) and KeyUsages (ExtKeyUsageServerAuth if empty).</p></div><div class="decl" id="CertPool"><pre><code><span class="k">struct</span> CertPool {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>CertPool is a set of certificates.</p><div class="decl" id="CertPool.AddCert"><pre><code><span class="k">func</span> (p <span class="k">mut</span> CertPool) AddCert(c Certificate)</code></pre><p>AddCert adds c (once).</p></div><div class="decl" id="CertPool.AppendCertsFromPEM"><pre><code><span class="k">func</span> (p <span class="k">mut</span> CertPool) AppendCertsFromPEM(pemCerts []u8) bool</code></pre><p>AppendCertsFromPEM adds the CERTIFICATE blocks of pemCerts that parse;
+true if any did.</p></div><div class="decl" id="CertPool.Subjects"><pre><code><span class="k">func</span> (p CertPool) Subjects() [][]u8</code></pre><p>Subjects is the DER subjects of the pool&#x27;s certificates (what a TLS
+server lists as acceptable client certificate authorities).</p></div><div class="decl" id="CertPool.Len"><pre><code><span class="k">func</span> (p CertPool) Len() i64</code></pre><p>Len is the number of certificates.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.3.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>
