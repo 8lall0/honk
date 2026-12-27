@@ -102,14 +102,27 @@ class EnumPrinter:
         return "%s(%s)" % (variant, ", ".join(parts))
 
 
-def _entries(m):
-    # a map is { hdr }, hdr a pointer to { entries, slots, nslots } (null:
-    # empty)
+def _entries(m, limit):
+    # a map is { hdr }, hdr a pointer to { entries, slots, nslots, dead }
+    # (null: empty): its length and its first limit entries, without the
+    # deleted ones (a bit each, after the slots)
     p = m["hdr"]
     if int(p) == 0:
-        return 0, None
-    hdr = p.dereference()["entries"]
-    return int(hdr["len"]), hdr["data"]
+        return 0, []
+    hdr = p.dereference()
+    n, dead = int(hdr["entries"]["len"]), int(hdr["dead"])
+    data = hdr["entries"]["data"]
+    bits = b""
+    if dead > 0:
+        at = int(hdr["slots"]) + 8 * int(hdr["nslots"])
+        bits = bytes(gdb.selected_inferior().read_memory(at, (n + 7) // 8))
+    es = []
+    for i in range(n):
+        if len(es) >= limit:
+            break
+        if dead == 0 or not bits[i // 8] >> (i % 8) & 1:
+            es.append((data + i).dereference())
+    return n - dead, es
 
 
 class MapPrinter:
@@ -117,13 +130,11 @@ class MapPrinter:
         self.val = val
 
     def to_string(self):
-        n, _ = _entries(self.val)
+        n, _ = _entries(self.val, 0)
         return "%s of length %d" % (self.val.type.strip_typedefs().name, n)
 
     def children(self):
-        n, data = _entries(self.val)
-        for i in range(min(n, LIMIT)):
-            e = (data + i).dereference()
+        for i, e in enumerate(_entries(self.val, LIMIT)[1]):
             yield "[%d]" % (2 * i), e["key"]
             yield "[%d]" % (2 * i + 1), e["value"]
 
@@ -233,9 +244,7 @@ class HonkGet(gdb.Function):
         super(HonkGet, self).__init__("get")
 
     def invoke(self, m, key):
-        n, data = _entries(m)
-        for i in range(n):
-            e = (data + i).dereference()
+        for e in _entries(m, float("inf"))[1]:
             k = e["key"]
             kt = k.type.strip_typedefs()
             if kt.code == gdb.TYPE_CODE_STRUCT and kt.name == "string":

@@ -136,6 +136,15 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         g.emit(sp("%s = call %s %s(ptr %s)", v, g.typeOf(t, pos), g.cloneFn(t), addr))
         return v, oneT(t)
     }
+    if name == ".next" {
+        let addr, _ = g.subject(p, call.Args[0].X)
+        let i = g.value(p, call.Args[1].X)
+        let m = g.newTmp()
+        let r = g.newTmp()
+        g.emit(sp("%s = load ptr, ptr %s", m, addr))
+        g.emit(sp("%s = call i64 @honk_map_next(ptr %s, i64 %s)", r, m, i))
+        return r, oneT(TInt)
+    }
     let k = intKindOf(name)
     if k >= 0 {
         // (typed as the call's result: a defined type's conversion, Duration(x), too)

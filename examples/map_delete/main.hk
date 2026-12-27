@@ -1,0 +1,197 @@
+module main
+
+// Deleting from a map: the order of the others stays, a loop over the map
+// can delete, and every kind of key and value is freed once. Each step is
+// compared with a list that does the same slowly.
+
+import "fmt"
+
+struct Point {
+    X    i64
+    Name string
+}
+
+func next(s mut u64) i64 {
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    return i64(s >> 1)
+}
+
+func same(m map[string]string, keys []string) bool {
+    if len(m) != len(keys) {
+        return false
+    }
+    let mut i = 0
+    for k, v in m {
+        if k != keys[i] || v != "v" + keys[i] {
+            return false
+        }
+        i++
+    }
+    let ks = m.keys()
+    for j in 0..len(ks) {
+        if ks[j] != keys[j] {
+            return false
+        }
+    }
+    return i == len(keys) && len(ks) == len(keys)
+}
+
+// random adds and deletes among span keys; grow is how many of 10 steps add
+func strs(seed u64, span i64, steps i64, grow i64) bool {
+    let mut s = seed
+    let mut m map[string]string
+    let mut keys []string
+    for step in 0..steps {
+        let k = "key" + str(next(mut s) % span)
+        let mut at = -1
+        for i in 0..len(keys) {
+            if keys[i] == k {
+                at = i
+            }
+        }
+        if m.has(k) != (at >= 0) {
+            return false
+        }
+        if next(mut s) % 10 < grow {
+            if at < 0 {
+                append(mut keys, clone(k))
+            }
+            m.set(clone(k), "v" + k)
+        } else {
+            let v, ok = m.del(k)
+            if ok != (at >= 0) || (ok && v != "v" + k) {
+                return false
+            }
+            if ok {
+                let mut rest []string
+                for i in 0..len(keys) {
+                    if i != at {
+                        append(mut rest, clone(keys[i]))
+                    }
+                }
+                keys = rest
+            }
+        }
+        if step % 7 == 0 && !same(m, keys) {
+            return false
+        }
+        if step % 50 == 0 {
+            let c = clone(m)
+            if !same(c, keys) || fmt.Sprint(c) != fmt.Sprint(m) {
+                return false
+            }
+            if step % 100 == 0 {
+                m = c // the copy goes on: its index was made anew
+            }
+        }
+    }
+    return same(m, keys)
+}
+
+// every key is found, or not, after many deletes: the index has no holes
+func ints(seed u64, span i64, steps i64) bool {
+    let mut s = seed
+    let mut m map[i64]i64
+    let mut in = make([]bool, span)
+    let mut n = 0
+    for step in 0..steps {
+        let k = next(mut s) % span
+        // keys far apart, that meet in the index
+        let key = k << 40
+        if in[k] {
+            let v, ok = m.del(key)
+            if !ok || v != k {
+                return false
+            }
+            n--
+        } else {
+            m.entry(key) += k
+            n++
+        }
+        in[k] = !in[k]
+        if len(m) != n {
+            return false
+        }
+        if step % 97 == 0 {
+            for j in 0..span {
+                let v, ok = m.get(j << 40)
+                if ok != in[j] || (ok && v != j) {
+                    return false
+                }
+            }
+        }
+    }
+    return true
+}
+
+func main() {
+    let mut ok = true
+    let strSpans = []i64{3, 9, 70, 300}
+    let intSpans = []i64{2, 5, 60, 64, 65, 500}
+    for i in 0..12 {
+        ok = ok && strs(u64(i * 7919 + 1), strSpans[i % 4], 700, 4 + i % 3)
+        ok = ok && ints(u64(i * 104729 + 1), intSpans[i % 6], 4000)
+    }
+    fmt.Println("random steps:", ok)
+
+    let mut m map[i64]string
+    for i in 0..10 {
+        m.set(i, str(i * i))
+    }
+    for k in m {
+        if k % 3 != 1 {
+            m.del(k)
+        }
+    }
+    fmt.Println("kept:", m, len(m), m.keys())
+    m.set(0, "again")
+    fmt.Println("a key deleted and added comes last:", m)
+    for k in m {
+        m.del(k)
+    }
+    fmt.Println("all gone:", m, len(m), len(m.keys()))
+    m.set(5, "five")
+    fmt.Println("used again:", m)
+
+    // keys and values that own memory, and dropped with some deleted
+    let mut ps map[Point][]string
+    for i in 0..40 {
+        ps.set(Point{ X: i % 7, Name: "p" + str(i) }, []string{str(i), "x"})
+    }
+    for i in 0..40 {
+        if i % 9 != 4 {
+            ps.del(Point{ X: i % 7, Name: "p" + str(i) })
+        }
+    }
+    let qs = clone(ps)
+    for k, v in qs {
+        fmt.Println(k, v)
+    }
+
+    // changed in place, past deleted ones
+    let mut ns map[string]i64
+    for w in []string{"a", "b", "c", "d", "e"} {
+        ns.set(clone(w), len(ns))
+    }
+    ns.del("a")
+    ns.del("c")
+    ns.del("e")
+    for _, v in mut ns {
+        v += 100
+    }
+    fmt.Println(ns)
+
+    // one in, one out: the room of the deleted is used again
+    let mut q map[i64]i64
+    let mut first = 0
+    for i in 0..200000 {
+        q.set(i, i)
+        if len(q) > 10 {
+            q.del(first)
+            first++
+        }
+    }
+    fmt.Println(q)
+}

@@ -386,7 +386,7 @@ func arrayEnd(h mut Helper, i string, i1 string, loop string, step string, done 
 }
 
 // eachEntry emits, in helper h, the head of a loop over the entries of map
-// m (a ptr, possibly null): it returns the entry's address and the labels
+// m (a ptr, possibly null; with no dead entries: a copy, or compacted): it returns the entry's address and the labels
 // eachEnd needs.
 func (g mut Gen) eachEntry(h mut Helper, mt i64, m string) (string, string, string, string, string) {
     let es, _ = g.mapArgs(mt)
@@ -542,6 +542,8 @@ func (g mut Gen) dropFn(t i64) string {
         if g.c.ts.u(key) == TString || enc || g.needsDrop(val) {
             // last inserted first, like slices, fields and locals (a view
             // key is not freed: what it views is someone else's)
+            let es, _ = g.mapArgs(t)
+            h.line(sp("call void @honk_map_compact(ptr %s, i64 %s)", m, es))
             let e, i, i1, loop, done = g.eachEntryBack(mut h, t, m)
             if g.c.ts.u(key) == TString || enc {
                 h.line(sp("call void @honk_str_free(ptr %s)", e))

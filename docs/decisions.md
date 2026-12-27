@@ -462,6 +462,20 @@ it, so a k that is a call giving another key each time (`m.entry(next(mut
 n))++`) read and wrote outside the map. gvalidate refuses an address that
 may be null (`nulls`), which that code used. examples/map_entry_once.
 
+m.del(k) no longer moves the later entries nor rebuilds the index
+(2026-12-27): one delete among 100,000 keys took 332 us, now about 0.1
+(Rust the same), and `for k in m { m.del(k) }` left every other key, each
+delete shifting the entries under the loop; it visits them all now. The
+deleted entry leaves the index (the slots after it move back, so lookups
+are unchanged), stays in place with its bit set, after the slots, and is
+squeezed out when the entries are full; a map emptied by deletes keeps its
+memory, as in Go and Rust. Nothing is squeezed while reading: maps lent to
+several goroutines are only read. Loops go through `honk_map_next`
+(range.hk's `.next`), `len` subtracts the dead, clones are dense, a drop
+squeezes first. A key added inside a loop over the same map may squeeze
+it: the loop may then pass over some keys. examples/map_delete (ten planted
+mistakes caught).
+
 ## Coherence quick fixes
 
 **Coherence quick fixes** (2026-11-20): `held(v)` gets arms only for

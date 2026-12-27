@@ -2838,6 +2838,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             let v = g.newTmp()
             let at = g.mapValueAt(m, idx, es, et)
             g.emit(sp("%s = load %s, ptr %s", v, vt, at))
+            g.emit(sp("call void @honk_map_remove(ptr %s, i64 %s, i64 %s, i1 %s)", m, idx, es, isStr))
             if g.c.ts.u(key) == TString || enc {
                 let e = g.newTmp()
                 g.emit(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, idx, es))
@@ -2848,7 +2849,6 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
                     g.emitDrop(kp, key)
                 }
             }
-            g.emit(sp("call void @honk_map_remove(ptr %s, i64 %s, i64 %s, i1 %s)", m, idx, es, isStr))
             return g.mapValueOrEnd(out, end, v, found, vt, ci.Results, pos), clone(ci.Results)
         }
         "keys" {
@@ -2865,17 +2865,22 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             let done = g.newLabel("keys.done")
             g.terminate(sp("br label %%%s", head))
             g.startBlock(head)
-            let i = g.newTmp()
+            let i = g.newTmp() // the key's place in the result
             let i1 = g.newTmp()
+            let at = g.newTmp() // and its entry
+            let at1 = g.newTmp()
+            let j = g.newTmp()
             let more = g.newTmp()
             g.emit(sp("%s = phi i64 [ 0, %%%s ], [ %s, %%%s ]", i, start, i1, body))
+            g.emit(sp("%s = phi i64 [ 0, %%%s ], [ %s, %%%s ]", at, start, at1, body))
             g.emit(sp("%s = icmp slt i64 %s, %s", more, i, n))
             g.terminate(sp("br i1 %s, label %%%s, label %%%s", more, body, done))
             g.startBlock(body)
             let e = g.newTmp()
             let mut k = g.newTmp()
             let kp = g.newTmp()
-            g.emit(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, i, es))
+            g.emit(sp("%s = call i64 @honk_map_next(ptr %s, i64 %s)", j, m, at))
+            g.emit(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, j, es))
             if g.c.ts.isStrView(key) {
                 g.emit(sp("%s = load %%str, ptr %s", k, e)) // a view: copied as it is
             } else if g.c.ts.u(key) == TString {
@@ -2891,6 +2896,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             g.emit(sp("%s = getelementptr %s, ptr %s, i64 %s", kp, kt, buf, i))
             g.emit(sp("store %s %s, ptr %s", kt, k, kp))
             g.emit(sp("%s = add i64 %s, 1", i1, i))
+            g.emit(sp("%s = add i64 %s, 1", at1, j))
             g.terminate(sp("br label %%%s", head))
             g.startBlock(done)
             return g.sliceValue(buf, n, n), clone(ci.Results)

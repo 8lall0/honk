@@ -786,7 +786,7 @@ for x in xs { ... }                            // over a collection
 | `for x in xs`, `for i, x in xs` | each element of a slice or array (and its index) |
 | `for x in mut xs` | each element as a mutable borrow: assigning `x` changes the slice or array |
 | `for r in s`, `for i, r in s` | each rune of a string (and its byte offset) |
-| `for k in m`, `for k, v in m`, `for k, v in mut m` | each key of a map (and its value; mutable with `mut`), in an unspecified order |
+| `for k in m`, `for k, v in m`, `for k, v in mut m` | each key of a map (and its value; mutable with `mut`), in an unspecified order; the body may delete keys |
 | `for v in ch` | each value received, until the channel is closed and drained |
 | `for i in lo..hi` | each integer from `lo` up to `hi - 1` (none if `lo >= hi`); `hi` is evaluated once; the type is the bounds' (`i64` for constants) |
 | `for x in it`, `for k, v in it` | each value a function `it` of type `func(func(K[, V]) bool)` yields, as Go's range over func |

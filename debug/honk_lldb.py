@@ -251,15 +251,29 @@ class MapProvider:
         self.update()
 
     def entries(self):
-        # { hdr }, hdr a pointer to { entries, slots, nslots } (null: empty)
+        # { hdr }, hdr a pointer to { entries, slots, nslots, dead } (null:
+        # empty); a deleted entry has its bit set, after the slots
         p = self.valobj.GetNonSyntheticValue().GetChildMemberWithName("hdr")
         if p.GetValueAsUnsigned() == 0:
             return []
-        hdr = p.Dereference().GetChildMemberWithName("entries")
+        h = p.Dereference()
+        hdr = h.GetChildMemberWithName("entries")
         data = hdr.GetChildMemberWithName("data")
         et = data.GetType().GetPointeeType()
-        n = max(0, min(hdr.GetChildMemberWithName("len").GetValueAsSigned(), LIMIT))
-        return [self.valobj.CreateValueFromAddress("entry", data.GetValueAsUnsigned() + i * et.GetByteSize(), et) for i in range(n)]
+        n = max(0, hdr.GetChildMemberWithName("len").GetValueAsSigned())
+        dead = h.GetChildMemberWithName("dead").GetValueAsSigned()
+        bits = b""
+        if dead > 0:
+            at = h.GetChildMemberWithName("slots").GetValueAsUnsigned() + 8 * h.GetChildMemberWithName("nslots").GetValueAsSigned()
+            bits = self.valobj.GetProcess().ReadMemory(at, (n + 7) // 8, lldb.SBError()) or b""
+        es = []
+        for i in range(n):
+            if len(es) >= LIMIT:
+                break
+            if i // 8 < len(bits) and bits[i // 8] >> (i % 8) & 1:
+                continue
+            es.append(self.valobj.CreateValueFromAddress("entry", data.GetValueAsUnsigned() + i * et.GetByteSize(), et))
+        return es
 
     def update(self):
         self.kids = []

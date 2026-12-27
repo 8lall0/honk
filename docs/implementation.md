@@ -1233,7 +1233,7 @@ first for recursion; layouts by `dbgSize`, as LLVM's): ints, float,
 f32, bool, rune; string {data, len, cap}; error {msg, kinds}; []T;
 [N]T arrays; *T pointers; structs; enums {tag: an enumeration, payload:
 a union of Variant structs of _0, _1...}; maps as `map[K]V { hdr }`,
-hdr pointing to `{entries, slots, nslots}` whose entries are typed
+hdr pointing to `{entries, slots, nslots, dead}` whose entries are typed
 `{key, value}` records (`{enc, value, key}` for encoded keys; an i64
 key slot read as K, little-endian); chan/rc/weak as named void
 pointers; func {code, env}; interfaces {data, desc}, desc a

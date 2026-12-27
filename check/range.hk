@@ -181,15 +181,24 @@ func (c mut Checker) rangeCount(p load.Program, f syntax.ForStmt) {
 //           let i = .i                     (or for a map: let k = .key(S, .i))
 //           let x = [mut] S[.i]            (or: let v = [mut] .val(S, .i))
 //           { body } } }
+//
+// A map may hold deleted entries: .next(S, i) is the first live one from i
+// on, so .n and len(S) are .next(S, the largest i64), .i starts at
+// .next(S, 0) and goes on to .next(S, .i + 1).
 func (c mut Checker) rangeIndexed(f syntax.ForStmt, isMap bool) syntax.Stmt {
     let pos = f.Pos
     let mut outer []syntax.Stmt
     let subj = c.rangeSubject(f, mut outer)
-    append(mut outer, c.rLet(".n", false, c.rCall("len", c.rCopy(subj), pos), false, pos))
+    append(mut outer, c.rLet(".n", false, c.rEnd(subj, isMap, pos), false, pos))
     let cond = c.rBin("&&", c.rBin("<", c.rId(".i", pos), c.rId(".n", pos), pos),
-        c.rBin("<", c.rId(".i", pos), c.rCall("len", c.rCopy(subj), pos), pos), pos)
-    let post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos),
-        Value: c.rBin("+", c.rId(".i", pos), c.rInt("1", pos), pos) })
+        c.rBin("<", c.rId(".i", pos), c.rEnd(subj, isMap, pos), pos), pos)
+    let mut first = c.rInt("0", pos)
+    let mut next = c.rBin("+", c.rId(".i", pos), c.rInt("1", pos), pos)
+    if isMap {
+        first = c.rCall2(".next", c.rCopy(subj), first, pos)
+        next = c.rCall2(".next", c.rCopy(subj), next, pos)
+    }
+    let post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos), Value: next })
     let mut body []syntax.Stmt
     let mut valName = clone(f.Val)
     let mut keyName = clone(f.Key)
@@ -215,10 +224,18 @@ func (c mut Checker) rangeIndexed(f syntax.ForStmt, isMap bool) syntax.Stmt {
         }
     }
     append(mut body, syntax.SBlock(clone(f.Body)))
-    let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rInt("0", pos) }
+    let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: first }
     append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: f.Label, HasInit: true, Init: init, Cond: cond, Post: new(post),
         Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
     return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
+}
+
+// rEnd is where an indexed loop over S stops.
+func (c mut Checker) rEnd(subj syntax.Expr, isMap bool, pos syntax.Pos) syntax.Expr {
+    if isMap {
+        return c.rCall2(".next", c.rCopy(subj), c.rInt("9223372036854775807", pos), pos)
+    }
+    return c.rCall("len", c.rCopy(subj), pos)
 }
 
 // rangeString expands a loop over a string's runes:
