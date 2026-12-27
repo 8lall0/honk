@@ -82,7 +82,8 @@ main.hk:37:33: l borrows inv, which was changed at 35:5 (the change may have dro
   `-os none` builds freestanding programs (arm64, tested on QEMU).
 - **WebAssembly.** `honk build -os wasm` makes a program for a web page or
   Node (64-bit: Chrome and Firefox, not Safari yet), goroutines included, on
-  one thread; files and network are not there yet.
+  one thread. Files are real in Node and in memory in a page; the network is
+  not there yet.
   `examples/web_page` is a page to open.
 - **Batteries included.** A formatter, test runner, fuzzer (libFuzzer +
   ASan), benchmarks, CPU profiler, DWARF debug info, a language server and

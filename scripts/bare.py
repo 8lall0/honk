@@ -31,7 +31,7 @@ def one(name):
         if os.path.exists(os.path.join(d, skip)):
             return name, "skip", skip
     try:
-        r = subprocess.run([honk, "run", d], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, cwd=d)
+        r = subprocess.run([honk, "run", d], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, cwd=root if name == "native_os" else d) # (it reads std/sort)
     except subprocess.TimeoutExpired:
         return name, "timeout", ""
     out = r.stdout.decode("utf-8", "replace").replace("\r\n", "\n")

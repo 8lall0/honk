@@ -1,0 +1,112 @@
+module main
+
+import "fmt"
+import "math/rand"
+import "os"
+
+// Random file operations in one directory: the same seed prints the same on
+// Linux and on WebAssembly, whose files are Node's or, in a page, in memory
+// (std/internal/wasm/honk.js memoryFiles).
+func say(op string, err error) {
+    if err != error.No {
+        fmt.Println(op, err)
+    } else {
+        fmt.Println(op, "ok")
+    }
+}
+
+func pick(r mut rand.Rand) string {
+    let names = []string{"a", "b", "a/x", "a/y", "b/x", "a/x/z", "a/x/z/w", "c", "./a/../c", "a/", "a//x", "nope/x", "", "../t/a", "b/x/", "a/."}
+    return names[r.IntN(len(names))]
+}
+
+func main() error {
+    let top = os.TempDir() + "/honk_os_random" + str(os.Getpid())
+    let ?e1 = os.Mkdir(top)
+    for seed in 0..5 {
+        let dir = top + "/" + str(seed)
+        let ?e2 = os.MkdirAll(dir + "/t")
+        let ?e3 = os.Chdir(dir + "/t")
+        fmt.Println("---", seed)
+        run(seed)
+    }
+    let ?e4 = os.Chdir("/")
+    return os.RemoveAll(top)
+}
+
+func run(seed i64) {
+    let mut r = rand.New(u64(seed), 7)
+    let mut open []os.File
+    for i in 0..150 {
+        let p = pick(mut r)
+        let q = pick(mut r)
+        let k = r.IntN(16)
+        if k == 0 {
+            say("mkdir " + p, os.Mkdir(p))
+        } else if k == 1 {
+            say("mkdirall " + p, os.MkdirAll(p))
+        } else if k == 2 || k == 3 {
+            say("write " + p, os.WriteFile(p, []u8("some text " + str(i))))
+        } else if k == 4 {
+            let b, err = os.ReadFile(p)
+            say("read " + p, err)
+            fmt.Println(len(b))
+        } else if k == 5 {
+            say("remove " + p, os.Remove(p))
+        } else if k == 6 {
+            say("rename " + p + " " + q, os.Rename(p, q))
+        } else if k == 7 {
+            let st, err = os.Stat(p)
+            say("stat " + p, err)
+            if err == error.No {
+                fmt.Println(st.Name(), st.IsDir(), st.Mode().String())
+                if !st.IsDir() {
+                    fmt.Println(st.Size())
+                }
+            }
+        } else if k == 8 || k == 9 {
+            let es, err = os.ReadDir(p)
+            say("dir " + p, err)
+            for e in es {
+                fmt.Println(" ", e.Name(), e.IsDir())
+            }
+        } else if k == 10 {
+            let f, err = os.Create(p)
+            say("create " + p, err)
+            if err == error.No && len(open) < 5 {
+                append(mut open, f)
+            }
+        } else if k == 11 {
+            let f, err = os.Open(p)
+            say("open " + p, err)
+            let st, e2 = os.Stat(p)
+            if e2 == error.No && st.IsDir() {
+                continue // (its size, where a seek from the end goes, is the disk's own)
+            }
+            if err == error.No && len(open) < 5 {
+                append(mut open, f)
+            }
+        } else if k == 12 && len(open) > 0 {
+            let j = r.IntN(len(open))
+            let n, err = open[j].Write([]u8("more" + str(i)))
+            say("w", err)
+            fmt.Println(n)
+        } else if k == 13 && len(open) > 0 {
+            let j = r.IntN(len(open))
+            let mut buf = make([]u8, 7)
+            let n, err = open[j].Read(mut buf)
+            say("r", err)
+            fmt.Println(n, buf[:n])
+        } else if k == 14 && len(open) > 0 {
+            let j = r.IntN(len(open))
+            let at, err = open[j].Seek(r.IntN(20) - 5, r.IntN(3))
+            say("seek", err)
+            fmt.Println(at)
+        } else if k == 15 {
+            say("chmod " + p, os.Chmod(p, 448))
+        }
+        if r.IntN(20) == 0 {
+            open = []os.File{}
+        }
+    }
+}

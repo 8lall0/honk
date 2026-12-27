@@ -13,7 +13,7 @@ const honk = path.resolve(process.argv[2] ?? path.join(root, "honk"))
 const browsers = process.argv.length > 3 ? process.argv.slice(3) : ["chrome", "firefox"]
 const command = { chrome: "google-chrome-stable", firefox: "firefox" }
 const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/var/tmp", "honk-browsers."))
-const names = fs.readFileSync(path.join(root, "scripts/wasm-ok.txt"), "utf8").split("\n").filter(l => l && !l.startsWith("#"))
+const names = fs.readFileSync(path.join(root, "scripts/wasm-ok.txt"), "utf8").split("\n").filter(l => l && !l.startsWith("#") && l !== "native_os") // (it lists the repository)
 
 const build = name => new Promise((ok, bad) => execFile(honk, ["build", "-os", "wasm", "-o", path.join(dir, name, "app.wasm"), "."],
     { cwd: path.join(root, "examples", name), env: { ...process.env, HONKROOT: root } }, e => e ? bad(e) : ok()))

@@ -734,8 +734,14 @@ clock and random bytes are imports that `honk.js`, written beside the
 program, gives it in a page or Node. 64-bit because lengths and addresses
 are i64 everywhere in Honk; Safari lacks it for now. The stack is at the
 bottom of memory (`--stack-first`): an overflow leaves the memory and traps,
-it never writes over data. What a page does not have (files, sockets,
-processes, C functions) is refused at build time.
+it never writes over data. What a page does not have (sockets, processes,
+signals, C functions) is refused at build time.
+Files, arguments and the environment (2026-12-27, before the playground,
+which needs them: the checker reads files): the runtime's Linux code, over the
+few C library functions it calls, written in std/internal/wasm/os.c on
+honk.js. Node's files are the real ones; a page's are in memory (`run`'s
+`files`), and act as Linux's down to the errors: examples/os_random, and 1000
+random runs of 400 operations each the same as on Linux.
 Goroutines (0.3) run one at a time on the freestanding scheduler; the engine
 keeps a waiting one's calls (JSPI) and `js_switch` in honk.js goes from one
 to the next (proof/tla/Switch.tla). A long loop gives way by counting its
@@ -751,7 +757,7 @@ checks that they do.
 int128.c holds the 128-bit arithmetic LLVM calls, normally compiler-rt's.
 The `_wasm64.hk` files of crypto and regexp point at the portable code.
 `honk run` starts Node. scripts/bare.py with HONK_OS=wasm runs every
-example: 181 as on Linux (stdout, stderr, exit code), the others refused;
+example: 200 as on Linux (stdout, stderr, exit code), the others refused;
 scripts/browsers.mjs runs the same ones in Chrome and Firefox.
 
 ## std/reflect

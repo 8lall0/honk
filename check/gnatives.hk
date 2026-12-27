@@ -66,6 +66,9 @@ func (g Gen) osFlag() string {
 func (g Gen) hostedNeed(key string) string {
     let files = []string{"open_fd", "read_dir", "stat", "stat_info", "Remove", "mkdir", "rename", "chmod", "seek_fd", "chdir", "Getwd"}
     if strings.HasPrefix(key, "std/os.") {
+        if g.arch == "wasm64" {
+            return "" // honk.js
+        }
         let name = key[7:]
         if slices.Contains(files, name) {
             return "files"
@@ -285,6 +288,9 @@ func (g mut Gen) nativeBody(key string) string {
     }
     if key == "std/os.read_fd" {
         let a = str(g.sentinelBits("std/io", "EOF"))
+        if g.goos == "none" { // no threads to hand over
+            return sp("\n  %%r = call { i64, %%err } @honk_os_read(i64 %%p0, ptr %%p1, i64 %d)\n  ret { i64, %%err } %%r", a)
+        }
         return sp("\n  call void @honk_enter_native()\n  %%r = call { i64, %%err } @honk_os_read(i64 %%p0, ptr %%p1, i64 %d)\n  call void @honk_leave_native()\n  ret { i64, %%err } %%r", a)
     }
     if key == "std/os.Remove" {
@@ -405,7 +411,12 @@ func (g mut Gen) runtime() string {
             append(mut sb, irqTableIR())
         }
         append(mut sb, freestandingOSIR())
-        append(mut sb, irDefine(osRuntimeTemplate(), "@honk_cstr(")) // C strings for C functions (FFI)
+        if g.arch == "wasm64" {
+            append(mut sb, g.wasmOSIR())
+        } else {
+            append(mut sb, boardOSIR())
+            append(mut sb, irDefine(osRuntimeTemplate(), "@honk_cstr(")) // C strings for C functions (FFI)
+        }
         append(mut sb, freestandingChanIR(g.vectorKinds.has("irq") || g.vectorKinds.has("fiq")))
         append(mut sb, irDefine(schedIR(), "@honk_panic_err(")) // a panicked goroutine's error result
         append(mut sb, irDefine(schedIR(), "@honk_check_threads("))
@@ -2167,23 +2178,10 @@ func (g Gen) freestandingSys() string {
         "define private void @honk_sys_exit_now(i32 %code) noreturn {\n  call void @honk_sys_exit(i32 %code)\n  unreachable\n}\n"
 }
 
-// freestandingOSIR is what the core and std's os natives reach without an
-// OS: writes go to the board (os.Stdout and Stderr work, so fmt does),
-// closing does nothing, and the goroutine hooks of panics have no
-// goroutine to act on.
+// freestandingOSIR is what the core reaches without an OS: the goroutine
+// hooks of panics have no goroutine to act on.
 func freestandingOSIR() string {
     return `
-define private { i64, %err } @honk_os_write(i64 %fd, ptr %p, i64 %n) {
-  %f = trunc i64 %fd to i32
-  call void @honk_sys_write(i32 %f, ptr %p, i64 %n)
-  %r = insertvalue { i64, %err } zeroinitializer, i64 %n, 0
-  ret { i64, %err } %r
-}
-
-define private %err @honk_os_close(i64 %fd) {
-  ret %err zeroinitializer
-}
-
 define private void @honk_panic_more() {
   ret void
 }
@@ -2205,10 +2203,28 @@ define private void @honk_cb_leave(i64 %n) {
   ret void
 }
 
-; no command line: os.Args() is ["main"]; no environment
-@.fs.main = private unnamed_addr constant [4 x i8] c"main"
 @.fs.eof = private unnamed_addr constant [3 x i8] c"EOF"
 
+`
+}
+
+// boardOSIR is std's os natives on a board: writes go to it (os.Stdout and
+// Stderr work, so fmt does), closing does nothing.
+func boardOSIR() string {
+    return `
+define private { i64, %err } @honk_os_write(i64 %fd, ptr %p, i64 %n) {
+  %f = trunc i64 %fd to i32
+  call void @honk_sys_write(i32 %f, ptr %p, i64 %n)
+  %r = insertvalue { i64, %err } zeroinitializer, i64 %n, 0
+  ret { i64, %err } %r
+}
+
+define private %err @honk_os_close(i64 %fd) {
+  ret %err zeroinitializer
+}
+
+; no command line: os.Args() is ["main"]; no environment
+@.fs.main = private unnamed_addr constant [4 x i8] c"main"
 define private %slice @honk_os_args() {
   %buf = call ptr @honk_alloc(i64 24)
   %s = call %str @honk_static(ptr @.fs.main, i64 4)
@@ -2228,6 +2244,30 @@ define private { %str, i1 } @honk_os_getenv(%str %k) {
 }
 
 `
+}
+
+// wasmOSIR is std's os natives on WebAssembly: Linux's, over the C library
+// functions of std/internal/wasm/os.c.
+func (g Gen) wasmOSIR() string {
+    let args = "  %argc = load i32, ptr @honk_argc\n"
+    return `declare i64 @write(i32, ptr, i64)
+declare i32 @access(ptr, i32)
+declare ptr @opendir(ptr)
+declare i32 @closedir(ptr)
+declare ptr @honk_c_args(ptr)
+declare ptr @honk_c_environ()
+
+define ptr @honk_c_alloc(i64 %n) {
+  %p = call ptr @honk_alloc(i64 %n)
+  ret ptr %p
+}
+
+define private %slice @honk_os_environ() {
+  %list = call ptr @honk_c_environ()
+  %r = call %slice @honk_cstr_list(ptr %list)
+  ret %slice %r
+}
+` + irDefine(execCommonIR(), "@honk_cstr_list(") + strings.Replace(g.osRuntime(), args, "  %all = call ptr @honk_c_args(ptr @honk_argc)\n  store ptr %all, ptr @honk_argv\n" + args, 1)
 }
 
 // freestandingNative is the body of native key on -os none where it
@@ -2277,6 +2317,9 @@ func (g mut Gen) freestandingNative(key string) string {
             return sp("\n  ret %%str %s", g.strConst("UTC"))
         }
         "std/os.read_fd" {
+            if g.arch == "wasm64" {
+                return "" // os.c's read
+            }
             let eof = str(g.sentinelBits("std/io", "EOF"))
             let mut n = "  %n = add i64 0, 0\n"
             if g.platformFns.has("read") {

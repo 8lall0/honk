@@ -238,7 +238,11 @@ func programCommand(exe string, args []string, argv0 string) exec.Cmd {
             }
         }
         let mut cmd = exec.Command("node", "--stack-size=7000", "--wasm-stack-switching-stack-size=7000", js, exe)
+        for a in args {
+            append(mut cmd.Args, a)
+        }
         cmd.Env = os.Environ()
+        append(mut cmd.Env, "HONK_ARGV0=" + argv0)
         return cmd
     }
     if wrapper == "" {
@@ -570,9 +574,9 @@ func clangWasm(ir string, out string, cc string, opt string) i64 {
             werr = os.Rename(tmp, js)
         }
     }
-    let wide = out + ".honk.c" // 128-bit arithmetic
+    let wide = out + ".honk.c" // 128-bit arithmetic, and the C library's file functions
     if werr == error.No {
-        werr = os.WriteFile(wide, []u8(embed.File("std/internal/wasm/int128.c")))
+        werr = os.WriteFile(wide, []u8(embed.File("std/internal/wasm/int128.c") + embed.File("std/internal/wasm/os.c")))
     }
     if werr != error.No {
         eprintErr(werr)

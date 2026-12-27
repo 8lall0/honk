@@ -353,7 +353,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             append(mut out, vectorUnhandledIR())
         }
         // no threads: thread-locals are plain globals
-        out = strings.ReplaceAll(out, " thread_local global ", " global ")
+        out = noThreadLocals(out)
         let mut none []string
         if len(g.errs) > 0 {
             let mut errs = take(mut g.errs)
@@ -2691,4 +2691,24 @@ func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
     }
     g.dropJump(0, 0, true)
     g.exitReturn(v)
+}
+
+// noThreadLocals makes the thread-locals of ir plain globals: their
+// definitions only (a program's text may hold the same words).
+func noThreadLocals(ir string) string {
+    let mut out = ""
+    let mut from = 0
+    for {
+        let i = strings.Index(ir[from:], " = internal thread_local ")
+        if i < 0 {
+            return out + ir[from:]
+        }
+        let line = strings.LastIndex(ir[:from + i], "\n") + 1
+        let end = from + i + len(" = internal ")
+        out += ir[from:end]
+        from = end
+        if ir[line] == '@' && !strings.Contains(ir[line:end], "\"") {
+            from += len("thread_local ")
+        }
+    }
 }
