@@ -161,8 +161,11 @@ ok:
 ; String buffers are shared and counted: 16 bytes before the data hold
 ; the count (an atomic i64). A string with cap > 0 owns a counted buffer,
 ; cap 0 is a static literal, cap -1 a view (a borrow: never dropped).
+; an owned string's cap is 1 or more (0: a static), so its buffer is too:
+; append trusts cap
 define private ptr @honk_str_buf(i64 %n) {
-  %m = add i64 %n, 16
+  %n1 = call i64 @llvm.umax.i64(i64 %n, i64 1)
+  %m = add i64 %n1, 16
   %h = call ptr @honk_alloc(i64 %m)
   store i64 1, ptr %h
   %p = getelementptr i8, ptr %h, i64 16

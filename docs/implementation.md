@@ -783,12 +783,19 @@ before it changes anything. `skim` does that with nothing built, and what it
 does not accept goes to the parser, which finds the error (114 -> 107 ms: 16
 for the check, 87 to decode). examples/json_random and json_text compare with
 0.3.1's results.
+Tried on both without a gain worth the code: decoding straight into the list,
+no path for errors and quicker space skipping (107 -> 102 together), strings
+growing by realloc (45.4 -> 44.2 when writing).
 
 Unpacking deflate (2026-12-27; bench/flate): 13.5 -> 8.7 ms (Rust's flate2
 7.4). `Reader.run` decodes the common symbols with the bits in locals, room
 for the output made ahead and 8 bytes of input loaded at a time; anything
 else (a code over 9 bits, a block's end, an error, the last bytes) is left to
 `fill`, one symbol at a time, as before. examples/flate_random.
+
+Packing at level 9: 326 -> 304 ms (flate2 289, its output 1.6% larger). A
+candidate is tried when four bytes match at the end of the best so far, not
+one; the output is the same.
 
 `strings.SplitSeq` on one character looks at 16 bytes at a time and takes each
 separator from the mask: a million short parts 9.5 -> 3.6 ms (Rust 6.6), parts

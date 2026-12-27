@@ -168,12 +168,13 @@ func (z Writer) findMatch(pos i64, prevHead i64, look i64) (i64, i64, bool) {
     let mut length = lzMinMatch - 1
     let mut offset = 0
     let mut ok = false
-    let mut wEnd = win[pos + length]
+    // a longer match has these four bytes too (length is 3 or more)
+    let mut wEnd = le32(win, pos + length - 3)
     let minIndex = max(pos - wsize, 0)
     let mut cGain = 4
     let mut i = prevHead
     for tries > 0 {
-        if wEnd == win[i + length] {
+        if wEnd == le32(win, i + length - 3) {
             let n = matchLen(win, i, pos, minLook)
             let mut better = n > length
             if better && levelChain[lv] >= 100 {
@@ -195,7 +196,7 @@ func (z Writer) findMatch(pos i64, prevHead i64, look i64) (i64, i64, bool) {
                 if n >= nice {
                     break
                 }
-                wEnd = win[pos + n]
+                wEnd = le32(win, pos + n - 3)
             }
         }
         if i <= minIndex {

@@ -1,0 +1,101 @@
+// Appending to strings: to an empty copy (its buffer had no room for the
+// byte it said it had, up to 0.3.1: AddressSanitizer saw one byte written
+// past it), to itself, and to one of several copies that share a buffer.
+module main
+
+import "fmt"
+import "hash/fnv"
+import "strings"
+
+struct Two {
+    a string
+    b string
+}
+
+func next(s mut u64) i64 {
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    return i64(s >> 1)
+}
+
+func empties() {
+    let t = "abc"
+    let n = len(t) - 3
+    let mut a = clone(t[:n])
+    append(mut a, "x")
+    let mut b = t[:n] + t[3:]
+    append(mut b, "y")
+    let mut c = strings.Repeat(t, n)
+    append(mut c, "z")
+    let mut d = strings.Join([]string{clone(t[:n]), clone(t[:n])}, "")
+    append(mut d, "w")
+    let mut e = clone(a[:n])
+    let f = clone(e)
+    e += str('v')
+    fmt.Println(a, b, c, d, e, len(f))
+}
+
+func main() {
+    empties()
+    // a string appended to itself, whole and in part, over every growth
+    let mut s = "abc"
+    for i in 0..18 {
+        s += s
+        append(mut s, s[1:len(s) - i % 2])
+        if len(s) > 1000000 {
+            s = clone(s[:7])
+        }
+        fmt.Println(len(s), s[len(s) - 3:])
+    }
+    // copies that share a buffer: only one of them changes
+    let mut r = u64(88172645463325252)
+    let mut h = fnv.New64a()
+    let mut kept []string
+    let mut want []string
+    let mut t = ""
+    for i in 0..20000 {
+        let k = next(mut r) % 40
+        for _ in 0..k {
+            append(mut t, "x")
+        }
+        append(mut t, str(i))
+        if next(mut r) % 5 == 0 {
+            append(mut kept, clone(t))
+            append(mut want, fmt.Sprintf("%s", t))
+        }
+        if next(mut r) % 9 == 0 {
+            let u = clone(t)
+            append(mut t, u)
+            append(mut t, u[len(u) / 2:])
+        }
+        if len(t) > 3000 {
+            t = clone(t[:next(mut r) % 60])
+        }
+        let _, _ = h.Write([]u8(t[len(t) / 2:]))
+    }
+    for i in 0..len(kept) {
+        if kept[i] != want[i] {
+            panic("a kept copy changed")
+        }
+    }
+    let mut p = Two{ a: "q", b: "z" }
+    for _ in 0..12 {
+        append(mut p.a, p.b)
+        append(mut p.b, p.a)
+    }
+    // a big one, by pieces
+    let mut big = ""
+    for i in 0..300000 {
+        append(mut big, "0123456")
+        if i % 100003 == 0 {
+            let keep = clone(big)
+            append(mut big, "!")
+            if len(keep) + 1 != len(big) {
+                panic("length")
+            }
+        }
+    }
+    let _, _ = h.Write([]u8(big))
+    fmt.Println(len(kept), len(p.a), len(p.b), len(big), h.Sum64())
+}
