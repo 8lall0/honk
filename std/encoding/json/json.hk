@@ -40,6 +40,11 @@ func Float(f f64) (Value, error) {
     if math.IsNaN(f) || math.IsInf(f, 0) {
         return Null, error("json: unsupported value: " + strconv.FormatFloat(f, 'g', -1))
     }
+    return Num(numberText(f)), error.No
+}
+
+// numberText is the text of a finite f.
+func numberText(f f64) string {
     let abs = math.Abs(f)
     let mut verb = 'f'
     if abs != 0.0 && (abs < 1e-6 || abs >= 1e21) {
@@ -51,7 +56,7 @@ func Float(f f64) (Value, error) {
         // e-07 → e-7, as Go
         s = clone(s[0:n - 2]) + clone(s[n - 1:n])
     }
-    return Num(s), error.No
+    return s
 }
 
 // ---------- reading ----------
@@ -761,19 +766,23 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
 let hexDigits = "0123456789abcdef"
 
 // escapes says for each byte whether a string is written with it as it is
-// (.), but for HTML (h), or it needs a look (!: a control character, a
-// quote, a backslash, or the first byte of U+2028 and U+2029).
-let escapes = "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!..!...h.....................h.h.............................!.....................................................................................................................................!............................."
+// (.), but for HTML (h), or it needs a look (x: a control character, a
+// quote, a backslash, or the first byte of U+2028 and U+2029): . < h < x.
+let escapes = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..x...h.....................h.h.............................x.....................................................................................................................................x............................."
 
 // writeString writes s quoted, as Go's encoder (HTML-safe with html): \" \\ \b \f
 // \n \r \t, other controls and < > & as \u00XX, U+2028 and U+2029 as
 //   and  .
 func writeString(out mut string, s string, html bool) {
     append(mut out, "\"")
+    let mut plain = u8('h')
+    if html {
+        plain = '.'
+    }
     let mut start = 0
     for let mut i = 0; i < len(s); {
         // most text needs no escape: a look in a table for each byte
-        for i < len(s) && (escapes[s[i]] == '.' || !html && escapes[s[i]] == 'h') {
+        for i < len(s) && escapes[s[i]] <= plain {
             i++
         }
         if i == len(s) {

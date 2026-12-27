@@ -783,9 +783,15 @@ before it changes anything. `skim` does that with nothing built, and what it
 does not accept goes to the parser, which finds the error (114 -> 107 ms: 16
 for the check, 87 to decode). examples/json_random and json_text compare with
 0.3.1's results.
+Writing 46 -> 40.5 ms since: the text of a decimal number takes 56 ns, not 87
+(internal/fp: trailing zeros go before the digits are made, two digits a
+division, and `plain` writes numbers without an exponent in one allocation;
+printing gains the same), is not wrapped in a Value on its way, and the scan
+for escapes compares each byte once.
 Tried on both without a gain worth the code: decoding straight into the list,
 no path for errors and quicker space skipping (107 -> 102 together), strings
-growing by realloc (45.4 -> 44.2 when writing).
+growing by realloc (45.4 -> 44.2 when writing), short strings written first
+and looked at in the output 16 bytes at a time (1%).
 
 Unpacking deflate (2026-12-27; bench/flate): 13.5 -> 8.7 ms (Rust's flate2
 7.4). `Reader.run` decodes the common symbols with the bits in locals, room

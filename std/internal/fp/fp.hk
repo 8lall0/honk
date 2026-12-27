@@ -236,14 +236,38 @@ func numDigits(d u64) i64 {
 }
 
 // setDigits writes the nd digits of d into s: the decimal point position
-// and the digits left once trailing zeros are dropped.
+// and the digits left once trailing zeros are dropped. Zeros go first, many
+// at a time (1.5 comes as 15000000000000000), then two digits a division.
 func setDigits(s mut [32]u8, d u64, p i64, nd0 i64) (i64, i64) {
     let mut v = d
-    for let mut i = nd0 - 1; i >= 0; i-- {
-        s[i] = u8(v % 10) + '0'
-        v = v / 10
-    }
     let mut nd = nd0
+    if v % 100000000 == 0 && v != 0 {
+        v = v / 100000000
+        nd -= 8
+    }
+    if v % 10000 == 0 && v != 0 {
+        v = v / 10000
+        nd -= 4
+    }
+    if v % 100 == 0 && v != 0 {
+        v = v / 100
+        nd -= 2
+    }
+    if v % 10 == 0 && v != 0 {
+        v = v / 10
+        nd--
+    }
+    let mut i = nd
+    for i >= 2 {
+        let two = v % 100
+        v = v / 100
+        s[i - 1] = u8(two % 10) + '0'
+        s[i - 2] = u8(two / 10) + '0'
+        i -= 2
+    }
+    if i == 1 {
+        s[0] = u8(v) + '0'
+    }
     for nd > 0 && s[nd - 1] == '0' {
         nd--
     }
@@ -308,6 +332,9 @@ func Format(f f64, fmt u8, prec i64, bitSize i64) string {
         let e = exp - s
         let d, p = shortFloat(m, e - mantBits, mantBits, minExp)
         let dp, nd = setDigits(mut buf, d, p, numDigits(d))
+        if dp > -4 && (dp <= 17 && fmt == 'f' || dp <= 6 && fmt == 'g') {
+            return plain(neg, buf[0:nd], dp) // most numbers
+        }
         let mut pr = prec
         if fmt == 'e' || fmt == 'E' {
             pr = max(nd - 1, 0)
@@ -380,6 +407,39 @@ func Value(f f64, bitSize i64) string {
     }
     s += ".0"
     return s
+}
+
+// plain is fmtEFG's 'f' form of all the digits of s, for a decimal point at
+// dp from -3 to 17: at most 24 characters, in one allocation.
+func plain(neg bool, s []u8, dp i64) string {
+    let mut out [32]u8
+    let mut n = 0
+    if neg {
+        out[0] = '-'
+        n = 1
+    }
+    let whole = min(len(s), max(dp, 0))
+    for i in 0..whole {
+        out[n + i] = s[i]
+    }
+    n += whole
+    for _ in whole..max(dp, 1) {
+        out[n] = '0'
+        n++
+    }
+    if whole < len(s) {
+        out[n] = '.'
+        n++
+        for _ in 0..max(-dp, 0) {
+            out[n] = '0'
+            n++
+        }
+        for i in whole..len(s) {
+            out[n] = s[i]
+            n++
+        }
+    }
+    return text(out[0:n])
 }
 
 func text(out []u8) string {
