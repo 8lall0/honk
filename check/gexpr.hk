@@ -1695,13 +1695,15 @@ func (g mut Gen) checkPanic(label string, a string, b string, op string, kind st
 
 // panicAt calls honk_panic_at (a check's panic, by its descriptor); in a
 // goroutine program its _g form returns with the unwinding counted, and
-// the temporaries are dropped on the way to stop.exit.
+// the temporaries are dropped on the way to stop.exit. nomerge: the same
+// check inlined twice in a function stays two calls, or the stack trace
+// could not say which it was, and left the inlined function out.
 func (g mut Gen) panicAt(a string, b string, d string) {
     if !g.usesGo {
-        g.terminate(sp("call void @honk_panic_at(i64 %s, i64 %s, ptr %s)\n  unreachable", a, b, d))
+        g.terminate(sp("call void @honk_panic_at(i64 %s, i64 %s, ptr %s) nomerge\n  unreachable", a, b, d))
         return
     }
-    g.emit(sp("call void @honk_panic_at_g(i64 %s, i64 %s, ptr %s)", a, b, d))
+    g.emit(sp("call void @honk_panic_at_g(i64 %s, i64 %s, ptr %s) nomerge", a, b, d))
     g.dropTemps(0)
     g.stopExit = true
     g.terminate("br label %stop.exit")
@@ -1777,10 +1779,10 @@ func (g Gen) panicFn(name string) string {
 
 func (g mut Gen) panicCall(call string) {
     if !g.usesGo {
-        g.terminate(call + "\n  unreachable")
+        g.terminate(call + " nomerge\n  unreachable")
         return
     }
-    g.emit(call)
+    g.emit(call + " nomerge")
     g.emit("call void @honk_unwind(i64 1)")
     g.dropTemps(0)
     g.stopExit = true

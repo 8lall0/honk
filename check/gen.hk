@@ -241,7 +241,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         for let mut f = 0; f < len(p.Modules[m].Files); f++ {
             for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
                 if !g.c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
-                    append(mut funcs, g.function(p, p.Modules[m].Files[f].Funcs[i]))
+                    append(mut funcs, g.unrolled(p, p.Modules[m].Files[f].Funcs[i]))
                 }
             }
         }
@@ -272,7 +272,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         }
         g.stdQueue = rest
         let decl = g.c.declOf(p, fd)
-        append(mut funcs, g.function(p, decl))
+        append(mut funcs, g.unrolled(p, decl))
     }
     if g.sawGo {
         let none []string
@@ -1220,6 +1220,35 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         return sp("%s%s%s%sstart:\n%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, check, paramStores, bigAggregates(body))
     }
     return sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, check, bigAggregates(g.body))
+}
+
+// unrolled is function, and for a small one that calls itself a twin
+// between each call and the next (f calls f~, f~ calls f): LLVM inlines the
+// twin, half of the calls are gone, and it never does this by itself. A
+// twin is a function like the others to ValidateIR and in stack traces.
+func (g mut Gen) unrolled(p load.Program, fd syntax.FuncDecl) string {
+    let ir = g.function(p, fd)
+    // a long one gains nothing, an array would be twice in the frame; with
+    // -g a breakpoint would have two places
+    if g.debug || len(ir) > 4000 || strings.HasPrefix(ir, "; native") || strings.Contains(ir, "alloca [") {
+        return ir
+    }
+    let name = g.fnName(p, fd.Id) + "("
+    let k = strings.Index(ir, " {\n")
+    if k < 0 || !strings.HasSuffix(name, "\"(") || !strings.Contains(ir[k:], name) {
+        return ir
+    }
+    let twin = strings.TrimSuffix(name, "\"(") + "~\"("
+    let mut head = strings.ReplaceAll(clone(ir[:k]), name, twin)
+    if g.lines {
+        let mut fname = g.c.instName(fd.Id)
+        if fname == "" {
+            fname = funcName(fd)
+        }
+        let sub = g.dbgSubprogram(fname, g.fnName(p, fd.Id), fd.Pos, false)
+        head = strings.TrimSuffix(head, sp(" !dbg !%d", str(g.dbgSP))) + sp(" !dbg !%d", str(sub))
+    }
+    return ir[:k] + strings.ReplaceAll(clone(ir[k:]), name, twin) + head + ir[k:]
 }
 
 // borrowsMark is the line ValidateIR (gvalidate.hk) reads before a

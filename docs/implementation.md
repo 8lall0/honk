@@ -1936,3 +1936,18 @@ and TestStrategies (std/regexp/engines_test.hk). Forcing every search on
 the lazy DFAs (`dfaEagerNFA = 0`, `btShort = 0`) and running the corpora
 checks those paths too.
 
+## Small functions that call themselves
+
+`Gen.unrolled` (check/gen.hk) gives a function of up to 4,000 characters of
+IR that calls itself a twin with the same code: f calls f~, f~ calls f.
+LLVM inlines the twin, so half of the calls are gone; it does not do this by
+itself, and V8 (WebAssembly) inlines a function into itself only when the
+result is under twice its size, which it never is. fib(35): Linux 42 -> 27
+ms, WebAssembly 62 -> 37 (Rust 37 to 39, 42 to 47 with its overflow checks
+on); trees on WebAssembly 57 -> 50 (Rust 57). The overflow checks stay: Rust
+without them also turns one of fib's two calls into a loop, by adding in
+another order. Not with -g (a breakpoint would have two places) and not with
+arrays in the frame. The twin has a DISubprogram of its own with the same
+name, so stack traces count every call; panic calls are `nomerge`, or LLVM
+made one of a check inlined twice and the trace missed a line
+(errors/panic_trace).
