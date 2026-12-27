@@ -1,0 +1,17 @@
+// JSON nests at most 10,000 deep, as in Go (a browser's own stack ends
+// before that: docs/limits.md).
+module main
+
+import "encoding/json"
+import "fmt"
+import "strings"
+
+func main() {
+    for n in []i64{1000, 9999, 10000, 10001, 10002} {
+        for inner in []string{"", "1", "{}", "x"} {
+            let mut v json.Value = json.Null
+            let err = json.Unmarshal([]u8(strings.Repeat("[", n) + inner + strings.Repeat("]", n)), mut v)
+            fmt.Println(n, inner, err)
+        }
+    }
+}

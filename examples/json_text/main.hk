@@ -1,0 +1,82 @@
+module main
+
+// Short JSON texts, most of them broken: what is refused, and why, is as
+// before the quick check of the text (skim).
+
+import "encoding/json"
+import "fmt"
+import "hash/fnv"
+
+func next(s mut u64) i64 {
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    return i64(s >> 1)
+}
+
+func value(s mut u64, depth i64, out mut string) {
+    let words = []string{"0", "-0", "12", "-7.25", "1e5", "2E-3", "9.0e+10", "true", "false", "null", "\"\"", "\"a\"", "\"é\"", "\"\\u00e9\"", "\"\\ud83d\\ude00\"", "\"\\n\\\"\\\\\\/\"", "\"0123456789abcdef0\\tz\"", "\"a longer text, past sixteen\""}
+    let spaces = []string{"", "", "", " ", "\n", "\t\r "}
+    append(mut out, spaces[next(mut s) % 6])
+    let k = next(mut s) % 6
+    if k < 3 || depth > 4 {
+        append(mut out, words[next(mut s) % len(words)])
+    } else {
+        let n = next(mut s) % 4
+        append(mut out, if3(k == 3, "[", "{"))
+        for i in 0..n {
+            if i > 0 {
+                append(mut out, ",")
+            }
+            append(mut out, spaces[next(mut s) % 6])
+            if k != 3 {
+                append(mut out, words[10 + next(mut s) % 8])
+                append(mut out, spaces[next(mut s) % 6])
+                append(mut out, ":")
+            }
+            value(mut s, depth + 1, mut out)
+        }
+        append(mut out, if3(k == 3, "]", "}"))
+    }
+    append(mut out, spaces[next(mut s) % 6])
+}
+
+func if3(c bool, a string, b string) string {
+    if c {
+        return clone(a)
+    }
+    return clone(b)
+}
+
+func main() {
+    let mut s = u64(88172645463325252)
+    let mut h = fnv.New64a()
+    let mut good = 0
+    let mut bad = 0
+    let bits = []string{"\"", "\\", "{", "}", "[", "]", ",", ":", "0", "1", "-", "+", ".", "e", "E", "t", "tr", "tru", "true", "f", "fals", "n", "nul", "u", "\\u", "\\u12", "\\x", "é", "t€", "fé", "nu😀", "\\é", " ", "\n", "\u{1}", "\u{0}", "00", "01", "/", "'"}
+    for _ in 0..30000 {
+        let mut t = ""
+        value(mut s, 0, mut t)
+        let mut data = []u8(t)
+        for _ in 0..next(mut s) % 3 {
+            // a piece put in place of some bytes, which may cut a character
+            let at = next(mut s) % (len(data) + 1)
+            let to = min(len(data), at + next(mut s) % 3)
+            let mut d = clone(data[:at])
+            append(mut d, []u8(bits[next(mut s) % len(bits)])...)
+            append(mut d, data[to:]...)
+            data = d
+        }
+        let mut v json.Value = json.Null
+        let err = json.Unmarshal(data, mut v)
+        if err == error.No {
+            good++
+            let back, _ = json.Marshal(v)
+            let _, _ = h.Write(back)
+        } else {
+            bad++
+            let _, _ = h.Write([]u8(str(err)))
+        }
+    }
+    fmt.Println(good, bad, h.Sum64())
+}

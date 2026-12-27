@@ -60,7 +60,7 @@ function expected(name) {
 
 // a page has less of the engine's own stack than Node: these may stop with
 // a clean "stack overflow"
-const deep = ["json_port"]
+const deep = ["json_deep", "json_port"]
 
 let failed = false
 async function check(browser) {

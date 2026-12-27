@@ -4,6 +4,8 @@
 module strings
 
 import "io"
+import "math/bits"
+import "simd"
 import "unicode"
 
 // ToUpper maps every rune to upper case (unicode.ToUpper).
@@ -458,6 +460,44 @@ func splitEach(s string, sep string, yield func(string) bool) {
         return
     }
     let mut start = 0
+    if len(sep) == 1 {
+        // 16 bytes at a time, each separator a bit: parts are often short
+        let c = sep[0]
+        let cs = simd.SplatU8x16(c)
+        let mut i = 0
+        for i + 16 <= len(s) {
+            let mut m = simd.LoadU8x16String(s, i).Equal(cs).Mask()
+            for m != 0 {
+                let k = i + bits.TrailingZeros64(m)
+                if !yield(s[start:k]) {
+                    return
+                }
+                start = k + 1
+                m &= m - 1
+            }
+            i += 16
+            if i - start >= 64 {
+                // a long part: index looks further at once
+                let k = index(s[i:len(s)], sep)
+                if k < 0 {
+                    i = len(s)
+                    break
+                }
+                i += k
+            }
+        }
+        for i < len(s) {
+            if s[i] == c {
+                if !yield(s[start:i]) {
+                    return
+                }
+                start = i + 1
+            }
+            i++
+        }
+        let _ = yield(s[start:len(s)])
+        return
+    }
     for {
         let k = index(s[start:len(s)], sep)
         if k < 0 {

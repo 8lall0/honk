@@ -777,16 +777,25 @@ Speed (2026-12-27; bench/json, 19 MB): Marshal 93 -> 45 ms, Unmarshal 150 ->
 114 (Rust's serde_json 28 and 81). A tag that is only a name (`plainTag`) is
 recognized when compiling, since LLVM runs the small loop over a constant;
 strings are looked at through a table (writing) or 16 bytes at a time
-(`plainEnd`, reading); the path kept for error texts is plain numbers. What
-is left when reading is mostly that the text is gone over twice: as in Go,
-Unmarshal checks all of it before it changes anything. examples/json_random
-compares with 0.3.1's results.
+(`plainEnd`, reading); the path kept for error texts is plain numbers. The
+text is gone over twice when reading: as in Go, Unmarshal checks all of it
+before it changes anything. `skim` does that with nothing built, and what it
+does not accept goes to the parser, which finds the error (114 -> 107 ms: 16
+for the check, 87 to decode). examples/json_random and json_text compare with
+0.3.1's results.
 
 Unpacking deflate (2026-12-27; bench/flate): 13.5 -> 8.7 ms (Rust's flate2
 7.4). `Reader.run` decodes the common symbols with the bits in locals, room
 for the output made ahead and 8 bytes of input loaded at a time; anything
 else (a code over 9 bits, a block's end, an error, the last bytes) is left to
 `fill`, one symbol at a time, as before. examples/flate_random.
+
+`strings.SplitSeq` on one character looks at 16 bytes at a time and takes each
+separator from the mask: a million short parts 9.5 -> 3.6 ms (Rust 6.6), parts
+of 300 bytes 2.1 -> 2.4 (after 64 bytes without one it asks `index`).
+Sorting 5 million numbers takes 122 ms, Rust's 98-100. Tried there without a
+gain: holding one number aside while splitting (with and without unrolling),
+a median of about the square root of the numbers, short sorts of 24 and 32.
 
 ## encoding/xml performance
 

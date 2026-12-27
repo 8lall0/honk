@@ -74,9 +74,154 @@ func Parse(data string) (Value, error) {
 
 // checkText is Parse's checking without the tree.
 func checkText(data string) error {
+    let end = skim(data, skimSpace(data, 0), 0)
+    if end >= 0 && skimSpace(data, end) == len(data) {
+        return error.No
+    }
+    // not valid, most likely: the parser finds the error
     let mut p = parser{ check: true }
     let _v = p.value(data)
     return p.finish(data)
+}
+
+// skim is where the value at s[at] ends, or -1 when it is not valid (or
+// nested too deep): what the parser accepts, with nothing built.
+func skim(s string, at i64, depth i64) i64 {
+    if at >= len(s) || depth >= 10000 {
+        return -1
+    }
+    let mut i = at
+    let c = s[i]
+    if c == '"' {
+        return skimString(s, i)
+    }
+    if c == '{' || c == '[' {
+        let close = c + 2
+        i = skimSpace(s, i + 1)
+        if i < len(s) && s[i] == close {
+            return i + 1
+        }
+        for {
+            if c == '{' {
+                if i >= len(s) || s[i] != '"' {
+                    return -1
+                }
+                i = skimString(s, i)
+                if i < 0 {
+                    return -1
+                }
+                i = skimSpace(s, i)
+                if i >= len(s) || s[i] != ':' {
+                    return -1
+                }
+                i = skimSpace(s, i + 1)
+            }
+            i = skim(s, i, depth + 1)
+            if i < 0 {
+                return -1
+            }
+            i = skimSpace(s, i)
+            if i >= len(s) {
+                return -1
+            }
+            if s[i] == close {
+                return i + 1
+            }
+            if s[i] != ',' {
+                return -1
+            }
+            i = skimSpace(s, i + 1)
+        }
+    }
+    if c == 't' {
+        return skimWord(s, i, "true")
+    } else if c == 'f' {
+        return skimWord(s, i, "false")
+    } else if c == 'n' {
+        return skimWord(s, i, "null")
+    }
+    // a number
+    if c == '-' {
+        i++
+    }
+    let first = i
+    i = skimDigits(s, i)
+    if i == first || s[first] == '0' && i > first + 1 {
+        return -1
+    }
+    if i < len(s) && s[i] == '.' {
+        let from = i + 1
+        i = skimDigits(s, from)
+        if i == from {
+            return -1
+        }
+    }
+    if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+        i++
+        if i < len(s) && (s[i] == '+' || s[i] == '-') {
+            i++
+        }
+        let from = i
+        i = skimDigits(s, from)
+        if i == from {
+            return -1
+        }
+    }
+    return i
+}
+
+func skimWord(s string, at i64, word string) i64 {
+    if at + len(word) > len(s) {
+        return -1
+    }
+    for k in 0..len(word) {
+        if s[at + k] != word[k] {
+            return -1 // by bytes: s[at:at + 4] may cut a character
+        }
+    }
+    return at + len(word)
+}
+
+func skimDigits(s string, at i64) i64 {
+    let mut i = at
+    for i < len(s) && isDigit(s[i]) {
+        i++
+    }
+    return i
+}
+
+func skimSpace(s string, at i64) i64 {
+    let mut i = at
+    for i < len(s) && s[i] <= ' ' && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+        i++
+    }
+    return i
+}
+
+// skimString is skim for the string whose quote is at s[at].
+func skimString(s string, at i64) i64 {
+    let mut i = plainEnd(s, at + 1)
+    for i + 1 < len(s) && s[i] == '\\' {
+        i++
+        if s[i] == 'u' {
+            if i + 4 >= len(s) {
+                return -1
+            }
+            for k in 1..5 {
+                if hexVal(s[i + k]) < 0 {
+                    return -1
+                }
+            }
+            i += 4
+        } else if s[i] != '"' && s[i] != '\\' && s[i] != '/' && s[i] != 'b' && s[i] != 'f' && s[i] != 'n' && s[i] != 'r' && s[i] != 't' {
+            return -1
+        }
+        i = plainEnd(s, i + 1)
+    }
+    if i < len(s) && s[i] == '"' {
+        return i + 1
+    }
+    return -1
 }
 
 // finish checks that only whitespace follows the top-level value.

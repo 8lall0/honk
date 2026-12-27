@@ -107,14 +107,16 @@ fn main() {
     }
     let t = Instant::now();
     let mut wc: HashMap<&str, i64> = HashMap::new();
-    for w in words.split_whitespace() {
+    let list: Vec<&str> = words.split_whitespace().collect(); // a list first, as main.hk
+    for w in list {
         *wc.entry(w).or_insert(0) += 1;
     }
     println!("wordcount1M {:.1} ms lower", ms(t));
     let t = Instant::now();
     let mut wc2: HashMap<String, i64> = HashMap::new();
-    for w in words.split_whitespace() {
-        *wc2.entry(w.to_string()).or_insert(0) += 1;
+    let list: Vec<String> = words.split_whitespace().map(|w| w.to_string()).collect();
+    for w in list {
+        *wc2.entry(w).or_insert(0) += 1;
     }
     println!("wordcopy1M {:.1} ms lower", ms(t));
     assert!(wc.len() == 1000 && wc["w7"] == 1000 && wc2["w7"] == 1000);
