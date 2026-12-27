@@ -1,0 +1,61 @@
+// http.Get and the rest in a web page: honk.js makes the request by the
+// browser's fetch. The argument is a server; scripts/browsers.mjs is one, and
+// compares the output.
+module main
+
+import "errors"
+import "fmt"
+import "io"
+import "net/http"
+import "os"
+import "time"
+
+func show(resp own http.Response, err own error) {
+    if err != error.No {
+        fmt.Println(err)
+        return
+    }
+    let mut r = resp
+    let body, berr = io.ReadAll(mut r.Body)
+    let text, _ = string(body)
+    fmt.Println(r.Status, r.Header.Get("X-Test"), berr, text)
+}
+
+// letters gives left bytes, some at a time.
+struct letters {
+    left i64
+}
+
+func (l mut letters) Read(buf mut []u8) (i64, error) {
+    if l.left == 0 {
+        return 0, io.EOF
+    }
+    let n = min(len(buf), l.left, 7777)
+    for i in 0..n {
+        buf[i] = 'x'
+    }
+    l.left -= n
+    return n, error.No
+}
+
+func main() error {
+    let base = os.Args()[1]
+    let r1, e1 = http.Get(base + "/fetch/hello?a=1")
+    show(r1, e1)
+    let r2, e2 = http.Post(base + "/fetch/size", "text/plain", make([]u8, 1500000))
+    show(r2, e2)
+    let mut q, ?err = http.NewRequest("PUT", base + "/fetch/size", []u8{})
+    q.Body = http.NewBodyReader(letters{ left: 3000000 })
+    let r3, e3 = http.NewClient().Do(q)
+    show(r3, e3)
+    let mut c = http.NewClient()
+    c.Timeout = 200 * time.Millisecond
+    let _slow, e4 = c.Get(base + "/fetch/slow")
+    fmt.Println(errors.Is(e4, os.ErrDeadlineExceeded))
+    let r5, e5 = http.Get(base + "/fetch/none")
+    show(r5, e5)
+    let mut r6, ?err = http.Get(base + "/fetch/cut")
+    let _, cut = io.ReadAll(mut r6.Body)
+    fmt.Println(cut != error.No)
+    return error.No
+}

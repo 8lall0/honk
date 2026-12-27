@@ -78,16 +78,16 @@ func (g Gen) hostedNeed(key string) string {
         }
         return ""
     }
-    if strings.HasPrefix(key, "std/os/exec.") && key != "std/os/exec.windows" {
+    if strings.HasPrefix(key, "std/os/exec.") && key != "std/os/exec.windows" && g.arch != "wasm64" {
         return "processes"
     }
-    if strings.HasPrefix(key, "std/os/signal.") {
+    if strings.HasPrefix(key, "std/os/signal.") && g.arch != "wasm64" {
         return "signals"
     }
-    if strings.HasPrefix(key, "std/net.") {
+    if strings.HasPrefix(key, "std/net.") && g.arch != "wasm64" {
         return "a network"
     }
-    if strings.HasPrefix(key, "std/crypto/x509.") {
+    if strings.HasPrefix(key, "std/crypto/x509.") && g.arch != "wasm64" {
         return "the system's certificate store"
     }
     if (key == "std/time.after_func" || key == "std/time.stop_timer") && g.arch != "wasm64" {
@@ -196,6 +196,9 @@ func (g mut Gen) nativeBody(key string) string {
     }
     if strings.HasPrefix(key, "std/net.") {
         return g.netNative(key)
+    }
+    if g.arch == "wasm64" && (strings.HasPrefix(key, "std/os/exec.") || strings.HasPrefix(key, "std/os/signal.")) {
+        g.netUsed = true // waited for as a socket is (procWasmIR)
     }
     if strings.HasPrefix(key, "std/os/signal.") {
         return g.sigNative(key)
@@ -423,6 +426,11 @@ func (g mut Gen) runtime() string {
         if g.arch == "wasm64" {
             append(mut sb, wasmCtxIR()) // (no interrupts: the asm lines go)
             append(mut sb, wasmTimersIR())
+            if g.netUsed {
+                append(mut sb, g.netRuntime())
+            } else {
+                append(mut sb, noNetIR)
+            }
             let mut kept []string
             for l in strings.Split(sb, "\n") {
                 if strings.Contains(l, "%f = call i64 asm sideeffect") {
@@ -435,6 +443,7 @@ func (g mut Gen) runtime() string {
         }
         append(mut sb, g.ctxIR()) // the context switch (module asm; honk_go's)
         // time slices end by interrupts, and AfterFunc is refused
+        append(mut sb, noNetIR)
         append(mut sb, "define private void @honk_tick() alwaysinline {\n  ret void\n}\n\ndefine private void @honk_timers_due(i64 %now, ptr %waitp) alwaysinline {\n  ret void\n}\n")
         return dedupeDecls(sb)
     }
@@ -2796,6 +2805,7 @@ define private void @honk_resched(ptr %cur) {
 entry:
   call void @honk_lock()
   call void @honk_wake_due()
+  call void @honk_net_due()
   call void @honk_posts_go()
   br label %look
 look:
@@ -2837,6 +2847,9 @@ idle:
   %none = icmp eq i64 %first, 0
   br i1 %none, label %nothing, label %wait
 nothing:
+  %net = call i1 @honk_net_idle(i64 -1)
+  br i1 %net, label %due, label %quiet
+quiet:
   ; with an interrupt handler, an interrupt may wake a goroutine
   ; (std/interrupt): wait for one (wfi wakes on one pending, masked; then
   ; it is taken), else every goroutine waits for good
@@ -2852,10 +2865,14 @@ wait:
   %later = icmp sgt i64 %left, 0
   br i1 %later, label %nap, label %due
 nap:
+  %slept = call i1 @honk_net_idle(i64 %left)
+  br i1 %slept, label %due, label %doze
+doze:
   call void @honk_sys_sleep_ns(i64 %left)
   br label %due
 due:
   call void @honk_wake_due()
+  call void @honk_net_due()
   br label %look
 deadlock:
   %msg = load %str, ptr @.s.deadlock

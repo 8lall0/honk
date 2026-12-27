@@ -14,7 +14,7 @@ i64 js_rename(const char *from, const char *to);
 i64 js_mkdir(const char *name, int mode);
 i64 js_chmod(const char *name, int mode);
 i64 js_chdir(const char *name);
-i64 js_access(const char *name);
+i64 js_access(const char *name, int mode);
 i64 js_stat(const char *name, int follow, i64 *out);            // size, mode, seconds, nanoseconds
 i64 js_opendir(const char *name);
 i64 js_readdir(i64 dir, char *buf, size cap);                   // the name's length, or -1 at the end
@@ -22,9 +22,22 @@ i64 js_text(int what, i64 i, const char *key, char *buf, size cap); // the lengt
 i64 js_read(void *p, size n);
 void js_write(i64 fd, const void *p, i64 n);
 i64 js_getpid(void);
+i64 js_sock_open(int family, int type);
+i64 js_sock_only6(int fd, int on);
+i64 js_sock_bind(int fd, const void *sa, int len);
+i64 js_sock_listen(int fd);
+i64 js_sock_connect(int fd, const void *sa, int len);
+i64 js_sock_accept(int fd);
+i64 js_sock_name(int fd, int peer, void *sa);                  // the address's length
+i64 js_sock_recv(int fd, void *p, size n, void *sa);
+i64 js_sock_send(int fd, const void *p, size n, const void *sa, int len);
+i64 js_sock_shutdown(int fd, int how);
+i64 js_sock_error(int fd);
+i64 js_sock_close(int fd);
+i64 js_lookup(const char *host, void *out, size cap);          // 17-byte records (4 or 6, 16 bytes of ip): how many, or -EAI_...
 
 // js_text's texts
-enum { ARG, ENV, GETENV, CWD, ERROR };
+enum { ARG, ENV, GETENV, CWD, ERROR, SELF };
 
 void *honk_c_alloc(size n);
 
@@ -42,7 +55,8 @@ i64 write(int fd, const void *p, size n) {
   if (fd == 1 || fd == 2) { js_write(fd, p, (i64)n); return (i64)n; }
   return check(js_fwrite(fd, p, n));
 }
-int close(int fd) { return (int)check(js_close(fd)); }
+// honk.js numbers its sockets from 1 << 20
+int close(int fd) { return (int)check(fd >= 1 << 20 ? js_sock_close(fd) : js_close(fd)); }
 i64 lseek(int fd, i64 off, int whence) { return check(js_seek(fd, off, whence)); }
 int remove(const char *name) { return (int)check(js_remove(name, 0)); }
 int rmdir(const char *name) { return (int)check(js_remove(name, 1)); }
@@ -50,7 +64,7 @@ int rename(const char *from, const char *to) { return (int)check(js_rename(from,
 int mkdir(const char *name, int mode) { return (int)check(js_mkdir(name, mode)); }
 int chmod(const char *name, int mode) { return (int)check(js_chmod(name, mode)); }
 int chdir(const char *name) { return (int)check(js_chdir(name)); }
-int access(const char *name, int mode) { return (int)check(js_access(name)); }
+int access(const char *name, int mode) { return (int)check(js_access(name, mode)); }
 int getpid(void) { return (int)js_getpid(); }
 
 // a text of honk.js as a C string, kept until the next one
@@ -112,4 +126,51 @@ int statx(int at, const char *name, int flags, int mask, char *out) {
 }
 
 int gethostname(char *buf, size cap) { const char *h = "localhost"; size i = 0; do buf[i] = h[i]; while (h[i++]); return 0; }
-i64 readlink(const char *name, char *buf, size cap) { return -1; }
+// only for /proc/self/exe
+i64 readlink(const char *name, char *buf, size cap) {
+  i64 n = js_text(SELF, 0, 0, buf, cap);
+  return n > 0 && (size)n < cap ? n : -1;
+}
+
+// sockets (check/gnet.hk), with Linux's numbers and layouts
+int socket(int family, int type, int protocol) { return (int)check(js_sock_open(family, type & 15)); }
+int setsockopt(int fd, int level, int name, const int *value, int len) {
+  return level == 41 && name == 26 ? (int)check(js_sock_only6(fd, *value)) : 0; // IPV6_V6ONLY
+}
+int getsockopt(int fd, int level, int name, int *value, int *len) { // SO_ERROR
+  i64 r = check(js_sock_error(fd));
+  if (r < 0) return -1;
+  *value = (int)r;
+  return 0;
+}
+int bind(int fd, const void *sa, int len) { return (int)check(js_sock_bind(fd, sa, len)); }
+int listen(int fd, int backlog) { return (int)check(js_sock_listen(fd)); }
+int connect(int fd, const void *sa, int len) { return (int)check(js_sock_connect(fd, sa, len)); }
+int accept4(int fd, void *sa, int *len, int flags) { return (int)check(js_sock_accept(fd)); }
+int getsockname(int fd, void *sa, int *len) { return check(js_sock_name(fd, 0, sa)) < 0 ? -1 : 0; }
+int getpeername(int fd, void *sa, int *len) { return check(js_sock_name(fd, 1, sa)) < 0 ? -1 : 0; }
+i64 recv(int fd, void *p, size n, int flags) { return check(js_sock_recv(fd, p, n, 0)); }
+i64 recvfrom(int fd, void *p, size n, int flags, void *sa, int *len) { return check(js_sock_recv(fd, p, n, sa)); }
+i64 send(int fd, const void *p, size n, int flags) { return check(js_sock_send(fd, p, n, 0, 0)); }
+i64 sendto(int fd, const void *p, size n, int flags, const void *sa, int len) { return check(js_sock_send(fd, p, n, sa, len)); }
+int shutdown(int fd, int how) { return (int)check(js_sock_shutdown(fd, how)); }
+
+struct addrinfo { int flags, family, type, protocol; unsigned len; void *addr; char *name; struct addrinfo *next; };
+int getaddrinfo(const char *host, const char *service, const struct addrinfo *hints, struct addrinfo **out) {
+  static struct addrinfo all[16];
+  static unsigned char sa[16][28], records[16 * 17];
+  i64 n = js_lookup(host, records, sizeof records);
+  if (n < 0) return (int)n;
+  for (i64 i = 0; i < n; i++) {
+    const unsigned char *r = records + i * 17;
+    int six = *r == 6;
+    for (int k = 0; k < 28; k++) sa[i][k] = 0;
+    sa[i][0] = six ? 10 : 2;
+    for (int k = 0; k < (six ? 16 : 4); k++) sa[i][(six ? 8 : 4) + k] = r[1 + k];
+    all[i] = (struct addrinfo){0, six ? 10 : 2, 1, 6, six ? 28 : 16, sa[i], 0, i + 1 < n ? &all[i + 1] : 0};
+  }
+  *out = n > 0 ? all : 0;
+  return 0;
+}
+void freeaddrinfo(struct addrinfo *first) {}
+const char *gai_strerror(int code) { return code == -3 ? "Temporary failure in name resolution" : "no such host"; }

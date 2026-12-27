@@ -734,14 +734,31 @@ clock and random bytes are imports that `honk.js`, written beside the
 program, gives it in a page or Node. 64-bit because lengths and addresses
 are i64 everywhere in Honk; Safari lacks it for now. The stack is at the
 bottom of memory (`--stack-first`): an overflow leaves the memory and traps,
-it never writes over data. What a page does not have (sockets, processes,
-signals, C functions) is refused at build time.
+it never writes over data. C functions are refused at build time; a
+process is an ordinary error in a page, and no signal ever comes there.
 Files, arguments and the environment (2026-12-27, before the playground,
 which needs them: the checker reads files): the runtime's Linux code, over the
 few C library functions it calls, written in std/internal/wasm/os.c on
 honk.js. Node's files are the real ones; a page's are in memory (`run`'s
 `files`), and act as Linux's down to the errors: examples/os_random, and 1000
 random runs of 400 operations each the same as on Linux.
+The network (2026-12-27): std/net's Linux code over the same C calls, whose
+sockets are in honk.js (`socketCalls`). In Node they are the system's (its net,
+dgram and dns modules): Honk's own TLS and HTTP/2 to any server, and servers
+that anyone can reach. A page cannot open a socket, so there (and with
+`run`'s `files`) the network is inside the program: TCP, UDP and Unix sockets
+between its own goroutines, in memory, at 127.x.x.x and ::1, with Linux's
+errors (800 random runs of 250 calls the same as on Linux's loopback); a client
+and a server, TLS, HTTP/1 to 3 and QUIC run in a page. net/http's client
+reaches other servers there by the browser's fetch: it writes its HTTP/1.1
+request to a socket named "fetch:" and the server, which honk.js answers
+(examples/page_fetch, in scripts/browsers.mjs). A goroutine whose socket is not ready
+is marked at it and parks; the scheduler takes in the ready ones at each switch
+(gnet.hk netWasmIR, proof/tla/NetWait.tla). A wait that nothing in the program
+can end is the deadlock panic in memory, where Linux would wait forever. There are no
+system certificates in a page (in Node, Linux's files). os/exec and os/signal
+are Node's child_process and process.on (procWasmIR): a goroutine waits for a
+process or a signal as for a socket.
 Goroutines (0.3) run one at a time on the freestanding scheduler; the engine
 keeps a waiting one's calls (JSPI) and `js_switch` in honk.js goes from one
 to the next (proof/tla/Switch.tla). A long loop gives way by counting its
@@ -763,7 +780,7 @@ and lld without clang, 6 MB compressed (clang builds: 40 to 100). LLVM is a
 pinned submodule no clone fetches by itself (`update = none`). The website
 (`website/`) is built from the docs and published on the `gh-pages` branch.
 `honk run` starts Node. scripts/bare.py with HONK_OS=wasm runs every
-example: 200 as on Linux (stdout, stderr, exit code), the others refused;
+example: 225 as on Linux (stdout, stderr, exit code), the others refused;
 scripts/browsers.mjs runs the same ones in Chrome and Firefox.
 
 ## honk mcp

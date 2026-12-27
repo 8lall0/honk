@@ -1745,6 +1745,9 @@ then honk_net_wait for writability + SO_ERROR. epoll_event is packed
 on x86-64 (12 bytes, data at 4), 16/8 on arm64. bench/conns: 2000 idle
 connections on a 4-thread pool: 2006 → 8 OS threads, 166 → 12.7 MB;
 HTTP 46k → 58k req/s. macOS (kqueue) and Windows stay blocking.
+SO_REUSEADDR is set for TCP only (2026-12-27: with it a second UDP socket
+took a port in silence; examples/net_udp_taken). On WebAssembly the sockets
+are honk.js's (netWasmIR; decisions.md "WebAssembly").
 
 ## Panic isolation
 

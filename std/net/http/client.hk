@@ -329,6 +329,12 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
             return Response{}, error("context deadline exceeded (Client.Timeout exceeded while awaiting headers)")
         }
     }
+    if os.GOARCH() == "wasm64" {
+        let mut resp, err, used = fetch(mut req, key, dl)
+        if used {
+            return resp, err
+        }
+    }
     let mut conn transport
     let mut alpn = ""
     if secure {
@@ -377,6 +383,30 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
     }
     c.attach(mut resp, key, back, brd, fr, reuse)
     return resp, error.No
+}
+
+// fetch makes the exchange in a web page, which has no sockets: what is
+// written to the connection of this name, honk.js requests by the
+// browser's fetch, and its answer comes back there. false: not in a page,
+// or the server (its scheme, host and port: base) is in this program.
+func fetch(req mut Request, base string, dl time.Time) (Response, error, bool) {
+    let conn, derr = net.Dial("unix", "fetch:" + base)
+    if derr != error.No {
+        return Response{}, error.No, false
+    }
+    let mut cn = conn
+    let _ = cn.SetDeadline(dl)
+    let rd reader
+    let mut resp, err, early, back, brd, fr, _ = exchange(cn, rd, mut req)
+    if early {
+        return Response{}, error("the browser could not fetch it, and does not say why (no such server, or it does not allow this page: CORS)"), true
+    }
+    if err != error.No {
+        return Response{}, err, true
+    }
+    resp.Status = format("%v %v", resp.StatusCode, StatusText(resp.StatusCode))
+    Client{}.attach(mut resp, base, back, brd, fr, false)
+    return resp, error.No, true
 }
 
 // findH2 is a live HTTP/2 connection to key with room for a request,

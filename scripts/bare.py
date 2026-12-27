@@ -30,8 +30,12 @@ def one(name):
     for skip in ("check-only", "test", "args", "stdin", "flags", "nosanitize", "lsp", "mcp", "hosted"):
         if os.path.exists(os.path.join(d, skip)):
             return name, "skip", skip
+    if wasm and os.path.exists(os.path.join(d, "platform")): # (it is about its board)
+        return name, "skip", "platform"
+    if wasm and name == "time_format": # (time zones: only UTC there, docs/limits.md)
+        return name, "skip", "time zones"
     try:
-        r = subprocess.run([honk, "run", d], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, cwd=root if name == "native_os" else d) # (it reads std/sort)
+        r = subprocess.run([honk, "run", d], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=400, cwd=root if name == "native_os" else d) # (it reads std/sort; a cold build of the largest takes 30 s alone)
     except subprocess.TimeoutExpired:
         return name, "timeout", ""
     out = r.stdout.decode("utf-8", "replace").replace("\r\n", "\n")

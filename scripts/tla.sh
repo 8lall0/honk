@@ -30,14 +30,16 @@
 # posts (each run once, by a worker or its caller, whose frame is there; no
 # lost wake-up); its planted bugs caught. proof/tla/Switch.tla: goroutines
 # on WebAssembly (one at a time, each on its own stack, none lost, stacks
-# used again); its planted bugs caught. Exit status 1 otherwise.
+# used again); its planted bugs caught. proof/tla/NetWait.tla: goroutines
+# waiting for JavaScript's sockets there (no lost or double wake-up, none
+# named after it ended); its planted bugs caught. Exit status 1 otherwise.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 J=$("$ROOT/scripts/tools.sh" tla2tools) || exit 1
 export TMPDIR="${TMPDIR:-/var/tmp}" # work files on disk: /tmp is often RAM
 T=$(mktemp -d "$TMPDIR/honk-tla.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$ROOT/proof/tla/RunQ.tla" "$ROOT/proof/tla/Host.tla" "$ROOT/proof/tla/Wake.tla" "$ROOT/proof/tla/Pool.tla" "$ROOT/proof/tla/Shutdown.tla" "$ROOT/proof/tla/All.tla" "$ROOT/proof/tla/Job.tla" "$ROOT/proof/tla/Switch.tla" "$T/"
+cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$ROOT/proof/tla/Park.tla" "$ROOT/proof/tla/RunQ.tla" "$ROOT/proof/tla/Host.tla" "$ROOT/proof/tla/Wake.tla" "$ROOT/proof/tla/Pool.tla" "$ROOT/proof/tla/Shutdown.tla" "$ROOT/proof/tla/All.tla" "$ROOT/proof/tla/Job.tla" "$ROOT/proof/tla/Switch.tla" "$ROOT/proof/tla/NetWait.tla" "$T/"
 cd "$T"
 java -cp "$J" pcal.trans -nocfg Chan.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
 java -cp "$J" pcal.trans -nocfg ChanFull.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
@@ -257,6 +259,22 @@ switch() { # bug expect(pass|fail): proof/tla/Switch.tla, goroutines on WebAssem
 switch none pass
 for b in stale early nosp spafter free; do
     switch $b fail
+done
+netwait() { # bug expect(pass|fail): proof/tla/NetWait.tla, sockets on WebAssembly
+    printf 'SPECIFICATION Spec\nCONSTANTS\n    G = {a, b, c}\n    S = {s1, s2}\n    None = None\n    Bug = "%s"\nINVARIANTS\n    Alive\n    Once\n    Listed\nPROPERTIES\n    Wakes\nCHECK_DEADLOCK FALSE\n' "$1" > n.cfg
+    if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config n.cfg NetWait.tla > tlc.log 2>&1; then got=pass; else got=fail; fi
+    why=$(grep -oE 'Invariant [A-Za-z]* is violated|Temporal propert[a-z]* [A-Za-z]* *w[a-z]* violated' tlc.log | head -1)
+    if [ "$got" = "$2" ] && { [ "$got" = pass ] || [ -n "$why" ]; }; then
+        echo "ok    NetWait Bug=$1: $got (${why:+$why, }$(grep 'distinct states found' tlc.log | tail -1 | grep -o '[0-9,]* distinct states'))"
+    else
+        echo "FAIL  NetWait Bug=$1: $got, want $2"
+        grep -E "Error|violated" tlc.log | head -5
+        fails=$((fails + 1))
+    fi
+}
+netwait none pass
+for b in armlate idlelate nodone twice; do
+    netwait $b fail
 done
 echo "$fails failed"
 [ "$fails" -eq 0 ]

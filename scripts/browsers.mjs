@@ -1,7 +1,8 @@
 // browsers.mjs [honk] [chrome|firefox...]: every example of
 // scripts/wasm-ok.txt run in a page (Chrome and Firefox, headless), its
 // output and exit code compared with expected.out, and the page's own
-// timers watched while the programs run. Exit status 1 when one differs.
+// timers watched while the programs run; and examples/page_fetch, whose
+// requests this answers. Exit status 1 when one differs.
 import { execFile, spawn } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
@@ -13,10 +14,17 @@ const honk = path.resolve(process.argv[2] ?? path.join(root, "honk"))
 const browsers = process.argv.length > 3 ? process.argv.slice(3) : ["chrome", "firefox"]
 const command = { chrome: "google-chrome-stable", firefox: "firefox" }
 const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/var/tmp", "honk-browsers."))
-const names = fs.readFileSync(path.join(root, "scripts/wasm-ok.txt"), "utf8").split("\n").filter(l => l && !l.startsWith("#") && l !== "native_os") // (it lists the repository)
+// what a page does otherwise: native_os lists the repository, the TLS ones
+// tell of the system's certificates, net_deadline has a deadline of 1 ns
+// (a page's clock moves by 0.1 to 1 ms), http_basic asks a port of
+// this computer where nobody listens (the browser does not say "refused"),
+// the last four start programs
+const others = ["native_os", "https_local", "tls_local", "net_deadline", "http_basic", "aead_port", "cpuprofile", "native_exec", "signals"]
+const names = fs.readFileSync(path.join(root, "scripts/wasm-ok.txt"), "utf8").split("\n").filter(l => l && !l.startsWith("#") && !others.includes(l))
 
 const build = name => new Promise((ok, bad) => execFile(honk, ["build", "-os", "wasm", "-o", path.join(dir, name, "app.wasm"), "."],
     { cwd: path.join(root, "examples", name), env: { ...process.env, HONKROOT: root } }, e => e ? bad(e) : ok()))
+names.push("page_fetch")
 for (const n of names) {
     fs.mkdirSync(path.join(dir, n))
 }
@@ -40,7 +48,7 @@ for (const name of ${JSON.stringify(names)}) {
     }, 5)
     let code
     try {
-        code = await run("/" + name + "/app.wasm", { write(fd, b) { text[fd - 1] += read[fd - 1].decode(b.slice(), { stream: true }) } })
+        code = await run("/" + name + "/app.wasm", { args: name === "page_fetch" ? [location.origin] : [], write(fd, b) { text[fd - 1] += read[fd - 1].decode(b.slice(), { stream: true }) } })
     } catch (e) {
         code = String(e)
     }
@@ -50,7 +58,37 @@ for (const name of ${JSON.stringify(names)}) {
 send("/end", 0)
 </script>`
 
+const fetched = `200 OK yes error.No GET ?a=1 0
+200 OK yes error.No POST 1500000
+200 OK yes error.No PUT 3000000
+true
+404 Not Found yes error.No none
+true
+`
+
+async function answer(q, a) {
+    let n = 0
+    for await (const p of q) {
+        n += p.length
+    }
+    const [at, query] = q.url.split(/(?=\?)/)
+    a.setHeader("X-Test", "yes")
+    if (at === "/fetch/slow") {
+        setTimeout(() => a.end(), 1000)
+    } else if (at === "/fetch/cut") {
+        a.setHeader("content-length", 1000).write("cut")
+        setTimeout(() => a.destroy(), 30)
+    } else if (at === "/fetch/none") {
+        a.writeHead(404).end("none")
+    } else {
+        a.end([q.method, ...query ? [query] : [], n].join(" "))
+    }
+}
+
 function expected(name) {
+    if (name === "page_fetch") {
+        return { out: fetched, err: "", code: 0 }
+    }
     const text = fs.readFileSync(path.join(root, "examples", name, "expected.out"), "utf8")
     const [out, rest = ""] = text.split("--- stderr\n")
     const at = rest.lastIndexOf("--- exit ")
@@ -68,7 +106,9 @@ async function check(browser) {
     let ended
     const end = new Promise(ok => ended = ok)
     const server = http.createServer(async (q, a) => {
-        if (q.method === "POST") {
+        if (q.url.startsWith("/fetch/")) {
+            await answer(q, a)
+        } else if (q.method === "POST") {
             const parts = []
             for await (const p of q) {
                 parts.push(p)

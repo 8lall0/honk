@@ -1,0 +1,18 @@
+// A UDP port that a socket has is refused to another one, as a TCP port is
+// (on Linux SO_REUSEADDR would let it take the packets in silence).
+module main
+
+import "fmt"
+import "net"
+import "strings"
+
+func main() error {
+    let mut a, ?err = net.ListenUDP("udp", "127.0.0.1:0")
+    let addr = a.LocalAddr()
+    let _b, berr = net.ListenUDP("udp", addr)
+    fmt.Println(strings.ReplaceAll(str(berr), addr, "ADDR"))
+    let ?err = a.Close()
+    let _c, ?err = net.ListenUDP("udp", addr)
+    fmt.Println("free once closed")
+    return error.No
+}
