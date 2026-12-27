@@ -21048,7 +21048,7 @@
 @.str.12794 = private unnamed_addr constant [7 x i8] c"version"
 @.str.12795 = private unnamed_addr constant [8 x i8] c"-version"
 @.str.12796 = private unnamed_addr constant [9 x i8] c"--version"
-@.str.12797 = private unnamed_addr constant [5 x i8] c"0.3.2"
+@.str.12797 = private unnamed_addr constant [5 x i8] c"0.4.0"
 @.str.12798 = private unnamed_addr constant [14 x i8] c"main.hk:51:106"
 @.chk.6914012 = private unnamed_addr constant { %str, %str, %str, i64 } { %str zeroinitializer, %str zeroinitializer, %str { ptr @.str.12798, i64 14, i64 0 }, i64 256 }
 @.str.12799 = private unnamed_addr constant [14 x i8] c"main.hk:51:125"
