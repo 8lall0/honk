@@ -662,7 +662,8 @@ func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         g.cvarFns.set(key, name)
         let cname = g.c.declOf(p, ci.Func).Name
         let def = g.externBody(name, cname, ps, results, ci.VarStart, call.Pos)
-        append(mut g.helperDefs, def)
+        // as the wrapper of any C function (Gen.function): it borrows what it reads
+        append(mut g.helperDefs, "; native\n" + def)
     }
     let mut wrapper, _ = g.cvarFns.getClone(key)
     let mut args []string

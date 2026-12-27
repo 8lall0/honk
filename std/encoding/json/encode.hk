@@ -37,7 +37,7 @@ struct encState {
 func Marshal[T any](v T) ([]u8, error) {
     let mut e = encState{ html: true }
     let ?err = encodeValue(v, mut e, false)
-    return []u8(e.out), error.No
+    return []u8(take(mut e.out)), error.No
 }
 
 // MarshalIndent is Marshal with each element on a line of its own,
@@ -97,7 +97,13 @@ func encodeValue[T any](v T, e mut encState, quoted bool) error {
             }
         }
         i64, i8, i16, i32 {
-            appendQuoted(mut e, strconv.Itoa(i64(v)), quoted)
+            if quoted {
+                append(mut e.out, "\"")
+            }
+            append(mut e.out, str(i64(v)))
+            if quoted {
+                append(mut e.out, "\"")
+            }
         }
         u8, u16, u32, u64 {
             appendQuoted(mut e, strconv.FormatUint(u64(v), 10), quoted)
@@ -311,6 +317,16 @@ func parseTag(tag string, field string) fieldOpts {
     return o
 }
 
+// plainTag: the tag is a name of ASCII letters, digits and _, without
+// options. One small loop: LLVM runs it when compiling, tags are constants.
+func plainTag(tag string) bool {
+    let mut i = 0
+    for i < len(tag) && (tag[i] >= 'a' && tag[i] <= 'z' || tag[i] >= 'A' && tag[i] <= 'Z' || tag[i] >= '0' && tag[i] <= '9' || tag[i] == '_') {
+        i++
+    }
+    return i > 0 && i == len(tag)
+}
+
 // validTagName is Go's isValidTag: letters, digits and most punctuation.
 func validTagName(s string) bool {
     let mut plain = true // ASCII letters, digits and _: valid, no rune decoding
@@ -369,6 +385,18 @@ func encodeMembers[T any](v T, e mut encState, first mut bool, taken map[string]
     for name, f in reflect.Fields(v, "json", "omitempty omitzero string") {
         if reflect.Embedded(f) && reflect.Tag(f, "json") == "" {
             let ?err = encodeEmbedded(f, mut e, mut first, here, name)
+            continue
+        }
+        if plainTag(reflect.Tag(f, "json")) && len(taken) == 0 {
+            // a name and no options, known when compiling: written as it is
+            if !first {
+                append(mut e.out, ",")
+            }
+            first = false
+            append(mut e.out, "\"")
+            append(mut e.out, reflect.Tag(f, "json"))
+            append(mut e.out, "\":")
+            let ?err = encodeValue(f, mut e, false)
             continue
         }
         let o = parseTag(reflect.Tag(f, "json"), name)

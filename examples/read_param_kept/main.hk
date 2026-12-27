@@ -1,0 +1,106 @@
+module main
+
+// A read parameter, and a name for a part of it, is passed on without a
+// copy: nothing may change it during the call. Each call here gives the
+// callee a way to change the original, whose old text would be freed.
+
+import "fmt"
+import "strconv"
+
+struct Inner {
+    Name string
+    Note string
+    More string
+}
+
+struct Outer {
+    A Inner
+    B Inner
+    N i64
+}
+
+interface Changer {
+    mut Change(i i64)
+}
+
+struct Holder {
+    O Outer
+}
+
+func (h mut Holder) Change(i i64) {
+    h.O.B = fresh(i)
+}
+
+func fresh(i i64) Inner {
+    return Inner{ Name: "name " + strconv.Itoa(i), Note: "note " + strconv.Itoa(i), More: "more " + strconv.Itoa(i) }
+}
+
+func last(x Inner, change func()) string {
+    change()
+    let mut junk []string
+    for i in 0..20 {
+        append(mut junk, "junk " + strconv.Itoa(i))
+    }
+    return x.Name + ", " + x.Note + ", " + x.More + " " + str(len(junk))
+}
+
+func middle(o Outer, change func()) string {
+    let b = o.B
+    return last(b, change) + " | " + last(o.B, change) + " | " + last(b, func() {
+        change()
+    })
+}
+
+func (o Outer) twice(change func()) string {
+    return middle(o, change) + " / " + middle(o, change)
+}
+
+func viaMut(x Inner, o mut Outer) string {
+    o.B = fresh(100)
+    o.A = fresh(101)
+    return x.Name + ", " + x.Note
+}
+
+func passMut(x Inner, o mut Outer) string {
+    let y = x
+    let s = viaMut(y, mut o)
+    return s + " | " + viaMut(x, mut o) + " | " + y.More
+}
+
+func viaIface(x Inner, c mut Changer) string {
+    c.Change(200)
+    return x.Name + ", " + x.Note
+}
+
+func each(xs []Inner, change func()) string {
+    let mut out = ""
+    for x in xs {
+        out += last(x, change) + "; "
+    }
+    return out
+}
+
+func main() {
+    let mut o = Outer{ A: fresh(1), B: fresh(2) }
+    let mut n = 10
+    fmt.Println(middle(o, func() {
+        n++
+        o.B = fresh(n)
+        o.A = fresh(-n)
+    }))
+    fmt.Println(o.B.Name)
+    fmt.Println(o.twice(func() {
+        n++
+        o = Outer{ A: fresh(n), B: fresh(-n) }
+    }))
+    fmt.Println(last(o.B, func() {
+        o.B = fresh(50)
+    }))
+    fmt.Println(viaMut(o.B, mut o), "|", passMut(o.A, mut o), "|", passMut(o.B, mut o))
+    let mut h = Holder{ O: o }
+    fmt.Println(viaIface(h.O.B, mut h), "|", h.O.B.Name)
+    let xs = []Inner{fresh(7), fresh(8)}
+    fmt.Println(each(xs, func() {
+        n++
+    }))
+}

@@ -160,7 +160,7 @@ struct Gen {
     retExit       bool           // a return jumps to ret.exit
     stopExit      bool           // a stop check jumps to stop.exit
     chkSites      []panicSite    // checks sharing the function's chk.panic block
-    frozenCaps    map[i64]bool   // an own literal's captures not declared mut: no call changes them (unreachedByCall)
+    frozenCaps    map[i64]bool   // no call changes them (unreachedByCall): an own literal's captures not declared mut, read parameters (the caller passed a copy if the call could change them), names bound to a part of one
     goSites       i64
     fnNames       map[i64]string // FuncDecl id → funcName
     lits          i64            // function literals emitted
@@ -1176,8 +1176,12 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     if len(refs) > 0 {
         header += "; byref " + strings.Join(refs, " ") + "\n"
     }
+    g.frozenCaps = map[i64]bool{}
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
+        if pt.Mode == syntax.ModeRead {
+            g.frozenCaps.set(syms[i], true)
+        }
         // a &T source parameter is the borrow itself (the place's address): a slot holds it, as any &T
         let srcPtr = g.srcParam(fd.Id, i) && g.c.ts.kind(pt.T) != KBorrow
         if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) || srcPtr {
@@ -1951,8 +1955,13 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
             g.errorf(s.Pos, "this borrow")
             return
         }
-        g.dbgBorrow(g.c.defOf(s.Names[0].Id), addr, t, 0)
-        g.locals.set(g.c.defOf(s.Names[0].Id), cvar{ addr: addr, t: t })
+        let sym = g.c.defOf(s.Names[0].Id)
+        g.dbgBorrow(sym, addr, t, 0)
+        g.locals.set(sym, cvar{ addr: addr, t: t })
+        let pl = g.c.placeOf(s.Value)
+        if pl.isPlace && pl.root >= 0 && !pl.derefed && !pl.view && !pl.borrowed && !pl.opaque && g.frozenCaps.has(pl.root) {
+            g.frozenCaps.set(sym, true)
+        }
         return
     }
     if len(s.Names) == 1 && !s.Names[0].Check {

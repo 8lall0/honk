@@ -14,21 +14,26 @@ struct decState {
     err       error
     useNumber bool
     disallow  bool
-    top       string     // the top-level struct type's name
+    top       string // the top-level struct type's name
+    keys      []string
     path      []pathElem // JSON keys and indexes below it
     text      string     // the text being decoded (keys in path point into it)
 }
 
-// pathElem is a key, s[a:b] (s "": d.text[a:b], no copy), or an index
-// a (b < 0): made into text only for an error.
+// pathElem is a key, text[a:b] (esc: of a key with escapes, in d.keys),
+// or an index a (b < 0): made into text only for an error. Three plain
+// values: one is pushed and popped for every member and element.
 struct pathElem {
-    s string
-    a i64
-    b i64
+    a   i64
+    b   i64
+    esc bool
 }
 
 func (d mut decState) pushKey(s string, a i64, b i64) {
-    append(mut d.path, pathElem{ s: s, a: a, b: b })
+    if s != "" {
+        append(mut d.keys, clone(s))
+    }
+    append(mut d.path, pathElem{ a: a, b: b, esc: s != "" })
 }
 
 func (d mut decState) pushIndex(i i64) {
@@ -36,12 +41,17 @@ func (d mut decState) pushIndex(i i64) {
 }
 
 func (d mut decState) pop() {
-    truncate(mut d.path, len(d.path) - 1)
+    let n = len(d.path) - 1
+    if d.path[n].esc {
+        truncate(mut d.keys, len(d.keys) - 1)
+    }
+    truncate(mut d.path, n)
 }
 
 // pathText is the path as Go writes it: keys and indexes joined by dots.
 func (d decState) pathText() string {
     let mut out = ""
+    let mut k = 0
     for i in 0..len(d.path) {
         if i > 0 {
             out += "."
@@ -49,10 +59,11 @@ func (d decState) pathText() string {
         let e = d.path[i]
         if e.b < 0 {
             out += str(e.a)
-        } else if e.s == "" {
-            out += d.text[e.a:e.b]
+        } else if e.esc {
+            out += d.keys[k][e.a:e.b]
+            k++
         } else {
-            out += e.s[e.a:e.b]
+            out += d.text[e.a:e.b]
         }
     }
     return out
@@ -975,14 +986,11 @@ func decodeStructText[T any](s string, p mut parser, v mut T, d mut decState) er
 // keySpan passes over the key at p.i and returns where its text is, or
 // -1 (p.i unchanged) when it has escapes.
 func (p mut parser) keySpan(s string) (i64, i64) {
-    let mut j = p.i + 1
-    for s[j] != '"' {
-        if s[j] == '\\' {
-            return -1, -1
-        }
-        j++
-    }
     let a = p.i + 1
+    let j = plainEnd(s, a)
+    if s[j] == '\\' {
+        return -1, -1
+    }
     p.i = j + 1
     return a, j
 }
@@ -1052,11 +1060,15 @@ func decodeMemberText[T any](key string, s string, p mut parser, v mut T, d mut 
             continue
         }
         let tag = reflect.Tag(f, "json")
+        if plainTag(tag) {
+            // only the name, known when compiling: no options
+            if pass == 0 && tag == key || pass == 1 && strings.EqualFold(tag, key) {
+                return true, decodeText(s, mut p, mut f, mut d)
+            }
+            continue
+        }
         if pass == 0 && name != key && !strings.HasPrefix(tag, key) {
             continue // its name (the field's, or the tag's first part) cannot be key
-        }
-        if pass == 0 && tag == key && key != "-" && validTagName(key) {
-            return true, decodeText(s, mut p, mut f, mut d) // a tag that is only the name: no options
         }
         let o = parseTag(tag, name)
         if !o.skip && (pass == 0 && o.name == key || pass == 1 && strings.EqualFold(o.name, key)) {

@@ -1,0 +1,104 @@
+module main
+
+// Random documents, written, broken in a few places and read back: the hash
+// and the errors are those of Honk 0.3.1, before its JSON was made faster.
+
+import "encoding/json"
+import "fmt"
+import "hash/fnv"
+
+struct In {
+    A string            `json:"a"`
+    B []string          `json:"b_2,omitempty"`
+    C map[string]string `json:"we\"ird"`
+    D i64               `json:"d,string"`
+    E f64
+    F bool   `json:"-"`
+    G string `json:"-,"`
+    H i32    `json:"h"`
+}
+
+struct Emb {
+    X i64 `json:"x"`
+    A string
+}
+
+struct Top {
+    Emb
+    I In     `json:"i"`
+    L []In   `json:"l"`
+    S string `json:"S"`
+    N i64
+    P []f64 `json:"p"`
+}
+
+func next(s mut u64) i64 {
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    return i64(s >> 1)
+}
+
+func text(s mut u64) string {
+    let parts = []string{"a", "b", "Z", " ", "\"", "\\", "\n", "\t", "\r", "\u{8}", "\u{c}", "\u{1}", "\u{1f}", "\u{7f}", "<", ">", "&", "/", "é", "€", "\u{2028}", "\u{2029}", "\u{202a}", "😀", "plain text of some length", "0123456789abcdef"}
+    let mut out = ""
+    let n = next(mut s) % 9
+    for _ in 0..n {
+        append(mut out, parts[next(mut s) % len(parts)])
+    }
+    return out
+}
+
+func in(s mut u64) In {
+    let mut b []string
+    for _ in 0..next(mut s) % 4 {
+        append(mut b, text(mut s))
+    }
+    let mut c map[string]string
+    for _ in 0..next(mut s) % 4 {
+        c.set(text(mut s), text(mut s))
+    }
+    return In{ A: text(mut s), B: b, C: c, D: next(mut s) - next(mut s), E: f64(next(mut s) % 100000) / 64.0, F: true, G: text(mut s), H: i32(next(mut s) % 1000) }
+}
+
+func main() {
+    let mut s = u64(88172645463325252)
+    let mut h = fnv.New64a()
+    let mut bad = 0
+    let mut fits = 0
+    for round in 0..3000 {
+        let mut l []In
+        for _ in 0..next(mut s) % 3 {
+            append(mut l, in(mut s))
+        }
+        let t = Top{ Emb: Emb{ X: next(mut s) % 99, A: text(mut s) }, I: in(mut s), L: l, S: text(mut s), N: -5, P: []f64{0.1, 1e30, 2.5e-9} }
+        let mut data, err = json.Marshal(t)
+        if err != error.No {
+            panic(str(err))
+        }
+        let _, _ = h.Write(data)
+        // whole, or broken in a few places: the same result or error
+        for _ in 0..next(mut s) % 4 {
+            let at = next(mut s) % len(data)
+            let junk = "\"\\{}[],: 0-e.tfn\u{1}xA"
+            data[at] = junk[next(mut s) % len(junk)]
+        }
+        if next(mut s) % 8 == 0 {
+            truncate(mut data, next(mut s) % len(data))
+        }
+        let mut back Top
+        back.S = "kept"
+        let uerr = json.Unmarshal(data, mut back)
+        let note = fmt.Sprintf("%v|%v|%v", round, uerr, back)
+        let _, _ = h.Write([]u8(note))
+        if uerr != error.No {
+            bad++
+            if bad % 200 == 1 {
+                fmt.Println(uerr)
+            }
+        } else {
+            fits++
+        }
+    }
+    fmt.Println(fits, bad, h.Sum64())
+}

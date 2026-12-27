@@ -773,6 +773,21 @@ parseTag per field) -> 223 -> 155 ms, Go 213-225; Marshal 710 -> 85
 (Go 97, with the inlined string append). The runtime's `string(b)`
 checks 8 ASCII bytes at a time.
 
+Speed (2026-12-27; bench/json, 19 MB): Marshal 93 -> 45 ms, Unmarshal 150 ->
+114 (Rust's serde_json 28 and 81). A tag that is only a name (`plainTag`) is
+recognized when compiling, since LLVM runs the small loop over a constant;
+strings are looked at through a table (writing) or 16 bytes at a time
+(`plainEnd`, reading); the path kept for error texts is plain numbers. What
+is left when reading is mostly that the text is gone over twice: as in Go,
+Unmarshal checks all of it before it changes anything. examples/json_random
+compares with 0.3.1's results.
+
+Unpacking deflate (2026-12-27; bench/flate): 13.5 -> 8.7 ms (Rust's flate2
+7.4). `Reader.run` decodes the common symbols with the bits in locals, room
+for the output made ahead and 8 bytes of input loaded at a time; anything
+else (a code over 9 bits, a block's end, an error, the last bytes) is left to
+`fill`, one symbol at a time, as before. examples/flate_random.
+
 ## encoding/xml performance
 
 **encoding/xml performance** (2026-12-13, user's call: Go's is slow,

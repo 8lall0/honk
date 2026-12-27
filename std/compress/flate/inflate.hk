@@ -112,6 +112,7 @@ func reverse(code i64, n i64) i64 {
 // Reader decompresses a DEFLATE stream from an io.Reader it owns.
 struct Reader {
     r     io.Reader
+    buf   []u8 // what r reads into, kept
     in    []u8
     inPos i64
     off   i64 // input bytes consumed (for errors)
@@ -139,12 +140,14 @@ func (f mut Reader) moreInput() bool {
     if f.eof {
         return false
     }
-    let mut buf = make([]u8, 4096)
+    if len(f.buf) == 0 {
+        f.buf = make([]u8, 32768)
+    }
     for tries in 0..100 {
-        let n, err = f.r.Read(mut buf)
+        let n, err = f.r.Read(mut f.buf)
         if n > 0 {
             truncate(mut f.in, 0)
-            append(mut f.in, buf[0:n]...)
+            append(mut f.in, f.buf[0:n]...)
             f.inPos = 0
             return true
         }
@@ -411,6 +414,94 @@ func (f mut Reader) dynamic() bool {
     return true
 }
 
+// run decodes the common symbols of a Huffman block: codes of up to
+// fastBits bits, with 8 more bytes of input at hand. It stops before
+// anything else (a longer code, the block's end, an error, little input):
+// fill goes on from there, one symbol at a time.
+func (f mut Reader) run(want i64) {
+    let pos0 = f.inPos
+    let mut pos = pos0
+    let mut b = f.bits
+    let mut nb = f.nbits
+    let mut w = len(f.win)
+    let end = f.rd + want
+    // room for what is wanted, and for one match over it
+    let mut room = min(end - w, 32768) + 258
+    for room > 0 {
+        let n = min(room, 258)
+        append(mut f.win, zeroMatch[0:n]...)
+        room -= n
+    }
+    let stop = min(end, len(f.win) - 258)
+    let mask = u64((1 << fastBits) - 1)
+    for w < stop && pos + 8 <= len(f.in) {
+        // at least 56 bits: a length, a distance and their extra bits are
+        // at most 48
+        b |= binary.LittleEndian.Uint64(f.in[pos:pos + 8]) << u64(nb)
+        let k = (63 - nb) >> 3
+        pos += k
+        nb += k * 8
+        let mut e = f.lit.fast[i64(b & mask)]
+        let mut lits = 0
+        for lits < 4 && e != 0 && e >> 4 < 256 {
+            f.win[w] = u8(e >> 4)
+            w++
+            b >>= u64(e & 15)
+            nb -= e & 15
+            lits++
+            e = f.lit.fast[i64(b & mask)]
+        }
+        if lits > 0 && w < stop {
+            continue // the bits may not do for a match
+        }
+        if lits > 0 {
+            break
+        }
+        let li = (e >> 4) - 257
+        if li < 0 || li >= 29 {
+            break
+        }
+        let mut mb = b >> u64(e & 15)
+        let mut used = e & 15
+        let lx = lengthExtra[li]
+        let length = lengthBase[li] + i64(mb & ((u64(1) << u64(lx)) - 1))
+        mb >>= u64(lx)
+        let de = f.dist.fast[i64(mb & mask)]
+        let ds = de >> 4
+        if de == 0 || ds >= 30 {
+            break
+        }
+        mb >>= u64(de & 15)
+        let dx = distExtra[ds]
+        let d = distBase[ds] + i64(mb & ((u64(1) << u64(dx)) - 1))
+        if d > w {
+            break
+        }
+        used += lx + (de & 15) + dx
+        b = mb >> u64(dx)
+        nb -= used
+        let start = w - d
+        let mut j = 0
+        if d >= 8 {
+            for j + 8 <= length {
+                let v = binary.LittleEndian.Uint64(f.win[start + j:start + j + 8])
+                binary.LittleEndian.PutUint64(mut f.win[w + j:w + j + 8], v)
+                j += 8
+            }
+        }
+        for j < length {
+            f.win[w + j] = f.win[start + j]
+            j++
+        }
+        w += length
+    }
+    truncate(mut f.win, w)
+    f.bits = b & ((u64(1) << u64(nb)) - 1)
+    f.nbits = nb
+    f.off += pos - pos0
+    f.inPos = pos
+}
+
 // fill decodes until at least want bytes wait in win (or the stream or
 // an error ends).
 func (f mut Reader) fill(want i64) {
@@ -453,6 +544,12 @@ func (f mut Reader) fill(want i64) {
                 f.left -= n
             }
             continue
+        }
+        if want - (len(f.win) - f.rd) >= 256 && f.inPos + 8 <= len(f.in) {
+            f.run(want)
+            if len(f.win) - f.rd >= want {
+                return
+            }
         }
         let sym = f.decode(0)
         if sym < 0 {

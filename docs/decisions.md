@@ -476,6 +476,18 @@ squeezes first. A key added inside a loop over the same map may squeeze
 it: the loop may then pass over some keys. examples/map_delete (ten planted
 mistakes caught).
 
+## Read parameters are passed on without a copy
+
+**Read parameters are passed on without a copy** (2026-12-27): a read
+argument of a copy type that owns memory (a struct of strings) is copied
+when the call could change the original (`countArg`). A read parameter, and
+a name bound to a part of one (`let b = o.B`, a field of reflect.Fields),
+cannot change while its function runs, since that same copy was made by the
+caller where it was needed: it is passed as it is (`Gen.frozenCaps`, the
+rule closures' captures had). Not through a box or a borrow value.
+examples/read_param_kept: callbacks, mut arguments and an interface that
+change the original meanwhile.
+
 ## Coherence quick fixes
 
 **Coherence quick fixes** (2026-11-20): `held(v)` gets arms only for

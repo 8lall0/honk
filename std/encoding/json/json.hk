@@ -8,6 +8,8 @@
 module json
 
 import "math"
+import "math/bits"
+import "simd"
 import "strconv"
 import "strings"
 
@@ -268,15 +270,33 @@ func (p mut parser) array(s string) Value {
     }
 }
 
+// plainEnd is where the text from i on stops being plain: at a quote, a
+// backslash, a control character, or the end.
+func plainEnd(s string, i i64) i64 {
+    let quote = simd.SplatU8x16('"')
+    let slash = simd.SplatU8x16('\\')
+    let space = simd.SplatU8x16(32)
+    let mut j = i
+    for j + 16 <= len(s) {
+        let v = simd.LoadU8x16String(s, j)
+        let m = v.Equal(quote).Or(v.Equal(slash)).Or(v.Less(space)).Mask()
+        if m != 0 {
+            return j + bits.TrailingZeros64(m)
+        }
+        j += 16
+    }
+    for j < len(s) && s[j] != '"' && s[j] != '\\' && s[j] >= 32 {
+        j++
+    }
+    return j
+}
+
 // str reads a string literal (p.i at its quote) and returns its text.
 func (p mut parser) str(s string) string {
     let mut out = ""
     p.i++
     // the common case, no escape: one copy of the text
-    let mut j = p.i
-    for j < len(s) && s[j] != '"' && s[j] != '\\' && s[j] >= 32 {
-        j++
-    }
+    let j = plainEnd(s, p.i)
     if j < len(s) && s[j] == '"' {
         if !p.check {
             out = clone(s[p.i:j])
@@ -300,9 +320,7 @@ func (p mut parser) str(s string) string {
         }
         if c != '\\' {
             let start = p.i
-            for p.i < len(s) && s[p.i] != '"' && s[p.i] != '\\' && s[p.i] >= 32 {
-                p.i++
-            }
+            p.i = plainEnd(s, p.i)
             append(mut out, s[start:p.i])
             continue
         }
@@ -597,6 +615,11 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
 
 let hexDigits = "0123456789abcdef"
 
+// escapes says for each byte whether a string is written with it as it is
+// (.), but for HTML (h), or it needs a look (!: a control character, a
+// quote, a backslash, or the first byte of U+2028 and U+2029).
+let escapes = "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!..!...h.....................h.h.............................!.....................................................................................................................................!............................."
+
 // writeString writes s quoted, as Go's encoder (HTML-safe with html): \" \\ \b \f
 // \n \r \t, other controls and < > & as \u00XX, U+2028 and U+2029 as
 //   and  .
@@ -604,6 +627,13 @@ func writeString(out mut string, s string, html bool) {
     append(mut out, "\"")
     let mut start = 0
     for let mut i = 0; i < len(s); {
+        // most text needs no escape: a look in a table for each byte
+        for i < len(s) && (escapes[s[i]] == '.' || !html && escapes[s[i]] == 'h') {
+            i++
+        }
+        if i == len(s) {
+            break
+        }
         let c = s[i]
         if c < 128 {
             if c >= 32 && c != '"' && c != '\\' && (!html || c != '<' && c != '>' && c != '&') {
