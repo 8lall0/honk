@@ -85,6 +85,7 @@ main.hk:37:33: l borrows inv, which was changed at 35:5 (the change may have dro
   one thread. Files are real in Node and in memory in a page; the network is
   not there yet.
   `examples/web_page` is a page to open.
+  `playground/` is a page that checks programs as you type.
 - **Batteries included.** A formatter, test runner, fuzzer (libFuzzer +
   ASan), benchmarks, CPU profiler, DWARF debug info, a language server and
   a module system with versioned dependencies.

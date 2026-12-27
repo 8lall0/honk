@@ -1,0 +1,30 @@
+// The playground's half of the compiler: checks the program in the
+// directory given and prints its errors, as honk check does. Runs in the
+// page (honk build -os wasm), with the program's files in memory.
+module main
+
+import "check"
+import "fmt"
+import "load"
+import "os"
+import "syntax"
+
+func main() {
+    let args = os.Args()
+    let p, errs = load.LoadModule(args[1], "wasm64")
+    if len(errs) > 0 {
+        show(p.Root, p.FileNames, errs)
+    }
+    let c = check.Check(p)
+    show(p.Root, c.FileNames(), c.Errors())
+}
+
+// show prints the errors, and ends the program if there are any.
+func show(root string, names []string, errs []syntax.Diag) {
+    for e in errs {
+        fmt.Println(load.ShowDiag(root, names, e))
+    }
+    if len(errs) > 0 {
+        os.Exit(1)
+    }
+}
