@@ -1,0 +1,100 @@
+// SQLite: tables, arguments, rows as structs, transactions.
+module main
+
+import "errors"
+import "fmt"
+import "os"
+import "path/filepath"
+import "sqlite"
+import "time"
+
+struct Item {
+    ID     i64
+    Name   string
+    Price  f64
+    Note   sqlite.Null[string]
+    MadeAt time.Time
+}
+
+func main() {
+    let dir, _ = os.MkdirTemp("", "sqlite")
+    let file = filepath.Join(dir, "shop.db")
+    run(file)
+    let _, missing = sqlite.OpenReadOnly(filepath.Join(dir, "none.db"))
+    let e, found = errors.As[sqlite.Error](missing)
+    fmt.Println(found, e.Code)
+    let _ = os.RemoveAll(dir)
+}
+
+func run(file string) {
+    let mut db, err = sqlite.Open(file)
+    if err != error.No {
+        fmt.Println(err)
+        return
+    }
+    let serr = db.Script(`create table item (
+        id integer primary key, name text not null unique, price real not null,
+        note text, made_at text not null
+    ); create table sale (item integer not null references item(id), n integer not null)`)
+    fmt.Println("tables", serr)
+    let day = time.Date(2026, 12, 28, 10, 30, 0, 0, time.UTC)
+    // an argument is never read as SQL
+    for name in []string{"pen", "it's; drop table item", ""} {
+        let r, ierr = db.Exec("insert into item (name, price, note, made_at) values (?, ?, ?, ?)", clone(name), 1.5, sqlite.Null[string]{ V: "blue", Valid: name == "pen" }, day)
+        fmt.Println(r.Changes, r.LastID, ierr)
+    }
+    let items, qerr = sqlite.Query[Item](mut db, "select * from item order by id")
+    fmt.Println(qerr)
+    for it in items {
+        fmt.Printf("%d %q %.2f %v %q %s\n", it.ID, it.Name, it.Price, it.Note.Valid, it.Note.V, it.MadeAt.Format(time.RFC3339))
+    }
+    let _, twice = db.Exec("insert into item (name, price, made_at) values ('pen', 1, '')")
+    let e, _ = errors.As[sqlite.Error](twice)
+    fmt.Println(twice, e.Constraint())
+    let _, foreign = db.Exec("insert into sale values (99, 1)")
+    fmt.Println(foreign)
+
+    // all or nothing
+    let terr = db.Tx(func(tx mut sqlite.DB) error {
+        let _, ?e1 = tx.Exec("insert into sale values (1, 3)")
+        let _, ?e2 = tx.Exec("insert into sale values (77, 1)")
+        return error.No
+    })
+    let n, _ = sqlite.One[i64](mut db, "select count(*) from sale")
+    fmt.Println(terr != error.No, n)
+    let ok = db.Tx(func(tx mut sqlite.DB) error {
+        let mut st, ?perr = tx.Prepare("insert into sale values (?, ?)")
+        for i in 0..1000 {
+            let _, ?e1 = st.Exec(i % 3 + 1, i)
+        }
+        return error.No
+    })
+    let sum, _ = sqlite.One[i64](mut db, "select sum(n) from sale")
+    fmt.Println(ok, sum)
+
+    let mut rows, _ = db.Rows("select name, null, x'00ff', 2.5 from item where id < ? order by id", 3)
+    fmt.Println(rows.Columns())
+    for rows.Next() {
+        fmt.Println(rows.Text(0), rows.IsNull(1), rows.Int(1), rows.Bytes(2), rows.Int(3), rows.Float(3))
+    }
+    fmt.Println(rows.Err(), rows.Next())
+
+    // mistakes
+    let _, m1 = db.Exec("insert into nowhere values (1)")
+    let _, m2 = db.Exec("select ?", 1, 2)
+    let _, m3 = db.Exec("select 1; select 2")
+    let _, m4 = sqlite.Query[string](mut db, "select note from item")
+    let _, m5 = sqlite.One[string](mut db, "select name from item where id = 50")
+    let _, m6 = sqlite.Query[Item](mut db, "select id, name from item")
+    let _, m7 = db.Exec("  ")
+    let _, m8 = db.Rows("select 1 -- a comment; not another")
+    for m in []error{m1, m2, m3, m4, m5, m6, m7, m8} {
+        fmt.Println(m)
+    }
+    let mut left, _ = db.Rows("select 1 union select 2")
+    let first = left.Next()
+    fmt.Println(db.Close(), db.Close())
+    let _, closed = db.Exec("select 1")
+    // rows outlive the DB they are of
+    fmt.Println(first, left.Next(), left.Int(0), left.Next(), closed)
+}

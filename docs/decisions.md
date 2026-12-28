@@ -4003,3 +4003,9 @@ own. Templates wait for a design of Honk's.
 - **filepath.CopyDir** (Go's os.CopyFS), **os.DevNull**, **crypto/rand.IntN**,
   binary.ReadUvarint and ReadVarint, PipeReader.CloseWithError. Refused:
   os.ErrInvalid, ErrProcessDone.
+- **SQLite** is a package on C functions (examples/sqlite), not in the
+  library: it needs the system's libsqlite3 (`link sqlite3`) and a module the
+  project trusts. `sqlite.Query[Item](mut db, "select ...", args...)` gives
+  structs, whose fields and columns must be the same; a null needs a
+  `sqlite.Null`. Refused: database/sql, an interface for drivers there is one
+  of, and its Scan into loose variables.

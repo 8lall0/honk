@@ -1,0 +1,72 @@
+module sqlite
+
+import "bytes"
+
+// SQLite's C functions (linked by `link sqlite3` in honk.mod). Its pointers
+// travel as i64; nothing outside this module sees them.
+func sqlite3_threadsafe() i32
+func sqlite3_open_v2(name string, db mut i64, flags i32, vfs i64) i32
+func sqlite3_close_v2(db i64) i32
+func sqlite3_extended_result_codes(db i64, on i32) i32
+func sqlite3_busy_timeout(db i64, ms i32) i32
+func sqlite3_db_mutex(db i64) i64
+func sqlite3_mutex_enter(m i64)
+func sqlite3_mutex_leave(m i64)
+func sqlite3_errmsg(db i64) i64
+func sqlite3_exec(db i64, sql string, call i64, arg i64, msg i64) i32
+func sqlite3_prepare_v2(db i64, sql []u8, n i32, st mut i64, tail i64) i32
+func sqlite3_sql(st i64) i64
+func sqlite3_db_handle(st i64) i64
+func sqlite3_step(st i64) i32
+func sqlite3_reset(st i64) i32
+func sqlite3_clear_bindings(st i64) i32
+func sqlite3_finalize(st i64) i32
+func sqlite3_changes64(db i64) i64
+func sqlite3_last_insert_rowid(db i64) i64
+func sqlite3_get_autocommit(db i64) i32
+func sqlite3_bind_parameter_count(st i64) i32
+func sqlite3_bind_int64(st i64, i i32, v i64) i32
+func sqlite3_bind_double(st i64, i i32, v f64) i32
+func sqlite3_bind_null(st i64, i i32) i32
+func sqlite3_bind_text(st i64, i i32, v []u8, n i32, free i64) i32
+func sqlite3_bind_blob(st i64, i i32, v []u8, n i32, free i64) i32
+func sqlite3_column_count(st i64) i32
+func sqlite3_column_name(st i64, i i32) i64
+func sqlite3_column_type(st i64, i i32) i32
+func sqlite3_column_int64(st i64, i i32) i64
+func sqlite3_column_double(st i64, i i32) f64
+func sqlite3_column_blob(st i64, i i32) i64
+func sqlite3_column_bytes(st i64, i i32) i32
+func strlen(p i64) u64
+func memcpy(to mut []u8, from i64, n u64) i64
+
+let rowCode i32 = 100
+let doneCode i32 = 101
+let transient = -1 // SQLite copies what it is given
+
+// bytesAt copies n bytes of C's.
+func bytesAt(p i64, n i64) []u8 {
+    let mut out = make([]u8, n)
+    if p != 0 && n > 0 {
+        let _ = memcpy(mut out, p, u64(n))
+    }
+    return out
+}
+
+// textAt copies a C text.
+func textAt(p i64) string {
+    if p == 0 {
+        return ""
+    }
+    return valid(bytesAt(p, i64(strlen(p))))
+}
+
+// valid is b as text; what is no UTF-8 becomes U+FFFD.
+func valid(b []u8) string {
+    let whole, err = string(b)
+    if err == error.No {
+        return whole
+    }
+    let s, _ = string(bytes.ToValidUTF8(b, []u8("\u{fffd}")))
+    return s
+}

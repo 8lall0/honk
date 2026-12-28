@@ -1,0 +1,547 @@
+// Package sqlite reads and writes SQLite databases, with the SQLite of the
+// system (honk.mod: link sqlite3; and its name in the file trusted).
+//
+//     let mut db, ?err = sqlite.Open("shop.db")
+//     let _, ?ierr = db.Exec("insert into item (name, price) values (?, ?)", "pen", 1.5)
+//
+//     struct Item { Name string; Price f64 }
+//     let items, ?qerr = sqlite.Query[Item](mut db, "select name, price from item where price < ?", 2)
+//
+// What a program knows only when it runs goes in the arguments, never in the
+// text of a statement: that is what SQL injection is. A DB and its Rows are
+// closed when they are dropped.
+module sqlite
+
+import "errors"
+import "fmt"
+import "reflect"
+import "strconv"
+import "strings"
+import "time"
+
+// ErrNoRows is the error of One when there is nothing.
+let ErrNoRows = error("sqlite: no rows")
+
+// Error is SQLite's: its (extended) code and its message. errors.As finds it.
+struct Error {
+    Code    i64
+    Message string
+}
+
+func (e Error) Error() string {
+    return "sqlite: " + e.Message + " (" + str(e.Code) + ")"
+}
+
+// Constraint: a unique, foreign key, check or not null rule was broken.
+func (e Error) Constraint() bool {
+    return e.Code & 255 == 19
+}
+
+// Busy: another connection held the database too long.
+func (e Error) Busy() bool {
+    return e.Code & 255 == 5
+}
+
+// Null is a value that may be missing: as an argument (Null[string]{} is
+// SQL's null) and as a field Query fills.
+struct Null[T any] {
+    V T
+    Valid bool
+}
+
+// nullable is any Null.
+interface nullable {
+    value() (any, bool)
+}
+
+func (n Null[T]) value() (any, bool) {
+    return clone(n.V), n.Valid
+}
+
+// DB is a connection. One goroutine uses it at a time; for several, open one
+// each, or put it in a sync.Mutex.
+struct DB {
+    h i64
+}
+
+func (d mut DB) drop() {
+    if d.h != 0 {
+        // (waits for the statements still there)
+        let _ = sqlite3_close_v2(d.h)
+    }
+}
+
+// Close closes the connection; dropping it does too.
+func (d mut DB) Close() error {
+    let h = d.h
+    d.h = 0
+    if h != 0 {
+        let code = sqlite3_close_v2(h)
+        if code != 0 {
+            return errors.From(Error{ Code: i64(code), Message: "cannot close" })
+        }
+    }
+    return error.No
+}
+
+let ErrClosed = error("sqlite: the database is closed")
+
+// Open opens the database in the file name, made if it is not there;
+// ":memory:" is one that is gone when closed. Foreign keys are checked, and a
+// locked database is waited for for 5 seconds.
+func Open(name string) (DB, error) {
+    return open(name, 2 | 4)
+}
+
+// OpenReadOnly opens a database that is there, only to read it.
+func OpenReadOnly(name string) (DB, error) {
+    return open(name, 1)
+}
+
+func open(name string, flags i32) (DB, error) {
+    let mut d DB
+    if strings.Contains(name, "\u{0}") {
+        return d, error("sqlite: a zero byte in the name")
+    }
+    if sqlite3_threadsafe() == 0 {
+        return d, error("sqlite: this SQLite was built without threads")
+    }
+    let fullMutex = i32(0x10000)
+    let code = sqlite3_open_v2(name, mut d.h, flags | fullMutex, 0)
+    if code != 0 {
+        if d.h == 0 {
+            return d, errors.From(Error{ Code: i64(code), Message: "out of memory" })
+        }
+        let err = errors.From(Error{ Code: i64(code), Message: textAt(sqlite3_errmsg(d.h)) })
+        let _ = d.Close()
+        return d, errors.Wrap(err, "open " + name)
+    }
+    let _ = sqlite3_extended_result_codes(d.h, 1)
+    let _ = sqlite3_busy_timeout(d.h, 5000)
+    let ?ferr = d.Script("pragma foreign_keys = on")
+    return d, error.No
+}
+
+// failure is the error of code on the connection h, whose lock is held.
+func failure(h i64, code i32) error {
+    return errors.From(Error{ Code: i64(code), Message: textAt(sqlite3_errmsg(h)) })
+}
+
+// Script runs any number of statements without arguments.
+func (d mut DB) Script(sql string) error {
+    if d.h == 0 {
+        return ErrClosed
+    }
+    if strings.Contains(sql, "\u{0}") {
+        return error("sqlite: a zero byte in the statement")
+    }
+    let m = sqlite3_db_mutex(d.h)
+    sqlite3_mutex_enter(m)
+    let code = sqlite3_exec(d.h, sql, 0, 0, 0)
+    let mut err error
+    if code != 0 {
+        err = failure(d.h, code)
+    }
+    sqlite3_mutex_leave(m)
+    return err
+}
+
+// Result is what a statement did.
+struct Result {
+    Changes i64 // rows inserted, updated or deleted
+    LastID  i64 // the rowid of the last row inserted
+}
+
+// Exec runs one statement, each ? being one of args: a number, a bool, a
+// text, []u8, a time.Time (kept as text, in UTC) or a Null of those.
+func (d mut DB) Exec(sql string, args ...any) (Result, error) {
+    let mut st, ?err = d.Prepare(sql)
+    return st.Exec(args...)
+}
+
+// Rows runs one statement and gives its rows one by one.
+func (d mut DB) Rows(sql string, args ...any) (Rows, error) {
+    let st, err = d.Prepare(sql)
+    let mut r = Rows{ st: st }
+    if err != error.No {
+        return r, err
+    }
+    let berr = r.st.bind(args)
+    return r, berr
+}
+
+// Prepare reads one statement, to run it many times.
+func (d mut DB) Prepare(sql string) (Stmt, error) {
+    let mut s Stmt
+    if d.h == 0 {
+        return s, ErrClosed
+    }
+    if len(sql) > 1000000000 || strings.Contains(sql, "\u{0}") {
+        return s, error("sqlite: a statement too long, or with a zero byte")
+    }
+    let text = []u8(sql + " ") // (never empty)
+    let m = sqlite3_db_mutex(d.h)
+    sqlite3_mutex_enter(m)
+    let code = sqlite3_prepare_v2(d.h, text, i32(len(text)), mut s.h, 0)
+    let mut err error
+    if code != 0 {
+        err = failure(d.h, code)
+    }
+    sqlite3_mutex_leave(m)
+    if err != error.No {
+        return s, err
+    }
+    if s.h == 0 {
+        return s, error("sqlite: no statement in the text")
+    }
+    let used = i64(strlen(sqlite3_sql(s.h)))
+    if used < len(sql) && strings.TrimSpace(sql[used:]) != "" {
+        return Stmt{}, error("sqlite: more than one statement (Script runs many)")
+    }
+    return s, error.No
+}
+
+// Tx runs f in a transaction: all that it does stays if it gives error.No,
+// nothing otherwise.
+func (d mut DB) Tx(f func(mut DB) error) error {
+    let ?berr = d.Script("begin immediate")
+    let mut err = f(mut d)
+    if err == error.No {
+        err = d.Script("commit")
+    }
+    if err != error.No && d.h != 0 && sqlite3_get_autocommit(d.h) == 0 {
+        let _ = d.Script("rollback")
+    }
+    return err
+}
+
+// Stmt is a statement ready to run.
+struct Stmt {
+    h i64
+}
+
+func (s mut Stmt) drop() {
+    if s.h != 0 {
+        let _ = sqlite3_finalize(s.h)
+    }
+}
+
+// Exec runs the statement; the rows it gives, if any, are left out.
+func (s mut Stmt) Exec(args ...any) (Result, error) {
+    let ?berr = s.bind(args)
+    let mut err error
+    let h = sqlite3_db_handle(s.h)
+    let m = sqlite3_db_mutex(h)
+    // one lock around the statement and what it did
+    sqlite3_mutex_enter(m)
+    let mut code = sqlite3_step(s.h)
+    for code == rowCode {
+        code = sqlite3_step(s.h)
+    }
+    let mut r Result
+    if code == doneCode {
+        r = Result{ Changes: sqlite3_changes64(h), LastID: sqlite3_last_insert_rowid(h) }
+    } else {
+        err = failure(h, code)
+    }
+    let _ = sqlite3_reset(s.h)
+    sqlite3_mutex_leave(m)
+    return r, err
+}
+
+func (s mut Stmt) bind(args []any) error {
+    if s.h == 0 {
+        return error("sqlite: a statement that was not prepared")
+    }
+    let _ = sqlite3_reset(s.h)
+    let _ = sqlite3_clear_bindings(s.h)
+    let want = i64(sqlite3_bind_parameter_count(s.h))
+    if want != len(args) {
+        return fmt.Errorf("sqlite: %d arguments for a statement that takes %d", len(args), want)
+    }
+    for i, a in args {
+        let code, ?err = bindOne(s.h, i32(i + 1), a)
+        if code != 0 {
+            return errors.From(Error{ Code: i64(code), Message: "argument " + str(i + 1) + " does not fit" })
+        }
+    }
+    return error.No
+}
+
+func bindText(h i64, i i32, s string) i32 {
+    return bindBytes(h, i, []u8(s), true)
+}
+
+func bindBytes(h i64, i i32, b []u8, text bool) i32 {
+    if len(b) > 1000000000 {
+        return 18 // too big
+    }
+    let n = i32(len(b))
+    if n == 0 {
+        // no address at all would be null
+        let one = []u8{0}
+        if text {
+            return sqlite3_bind_text(h, i, one, 0, transient)
+        }
+        return sqlite3_bind_blob(h, i, one, 0, transient)
+    }
+    if text {
+        return sqlite3_bind_text(h, i, b, n, transient)
+    }
+    return sqlite3_bind_blob(h, i, b, n, transient)
+}
+
+let timeLayout = "2006-01-02 15:04:05.999999999"
+
+func bindOne(h i64, i i32, a any) (i32, error) {
+    if a is nullable(n) {
+        let v, valid = n.value()
+        if !valid {
+            return sqlite3_bind_null(h, i), error.No
+        }
+        return bindOne(h, i, v)
+    }
+    match a {
+        i64(v) { return sqlite3_bind_int64(h, i, v), error.No }
+        i32(v) { return sqlite3_bind_int64(h, i, i64(v)), error.No }
+        u32(v) { return sqlite3_bind_int64(h, i, i64(v)), error.No }
+        u8(v) { return sqlite3_bind_int64(h, i, i64(v)), error.No }
+        bool(v) {
+            if v {
+                return sqlite3_bind_int64(h, i, 1), error.No
+            }
+            return sqlite3_bind_int64(h, i, 0), error.No
+        }
+        f64(v) { return sqlite3_bind_double(h, i, v), error.No }
+        string(v) { return bindText(h, i, v), error.No }
+        []u8(v) { return bindBytes(h, i, v, false), error.No }
+        time.Time(v) { return bindText(h, i, v.UTC().Format(timeLayout)), error.No }
+        else {
+            return 0, fmt.Errorf("sqlite: argument %d is of a type SQLite does not take", i)
+        }
+    }
+}
+
+// Rows are what a statement found: Next goes to the next one, and says
+// whether there is one; then Err is what stopped it.
+struct Rows {
+    st   Stmt
+    on   bool // on a row
+    done bool
+    err  error
+}
+
+func (r mut Rows) Next() bool {
+    if r.done || r.st.h == 0 {
+        return false
+    }
+    let h = sqlite3_db_handle(r.st.h)
+    let m = sqlite3_db_mutex(h)
+    sqlite3_mutex_enter(m)
+    let code = sqlite3_step(r.st.h)
+    if code != rowCode && code != doneCode {
+        r.err = failure(h, code)
+    }
+    sqlite3_mutex_leave(m)
+    r.on = code == rowCode
+    r.done = !r.on
+    if r.done {
+        let _ = sqlite3_reset(r.st.h) // (no lock is held after the last row)
+    }
+    return r.on
+}
+
+func (r Rows) Err() error {
+    return clone(r.err)
+}
+
+// Columns are the names of a row's columns.
+func (r Rows) Columns() []string {
+    let mut out []string
+    if r.st.h != 0 {
+        for i in 0..i64(sqlite3_column_count(r.st.h)) {
+            append(mut out, textAt(sqlite3_column_name(r.st.h, i32(i))))
+        }
+    }
+    return out
+}
+
+func (r Rows) at(i i64) i32 {
+    if !r.on {
+        panic("sqlite: no row (call Next first)")
+    }
+    if i < 0 || i >= i64(sqlite3_column_count(r.st.h)) {
+        panic("sqlite: no column " + str(i))
+    }
+    return i32(i)
+}
+
+func (r Rows) name(i i64) string {
+    return textAt(sqlite3_column_name(r.st.h, r.at(i)))
+}
+
+// IsNull, Int, Float, Text and Bytes read column i (from 0) of the row; one
+// of another kind is converted as SQLite does, a null being 0 or empty.
+func (r Rows) IsNull(i i64) bool {
+    return sqlite3_column_type(r.st.h, r.at(i)) == 5
+}
+
+func (r Rows) Int(i i64) i64 {
+    return sqlite3_column_int64(r.st.h, r.at(i))
+}
+
+func (r Rows) Float(i i64) f64 {
+    return sqlite3_column_double(r.st.h, r.at(i))
+}
+
+// Bytes: see Int.
+func (r Rows) Bytes(i i64) []u8 {
+    let c = r.at(i)
+    let p = sqlite3_column_blob(r.st.h, c) // (before its length)
+    return bytesAt(p, i64(sqlite3_column_bytes(r.st.h, c)))
+}
+
+// Text: see Int; bytes that are no text become U+FFFD.
+func (r Rows) Text(i i64) string {
+    return valid(r.Bytes(i))
+}
+
+// Query runs one statement and gives all its rows: each a struct, whose
+// fields have the columns' names (created_at is CreatedAt), or, with one
+// column, a number, text... The columns and the fields must be the same; a
+// null needs a Null field.
+func Query[T any](d mut DB, sql string, args ...any) ([]T, error) {
+    let mut out []T
+    let mut rows, ?err = d.Rows(sql, args...)
+    let zero T
+    let at, ?perr = places(zero, rows.Columns())
+    for rows.Next() {
+        let mut v T
+        let ?serr = fill(mut v, rows, at)
+        append(mut out, v)
+    }
+    return out, rows.Err()
+}
+
+// One is the first row of Query's, or ErrNoRows.
+func One[T any](d mut DB, sql string, args ...any) (T, error) {
+    let mut v T
+    let mut rows, ?err = d.Rows(sql, args...)
+    if !rows.Next() {
+        if rows.err != error.No {
+            return v, rows.Err()
+        }
+        return v, ErrNoRows
+    }
+    let at, ?perr = places(v, rows.Columns())
+    let ferr = fill(mut v, rows, at)
+    return v, ferr
+}
+
+// places is the column of each field of a T, in order (one for a T that is
+// no struct of fields).
+func places[T any](v T, cols []string) ([]i64, error) {
+    match type T {
+        time.Time {}
+        Null[E] {}
+        struct {
+            let mut out []i64
+            for name, _ in reflect.Fields(v) {
+                let mut at = -1
+                for i, c in cols {
+                    if same(c, name) {
+                        at = i
+                        break
+                    }
+                }
+                if at < 0 {
+                    return []i64{}, error("sqlite: no column for the field " + name)
+                }
+                append(mut out, at)
+            }
+            if len(out) != len(cols) {
+                return []i64{}, fmt.Errorf("sqlite: %d columns for %d fields", len(cols), len(out))
+            }
+            return out, error.No
+        }
+        else {}
+    }
+    if len(cols) != 1 {
+        return []i64{}, fmt.Errorf("sqlite: %d columns for one value", len(cols))
+    }
+    return []i64{0}, error.No
+}
+
+func fill[T any](v mut T, r Rows, at []i64) error {
+    match type T {
+        time.Time {
+            return read(mut v, r, 0)
+        }
+        Null[E] {
+            return read(mut v, r, 0)
+        }
+        struct {
+            let mut k = 0
+            for _, f in reflect.Fields(mut v) {
+                let ?err = read(mut f, r, at[k])
+                k++
+            }
+            return error.No
+        }
+        else {
+            return read(mut v, r, 0)
+        }
+    }
+}
+
+// same: column names a field, whatever the case and the _.
+func same(column string, field string) bool {
+    return strings.EqualFold(strings.ReplaceAll(column, "_", ""), strings.ReplaceAll(field, "_", ""))
+}
+
+func read[T any](v mut T, r Rows, i i64) error {
+    match type T {
+        Null[E] {
+            v.Valid = !r.IsNull(i)
+            if v.Valid {
+                return read(mut v.V, r, i)
+            }
+            return error.No
+        }
+        else {
+            return readSome(mut v, r, i)
+        }
+    }
+}
+
+func readSome[T any](v mut T, r Rows, i i64) error {
+    if r.IsNull(i) {
+        return error("sqlite: " + r.name(i) + " is null (its field can be a sqlite.Null)")
+    }
+    match type T {
+        i64 { v = r.Int(i) }
+        i32 {
+            let n = r.Int(i)
+            if n < -2147483648 || n > 2147483647 {
+                return error("sqlite: " + r.name(i) + " does not fit an i32")
+            }
+            v = i32(n)
+        }
+        bool { v = r.Int(i) != 0 }
+        f64 { v = r.Float(i) }
+        string { v = r.Text(i) }
+        []u8 { v = r.Bytes(i) }
+        time.Time {
+            let text = r.Text(i)
+            for layout in []string{timeLayout, "2006-01-02T15:04:05.999999999Z07:00", "2006-01-02"} {
+                let t, err = time.Parse(layout, text)
+                if err == error.No {
+                    v = t
+                    return error.No
+                }
+            }
+            return error("sqlite: " + r.name(i) + " is no time: " + strconv.Quote(text))
+        }
+    }
+    return error.No
+}
