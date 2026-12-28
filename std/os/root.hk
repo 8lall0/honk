@@ -1,0 +1,494 @@
+module os
+
+import "errors"
+import "io"
+import "sort"
+import "strings"
+import "time"
+
+// ErrEscapes is a Root's answer to a path that leads out of its directory.
+let ErrEscapes = error("path leads out of the directory")
+
+let (
+    escapes = -1000000 // among the systems' -errno
+    invalid = -22
+    tooManyLinks = 40
+)
+
+// Root is a directory whose files are used by names that cannot lead out of
+// it: not by "..", not by an absolute path, not by a symbolic link, also when
+// another program changes the directories at the same moment. It is for names
+// that come from somebody else: a request, an archive, a user's input.
+//
+//     let site, ?err = os.OpenRoot("/srv/www")
+//     let mut f, ?ferr = site.Open(name)
+//
+// A symbolic link that stays inside is followed; one that does not, or is
+// absolute, is ErrEscapes. What is mounted inside, and hard links, are inside.
+// A WebAssembly program has none (errors.ErrUnsupported).
+struct Root {
+    fd   i64
+    name string
+    open bool
+}
+
+// OpenRoot opens the directory name; name itself is followed as always.
+func OpenRoot(name string) (Root, error) {
+    if GOARCH() == "wasm64" {
+        return Root{}, wrap(errors.ErrUnsupported, "open " + name)
+    }
+    let mut fd = 0
+    if GOOS() == "windows" {
+        fd = sys_rel(5, 0, name, 0, "", 0, 0)
+    } else {
+        fd = sys_path(0, name, "", dirFlags(true), 0)
+    }
+    let ?err = sysErr("open", name, fd)
+    return Root{ fd: fd, name: name, open: true }, error.No
+}
+
+// dirFlags opens a directory to look names up in it.
+func dirFlags(follow bool) i64 {
+    if GOOS() == "darwin" { // O_DIRECTORY | O_CLOEXEC, O_NOFOLLOW
+        if follow {
+            return 17825792
+        }
+        return 17825792 | 256
+    }
+    // O_PATH | O_DIRECTORY | O_CLOEXEC, O_NOFOLLOW
+    let mut flags = 2097152 | 65536 | 524288
+    if GOARCH() == "arm64" {
+        flags = 2097152 | 16384 | 524288
+    }
+    if follow {
+        return flags
+    }
+    return flags | noFollow()
+}
+
+func noFollow() i64 {
+    match GOOS() {
+        "darwin" {
+            return 256
+        }
+        "windows" { // always so there
+            return 0
+        }
+        else {
+            if GOARCH() == "arm64" {
+                return 32768
+            }
+            return 131072
+        }
+    }
+}
+
+// openDir opens the directory base in dir, not through a link.
+func openDir(dir i64, base string) i64 {
+    if GOOS() == "windows" {
+        if base == "." {
+            return sys_rel(6, dir, "", 0, "", 0, 0)
+        }
+        return sys_rel(6, dir, base, 0, "", 0, 0)
+    }
+    return sys_rel(0, dir, base, 0, "", dirFlags(false), 0)
+}
+
+// trail is the directories a walk went down through; ".." goes back to one
+// that is still open, wherever it was moved to meanwhile.
+struct trail {
+    fds []i64
+}
+
+func (t mut trail) drop() {
+    for fd in t.fds {
+        let _ = close_fd(fd)
+    }
+}
+
+// isLoop reports whether r says that the name is a link (ELOOP).
+func isLoop(r i64) bool {
+    return r == -40 || r == -62 || r == -114
+}
+
+// names adds the names path is made of to todo, whose last is the next one:
+// 0, or why it cannot be used.
+func names(todo mut []string, path string) i64 {
+    let windows = GOOS() == "windows"
+    if strings.HasPrefix(path, "/") || windows && (strings.HasPrefix(path, "\\") || strings.Contains(path, ":")) {
+        return escapes
+    }
+    let mut text = clone(path)
+    if windows {
+        text = strings.ReplaceAll(path, "\\", "/")
+    }
+    let list = strings.Split(text, "/")
+    for i in 0..len(list) {
+        let name = list[len(list) - 1 - i]
+        // the system would read less of the name than was looked at here
+        if strings.IndexByte(name, 0) >= 0 {
+            return invalid
+        }
+        if name == "" || name == "." {
+            continue
+        }
+        if windows && name != ".." && (strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ")) {
+            return invalid
+        }
+        append(mut todo, clone(name))
+    }
+    return 0
+}
+
+// at calls act with the directory path's last name is in and that name ("."
+// if path is the directory itself), and gives its result. If follow, act's
+// answer that the name is a link (isLoop) leads on to what it links to.
+func (r Root) at(path string, follow bool, act func(i64, string) i64) i64 {
+    if !r.open {
+        return -9
+    }
+    if path == "" {
+        return -2
+    }
+    let mut todo []string
+    let bad = names(mut todo, path)
+    if bad < 0 {
+        return bad
+    }
+    let mut down trail
+    let mut links = 0
+    for {
+        let mut dir = r.fd
+        if len(down.fds) > 0 {
+            dir = down.fds[len(down.fds) - 1]
+        }
+        if len(todo) == 0 {
+            return act(dir, ".")
+        }
+        let name = clone(todo[len(todo) - 1])
+        truncate(mut todo, len(todo) - 1)
+        if name == ".." {
+            if len(down.fds) == 0 {
+                return escapes
+            }
+            let _ = close_fd(dir)
+            truncate(mut down.fds, len(down.fds) - 1)
+            continue
+        }
+        let mut got = 0
+        if len(todo) == 0 {
+            got = act(dir, name)
+            if !follow || !isLoop(got) {
+                return got
+            }
+        } else {
+            got = openDir(dir, name)
+            if got >= 0 {
+                append(mut down.fds, got)
+                continue
+            }
+        }
+        let target, lerr = sys_rellink(dir, name)
+        if lerr < 0 {
+            return got
+        }
+        links++
+        if links > tooManyLinks {
+            return got
+        }
+        let bad2 = names(mut todo, target)
+        if bad2 < 0 {
+            return bad2
+        }
+    }
+}
+
+func (r Root) result(op string, name string, got i64) error {
+    let full = r.name + "/" + name
+    if got == escapes {
+        return wrap(ErrEscapes, op + " " + full)
+    }
+    return sysErr(op, full, got)
+}
+
+// Name is the name OpenRoot was given.
+func (r Root) Name() string {
+    return r.name
+}
+
+// Close gives the directory up; files opened in it stay open. Dropping the
+// Root does the same.
+func (r mut Root) Close() error {
+    if !r.open {
+        return wrap(ErrClosed, "close " + r.name)
+    }
+    r.open = false
+    return close_fd(r.fd)
+}
+
+func (r mut Root) drop() {
+    if r.open {
+        let _ = close_fd(r.fd)
+    }
+}
+
+// Open opens a file for reading.
+func (r Root) Open(name string) (File, error) {
+    return r.OpenFile(name, O_RDONLY, FileMode(0))
+}
+
+// Create makes a file, or empties the one there is, for writing.
+func (r Root) Create(name string) (File, error) {
+    return r.OpenFile(name, O_RDWR | O_CREATE | O_TRUNC, FileMode(0o666))
+}
+
+// OpenFile opens a file as os.OpenFile does.
+func (r Root) OpenFile(name string, flag i64, perm FileMode) (File, error) {
+    let sys, given = sysFlags(flag, perm)
+    let mut mode = given
+    if GOOS() == "windows" { // how the file is made
+        mode = 1
+        if flag & O_CREATE != 0 {
+            mode = 3
+            if flag & O_EXCL != 0 {
+                mode = 2
+            }
+        }
+    }
+    let exclusive = O_CREATE | O_EXCL
+    let fd = r.at(name, flag & exclusive != exclusive, func(dir i64, base string) i64 {
+        return sys_rel(0, dir, base, 0, "", sys | noFollow(), mode)
+    })
+    let ?err = r.result("open", name, fd)
+    return File{ fd: fd, name: r.name + "/" + name, open: true, appends: flag & O_APPEND != 0 }, error.No
+}
+
+// OpenRoot opens a directory inside as a Root of its own.
+func (r Root) OpenRoot(name string) (Root, error) {
+    let fd = r.at(name, true, func(dir i64, base string) i64 { return linkOr(dir, base, openDir(dir, base)) })
+    let ?err = r.result("open", name, fd)
+    return Root{ fd: fd, name: r.name + "/" + name, open: true }, error.No
+}
+
+// linkOr is got, or ELOOP if got is an error and base a link.
+func linkOr(dir i64, base string, got i64) i64 {
+    if got < 0 {
+        let _, code = sys_rellink(dir, base)
+        if code >= 0 {
+            return -40
+        }
+    }
+    return got
+}
+
+// ReadFile reads a whole file.
+func (r Root) ReadFile(name string) ([]u8, error) {
+    let mut f, ?err = r.Open(name)
+    return io.ReadAll(mut f)
+}
+
+// WriteFile makes a file of data, or replaces what is in the one there is.
+func (r Root) WriteFile(name string, data []u8) error {
+    let mut f, ?err = r.Create(name)
+    let _, werr = f.Write(data)
+    let cerr = f.Close()
+    if werr != error.No {
+        return werr
+    }
+    return cerr
+}
+
+// Stat describes a file; of a link, what it links to.
+func (r Root) Stat(name string) (FileInfo, error) {
+    return r.stat(name, true)
+}
+
+// Lstat is Stat, but of a link itself.
+func (r Root) Lstat(name string) (FileInfo, error) {
+    return r.stat(name, false)
+}
+
+func (r Root) stat(name string, follow bool) (FileInfo, error) {
+    let mut info FileInfo
+    let got = r.at(name, follow, func(dir i64, base string) i64 {
+        let fi, code = statIn(dir, base)
+        if follow && code >= 0 && fi.mode & ModeSymlink != 0 {
+            return -40
+        }
+        info = fi
+        return code
+    })
+    let ?err = r.result("stat", name, got)
+    info.name = baseName(name)
+    info.path = r.name + "/" + name
+    return info, error.No
+}
+
+func statIn(dir i64, base string) (FileInfo, i64) {
+    let mut size, mode, sec, nsec, code = sys_fstat(dir)
+    if base != "." {
+        size, mode, sec, nsec, code = sys_relstat(dir, base)
+    }
+    return FileInfo{ name: base, size: size, mode: modeOf(mode), mtime: time.Unix(sec, nsec) }, code
+}
+
+// ReadDir lists a directory, sorted by name: each file described as Lstat
+// does, so that nothing has to be looked up by name again.
+func (r Root) ReadDir(name string) ([]FileInfo, error) {
+    let sub, ?err = r.OpenRoot(name)
+    let mut list, code = sys_names(sub.fd)
+    let ?lerr = r.result("read", name, code)
+    sort.Strings(mut list)
+    let mut out []FileInfo
+    for base in list {
+        let mut info, got = statIn(sub.fd, base)
+        if got < 0 {
+            continue // removed meanwhile
+        }
+        info.path = sub.name + "/" + base
+        append(mut out, info)
+    }
+    return out, error.No
+}
+
+// Mkdir makes a directory.
+func (r Root) Mkdir(name string) error {
+    return r.result("mkdir", name, r.at(name, false, func(dir i64, base string) i64 {
+        if base == "." {
+            return -17
+        }
+        return sys_rel(1, dir, base, 0, "", 0o777, 0)
+    }))
+}
+
+// MkdirAll makes a directory and those it is in, where they are missing.
+func (r Root) MkdirAll(path string) error {
+    let mut sofar = ""
+    for name in strings.Split(path, "/") {
+        append(mut sofar, name)
+        if sofar != "" {
+            let err = r.Mkdir(sofar)
+            if err != error.No && !errors.Is(err, ErrExist) {
+                return err
+            }
+        }
+        append(mut sofar, "/")
+    }
+    let info, ?err = r.Stat(path)
+    if !info.IsDir() {
+        return r.result("mkdir", path, -20)
+    }
+    return error.No
+}
+
+// Remove removes a file, a link or an empty directory.
+func (r Root) Remove(name string) error {
+    return r.result("remove", name, r.at(name, false, func(dir i64, base string) i64 { return removeIn(dir, base) }))
+}
+
+// RemoveAll removes a file, or a directory with all that is in it; links are
+// removed, not followed. No error if there is nothing.
+func (r Root) RemoveAll(name string) error {
+    let mut where = clone(name)
+    let got = r.at(name, false, func(dir i64, base string) i64 {
+        let code, inside = removeTree(dir, base)
+        append(mut where, inside)
+        return code
+    })
+    if got == -2 {
+        return error.No
+    }
+    return r.result("remove", where, got)
+}
+
+// removeIn removes the one entry base of dir.
+func removeIn(dir i64, base string) i64 {
+    if base == "." {
+        return invalid
+    }
+    let got = sys_rel(2, dir, base, 0, "", 0, 0)
+    // Linux and macOS have a call of its own for directories
+    if GOOS() != "windows" && (got == -21 || got == -1) {
+        let mut flag = 512
+        if GOOS() == "darwin" {
+            flag = 128
+        }
+        let again = sys_rel(2, dir, base, 0, "", flag, 0)
+        if again != -20 {
+            return again
+        }
+    }
+    return got
+}
+
+// removeTree removes base and what is in it: 0, or the error and where it was
+// ("/name" for each step down).
+func removeTree(dir i64, base string) (i64, string) {
+    let got = removeIn(dir, base)
+    if got >= 0 || got == -2 {
+        return 0, ""
+    }
+    if base == "." {
+        return got, ""
+    }
+    let fd = openDir(dir, base)
+    if fd < 0 {
+        return got, ""
+    }
+    let mut inside trail
+    append(mut inside.fds, fd)
+    let list, code = sys_names(fd)
+    if code < 0 {
+        return code, ""
+    }
+    let mut first = 0
+    let mut where = ""
+    for name in list {
+        let r, w = removeTree(fd, name)
+        if r < 0 && first == 0 {
+            first = r
+            where = "/" + name + w
+        }
+    }
+    if first < 0 {
+        return first, where
+    }
+    // Windows removes no directory that is open
+    let _ = close_fd(fd)
+    truncate(mut inside.fds, 0)
+    return removeIn(dir, base), ""
+}
+
+// Rename moves a file or a directory, replacing a file that has the new name.
+func (r Root) Rename(oldname string, newname string) error {
+    return r.result("rename", oldname + " " + newname, r.at(oldname, false, func(dir i64, base string) i64 {
+        return r.at(newname, false, func(dir2 i64, base2 string) i64 {
+            if base == "." || base2 == "." {
+                return invalid
+            }
+            return sys_rel(3, dir, base, dir2, base2, 0, 0)
+        })
+    }))
+}
+
+// Symlink makes newname a symbolic link to the path target. The link may lead
+// anywhere: a Root does not follow it out. Not on Windows
+// (errors.ErrUnsupported).
+func (r Root) Symlink(target string, newname string) error {
+    if GOOS() == "windows" {
+        return wrap(errors.ErrUnsupported, "symlink " + newname)
+    }
+    return r.result("symlink", newname, r.at(newname, false, func(dir i64, base string) i64 { return sys_rel(4, dir, base, 0, target, 0, 0) }))
+}
+
+// Readlink is the path a symbolic link holds.
+func (r Root) Readlink(name string) (string, error) {
+    let mut target = ""
+    let got = r.at(name, false, func(dir i64, base string) i64 {
+        let t, code = sys_rellink(dir, base)
+        target = t
+        return code
+    })
+    let ?err = r.result("readlink", name, got)
+    return target, error.No
+}

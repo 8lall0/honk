@@ -2639,6 +2639,24 @@ os
     func (e DirEntry) Name() string
     func (e DirEntry) IsDir() bool
     func (e DirEntry) Type() FileMode
+    func (r Root) Name() string
+    func (r mut Root) Close() error
+    func (r Root) Open(name string) (File, error)
+    func (r Root) Create(name string) (File, error)
+    func (r Root) OpenFile(name string, flag i64, perm FileMode) (File, error)
+    func (r Root) OpenRoot(name string) (Root, error)
+    func (r Root) ReadFile(name string) ([]u8, error)
+    func (r Root) WriteFile(name string, data []u8) error
+    func (r Root) Stat(name string) (FileInfo, error)
+    func (r Root) Lstat(name string) (FileInfo, error)
+    func (r Root) ReadDir(name string) ([]FileInfo, error)
+    func (r Root) Mkdir(name string) error
+    func (r Root) MkdirAll(path string) error
+    func (r Root) Remove(name string) error
+    func (r Root) RemoveAll(name string) error
+    func (r Root) Rename(oldname string, newname string) error
+    func (r Root) Symlink(target string, newname string) error
+    func (r Root) Readlink(name string) (string, error)
     let ErrNotExist = error("file does not exist")
     let ErrExist = error("file already exists")
     let ErrPermission = error("permission denied")
@@ -2661,6 +2679,7 @@ os
     let ModePerm FileMode = 511
     let Interrupt Signal = 2
     let Kill Signal = 9
+    let ErrEscapes = error("path leads out of the directory")
     let O_RDONLY = 0
     let O_WRONLY = 1
     let O_RDWR = 2
@@ -2703,6 +2722,7 @@ os
     func Executable() (string, error)
     func GOOS() string
     func GOARCH() string
+    func OpenRoot(name string) (Root, error)
     func OpenFile(name string, flag i64, perm FileMode) (File, error)
     func Pipe() (File, File, error)
     func CreateTemp(dir string, pattern string) (File, error)
@@ -2728,6 +2748,8 @@ os
     struct FileInfo {
     }
     struct DirEntry {
+    }
+    struct Root {
     }
 
 os/exec

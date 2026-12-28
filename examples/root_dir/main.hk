@@ -1,0 +1,144 @@
+// os.Root: files of one directory by names that cannot lead out of it.
+module main
+
+import "errors"
+import "fmt"
+import "os"
+import "strings"
+
+func say(what string, err error) {
+    if errors.Is(err, os.ErrEscapes) {
+        fmt.Println(what + ": leads out")
+    } else if errors.Is(err, os.ErrNotExist) {
+        fmt.Println(what + ": not there")
+    } else if errors.Is(err, os.ErrExist) {
+        fmt.Println(what + ": there already")
+    } else if err != error.No {
+        fmt.Println(what + ": failed")
+    } else {
+        fmt.Println(what + ": ok")
+    }
+}
+
+func read(r os.Root, name string) {
+    let data, err = r.ReadFile(name)
+    if err != error.No {
+        say("read " + strings.ReplaceAll(name, "\u{0}", "(zero)"), err)
+        return
+    }
+    let text, _ = string(data)
+    fmt.Println("read " + name + ":", text)
+}
+
+func files(top string) error {
+    let ?e1 = os.Mkdir(top + "/in")
+    let ?e2 = os.WriteFile(top + "/secret", []u8("secret"))
+    let r, ?err = os.OpenRoot(top + "/in")
+    say("write", r.WriteFile("a.txt", []u8("first")))
+    say("mkdirall", r.MkdirAll("d/e/f"))
+    say("mkdirall again", r.MkdirAll("d/e/f"))
+    say("mkdirall over a file", r.MkdirAll("a.txt/x"))
+    say("mkdir", r.Mkdir("d"))
+    say("write deep", r.WriteFile("d/e/f/b.txt", []u8("deep")))
+    for name in []string{"a.txt", "./a.txt", "d/../a.txt", "d/e/f/../../../a.txt", "d//e/f/b.txt", "../secret", "d/../../secret", "..", "/etc/passwd", "../in/a.txt", "..\u{0}", "missing", "d/none/x", "a.txt/x", ""} {
+        read(r, name)
+    }
+    say("write out", r.WriteFile("../new", []u8("x")))
+    say("mkdir out", r.Mkdir("../new"))
+    say("remove out", r.Remove("../secret"))
+    say("removeall out", r.RemoveAll("../secret"))
+    say("removeall itself", r.RemoveAll("."))
+    say("rename out", r.Rename("a.txt", "../a.txt"))
+    say("rename in", r.Rename("../secret", "s"))
+    say("rename", r.Rename("a.txt", "d/c.txt"))
+    let mut made, xerr = r.OpenFile("d/c.txt", os.O_WRONLY | os.O_CREATE | os.O_EXCL, os.FileMode(0o600))
+    say("make a new one", xerr)
+    let _ = made.Close()
+    let mut more, ?merr = r.OpenFile("d/c.txt", os.O_WRONLY | os.O_APPEND, os.FileMode(0))
+    let _, ?werr = more.WriteString(" and more")
+    let ?cerr = more.Close()
+    read(r, "d/c.txt")
+    let list, ?lerr = r.ReadDir("d")
+    for fi in list {
+        fmt.Println("in d:", fi.Name(), fi.IsDir(), fi.Mode().IsRegular())
+    }
+    let info, ?serr = r.Stat("d/c.txt")
+    fmt.Println(info.Name(), info.Size(), info.IsDir())
+    let mut sub, ?suberr = r.OpenRoot("d/e")
+    read(sub, "f/b.txt")
+    read(sub, "../c.txt")
+    let ?subc = sub.Close()
+    read(sub, "f/b.txt")
+    let _, gone = r.OpenRoot("d/c.txt")
+    say("a file as a directory", gone)
+    say("remove what is not empty", r.Remove("d"))
+    say("remove", r.Remove("d/c.txt"))
+    say("removeall", r.RemoveAll("d"))
+    say("removeall again", r.RemoveAll("d"))
+    let left, ?derr = r.ReadDir(".")
+    let kept, ?kerr = os.ReadFile(top + "/secret")
+    fmt.Println(len(left), len(kept))
+    return error.No
+}
+
+// links: made by hand, for Windows lets only some users make them
+func links(top string) error {
+    let r, ?err = os.OpenRoot(top + "/in")
+    let ?e1 = os.WriteFile(top + "/in/real", []u8("real"))
+    let ?e2 = r.MkdirAll("deep/er")
+    let ?e3 = r.WriteFile("deep/er/x", []u8("x"))
+    let ?e4 = os.Mkdir(top + "/outside")
+    let ?e5 = os.WriteFile(top + "/outside/keep", []u8("keep"))
+    let targets = []string{"real", "real", "in", "deep/er", "down", "../secret", "up", top + "/in/real", "absolute", "../outside", "out", "loop", "loop", "../in/real", "round", "nowhere", "dangling", "../../real", "deep/er/back", "../../../secret", "deep/er/far"}
+    let mut i = 1
+    for i < len(targets) {
+        let ?lerr = r.Symlink(targets[i], targets[i + 1])
+        i += 2
+    }
+    for name in []string{"in", "down/x", "down/../er/x", "down/back", "up", "absolute", "out/keep", "loop", "round", "dangling", "deep/er/far"} {
+        read(r, name)
+    }
+    say("write through a link", r.WriteFile("in", []u8("changed")))
+    read(r, "real")
+    say("write out through a link", r.WriteFile("up", []u8("changed")))
+    say("make what a link names", r.WriteFile("dangling", []u8("made")))
+    read(r, "nowhere")
+    let text, ?terr = r.Readlink("up")
+    let li, ?lierr = r.Lstat("up")
+    fmt.Println(text, li.Mode() & os.ModeSymlink != 0)
+    let _, serr = r.Stat("up")
+    say("stat up", serr)
+    say("removeall a link's inside", r.RemoveAll("out/keep"))
+    say("removeall a link", r.RemoveAll("out"))
+    say("remove a link", r.Remove("in"))
+    let ?s1 = r.Symlink("../../outside", "deep/toOutside")
+    say("removeall with links in it", r.RemoveAll("deep"))
+    // the same by os.RemoveAll
+    let ?m = r.MkdirAll("tree/a/b")
+    let ?s2 = r.Symlink("../../outside", "tree/a/toOutside")
+    say("os.RemoveAll", os.RemoveAll(top + "/in/tree/"))
+    let _, there = r.Lstat("tree")
+    say("tree", there)
+    let kept, ?kerr = os.ReadFile(top + "/outside/keep")
+    let secret, ?s3 = os.ReadFile(top + "/secret")
+    fmt.Println(len(kept), len(secret))
+    return error.No
+}
+
+func main() error {
+    let top, ?err = os.MkdirTemp("", "honk-root")
+    let first = files(top)
+    let mut second error
+    if first == error.No && os.GOOS() != "windows" {
+        second = links(top)
+    }
+    say("os.RemoveAll of .", os.RemoveAll(top + "/."))
+    say("os.RemoveAll", os.RemoveAll(top))
+    say("os.RemoveAll again", os.RemoveAll(top))
+    let _, gone = os.Stat(top)
+    say("top", gone)
+    if first != error.No {
+        return first
+    }
+    return second
+}

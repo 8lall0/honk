@@ -276,6 +276,10 @@ Tests: `examples/aead_port`, `examples/bare_refused`, `examples/bare_virt`
 | `std/os.sys_pread` | `func sys_pread(fd i64, buf mut []u8, off i64) i64` | HW | writes at most len(buf) |
 | `std/os.sys_pwrite` | `func sys_pwrite(fd i64, data []u8, off i64) i64` | HR | reads len(data) |
 | `std/os.sys_readlink` | `func sys_readlink(name string) (string, i64)` | RA | at most 4096 bytes into a buffer of 4097 (Windows: 16 KB, what the system gives at most) |
+| `std/os.sys_names` | `func sys_names(dir i64) ([]string, i64)` | H | the directory is opened again and closed after; Windows: a 64 KB buffer of whole records, each name by its own length |
+| `std/os.sys_rel` | `func sys_rel(op i64, dir i64, a string, dir2 i64, b string, x i64, y i64) i64` | RA | openat, mkdirat, unlinkat, renameat, symlinkat (Windows: NtCreateFile, NtSetInformationFile): a and b copied and freed after the call; no memory of the program is written |
+| `std/os.sys_rellink` | `func sys_rellink(dir i64, name string) (string, i64)` | RA | at most 4096 bytes into a buffer of 4097; the length is the system's |
+| `std/os.sys_relstat` | `func sys_relstat(dir i64, name string) (i64, i64, i64, i64, i64)` | RA | name copied and freed after the call |
 | `std/os.sys_fstat` | `func sys_fstat(fd i64) (i64, i64, i64, i64, i64)` | H | |
 | `std/os.sys_error` | `func sys_error(e i64) string` | A | strerror's text, copied |
 | `std/os.sys_id` | `func sys_id(which i64) i64` | S | |

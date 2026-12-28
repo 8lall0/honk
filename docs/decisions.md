@@ -3850,6 +3850,17 @@ own. Templates wait for a design of Honk's.
   assign; `Sorted` takes the list, not an iterator. Refused: Clone
   (`clone(xs)`), Clip, All/Values/Backward
   (`for i, x in xs`, `for i in 0..n`).
+- **os.Root** (2026-12-28): the files of one directory by names that cannot lead
+  out of it, also while another program changes it: the path is walked a name at
+  a time in Honk (std/os/root.hk), each step from an open directory
+  (openat and the like; NtCreateFile on Windows), a link read and walked too.
+  ReadDir gives FileInfos, already looked up, where os.ReadDir's entries look
+  up again by path. Refused: Go's FS() (an interface over it), Link, Chown,
+  Lchown, Chmod and Chtimes (File has Chmod). Not on WebAssembly.
+- **os.RemoveAll** goes the same way now. It looked whether a name was a
+  directory and then opened it by its path: a program that put a link there in
+  between had it delete files elsewhere (129 times in 15 s when tried; Rust's
+  CVE-2022-21658). "/", "." and ".." as the last name are errors.
 - **Connections in two halves** (2026-12-28): `c.Split()` on net.Conn, tls.Conn
   and http.Conn gives a ReadHalf and a WriteHalf, one goroutine each; Go shares
   one Conn between goroutines, which an owned value cannot be. Each half has a

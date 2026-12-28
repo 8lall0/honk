@@ -64,7 +64,8 @@ func (g Gen) osFlag() string {
 // none) does not have, or "" when it works there (through the board's
 // functions or without any).
 func (g Gen) hostedNeed(key string) string {
-    let files = []string{"open_fd", "read_dir", "stat", "stat_info", "Remove", "mkdir", "rename", "chmod", "seek_fd", "chdir", "Getwd", "sys_path", "sys_fd", "sys_pread", "sys_pwrite", "sys_readlink", "sys_fstat", "sys_error"}
+    let files = []string{"open_fd", "read_dir", "stat", "stat_info", "Remove", "mkdir", "rename", "chmod", "seek_fd", "chdir", "Getwd", "sys_path", "sys_fd", "sys_pread", "sys_pwrite", "sys_readlink", "sys_fstat", "sys_error",
+        "sys_rel", "sys_relstat", "sys_rellink", "sys_names"}
     if strings.HasPrefix(key, "std/os.") {
         if g.arch == "wasm64" {
             return "" // honk.js
@@ -482,7 +483,7 @@ func (g mut Gen) runtime() string {
     if g.goos == "darwin" && g.arch != "arm64" {
         // an Intel Mac's plain readdir is the old one, whose names are at
         // another offset (as stat's, osInfoIR); arm64 has only the new
-        for name in []string{"opendir", "readdir"} {
+        for name in []string{"opendir", "fdopendir", "readdir"} {
             sb = strings.ReplaceAll(sb, "@" + name + "(", "@\"" + name + "$INODE64\"(")
         }
     }

@@ -100,6 +100,11 @@ The suite runs on real machines (GitHub, started by hand): a few cases are left 
 
 ## os
 
+os.Root makes no symbolic links on Windows, and is not on WebAssembly.
+Extract of archive/tar and archive/zip refuses every name and link that leads
+out, but looks names up by path: another program that changes the directory
+meanwhile could lead it elsewhere (os.Root would not).
+
 No Setenv, and no Root (Go's OpenRoot: files of one directory, whatever links are in it, safe against somebody changing it meanwhile): it needs openat on each system.
 
 ## log

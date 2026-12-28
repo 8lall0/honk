@@ -490,6 +490,47 @@ func MkdirAll(path string) error {
 // does not exist); the first error stops it. A symbolic link is removed
 // itself, never what it leads to.
 func RemoveAll(path string) error {
+    if GOARCH() == "wasm64" { // no other program there to change it meanwhile
+        return removeAllByName(path)
+    }
+    // from the directory it is in, never by a longer path, which another
+    // program could turn elsewhere with a link while this one removes
+    let windows = GOOS() == "windows"
+    let isSep = func(c u8) bool { return c == '/' || windows && c == '\\' }
+    let mut end = len(path)
+    for end > 0 && isSep(path[end - 1]) {
+        end--
+    }
+    let mut at = end
+    for at > 0 && !isSep(path[at - 1]) && !(windows && path[at - 1] == ':') {
+        at--
+    }
+    let base = path[at:end]
+    if path == "" {
+        return error.No
+    }
+    if base == "" || base == "." || base == ".." {
+        return sysErr("remove", path, invalid)
+    }
+    let mut parent = clone(path[:at])
+    if parent == "" {
+        parent = "."
+    }
+    let dir, err = OpenRoot(parent)
+    if err != error.No {
+        if errors.Is(err, ErrNotExist) {
+            return error.No
+        }
+        return err
+    }
+    let got, inside = removeTree(dir.fd, base)
+    if got == -2 {
+        return error.No
+    }
+    return sysErr("remove", path[:end] + inside, got)
+}
+
+func removeAllByName(path string) error {
     let info, serr = Lstat(path)
     if serr != error.No {
         if errors.Is(serr, ErrNotExist) {
@@ -500,7 +541,7 @@ func RemoveAll(path string) error {
     if info.IsDir() {
         let entries, ?rerr = ReadDir(path)
         for e in entries {
-            let ?cerr = RemoveAll(path + "/" + e.Name())
+            let ?cerr = removeAllByName(path + "/" + e.Name())
         }
     }
     return Remove(path)

@@ -13,6 +13,10 @@ func sys_pread(fd i64, buf mut []u8, off i64) i64
 func sys_pwrite(fd i64, data []u8, off i64) i64
 func sys_readlink(name string) (string, i64)
 func sys_fstat(fd i64) (i64, i64, i64, i64, i64)
+func sys_rel(op i64, dir i64, a string, dir2 i64, b string, x i64, y i64) i64 // root.hk
+func sys_relstat(dir i64, name string) (i64, i64, i64, i64, i64)
+func sys_rellink(dir i64, name string) (string, i64)
+func sys_names(dir i64) ([]string, i64)
 func sys_error(e i64) string
 func sys_id(which i64) i64
 
@@ -52,10 +56,8 @@ let (
     O_TRUNC = 64 // empty the file first
 )
 
-// OpenFile opens a file as flag says (O_RDWR | O_CREATE, ...); perm is the
-// permission bits of a file it makes (0o644, ...; the process's umask takes
-// some away). Open, Create and OpenAppend are the usual cases.
-func OpenFile(name string, flag i64, perm FileMode) (File, error) {
+// sysFlags is flag and perm as the system has them.
+func sysFlags(flag i64, perm FileMode) (i64, i64) {
     // the systems' own numbers for APPEND, CREATE, EXCL, SYNC, TRUNC
     let mut bits = [5]i64{1024, 64, 128, 1052672, 512}
     let mut sys = flag & 3 | 524288 // close when a command is started
@@ -78,6 +80,14 @@ func OpenFile(name string, flag i64, perm FileMode) (File, error) {
             sys |= bits[i]
         }
     }
+    return sys, mode
+}
+
+// OpenFile opens a file as flag says (O_RDWR | O_CREATE, ...); perm is the
+// permission bits of a file it makes (0o644, ...; the process's umask takes
+// some away). Open, Create and OpenAppend are the usual cases.
+func OpenFile(name string, flag i64, perm FileMode) (File, error) {
+    let sys, mode = sysFlags(flag, perm)
     let fd = sys_path(0, name, "", sys, mode)
     let ?err = sysErr("open", name, fd)
     return File{ fd: fd, name: name, open: true, appends: flag & O_APPEND != 0 }, error.No
