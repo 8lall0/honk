@@ -141,6 +141,13 @@ func writeStamp(stamp string, p load.Program, out string) {
             dir = path.Join(stdRoot, dir)
         }
         text += "D " + dir + "\t" + dirSig(dir) + "\n"
+        if m.Path == p.Platform {
+            // the board's own files (clangFreestanding)
+            for n in []string{"link.ld", "boot.S"} {
+                let f = path.Join(dir, n)
+                text += "F " + f + "\t" + fileSig(f) + "\n"
+            }
+        }
         for f in m.Files {
             for imp in f.Imports {
                 if imp.Path == "embed" {

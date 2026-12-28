@@ -158,6 +158,41 @@ func (g Gen) usedGlobal(extra []string) string {
     return sp("@llvm.used = appending global [%d x ptr] [%s], section \"llvm.metadata\"\n", str(len(refs)), strings.Join(refs, ", "))
 }
 
+// moduleAsm is lines as module asm.
+func moduleAsm(lines []string) string {
+    let mut out = ""
+    for l in lines {
+        append(mut out, "module asm \"" + strings.ReplaceAll(l, "\"", "\\22") + "\"\n")
+    }
+    return out
+}
+
+// vectorAsmM is a Cortex-M's vector table (honk_vectors: the stack, reset,
+// 14 exceptions, 32 interrupts). SysTick and the interrupts go to the
+// export(vector: "irq") handler (ICSR, 0xE000ED04, says which): the
+// processor has saved what a C function may change. The others, and all
+// without a handler, call honk_vec_unhandled.
+func (g Gen) vectorAsmM() string {
+    let mut irq = "honk_vec_none"
+    if g.vectorKinds.has("irq") {
+        irq = "honk_vec_m"
+    }
+    let mut lines = []string{".section .text.vectors,\"ax\",%progbits", ".syntax unified", ".balign 256", ".globl honk_vectors", "honk_vectors:", "  .word __stack_top", "  .word _start"}
+    for i in 2..48 {
+        if i >= 15 {
+            append(mut lines, "  .word " + irq)
+        } else {
+            append(mut lines, "  .word honk_vec_none")
+        }
+    }
+    if irq == "honk_vec_m" {
+        append(mut lines, []string{".thumb_func", "honk_vec_m:", "  push {r4, lr}", "  bl honk_irq_enter", "  bl honk_vec_irq", "  movs r0, #1", "  movs r1, #0", "  bl honk_irq_exit", "  pop {r4, pc}"}...)
+    }
+    append(mut lines, []string{".thumb_func", "honk_vec_none:", "  ldr r4, [sp, #24]", "  mrs r0, ipsr", "  cmp r0, #16", "  blo 1f", "  movs r0, #0", "1:", "  movs r1, #0", "  movs r2, #0", "  movs r3, #0",
+        "  sub sp, #16", "  str r4, [sp]", "  str r1, [sp, #4]", "  str r1, [sp, #8]", "  str r1, [sp, #12]", "  bl honk_vec_unhandled", "  b .", ".text"}...)
+    return moduleAsm(lines)
+}
+
 // vectorAsm is the arm64 exception vector table of -os none (module asm,
 // 2 KB aligned, honk_vectors; _start points VBAR_EL1 at it): 16 slots of
 // 128 bytes, each a branch to its stub. The current EL's slots (SP0 and
@@ -246,20 +281,26 @@ func vectorRestore() []string {
 // vectorUnhandledIR is honk_vec_unhandled(slot, esr, elr, far): the panic
 // of an exception without a handler, "unexpected exception: sync at
 // current EL (ESR 0x96000045, ELR 0x400812a4, FAR 0x0)".
-func vectorUnhandledIR() string {
-    let names = []string{"sync at current EL with SP0", "irq at current EL with SP0", "fiq at current EL with SP0", "serror at current EL with SP0",
+func vectorUnhandledIR(arch string) string {
+    let mut names = []string{"sync at current EL with SP0", "irq at current EL with SP0", "fiq at current EL with SP0", "serror at current EL with SP0",
         "sync at current EL", "irq at current EL", "fiq at current EL", "serror at current EL", "sync from a lower EL", "irq from a lower EL",
         "fiq from a lower EL", "serror from a lower EL", "sync from a lower EL (AArch32)", "irq from a lower EL (AArch32)",
         "fiq from a lower EL (AArch32)", "serror from a lower EL (AArch32)"}
+    if arch == "armv6m" {
+        names = []string{"an interrupt without a handler", "reset", "NMI", "hard fault", "exception 4", "exception 5", "exception 6", "exception 7", "exception 8",
+            "exception 9", "exception 10", "SVCall", "exception 12", "exception 13", "PendSV", "SysTick without a handler"}
+    }
     let mut sb = ""
     let mut table []string
     for i in 0..16 {
-        let t = "unexpected exception: " + names[i] + " (ESR 0x"
+        let t = clone(names[i])
         append(mut sb, sp("@.vec.%d = private unnamed_addr constant [%d x i8] c\"%s\"\n", str(i), str(len(t)), t))
         append(mut table, sp("%%str { ptr @.vec.%d, i64 %d, i64 0 }", str(i), str(len(t))))
     }
     append(mut sb, sp("@.vec.names = private constant [16 x %%str] [ %s ]\n", strings.Join(table, ", ")))
     append(mut sb, `@.vec.elr = private unnamed_addr constant [8 x i8] c", ELR 0x"
+@.vec.un = private unnamed_addr constant [22 x i8] c"unexpected exception: "
+@.vec.esr = private unnamed_addr constant [8 x i8] c" (ESR 0x"
 @.vec.far = private unnamed_addr constant [8 x i8] c", FAR 0x"
 @.vec.end = private unnamed_addr constant [1 x i8] c")"
 @.vec.at = private unnamed_addr constant [26 x i8] c"the exception vector table"
@@ -270,25 +311,31 @@ define void @honk_vec_unhandled(i64 %slot, i64 %esr, i64 %elr, i64 %far) noretur
   %e = call %str @honk_int_base(i64 %esr, i1 true, i64 16, %str zeroinitializer)
   %l = call %str @honk_int_base(i64 %elr, i1 true, i64 16, %str zeroinitializer)
   %f = call %str @honk_int_base(i64 %far, i1 true, i64 16, %str zeroinitializer)
+  %u = call %str @honk_static(ptr @.vec.un, i64 22)
+  %s0 = call %str @honk_static(ptr @.vec.esr, i64 8)
   %s1 = call %str @honk_static(ptr @.vec.elr, i64 8)
   %s2 = call %str @honk_static(ptr @.vec.far, i64 8)
   %s3 = call %str @honk_static(ptr @.vec.end, i64 1)
-  %parts = alloca [7 x %str]
-  %p0 = getelementptr [7 x %str], ptr %parts, i64 0, i64 0
-  store %str %n, ptr %p0
-  %p1 = getelementptr [7 x %str], ptr %parts, i64 0, i64 1
-  store %str %e, ptr %p1
-  %p2 = getelementptr [7 x %str], ptr %parts, i64 0, i64 2
-  store %str %s1, ptr %p2
-  %p3 = getelementptr [7 x %str], ptr %parts, i64 0, i64 3
-  store %str %l, ptr %p3
-  %p4 = getelementptr [7 x %str], ptr %parts, i64 0, i64 4
-  store %str %s2, ptr %p4
-  %p5 = getelementptr [7 x %str], ptr %parts, i64 0, i64 5
-  store %str %f, ptr %p5
-  %p6 = getelementptr [7 x %str], ptr %parts, i64 0, i64 6
-  store %str %s3, ptr %p6
-  %msg = call %str @honk_str_concat_n(ptr %parts, i64 7)
+  %parts = alloca [9 x %str]
+  %p0 = getelementptr [9 x %str], ptr %parts, i64 0, i64 0
+  store %str %u, ptr %p0
+  %p1 = getelementptr [9 x %str], ptr %parts, i64 0, i64 1
+  store %str %n, ptr %p1
+  %p2 = getelementptr [9 x %str], ptr %parts, i64 0, i64 2
+  store %str %s0, ptr %p2
+  %p3 = getelementptr [9 x %str], ptr %parts, i64 0, i64 3
+  store %str %e, ptr %p3
+  %p4 = getelementptr [9 x %str], ptr %parts, i64 0, i64 4
+  store %str %s1, ptr %p4
+  %p5 = getelementptr [9 x %str], ptr %parts, i64 0, i64 5
+  store %str %l, ptr %p5
+  %p6 = getelementptr [9 x %str], ptr %parts, i64 0, i64 6
+  store %str %s2, ptr %p6
+  %p7 = getelementptr [9 x %str], ptr %parts, i64 0, i64 7
+  store %str %f, ptr %p7
+  %p8 = getelementptr [9 x %str], ptr %parts, i64 0, i64 8
+  store %str %s3, ptr %p8
+  %msg = call %str @honk_str_concat_n(ptr %parts, i64 9)
   %at = call %str @honk_static(ptr @.vec.at, i64 26)
   call void @honk_panic(%str %msg, %str %at)
   unreachable

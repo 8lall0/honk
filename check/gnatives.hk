@@ -420,7 +420,15 @@ func (g mut Gen) runtime() string {
             append(mut sb, boardOSIR())
             append(mut sb, irDefine(osRuntimeTemplate(), "@honk_cstr(")) // C strings for C functions (FFI)
         }
-        append(mut sb, freestandingChanIR(g.vectorKinds.has("irq") || g.vectorKinds.has("fiq")))
+        let chans = freestandingChanIR(g.vectorKinds.has("irq") || g.vectorKinds.has("fiq"))
+        if g.arch == "armv6m" {
+            append(mut sb, cortexMaskIR(chans))
+            if !g.helpers.has("symbol.__heap_end") {
+                append(mut sb, "@__heap_end = external global i8\n")
+            }
+        } else {
+            append(mut sb, chans)
+        }
         append(mut sb, irDefine(schedIR(), "@honk_panic_err(")) // a panicked goroutine's error result
         append(mut sb, irDefine(schedIR(), "@honk_check_threads("))
         if g.arch == "wasm64" {
@@ -1617,12 +1625,17 @@ func (g Gen) timeRuntime() string {
             let f, _ = g.platformFns.getClone("now")
             wall = "  %t = call i64 " + f + "()\n  ret i64 %t"
         }
+        let mut mem = freestandingMemIR()
+        if g.arch == "armv6m" {
+            // C's (std/internal/arm/rt.c): their sizes are 32 bits
+            mem = "\ndeclare i32 @memcmp(ptr, ptr, i64)\ndeclare ptr @memchr(ptr, i32, i64)\ndeclare i64 @strlen(ptr)\n"
+        }
         let mut sleep = "  ret void"
         if g.platformFns.has("sleep") {
             let f, _ = g.platformFns.getClone("sleep")
             sleep = "  call void " + f + "(i64 %d)\n  ret void"
         }
-        return timeCommonIR() + "\ndefine private i64 @honk_sys_wall_ns() {\n" + wall + "\n}\n\ndefine private i64 @honk_sys_mono_ns() {\n" + wall + "\n}\n\ndefine private void @honk_sys_sleep_ns(i64 %d) {\n" + sleep + "\n}\n" + freestandingMemIR()
+        return timeCommonIR() + "\ndefine private i64 @honk_sys_wall_ns() {\n" + wall + "\n}\n\ndefine private i64 @honk_sys_mono_ns() {\n" + wall + "\n}\n\ndefine private void @honk_sys_sleep_ns(i64 %d) {\n" + sleep + "\n}\n" + mem
     }
     if g.goos == "windows" {
         return timeCommonIR() + timeWindowsIR()
@@ -1721,6 +1734,31 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
   store ptr @honk_g_start, ptr %x20
   %x30 = getelementptr i8, ptr %sp, i64 88
   store ptr @honk_ctx_entry, ptr %x30
+  ret ptr %sp
+}
+`
+    } else if g.arch == "armv6m" {
+        lines = []string{
+            ".text", ".syntax unified", ".p2align 2", ".globl honk_ctx_switch", ".thumb_func", "honk_ctx_switch:",
+            "  push {r4-r7, lr}", "  mov r4, r8", "  mov r5, r9", "  mov r6, r10", "  mov r7, r11", "  push {r4-r7}",
+            "  mov r2, sp", "  str r2, [r0]", "  mov sp, r1",
+            "  pop {r4-r7}", "  mov r8, r4", "  mov r9, r5", "  mov r10, r6", "  mov r11, r7", "  pop {r4-r7, pc}",
+            ".p2align 2", ".globl honk_ctx_entry", ".thumb_func", "honk_ctx_entry:", "  mov r0, r4", "  blx r5", "  bkpt #0",
+        }
+        // 36 bytes: r8-r11, r4 = g, r5 = g_start, r6, r7, pc = ctx_entry
+        init = `
+define private ptr @honk_ctx_init(ptr %top, ptr %g) {
+  %t = ptrtoint ptr %top to i64
+  %a = and i64 %t, -16
+  %si = sub i64 %a, 36
+  %sp = inttoptr i64 %si to ptr
+  call void @llvm.memset.p0.i64(ptr %sp, i8 0, i64 36, i1 false)
+  %r4 = getelementptr i8, ptr %sp, i64 16
+  store ptr %g, ptr %r4
+  %r5 = getelementptr i8, ptr %sp, i64 20
+  store ptr @honk_g_start, ptr %r5
+  %pc = getelementptr i8, ptr %sp, i64 32
+  store ptr @honk_ctx_entry, ptr %pc
   ret ptr %sp
 }
 `
@@ -2232,11 +2270,34 @@ func (g Gen) freestandingSys() string {
     let fr, _ = g.platformFns.getClone("free")
     let ex, _ = g.platformFns.getClone("exit")
     // under the lock (interrupts masked): a handler may allocate too
-    return "define private ptr @honk_sys_calloc(i64 %n, i64 %size) {\n  %b = mul i64 %n, %size\n  call void @honk_lock()\n  %a = call i64 " + al + "(i64 %b)\n  call void @honk_unlock()\n  %p = inttoptr i64 %a to ptr\n  %null = icmp eq i64 %a, 0\n  br i1 %null, label %done, label %zero\nzero:\n  call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %b, i1 false)\n  br label %done\ndone:\n  ret ptr %p\n}\n\n" +
-        "define private ptr @honk_sys_realloc(ptr %p, i64 %size) {\n  %a = ptrtoint ptr %p to i64\n  call void @honk_lock()\n  %r = call i64 " + re + "(i64 %a, i64 %size)\n  call void @honk_unlock()\n  %q = inttoptr i64 %r to ptr\n  ret ptr %q\n}\n\n" +
+    // 32-bit addresses: a size they cannot reach would be cut to a small one
+    let mut most = "9223372036854775807"
+    if g.arch == "armv6m" {
+        most = "2147483647"
+    }
+    return "define private ptr @honk_sys_calloc(i64 %n, i64 %size) {\n  %b = mul i64 %n, %size\n  %big = icmp ugt i64 %b, " + most + "\n  br i1 %big, label %none, label %fits\nnone:\n  ret ptr null\nfits:\n  call void @honk_lock()\n  %a = call i64 " + al + "(i64 %b)\n  call void @honk_unlock()\n  %p = inttoptr i64 %a to ptr\n  %null = icmp eq i64 %a, 0\n  br i1 %null, label %done, label %zero\nzero:\n  call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %b, i1 false)\n  br label %done\ndone:\n  ret ptr %p\n}\n\n" +
+        "define private ptr @honk_sys_realloc(ptr %p, i64 %size) {\n  %big = icmp ugt i64 %size, " + most + "\n  br i1 %big, label %none, label %fits\nnone:\n  ret ptr null\nfits:\n  %a = ptrtoint ptr %p to i64\n  call void @honk_lock()\n  %r = call i64 " + re + "(i64 %a, i64 %size)\n  call void @honk_unlock()\n  %q = inttoptr i64 %r to ptr\n  ret ptr %q\n}\n\n" +
         "define private void @honk_sys_free(ptr %p) {\n  %a = ptrtoint ptr %p to i64\n  call void @honk_lock()\n  call void " + fr + "(i64 %a)\n  call void @honk_unlock()\n  ret void\n}\n\n" +
         "define private void @honk_sys_exit(i32 %code) noreturn {\n  %c = sext i32 %code to i64\n  call void " + ex + "(i64 %c)\n  br label %spin\nspin:\n  br label %spin\n}\n\n" +
         "define private void @honk_sys_exit_now(i32 %code) noreturn {\n  call void @honk_sys_exit(i32 %code)\n  unreachable\n}\n"
+}
+
+// cortexMaskIR is text (freestandingChanIR) with the interrupt mask of a
+// Cortex-M, PRIMASK, for arm64's DAIF.
+func cortexMaskIR(text string) string {
+    let mut s = strings.Replace(text, `%f = call i64 asm sideeffect "mrs $0, daif\0Amsr daifset, #3", "=r,~{memory}"()`,
+        `%f4 = call i32 asm sideeffect "mrs $0, primask\0Acpsid i", "=l,~{memory}"()
+  %f = zext i32 %f4 to i64`, 1)
+    s = strings.Replace(s, `call void asm sideeffect "msr daif, $0", "r,~{memory}"(i64 %f)`, `%f4 = trunc i64 %f to i32
+  call void asm sideeffect "msr primask, $0", "l,~{memory}"(i32 %f4)`, 1)
+    // stacks: 8 KB, 3 of them left for what does not check (the runtime,
+    // interrupts); main's (__stack_top) must stay above the heap
+    s = strings.Replace(s, "@honk_stack_size = internal global i64 262144", "@honk_stack_size = internal global i64 8192", 1)
+    let main = "ptr getelementptr (i8, ptr @__heap_end, i64 3072)"
+    s = strings.Replace(s, "@honk_stack_lo = internal global ptr null", "@honk_stack_lo = internal global " + main, 1)
+    s = strings.Replace(s, "ptr %sk, i64 16384", "ptr %sk, i64 3072", 1)
+    s = strings.Replace(s, "select i1 %isk, ptr null, ptr %lo", "select i1 %isk, " + main + ", ptr %lo", 1)
+    return strings.Replace(s, `wfi\0Amsr daifclr, #3\0Aisb\0Amsr daifset, #3`, `wfi\0Acpsie i\0Aisb\0Acpsid i`, 1)
 }
 
 // freestandingOSIR is what the core reaches without an OS: the goroutine
@@ -2385,7 +2446,8 @@ func (g mut Gen) freestandingNative(key string) string {
             let mut n = "  %n = add i64 0, 0\n"
             if g.platformFns.has("read") {
                 let f, _ = g.platformFns.getClone("read")
-                n = sp("  %%n = call i64 %s(i64 %%p0, ptr %%p1)\n", f)
+                // -1: nothing there yet; the other goroutines run meanwhile
+                n = sp("  br label %%read\nread:\n  %%n = call i64 %s(i64 %%p0, ptr %%p1)\n  %%later = icmp eq i64 %%n, -1\n  br i1 %%later, label %%wait, label %%got\nwait:\n  call void @honk_yield()\n  br label %%read\ngot:\n", f)
             }
             return "\n" + n + sp("  %%end = icmp sle i64 %%n, 0\n  br i1 %%end, label %%eof, label %%ok\nok:\n  %%r = insertvalue { i64, %%err } zeroinitializer, i64 %%n, 0\n  ret { i64, %%err } %%r\neof:\n  %%es = call %%str @honk_static(ptr @.fs.eof, i64 3)\n  %%e0 = insertvalue %%err zeroinitializer, %%str %%es, 0\n  %%e1 = insertvalue %%err %%e0, i64 %s, 1\n  %%r2 = insertvalue { i64, %%err } zeroinitializer, %%err %%e1, 1\n  ret { i64, %%err } %%r2", eof)
         }
@@ -2612,7 +2674,7 @@ define private void @honk_cond_wait_mx(ptr %c, ptr %m) {
 ; goroutine meanwhile)
 define private void @honk_ptrs_push(ptr %s, ptr %v) {
   call void @honk_lock()
-  %e = call ptr @honk_slice_push(ptr %s, i64 8)
+  %e = call ptr @honk_slice_push(ptr %s, i64 ptrtoint (ptr getelementptr (ptr, ptr null, i64 1) to i64))
   store ptr %v, ptr %e
   call void @honk_unlock()
   ret void

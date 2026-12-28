@@ -40,8 +40,15 @@ func (g mut Gen) ifaceKeysHas(key string) bool {
     return g.ifaceKeys.has(key)
 }
 
-// typeDesc returns the descriptor of concrete type t, emitting it once.
+// typeDesc returns the descriptor of concrete type t, for an interface
+// value that holds one.
 func (g mut Gen) typeDesc(t i64, pos syntax.Pos) string {
+    g.boxed.set(mangle(g.c.ts.str(t)), true)
+    return g.descOf(t, pos)
+}
+
+// descOf returns the descriptor of concrete type t, emitting it once.
+func (g mut Gen) descOf(t i64, pos syntax.Pos) string {
     let name = sp("@\"desc.%s\"", mangle(g.c.ts.str(t)))
     if g.helpers.has(name) {
         return name
@@ -292,7 +299,18 @@ func (g mut Gen) isType(p load.Program, e syntax.IsExpr, target i64) string {
             ok = both
         }
     } else {
-        g.emit(sp("%s = icmp eq ptr %s, %s", ok, desc, g.typeDesc(target, e.Pos)))
+        g.emit(sp("%s = icmp eq ptr %s, %s", ok, desc, g.descOf(target, e.Pos)))
+        if g.goos == "none" {
+            // a type no value of the program is made from: false when
+            // compiling, so what it guards is left out (fmt's floats)
+            let name = mangle(g.c.ts.str(target))
+            g.tested.set(name, true)
+            let may = g.newTmp()
+            let both = g.newTmp()
+            g.emit(sp("%s = load i1, ptr @\"boxed.%s\"", may, name))
+            g.emit(sp("%s = and i1 %s, %s", both, ok, may))
+            ok = both
+        }
     }
     if len(e.Bindings) == 1 && e.Bindings[0].Name != "_" {
         let sym = g.c.defOf(e.Bindings[0].Id)

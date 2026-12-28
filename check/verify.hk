@@ -98,6 +98,9 @@ func (c mut Checker) vfacts(p load.Program) {
                 continue
             }
             let d, _ = c.ts.named[n].Methods.get(ic.Method)
+            if d < 0 {
+                continue // a type parameter with this bound: the types it stands for are listed themselves
+            }
             c.vemit(fmt.Sprintf("impl i%v %v", k, d))
             if c.isGeneric(d) {
                 // its instances are not this id: every interface parameter may be kept

@@ -79,7 +79,8 @@ main.hk:37:33: l borrows inv, which was changed at 35:5 (the change may have dro
   and unwound, dropping what they own.
 - **Low level when you need it.** Inline `asm` and C functions are
   allowed in modules marked trusted. Portable SIMD lives in `std/simd`.
-  `-os none` builds freestanding programs (arm64, tested on QEMU).
+  `-os none` builds freestanding programs: for a Raspberry Pi Pico
+  (docs/pico.md) and for arm64 (tested on QEMU).
 - **WebAssembly.** `honk build -os wasm` makes a program for a web page or
   Node (64-bit: Chrome and Firefox, not Safari yet), goroutines included, on
   one thread. In Node they use the real files, network and processes; in
@@ -222,7 +223,8 @@ formatting. See each editor's README to install it.
 ## Status
 
 Tests run locally, on Linux; Windows and arm64 through Wine and QEMU. macOS
-code is generated but never run. Freestanding builds are arm64 only. Known gaps are
+code is generated but never run. Freestanding builds are for arm64 and
+Cortex-M0 (the Raspberry Pi Pico). Known gaps are
 listed in `docs/limits.md`.
 
 ## License

@@ -1,0 +1,414 @@
+module pico
+
+import "volatile"
+
+// The Pico as a USB serial port (a CDC ACM device, which Linux, macOS and
+// Windows know by themselves): what the program prints goes to the
+// computer, what is typed there is read from os.Stdin. The interrupt serves
+// the computer; write and read turn it off while they touch its state.
+
+let usb u64 = 0x50110000   // the controller's registers
+let dpram u64 = 0x50100000 // its memory: setup packet, controls, buffers
+let nvic u64 = 0xE000E100
+let usbIRQ u32 = 1 << 5
+
+// buffer controls' bits
+let bufFull u32 = 1 << 15
+let bufPid u32 = 1 << 13
+let bufStall u32 = 1 << 11
+let bufReady u32 = 1 << 10
+
+// The state, in the heap's first page (a board has no global variables):
+// the ring of printed bytes not yet sent, and where the talk is.
+let ringSize u32 = 1024
+
+func usbState(field u64) u64 {
+    return heapStart() + 256 + field * 4
+}
+
+let sHead u64 = 0    // the ring's next free byte
+let sTail u64 = 1    // the ring's oldest byte
+let sBusy u64 = 2    // a packet of printed bytes is on its way
+let sOpen u64 = 3    // a terminal has the port open
+let sReady u64 = 4   // the computer has set the device up
+let sAddress u64 = 5 // the address to take after this answer
+let sLen u64 = 6     // the answer being sent: its length,
+let sPos u64 = 7     // what of it was sent,
+let sPid u64 = 8     // and its next packet's data bit
+let sInPid u64 = 9   // the serial data's
+let sOutPid u64 = 10
+let sTyped u64 = 11  // bytes typed and not yet read,
+let sTaken u64 = 12  // how many of them were read
+let sCoding u64 = 13 // the serial settings are coming
+let sBaud u64 = 14   // them (8 bytes)
+let sReads u64 = 48  // the program reads what is typed
+let sSince u64 = 49  // when the terminal opened the port, in milliseconds
+let sAnswer u64 = 16 // the answer (128 bytes)
+
+func get(field u64) u32 {
+    return volatile.Load32(usbState(field))
+}
+
+func set(field u64, v u32) {
+    volatile.Store32(usbState(field), v)
+}
+
+func ring(i u32) u64 {
+    return heapStart() + 512 + u64(i)
+}
+
+// bootsel restarts the chip to take a new program over USB (boot.S).
+func bootsel()
+
+// usbStart turns the controller on; the computer then sees the device.
+func usbStart() {
+    volatile.Fill(dpram, 0, 4096)
+    volatile.Store32(usb + 0x74, 0x9)              // USB_MUXING: to the connector
+    volatile.Store32(usb + 0x78, 0xC)              // USB_PWR: powered, whatever the pin says
+    volatile.Store32(usb + 0x40, 1)                // MAIN_CTRL: on, as a device
+    volatile.Store32(usb + 0x4C, 0x20000000)       // SIE_CTRL: a status bit per endpoint 0 packet
+    volatile.Store32(usb + 0x90, 0x11010)          // INTE: packets, bus reset, setup
+    volatile.Store32(nvic, usbIRQ)                 // its interrupt on
+    volatile.Store32(usb + 0x2000 + 0x4C, 0x10000) // SIE_CTRL, set bits: pull-up, here we are
+}
+
+// arm hands the buffer of the control at to the controller: n bytes, with
+// the data bit pid. The ready bit comes last, a little later, as the
+// controller runs on another clock.
+func arm(at u64, n u32, flags u32) {
+    volatile.Store32(dpram + at, flags | n)
+    for _ in 0..4 {
+        let _ = volatile.Load32(dpram + at)
+    }
+    volatile.Store32(dpram + at, flags | n | bufReady)
+}
+
+func pidBit(field u64) u32 {
+    let p = get(field)
+    set(field, 1 - p)
+    if p == 1 {
+        return bufPid
+    }
+    return 0
+}
+
+// answer sends data (at most most bytes) as the control request's answer.
+func answer(data []u8, most u32) {
+    let mut n = u32(len(data))
+    if n > most {
+        n = most
+    }
+    for i in 0..i64(n) {
+        volatile.Store8(usbState(sAnswer) + u64(i), data[i])
+    }
+    set(sLen, n)
+    set(sPos, 0)
+    set(sPid, 1)
+    answerNext()
+}
+
+func answerNext() {
+    let pos = get(sPos)
+    let mut n = get(sLen) - pos
+    if n > 64 {
+        n = 64
+    }
+    volatile.Copy(dpram + 0x100, usbState(sAnswer) + u64(pos), i64(n))
+    set(sPos, pos + n)
+    arm(0x80, n, bufFull | pidBit(sPid))
+}
+
+func acknowledge() {
+    set(sLen, 0)
+    arm(0x80, 0, bufFull | bufPid)
+}
+
+func refuse() {
+    volatile.Store32(usb + 0x68, 3) // EP_STALL_ARM
+    volatile.Store32(dpram + 0x80, bufStall)
+    volatile.Store32(dpram + 0x84, bufStall)
+}
+
+// text answers with a string descriptor.
+func text(s string, most u32) {
+    let mut d [64]u8
+    d[0] = u8(2 + 2 * len(s))
+    d[1] = 3
+    for i in 0..len(s) {
+        d[2 + 2 * i] = s[i]
+    }
+    answer(d[:2 + 2 * len(s)], most)
+}
+
+// setup takes a control request.
+func setup() {
+    let a = volatile.Load32(dpram)
+    let most = volatile.Load32(dpram + 4) >> 16
+    let kind = a & 0xFF
+    let value = a >> 16
+    set(sCoding, 0)
+    match a >> 8 & 0xFF {
+        6 {
+            if kind != 0x80 {
+                refuse()
+            } else if value >> 8 == 1 {
+                // the device: USB 2.0, communications, Raspberry Pi's
+                // number for a Pico's serial port
+                let d = [18]u8{18, 1, 0, 2, 2, 0, 0, 64, 0x8A, 0x2E, 0x0A, 0, 0, 1, 1, 2, 0, 1}
+                answer(d[:], most)
+            } else if value >> 8 == 2 {
+                let d = [67]u8{
+                    9, 2, 67, 0, 2, 1, 0, 0x80, 50, // the configuration: two interfaces, 100 mA
+                    9, 4, 0, 0, 1, 2, 2, 0, 0,      // the port's control
+                    5, 0x24, 0, 0x20, 1,
+                    5, 0x24, 1, 0, 1,
+                    4, 0x24, 2, 2,
+                    5, 0x24, 6, 0, 1,
+                    7, 5, 0x81, 3, 8, 0, 16,
+                    9, 4, 1, 0, 2, 10, 0, 0, 0, // its data
+                    7, 5, 0x02, 2, 64, 0, 0,
+                    7, 5, 0x82, 2, 64, 0, 0,
+                }
+                answer(d[:], most)
+            } else if value == 0x300 {
+                let d = [4]u8{4, 3, 9, 4} // the strings are in English
+                answer(d[:], most)
+            } else if value == 0x301 {
+                text("Honk", most)
+            } else if value == 0x302 {
+                text("Honk on a Pico", most)
+            } else {
+                refuse()
+            }
+        }
+        5 {
+            set(sAddress, value)
+            acknowledge()
+        }
+        9 {
+            // endpoint 1 in: notices (none ever); 2: the data, out and in
+            volatile.Store32(dpram + 0x08, 0xA0000000 | 3 << 26 | 0x200)
+            volatile.Store32(dpram + 0x14, 0xA0000000 | 2 << 26 | 0x180)
+            volatile.Store32(dpram + 0x10, 0xA0000000 | 2 << 26 | 0x1C0)
+            set(sInPid, 0)
+            set(sOutPid, 0)
+            set(sBusy, 0)
+            set(sTyped, 0)
+            set(sTaken, 0)
+            set(sReady, value & 1)
+            arm(0x94, 64, pidBit(sOutPid))
+            acknowledge()
+        }
+        8 {
+            let d = [1]u8{u8(get(sReady))}
+            answer(d[:], most)
+        }
+        0 {
+            let d = [2]u8{0, 0}
+            answer(d[:], most)
+        }
+        0x20 {
+            set(sCoding, 1)
+            arm(0x84, 64, bufPid)
+        }
+        0x21 {
+            let mut d [7]u8
+            for i in 0..7 {
+                d[i] = volatile.Load8(usbState(sBaud) + u64(i))
+            }
+            answer(d[:], most)
+        }
+        0x22 {
+            set(sOpen, value & 1)
+            set(sSince, millis())
+            acknowledge()
+        }
+        else {
+            if kind & 0x80 != 0 {
+                refuse()
+            } else {
+                acknowledge()
+            }
+        }
+    }
+}
+
+// millis is the time in milliseconds, around again every 49 days.
+func millis() u32 {
+    return u32(now() / 1000000 % (1 << 32))
+}
+
+// send gives the controller the next printed bytes, if a terminal is there
+// and the last ones went. Not in its first 100 ms: until it has set its side
+// up, the computer sends back what comes, as if it were typed.
+func send() {
+    if get(sReady) == 0 || get(sOpen) == 0 || get(sBusy) != 0 || wrapSub(millis(), get(sSince)) < 100 {
+        return
+    }
+    let head = get(sHead)
+    let mut tail = get(sTail)
+    let mut n u32 = 0
+    for tail != head && n < 64 {
+        volatile.Store8(dpram + 0x1C0 + u64(n), volatile.Load8(ring(tail)))
+        tail = (tail + 1) % ringSize
+        n++
+    }
+    if n == 0 {
+        return
+    }
+    set(sTail, tail)
+    set(sBusy, 1)
+    arm(0x90, n, bufFull | pidBit(sInPid))
+}
+
+// serve answers what the controller has for us.
+func serve() {
+    let status = volatile.Load32(usb + 0x50)
+    if status & (1 << 19) != 0 { // the bus was reset: from the start
+        volatile.Store32(usb + 0x50, 1 << 19)
+        volatile.Store32(usb, 0)
+        set(sReady, 0)
+        set(sOpen, 0)
+        set(sBusy, 0)
+        set(sAddress, 0)
+        set(sLen, 0)
+    }
+    let done = volatile.Load32(usb + 0x58)
+    volatile.Store32(usb + 0x58, done)
+    if done & 1 != 0 { // endpoint 0, sent
+        if get(sBaud) == 1200 {
+            bootsel() // the speed that asks for it (flash.sh, Arduino's tools)
+        }
+        let address = get(sAddress)
+        if address != 0 {
+            volatile.Store32(usb, address)
+            set(sAddress, 0)
+        }
+        if get(sLen) != 0 {
+            if get(sPos) < get(sLen) {
+                answerNext()
+            } else {
+                set(sLen, 0)
+                arm(0x84, 0, bufPid)
+            }
+        }
+    }
+    if done & 2 != 0 && get(sCoding) != 0 { // endpoint 0, received: the settings
+        set(sCoding, 0)
+        volatile.Copy(usbState(sBaud), dpram + 0x100, 7)
+        acknowledge()
+    }
+    if done & (1 << 4) != 0 {
+        set(sBusy, 0)
+    }
+    if done & (1 << 5) != 0 {
+        set(sTyped, volatile.Load32(dpram + 0x94) & 0x3FF)
+        set(sTaken, 0)
+        if get(sReads) == 0 {
+            set(sTyped, 0) // nobody reads: dropped, or the computer would wait
+        }
+        if get(sTyped) == 0 {
+            arm(0x94, 64, pidBit(sOutPid))
+        }
+    }
+    if status & (1 << 17) != 0 {
+        volatile.Store32(usb + 0x50, 1 << 17)
+        setup()
+    }
+    send()
+}
+
+// tick has serve run soon, if printed bytes wait (for send's 100 ms).
+func tick() {
+    if get(sOpen) != 0 && get(sBusy) == 0 && get(sHead) != get(sTail) {
+        volatile.Store32(nvic + 0x100, usbIRQ) // ISPR: as if USB had asked
+    }
+}
+
+func usbLock() {
+    volatile.Store32(nvic + 0x80, usbIRQ)
+}
+
+func usbUnlock() {
+    volatile.Store32(nvic, usbIRQ)
+}
+
+// write sends data to the terminal (stdout and stderr alike). Without one
+// the last 1023 bytes are kept, for when it opens.
+// A line's end becomes CR LF, as terminals want it.
+func write(fd i64, data []u8) i64 {
+    usbLock()
+    for b in data {
+        if b == '\n' {
+            put('\r')
+        }
+        put(b)
+    }
+    send()
+    usbUnlock()
+    return len(data)
+}
+
+// put adds b to the ring.
+func put(b u8) {
+    let head = get(sHead)
+    let next = (head + 1) % ringSize
+    if next == get(sTail) {
+        // full: wait for the computer, at most 300 ms (it may be gone)
+        let end = now() + 300000000
+        for get(sOpen) != 0 && next == get(sTail) {
+            send()
+            serve()
+            if now() > end {
+                set(sOpen, 0)
+            }
+        }
+        if next == get(sTail) {
+            set(sTail, (next + 1) % ringSize)
+        }
+    }
+    volatile.Store8(ring(head), b)
+    set(sHead, next)
+}
+
+// read gives the bytes typed in the terminal, -1 when there are none yet.
+func read(fd i64, buf mut []u8) i64 {
+    if len(buf) == 0 {
+        return 0
+    }
+    set(sReads, 1)
+    if get(sTyped) == 0 {
+        return -1
+    }
+    usbLock()
+    let mut n = 0
+    let mut taken = get(sTaken)
+    let typed = get(sTyped)
+    for n < len(buf) && taken < typed {
+        let b = volatile.Load8(dpram + 0x180 + u64(taken))
+        if b == '\r' { // the Enter key
+            buf[n] = '\n'
+        } else {
+            buf[n] = b
+        }
+        n++
+        taken++
+    }
+    set(sTaken, taken)
+    if taken == typed {
+        set(sTyped, 0)
+        arm(0x94, 64, pidBit(sOutPid))
+    }
+    usbUnlock()
+    return n
+}
+
+// exit stops: there is nothing to go back to. What was printed still goes
+// out (a panic's text).
+func exit(code i64) {
+    usbLock()
+    for {
+        serve()
+        send()
+    }
+}

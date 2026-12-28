@@ -732,6 +732,31 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## Raspberry Pi Pico
+
+**Raspberry Pi Pico** (2026-12-28, user's call: before wasm32): `armv6m` is
+the first 32-bit target, `-os none` only (honk.mod `platform
+./board armv6m`, or `platform pico`). i64 stays the type of lengths; pointers are 4 bytes. libgcc gives
+division and decimals, std/internal/arm/rt.c memory functions and atomics
+(interrupts masked: one core). std/board/pico is the board, in Honk: pins,
+ADC, USB serial (usb.hk), and boot.S (the flash's first 256 bytes, and the
+ROM's restart to copy mode, asked by 1200 baud: flash.sh). An output ending
+in .uf2 is written as UF2. A board's `start` runs before anything else of the
+runtime uses the board (its clock may be off until then) and must clear its
+own state: RAM is random at power on. `read` returns -1 for "nothing yet":
+the runtime runs other goroutines meanwhile.
+
+Size matters there: functions are compiled minsize; on every -os none target
+`v is T` is false when compiling for a T no value of the program is made from
+(Gen.boxed, tested), which leaves fmt's float code out; `-panic=short` keeps
+panics' texts in FILE.panics (`honk explain`), never the checks: there is no
+option to leave checks out. docs/pico.md is the guide.
+
+**Boards that come with honk** (2026-12-28, user's call: easy for anyone with
+a Pico): std/board/<name>, chosen by `platform <name>` (load.boardArch lists
+them), importable only by a program for that board. `honk init -board pico`
+starts a project; `honk run` puts it on the Pico and shows its output (pico.hk).
+
 ## WebAssembly
 
 **WebAssembly** (2026-12-26, user's call: 64-bit first, goroutines later,

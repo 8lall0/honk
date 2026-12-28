@@ -3614,7 +3614,7 @@ out:
 }
 
 define private void @honk_ptrs_push(ptr %s, ptr %v) {
-  %e = call ptr @honk_slice_push(ptr %s, i64 8)
+  %e = call ptr @honk_slice_push(ptr %s, i64 ptrtoint (ptr getelementptr (ptr, ptr null, i64 1) to i64))
   store ptr %v, ptr %e
   ret void
 }
@@ -3642,7 +3642,7 @@ check:
 found:
   %src = getelementptr ptr, ptr %buf, i64 %i1
   %rest = sub i64 %n, %i1
-  %bytes = mul i64 %rest, 8
+  %bytes = mul i64 %rest, ptrtoint (ptr getelementptr (ptr, ptr null, i64 1) to i64)
   call void @llvm.memmove.p0.p0.i64(ptr %p, ptr %src, i64 %bytes, i1 false)
   %n1 = sub i64 %n, 1
   %lp = getelementptr %slice, ptr %s, i32 0, i32 1
@@ -9721,6 +9721,9 @@ func fixedNativeBody(key string) (string, bool) {
   %a = inttoptr i64 %p0 to ptr
   store volatile i64 %p1, ptr %a
   ret void`, true
+    }
+    if key == "std/board/pico.bootsel" { // boot.S
+        return "\n  call void asm sideeffect \"bl bootsel\", \"~{r0},~{r1},~{r2},~{r3},~{r12},~{lr},~{memory},~{cc}\"()\n  ret void", true
     }
     if key == "std/volatile.Copy" {
         return `

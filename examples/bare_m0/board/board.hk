@@ -1,0 +1,108 @@
+// Package board is a platform for QEMU's microbit (nRF51822, a Cortex-M0
+// with 16 KB of RAM): output on its UART, exit by a reset.
+// Run with: qemu-system-arm -M microbit -nographic -no-reboot -kernel <image>.
+module board
+
+import "volatile"
+
+let classes = 20
+
+func heapStart() u64 {
+    return symbolAddr("__heap_start")
+}
+
+func heapEnd() u64 {
+    return symbolAddr("__heap_end")
+}
+
+// The heap's first 256 bytes: the next unused byte, a free list per size class.
+func firstBlock() u64 {
+    return heapStart() + 256
+}
+
+// classOf is the size class of n bytes: blocks of 16 << class bytes.
+func classOf(n u64) i64 {
+    let mut c = 0
+    let mut cap = u64(16)
+    for cap < n {
+        cap <<= 1
+        c++
+    }
+    return c
+}
+
+// alloc gives size bytes (16-aligned), or 0 when the heap is used up. A
+// block has its size class in the 16 bytes before it; freed blocks are
+// kept on their class's list and given out again first.
+func alloc(size i64) u64 {
+    let c = classOf(u64(size))
+    if c >= classes {
+        return 0
+    }
+    let head = heapStart() + 8 + u64(c) * 8
+    let free = volatile.Load64(head)
+    if free != 0 {
+        volatile.Store64(head, volatile.Load64(free)) // the next free block
+        return free
+    }
+    let mut next = volatile.Load64(heapStart())
+    if next < firstBlock() {
+        next = firstBlock()
+    }
+    let n = u64(16) << c
+    if next + 16 + n > heapEnd() {
+        return 0
+    }
+    volatile.Store64(heapStart(), next + 16 + n)
+    volatile.Store64(next, u64(c))
+    return next + 16
+}
+
+// free puts a block on its class's list (its first word links the list).
+func free(addr u64) {
+    if addr == 0 {
+        return
+    }
+    let c = volatile.Load64(addr - 16)
+    let head = heapStart() + 8 + c * 8
+    volatile.Store64(addr, volatile.Load64(head))
+    volatile.Store64(head, addr)
+}
+
+func realloc(addr u64, size i64) u64 {
+    if addr == 0 {
+        return alloc(size)
+    }
+    let c = volatile.Load64(addr - 16)
+    let capacity = u64(16) << c
+    if u64(size) <= capacity {
+        return addr
+    }
+    let nb = alloc(size)
+    if nb == 0 {
+        return 0
+    }
+    volatile.Copy(nb, addr, i64(capacity))
+    free(addr)
+    return nb
+}
+
+// start is the board's setup, before main.
+func start() {
+    volatile.Fill(heapStart(), 0, 256) // the allocator's state: memory holds anything at power on
+}
+
+// write sends data to the UART (stdout and stderr alike).
+func write(fd i64, data []u8) i64 {
+    volatile.Store32(0x40002500, 4) // ENABLE
+    volatile.Store32(0x40002008, 1) // STARTTX
+    for b in data {
+        volatile.Store32(0x4000251C, u32(b)) // TXD
+    }
+    return len(data)
+}
+
+// exit resets the chip, which ends QEMU run with -no-reboot.
+func exit(code i64) {
+    volatile.Store32(0xE000ED0C, 0x05FA0004) // AIRCR: SYSRESETREQ
+}

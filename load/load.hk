@@ -79,7 +79,7 @@ func ShowDiag(root string, fileNames []string, d syntax.Diag) string {
 }
 
 func isArch(a string) bool {
-    return a == "amd64" || a == "arm64" || a == "wasm64"
+    return a == "amd64" || a == "arm64" || a == "wasm64" || a == "armv6m"
 }
 
 struct loader {
@@ -252,7 +252,7 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
         return l.failed()
     }
     if !isArch(arch) {
-        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64, arm64 or wasm64)", strconv.Quote(arch)))
+        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64, arm64, armv6m or wasm64)", strconv.Quote(arch)))
         return l.failed()
     }
     l.root = root
@@ -399,6 +399,15 @@ func relSlash(root string, p string) string {
 
 // Links returns the libraries honk.mod above dir names for C functions:
 // its 'link <name>' lines (passed to clang as -l<name>).
+// boardArch is the architecture of one of the boards that come with honk
+// (std/board/<name>; a project's own is a path, "./board"), else "".
+func boardArch(name string) string {
+    if name == "pico" {
+        return "armv6m"
+    }
+    return ""
+}
+
 // PlatformOf is the board of dir's program: honk.mod's `platform <dir>
 // [arch]` line, else $HONK_PLATFORM (a board directory, any program run on
 // it: the arch from $HONK_PLATFORM_ARCH, default arm64). It returns the
@@ -415,6 +424,10 @@ func PlatformOf(dir string) (string, string, string) {
                 let fields = strings.Fields(line)
                 if len(fields) >= 2 && fields[0] == "platform" {
                     let rel = strings.TrimPrefix(path.Clean(fields[1]), "./")
+                    let known = boardArch(fields[1])
+                    if known != "" {
+                        return "std/board/" + rel, "std/board/" + rel, known
+                    }
                     let mut arch = "arm64"
                     if len(fields) >= 3 {
                         arch = clone(fields[2])
@@ -433,6 +446,10 @@ func PlatformOf(dir string) (string, string, string) {
     let env = os.Getenv("HONK_PLATFORM")
     if env == "" {
         return "", "", ""
+    }
+    let known = boardArch(env)
+    if known != "" {
+        return "std/board/" + env, "std/board/" + env, known
     }
     let mut arch = os.Getenv("HONK_PLATFORM_ARCH")
     if arch == "" {
@@ -842,6 +859,10 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) i64 {
     // std, though its directory be named std/x (it got asm and C
     // functions without a trusted file)
     let isStd = importPath != "" && strings.HasPrefix(trustPath, "std/")
+    if strings.HasPrefix(importPath, "std/board/") && !l.trusted.has(importPath) {
+        let name = importPath[len("std/board/"):]
+        l.errorf(from, fmt.Sprintf("%v is for programs that run on that board: honk.mod needs the line `platform %v`", displayPath(importPath), name))
+    }
     let trusted = listed || isStd
     append(mut l.mods, Module{ Path: importPath, Dir: dir, Trusted: trusted })
     l.byPath.set(importPath, idx)

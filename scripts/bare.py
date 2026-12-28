@@ -55,7 +55,8 @@ def one(name):
     return name, "differ", f"exit {r.returncode} (want {code}); stderr: {err.strip()[:200]}"
 
 names = sorted(n for n in os.listdir(os.path.join(root, "examples"))
-               if os.path.exists(os.path.join(root, "examples", n, "expected.out")) and filt in n and n != "bare_virt")
+               if os.path.exists(os.path.join(root, "examples", n, "expected.out")) and filt in n
+               and not os.path.exists(os.path.join(root, "examples", n, "qemu"))) # (they have a board of their own)
 res = {}
 with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
     for name, kind, why in ex.map(one, names):

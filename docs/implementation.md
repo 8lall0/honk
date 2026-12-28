@@ -2063,3 +2063,11 @@ checker's: the nearest name, how to make a variable changeable (by how it was
 declared, `Symbol.Decl`), how to convert a value, where to clone. They only
 add text at the end of a message. The commands print the line and a `^` under
 an error (`load.ShowDiag`); the language server sends the message alone.
+
+**Short panics (2026-12-28).** shortpanic.hk rewrites the IR after ValidateIR
+judged it: panic calls with constant texts and checkPanic's descriptors
+(@.chk.N) become 32-bit codes (upper half: the build, from the IR's CRC;
+lower: the line of FILE.panics), honk_panic_at/index and the vector panics get
+bodies that print the code and two values in hexadecimal. honk_panic,
+goroutine panics and unwinding are unchanged. The suite compares the explained
+output with the full one (checkPanics in tests/main.hk).

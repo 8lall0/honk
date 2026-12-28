@@ -1,0 +1,59 @@
+module main
+
+import "os"
+import "encoding/binary"
+
+// writeUF2 writes the ELF image elf as the UF2 file out, which an RP2040
+// in its USB start mode takes as a file copied to it: 512-byte blocks, each
+// with 256 bytes of the image and their address.
+func writeUF2(elf string, out string) error {
+    let data, ?err = os.ReadFile(elf)
+    let le = binary.LittleEndian
+    let table = i64(le.Uint32(data[28:]))
+    let size = i64(le.Uint16(data[42:]))
+    let count = i64(le.Uint16(data[44:]))
+    // the loaded segments' bytes, on pages of 256
+    let mut at []i64
+    let mut pages [][]u8
+    for i in 0..count {
+        let h = table + i * size
+        if le.Uint32(data[h:]) != 1 { // PT_LOAD
+            continue
+        }
+        let from = i64(le.Uint32(data[h + 4:]))
+        let addr = i64(le.Uint32(data[h + 12:]))
+        for k in 0..i64(le.Uint32(data[h + 16:])) {
+            let page = (addr + k) / 256 * 256
+            if len(at) == 0 || at[len(at) - 1] != page {
+                append(mut at, page) // (segments come in the order of their addresses)
+                append(mut pages, make([]u8, 256))
+            }
+            pages[len(pages) - 1][addr + k - page] = data[from + k]
+        }
+    }
+    if len(at) > 0 && at[0] == 0x10000000 {
+        // flash: the chip starts its first 252 bytes if their CRC-32 (the
+        // unreflected one) follows them
+        let mut crc u32 = 0xFFFFFFFF
+        for b in pages[0][:252] {
+            crc ^= u32(b) << 24
+            for _ in 0..8 {
+                let top = crc >> 31
+                crc = wrapMul(crc, 2) ^ top * 0x04C11DB7
+            }
+        }
+        le.PutUint32(mut pages[0][252:], crc)
+    }
+    let mut file []u8
+    for i in 0..len(at) {
+        let mut block []u8
+        for word in []u32{0x0A324655, 0x9E5D5157, 0x2000, u32(at[i]), 256, u32(i), u32(len(at)), 0xE48BFF56} {
+            le.AppendUint32(mut block, word)
+        }
+        append(mut block, pages[i]...)
+        append(mut block, make([]u8, 508 - len(block))...)
+        le.AppendUint32(mut block, 0x0AB16F30)
+        append(mut file, block...)
+    }
+    return os.WriteFile(out, file)
+}

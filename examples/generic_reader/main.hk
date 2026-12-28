@@ -1,0 +1,30 @@
+module main
+
+import "fmt"
+import "io"
+
+// A generic function bounded by an interface whose method is also called
+// through the interface: the verifier refused it (its impl list had the type
+// parameter itself).
+struct Count {
+    left i64
+}
+
+func (c mut Count) Read(buf mut []u8) (i64, error) {
+    if c.left == 0 {
+        return 0, io.EOF
+    }
+    c.left--
+    buf[0] = 'x'
+    return 1, error.No
+}
+
+func size[R io.Reader](from own R) i64 {
+    let mut f = from
+    let b, _ = io.ReadAll(mut f)
+    return len(b)
+}
+
+func main() {
+    fmt.Println(size(Count{ left: 5 }))
+}

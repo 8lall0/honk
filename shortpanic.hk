@@ -1,0 +1,418 @@
+module main
+
+import "bufio"
+import "fmt"
+import "hash/crc32"
+import "math/big"
+import "os"
+import "strconv"
+import "strings"
+
+// honk build -panic=short, for small chips: a panic prints a code and the
+// two values it is about, "panic: #3f2a0012 5 2" (hexadecimal), and its
+// text stays out of the program, in the file FILE.panics beside it. honk
+// explain FILE puts the texts back. A code's upper half is the build's, so
+// another build's file is refused rather than believed.
+
+// The functions of the runtime -panic=short replaces, and those it adds.
+let shortRuntime = `
+; honk_short_hex writes v's hexadecimal digits before %end, and lead before them
+define private ptr @honk_short_hex(ptr %end, i64 %v, i8 %lead) minsize optsize {
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %end, %entry ], [ %p1, %loop ]
+  %x = phi i64 [ %v, %entry ], [ %x1, %loop ]
+  %t = trunc i64 %x to i8
+  %d = and i8 %t, 15
+  %letter = icmp ugt i8 %d, 9
+  %base = select i1 %letter, i8 87, i8 48
+  %c = add i8 %d, %base
+  %p1 = getelementptr i8, ptr %p, i64 -1
+  store i8 %c, ptr %p1
+  %x1 = lshr i64 %x, 4
+  %more = icmp ne i64 %x1, 0
+  br i1 %more, label %loop, label %done
+done:
+  %p2 = getelementptr i8, ptr %p1, i64 -1
+  store i8 %lead, ptr %p2
+  ret ptr %p2
+}
+
+define private %str @honk_short_text(ptr %end, i32 %id, i64 %a, i64 %b) minsize optsize {
+  %p1 = call ptr @honk_short_hex(ptr %end, i64 %b, i8 32)
+  %p2 = call ptr @honk_short_hex(ptr %p1, i64 %a, i8 32)
+  %w = zext i32 %id to i64
+  %p3 = call ptr @honk_short_hex(ptr %p2, i64 %w, i8 35)
+  %e = ptrtoint ptr %end to i64
+  %s = ptrtoint ptr %p3 to i64
+  %n = sub i64 %e, %s
+  %r0 = insertvalue %str zeroinitializer, ptr %p3, 0
+  %r = insertvalue %str %r0, i64 %n, 1
+  ret %str %r
+}
+
+define private void @honk_panic_short(i32 %id, i64 %a, i64 %b, %str %pos) noreturn cold noinline minsize optsize {
+  %buf = alloca [48 x i8]
+  %end = getelementptr i8, ptr %buf, i64 48
+  %m = call %str @honk_short_text(ptr %end, i32 %id, i64 %a, i64 %b)
+  call void @honk_panic(%str %m, %str %pos)
+  unreachable
+}
+
+define private void @honk_panic_id(i32 %id) noreturn cold noinline minsize optsize {
+  call void @honk_panic_short(i32 %id, i64 0, i64 0, %str zeroinitializer)
+  unreachable
+}
+`
+
+let shortRuntimeG = `
+define private void @honk_panic_short_g(i32 %id, i64 %a, i64 %b, %str %pos) cold noinline minsize optsize {
+  %buf = alloca [48 x i8]
+  %end = getelementptr i8, ptr %buf, i64 48
+  %m = call %str @honk_short_text(ptr %end, i32 %id, i64 %a, i64 %b)
+  call void @honk_panic_g(%str %m, %str %pos)
+  ret void
+}
+`
+
+// shortPanics takes the panics' texts out of ir: the program with codes,
+// and the lines of its .panics file (kind, text, type, position; quoted).
+func shortPanics(ir string) (string, string) {
+    let lines = strings.Split(ir, "\n")
+    let mut texts map[string]string // "@.str.N": its bytes
+    let build = crc32.ChecksumIEEE([]u8(ir)) >> 16 | 1
+    let mut table = shortCode(build, 0) + "\n"
+    let mut codes map[string]string  // an entry's line: its code
+    let mut checks map[string]string // "@.chk.N": its code
+    let mut vectors []string         // the exceptions' names, by slot
+    for line in lines {
+        if strings.HasPrefix(line, "@.vec.") && line[len("@.vec.")] >= '0' && line[len("@.vec.")] <= '9' {
+            append(mut vectors, constBytes(line))
+        } else if strings.HasPrefix(line, "@.str.") {
+            texts.set(clone(line[:strings.Index(line, " ")]), constBytes(line))
+        } else if strings.HasPrefix(line, "@.chk.") {
+            checks.set(clone(line[:strings.Index(line, " ")]), codeOf(checkEntry(line), build, mut table, mut codes))
+        }
+    }
+    let index = codeOf(entry("index", "", "", ""), build, mut table, mut codes)
+    let vector = codeOf(entry("vector", strings.Join(vectors, "|"), "", "the exception vector table"), build, mut table, mut codes)
+    let mut out = ""
+    let mut skip = false // in the body of a function written anew
+    let mut n = 0
+    for line in lines {
+        if skip {
+            skip = line != "}"
+            continue
+        }
+        if strings.HasPrefix(line, "define ") {
+            let body = shortBody(line, index, vector)
+            if body != "" {
+                append(mut out, line + "\n" + body + "}\n")
+                skip = true
+                continue
+            }
+        }
+        if strings.HasPrefix(line, "@.chk.") {
+            continue
+        }
+        if strings.HasPrefix(line, "  call void @honk_panic") {
+            let short = shortCall(line, texts, build, n, mut table, mut codes)
+            if short != "" {
+                n++
+                append(mut out, short + "\n")
+                continue
+            }
+        }
+        if strings.Contains(line, "@.chk.") {
+            append(mut out, checkCodes(line, checks) + "\n")
+            continue
+        }
+        append(mut out, line)
+        append(mut out, "\n")
+    }
+    append(mut out, shortRuntime)
+    if strings.Contains(ir, "@honk_panic_g(") {
+        append(mut out, shortRuntimeG)
+    }
+    return out, table
+}
+
+func shortCode(build u32, i i64) string {
+    return str(build << 16 | u32(i))
+}
+
+func entry(kind string, text string, typ string, pos string) string {
+    return kind + "\t" + strconv.Quote(text) + "\t" + strconv.Quote(typ) + "\t" + strconv.Quote(pos) + "\n"
+}
+
+// codeOf is the code of an entry, added to the table if new.
+func codeOf(e string, build u32, table mut string, codes mut map[string]string) string {
+    if codes.has(e) {
+        let c, _ = codes.getClone(e)
+        return c
+    }
+    let c = shortCode(build, strings.Count(table, "\n"))
+    codes.set(e, clone(c))
+    append(mut table, e)
+    return c
+}
+
+// constBytes is the text of a line's last c"..." constant.
+func constBytes(line string) string {
+    let from = strings.Index(line, " c\"") + 3
+    let text = line[from:strings.LastIndex(line, "\"")]
+    let mut out []u8
+    let mut i = 0
+    for i < len(text) {
+        if text[i] == '\\' {
+            let b, _ = strconv.ParseUint(text[i + 1:i + 3], 16)
+            append(mut out, u8(b))
+            i += 3
+        } else {
+            append(mut out, text[i])
+            i++
+        }
+    }
+    let s, _ = string(out)
+    return s
+}
+
+// checkEntry is the entry of a failed check's descriptor (checkPanic):
+// <{ i16 flags, i16, i16, i16 (the lengths), [n x i8] c"texts" }>.
+func checkEntry(line string) string {
+    let mut nums []i64
+    let from = strings.LastIndex(line[:strings.Index(line, " c\"")], "<{")
+    for part in strings.Split(line[from + 2:], ",") {
+        let digits, is16 = strings.CutPrefix(strings.TrimSpace(part), "i16 ")
+        if !is16 {
+            break
+        }
+        let v, _ = strconv.ParseInt(digits, 10)
+        append(mut nums, v)
+    }
+    let all = constBytes(line)
+    let a = nums[1]
+    let b = a + nums[2]
+    let mut kind = "op" + str(nums[0])
+    if nums[0] == 512 {
+        kind = "text"
+    } else if nums[0] == 256 {
+        kind = "index"
+    }
+    return entry(kind, clone(all[:a]), clone(all[a:b]), clone(all[b:]))
+}
+
+// checkCodes puts the codes of descriptors where line has their addresses.
+func checkCodes(line string, checks map[string]string) string {
+    let parts = strings.Split(line, "@.chk.")
+    let mut out = clone(parts[0])
+    for part in parts[1:] {
+        let mut end = 0
+        for end < len(part) && part[end] >= '0' && part[end] <= '9' {
+            end++
+        }
+        let code, _ = checks.getClone("@.chk." + part[:end])
+        append(mut out, "inttoptr (i64 " + code + " to ptr)" + part[end:])
+    }
+    return out
+}
+
+// shortBody is the new body of a runtime function that makes a panic's
+// text ("": the function stays).
+func shortBody(def string, index string, vector string) string {
+    if strings.Contains(def, " @honk_panic_at(") {
+        return "  %i = ptrtoint ptr %d to i32\n  call void @honk_panic_short(i32 %i, i64 %a, i64 %b, %str zeroinitializer)\n  unreachable\n"
+    }
+    if strings.Contains(def, " @honk_panic_at_g(") {
+        return "  %i = ptrtoint ptr %d to i32\n  call void @honk_panic_short_g(i32 %i, i64 %a, i64 %b, %str zeroinitializer)\n  call void @honk_unwind(i64 1)\n  ret void\n"
+    }
+    if strings.Contains(def, " @honk_panic_index(") {
+        return "  call void @honk_panic_short(i32 " + index + ", i64 %i, i64 %n, %str %pos)\n  unreachable\n"
+    }
+    if strings.Contains(def, " @honk_panic_index_g(") {
+        return "  call void @honk_panic_short_g(i32 " + index + ", i64 %i, i64 %n, %str %pos)\n  ret void\n"
+    }
+    if strings.Contains(def, " @honk_vec_unhandled(") {
+        return "  call void @honk_panic_short(i32 " + vector + ", i64 %slot, i64 %elr, %str zeroinitializer)\n  unreachable\n"
+    }
+    return ""
+}
+
+// shortCall is a panic call with a code for its constant texts ("": the
+// call stays: the program made its text).
+func shortCall(line string, texts map[string]string, build u32, n i64, table mut string, codes mut map[string]string) string {
+    let open = strings.Index(line, "(")
+    let close = strings.LastIndex(line, ")")
+    let name = line[len("  call void @"):open]
+    let args = line[open + 1:close]
+    let tail = line[close + 1:]
+    let mut consts []string
+    let mut rest = clone(args)
+    for {
+        let at = strings.Index(rest, "%str { ptr @.str.")
+        if at < 0 {
+            break
+        }
+        let from = at + len("%str { ptr ")
+        let end = from + strings.Index(rest[from:], ",")
+        let text, known = texts.getClone(rest[from:end])
+        if !known {
+            return ""
+        }
+        append(mut consts, text)
+        rest = clone(rest[end:])
+    }
+    if len(consts) != 2 {
+        return ""
+    }
+    if name == "honk_panic" {
+        return "  call void @honk_panic_id(i32 " + codeOf(entry("text", consts[0], "", consts[1]), build, mut table, mut codes) + ")" + tail
+    }
+    if name == "honk_panic_g" {
+        return "  call void @honk_panic_short_g(i32 " + codeOf(entry("text", consts[0], "", consts[1]), build, mut table, mut codes) +
+            ", i64 0, i64 0, %str zeroinitializer)" + tail
+    }
+    let mut kind = "conversion"
+    if strings.HasPrefix(name, "honk_panic_neg") {
+        kind = "negation"
+    } else if !strings.HasPrefix(name, "honk_panic_conv") {
+        return ""
+    }
+    let mut callee = "honk_panic_short"
+    if strings.HasSuffix(name, "_g") {
+        callee = "honk_panic_short_g"
+    }
+    // the value (i128), in two halves
+    let v = args[len("i128 "):strings.Index(args, ",")]
+    let t = "%short." + str(n)
+    return "  " + t + ".a = trunc i128 " + v + " to i64\n  " + t + ".h = lshr i128 " + v + ", 64\n  " + t + ".b = trunc i128 " + t + ".h to i64\n  call void @" + callee +
+        "(i32 " + codeOf(entry(kind, "", consts[0], consts[1]), build, mut table, mut codes) + ", i64 " + t + ".a, i64 " + t + ".b, %str zeroinitializer)" + tail
+}
+
+// ---------- honk explain ----------
+
+func explainCmd(args []string) i64 {
+    let mut file = clone(args[0])
+    if !strings.HasSuffix(file, ".panics") {
+        append(mut file, ".panics")
+    }
+    let data, err = os.ReadFile(file)
+    if err != error.No {
+        eprintErr(err)
+        return 1
+    }
+    let text, _ = string(data)
+    let table = strings.Split(text, "\n")
+    if len(args) > 1 {
+        let msg, pos = explain(strings.Join(args[1:], " "), table)
+        fmt.Println(msg)
+        if pos != "" {
+            fmt.Println("    at " + pos)
+        }
+        return 0
+    }
+    explainAll(os.Stdin(), table)
+    return 0
+}
+
+// explainAll copies in, what a program printed, to the standard output,
+// with the panics' codes explained.
+func explainAll(from own os.File, table []string) {
+    let mut in = bufio.NewScanner(from)
+    let mut at = "" // the position for the next line, "    at "
+    for in.Scan() {
+        let line = strings.TrimRight(in.Text(), "\r")
+        let i = strings.Index(line, "panic: #")
+        if i >= 0 {
+            let msg, pos = explain(line[i + len("panic: "):], table)
+            fmt.Println(line[:i] + "panic: " + msg)
+            at = pos
+        } else {
+            if strings.TrimSpace(line) == "at" {
+                fmt.Println("    at " + at)
+            } else {
+                fmt.Println(line)
+            }
+            at = ""
+        }
+    }
+}
+
+// explain is the message and position of a code and its two values,
+// "#3f2a0012 5 2"; the code itself if the table does not have it.
+func explain(code string, table []string) (string, string) {
+    let f = strings.Fields(code)
+    let mut v = []u64{0, 0, 0}
+    if len(f) < 1 || len(f) > 3 {
+        return code + " (not a panic's code)", ""
+    }
+    for i in 0..len(f) {
+        let x, err = strconv.ParseUint(strings.TrimPrefix(f[i], "#"), 16)
+        if err != error.No {
+            return code + " (not a panic's code)", ""
+        }
+        v[i] = x
+    }
+    let first, _ = strconv.ParseUint(table[0], 10)
+    let i = i64(v[0] & 0xFFFF)
+    if v[0] >> 16 != first >> 16 || i < 1 || i >= len(table) - 1 {
+        return code + " (of another build: explain it with that build's file)", ""
+    }
+    let e = strings.Split(table[i], "\t")
+    let text, _ = strconv.Unquote(e[1])
+    let typ, _ = strconv.Unquote(e[2])
+    let pos, _ = strconv.Unquote(e[3])
+    if e[0] == "text" {
+        return text, pos
+    }
+    if e[0] == "index" {
+        return fmt.Sprintf("index out of range: %d with length %d", wrapI64(v[1]), wrapI64(v[2])), pos
+    }
+    if e[0] == "vector" {
+        return fmt.Sprintf("unexpected exception: %v (at 0x%x)", strings.Split(text, "|")[i64(v[1] & 15)], v[2]), pos
+    }
+    if e[0] == "conversion" || e[0] == "negation" {
+        // the value's two halves
+        let x = big.NewInt(wrapI64(v[2])).Lsh(64).Add(wide(v[1], false))
+        if e[0] == "conversion" {
+            return fmt.Sprintf("integer overflow: %v(%v) does not fit", typ, x.String()), pos
+        }
+        return fmt.Sprintf("integer overflow: -(%v) does not fit in %v", x.String(), typ), pos
+    }
+    // an operation: bit 0 signed, the rest which
+    let flags, _ = strconv.ParseInt(e[0][2:], 10)
+    let a = wide(v[1], flags & 1 == 1)
+    let b = wide(v[2], flags & 1 == 1)
+    let mut r = a.Neg() // the smallest number / -1
+    match flags >> 1 {
+        0 {
+            r = a.Add(b)
+        }
+        1 {
+            r = a.Sub(b)
+        }
+        2 {
+            r = a.Mul(b)
+        }
+        else {
+        }
+    }
+    return fmt.Sprintf("integer overflow: %v %v %v = %v does not fit in %v", a.String(), text, b.String(), r.String(), typ), pos
+}
+
+// wide is a 64-bit value as the number it stands for.
+func wide(v u64, signed bool) big.Int {
+    let low = big.NewInt(i64(v >> 1)).Lsh(1).Add(big.NewInt(i64(v & 1)))
+    if signed && v >> 63 == 1 {
+        return low.Sub(big.NewInt(1).Lsh(64))
+    }
+    return low
+}
+
+func wrapI64(v u64) i64 {
+    if v >> 63 == 1 {
+        return -i64(^v) - 1
+    }
+    return i64(v)
+}

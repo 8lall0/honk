@@ -94,6 +94,12 @@ func main() error {
         failed++
     }
 
+    let uncoded = checkPanics(honk)
+    if uncoded != "" {
+        fmt.Println(fmt.Sprintf("FAIL panics: %v", uncoded))
+        failed++
+    }
+
     let mut jobs, ?err = listJobs(filter)
     let skip = fs.GetString("skip")
     if skip != "" {
@@ -222,6 +228,8 @@ func listJobs(filter string) ([]Job, error) {
             kind = 4
         } else if exists(dir + "/check-only") {
             kind = 2
+        } else if name == "pico" {
+            continue // needs the board: checkPanics builds it
         }
         append(mut jobs, Job{ kind: kind, name: dir, dir: dir })
     }
@@ -350,12 +358,18 @@ func runExample(dir string, honk string, update bool, san string) string {
     // QEMU's aarch64 virt machine when it is installed
     let mut env []string
     if exists(dir + "/qemu") {
+        // ("arm" in it: the microbit, a Cortex-M0)
+        let small = strings.TrimSpace(readText(dir + "/qemu")) == "arm"
         let _q, qerr = exec.LookPath("qemu-system-aarch64")
-        if qerr != error.No || san != "" {
-            return "SKIP " + dir + ": needs qemu-system-aarch64 (and no sanitizer)"
+        if !small && qerr != error.No || small && !armTools() || san != "" {
+            return "SKIP " + dir + ": needs QEMU for its board (and no sanitizer)"
         }
         let wd, _ = os.Getwd()
-        append(mut env, "HONK_EXEC=" + wd + "/scripts/qemu-virt.sh")
+        if small {
+            append(mut env, "HONK_EXEC=" + wd + "/scripts/qemu-microbit.sh")
+        } else {
+            append(mut env, "HONK_EXEC=" + wd + "/scripts/qemu-virt.sh")
+        }
     }
     // a platform file: the board (a path from the root) the example is
     // built for, as $HONK_PLATFORM (-os none)
@@ -793,6 +807,59 @@ func checkValidate(honk string) string {
         return fmt.Sprintf("only %v files in tests/validate", n)
     }
     return strings.Join(bad, "\n")
+}
+
+// armTools reports whether programs for a Cortex-M0 can be built and run.
+func armTools() bool {
+    let _q, qerr = exec.LookPath("qemu-system-arm")
+    let _g, gerr = exec.LookPath("arm-none-eabi-gcc")
+    return qerr == error.No && gerr == error.No
+}
+
+// checkPanics checks -panic=short and honk explain: tests/explain's codes,
+// and a program for a Cortex-M0, which must say with its codes explained
+// what it says with full texts (its expected.out). It also builds the
+// Raspberry Pi Pico's example.
+func checkPanics(honk string) string {
+    let out, errs, _ = honkRun(honk, []string{"explain", "tests/explain/sample"}, "tests/explain/in.txt")
+    if out != readText("tests/explain/expected.out") {
+        return "honk explain tests/explain/sample:\n" + diff(out, readText("tests/explain/expected.out")) + errs
+    }
+    if !armTools() {
+        fmt.Println("SKIP programs for a Cortex-M0: they need qemu-system-arm and arm-none-eabi-gcc")
+        return ""
+    }
+    let name = fmt.Sprintf("%v/honk-short-%v", tempDir(), os.Getpid())
+    let _o, e1, c1 = honkRun(honk, []string{"build", "-panic=short", "-o", name, "examples/bare_m0"}, "")
+    if c1 != 0 {
+        return "-panic=short examples/bare_m0:\n" + e1
+    }
+    let said, rerr = exec.Command("scripts/qemu-microbit.sh", name).Output()
+    let text, _ = string(said)
+    if rerr != error.No || !strings.Contains(text, "panic: #") {
+        return fmt.Sprintf("-panic=short examples/bare_m0: %v, no code in:\n%v", rerr, text)
+    }
+    let _ = os.WriteFile(name + ".txt", said)
+    let full, _, _ = honkRun(honk, []string{"explain", name}, name + ".txt")
+    let want, _, _ = strings.Cut(readText("examples/bare_m0/expected.out"), "--- stderr")
+    if full != want {
+        return "examples/bare_m0, its codes explained:\n" + diff(full, want)
+    }
+    let _p, e2, c2 = honkRun(honk, []string{"build", "-o", name + ".uf2", "examples/pico"}, "")
+    let uf2, _ = os.ReadFile(name + ".uf2")
+    if c2 != 0 || len(uf2) < 512 || uf2[0] != 'U' {
+        return "examples/pico:\n" + e2
+    }
+    let _i, _e, c3 = honkRun(honk, []string{"init", "-board", "pico", name + ".d"}, "")
+    let _c, e4, c4 = honkRun(honk, []string{"check", name + ".d"}, "")
+    if c3 != 0 || c4 != 0 {
+        return "honk init -board pico:\n" + e4
+    }
+    let _ = os.RemoveAll(name + ".d")
+    for end in []string{"", ".panics", ".txt", ".uf2"} {
+        let _ = os.Remove(name + end)
+    }
+    return ""
 }
 
 // checkNatives checks that docs/natives.md has a row for each key of

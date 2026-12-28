@@ -127,6 +127,8 @@ struct Gen {
     lines         bool              // DWARF line tables at all: -g, or for panics' stack traces (trace)
     tracePrint    string            // std/internal/trace's Print, which honk_trace calls (trace)
     templates     map[i64]bool      // fmt's functions of a template: Printf, Sprintf, Fprintf, Errorf
+    boxed         map[string]bool   // the types put in interface values (typeDesc)
+    tested        map[string]bool   // -os none: the types interface values are tested for (isType)
     verbs         u64               // the verbs templates have, bit r - 'A' (fmt's verb_used)
     fpValue       i64               // std/internal/fp's Value (float text: str(x), %v), compiled once used
     platformFns   map[string]string // -os none: the board's sys functions (alloc, write...) → LLVM names
@@ -304,6 +306,11 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     append(mut out, "\n")
     append(mut out, g.globals)
     append(mut out, sp("@honk_verbs = private constant i64 %d\n", str(g.verbs)))
+    let mut tested = g.tested.keys()
+    sort.Strings(mut tested)
+    for name in tested {
+        append(mut out, sp("@\"boxed.%s\" = private constant i1 %s\n", name, str(g.boxed.has(name))))
+    }
     if g.zeroSize > 0 {
         // never-used boxes read as this (derefBoxRead, derefBox's guard):
         // zero bits, never written
@@ -339,10 +346,12 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         let name = g.fnName(p, mainFn)
         append(mut out, "define private void @honk_san_main_end() alwaysinline {\n  ret void\n}\n")
         // with goroutines: the scheduler first, and the others stopped once main returns
-        let mut init = seed
+        let mut init = ""
         let mut end = ""
         if g.platformFns.has("start") {
-            // the board's setup (its timer interrupt: goroutines' time slices)
+            // the board's setup, before its clock and random are used (a chip's
+            // timer may be off until then); its timer interrupt gives
+            // goroutines their time slices
             let bs, _ = g.platformFns.getClone("start")
             append(mut init, "  call void " + bs + "()\n")
         }
@@ -350,15 +359,19 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             init = "  call void @honk_sched_init()\n" + init
             end = "  call void @honk_shutdown()\n"
         }
+        append(mut init, "  call void @honk_mono_init()\n" + seed)
         if len(g.c.ts.list[sig].Results) == 0 {
-            append(mut out, sp("define void @honk_start() {\n  call void @honk_mono_init()\n%s  call void %s()\n%s  call void @honk_sys_exit(i32 0)\n  unreachable\n}\n", init, name, end))
+            append(mut out, sp("define void @honk_start() {\n%s  call void %s()\n%s  call void @honk_sys_exit(i32 0)\n  unreachable\n}\n", init, name, end))
         } else {
-            append(mut out, sp("define void @honk_start() {\n  call void @honk_mono_init()\n%s  %%e = call %%err %s()\n%s  call void @honk_exit_error(%%err %%e)\n  call void @honk_sys_exit(i32 0)\n  unreachable\n}\n", init, name, end))
+            append(mut out, sp("define void @honk_start() {\n%s  %%e = call %%err %s()\n%s  call void @honk_exit_error(%%err %%e)\n  call void @honk_sys_exit(i32 0)\n  unreachable\n}\n", init, name, end))
         }
         append(mut out, startAsm(g.arch))
         if g.arch == "arm64" {
             append(mut out, g.vectorAsm())
-            append(mut out, vectorUnhandledIR())
+            append(mut out, vectorUnhandledIR(g.arch))
+        } else if g.arch == "armv6m" {
+            append(mut out, g.vectorAsmM())
+            append(mut out, vectorUnhandledIR(g.arch))
         }
         // no threads: thread-locals are plain globals
         out = noThreadLocals(out)
@@ -367,6 +380,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             let mut errs = take(mut g.errs)
             sort.Strings(mut errs)
             return "", errs, false, Checker{}, noLeafs, false
+        }
+        if g.arch == "armv6m" {
+            out = forSize(out)
         }
         return out, none, false, take(mut g.c), take(mut g.leafs), false
     }
@@ -416,9 +432,38 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     return out, none, false, take(mut g.c), take(mut g.leafs), used
 }
 
+// forSize marks every function of ir to be compiled as small as it can be
+// (a microcontroller's flash is small). Only fmt's asks is still always
+// inlined: its constant answers are what leaves unused verbs out.
+func forSize(ir string) string {
+    let lines = strings.Split(ir, "\n")
+    let mut out = ""
+    for line in lines {
+        if strings.HasPrefix(line, "define ") && strings.HasSuffix(line, " {") {
+            let mut end = len(line) - 2
+            let dbg = strings.Index(line, " !dbg ")
+            if dbg >= 0 {
+                end = dbg
+            }
+            let mut size = " minsize optsize"
+            if strings.Contains(line, "@\"std.fmt.asks\"(") {
+                size = " alwaysinline"
+            }
+            append(mut out, strings.ReplaceAll(line[:end], " alwaysinline", ""))
+            append(mut out, size)
+            append(mut out, line[end:])
+        } else {
+            append(mut out, line)
+        }
+        append(mut out, "\n")
+    }
+    return out
+}
+
 // platformSetup finds the board's sys functions (-os none): the module of
 // honk.mod's platform line must have alloc, realloc, free, write and exit,
-// and may have now, sleep and random.
+// and may have now, sleep, random, start and read (which returns 0 at the
+// end of the input, -1 when nothing is there yet).
 func (g mut Gen) platformSetup(p load.Program) {
     if p.Platform == "" {
         g.errorf(syntax.Pos{}, "-os none needs a platform: a line `platform <dir>` in honk.mod naming the board module")
@@ -457,6 +502,16 @@ func (g mut Gen) platformSetup(p load.Program) {
 func startAsm(arch string) string {
     if arch == "wasm64" {
         return "" // honk.js calls honk_start
+    }
+    if arch == "armv6m" {
+        // a Cortex-M: the vector table's address told to the processor (a
+        // boot program may have started us), .data copied from where it is
+        // kept (flash; nothing when it is in place)
+        return moduleAsm([]string{".section .text.boot,\"ax\",%progbits", ".syntax unified", ".globl _start", ".thumb_func", "_start:", "  cpsid i", "  ldr r0, =__stack_top", "  mov sp, r0",
+            "  ldr r0, =honk_vectors", "  ldr r1, =0xE000ED08", "  str r0, [r1]",
+            "  ldr r0, =__data_load", "  ldr r1, =__data_start", "  ldr r2, =__data_end", "  cmp r0, r1", "  beq 2f", "1:", "  cmp r1, r2", "  bhs 2f", "  ldmia r0!, {r3}", "  stmia r1!, {r3}", "  b 1b", "2:",
+            "  ldr r1, =__bss_start", "  ldr r2, =__bss_end", "  movs r3, #0", "3:", "  cmp r1, r2", "  bhs 4f", "  stmia r1!, {r3}", "  b 3b", "4:",
+            "  cpsie i", "  bl honk_start", "5:", "  wfe", "  b 5b", ".ltorg", ".text"})
     }
     if arch != "arm64" {
         return "; -os none: no _start for " + arch + " yet\n"
@@ -1254,9 +1309,9 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         // a leaf (it calls no function): its callers need no stop check
         // after calling it, and it needs no stack check (it cannot recurse)
         g.leafs.set(g.fnName(p, fd.Id), isShort(g.body))
-        // unless its frame may be larger than the 16 KB the check leaves
-        // below the bound: arrays, structs, very long bodies
-        if g.goos != "none" || (!strings.Contains(g.allocas, "alloca [") && !strings.Contains(g.allocas, "alloca {") && len(g.body) < 16000) {
+        // unless its frame may be larger than what the check leaves
+        // below the bound (16 KB, a Cortex-M 3): arrays, structs, very long bodies
+        if g.goos != "none" || (!strings.Contains(g.allocas, "alloca [") && !strings.Contains(g.allocas, "alloca {") && (len(g.body) < 2000 || (g.arch != "armv6m" && len(g.body) < 16000))) {
             return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, bigAggregates(g.body))
         }
     }
@@ -1368,12 +1423,13 @@ func isLeaf(body string, pure map[string]bool) bool {
 // stackCheck ends a function's entry block: no check (a guard area
 // catches overflows: faultIR).
 func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
-    if g.goos != "none" || !g.usesGo {
+    if g.goos != "none" || (!g.usesGo && g.arch != "armv6m") {
         // hosted: guard pages catch an overflow (faultIR)
         return "  br label %start\n"
     }
     // -os none: goroutines' stacks are heap blocks with no guard below;
     // the scheduler keeps the running one's bound + 16 KB in @honk_stack_lo
+    // (a Cortex-M: 3 KB, and main's own too: its stack ends where the heap does)
     // (compared as signed: a frame larger than the address wraps below 0)
     g.useIntrinsic("declare ptr @llvm.stacksave.p0()")
     let msg = g.strConst("stack overflow in " + fname)

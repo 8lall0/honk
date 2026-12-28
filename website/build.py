@@ -42,7 +42,7 @@ def link(href):
     if re.match(r"[a-z]+:|#", href) or href.endswith((".html", "/")):
         return href
     name = os.path.normpath(os.path.join("docs", href.replace("%20", " ")))
-    pages = {"docs/" + SPEC: "spec.html", "docs/card.md": "card.html"}
+    pages = {"docs/" + SPEC: "spec.html", "docs/card.md": "card.html", "docs/pico.md": "pico.html"}
     return pages.get(name) or f"{GITHUB}/blob/main/{name.replace(' ', '%20')}"
 
 def markdown(text, page, where):
@@ -75,7 +75,7 @@ def top(up, now):
 
 FOOT = f'<footer class="foot"><p>Honk {re.search(r"[0-9.]+", honk("version"))[0]}, MIT license. <a href="{GITHUB}">Source on GitHub</a></p></footer>'
 
-PAGES = [("", "Getting started"), ("card.html", "Honk on one page"), ("spec.html", "The language"), ("std/", "Standard library"), ("commands.html", "Commands")]
+PAGES = [("", "Getting started"), ("card.html", "Honk on one page"), ("spec.html", "The language"), ("std/", "Standard library"), ("commands.html", "Commands"), ("pico.html", "Raspberry Pi Pico")]
 MORE = [("docs/decisions.md", "Design decisions"), ("docs/implementation.md", "How it works inside"), ("docs/limits.md", "Known limits"), ("proof/README.md", "The proof")]
 
 def page(name, title, body, sections=(), extra="", now=None):
@@ -171,7 +171,7 @@ write(".nojekyll", "")
 home = read(here, "index.html").replace("<!--top-->", top("", "")).replace("<!--foot-->", FOOT)
 write("index.html", re.sub(r"<!--code\n(.*?)\n-->", lambda m: f"<pre><code>{color(m[1])}</code></pre>", home, flags=re.S))
 
-for src, name, where in [(read(here, "start.md"), "index.html", "Getting started"), (read(root, "docs/card.md"), "card.html", "One page"), (re.sub(r"\n[^\n]* · @\w+\n", "\n", read(root, "docs", SPEC), count=1), "spec.html", "Language")]:
+for src, name, where in [(read(here, "start.md"), "index.html", "Getting started"), (read(root, "docs/card.md"), "card.html", "One page"), (re.sub(r"\n[^\n]* · @\w+\n", "\n", read(root, "docs", SPEC), count=1), "spec.html", "Language"), (read(root, "docs/pico.md"), "pico.html", "Pico")]:
     h, title, sections = markdown(src, "docs/" + name, where)
     page(name, title, h, sections)
 

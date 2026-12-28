@@ -22,7 +22,7 @@ import "thread"
 import "time"
 
 // Version is this release of honk.
-let Version = "0.5.4"
+let Version = "0.6.0"
 
 func main() {
     let args = os.Args()
@@ -62,6 +62,8 @@ func main() {
         os.Exit(testCmd(rest))
     } else if cmd == "fmt" {
         os.Exit(fmtCmd(rest))
+    } else if cmd == "explain" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+        os.Exit(explainCmd(rest))
     } else if cmd == "symbols" {
         os.Exit(symbolsCmd(rest))
     } else if cmd == "lsp" {
@@ -427,6 +429,7 @@ func build(args []string) i64 {
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
     fs.String("sanitize", "", "address or thread: build with AddressSanitizer or ThreadSanitizer (Linux; for testing, not for shipping)")
+    fs.String("panic", "full", "full, or short: codes for small chips, explained by honk explain (-os none)")
     let pe = parseFlags("build", mut fs, args)
     if pe >= 0 {
         return pe
@@ -467,9 +470,18 @@ func build(args []string) i64 {
             append(mut out, ".wasm")
         }
     }
+    let short = fs.GetString("panic") == "short"
+    if fs.GetString("panic") != "full" && !short {
+        eprintln("honk build: -panic is full or short")
+        return usageError("build")
+    }
+    if short && (goos != "none" || arch == "wasm64") {
+        eprintln("honk build: -panic=short is for programs without an operating system (-os none)")
+        return usageError("build")
+    }
     // nothing changed since the last build of the same arguments: done
     let mut stamp = ""
-    if !emit {
+    if !emit && !short {
         stamp = noopStamp(args, out, ccName(fs.GetString("cc")))
         if stamp != "" && upToDate(stamp) {
             return 0
@@ -492,7 +504,8 @@ func build(args []string) i64 {
     }
     let mut code = 0
     if goos == "none" {
-        code = clangFreestanding(ir, out, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+        code = clangFreestanding(ir, out, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+            short)
     } else {
         code = clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
             fs.GetInt("units"), fs.GetString("sanitize"))
@@ -508,7 +521,7 @@ func build(args []string) i64 {
 // .text.boot, with _start, first and defines __stack_top, __bss_start and
 // __bss_end), strict alignment (no MMU: unaligned accesses fault). honk.mod's
 // link lines are libraries the board provides: searched in platDir.
-func clangFreestanding(ir string, out string, arch string, explicit string, platDir string, links []string, opt string, cpu string) i64 {
+func clangFreestanding(ir string, out string, arch string, explicit string, platDir string, links []string, opt string, cpu string, short bool) i64 {
     let mut cc = explicit
     if cc == "" {
         cc = os.Getenv("HONK_CC")
@@ -522,24 +535,75 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if arch == "wasm64" {
         return clangWasm(ir, out, cc, opt)
     }
-    if arch != "arm64" {
-        eprintln("honk build: -os none supports arm64 for now")
+    if arch != "arm64" && arch != "armv6m" {
+        eprintln("honk build: -os none supports arm64 and armv6m for now")
         return 2
     }
-    let script = path.Join(platDir, "link.ld")
+    let mut script = path.Join(platDir, "link.ld")
+    let mut boot = path.Join(platDir, "boot.S")
+    let known = platDir == "std/board/pico"
+    if known { // a board that comes with honk: its files are in the compiler
+        script = out + ".honk.ld"
+        boot = out + ".honk.S"
+        let _ = os.WriteFile(script, []u8(embed.File("std/board/pico/link.ld")))
+        let _ = os.WriteFile(boot, []u8(embed.File("std/board/pico/boot.S")))
+    }
     let _st, serr = os.Stat(script)
     if serr != error.No {
         eprintln(fmt.Sprintf("honk build: the platform has no linker script %v", script))
         return 1
     }
     let llPath = out + ".honk.ll"
-    let werr = os.WriteFile(llPath, []u8(ir))
+    let mut werr error
+    if short {
+        let codes, texts = shortPanics(ir)
+        werr = os.WriteFile(out + ".panics", []u8(texts))
+        if werr == error.No {
+            werr = os.WriteFile(llPath, []u8(codes))
+        }
+    } else {
+        werr = os.WriteFile(llPath, []u8(ir))
+    }
     if werr != error.No {
         eprintErr(werr)
         return 1
     }
-    let mut args = []string{"--target=aarch64-none-elf", "-ffreestanding", "-nostdlib", "-mstrict-align", "-fuse-ld=lld", opt, "-Wno-override-module",
-        llPath, "-o", out, "-Wl,-T," + script, "-Wl,--gc-sections"}
+    let mut elf = clone(out)
+    let mut args = []string{"--target=aarch64-none-elf", "-mstrict-align", opt}
+    let mut rtPath = ""
+    let mut extra []string
+    if arch == "armv6m" {
+        // smallest code; division and decimals are libgcc's (this core has
+        // no instructions for them), memory and atomics rt.c's
+        let lib, lerr = exec.Command("arm-none-eabi-gcc", "-mcpu=cortex-m0plus", "-mthumb", "-print-libgcc-file-name").Output()
+        if lerr != error.No {
+            eprintln("honk build: armv6m needs arm-none-eabi-gcc's libgcc (install the arm-none-eabi-gcc package)")
+            return 1
+        }
+        rtPath = out + ".honk.c"
+        let rerr = os.WriteFile(rtPath, []u8(embed.File("std/internal/arm/rt.c")))
+        if rerr != error.No {
+            eprintErr(rerr)
+            return 1
+        }
+        args = []string{"--target=thumbv6m-none-eabi", "-Oz", "-fno-builtin", "-ffunction-sections", "-fdata-sections"}
+        if cpu == "" {
+            append(mut args, "-mcpu=cortex-m0plus")
+        }
+        let libText, _ = string(lib)
+        extra = []string{rtPath, strings.TrimSpace(libText)}
+        if strings.HasSuffix(out, ".uf2") {
+            append(mut elf, ".elf")
+        }
+    }
+    append(mut args, []string{"-ffreestanding", "-nostdlib", "-fuse-ld=lld", "-Wno-override-module",
+        llPath, "-o", elf, "-Wl,-T," + script, "-Wl,--gc-sections"}...)
+    append(mut args, extra...)
+    // the board's own start code, before _start's
+    let _bst, berr = os.Stat(boot)
+    if berr == error.No {
+        append(mut args, boot)
+    }
     if len(links) > 0 {
         append(mut args, "-L" + platDir)
     }
@@ -554,9 +618,24 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     cmd.Stderr = os.Stderr()
     let err = cmd.Run()
     let _ = os.Remove(llPath)
+    if known {
+        let _ = os.Remove(script)
+        let _ = os.Remove(boot)
+    }
+    if rtPath != "" {
+        let _ = os.Remove(rtPath)
+    }
     if err != error.No {
         eprintErr(error(fmt.Sprintf("honk build: %v: %v", cc, err)))
         return 1
+    }
+    if elf != out {
+        let uerr = writeUF2(elf, out)
+        let _ = os.Remove(elf)
+        if uerr != error.No {
+            eprintErr(uerr)
+            return 1
+        }
     }
     return 0
 }
@@ -1076,6 +1155,7 @@ func run(args []string) i64 {
     fs.String("sanitize", "", "address or thread: build with AddressSanitizer or ThreadSanitizer (Linux; for testing, not for shipping)")
     fs.Duration("max-run", 10 * time.Second, "warn about goroutines running longer than this without blocking (0: off)")
     fs.String("cpuprofile", "", "write a CPU profile to this file (and folded stacks to file.folded; Linux)")
+    fs.String("panic", "full", "full, or short: a panic is a code in the program, which honk run explains (for boards)")
     let pe = parseFlags("run", mut fs, args)
     if pe >= 0 {
         return pe
@@ -1096,6 +1176,9 @@ func run(args []string) i64 {
     if goos == "wasm" {
         goos = "none"
         arch = "wasm64"
+    }
+    if platDir == "std/board/pico" && os.Getenv("HONK_EXEC") == "" {
+        return runPico(args[:len(args) - fs.NArg()], dir)
     }
     let prof, perr = profileEnv(fs.GetString("cpuprofile"), goos, fs.GetBool("notrace"))
     if perr != "" {
@@ -1120,7 +1203,7 @@ func run(args []string) i64 {
         exe = buildExe(stamp, fmt.Sprintf("honk-run-%v-%v", dirName(dir), time.Now().UnixNano()), goos)
         let mut code = 0
         if goos == "none" {
-            code = clangFreestanding(ir, exe, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+            code = clangFreestanding(ir, exe, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"), false)
         } else {
             code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
                 fs.GetInt("units"), fs.GetString("sanitize"))
@@ -1250,6 +1333,7 @@ func profileEnv(file string, goos string, notrace bool) (string, string) {
 func initCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("init")
     fs.String("name", "", "the project's name (default: the directory's name)")
+    fs.String("board", "", "a program for this board, with no operating system: pico (a Raspberry Pi Pico)")
     let pe = parseFlags("init", mut fs, args)
     if pe >= 0 {
         return pe
@@ -1270,6 +1354,11 @@ func initCmd(args []string) i64 {
         eprintln(fmt.Sprintf("honk init: %v cannot be a project name (one word, no spaces); use -name", strconv.Quote(name)))
         return 2
     }
+    let board = fs.GetString("board")
+    if board != "" && board != "pico" {
+        eprintln(fmt.Sprintf("honk init: no board %v (there is pico)", strconv.Quote(board)))
+        return 2
+    }
     let modFile = path.Join(dir, "honk.mod")
     let _, serr = os.Stat(modFile)
     if serr == error.No {
@@ -1281,7 +1370,11 @@ func initCmd(args []string) i64 {
         eprintErr(merr)
         return 1
     }
-    let werr = os.WriteFile(modFile, []u8(fmt.Sprintf("module %v\n", name)))
+    let mut text = fmt.Sprintf("module %v\n", name)
+    if board != "" {
+        append(mut text, "platform " + board + "\n")
+    }
+    let werr = os.WriteFile(modFile, []u8(text))
     if werr != error.No {
         eprintErr(werr)
         return 1
@@ -1291,7 +1384,10 @@ func initCmd(args []string) i64 {
     hkFiles(dir, mut sources)
     if len(sources) == 0 {
         let mainFile = path.Join(dir, "main.hk")
-        let src = fmt.Sprintf("module main\n\nimport \"fmt\"\n\nfunc main() {\n    fmt.Println(\"hello from %v\")\n}\n", name)
+        let mut src = fmt.Sprintf("module main\n\nimport \"fmt\"\n\nfunc main() {\n    fmt.Println(\"hello from %v\")\n}\n", name)
+        if board != "" {
+            src = embed.File("examples/pico/main.hk")
+        }
         let err = os.WriteFile(mainFile, []u8(src))
         if err != error.No {
             eprintErr(err)

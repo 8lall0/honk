@@ -1384,7 +1384,16 @@ export async function run(program, options = {}) {
         js_now: () => performance.timeOrigin + performance.now(),
         js_sleep(ms) {
             if (jspi) {
-                return new Promise(wake => setTimeout(wake, ms))
+                // never less than asked, by js_now's clock: a browser may blur
+                // it, and its sum rounds by up to 0.0005 ms
+                const end = performance.timeOrigin + performance.now() + ms + 0.001
+                return new Promise(wake => {
+                    const look = () => {
+                        const left = end - performance.timeOrigin - performance.now()
+                        left > 0 ? setTimeout(look, left) : wake()
+                    }
+                    setTimeout(look, ms)
+                })
             }
             try {
                 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)

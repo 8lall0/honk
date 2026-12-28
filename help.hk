@@ -26,6 +26,7 @@ Commands:
     get      add or change the modules a project requires
     mod      download, verify or vendor the required modules
     help     show the help of a command
+    explain  say what the panic codes of a -panic=short program mean
     mcp      a server for AI assistants (Model Context Protocol)
     version  print honk's version
 
@@ -44,12 +45,15 @@ project: the nearest honk.mod above it marks the project's root.
 Run "honk help <command>" for more about a command.
 `
 
-let helpRun = `Usage: honk run [-arch amd64|arm64] [-cpu c] [-cc clang] [-notrace] [-g] [-noopt] [-max-run d] [-cpuprofile f] [dir [args...]]
+let helpRun = `Usage: honk run [-arch amd64|arm64] [-cpu c] [-cc clang] [-notrace] [-g] [-noopt] [-max-run d] [-cpuprofile f] [-panic=short] [dir [args...]]
 
 Run builds the program whose main module is in dir (default: the current
 directory) into a temporary executable, runs it, and exits with its exit
 code. The arguments after dir go to the program: its os.Args() is
 [dir, args...]. Standard input and output are the program's.
+
+A program for a Raspberry Pi Pico ("platform pico" in honk.mod) is put on
+the Pico plugged in; what it prints is shown until honk is stopped (Linux).
 
 Flags:
 
@@ -74,6 +78,8 @@ Flags:
                 stacks (flame graphs: flamegraph.pl, speedscope). An
                 executable from honk build profiles itself when
                 HONK_CPUPROFILE names the file.
+    -panic m    for a board: short leaves panics' texts out of the program,
+                and explains the codes it prints
 
 Exit codes: 0 success; 1 a compile error, or main returned an error
 ("error: <message>" on stderr); 2 a panic (message, position and stack
@@ -94,7 +100,7 @@ Examples:
     honk run mytool in.txt out.txt pass two arguments to it
 `
 
-let helpBuild = `Usage: honk build [-os o] [-arch amd64|arm64] [-cpu c] [-o file] [-emit-llvm [-func name]] [-cc clang] [-notrace] [-g] [-noopt] [dir]
+let helpBuild = `Usage: honk build [-os o] [-arch amd64|arm64] [-cpu c] [-o file] [-emit-llvm [-func name]] [-cc clang] [-notrace] [-panic short] [-g] [-noopt] [dir]
 
 Build compiles the program whose main module is in dir (default: the current
 directory) to a native executable. It emits LLVM IR and runs clang on it; on
@@ -140,6 +146,9 @@ Flags:
                 that clang compiles in parallel and lld links with ThinLTO
                 (needs ld.lld; much faster builds, code across units a
                 little less specialized)
+    -panic p    full (the default), or short: for small chips (-os none), a
+                panic prints a code instead of its text, which goes to the
+                file FILE.panics beside the program (see honk explain)
     -notrace    no stack traces in panics: the executable carries no DWARF
                 line tables (traces read them back when a panic happens;
                 they cost nothing until then, but take space and build
@@ -225,6 +234,17 @@ debugging the backend; honk build -emit-llvm writes the IR of one program
 for the host.
 `
 
+let helpExplain = `Usage: honk explain file [code values...]
+
+Explain gives the text of the panics of a program built with -panic=short,
+from file.panics, which honk build wrote beside it:
+
+    honk explain blink.uf2 '#c79d0090 5 2'
+
+Without a code it copies its standard input (what the program printed),
+with each code replaced by its text. A code of another build is refused.
+`
+
 let helpSymbols = `Usage: honk symbols [-arch amd64|arm64] [dir]
 
 Symbols prints what the checker knows about the module in dir (default: the
@@ -280,7 +300,7 @@ lldb reads it with command script import, from a file named honk_lldb.py:
     lldb app -o "command script import honk_lldb.py"
 `
 
-let helpInit = `Usage: honk init [-name n] [dir]
+let helpInit = `Usage: honk init [-name n] [-board pico] [dir]
 
 Init starts a project in dir (default: the current directory; made if it
 does not exist): it writes honk.mod, "module <name>", which marks the
@@ -291,12 +311,15 @@ directory's name. Init does nothing if honk.mod exists.
 Flags:
 
     -name n     the project's name (one word)
+    -board b    a program for a board, with no operating system: pico, a
+                Raspberry Pi Pico (docs/pico.md)
 
 Examples:
 
     honk init                start a project in the current directory
     honk init hello          in ./hello, named hello
     honk init -name app src
+    honk init -board pico blink
 `
 
 let helpDoc = `Usage: honk doc [-all] [-u] [-src] [module] [Name[.Method]]
@@ -422,6 +445,9 @@ func helpOf(cmd string) string {
         }
         "ir" {
             return helpIR
+        }
+        "explain" {
+            return helpExplain
         }
         "symbols" {
             return helpSymbols
