@@ -198,7 +198,7 @@ a worker of pool 0), sleepers are a list the monitor scans (not a heap).
 arm64 Linux runs every test in CI under qemu-user (2026-11-04: an
 amd64 honk cross-builds an arm64 one, static, clang
 --target=aarch64-linux-gnu; error cases for one arch say `// arch: X`
-on their second line); macOS is only assembled, not run.
+on their second line); macOS runs on GitHub (test.yml, by hand).
 Since 2026-11-11 GitHub Actions is unavailable (free tier used up):
 `scripts/ci-local.sh` runs the same jobs locally (the cross ones
 build with the native honk through HONK_OS/HONK_ARCH and run under

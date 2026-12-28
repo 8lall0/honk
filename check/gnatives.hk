@@ -498,6 +498,8 @@ func dedupeDecls(text string) string {
 // return addresses on it (backtrace; Windows: RtlCaptureStackBackTrace)
 // go to std/internal/trace's Print (a read []u64 goes by address), which reads the executable's DWARF
 // line tables. A panic while printing one (honk_tracing) prints none.
+// (Allocas belong in a function's first block: Apple's clang 21 left the
+// stack misaligned for ones further down, a fault on arm64.)
 func (g Gen) traceIR() string {
     if !g.trace || g.tracePrint == "" {
         return `define private void @honk_trace() {
@@ -568,17 +570,17 @@ empty:
 
 define private void @honk_trace() {
 entry:
+  %buf = alloca [1024 x ptr], align 8
+  %slp = alloca %slice
+  %exe = alloca %slice
   %was = atomicrmw xchg ptr @honk_tracing, i32 1 seq_cst
   %busy = icmp ne i32 %was, 0
   br i1 %busy, label %done, label %go
 go:
-  %buf = alloca [1024 x ptr], align 8
 ` + capture + `  %sl0 = insertvalue %slice undef, ptr %buf, 0
   %sl1 = insertvalue %slice %sl0, i64 %n, 1
   %sl2 = insertvalue %slice %sl1, i64 %n, 2
-  %slp = alloca %slice
   store %slice %sl2, ptr %slp
-  %exe = alloca %slice
   call void @honk_read_self(ptr %exe)
   %anchor = ptrtoint ptr @main to i64
   call void ` + g.tracePrint + `(ptr %slp, i64 %anchor, ptr %exe)
@@ -597,6 +599,8 @@ done:
 ; std/internal/trace's Overflow names the function and prints the trace
 define private void @honk_overflow(i64 %pc, ptr %buf, i64 %n) noreturn {
 entry:
+  %slp = alloca %slice
+  %exe = alloca %slice
   %was = atomicrmw xchg ptr @honk_tracing, i32 1 seq_cst
   %busy = icmp ne i32 %was, 0
   br i1 %busy, label %plain, label %go
@@ -604,9 +608,7 @@ go:
   %sl0 = insertvalue %slice undef, ptr %buf, 0
   %sl1 = insertvalue %slice %sl0, i64 %n, 1
   %sl2 = insertvalue %slice %sl1, i64 %n, 2
-  %slp = alloca %slice
   store %slice %sl2, ptr %slp
-  %exe = alloca %slice
   call void @honk_read_self(ptr %exe)
   %anchor = ptrtoint ptr @main to i64
   call void ` + g.traceOverflow + `(ptr %slp, i64 %anchor, ptr %exe, i64 %pc)
@@ -647,6 +649,9 @@ declare i64 @fwrite(ptr, i64, i64, ptr)
 
 define private void @honk_prof_init() {
 entry:
+  %pr = alloca [4 x ptr], align 8
+  %sa = alloca [152 x i8], align 8
+  %it = alloca [4 x i64], align 8
   %p = call ptr @secure_getenv(ptr @.pf.env)
   %none = icmp eq ptr %p, null
   br i1 %none, label %done, label %chk
@@ -658,16 +663,13 @@ go:
   store ptr %p, ptr @honk_prof_path
   %buf = call ptr @honk_sys_calloc(i64 4194304, i64 8)
   store ptr %buf, ptr @honk_prof_buf
-  %pr = alloca [4 x ptr], align 8
   %pn = call i32 @backtrace(ptr %pr, i32 4)
   %a = call i32 @atexit(ptr @honk_prof_end)
-  %sa = alloca [152 x i8], align 8
   store [152 x i8] zeroinitializer, ptr %sa
   store ptr @honk_on_prof, ptr %sa
   %fp = getelementptr i8, ptr %sa, i64 136
   store i32 402653188, ptr %fp ; SA_SIGINFO | SA_ONSTACK | SA_RESTART
   %s = call i32 @sigaction(i32 27, ptr %sa, ptr null)
-  %it = alloca [4 x i64], align 8
   store [4 x i64] [i64 0, i64 10000, i64 0, i64 10000], ptr %it
   %t = call i32 @setitimer(i32 2, ptr %it, ptr null)
   br label %done
@@ -924,6 +926,7 @@ define private void @honk_thread_unstack(ptr %mem) {
 
 define private void @honk_on_fault(i32 %sig, ptr %info, ptr %ctx) {
 entry:
+  %buf = alloca [1024 x ptr], align 8
   %ap = getelementptr i8, ptr %info, i64 {{ADDRAT}}
   %fault = load i64, ptr %ap
 {{CTX}}  %sp = load i64, ptr %spp
@@ -939,7 +942,6 @@ other:
   %d = call ptr @signal(i32 %sig, ptr null)
   ret void
 overflow:
-  %buf = alloca [1024 x ptr], align 8
 {{CAPTURE}}  call void @honk_overflow(i64 %pc, ptr %buf, i64 %n)
   unreachable
 }
@@ -1320,7 +1322,7 @@ func (g Gen) osRuntime() string {
     let mut perm = "420"      // 0o644
     match g.goos {
         "windows" {
-            open = "_open"
+            open = "_wopen"
             read = "_read"
             write = "_write"
             close = "_close"
@@ -1364,10 +1366,41 @@ func (g Gen) osRuntime() string {
     s = strings.ReplaceAll(s, "{{append}}", appendFl)
     s = strings.ReplaceAll(s, "{{perm}}", perm)
     if windows {
+        // a file opened for appending appends for a
+        // program started with it too: _open's append is only this one's
+        s = strings.Replace(s, "ok:\n  %fd64 = sext i32 %fd to i64\n", `ok:
+  %appends = icmp eq i64 %mode, 2
+  br i1 %appends, label %again, label %opened
+again:
+  %h = call i64 @_get_osfhandle(i32 %fd)
+  %hp = inttoptr i64 %h to ptr
+  %h2 = call ptr @ReOpenFile(ptr %hp, i32 1179924, i32 7, i32 0) ; writing only at the end
+  %h2i = ptrtoint ptr %h2 to i64
+  %h2bad = icmp eq i64 %h2i, -1
+  br i1 %h2bad, label %opened, label %swap
+swap:
+  %fd2 = call i32 @_open_osfhandle(i64 %h2i, i32 32776)
+  %cl = call i32 @_close(i32 %fd)
+  br label %opened
+opened:
+  %fdr = phi i32 [ %fd, %ok ], [ %fd, %again ], [ %fd2, %swap ]
+  %fd64 = sext i32 %fdr to i64
+`, 1) + "declare i64 @_get_osfhandle(i32)\ndeclare i32 @_open_osfhandle(i64, i32)\ndeclare ptr @ReOpenFile(ptr, i32, i32, i32)\n"
         // honk_os_getenv reads the UTF-16 environment (osDirWindowsIR)
         s = strings.Replace(s, "define private { %str, i1 } @honk_os_getenv(", "define private { %str, i1 } @honk_os_getenv_ansi(", 1)
     }
-    return s + g.mkdirIR() + g.executableIR() + g.osDirIR() + g.fileOpsIR() + g.osInfoIR()
+    s += g.mkdirIR() + g.executableIR() + g.osDirIR() + g.fileOpsIR() + g.osInfoIR()
+    if windows { // file names are UTF-16 there, whatever the system's language
+        for name in []string{"name", "old", "new"} {
+            s = strings.ReplaceAll(s, "@honk_cstr(%str %" + name + ")", "@honk_wide_str(%str %" + name + ")")
+        }
+        for f in []string{"remove", "rename", "_rmdir", "_mkdir", "_chdir", "_chmod", "_getcwd"} {
+            s = strings.ReplaceAll(s, "@" + f + "(", "@_w" + strings.TrimPrefix(f, "_") + "(")
+        }
+        s = strings.Replace(s, "  %buf = alloca [4096 x i8]\n  %p = call ptr @_wgetcwd(ptr %buf, i64 4096)", "  %p = call ptr @_wgetcwd(ptr null, i64 0)", 1)
+        s = strings.Replace(s, "ok:\n  %s = call %str @honk_from_cstr(ptr %buf)\n", "ok:\n  %s = call %str @honk_narrow(ptr %p)\n  call void @free(ptr %p)\n", 1)
+    }
+    return s
 }
 
 // windowsStatIR is honk_os_stat_info on Windows, Go's mode rules: Stat

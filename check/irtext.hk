@@ -3278,10 +3278,10 @@ define private i64 @honk_sys_mono_ns() {
 
 define private void @honk_sys_sleep_ns(i64 %d) {
 entry:
+  %ts = alloca { i64, i64 }
   %some = icmp sgt i64 %d, 0
   br i1 %some, label %sleep, label %done
 sleep:
-  %ts = alloca { i64, i64 }
   %s = sdiv i64 %d, 1000000000
   %n = srem i64 %d, 1000000000
   store i64 %s, ptr %ts
@@ -6651,6 +6651,7 @@ walked:
 ; 10.5s, 1m30.002s, 2h0m0s
 define private %str @honk_dur_str(i64 %ns) {
 entry:
+  %out = alloca %str
   %r = add i64 %ns, 500000
   %ms = sdiv i64 %r, 1000000
   %small = icmp slt i64 %ms, 1000
@@ -6673,7 +6674,6 @@ secs:
   %s0 = sdiv i64 %ms, 1000
   %s = srem i64 %s0, 60
   %f = srem i64 %ms, 1000
-  %out = alloca %str
   store %str zeroinitializer, ptr %out
   %hasH = icmp sgt i64 %h, 0
   br i1 %hasH, label %hours, label %mins

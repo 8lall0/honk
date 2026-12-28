@@ -32,6 +32,10 @@ maps' hash keys are fixed numbers, not random, on a board without `random`; arm6
 
 one core; no I2C, SPI, PWM or PIO drivers; the Pico W's radio and the Pico 2 (another chip) not supported; interrupts reach the board's one irq handler only; memory natives with a size over 2 GB are refused; needs arm-none-eabi-gcc's libgcc; flash is read one bit at a time (the way every chip knows: slow code outside the 16 KB cache); no backend validation beyond the common one: libgcc, rt.c and boot.S are trusted; flash.sh and `honk run` on a Pico are for Linux; the USB identity is Raspberry Pi's for a Pico's serial port; `-panic=short` keeps the texts the program or the runtime makes itself (slice bounds, panic(msg) with a message built when running).
 
+## WeAct MiniSTM32H743 (armv6m, std/board/weact_h743)
+
+experimental, tried on one board; the Cortex-M7 runs Cortex-M0+ code at 64 of its 480 MHz: no FPU, no caches; no I2C, SPI, ADC, PWM, SD card, second flash or camera; the H750 version (128 KB of flash) untried; one goroutine at a time may use the display; about 1 restart in 6 the chip's loader does not appear on USB, and a new program needs the BOOT0 button; flash.sh and `honk run` are for Linux and need dfu-util; the USB identity is ST's for a serial port.
+
 ## math
 
 hosted Sin, Exp, Log, Pow... are libm's (about 1 ulp from Go on 3-67% of random inputs, by function); -os none uses Go's algorithms (std/math/port.hk), identical to Go's portable code.
@@ -80,9 +84,9 @@ a struct holding a vector type (simd.U8x16...) as a field makes invalid IR when 
 
 no Range requests (Accept-Ranges, 206, multipart/byteranges), no If-None-Match/ETag.
 
-## os/signal on Windows, os.Stat on macOS
+## Windows and macOS
 
-os/signal on Windows (console control events) and os.Stat on macOS (stat$INODE64 layout): compiled, never run; Windows stat (devices, pipes, symlink reparse points) and exec's spawn/kill run only under wine.
+The suite runs on real machines (GitHub, started by hand): a few cases are left out there, each saying why in its directory (unix and linux files). A panic on macOS shows its message and place, not the calls under it (the debug information is outside the executable). os/signal on Windows (console control events) and Windows stat of devices, pipes and symlinks have no test of their own.
 
 ## os
 

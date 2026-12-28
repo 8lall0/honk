@@ -1,0 +1,135 @@
+module main
+
+import "embed"
+import "os/exec"
+import "fmt"
+import "os"
+import "path"
+import "strings"
+import "thread"
+import "time"
+
+let portNames = "/dev/serial/by-id"
+
+// runBoard is honk run for a program whose board is one of those that come
+// with honk (std/board/<board>): builds it, puts it on the board plugged in
+// (its flash.sh) and shows what it prints, until the board goes or honk is
+// stopped (the program goes on). What is typed goes to the program.
+func runBoard(board string, flags []string, dir string) i64 {
+    let mut file = fmt.Sprintf("%v/honk-%v-%v", os.TempDir(), board, os.Getpid())
+    let mut name = "Honk_on_a_WeAct"
+    if board == "pico" {
+        append(mut file, ".uf2")
+        name = "Honk_on_a_Pico"
+    } else {
+        append(mut file, ".bin")
+    }
+    let mut args = clone(flags)
+    append(mut args, []string{"-o", file, dir}...)
+    let code = build(args)
+    if code != 0 {
+        return code
+    }
+    let short, serr = os.ReadFile(file + ".panics")
+    let script = file + ".sh"
+    let _ = os.WriteFile(script, []u8(boardFile(board, "flash.sh")))
+    let mut flash = exec.Command("sh", script, file)
+    flash.Stdout = os.Stderr()
+    flash.Stderr = os.Stderr()
+    let ferr = flash.Run()
+    for end in []string{"", ".panics", ".sh"} {
+        let _ = os.Remove(file + end)
+    }
+    if ferr != error.No {
+        return 1
+    }
+    let port = boardPort(name)
+    if port == "" {
+        eprintln("honk run: the program is on the board, but its serial port did not appear")
+        return 1
+    }
+    let _ = exec.Command("stty", "-F", port, "raw", "-echo").Run()
+    let from, rerr = os.Open(port)
+    let to, werr = os.OpenAppend(port)
+    if rerr != error.No || werr != error.No {
+        eprintln(fmt.Sprintf("honk run: cannot open %v (in the group of serial ports? uucp or dialout)", port))
+        return 1
+    }
+    thread.Spawn(typed(to))
+    let mut table []string
+    if serr == error.No {
+        let text, _ = string(short)
+        table = strings.Split(text, "\n")
+        explainAll(from, table)
+        return 0
+    }
+    let mut in = from
+    let mut buf = make([]u8, 256)
+    for {
+        let n, err = in.Read(mut buf)
+        if err != error.No || n == 0 {
+            return 0
+        }
+        let _, _ = os.Stdout().Write(buf[:n])
+    }
+    return 0
+}
+
+// boardPort is the serial port of the program just started ("" if none
+// comes in 5 seconds); name is in its device's name.
+func boardPort(name string) string {
+    for _ in 0..50 {
+        let names, _ = os.ReadDir(portNames)
+        for e in names {
+            if strings.Contains(e.Name(), name) {
+                time.Sleep(200 * time.Millisecond) // (udev gives it its group)
+                return path.Join(portNames, e.Name())
+            }
+        }
+        time.Sleep(100 * time.Millisecond)
+    }
+    return ""
+}
+
+// typed sends the standard input to the program.
+func typed(to own os.File) {
+    let mut out = to
+    let mut buf = make([]u8, 256)
+    for {
+        let n, err = os.Stdin().Read(mut buf)
+        if err != error.No || n == 0 {
+            return
+        }
+        let _, _ = out.Write(buf[:n])
+    }
+}
+
+// boardFile is a file of a board that comes with honk (main.hk: its first
+// program), from the compiler.
+func boardFile(board string, name string) string {
+    let pico = board == "pico"
+    match name {
+        "link.ld" {
+            if pico {
+                return embed.File("std/board/pico/link.ld")
+            }
+            return embed.File("std/board/weact_h743/link.ld")
+        }
+        "boot.S" {
+            if pico {
+                return embed.File("std/board/pico/boot.S")
+            }
+            return embed.File("std/board/weact_h743/boot.S")
+        }
+        "flash.sh" {
+            if pico {
+                return embed.File("std/board/pico/flash.sh")
+            }
+            return embed.File("std/board/weact_h743/flash.sh")
+        }
+    }
+    if pico {
+        return embed.File("examples/pico/main.hk")
+    }
+    return embed.File("examples/weact_h743/main.hk")
+}

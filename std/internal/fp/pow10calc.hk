@@ -1,0 +1,65 @@
+module fp
+
+import "math/bits"
+
+// pow10Calc is 10**p's 128-bit mantissa, rounded up, as pow10.hk has it (hi<<64
+// - lo), worked out from 5**|p|: the table is 11 KB.
+func pow10Calc(p i64) (u64, u64) {
+    let mut d [27]u32 // 5**|p|, the low 32 bits first; 5**348 has 809 bits
+    d[0] = 1
+    let mut n = 1
+    for _ in 0..max(p, -p) {
+        let mut carry = u64(0)
+        for i in 0..n {
+            carry += u64(d[i]) * 5
+            d[i] = u32(carry & 0xFFFFFFFF)
+            carry >>= 32
+        }
+        if carry > 0 {
+            d[n] = u32(carry)
+            n++
+        }
+    }
+    let size = n * 32 - i64(bits.LeadingZeros32(d[n - 1]))
+    let mut hi = u64(0)
+    let mut lo = u64(0)
+    let mut r [27]u32 // below 0, 2**k / 5**|p| by long division: what is left
+    r[(size - 1) / 32] = 1 << u32((size - 1) % 32)
+    for k in 0..128 {
+        let mut bit = u64(0)
+        if p >= 0 {
+            let at = size - 1 - k
+            if at >= 0 {
+                bit = u64(d[at / 32] >> u32(at % 32) & 1)
+            }
+        } else if doubled(mut r, d) {
+            bit = 1
+        }
+        hi = hi << 1 | lo >> 63
+        lo = lo << 1 | bit
+    }
+    if p < 0 || size > 128 { // (5**p is odd: something was cut)
+        lo = wrapAdd(lo, 1)
+        hi += b64(lo == 0)
+    }
+    return hi + b64(lo != 0), wrapSub(0, lo)
+}
+
+// doubled doubles r and takes d away if it fits, which it reports.
+func doubled(r mut [27]u32, d [27]u32) bool {
+    let mut rest [27]u32
+    let mut carry = u64(0)
+    let mut borrow = u64(0)
+    for i in 0..27 {
+        carry += u64(r[i]) << 1
+        r[i] = u32(carry & 0xFFFFFFFF)
+        carry >>= 32
+        let left = (1 << 32) + u64(r[i]) - u64(d[i]) - borrow
+        rest[i] = u32(left & 0xFFFFFFFF)
+        borrow = 1 - (left >> 32)
+    }
+    if borrow == 0 {
+        r = rest
+    }
+    return borrow == 0
+}

@@ -755,7 +755,21 @@ option to leave checks out. docs/pico.md is the guide.
 **Boards that come with honk** (2026-12-28, user's call: easy for anyone with
 a Pico): std/board/<name>, chosen by `platform <name>` (load.boardArch lists
 them), importable only by a program for that board. `honk init -board pico`
-starts a project; `honk run` puts it on the Pico and shows its output (pico.hk).
+starts a project; `honk run` puts it on the board and shows its output
+(boardrun.hk). An output ending in .bin is the flash's bytes (uf2.hk).
+
+**WeAct MiniSTM32H743** (2026-12-28, user's call: they have one): weact_h743,
+experimental, tried on the real board. The Cortex-M7 runs the Pico's armv6m
+code (no FPU, no caches, 64 MHz: the clock it starts with). USB serial on
+the chip's OTG controller (usb.hk), its interrupt through a larger vector
+table in RAM (the runtime's has 32); 1200 baud leaves a note in a backup
+register and resets, and boot.S goes on to ST's loader, for dfu-util
+(flash.sh): BOOT0 is needed the first time, and when the loader starts but
+never connects to USB (about 1 restart in 6, measured over some 150 with the
+window watchdog bringing the board back; not the display's pins, nor cured by
+waiting a second, a soft disconnect, resetting the controller, the USB voltage
+detector off, or its oscillator on beforehand; cause unknown). The display (lcd.hk) starts
+when first used. docs/weact_h743.md is the guide.
 
 **machine** (2026-12-28, user's call: under each board, not in the common
 library): in a program with a `platform` line, `import "machine"` is that
@@ -1370,7 +1384,8 @@ is Go 1.27's internal/strconv ported (uscale.go's unrounded scaling for
 shortest and fixed widths and for parsing, ftoa.go's fmtEFG/fmtB/fmtX,
 decimal.go's multiprecision decimal for long precisions and long inputs,
 atof.go's readFloat/special/atofHex/exact paths; pow10.hk = pow10tab.go
-as two [696]u64 constants). Loaded into every program (load.hk, like
+as two [696]u64 constants; on armv6m pow10calc.hk works the entries out,
+11 KB of flash less, the same numbers: examples/bare_m0). Loaded into every program (load.hk, like
 internal/trace), compiled when used: `fp.Value(f, bitSize)` is str(x)/%v
 (Gen.fpValue, `floatText` in gbuiltins/giface; the snprintf/strtod/strtof
 runtime code and the strconv.strtod/formatFloat natives are gone).

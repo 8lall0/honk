@@ -1,0 +1,49 @@
+// A program started with its two outputs appending to one file: neither
+// overwrites the other. The file's name is not ASCII.
+module main
+
+import "fmt"
+import "os"
+import "os/exec"
+import "path/filepath"
+import "strings"
+
+func child() {
+    let mut e = os.Stderr()
+    for i in 0..3 {
+        fmt.Println("out", i, os.Args()[1:])
+        let _, _ = fmt.Fprintln(mut e, "err", i)
+    }
+}
+
+func run(name string) error {
+    let exe, ?eerr = os.Executable()
+    let out, ?oerr = os.OpenAppend(name)
+    let errs, ?rerr = os.OpenAppend(name)
+    let mut cmd = exec.Command(exe, "child", "caffè")
+    cmd.Stdout = out
+    cmd.Stderr = errs
+    return cmd.Run()
+}
+
+func main() {
+    if len(os.Args()) > 1 {
+        child()
+        return
+    }
+    let name = filepath.Join(os.TempDir(), fmt.Sprintf("honk-caffè-%v.txt", os.Getpid()))
+    let _ = os.WriteFile(name, []u8("start\n"))
+    fmt.Println(run(name))
+    let text, _ = os.ReadFile(name)
+    let _, _ = os.Stdout().Write(text)
+    let st, serr = os.Stat(name)
+    fmt.Println(st.Size() == len(text), serr, os.Remove(name))
+    // and the other functions with such names
+    let start, _ = os.Getwd()
+    let dir = name + ".dir"
+    fmt.Println(os.Mkdir(dir), os.Chdir(dir))
+    let here, _ = os.Getwd()
+    fmt.Println(strings.HasSuffix(here, filepath.Base(dir)))
+    fmt.Println(os.WriteFile("è", []u8("1")), os.Rename("è", "é"), os.Chmod("é", 0o600), os.Remove("é"))
+    fmt.Println(os.Chdir(start), os.Remove(dir))
+}

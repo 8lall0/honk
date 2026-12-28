@@ -1,0 +1,489 @@
+module weact_h743
+
+import "volatile"
+
+// The board as a USB serial port (a CDC ACM device, which Linux, macOS and
+// Windows know by themselves): what the program prints goes to the
+// computer, what is typed there is read from os.Stdin. The interrupt serves
+// the computer; write and read turn it off while they touch its state.
+
+let usb u64 = 0x40080000 // USB2 OTG FS, on PA11 and PA12
+let pwr u64 = 0x58024800
+let nvic u64 = 0xE000E100
+let usbIRQ u32 = 1 << 5 // 101, the fourth word's bit 5
+
+// The state, in the heap's first bytes (a board has no global variables):
+// the ring of printed bytes not yet sent, and where the talk is.
+let ringSize u32 = 1024
+
+func usbState(field u64) u64 {
+    return heapStart() + 512 + field * 4
+}
+
+let sHead u64 = 0    // the ring's next free byte
+let sTail u64 = 1    // the ring's oldest byte
+let sBusy u64 = 2    // a packet of printed bytes is on its way
+let sOpen u64 = 3    // a terminal has the port open
+let sReady u64 = 4   // the computer has set the device up
+let sLen u64 = 5     // the answer being sent: its length,
+let sPos u64 = 6     // and what of it was sent
+let sTyped u64 = 7   // bytes typed and not yet read,
+let sTaken u64 = 8   // how many of them were read
+let sCoding u64 = 9  // the serial settings are coming
+let sReads u64 = 10  // the program reads what is typed
+let sSince u64 = 11  // when the terminal opened the port, in milliseconds
+let sBaud u64 = 12   // the serial settings (7 bytes)
+let sSetup u64 = 14  // the control request (8 bytes)
+let sAnswer u64 = 16 // the answer (128 bytes)
+let sKeys u64 = 48   // the bytes typed (64)
+let sPacket u64 = 64 // the packet being sent (64 bytes)
+
+func get(field u64) u32 {
+    return volatile.Load32(usbState(field))
+}
+
+func set(field u64, v u32) {
+    volatile.Store32(usbState(field), v)
+}
+
+func ring(i u32) u64 {
+    return heapStart() + 1024 + u64(i)
+}
+
+// restart restarts the chip into the loader ST put in it, which takes a new
+// program over USB (boot.S reads the note).
+func restart() {
+    set32(pwr, 1 << 8) // CR1, DBP: the notes that outlive a reset can be changed
+    volatile.Store32(0x58004050, 0x484F4E4B)
+    let _ = volatile.Load32(0x58004050)
+    volatile.Store32(0xE000ED0C, 0x05FA0004) // AIRCR
+    for {
+    }
+}
+
+// usbStart turns the controller on; the computer then sees the device.
+func usbStart() {
+    // the 25 MHz crystal * 48 / 5 / 5 = 48 MHz
+    set32(rcc, 1 << 16)
+    for volatile.Load32(rcc) >> 17 & 1 == 0 {
+    }
+    volatile.Store32(rcc + 0x28, volatile.Load32(rcc + 0x28) & ^u32(0x3F00003) | 5 << 20 | 2)   // PLLCKSELR
+    volatile.Store32(rcc + 0x2C, volatile.Load32(rcc + 0x2C) & ^u32(0xF00) | 2 << 10 | 1 << 23) // PLLCFGR: 4 to 8 MHz in
+    volatile.Store32(rcc + 0x40, 1 << 24 | 4 << 16 | 1 << 9 | 47)                               // PLL3DIVR
+    set32(rcc, 1 << 28)
+    for volatile.Load32(rcc) >> 29 & 1 == 0 {
+    }
+    volatile.Store32(rcc + 0x54, volatile.Load32(rcc + 0x54) & ^u32(0x300000) | 2 << 20) // D2CCIP2R
+    set32(pwr + 0x0C, 1 << 24)                                                           // CR3: the 3.3 V for USB are there
+    for volatile.Load32(pwr + 0x0C) >> 26 & 1 == 0 {
+    }
+    function(PA + 11, 10)
+    function(PA + 12, 10)
+    set32(rcc + 0xD8, 1 << 27) // AHB1ENR
+    volatile.Store32(rcc + 0x100, volatile.Load32(rcc + 0x100) & ^u32(1 << 28))
+    let _ = volatile.Load32(rcc + 0xD8)
+    set32(usb + 0x0C, 1 << 6) // GUSBCFG: the chip's own transceiver
+    for volatile.Load32(usb + 0x10) >> 31 == 0 {
+    }
+    set32(usb + 0x10, 1) // GRSTCTL: from the start
+    for volatile.Load32(usb + 0x10) & 1 != 0 {
+    }
+    volatile.Store32(usb + 0x38, 1 << 16)                    // GCCFG: transceiver on, no look at the cable's power
+    volatile.Store32(usb + 0x0C, 1 << 30 | 6 << 10 | 1 << 6) // a device
+    sleep(50000000)
+    set32(usb + 0x804, 2) // DCTL: not there yet
+    set32(usb, 0xC0)      // GOTGCTL: plugged in
+    volatile.Store32(usb + 0xE00, 0)
+    set32(usb + 0x800, 3)                         // DCFG: full speed
+    volatile.Store32(usb + 0x24, 128)             // the memory, in words: received,
+    volatile.Store32(usb + 0x28, 64 << 16 | 128)  // sent by endpoint 0,
+    volatile.Store32(usb + 0x104, 16 << 16 | 192) // 1
+    volatile.Store32(usb + 0x108, 64 << 16 | 208) // and 2
+    flush()
+    volatile.Store32(usb + 0x810, 1)                                             // DIEPMSK: sent
+    volatile.Store32(usb + 0x814, 9)                                             // DOEPMSK: received, setup
+    volatile.Store32(usb + 0x14, 0xBFFFFFFF)                                     // GINTSTS: nothing before now
+    volatile.Store32(usb + 0x18, 1 << 4 | 1 << 12 | 1 << 13 | 1 << 18 | 1 << 19) // GINTMSK
+    set32(usb + 0x08, 1)
+    volatile.Store32(nvic + 0x0C, usbIRQ)
+    volatile.Store32(usb + 0x804, volatile.Load32(usb + 0x804) & ^u32(2)) // here we are
+}
+
+func flush() {
+    volatile.Store32(usb + 0x10, 0x10 << 6 | 1 << 5)
+    for volatile.Load32(usb + 0x10) >> 5 & 1 != 0 {
+    }
+}
+
+// receive lets endpoint n take a packet.
+func receive(n u64) {
+    let at = usb + 0xB00 + n * 0x20
+    if n == 0 && volatile.Load32(at) >> 31 != 0 {
+        set32(at + 0x10, 3 << 29)
+    } else {
+        let mut size = u32(1 << 19 | 64)
+        if n == 0 {
+            size |= 3 << 29
+        }
+        volatile.Store32(at + 0x10, size)
+    }
+    set32(at, 1 << 31 | 1 << 26)
+}
+
+// transmit hands n bytes to endpoint e to send.
+func transmit(e u64, from u64, n u32) {
+    let at = usb + 0x900 + e * 0x20
+    volatile.Store32(at + 0x10, 1 << 19 | n)
+    set32(at, 1 << 31 | 1 << 26)
+    for i in 0..(n + 3) / 4 {
+        volatile.Store32(usb + 0x1000 + e * 0x1000, volatile.Load32(from + u64(i) * 4))
+    }
+}
+
+// take puts n received bytes at to (whole words are read, a whole buffer of
+// 64 bytes holds any packet).
+func take(to u64, n u32) {
+    for i in 0..(n + 3) / 4 {
+        let w = volatile.Load32(usb + 0x1000)
+        if i < 16 {
+            volatile.Store32(to + u64(i) * 4, w)
+        }
+    }
+}
+
+// answer sends data (at most most bytes) as the control request's answer.
+func answer(data []u8, most u32) {
+    let mut n = u32(len(data))
+    if n > most {
+        n = most
+    }
+    for i in 0..i64(n) {
+        volatile.Store8(usbState(sAnswer) + u64(i), data[i])
+    }
+    set(sLen, n)
+    set(sPos, 0)
+    answerNext()
+}
+
+func answerNext() {
+    let pos = get(sPos)
+    let mut n = get(sLen) - pos
+    if n > 64 {
+        n = 64
+    }
+    set(sPos, pos + n)
+    transmit(0, usbState(sAnswer) + u64(pos), n)
+}
+
+func acknowledge() {
+    set(sLen, 0)
+    transmit(0, usbState(sAnswer), 0)
+}
+
+func refuse() {
+    set32(usb + 0x900, 1 << 21)
+    set32(usb + 0xB00, 1 << 21)
+}
+
+// text answers with a string descriptor.
+func text(s string, most u32) {
+    let mut d [64]u8
+    d[0] = u8(2 + 2 * len(s))
+    d[1] = 3
+    for i in 0..len(s) {
+        d[2 + 2 * i] = s[i]
+    }
+    answer(d[:2 + 2 * len(s)], most)
+}
+
+// setup takes a control request.
+func setup() {
+    let a = volatile.Load32(usbState(sSetup))
+    let most = volatile.Load32(usbState(sSetup) + 4) >> 16
+    let kind = a & 0xFF
+    let value = a >> 16
+    set(sCoding, 0)
+    match a >> 8 & 0xFF {
+        6 {
+            if kind != 0x80 {
+                refuse()
+            } else if value >> 8 == 1 {
+                // the device: USB 2.0, communications, ST's number for
+                // a serial port
+                let d = [18]u8{18, 1, 0, 2, 2, 0, 0, 64, 0x83, 0x04, 0x40, 0x57, 0, 1, 1, 2, 0, 1}
+                answer(d[:], most)
+            } else if value >> 8 == 2 {
+                let d = [67]u8{
+                    9, 2, 67, 0, 2, 1, 0, 0x80, 50, // the configuration: two interfaces, 100 mA
+                    9, 4, 0, 0, 1, 2, 2, 0, 0,      // the port's control
+                    5, 0x24, 0, 0x20, 1,
+                    5, 0x24, 1, 0, 1,
+                    4, 0x24, 2, 2,
+                    5, 0x24, 6, 0, 1,
+                    7, 5, 0x81, 3, 8, 0, 16,
+                    9, 4, 1, 0, 2, 10, 0, 0, 0, // its data
+                    7, 5, 0x02, 2, 64, 0, 0,
+                    7, 5, 0x82, 2, 64, 0, 0,
+                }
+                answer(d[:], most)
+            } else if value == 0x300 {
+                let d = [4]u8{4, 3, 9, 4} // the strings are in English
+                answer(d[:], most)
+            } else if value == 0x301 {
+                text("Honk", most)
+            } else if value == 0x302 {
+                text("Honk on a WeAct H743", most)
+            } else {
+                refuse()
+            }
+        }
+        5 {
+            volatile.Store32(usb + 0x800, volatile.Load32(usb + 0x800) & ^u32(0x7F0) | value << 4) // DCFG
+            acknowledge()
+        }
+        9 {
+            // endpoint 1 in: notices (none ever); 2: the data, out and in
+            volatile.Store32(usb + 0x920, 8 | 3 << 18 | 1 << 22 | 1 << 28 | 1 << 15)
+            volatile.Store32(usb + 0x940, 64 | 2 << 18 | 2 << 22 | 1 << 28 | 1 << 15)
+            volatile.Store32(usb + 0xB40, 64 | 2 << 18 | 1 << 28 | 1 << 15)
+            volatile.Store32(usb + 0x81C, 0x50005) // DAINTMSK: 0 and 2, both ways
+            set(sBusy, 0)
+            set(sTyped, 0)
+            set(sTaken, 0)
+            set(sReady, value & 1)
+            receive(2)
+            acknowledge()
+        }
+        8 {
+            let d = [1]u8{u8(get(sReady))}
+            answer(d[:], most)
+        }
+        0 {
+            let d = [2]u8{0, 0}
+            answer(d[:], most)
+        }
+        0x20 {
+            set(sCoding, 1)
+        }
+        0x21 {
+            let mut d [7]u8
+            for i in 0..7 {
+                d[i] = volatile.Load8(usbState(sBaud) + u64(i))
+            }
+            answer(d[:], most)
+        }
+        0x22 {
+            set(sOpen, value & 1)
+            set(sSince, millis())
+            acknowledge()
+        }
+        else {
+            if kind & 0x80 != 0 {
+                refuse()
+            } else {
+                acknowledge()
+            }
+        }
+    }
+}
+
+// millis is the time in milliseconds, around again every 49 days.
+func millis() u32 {
+    return u32(now() / 1000000 % (1 << 32))
+}
+
+// send gives the controller the next printed bytes, if a terminal is there
+// and the last ones went. Not in its first 100 ms: until it has set its side
+// up, the computer sends back what comes, as if it were typed.
+func send() {
+    if get(sReady) == 0 || get(sOpen) == 0 || get(sBusy) != 0 || wrapSub(millis(), get(sSince)) < 100 {
+        return
+    }
+    let head = get(sHead)
+    let mut tail = get(sTail)
+    let mut n u32 = 0
+    for tail != head && n < 64 {
+        volatile.Store8(usbState(sPacket) + u64(n), volatile.Load8(ring(tail)))
+        tail = (tail + 1) % ringSize
+        n++
+    }
+    if n == 0 {
+        return
+    }
+    set(sTail, tail)
+    set(sBusy, 1)
+    transmit(2, usbState(sPacket), n)
+}
+
+// serve answers what the controller has for us.
+func serve() {
+    let status = volatile.Load32(usb + 0x14)
+    if status >> 12 & 1 != 0 { // the bus was reset: from the start
+        volatile.Store32(usb + 0x14, 1 << 12)
+        flush()
+        volatile.Store32(usb + 0x800, volatile.Load32(usb + 0x800) & ^u32(0x7F0))
+        volatile.Store32(usb + 0x81C, 0x10001)
+        set(sReady, 0)
+        set(sOpen, 0)
+        set(sBusy, 0)
+        set(sLen, 0)
+        receive(0)
+    }
+    if status >> 13 & 1 != 0 { // and its speed is known
+        volatile.Store32(usb + 0x14, 1 << 13)
+        set32(usb + 0x804, 1 << 8)
+    }
+    for volatile.Load32(usb + 0x14) >> 4 & 1 != 0 {
+        let s = volatile.Load32(usb + 0x20) // GRXSTSP: a packet
+        let n = s >> 4 & 0x7FF
+        match s >> 17 & 15 {
+            6 {
+                take(usbState(sSetup), n)
+            }
+            2 {
+                if s & 15 == 2 {
+                    take(usbState(sKeys), n)
+                    set(sTyped, n)
+                    set(sTaken, 0)
+                } else { // the serial settings (what else may come fits, and is not looked at)
+                    take(usbState(sPacket), n)
+                    if get(sCoding) != 0 {
+                        volatile.Copy(usbState(sBaud), usbState(sPacket), 7)
+                    }
+                }
+            }
+            else {
+            }
+        }
+    }
+    let ends = volatile.Load32(usb + 0x818)
+    if ends & 1 != 0 { // endpoint 0, sent
+        volatile.Store32(usb + 0x908, 0xFF)
+        if get(sBaud) == 1200 {
+            restart() // the speed that asks for it (flash.sh, Arduino's tools)
+        }
+        if get(sPos) < get(sLen) {
+            answerNext()
+        }
+    }
+    if ends >> 16 & 1 != 0 { // endpoint 0, received
+        let what = volatile.Load32(usb + 0xB08)
+        volatile.Store32(usb + 0xB08, what)
+        if what & 8 != 0 {
+            setup()
+        } else if what & 1 != 0 && get(sCoding) != 0 {
+            set(sCoding, 0)
+            acknowledge()
+        }
+        receive(0)
+    }
+    if ends & 4 != 0 {
+        volatile.Store32(usb + 0x948, 0xFF)
+        set(sBusy, 0)
+    }
+    if ends >> 18 & 1 != 0 {
+        volatile.Store32(usb + 0xB48, 0xFF)
+        if get(sReads) == 0 {
+            set(sTyped, 0) // nobody reads: dropped, or the computer would wait
+        }
+        if get(sTyped) == 0 {
+            receive(2)
+        }
+    }
+    send()
+}
+
+// tick has serve run soon, if printed bytes wait (for send's 100 ms).
+func tick() {
+    if get(sOpen) != 0 && get(sBusy) == 0 && get(sHead) != get(sTail) {
+        volatile.Store32(nvic + 0x10C, usbIRQ) // ISPR: as if USB had asked
+    }
+}
+
+func usbLock() {
+    volatile.Store32(nvic + 0x8C, usbIRQ)
+}
+
+func usbUnlock() {
+    volatile.Store32(nvic + 0x0C, usbIRQ)
+}
+
+// write sends data to the terminal (stdout and stderr alike). Without one
+// the last 1023 bytes are kept, for when it opens.
+// A line's end becomes CR LF, as terminals want it.
+func write(fd i64, data []u8) i64 {
+    usbLock()
+    for b in data {
+        if b == '\n' {
+            put('\r')
+        }
+        put(b)
+    }
+    send()
+    usbUnlock()
+    return len(data)
+}
+
+// put adds b to the ring.
+func put(b u8) {
+    let head = get(sHead)
+    let next = (head + 1) % ringSize
+    if next == get(sTail) {
+        // full: wait for the computer, at most 300 ms (it may be gone)
+        let end = now() + 300000000
+        for get(sOpen) != 0 && next == get(sTail) {
+            send()
+            serve()
+            if now() > end {
+                set(sOpen, 0)
+            }
+        }
+        if next == get(sTail) {
+            set(sTail, (next + 1) % ringSize)
+        }
+    }
+    volatile.Store8(ring(head), b)
+    set(sHead, next)
+}
+
+// read gives the bytes typed in the terminal, -1 when there are none yet.
+func read(fd i64, buf mut []u8) i64 {
+    if len(buf) == 0 {
+        return 0
+    }
+    set(sReads, 1)
+    if get(sTyped) == 0 {
+        return -1
+    }
+    usbLock()
+    let mut n = 0
+    let mut taken = get(sTaken)
+    let typed = get(sTyped)
+    for n < len(buf) && taken < typed {
+        let b = volatile.Load8(usbState(sKeys) + u64(taken))
+        if b == '\r' { // the Enter key
+            buf[n] = '\n'
+        } else {
+            buf[n] = b
+        }
+        n++
+        taken++
+    }
+    set(sTaken, taken)
+    if taken == typed {
+        set(sTyped, 0)
+        receive(2)
+    }
+    usbUnlock()
+    return n
+}
+
+// exit stops: there is nothing to go back to. What was printed still goes
+// out (a panic's text).
+func exit(code i64) {
+    usbLock()
+    for {
+        serve()
+        send()
+    }
+}

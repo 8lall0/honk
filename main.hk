@@ -541,12 +541,12 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     }
     let mut script = path.Join(platDir, "link.ld")
     let mut boot = path.Join(platDir, "boot.S")
-    let known = platDir == "std/board/pico"
+    let known = strings.HasPrefix(platDir, "std/board/")
     if known { // a board that comes with honk: its files are in the compiler
         script = out + ".honk.ld"
         boot = out + ".honk.S"
-        let _ = os.WriteFile(script, []u8(embed.File("std/board/pico/link.ld")))
-        let _ = os.WriteFile(boot, []u8(embed.File("std/board/pico/boot.S")))
+        let _ = os.WriteFile(script, []u8(boardFile(path.Base(platDir), "link.ld")))
+        let _ = os.WriteFile(boot, []u8(boardFile(path.Base(platDir), "boot.S")))
     }
     let _st, serr = os.Stat(script)
     if serr != error.No {
@@ -592,7 +592,7 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         }
         let libText, _ = string(lib)
         extra = []string{rtPath, strings.TrimSpace(libText)}
-        if strings.HasSuffix(out, ".uf2") {
+        if strings.HasSuffix(out, ".uf2") || strings.HasSuffix(out, ".bin") {
             append(mut elf, ".elf")
         }
     }
@@ -630,7 +630,12 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         return 1
     }
     if elf != out {
-        let uerr = writeUF2(elf, out)
+        let mut uerr error
+        if strings.HasSuffix(out, ".bin") {
+            uerr = writeBin(elf, out)
+        } else {
+            uerr = writeUF2(elf, out)
+        }
         let _ = os.Remove(elf)
         if uerr != error.No {
             eprintErr(uerr)
@@ -738,7 +743,13 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         append(mut linkFlags, "-Wl,--stack,67108864")
     } else {
         append(mut target, "-pthread")
-        append(mut linkFlags, "-lm")
+        if goos == "darwin" {
+            // (its libm is part of the system library; Apple's clang has no
+            // libFuzzer: gsan.hk's reference to it stays weak)
+            append(mut linkFlags, "-Wl,-U,_LLVMFuzzerRunDriver")
+        } else {
+            append(mut linkFlags, "-lm")
+        }
     }
     append(mut target, opt)
     if cpu != "" {
@@ -1177,8 +1188,8 @@ func run(args []string) i64 {
         goos = "none"
         arch = "wasm64"
     }
-    if platDir == "std/board/pico" && os.Getenv("HONK_EXEC") == "" {
-        return runPico(args[:len(args) - fs.NArg()], dir)
+    if strings.HasPrefix(platDir, "std/board/") && os.Getenv("HONK_EXEC") == "" {
+        return runBoard(path.Base(platDir), args[:len(args) - fs.NArg()], dir)
     }
     let prof, perr = profileEnv(fs.GetString("cpuprofile"), goos, fs.GetBool("notrace"))
     if perr != "" {
@@ -1333,7 +1344,7 @@ func profileEnv(file string, goos string, notrace bool) (string, string) {
 func initCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("init")
     fs.String("name", "", "the project's name (default: the directory's name)")
-    fs.String("board", "", "a program for this board, with no operating system: pico (a Raspberry Pi Pico)")
+    fs.String("board", "", "a program for this board, with no operating system: pico (a Raspberry Pi Pico) or weact_h743 (WeAct's MiniSTM32H743)")
     let pe = parseFlags("init", mut fs, args)
     if pe >= 0 {
         return pe
@@ -1355,8 +1366,8 @@ func initCmd(args []string) i64 {
         return 2
     }
     let board = fs.GetString("board")
-    if board != "" && board != "pico" {
-        eprintln(fmt.Sprintf("honk init: no board %v (there is pico)", strconv.Quote(board)))
+    if board != "" && board != "pico" && board != "weact_h743" {
+        eprintln(fmt.Sprintf("honk init: no board %v (there are pico and weact_h743)", strconv.Quote(board)))
         return 2
     }
     let modFile = path.Join(dir, "honk.mod")
@@ -1386,7 +1397,7 @@ func initCmd(args []string) i64 {
         let mainFile = path.Join(dir, "main.hk")
         let mut src = fmt.Sprintf("module main\n\nimport \"fmt\"\n\nfunc main() {\n    fmt.Println(\"hello from %v\")\n}\n", name)
         if board != "" {
-            src = embed.File("examples/pico/main.hk")
+            src = boardFile(board, "main.hk")
         }
         let err = os.WriteFile(mainFile, []u8(src))
         if err != error.No {

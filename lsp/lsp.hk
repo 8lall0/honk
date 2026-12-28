@@ -14,6 +14,7 @@ import "io"
 import "load"
 import "os"
 import "path"
+import "path/filepath"
 import "strconv"
 import "strings"
 import "syntax"
@@ -901,7 +902,7 @@ func max0(n i64) i64 {
 // absName is the path of a file the loader names (root-relative, or
 // already absolute).
 func absName(root string, name string) string {
-    if strings.HasPrefix(name, "/") {
+    if filepath.IsAbs(name) {
         return clone(name)
     }
     return path.Join(root, name)
@@ -927,12 +928,20 @@ func uriPath(uri string) string {
         append(mut out, enc[i:i + 1])
         i++
     }
+    if os.GOOS() == "windows" && len(out) > 2 && out[0] == '/' && out[2] == ':' {
+        return clone(out[1:]) // file:///C:/dir
+    }
     return out
 }
 
 // pathURI is the file: URI of an absolute path.
-func pathURI(p string) string {
+func pathURI(p0 string) string {
     let mut out = "file://"
+    let mut p = clone(p0)
+    if os.GOOS() == "windows" {
+        append(mut out, "/")
+        p = strings.ReplaceAll(p, `\`, "/")
+    }
     for i in 0..len(p) {
         let ch = p[i]
         if ch == ' ' || ch == '%' || ch == '#' || ch == '?' {

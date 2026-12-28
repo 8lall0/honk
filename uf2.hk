@@ -3,26 +3,59 @@ module main
 import "os"
 import "encoding/binary"
 
+// segment is a part of a program that goes to the chip: size bytes of the
+// ELF image from from, for the address addr.
+struct segment {
+    from i64
+    addr i64
+    size i64
+}
+
+// segments are the loaded parts of the 32-bit ELF image data, in the order
+// of their addresses.
+func segments(data []u8) []segment {
+    let le = binary.LittleEndian
+    let table = i64(le.Uint32(data[28:]))
+    let size = i64(le.Uint16(data[42:]))
+    let mut out []segment
+    for i in 0..i64(le.Uint16(data[44:])) {
+        let h = table + i * size
+        if le.Uint32(data[h:]) == 1 && le.Uint32(data[h + 16:]) > 0 { // PT_LOAD
+            append(mut out, segment{ from: i64(le.Uint32(data[h + 4:])), addr: i64(le.Uint32(data[h + 12:])), size: i64(le.Uint32(data[h + 16:])) })
+        }
+    }
+    return out
+}
+
+// writeBin writes the ELF image elf as its bytes alone, from its first
+// address on: what a chip's flash holds.
+func writeBin(elf string, out string) error {
+    let data, ?err = os.ReadFile(elf)
+    let mut file []u8
+    let mut start = 0
+    for g in segments(data) {
+        if len(file) == 0 {
+            start = g.addr
+        }
+        append(mut file, make([]u8, g.addr - start - len(file))...)
+        append(mut file, data[g.from:g.from + g.size]...)
+    }
+    return os.WriteFile(out, file)
+}
+
 // writeUF2 writes the ELF image elf as the UF2 file out, which an RP2040
 // in its USB start mode takes as a file copied to it: 512-byte blocks, each
 // with 256 bytes of the image and their address.
 func writeUF2(elf string, out string) error {
     let data, ?err = os.ReadFile(elf)
     let le = binary.LittleEndian
-    let table = i64(le.Uint32(data[28:]))
-    let size = i64(le.Uint16(data[42:]))
-    let count = i64(le.Uint16(data[44:]))
     // the loaded segments' bytes, on pages of 256
     let mut at []i64
     let mut pages [][]u8
-    for i in 0..count {
-        let h = table + i * size
-        if le.Uint32(data[h:]) != 1 { // PT_LOAD
-            continue
-        }
-        let from = i64(le.Uint32(data[h + 4:]))
-        let addr = i64(le.Uint32(data[h + 12:]))
-        for k in 0..i64(le.Uint32(data[h + 16:])) {
+    for g in segments(data) {
+        let from = g.from
+        let addr = g.addr
+        for k in 0..g.size {
             let page = (addr + k) / 256 * 256
             if len(at) == 0 || at[len(at) - 1] != page {
                 append(mut at, page) // (segments come in the order of their addresses)

@@ -1,6 +1,7 @@
 module main
 
 import "fmt"
+import "strconv"
 
 func main() {
     let mut m map[string]i64
@@ -11,6 +12,20 @@ func main() {
         fmt.Printf("hello %d %v %q\n", n, 1.5 * f64(n), "pico")
     }
     fmt.Println(m)
+    // the powers of ten a small chip works out itself (std/internal/fp/pow10calc.hk)
+    let mut wrong = 0
+    for p in -307..309 {
+        let mut sign = "+"
+        if p < 0 {
+            sign = "-"
+        }
+        let text = fmt.Sprintf("1e%s%02d", sign, max(p, -p))
+        let f, _ = strconv.ParseFloat(text)
+        if strconv.FormatFloat(f, 'e', -1) != text {
+            wrong++
+        }
+    }
+    fmt.Println("powers of ten wrong:", wrong)
     let xs = []i64{1, 2}
     fmt.Println(xs[n])
 }

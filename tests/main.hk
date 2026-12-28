@@ -6,7 +6,7 @@
 // every examples/<name>/ and compares stdout, stderr and the
 // exit code with its expected.out (an args file gives the program's
 // arguments, one per line; a stdin file its input; a unix file keeps it off
-// Windows, and says why; a check-only file makes
+// Windows, a linux file off other systems, and says why; a check-only file makes
 // it a type-check for each target instead; a test file runs honk test on
 // it, the args file giving honk test's flags, with durations shown as
 // 0.00s; a flags file holds flags for honk run, like -g; an lsp file is a
@@ -229,9 +229,9 @@ func listJobs(filter string) ([]Job, error) {
             kind = 4
         } else if exists(dir + "/check-only") {
             kind = 2
-        } else if exists(dir + "/unix") && os.GOOS() == "windows" {
+        } else if exists(dir + "/unix") && os.GOOS() == "windows" || exists(dir + "/linux") && os.GOOS() != "linux" {
             continue // (the file says why)
-        } else if name == "pico" {
+        } else if name == "pico" || name == "weact_h743" {
             continue // needs the board: checkPanics builds it
         }
         append(mut jobs, Job{ kind: kind, name: dir, dir: dir })
@@ -429,11 +429,26 @@ func runExample(dir string, honk string, update bool, san string) string {
         }
         return ""
     }
-    let want = readText(golden)
+    let want = framesHere(readText(golden))
     if got != want {
         return diff(got, want)
     }
     return ""
+}
+
+// framesHere is an expected output without the calls under a panic on
+// macOS, whose programs have none to show (docs/limits.md).
+func framesHere(want string) string {
+    if os.GOOS() != "darwin" {
+        return want
+    }
+    let mut out []string
+    for l in strings.Split(want, "\n") {
+        if !strings.HasPrefix(l, "    in ") && !strings.HasPrefix(l, "    ... ") {
+            append(mut out, l)
+        }
+    }
+    return strings.Join(out, "\n")
 }
 
 // runLSP plays dir's lsp session to honk lsp: each line of the file a
@@ -441,7 +456,10 @@ func runExample(dir string, honk string, update bool, san string) string {
 // unframed one per line with $DIR again, against expected.out.
 func runLSP(dir string, honk string, update bool) string {
     let wd, _ = os.Getwd()
-    let abs = strings.ReplaceAll(wd, `\`, `\\`) + "/" + dir // (as it is in JSON)
+    let mut abs = wd + "/" + dir
+    if os.GOOS() == "windows" { // (in a URI)
+        abs = "/" + strings.ReplaceAll(abs, `\`, "/")
+    }
     let mut in = ""
     for l in strings.Split(readText(dir + "/lsp"), "\n") {
         if strings.TrimSpace(l) == "" {
@@ -514,7 +532,7 @@ func against(dir string, got string, update bool) string {
         }
         return ""
     }
-    let want = readText(golden)
+    let want = framesHere(readText(golden))
     if got != want {
         return diff(got, want)
     }
@@ -613,7 +631,13 @@ func runFailing(path string, name string, honk string) string {
     if !strings.HasPrefix(first, "// expect: ") {
         return "the first line must be // expect: <text>"
     }
-    let want = strings.TrimPrefix(first, "// expect: ")
+    let mut want = strings.TrimPrefix(first, "// expect: ")
+    if os.GOOS() == "darwin" { // (no calls under a panic, framesHere)
+        if strings.HasPrefix(want, "in ") {
+            want = "panic: "
+        }
+        want = strings.TrimSuffix(want, " in main.down")
+    }
     let lines = strings.Split(src, "\n")
     if len(lines) > 1 && strings.HasPrefix(lines[1], "// skip: ") {
         if temp != "" {
@@ -853,13 +877,16 @@ func checkPanics(honk string) string {
     if c2 != 0 || len(uf2) < 512 || uf2[0] != 'U' {
         return "examples/pico:\n" + e2
     }
-    let _i, _e, c3 = honkRun(honk, []string{"init", "-board", "pico", name + ".d"}, "")
-    let _c, e4, c4 = honkRun(honk, []string{"check", name + ".d"}, "")
-    if c3 != 0 || c4 != 0 {
-        return "honk init -board pico:\n" + e4
+    for board in []string{"pico", "weact_h743"} {
+        let _i, _e, c3 = honkRun(honk, []string{"init", "-board", board, name + ".d"}, "")
+        let _c, e4, c4 = honkRun(honk, []string{"build", "-o", name + ".bin", name + ".d"}, "")
+        let bytes, _ = os.ReadFile(name + ".bin")
+        if c3 != 0 || c4 != 0 || len(bytes) < 512 {
+            return fmt.Sprintf("honk init -board %v:\n%v", board, e4)
+        }
+        let _ = os.RemoveAll(name + ".d")
     }
-    let _ = os.RemoveAll(name + ".d")
-    for end in []string{"", ".panics", ".txt", ".uf2"} {
+    for end in []string{"", ".panics", ".txt", ".uf2", ".bin"} {
         let _ = os.Remove(name + end)
     }
     return ""
@@ -966,6 +993,7 @@ func seedCheck(honk string) string {
     let mut args []string
     if os.GOOS() == "windows" {
         append(mut args, "--target=x86_64-w64-windows-gnu")
+        append(mut args, "-lbcrypt")
     } else {
         append(mut args, "-pthread")
         append(mut args, "-lm")
