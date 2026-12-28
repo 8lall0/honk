@@ -86,7 +86,8 @@ A canceled Context ends a client's request while it waits for the answer
 or its body, not while it connects or while a server does not read what is
 sent (Timeout and the Context's deadline end those too). A handler is not
 told that its client went away until it writes. EmbedServer copies the file
-for each request.
+for each request. httputil.ReverseProxy passes on no change of protocol
+(WebSocket) and no trailers.
 
 ## net
 
@@ -100,7 +101,7 @@ The suite runs on real machines (GitHub, started by hand): a few cases are left 
 
 ## os
 
-File.Stat is by name (a renamed open file); no Setenv, Getuid, Symlink/Readlink, Chtimes, Truncate, File.ReadAt/Sync.
+No Setenv, and no Root (Go's OpenRoot: files of one directory, whatever links are in it, safe against somebody changing it meanwhile): it needs openat on each system.
 
 ## log
 

@@ -32,3 +32,23 @@ func Text() string {
     let s, _ = string(out)
     return s
 }
+
+// IntN is a random number from 0 to n - 1, each as likely; it panics if n
+// is not positive.
+func IntN(n i64) i64 {
+    if n <= 0 {
+        panic("crypto/rand: IntN of a number that is not positive")
+    }
+    let m = u64(n)
+    // the numbers under the last whole run of n
+    let top = 0xffffffffffffffff - 0xffffffffffffffff % m
+    for {
+        let mut x = u64(0)
+        for b in Bytes(8) {
+            x = x << 8 | u64(b)
+        }
+        if x < top {
+            return i64(x % m)
+        }
+    }
+}

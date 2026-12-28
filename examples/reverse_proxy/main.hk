@@ -1,0 +1,106 @@
+// A reverse proxy in front of a server: paths, queries, bodies, the fields
+// about one connection, redirects, events as they come, an answer that stops
+// halfway, a server that is not there.
+module main
+
+import "fmt"
+import "io"
+import "net"
+import "net/http"
+import "net/http/httptest"
+import "net/http/httputil"
+import "slices"
+import "strings"
+
+func behind() http.ServeMux {
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/base/", func(w mut http.ResponseWriter, r mut http.Request) {
+        let body, _ = io.ReadAll(mut r.Body)
+        w.Header.Set("Connection", "X-Mine")
+        w.Header.Set("X-Mine", "dropped")
+        w.Header.Set("X-Kept", "yes")
+        w.WriteHeader(201)
+        let mut names = r.Header.Keys()
+        slices.Sort(mut names)
+        let text, _ = string(body)
+        let _, _ = fmt.Fprintln(mut w, r.Method, r.RequestURI, strconvQuote(text), r.ContentLength, strings.Join(names, " "))
+        let _, _ = fmt.Fprintln(mut w, r.Header.Get("X-Forwarded-For"), r.Header.Get("X-Forwarded-Proto"), r.Header.Get("X-Added"), r.Header.Get("X-Forwarded-Host") != r.Host)
+    })
+    mux.HandleFunc("/base/away", func(w mut http.ResponseWriter, r mut http.Request) {
+        http.Redirect(mut w, r, "/elsewhere", 302)
+    })
+    mux.HandleFunc("/base/events", func(w mut http.ResponseWriter, r mut http.Request) {
+        for i in 0..3 {
+            let _, _ = fmt.Fprintf(mut w, "event %d\n", i)
+            w.Flush()
+        }
+    })
+    mux.HandleFunc("/base/half", func(w mut http.ResponseWriter, r mut http.Request) {
+        let _, _ = fmt.Fprint(mut w, "the first half")
+        w.Flush()
+        w.Abort()
+    })
+    return mux
+}
+
+func strconvQuote(s string) string {
+    return fmt.Sprintf("%q", s)
+}
+
+func show(resp mut http.Response, err error) {
+    if err != error.No {
+        fmt.Println(err)
+        return
+    }
+    let body, rerr = io.ReadAll(mut resp.Body)
+    let text, _ = string(body)
+    fmt.Println(resp.StatusCode, resp.Header.Get("X-Kept") + resp.Header.Get("X-Mine") + resp.Header.Get("Location"), rerr)
+    fmt.Print(text)
+}
+
+func main() {
+    let mut back = httptest.NewServer(behind())
+    let mut front = http.NewServeMux()
+    let proxy, err = httputil.ReverseProxyWith(back.URL + "/base/?k=v", http.NewClient(), func(out mut http.Request, _ http.Request) {
+        out.Header.Set("X-Added", "here")
+    })
+    let nobody, _ = httputil.ReverseProxy("http://127.0.0.1:1")
+    let _, bad = httputil.ReverseProxy("ftp://example.com")
+    fmt.Println(err, bad)
+    front.HandleFunc("/api/", http.StripPrefix("/api", proxy))
+    front.HandleFunc("/gone", nobody)
+    let mut ts = httptest.NewServer(front)
+
+    let mut a, e1 = http.Get(ts.URL + "/api/a%2Fb/c%20d?x=1&y=%26")
+    show(mut a, e1)
+    let mut b, e2 = http.Post(ts.URL + "/api/post", "text/plain", []u8("some words"))
+    show(mut b, e2)
+    let mut req, _ = http.NewRequest("PUT", ts.URL + "/api/chunks", []u8{})
+    req.Body = http.NewBodyReader(strings.NewReader("in pieces"))
+    req.ContentLength = -1
+    req.Header.Set("X-Forwarded-For", "6.6.6.6")
+    req.Header.Set("Forwarded", "for=6.6.6.6")
+    req.Header.Set("Te", "trailers")
+    let mut c, e3 = http.NewClient().Do(req)
+    show(mut c, e3)
+    let mut once = http.NewClient()
+    once.CheckRedirect = func(_ http.Request, _ []http.Request) error { return http.ErrUseLastResponse }
+    let mut d, e4 = once.Get(ts.URL + "/api/away")
+    show(mut d, e4)
+    let mut e, e5 = http.Get(ts.URL + "/api/events")
+    show(mut e, e5)
+    let mut f, e6 = http.Get(ts.URL + "/api/half")
+    show(mut f, e6)
+    fmt.Println()
+    let mut g, e7 = http.Get(ts.URL + "/gone")
+    show(mut g, e7)
+
+    // the fields Connection names stay on this connection
+    let mut conn, _ = net.Dial("tcp", strings.TrimPrefix(ts.URL, "http://"))
+    let _, _ = io.WriteString(mut conn, "GET /api/raw HTTP/1.1\r\nHost: x\r\nConnection: close, X-Secret\r\nX-Secret: 1\r\nTE: trailers\r\nX-Other: 2\r\n\r\n")
+    let all, _ = io.ReadAll(mut conn)
+    let text, _ = string(all)
+    fmt.Println(strings.Contains(text, "X-Other"), strings.Contains(text, "X-Secret"), strings.Contains(text, " Te "))
+    ts.Close()
+    back.Close()
+}

@@ -6,6 +6,7 @@ module filepath
 
 import "errors"
 import "internal/glob"
+import "io"
 import "os"
 import "strings"
 
@@ -758,4 +759,46 @@ func EvalSymlinks(p string) (string, error) {
         }
     }
     return clean(done, w), error.No
+}
+
+// CopyDir copies the directory src and all it holds to dst, made if it is
+// not there. A file already there is an error (os.ErrExist), and what was
+// copied before stays. Symbolic links are copied as links; a device, a pipe
+// or a socket is an error.
+func CopyDir(dst string, src string) error {
+    let from, ?ferr = Abs(src)
+    let to, ?terr = Abs(dst)
+    let inside, rerr = Rel(from, to)
+    if rerr == error.No && IsLocal(inside) {
+        return error("filepath: CopyDir of a directory into itself: " + dst)
+    }
+    let ?merr = os.MkdirAll(dst)
+    return WalkDir(src, func(p string, _ os.DirEntry, err error) error {
+        let ?werr = clone(err)
+        let rel, ?lerr = Rel(src, p)
+        if rel == "." {
+            return error.No
+        }
+        let at = Join(dst, rel)
+        let info, ?ierr = os.Lstat(p)
+        if info.IsDir() {
+            let there, serr = os.Lstat(at)
+            if serr == error.No && there.IsDir() {
+                return error.No
+            }
+            return os.Mkdir(at)
+        }
+        if info.Mode() & os.ModeSymlink != 0 {
+            let target, ?nerr = os.Readlink(p)
+            return os.Symlink(target, at)
+        }
+        if !info.Mode().IsRegular() {
+            return error("filepath: CopyDir of a special file: " + p)
+        }
+        let mut r, ?oerr = os.Open(p)
+        // the owner can write: Close may need it, and so may the next copy
+        let mut w, ?cerr = os.OpenFile(at, os.O_WRONLY | os.O_CREATE | os.O_EXCL, info.Mode().Perm() | 0o200)
+        let _, ?xerr = io.Copy(mut w, mut r)
+        return w.Close()
+    })
 }

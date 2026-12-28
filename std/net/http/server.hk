@@ -255,6 +255,9 @@ func (r mut Request) FormFile(key string) (multipart.FileHeader, error) {
 
 // ---------- responses ----------
 
+// ErrAborted is the error of a Write after Abort.
+let ErrAborted = error("net/http: response aborted")
+
 // ResponseWriter builds a handler's response. Set Header fields before
 // the first Write (or WriteHeader); Write's data is buffered up to 2 KB,
 // then the header goes out and the rest streams (chunked unless the
@@ -413,6 +416,18 @@ func (w mut ResponseWriter) h2Flush() {
     }
     send(w.h2ch, h2result{ conn: w.h2conn, id: w.h2id, status: w.status, header: h, body: take(mut w.buf), head: w.method == "HEAD",
         size: w.written, part: true })
+}
+
+// Abort ends the response where it is, by closing the connection (HTTP/2
+// and HTTP/3: by resetting the stream): the client sees that it is not
+// whole. For a handler that cannot go on after its first bytes went out.
+func (w mut ResponseWriter) Abort() {
+    if w.err == error.No {
+        w.err = ErrAborted
+    }
+    w.abort = true
+    w.closeAfter = true
+    truncate(mut w.buf, 0)
 }
 
 // late fails an HTTP/2 or HTTP/3 response past its WriteTimeout: its

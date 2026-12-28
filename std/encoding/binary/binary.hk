@@ -13,6 +13,9 @@
 // a slice; i64 is i64 (8 bytes; Go refuses i64 as not fixed-size).
 module binary
 
+import "errors"
+import "io"
+
 // ByteOrder reads and writes unsigned integers in some byte order.
 interface ByteOrder {
     Uint16(b []u8) u16
@@ -239,4 +242,38 @@ func zig(x i64) u64 {
         return u64(^x) << 1 | 1
     }
     return u64(x) << 1
+}
+
+// ReadUvarint reads a varint of PutUvarint's from r. An error before its
+// first byte is r's (io.EOF at the end), after it io.ErrUnexpectedEOF.
+func ReadUvarint(r mut io.ByteReader) (u64, error) {
+    let mut x = u64(0)
+    for i in 0..MaxVarintLen64 {
+        let c, err = r.ReadByte()
+        if err != error.No {
+            if i > 0 && errors.Is(err, io.EOF) {
+                return x, io.ErrUnexpectedEOF
+            }
+            return x, err
+        }
+        if c >= 0x80 {
+            x |= u64(c & 0x7f) << u64(7 * i)
+            continue
+        }
+        if i == MaxVarintLen64 - 1 && c > 1 {
+            break
+        }
+        return x | u64(c) << u64(7 * i), error.No
+    }
+    return x, error("binary: varint overflows a 64-bit integer")
+}
+
+// ReadVarint reads a varint of PutVarint's from r, as ReadUvarint.
+func ReadVarint(r mut io.ByteReader) (i64, error) {
+    let u, err = ReadUvarint(mut r)
+    let x = i64(u >> 1)
+    if u & 1 != 0 {
+        return ^x, err
+    }
+    return x, err
 }

@@ -1,0 +1,80 @@
+// filepath.CopyDir, binary.ReadUvarint, crypto/rand.IntN, a pipe whose
+// reader says why it stopped.
+module main
+
+import "bytes"
+import "crypto/rand"
+import "encoding/binary"
+import "errors"
+import "fmt"
+import "io"
+import "os"
+import "path/filepath"
+import "thread"
+
+func stop(r own io.PipeReader) {
+    let mut p = r
+    let mut buf = make([]u8, 3)
+    let _, _ = p.Read(mut buf)
+    let _ = p.CloseWithError(error("enough"))
+}
+
+func main() {
+    let tmp, _ = os.MkdirTemp("", "copydir")
+    let src = filepath.Join(tmp, "src")
+    let dst = filepath.Join(tmp, "a", "dst")
+    let _ = os.MkdirAll(filepath.Join(src, "sub", "empty"))
+    let _ = os.WriteFile(filepath.Join(src, "one"), []u8("1"))
+    let _ = os.WriteFile(filepath.Join(src, "sub", "two"), []u8("22"))
+    fmt.Println(filepath.CopyDir(dst, src))
+    let _ = filepath.WalkDir(dst, func(p string, d os.DirEntry, _ error) error {
+        let rel, _ = filepath.Rel(dst, p)
+        fmt.Println(filepath.ToSlash(rel), d.IsDir())
+        return error.No
+    })
+    let two, _ = os.ReadFile(filepath.Join(dst, "sub", "two"))
+    fmt.Println(len(two), errors.Is(filepath.CopyDir(dst, src), os.ErrExist))
+    fmt.Println(filepath.CopyDir(filepath.Join(src, "sub", "in"), src) != error.No, filepath.CopyDir(src, src) != error.No)
+    let _, serr = os.Stat(filepath.Join(src, "sub", "in"))
+    fmt.Println(errors.Is(serr, os.ErrNotExist), filepath.CopyDir(filepath.Join(tmp, "b"), filepath.Join(tmp, "none")) != error.No)
+    let _ = os.RemoveAll(tmp)
+    let nerr = os.WriteFile(os.DevNull(), []u8("gone"))
+    fmt.Println(nerr)
+
+    let mut b []u8
+    let nums = []i64{0, 1, -1, 63, -64, 300, 9223372036854775807, -9223372036854775807 - 1}
+    for n in nums {
+        binary.AppendVarint(mut b, n)
+    }
+    let size = len(b)
+    let mut r = bytes.NewReader(b)
+    for n in nums {
+        let x, err = binary.ReadVarint(mut r)
+        if x != n || err != error.No {
+            fmt.Println("wrong", n, x, err)
+        }
+    }
+    let _, eof = binary.ReadUvarint(mut r)
+    let mut half = bytes.NewReader([]u8{0x80})
+    let _, short = binary.ReadUvarint(mut half)
+    let mut long = bytes.NewReader([]u8{255, 255, 255, 255, 255, 255, 255, 255, 255, 2})
+    let _, over = binary.ReadUvarint(mut long)
+    fmt.Println(size, eof, short, over)
+
+    let mut seen [6]i64
+    for _ in 0..6000 {
+        seen[rand.IntN(6)]++
+    }
+    let mut fair = true
+    for n in seen {
+        fair = fair && n > 800 && n < 1200
+    }
+    fmt.Println(fair, rand.IntN(1))
+
+    let pr, pw0 = io.Pipe()
+    let mut pw = pw0
+    thread.Spawn(stop(pr))
+    let n, err = pw.Write([]u8("abcdef"))
+    let _, again = pw.Write([]u8("x"))
+    fmt.Println(n, err, again)
+}

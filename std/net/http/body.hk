@@ -352,7 +352,11 @@ func (f mut framing) read(r mut reader, c mut transport, buf mut []u8) (i64, err
         f.done = true
         return 0, io.EOF
     }
-    let n, err = f.next(mut r, mut c, mut buf)
+    let n, ferr = f.next(mut r, mut c, mut buf)
+    let mut err = ferr
+    if errors.Is(err, io.EOF) && f.mode == frameChunked && !f.done {
+        err = io.ErrUnexpectedEOF // the connection ended between two chunks
+    }
     if err != error.No && !errors.Is(err, io.EOF) {
         f.err = clone(err)
         return 0, err
@@ -417,6 +421,7 @@ func (f mut framing) next(r mut reader, c mut transport, buf mut []u8) (i64, err
                 if n == 0 {
                     let mut budget = 65536
                     let ?herr = r.header(mut c, mut f.trailer, mut budget)
+                    f.done = true
                     return 0, io.EOF
                 }
                 f.left = n

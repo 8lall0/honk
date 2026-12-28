@@ -247,7 +247,8 @@ struct PipeReader {
     counts chan i64
     done   chan bool
     werr   chan error
-    err    error // the writer's close error, once seen
+    rerr   chan error // what writes are told, once the reader is closed
+    err    error      // the writer's close error, once seen
     ended  bool
     closed bool
 }
@@ -258,6 +259,8 @@ struct PipeWriter {
     counts chan i64
     done   chan bool
     werr   chan error
+    rerr   chan error
+    err    error // the reader's close error, once seen
     closed bool
 }
 
@@ -268,7 +271,9 @@ func Pipe() (PipeReader, PipeWriter) {
     let counts = make(chan i64)
     let done = make(chan bool)
     let werr = make(chan error, 1)
-    return PipeReader{ data: data, counts: counts, done: done, werr: werr }, PipeWriter{ data: data, counts: counts, done: done, werr: werr }
+    let rerr = make(chan error, 1)
+    return PipeReader{ data: data, counts: counts, done: done, werr: werr, rerr: rerr },
+    PipeWriter{ data: data, counts: counts, done: done, werr: werr, rerr: rerr }
 }
 
 func (r mut PipeReader) Read(buf mut []u8) (i64, error) {
@@ -292,8 +297,19 @@ func (r mut PipeReader) Read(buf mut []u8) (i64, error) {
 
 // Close closes the read side: writes then fail with ErrClosedPipe.
 func (r mut PipeReader) Close() error {
+    return r.CloseWithError(ErrClosedPipe)
+}
+
+// CloseWithError closes the read side: writes then fail with err
+// (ErrClosedPipe when err is error.No).
+func (r mut PipeReader) CloseWithError(err error) error {
     if !r.closed {
         r.closed = true
+        if err == error.No {
+            send(r.rerr, ErrClosedPipe)
+        } else {
+            send(r.rerr, clone(err))
+        }
         close(r.done)
     }
     return error.No
@@ -314,7 +330,11 @@ func (w mut PipeWriter) Write(data []u8) (i64, error) {
             }
         }
         if !sent {
-            return at, ErrClosedPipe
+            if w.err == error.No {
+                let e, _ = recv(w.rerr)
+                w.err = e
+            }
+            return at, clone(w.err)
         }
         let n, _ = recv(w.counts)
         at += n

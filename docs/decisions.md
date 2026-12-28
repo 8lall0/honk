@@ -3995,3 +3995,11 @@ own. Templates wait for a design of Honk's.
 - **log, slog**: refused: the file and line of the caller (Llongfile,
   Lshortfile, AddSource): a function does not know who called it.
 - **math**: refused: the Bessel functions.
+- **net/http/httputil**: `ReverseProxy(target)` is a handler, with
+  `ReverseProxyWith` for a client and a change of the request. It always says
+  who asked in X-Forwarded-For, -Host and -Proto and drops what the client
+  wrote there (Go's older Director keeps it). `ResponseWriter.Abort` ends a
+  response that cannot be finished (Go: a panic with ErrAbortHandler).
+- **filepath.CopyDir** (Go's os.CopyFS), **os.DevNull**, **crypto/rand.IntN**,
+  binary.ReadUvarint and ReadVarint, PipeReader.CloseWithError. Refused:
+  os.ErrInvalid, ErrProcessDone.

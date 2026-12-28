@@ -1,0 +1,142 @@
+// Package httputil has a reverse proxy: a server that passes what it is asked
+// on to another one.
+//
+//     let api, ?err = httputil.ReverseProxy("http://127.0.0.1:9000/base")
+//     mux.HandleFunc("/api/", http.StripPrefix("/api", api))
+//
+// The other server is told of the client in X-Forwarded-For, -Host and
+// -Proto; what the client itself wrote in those is dropped, for anybody can
+// write them. Bodies are passed on as they come, both ways.
+module httputil
+
+import "errors"
+import "io"
+import "net"
+import "net/http"
+import "net/url"
+import "strings"
+
+// ReverseProxy is a handler that passes requests on to the server at target,
+// a request for /x to target's path with /x after it. The answer when that
+// server cannot be reached is 502.
+func ReverseProxy(target string) (func(mut http.ResponseWriter, mut http.Request), error) {
+    return ReverseProxyWith(target, http.NewClient(), func(_ mut http.Request, _ http.Request) {})
+}
+
+// ReverseProxyWith is ReverseProxy with a client of one's own (its timeouts,
+// its TLS), and change called on each request before it goes out: with that
+// request and the one that came in.
+func ReverseProxyWith(target string, client own http.Client, change own func(mut http.Request, http.Request)) (func(mut http.ResponseWriter, mut http.Request), error) {
+    let base, err = url.Parse(target)
+    if err != error.No {
+        return func(_ mut http.ResponseWriter, _ mut http.Request) {}, err
+    }
+    if base.Scheme != "http" && base.Scheme != "https" || base.Host == "" {
+        return func(_ mut http.ResponseWriter, _ mut http.Request) {}, error("httputil: a target that is not http://host or https://host: " + target)
+    }
+    let mut c = client
+    // the client is the one to follow a redirect
+    c.CheckRedirect = func(_ http.Request, _ []http.Request) error { return http.ErrUseLastResponse }
+    return func(w mut http.ResponseWriter, r mut http.Request) {
+        let mut out, oerr = outgoing(base, mut r)
+        if oerr != error.No {
+            http.Error(mut w, "Bad Request", 400)
+            return
+        }
+        change(mut out, r)
+        let mut resp, derr = c.Do(out)
+        if derr != error.No {
+            http.Error(mut w, "Bad Gateway", 502)
+            return
+        }
+        passBack(mut w, mut resp)
+    }, error.No
+}
+
+// outgoing is the request to send for r.
+func outgoing(base url.URL, r mut http.Request) (http.Request, error) {
+    let mut to = clone(base)
+    let first = base.EscapedPath()
+    let mut path = r.URL.EscapedPath()
+    if !strings.HasPrefix(path, "/") {
+        path = "/" + path
+    }
+    path = strings.TrimSuffix(first, "/") + path
+    let plain, ?perr = url.PathUnescape(path)
+    to.Path = plain
+    to.RawPath = path
+    to.RawQuery = r.URL.RawQuery
+    if base.RawQuery != "" && r.URL.RawQuery != "" {
+        to.RawQuery = base.RawQuery + "&" + r.URL.RawQuery
+    } else if base.RawQuery != "" {
+        to.RawQuery = base.RawQuery
+    }
+    let mut out, ?err = http.NewRequest(r.Method, to.String(), []u8{})
+    out.Header = clone(r.Header)
+    hop(mut out.Header)
+    for name in []string{"Host", "Content-Length", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+        out.Header.Del(name)
+    }
+    let ip, _, serr = net.SplitHostPort(r.RemoteAddr)
+    if serr == error.No {
+        out.Header.Set("X-Forwarded-For", ip)
+    }
+    out.Header.Set("X-Forwarded-Host", r.Host)
+    if r.TLS.Version != 0 {
+        out.Header.Set("X-Forwarded-Proto", "https")
+    } else {
+        out.Header.Set("X-Forwarded-Proto", "http")
+    }
+    if r.ContentLength != 0 {
+        out.Body = take(mut r.Body)
+        out.ContentLength = r.ContentLength
+    }
+    out.Context = r.Context
+    return out, error.No
+}
+
+// hop removes the fields that are about one connection: those Connection
+// names, and the standard's (RFC 9110, 7.6.1).
+func hop(h mut http.Header) {
+    for line in h.Values("Connection") {
+        for name in strings.Split(line, ",") {
+            h.Del(strings.TrimSpace(name))
+        }
+    }
+    for name in []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"} {
+        h.Del(name)
+    }
+}
+
+// passBack answers w with resp.
+func passBack(w mut http.ResponseWriter, resp mut http.Response) {
+    hop(mut resp.Header)
+    for name in resp.Header.Keys() {
+        w.Header.Del(name)
+        for v in resp.Header.Values(name) {
+            w.Header.Add(name, v)
+        }
+    }
+    w.WriteHeader(resp.StatusCode)
+    // each piece goes on as it comes: events, long answers
+    let mut buf = make([]u8, 32 << 10)
+    for {
+        let n, err = resp.Body.Read(mut buf)
+        if n > 0 {
+            let _, werr = w.Write(buf[:n])
+            if werr != error.No {
+                break
+            }
+            if resp.ContentLength < 0 {
+                w.Flush()
+            }
+        }
+        if err != error.No {
+            if !errors.Is(err, io.EOF) {
+                w.Abort() // half an answer must not look like a whole one
+            }
+            break
+        }
+    }
+    let _ = resp.Body.Close()
+}
