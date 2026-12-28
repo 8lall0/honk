@@ -1753,6 +1753,15 @@ room:
   ret ptr %slot
 }
 
+; makes room for k more elements in the slice at sp, its length unchanged
+define private void @honk_slice_reserve(ptr %sp, i64 %k, i64 %size) {
+  %lp = getelementptr %slice, ptr %sp, i32 0, i32 1
+  %n = load i64, ptr %lp
+  %at = call ptr @honk_slice_extend(ptr %sp, i64 %k, i64 %size)
+  store i64 %n, ptr %lp
+  ret void
+}
+
 ; reorders the elements i to j of the slice at sp so that those from m come
 ; first, as bytes: nothing is dropped or copied twice. The shorter part goes
 ; through a buffer. true: not 0 <= i <= m <= j <= len, nothing done

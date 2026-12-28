@@ -8,7 +8,7 @@ import "strings"
 import "syntax"
 
 func isBuiltinFunc(name string) bool {
-    let names = []string{".key", ".val", ".next", ".zero", ".maplit", "symbolAddr", "typeName", "tag", "embedded", "isZero", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "rotate", "take",
+    let names = []string{".key", ".val", ".next", ".zero", ".maplit", "symbolAddr", "typeName", "tag", "embedded", "isZero", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "rotate", "reserve", "take",
         "unbox", "min", "max",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", ".format", ".decode_rune", ".same", "bool", "print", "eprint", "panic", "send", "recv", "close",
@@ -100,6 +100,9 @@ func retiredBuiltin(name string) string {
         "rotate" {
             return "use slices.Rotate (import \"slices\")"
         }
+        "reserve" {
+            return "use slices.Grow (import \"slices\")"
+        }
         else {
             return ""
         }
@@ -111,7 +114,7 @@ func retiredBuiltin(name string) string {
 // imports the modules that use format).
 func stdPrimitive(name string) bool {
     return name == "format" || name == "index" || name == "str_base" || name == "decode_rune" || name == "append_rune" || name == "wrap" ||
-        name == "rotate"
+        name == "rotate" || name == "reserve"
 }
 
 // builtinCore is the name a built-in is checked and compiled under: a
@@ -503,6 +506,14 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 c.wantSlice(call, c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1))
                 c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TInt)
                 c.barg(p, name, call, mut ci, 2, syntax.ModeRead, TInt)
+                let mut empty []i64
+                return done(mut ci, mut c.ts, empty)
+            }
+        }
+        "reserve" { // reserve(mut xs, n): room for n more, the length unchanged
+            if c.arity(p, name, call, 2, 2) {
+                c.wantSlice(call, c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1))
+                c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TInt)
                 let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }

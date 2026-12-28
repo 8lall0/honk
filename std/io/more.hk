@@ -1,0 +1,220 @@
+module io
+
+import "errors"
+
+// ReaderAt reads at a place of its input, without moving where Read goes:
+// all of buf, or an error (EOF at the end).
+interface ReaderAt {
+    ReadAt(buf mut []u8, off i64) (i64, error)
+}
+
+// WriterAt writes at a place of its output, without moving where Write goes.
+interface WriterAt {
+    WriteAt(data []u8, off i64) (i64, error)
+}
+
+// ByteReader reads one byte at a time.
+interface ByteReader {
+    mut ReadByte() (u8, error)
+}
+
+// ByteScanner is a ByteReader that can take back the last byte it gave.
+interface ByteScanner {
+    ByteReader
+    mut UnreadByte() error
+}
+
+// ByteWriter writes one byte at a time.
+interface ByteWriter {
+    mut WriteByte(c u8) error
+}
+
+// RuneReader reads one rune at a time, and gives its length in bytes.
+interface RuneReader {
+    mut ReadRune() (rune, i64, error)
+}
+
+interface WriteSeeker {
+    Writer
+    Seeker
+}
+
+interface ReadWriteSeeker {
+    Reader
+    Writer
+    Seeker
+}
+
+interface ReadWriteCloser {
+    Reader
+    Writer
+    Closer
+}
+
+interface ReadSeekCloser {
+    Reader
+    Seeker
+    Closer
+}
+
+// CopyN copies n bytes from src to dst; EOF if src ended before.
+func CopyN(dst mut Writer, src mut Reader, n i64) (i64, error) {
+    let mut buf = make([]u8, min(n, 8192))
+    let mut total = 0
+    for total < n {
+        let k, err = src.Read(mut buf[:min(n - total, len(buf))])
+        if k > 0 {
+            let w, werr = dst.Write(buf[:k])
+            total += w
+            if werr != error.No {
+                return total, werr
+            }
+            if w < k {
+                return total, ErrShortWrite
+            }
+        }
+        if total < n && err != error.No {
+            return total, err
+        }
+        if k == 0 && err == error.No {
+            return total, ErrUnexpectedEOF
+        }
+    }
+    return total, error.No
+}
+
+// Chain reads each of R to its end, one after the other (MultiReader's
+// result).
+struct Chain {
+    R  []Reader
+    at i64
+}
+
+// MultiReader is a Reader of all that readers give, one after the other.
+func MultiReader(readers own ...Reader) Chain {
+    return Chain{ R: readers }
+}
+
+func (c mut Chain) Read(buf mut []u8) (i64, error) {
+    for c.at < len(c.R) {
+        let n, err = c.R[c.at].Read(mut buf)
+        if n > 0 || len(buf) == 0 {
+            if errors.Is(err, EOF) {
+                return n, error.No // the next Read finds the end again
+            }
+            return n, err
+        }
+        if err != error.No && !errors.Is(err, EOF) {
+            return 0, err
+        }
+        c.at++
+    }
+    return 0, EOF
+}
+
+// KeptOpen is a Reader whose Close does nothing (NopCloser's result).
+struct KeptOpen {
+    R Reader
+}
+
+// NopCloser makes a ReadCloser of r, whose Close does nothing.
+func NopCloser(r own Reader) KeptOpen {
+    return KeptOpen{ R: r }
+}
+
+func (k mut KeptOpen) Read(buf mut []u8) (i64, error) {
+    return k.R.Read(mut buf)
+}
+
+func (k mut KeptOpen) Close() error {
+    return error.No
+}
+
+// SectionReader reads a part of a ReaderAt as if it were all there is: a
+// Reader, Seeker and ReaderAt of its own.
+struct SectionReader {
+    r    ReaderAt
+    base i64
+    pos  i64 // from base
+    size i64
+}
+
+// NewSectionReader is a reader of the n bytes of r from offset off on.
+func NewSectionReader(r own ReaderAt, off i64, n i64) SectionReader {
+    if off < 0 || n < 0 {
+        panic("io.NewSectionReader: negative offset or length")
+    }
+    return SectionReader{ r: r, base: off, size: n }
+}
+
+// Size is the length of the section.
+func (s SectionReader) Size() i64 {
+    return s.size
+}
+
+func (s mut SectionReader) Read(buf mut []u8) (i64, error) {
+    if s.pos >= s.size {
+        return 0, EOF
+    }
+    let n, err = s.ReadAt(mut buf, s.pos)
+    s.pos += n
+    if n > 0 && errors.Is(err, EOF) {
+        return n, error.No
+    }
+    return n, err
+}
+
+// ReadAt reads at offset off of the section, never past its end.
+func (s SectionReader) ReadAt(buf mut []u8, off i64) (i64, error) {
+    if off < 0 {
+        return 0, error("io.SectionReader.ReadAt: negative offset")
+    }
+    if off >= s.size {
+        return 0, EOF
+    }
+    let left = s.size - off
+    if len(buf) <= left {
+        return s.r.ReadAt(mut buf, s.base + off)
+    }
+    let n, err = s.r.ReadAt(mut buf[:left], s.base + off)
+    if err == error.No {
+        return n, EOF
+    }
+    return n, err
+}
+
+// Seek moves the next Read, from whence of the section.
+func (s mut SectionReader) Seek(offset i64, whence i64) (i64, error) {
+    let mut at = offset
+    if whence == SeekCurrent {
+        at += s.pos
+    } else if whence == SeekEnd {
+        at += s.size
+    } else if whence != SeekStart {
+        return 0, error("io.SectionReader.Seek: invalid whence")
+    }
+    if at < 0 {
+        return 0, error("io.SectionReader.Seek: negative position")
+    }
+    s.pos = at
+    return at, error.No
+}
+
+// OffsetWriter writes to a WriterAt from a place on, one Write after the
+// other.
+struct OffsetWriter {
+    w    WriterAt
+    base i64
+    pos  i64 // from base
+}
+
+// NewOffsetWriter is a writer to w from offset off on.
+func NewOffsetWriter(w own WriterAt, off i64) OffsetWriter {
+    return OffsetWriter{ w: w, base: off }
+}
+
+func (o mut OffsetWriter) Write(data []u8) (i64, error) {
+    let n, err = o.w.WriteAt(data, o.base + o.pos)
+    o.pos += n
+    return n, err
+}

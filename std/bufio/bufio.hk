@@ -2,14 +2,21 @@
 // like Go's bufio.
 module bufio
 
+import "bytes"
 import "errors"
 import "io"
+import "slices"
 import "strings"
 import "unicode/utf8"
 
 // split modes for Scanner.Split
 let ScanLines = 0
 let ScanWords = 1
+let ScanRunes = 2
+let ScanBytes = 3
+
+// ErrTooLong: a line was longer than the Scanner's Limit.
+let ErrTooLong = error("bufio.Scanner: token too long")
 
 // ErrBufferFull: Peek asked for more than the buffer holds.
 let ErrBufferFull = error("bufio: buffer full")
@@ -29,7 +36,10 @@ struct Scanner {
     end   i64
     eof   bool
     mode  i64
+    limit i64 // the longest line, 0: any
+    seen  i64 // buf[start:seen] has no line end
     token string
+    bytes []u8
     words []string
     next  i64
     err   error
@@ -39,21 +49,60 @@ func NewScanner(r own io.Reader) Scanner {
     return Scanner{ r: r, buf: make([]u8, 4096) }
 }
 
-// Split sets how Scan cuts the input: ScanLines (the default) or ScanWords.
+// Split sets how Scan cuts the input: ScanLines (the default), ScanWords,
+// ScanRunes or ScanBytes (whose bytes are Bytes', not Text's). For another
+// separator there is Reader.ReadString.
 func (s mut Scanner) Split(mode i64) {
     s.mode = mode
 }
 
-// Scan advances to the next line (without its "\n" or "\r\n") or word. It
-// returns false at the end of the input or on an error; see Err.
+// Limit sets the longest line Scan takes, in bytes: at a longer one it stops
+// with ErrTooLong. Without it a line can be as long as memory allows, so set
+// it when the input comes from someone else.
+func (s mut Scanner) Limit(n i64) {
+    s.limit = n
+}
+
+// Scan advances to the next line (without its "\n" or "\r\n"), word, rune
+// or byte. It returns false at the end of the input or on an error; see Err.
 func (s mut Scanner) Scan() bool {
     if s.mode == ScanWords {
         return s.scanWord()
     }
-    return s.scanLine()
+    if s.mode == ScanLines {
+        return s.scanLine()
+    }
+    for !s.eof && s.end - s.start < utf8.UTFMax && (s.mode == ScanBytes || !utf8.FullRune(s.buf[s.start:s.end])) {
+        if s.mode == ScanBytes && s.start < s.end {
+            break
+        }
+        s.fill()
+    }
+    if s.err != error.No || s.start == s.end {
+        return false
+    }
+    let mut n = 1
+    s.token = ""
+    if s.mode == ScanRunes {
+        let r, size = utf8.DecodeRune(s.buf[s.start:s.end])
+        append_rune(mut s.token, r)
+        n = size
+    } else {
+        s.bytes = clone(s.buf[s.start:s.start + 1])
+    }
+    s.start += n
+    return true
 }
 
-// Text returns the line or word found by the last Scan.
+// Bytes is a copy of what the last Scan found.
+func (s Scanner) Bytes() []u8 {
+    if s.mode == ScanBytes {
+        return clone(s.bytes)
+    }
+    return []u8(s.token)
+}
+
+// Text returns the line, word or rune found by the last Scan.
 func (s Scanner) Text() string {
     return s.token
 }
@@ -68,13 +117,19 @@ func (s mut Scanner) scanLine() bool {
         return false
     }
     for {
-        for let mut i = s.start; i < s.end; i++ {
-            if s.buf[i] == '\n' {
-                s.token = s.text(s.start, i)
-                s.start = i + 1
-                return s.err == error.No
-            }
+        let found = bytes.IndexByte(s.buf[max(s.start, s.seen):s.end], '\n')
+        let end = max(s.start, s.seen) + found
+        if s.limit > 0 && (found < 0 && s.end - s.start > s.limit + 1 || found >= 0 && end - s.start > s.limit) {
+            s.err = ErrTooLong
+            return false
         }
+        if found >= 0 {
+            s.token = s.text(s.start, end)
+            s.start = end + 1
+            s.seen = s.start
+            return s.err == error.No
+        }
+        s.seen = s.end
         if s.eof {
             if s.start < s.end {
                 s.token = s.text(s.start, s.end)
@@ -124,6 +179,7 @@ func (s mut Scanner) fill() {
         for i in 0..n {
             s.buf[i] = s.buf[s.start + i]
         }
+        s.seen = max(s.seen - s.start, 0)
         s.start = 0
         s.end = n
     }
@@ -254,6 +310,20 @@ func (b mut Reader) ReadByte() (u8, error) {
     return c, error.No
 }
 
+// Size is the length of the buffer.
+func (b Reader) Size() i64 {
+    return len(b.buf)
+}
+
+// Reset drops the reader and what is buffered of it, and reads r from now
+// on, with the same buffer.
+func (b mut Reader) Reset(r own io.Reader) {
+    b.r = r
+    b.start = 0
+    b.end = 0
+    b.err = error.No
+}
+
 // UnreadByte gives back the last byte read (only right after a read).
 func (b mut Reader) UnreadByte() error {
     if b.start == 0 {
@@ -350,12 +420,43 @@ func (b mut Reader) Discard(n i64) (i64, error) {
 // os.File is closed); call Flush to see errors. After os.Exit nothing is
 // flushed, as in Go.
 struct Writer {
-    w   io.Writer
-    buf []u8
+    w    io.Writer
+    buf  []u8
+    size i64
+    err  error // a write failed: so do all the next ones
 }
 
+// NewWriter buffers writes to w in 4096 bytes.
 func NewWriter(w own io.Writer) Writer {
-    return Writer{ w: w }
+    return NewWriterSize(w, 4096)
+}
+
+// NewWriterSize buffers writes to w in size bytes (4096 if size <= 0).
+func NewWriterSize(w own io.Writer, size i64) Writer {
+    let mut n = size
+    if n <= 0 {
+        n = 4096
+    }
+    let mut b = Writer{ w: w, size: n }
+    slices.Grow(mut b.buf, n)
+    return b
+}
+
+// Size is the length of the buffer.
+func (w Writer) Size() i64 {
+    return w.size
+}
+
+// Available is how many bytes the buffer has room for.
+func (w Writer) Available() i64 {
+    return w.size - len(w.buf)
+}
+
+// Reset drops what is buffered and the writer, and writes to w2 from now on.
+func (w mut Writer) Reset(w2 own io.Writer) {
+    w.w = w2
+    truncate(mut w.buf, 0)
+    w.err = error.No
 }
 
 func (w mut Writer) drop() {
@@ -363,11 +464,34 @@ func (w mut Writer) drop() {
 }
 
 func (w mut Writer) Write(data []u8) (i64, error) {
+    if len(w.buf) + len(data) > w.size {
+        let ?err = w.Flush()
+        if len(data) >= w.size { // straight there
+            let n, werr = w.w.Write(data)
+            w.wrote(n, len(data), werr)
+            return n, clone(w.err)
+        }
+    }
     append(mut w.buf, data...)
-    if len(w.buf) >= 4096 {
+    return len(data), clone(w.err)
+}
+
+// wrote keeps the error of a write of want bytes that wrote n.
+func (w mut Writer) wrote(n i64, want i64, err own error) {
+    if err != error.No {
+        w.err = err
+    } else if n < want {
+        w.err = io.ErrShortWrite
+    }
+}
+
+// WriteByte writes c.
+func (w mut Writer) WriteByte(c u8) error {
+    if len(w.buf) >= w.size {
         let ?err = w.Flush()
     }
-    return len(data), error.No
+    append(mut w.buf, c)
+    return clone(w.err)
 }
 
 func (w mut Writer) WriteString(s string) (i64, error) {
@@ -385,12 +509,13 @@ func (w Writer) Buffered() i64 {
     return len(w.buf)
 }
 
-// Flush writes the buffered data to the underlying writer.
+// Flush writes the buffered data to the underlying writer. After a write
+// that failed, everything the Writer does gives its error.
 func (w mut Writer) Flush() error {
-    if len(w.buf) == 0 {
-        return error.No
+    if len(w.buf) > 0 && w.err == error.No {
+        let n, err = w.w.Write(w.buf)
+        w.wrote(n, len(w.buf), err)
     }
-    let data = take(mut w.buf)
-    let _, ?err = w.w.Write(data)
-    return error.No
+    truncate(mut w.buf, 0)
+    return clone(w.err)
 }

@@ -1,0 +1,123 @@
+// io and bufio beyond Read and Write: parts of an input, inputs one after
+// the other, words, letters and bytes, limits, writers that fail.
+module main
+
+import "bufio"
+import "bytes"
+import "errors"
+import "fmt"
+import "io"
+import "strings"
+
+// Slow gives its text n bytes at a time
+struct Slow {
+    s strings.Reader
+    n i64
+}
+
+func (s mut Slow) Read(buf mut []u8) (i64, error) {
+    return s.s.Read(mut buf[:min(s.n, len(buf))])
+}
+
+func slow(text string, n i64) Slow {
+    return Slow{ s: strings.NewReader(text), n: n }
+}
+
+// Short is a writer with room for n bytes; it counts the writes
+struct Short {
+    n      i64
+    writes i64
+}
+
+func (s mut Short) Write(data []u8) (i64, error) {
+    s.writes++
+    if len(data) > s.n {
+        let n = s.n
+        s.n = 0
+        return n, error("full")
+    }
+    s.n -= len(data)
+    return len(data), error.No
+}
+
+func text(b []u8) string {
+    let s, _ = string(b)
+    return s
+}
+
+func main() {
+    let mut chain = io.MultiReader(slow("one ", 3), strings.NewReader(""), slow("two ", 1), strings.NewReader("three"))
+    let all, err = io.ReadAll(mut chain)
+    fmt.Println(text(all), err)
+
+    let mut part = io.NewSectionReader(strings.NewReader("0123456789"), 2, 5)
+    let got, e1 = io.ReadAll(mut part)
+    let at, e2 = part.Seek(-3, io.SeekEnd)
+    let mut buf = make([]u8, 4)
+    let n, e3 = part.Read(mut buf)
+    fmt.Println(text(got), e1, at, e2, text(buf[:n]), e3, part.Size())
+    let n4, e4 = part.ReadAt(mut buf, 1)
+    let n5, e5 = part.ReadAt(mut buf, 3)
+    let n6, e6 = part.ReadAt(mut buf, 5)
+    fmt.Println(n4, e4, n5, e5, n6, e6)
+
+    for want in []i64{0, 5, 11, 12} {
+        let mut out bytes.Buffer
+        let mut from = slow("hello world", 4)
+        let k, ce = io.CopyN(mut out, mut from, want)
+        fmt.Println(k, out.String(), ce)
+    }
+
+    for mode in []i64{bufio.ScanLines, bufio.ScanWords, bufio.ScanRunes, bufio.ScanBytes} {
+        for step in []i64{1, 100} {
+            let mut sc = bufio.NewScanner(slow("è una\r\n\nprova 日本\n fine", step))
+            sc.Split(mode)
+            let mut found = 0
+            for sc.Scan() {
+                found++
+                if mode == bufio.ScanBytes {
+                    fmt.Print(sc.Bytes()[0], " ")
+                } else {
+                    fmt.Printf("%q ", sc.Text())
+                }
+            }
+            fmt.Println(found, sc.Err())
+        }
+    }
+
+    // a limit: 5 letters are fine, 6 are not, whatever comes at once
+    for line in []string{"12345\nab\n", "ab\n123456\nz\n", "ab\n1234567890", "12345"} {
+        for step in []i64{1, 3, 100} {
+            let mut sc = bufio.NewScanner(slow(line, step))
+            sc.Limit(5)
+            for sc.Scan() {
+                fmt.Print(sc.Text(), " ")
+            }
+            fmt.Print(errors.Is(sc.Err(), bufio.ErrTooLong), "; ")
+        }
+        fmt.Println()
+    }
+
+    // a line of a megabyte, in small pieces
+    let mut sc = bufio.NewScanner(slow(strings.Repeat("x", 1000000) + "\nend", 100))
+    for sc.Scan() {
+        fmt.Println(len(sc.Text()))
+    }
+
+    // writers: what does not fit goes straight on, a failure stays
+    let mut w = bufio.NewWriterSize(Short{ n: 25 }, 10)
+    fmt.Println(w.Size(), w.Available())
+    for piece in []string{"12345", "67890", "a", "0123456789abc", "z"} {
+        let k, we = w.WriteString(piece)
+        fmt.Println(k, we, w.Buffered())
+    }
+    fmt.Println(w.Flush(), w.WriteByte('y'), w.Flush())
+    let mut full = bufio.NewWriterSize(Short{ n: 3 }, 4)
+    let _, _ = full.WriteString("abcd")
+    fmt.Println(full.Flush(), full.WriteByte('e'), full.Flush())
+    let mut br = bufio.NewReader(strings.NewReader("first"))
+    let c, _ = br.ReadByte()
+    br.Reset(strings.NewReader("second"))
+    let rest, re = br.ReadString('\n')
+    fmt.Println(str(rune(c)), rest, re, br.Size())
+}

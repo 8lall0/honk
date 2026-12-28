@@ -3842,7 +3842,7 @@ own. Templates wait for a design of Honk's.
 - **slices** change the list they are given (`slices.Insert(mut xs, i, v)`,
   Delete, DeleteFunc, Replace, Compact, Rotate), where Go returns one to
   assign; `Sorted` takes the list, not an iterator. Refused: Clone
-  (`clone(xs)`), Clip and Grow (`make([]T, 0, n)`), All/Values/Backward
+  (`clone(xs)`), Clip, All/Values/Backward
   (`for i, x in xs`, `for i in 0..n`).
 - **maps**: Merge (Go's Copy), Equal, EqualFunc, DeleteFunc, Values. Refused:
   Clone (`clone(m)`), Keys (`m.keys()`), Collect/Insert/All.
