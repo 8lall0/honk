@@ -1,0 +1,91 @@
+// os.Root and symbolic links: those that stay in the directory are followed, no
+// other; what is removed with a link in it leaves what the link leads to.
+module main
+
+import "errors"
+import "fmt"
+import "os"
+import "strings"
+import "time"
+
+func say(what string, err error) {
+    if errors.Is(err, os.ErrEscapes) {
+        fmt.Println(what + ": leads out")
+    } else if errors.Is(err, os.ErrNotExist) {
+        fmt.Println(what + ": not there")
+    } else if errors.Is(err, os.ErrExist) {
+        fmt.Println(what + ": there already")
+    } else if err != error.No {
+        fmt.Println(what + ": failed")
+    } else {
+        fmt.Println(what + ": ok")
+    }
+}
+
+func read(r os.Root, name string) {
+    let data, err = r.ReadFile(name)
+    if err != error.No {
+        say("read " + strings.ReplaceAll(name, "\u{0}", "(zero)"), err)
+        return
+    }
+    let text, _ = string(data)
+    fmt.Println("read " + name + ":", text)
+}
+
+func links(top string) error {
+    let ?e01 = os.Mkdir(top + "/in")
+    let ?e02 = os.WriteFile(top + "/secret", []u8("secret"))
+    let r, ?err = os.OpenRoot(top + "/in")
+    let ?e1 = os.WriteFile(top + "/in/real", []u8("real"))
+    let ?e2 = r.MkdirAll("deep/er")
+    let ?e3 = r.WriteFile("deep/er/x", []u8("x"))
+    let ?e4 = os.Mkdir(top + "/outside")
+    let ?e5 = os.WriteFile(top + "/outside/keep", []u8("keep"))
+    let targets = []string{"real", "real", "in", "deep/er", "down", "../secret", "up", top + "/in/real", "absolute", "../outside", "out", "loop", "loop", "../in/real", "round", "nowhere", "dangling", "../../real", "deep/er/back", "../../../secret", "deep/er/far"}
+    let mut i = 1
+    for i < len(targets) {
+        let ?lerr = r.Symlink(targets[i], targets[i + 1])
+        i += 2
+    }
+    for name in []string{"in", "down/x", "down/../er/x", "down/back", "up", "absolute", "out/keep", "loop", "round", "dangling", "deep/er/far"} {
+        read(r, name)
+    }
+    say("write through a link", r.WriteFile("in", []u8("changed")))
+    read(r, "real")
+    say("write out through a link", r.WriteFile("up", []u8("changed")))
+    say("make what a link names", r.WriteFile("dangling", []u8("made")))
+    read(r, "nowhere")
+    let text, ?terr = r.Readlink("up")
+    let li, ?lierr = r.Lstat("up")
+    fmt.Println(text, li.Mode() & os.ModeSymlink != 0)
+    let _, serr = r.Stat("up")
+    say("stat up", serr)
+    say("chtimes out through a link", r.Chtimes("up", time.Unix(1, 0), time.Unix(1, 0)))
+    say("chmod out through a link", r.Chmod("up", os.FileMode(0)))
+    say("removeall a link's inside", r.RemoveAll("out/keep"))
+    say("removeall a link", r.RemoveAll("out"))
+    say("remove a link", r.Remove("in"))
+    let ?s1 = r.Symlink("../../outside", "deep/toOutside")
+    say("removeall with links in it", r.RemoveAll("deep"))
+    // the same by os.RemoveAll
+    let ?m = r.MkdirAll("tree/a/b")
+    let ?s2 = r.Symlink("../../outside", "tree/a/toOutside")
+    say("os.RemoveAll", os.RemoveAll(top + "/in/tree/"))
+    let _, there = r.Lstat("tree")
+    say("tree", there)
+    let kept, ?kerr = os.ReadFile(top + "/outside/keep")
+    let secret, ?s3 = os.ReadFile(top + "/secret")
+    fmt.Println(len(kept), len(secret))
+    return error.No
+}
+
+func main() error {
+    let top, ?err = os.MkdirTemp("", "honk-root")
+    let failed = links(top)
+    say("os.RemoveAll of .", os.RemoveAll(top + "/."))
+    say("os.RemoveAll", os.RemoveAll(top))
+    say("os.RemoveAll again", os.RemoveAll(top))
+    let _, gone = os.Stat(top)
+    say("top", gone)
+    return failed
+}

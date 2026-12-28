@@ -18,8 +18,8 @@ const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/var/tmp", "honk-bro
 // tell of the system's certificates, net_deadline has a deadline of 1 ns
 // (a page's clock moves by 0.1 to 1 ms), http_basic asks a port of
 // this computer where nobody listens (the browser does not say "refused"),
-// the last four start programs
-const others = ["native_os", "https_local", "tls_local", "net_deadline", "http_basic", "aead_port", "cpuprofile", "native_exec", "signals"]
+// the next four start programs, root_links makes symbolic links
+const others = ["native_os", "https_local", "tls_local", "net_deadline", "http_basic", "aead_port", "cpuprofile", "native_exec", "signals", "root_links"]
 const names = fs.readFileSync(path.join(root, "scripts/wasm-ok.txt"), "utf8").split("\n").filter(l => l && !l.startsWith("#") && !others.includes(l))
 
 const build = name => new Promise((ok, bad) => execFile(honk, ["build", "-os", "wasm", "-o", path.join(dir, name, "app.wasm"), "."],

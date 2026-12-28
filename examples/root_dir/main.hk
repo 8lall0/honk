@@ -90,66 +90,13 @@ func files(top string) error {
     return error.No
 }
 
-// links: made by hand, for Windows lets only some users make them
-func links(top string) error {
-    let r, ?err = os.OpenRoot(top + "/in")
-    let ?e1 = os.WriteFile(top + "/in/real", []u8("real"))
-    let ?e2 = r.MkdirAll("deep/er")
-    let ?e3 = r.WriteFile("deep/er/x", []u8("x"))
-    let ?e4 = os.Mkdir(top + "/outside")
-    let ?e5 = os.WriteFile(top + "/outside/keep", []u8("keep"))
-    let targets = []string{"real", "real", "in", "deep/er", "down", "../secret", "up", top + "/in/real", "absolute", "../outside", "out", "loop", "loop", "../in/real", "round", "nowhere", "dangling", "../../real", "deep/er/back", "../../../secret", "deep/er/far"}
-    let mut i = 1
-    for i < len(targets) {
-        let ?lerr = r.Symlink(targets[i], targets[i + 1])
-        i += 2
-    }
-    for name in []string{"in", "down/x", "down/../er/x", "down/back", "up", "absolute", "out/keep", "loop", "round", "dangling", "deep/er/far"} {
-        read(r, name)
-    }
-    say("write through a link", r.WriteFile("in", []u8("changed")))
-    read(r, "real")
-    say("write out through a link", r.WriteFile("up", []u8("changed")))
-    say("make what a link names", r.WriteFile("dangling", []u8("made")))
-    read(r, "nowhere")
-    let text, ?terr = r.Readlink("up")
-    let li, ?lierr = r.Lstat("up")
-    fmt.Println(text, li.Mode() & os.ModeSymlink != 0)
-    let _, serr = r.Stat("up")
-    say("stat up", serr)
-    say("chtimes out through a link", r.Chtimes("up", time.Unix(1, 0), time.Unix(1, 0)))
-    say("chmod out through a link", r.Chmod("up", os.FileMode(0)))
-    say("removeall a link's inside", r.RemoveAll("out/keep"))
-    say("removeall a link", r.RemoveAll("out"))
-    say("remove a link", r.Remove("in"))
-    let ?s1 = r.Symlink("../../outside", "deep/toOutside")
-    say("removeall with links in it", r.RemoveAll("deep"))
-    // the same by os.RemoveAll
-    let ?m = r.MkdirAll("tree/a/b")
-    let ?s2 = r.Symlink("../../outside", "tree/a/toOutside")
-    say("os.RemoveAll", os.RemoveAll(top + "/in/tree/"))
-    let _, there = r.Lstat("tree")
-    say("tree", there)
-    let kept, ?kerr = os.ReadFile(top + "/outside/keep")
-    let secret, ?s3 = os.ReadFile(top + "/secret")
-    fmt.Println(len(kept), len(secret))
-    return error.No
-}
-
 func main() error {
     let top, ?err = os.MkdirTemp("", "honk-root")
-    let first = files(top)
-    let mut second error
-    if first == error.No && os.GOOS() != "windows" {
-        second = links(top)
-    }
+    let failed = files(top)
     say("os.RemoveAll of .", os.RemoveAll(top + "/."))
     say("os.RemoveAll", os.RemoveAll(top))
     say("os.RemoveAll again", os.RemoveAll(top))
     let _, gone = os.Stat(top)
     say("top", gone)
-    if first != error.No {
-        return first
-    }
-    return second
+    return failed
 }
