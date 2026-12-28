@@ -309,6 +309,7 @@ Tests: `examples/benchmarks`, `examples/fuzzing`, `examples/httptest_demo`
 | `std/testing.goexit` | `func goexit() bool` | C |  |
 | `std/testing.panic_msg` | `func panic_msg() string` | AC |  |
 | `std/testing.fuzz_input` | `func fuzz_input() []u8` | AC |  |
+| `std/testing.alloc_count` | `func alloc_count() i64` | C | an atomic load of the runtime's own counter, 0 unless `honk test -benchmem` built the program |
 
 ## std/thread
 

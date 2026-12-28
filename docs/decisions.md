@@ -3935,3 +3935,12 @@ own. Templates wait for a design of Honk's.
   "1.5ms" in both and times keep their nanoseconds. Refused: Handler (the
   Logger writes to any io.Writer), Default and SetDefault (no global state),
   LogValuer, Record, the typed attributes (KV is generic), ReplaceAttr.
+- **testing**: `t.Parallel` for whole tests, `t.Go(name, f)` for the parts of
+  one (Go's Parallel in a subtest runs it after its parent returned: here it
+  would outlive what it borrows), `t.Wait`, `t.Short`, `b.Run`, b.Fatal and
+  the rest of T's in B and F, `b.ReportMetric`, `honk test -benchmem`.
+  -run and -bench take texts, with | ^ $ and / for parts (Go: a regular
+  expression each). Refused: Setenv and Chdir (one per program, and tests
+  run together), TB, TestMain, B.Loop (`for _ in 0..b.N` is the loop),
+  RunParallel, Context (context.WithCancel and Cleanup), testing/quick (fuzz
+  tests), testing/iotest, fstest.

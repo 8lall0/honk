@@ -1,0 +1,72 @@
+// Tests that run together, parts of tests and of benchmarks.
+module testing_parts
+
+import "fmt"
+import "strings"
+import "sync"
+import "testing"
+
+// Two that wait for each other: they pass only if they run together, after
+// the tests that do not call Parallel.
+struct meeting {
+    a chan bool
+    b chan bool
+}
+
+func TestTogether(t mut testing.T) {
+    let done = sync.NewMutex(0)
+    let m = meeting{ a: make(chan bool), b: make(chan bool) }
+    t.Cleanup(func() {
+        done.Lock(func(n mut i64) {
+            fmt.Println("cleanup after", n, "parts")
+        })
+    })
+    t.Go("left side", func(p mut testing.T) {
+        send(m.a, true)
+        let _, _ = recv(m.b)
+        done.Lock(func(n mut i64) {
+            n++
+        })
+        p.Log("met")
+    })
+    t.Go("right side", func(_p mut testing.T) {
+        let _, _ = recv(m.a)
+        send(m.b, true)
+        done.Lock(func(n mut i64) {
+            n++
+        })
+    })
+    fmt.Println("both passed:", t.Wait())
+    t.Go("fails", func(p mut testing.T) {
+        p.Fatal("on purpose")
+    })
+    fmt.Println("this one:", t.Wait())
+    t.Run("cannot", func(p mut testing.T) {
+        p.Parallel()
+        fmt.Println("not reached")
+    })
+}
+
+func TestLast(t mut testing.T) {
+    t.Parallel()
+    fmt.Println("a parallel test runs after the others")
+}
+
+func TestOrdinary(t mut testing.T) {
+    fmt.Println("an ordinary test, short:", t.Short())
+}
+
+func BenchmarkParts(b mut testing.B) {
+    for n in []i64{1, 10} {
+        b.Run("n " + str(n), func(p mut testing.B) {
+            for _ in 0..p.N {
+                if len(strings.Repeat("ab", n)) != 2 * n {
+                    p.Fatal("wrong")
+                }
+            }
+        })
+    }
+    b.Run("bad", func(p mut testing.B) {
+        p.Fatal("stops this part")
+    })
+}

@@ -20,11 +20,18 @@
 // benchmarks whose names contain s (. for all) after the tests, each with
 // a growing b.N until it takes -benchtime (1s), and prints the time per
 // iteration (and MB/s after b.SetBytes).
+//
+// Tests run one after the other, unless they call t.Parallel: those then
+// run together once the others are done. t.Run runs a part of a test under
+// a name of its own, t.Go starts one beside the rest, b.Run does the same
+// for a benchmark. honk test -run and -bench choose by name: "Parse|Print",
+// "^TestParse$", and "Parse/empty" for parts.
 module testing
 
 import "fmt"
 import "math"
 import "os"
+import "routine"
 import "sort"
 import "strconv"
 import "strings"
@@ -41,6 +48,18 @@ struct T {
     subs     []result // finished subtests, in order
     cleanups []func() // Cleanup's, run last first
     temps    i64      // TempDir's count
+    began    time.Time
+    took     time.Duration
+    filter   []string // -test.run's, one for each level of names
+    depth    i64      // 0: a test, 1: its parts...
+    short    bool
+    // on the runner's goroutines:
+    pooled   bool
+    pool     thread.Pool
+    going    []chan T // Go's, not waited for yet
+    parallel bool
+    parked   chan bool // Parallel tells the runner to go on...
+    turn     chan bool // ...which closes this when the others are done
 }
 
 // running is a test on its goroutine: its drop hands the T back, when the
@@ -56,6 +75,7 @@ func (r mut running) drop() {
         r.t.failed = true
         r.t.log("panic: " + msg)
     }
+    r.t.took = time.Since(r.t.began)
     send(r.done, take(mut r.t))
 }
 
@@ -85,8 +105,8 @@ struct fuzzRunning {
 func (r mut fuzzRunning) drop() {
     let msg = panic_msg()
     if msg != "" {
-        r.f.t.failed = true
-        r.f.t.log("panic: " + msg)
+        r.f.T.failed = true
+        r.f.T.log("panic: " + msg)
     }
     send(r.done, take(mut r.f))
 }
@@ -135,17 +155,104 @@ struct result {
 // fails its parent if it fails, and reports whether it passed. Its
 // report is shown under the parent's (with -v, or if it fails).
 func (t mut T) Run(name string, f func(mut T)) bool {
-    let full = t.name + "/" + strings.ReplaceAll(name, " ", "_")
-    fmt.Println("=== RUN   " + full)
-    let mut st = T{ name: full, verbose: t.verbose }
-    let begin = time.Now()
+    let mut st, wanted = t.part(name)
+    if !wanted {
+        return true
+    }
     st.call(f)
     st.runCleanups()
     if st.failed {
         t.failed = true
     }
-    append(mut t.subs, st.result(time.Since(begin)))
+    let d = time.Since(st.began)
+    append(mut t.subs, st.result(d))
     return !st.failed
+}
+
+// Go starts f as a subtest named name on a goroutine of its own, beside
+// the rest of the test and the others started so. The test ends when they
+// all have (Wait waits before that); its Cleanup functions run after.
+func (t mut T) Go(name string, f own func(mut T)) {
+    if !t.pooled {
+        t.Fatal("Go: only in a test")
+    }
+    let st, wanted = t.part(name)
+    if !wanted {
+        return
+    }
+    let done = make(chan T, 1)
+    append(mut t.going, done)
+    t.pool.Go(runPlain(f, running{ t: st, done: done }))
+}
+
+// Wait waits for the subtests Go started, and reports whether all passed.
+func (t mut T) Wait() bool {
+    let mut ok = true
+    let list = take(mut t.going)
+    for done in list {
+        let mut st, _ = recv(done)
+        st.runCleanups()
+        if st.failed {
+            t.failed = true
+            ok = false
+        }
+        let d = st.took
+        append(mut t.subs, st.result(d))
+    }
+    return ok
+}
+
+// part is a subtest's T; false if -run does not ask for it.
+func (t T) part(name string) (T, bool) {
+    let short = strings.ReplaceAll(name, " ", "_")
+    let mut st = T{ name: t.name + "/" + short, verbose: t.verbose, short: t.short, filter: clone(t.filter), depth: t.depth + 1, pooled: t.pooled, pool: t.pool }
+    if st.depth < len(t.filter) && !matches(t.filter[st.depth], short) {
+        return st, false
+    }
+    fmt.Println("=== RUN   " + st.name)
+    st.began = time.Now()
+    return st, true
+}
+
+// matches reports whether name is asked for by pattern: a text it holds,
+// several separated by |, each with ^ for its start and $ for its end; "."
+// and "" ask for every name.
+func matches(pattern string, name string) bool {
+    if pattern == "" || pattern == "." {
+        return true
+    }
+    for alt in strings.Split(pattern, "|") {
+        let start = strings.HasPrefix(alt, "^")
+        let end = strings.HasSuffix(alt, "$")
+        let text = strings.TrimSuffix(strings.TrimPrefix(alt, "^"), "$")
+        if start && end && name == text || start && !end && strings.HasPrefix(name, text) || end && !start && strings.HasSuffix(name, text) ||
+            !start && !end && strings.Contains(name, text) {
+            return true
+        }
+    }
+    return false
+}
+
+// Parallel lets the test run beside the others that call it: it stops here
+// until the tests that do not are done. In a subtest, which borrows from
+// its test, use Go instead.
+func (t mut T) Parallel() {
+    if !t.pooled || t.depth > 0 {
+        t.Fatal("Parallel: only in a test itself; a part of one is started with t.Go")
+    }
+    if t.parallel {
+        return
+    }
+    t.parallel = true
+    send(t.parked, true)
+    let _, _ = recv(t.turn)
+    t.began = time.Now()
+}
+
+// Short reports whether honk test was given -short: a long test then does
+// less, or skips itself.
+func (t T) Short() bool {
+    return t.short
 }
 
 // Helper marks the calling function as a test helper (Go's; Honk's logs
@@ -176,6 +283,7 @@ func (t mut T) TempDir() string {
 }
 
 func (t mut T) runCleanups() {
+    let _ = t.Wait()
     for let mut i = len(t.cleanups) - 1; i >= 0; i-- {
         t.cleanups[i]()
     }
@@ -323,16 +431,25 @@ struct M {
     fuzz      string      // -test.fuzz=FuzzXxx: fuzz that test only
     fuzzCache string      // -test.fuzzcache=dir: where libFuzzer's corpus is
     pool      thread.Pool // the tests' goroutines
+    benchmem  bool        // -test.benchmem: count allocations (a build that does)
+    short     bool
+    turn      chan bool // closed when the tests that called Parallel may go on
+    later     []chan T  // those
+    released  bool
 }
 
 // NewM reads the options. When fuzzing, libFuzzer reads the same
 // arguments: options it does not know are single -name=value words.
 func NewM() M {
-    let mut m = M{ benchtime: time.Second, count: 1, pool: thread.NewPool(1) }
+    let mut m = M{ benchtime: time.Second, count: 1, pool: thread.NewPool(routine.NumCPU()), turn: make(chan bool) }
     let args = os.Args()
     for let mut i = 1; i < len(args); i++ {
         if args[i] == "-test.v" {
             m.verbose = true
+        } else if args[i] == "-test.short" {
+            m.short = true
+        } else if args[i] == "-test.benchmem" {
+            m.benchmem = true
         } else if args[i] == "-test.run" && i + 1 < len(args) {
             m.run = args[i + 1]
             i++
@@ -367,67 +484,125 @@ func NewM() M {
 
 // Run runs test f.
 func (m mut M) Run(name string, f own func(mut T)) {
-    if m.fuzz != "" || !strings.Contains(name, m.run) {
+    if m.fuzz != "" || !matches(top(m.run), name) {
         return
     }
     let t = m.start(name)
+    let parked = t.parked
     let done = make(chan T, 1)
-    let begin = time.Now()
     m.pool.Go(runPlain(f, running{ t: t, done: done }))
-    let mut got, _ = recv(done)
-    m.finish(mut got, time.Since(begin))
+    m.wait(done, parked)
 }
 
 // RunErr runs test f, which fails if it returns an error.
 func (m mut M) RunErr(name string, f own func(mut T) error) {
-    if m.fuzz != "" || !strings.Contains(name, m.run) {
+    if m.fuzz != "" || !matches(top(m.run), name) {
         return
     }
     let t = m.start(name)
+    let parked = t.parked
     let done = make(chan T, 1)
-    let begin = time.Now()
     m.pool.Go(runErr(f, running{ t: t, done: done }))
-    let mut got, _ = recv(done)
-    m.finish(mut got, time.Since(begin))
+    m.wait(done, parked)
+}
+
+// top is the part of -run and -bench for the names of tests.
+func top(pattern string) string {
+    let first, _, _ = strings.Cut(pattern, "/")
+    return first
+}
+
+// wait waits for a test to end, or to call Parallel: release waits for
+// that one.
+func (m mut M) wait(done chan T, parked chan bool) {
+    select {
+        let r, _ = recv(done) {
+            let mut got = r
+            m.finish(mut got)
+        }
+        let _, _ = recv(parked) {
+            append(mut m.later, done)
+        }
+    }
+}
+
+// release lets the tests that called Parallel run, and waits for them.
+func (m mut M) release() {
+    if !m.released {
+        m.released = true
+        close(m.turn)
+    }
+    let list = take(mut m.later)
+    for done in list {
+        let mut got, _ = recv(done)
+        m.finish(mut got)
+    }
 }
 
 // Fuzz runs fuzz test f: its seeds and saved inputs, or libFuzzer's
 // inputs when it is the test -test.fuzz names.
 func (m mut M) Fuzz(name string, f own func(mut F)) {
-    if m.fuzz != "" && m.fuzz != name || m.fuzz == "" && !strings.Contains(name, m.run) {
+    if m.fuzz != "" && m.fuzz != name || m.fuzz == "" && !matches(top(m.run), name) {
         return
     }
-    let t = m.start(name)
-    let fz = F{ t: t, fuzzing: m.fuzz == name, cache: m.fuzzCache }
+    let mut t = m.start(name)
+    t.pooled = false
+    let fz = F{ T: t, fuzzing: m.fuzz == name, cache: m.fuzzCache }
     let done = make(chan F, 1)
     let begin = time.Now()
     if fz.fuzzing {
         // libFuzzer's driver runs on main
         let mut f2 = fz
         f(mut f2)
-        m.finish(mut f2.t, time.Since(begin))
+        f2.T.took = time.Since(begin)
+        m.finish(mut f2.T)
         return
     }
     m.pool.Go(runFuzzF(f, fz, done))
     let mut got, _ = recv(done)
-    m.finish(mut got.t, time.Since(begin))
+    got.T.took = time.Since(begin)
+    m.finish(mut got.T)
 }
 
 // B is a running benchmark: N is how many times to run its loop. Its T
-// logs and fails as a test's.
+// logs, fails and stops as a test's.
 struct B {
     T
     N       i64
+    opt     benchOptions
+    parts   bool // Run was called: the parts are measured, not this
     bytes   i64
+    metrics []metric
     timerOn bool
     started time.Time
     elapsed time.Duration
+    allocs0 i64 // the program's allocations when the timer started
+    allocs  i64
 }
+
+// benchOptions are M's, for a benchmark and its parts.
+struct benchOptions {
+    time  time.Duration
+    n     i64
+    count i64
+    mem   bool
+}
+
+struct metric {
+    unit  string
+    value f64
+}
+
+// alloc_count is how often the program asked for memory, in a build of
+// honk test -benchmem; else 0.
+func alloc_count() i64
 
 // ResetTimer zeroes the time measured so far (setup before the loop).
 func (b mut B) ResetTimer() {
     b.elapsed = time.Duration(0)
+    b.allocs = 0
     if b.timerOn {
+        b.allocs0 = alloc_count()
         b.started = time.Now()
     }
 }
@@ -436,6 +611,7 @@ func (b mut B) ResetTimer() {
 func (b mut B) StopTimer() {
     if b.timerOn {
         b.elapsed += time.Since(b.started)
+        b.allocs += alloc_count() - b.allocs0
         b.timerOn = false
     }
 }
@@ -443,6 +619,7 @@ func (b mut B) StopTimer() {
 // StartTimer measures again after StopTimer.
 func (b mut B) StartTimer() {
     if !b.timerOn {
+        b.allocs0 = alloc_count()
         b.started = time.Now()
         b.timerOn = true
     }
@@ -462,50 +639,99 @@ func (b B) Elapsed() time.Duration {
     return b.elapsed
 }
 
-// runN runs f once with b.N = n, measuring it.
-func (b mut B) runN(f func(mut B), n i64) {
-    b.N = n
-    b.elapsed = time.Duration(0)
-    b.timerOn = false
-    b.StartTimer()
-    f(mut b)
-    b.StopTimer()
+// ReportMetric adds a number of the benchmark's own to its line, such as
+// 12.5 of "events/op"; the last one of a unit counts.
+func (b mut B) ReportMetric(value f64, unit string) {
+    for i in 0..len(b.metrics) {
+        if b.metrics[i].unit == unit {
+            b.metrics[i].value = value
+            return
+        }
+    }
+    append(mut b.metrics, metric{ unit: unit, value: value })
 }
 
-// Bench runs benchmark f (-test.bench): N grows as Go's does, up to 100
-// times per round, until a run takes -test.benchtime.
-func (m mut M) Bench(name string, f func(mut B)) {
-    if m.fuzz != "" || m.bench == "" || m.bench != "." && !strings.Contains(name, m.bench) {
-        return
+// Run measures f as a part of the benchmark, named "parent/name"; the
+// parent is then not measured itself. It reports whether f passed.
+func (b mut B) Run(name string, f func(mut B)) bool {
+    b.parts = true
+    let mut t, wanted = b.T.part(name)
+    if !wanted {
+        return true
     }
-    m.ran++
-    for _ in 0..m.count {
-        let mut b = B{ T: T{ name: name, verbose: m.verbose } }
-        if m.benchN > 0 {
-            b.runN(f, m.benchN)
-        } else {
-            b.runN(f, 1)
-            let goal = f64(m.benchtime)
-            for !b.failed && f64(b.elapsed) < goal && b.N < 1000000000 {
-                let last = b.N
-                let prev = math.Max(f64(b.elapsed), 1)
-                let mut n = goal * f64(last) / prev * 1.2
-                n = math.Min(n, f64(last) * 100)
-                n = math.Max(n, f64(last + 1))
-                n = math.Min(n, 1e9)
-                b.runN(f, i64(n))
-            }
+    bench(mut t, f, b.opt)
+    if t.failed {
+        b.failed = true
+    }
+    return !t.failed
+}
+
+// benchRunning is running for a benchmark's B.
+struct benchRunning {
+    b    B
+    done chan B
+}
+
+func (r mut benchRunning) drop() {
+    r.b.StopTimer()
+    let msg = panic_msg()
+    if msg != "" {
+        r.b.failed = true
+        r.b.log("panic: " + msg)
+    }
+    send(r.done, take(mut r.b))
+}
+
+// runN runs f once with N = n, measuring it; FailNow or a panic stops f
+// alone.
+func runN(t T, f func(mut B), n i64, opt benchOptions) B {
+    let done = make(chan B, 1)
+    let mut own_t = T{ name: t.name, verbose: t.verbose, short: t.short, filter: clone(t.filter), depth: t.depth }
+    let mut none T
+    let _ = call_stop(func(_ mut T) {
+        let mut r = benchRunning{ b: B{ T: take(mut own_t), N: n, opt: opt }, done: done }
+        r.b.StartTimer()
+        f(mut r.b)
+    }, mut none)
+    let mut b, _ = recv(done)
+    b.runCleanups()
+    return b
+}
+
+// bench measures f under t's name and prints its line: N grows as Go's
+// does, up to 100 times per round, until a run takes -test.benchtime.
+func bench(t mut T, f func(mut B), opt benchOptions) {
+    for _ in 0..opt.count {
+        let mut b = runN(t, f, max(opt.n, 1), opt)
+        let goal = f64(opt.time)
+        for opt.n == 0 && !b.parts && !b.failed && !b.skipped && f64(b.elapsed) < goal && b.N < 1000000000 {
+            let last = b.N
+            let prev = math.Max(f64(b.elapsed), 1)
+            let mut n = goal * f64(last) / prev * 1.2
+            n = math.Min(n, f64(last) * 100)
+            n = math.Max(n, f64(last + 1))
+            n = math.Min(n, 1e9)
+            b = runN(t, f, i64(n), opt)
         }
-        b.runCleanups()
-        if b.failed {
-            m.failed++
-            report(b.result(b.elapsed), 0)
+        if b.failed || b.skipped {
+            t.failed = b.failed
+            let d = b.elapsed
+            report(b.T.result(d), 0)
+            return
+        }
+        if b.parts {
             return
         }
         let ns = f64(b.elapsed) / f64(b.N)
-        let mut line = fmt.Sprintf("%-30v %10d %14.1f ns/op", name, b.N, ns)
+        let mut line = fmt.Sprintf("%-30v %10d %14.1f ns/op", t.name, b.N, ns)
         if b.bytes > 0 && ns > 0 {
             append(mut line, fmt.Sprintf(" %10.2f MB/s", f64(b.bytes) * 1e3 / ns))
+        }
+        for m in b.metrics {
+            append(mut line, fmt.Sprintf(" %10.4g %s", m.value, m.unit))
+        }
+        if opt.mem {
+            append(mut line, fmt.Sprintf(" %10d allocs/op", b.allocs / b.N))
         }
         fmt.Println(line)
         if b.verbose {
@@ -516,25 +742,51 @@ func (m mut M) Bench(name string, f func(mut B)) {
     }
 }
 
+func runBench(f own func(mut B), r own running, opt benchOptions) {
+    bench(mut r.t, f, opt)
+}
+
+// Bench runs benchmark f (-test.bench).
+func (m mut M) Bench(name string, f own func(mut B)) {
+    if m.fuzz != "" || m.bench == "" || !matches(top(m.bench), name) {
+        return
+    }
+    m.release()
+    m.ran++
+    let t = T{ name: name, verbose: m.verbose, short: m.short, filter: strings.Split(m.bench, "/") }
+    let done = make(chan T, 1)
+    m.pool.Go(runBench(f, running{ t: t, done: done }, benchOptions{ time: m.benchtime, n: m.benchN, count: m.count, mem: m.benchmem }))
+    let got, _ = recv(done)
+    if got.failed {
+        m.failed++
+        for l in got.lines { // (a panic of the runner's own)
+            fmt.Println("    " + l)
+        }
+    }
+}
+
 func (m mut M) start(name string) T {
     // always printed: honk test shows it only with -v, and names the test
     // that was running if the program panics
     fmt.Println("=== RUN   " + name)
     m.ran++
-    return T{ name: name, verbose: m.verbose }
+    return T{ name: name, verbose: m.verbose, short: m.short, filter: strings.Split(m.run, "/"), began: time.Now(), pooled: true, pool: m.pool,
+        parked: make(chan bool, 1), turn: m.turn }
 }
 
-func (m mut M) finish(t mut T, d time.Duration) {
+func (m mut M) finish(t mut T) {
     t.runCleanups()
     if t.failed {
         m.failed++
     }
+    let d = t.took
     report(t.result(d), 0)
 }
 
 // Exit reports the result and ends the program: status 0 if every test
 // passed, else 1.
-func (m M) Exit() {
+func (m mut M) Exit() {
+    m.release()
     if m.failed > 0 {
         fmt.Println("FAIL")
         os.Exit(1)
@@ -545,27 +797,17 @@ func (m M) Exit() {
     fmt.Println("PASS")
 }
 
-// F is a running fuzz test.
+// F is a running fuzz test. Its T logs, fails and stops as a test's.
 struct F {
-    t       T
+    T
     seeds   [][]u8
     fuzzing bool
     cache   string
 }
 
-// Name is the test's name.
-func (f F) Name() string {
-    return f.t.name
-}
-
 // Add adds a seed input.
 func (f mut F) Add(data []u8) {
     append(mut f.seeds, clone(data))
-}
-
-// Log records its arguments, shown if the test fails (or with -v).
-func (f mut F) Log(args ...any) {
-    f.t.log(fmt.Sprintln(args...))
 }
 
 // Fuzz runs target on the seeds, then on each file of
@@ -578,11 +820,11 @@ func (f mut F) Fuzz(target own func(mut T, []u8)) {
         for i in 0..len(f.seeds) {
             let err = os.WriteFile(f.cache + "/seed-" + str(i), f.seeds[i])
             if err != error.No {
-                f.t.Error("writing a seed:", err)
+                f.T.Error("writing a seed:", err)
                 return
             }
         }
-        let name = f.t.name
+        let name = f.T.name
         let code = fuzz_drive(func() {
             let data = fuzz_input()
             let mut t = T{ name: name }
@@ -596,16 +838,16 @@ func (f mut F) Fuzz(target own func(mut T, []u8)) {
             }
         })
         if code < 0 {
-            f.t.Error("not built for fuzzing: use honk test -fuzz " + f.t.name)
+            f.T.Error("not built for fuzzing: use honk test -fuzz " + f.T.name)
         } else if code != 0 {
-            f.t.Error("libFuzzer stopped with status", code)
+            f.T.Error("libFuzzer stopped with status", code)
         }
         return
     }
     for i in 0..len(f.seeds) {
-        runInput(mut f.t, target, f.seeds[i], "seed#" + str(i))
+        runInput(mut f.T, target, f.seeds[i], "seed#" + str(i))
     }
-    let dir = "testdata/fuzz/" + f.t.name
+    let dir = "testdata/fuzz/" + f.T.name
     let entries, err = os.ReadDir(dir)
     if err != error.No {
         return
@@ -620,10 +862,10 @@ func (f mut F) Fuzz(target own func(mut T, []u8)) {
     for n in names {
         let data, rerr = os.ReadFile(dir + "/" + n)
         if rerr != error.No {
-            f.t.Error("reading", n + ":", rerr)
+            f.T.Error("reading", n + ":", rerr)
             continue
         }
-        runInput(mut f.t, target, data, n)
+        runInput(mut f.T, target, data, n)
     }
 }
 

@@ -8,12 +8,13 @@ import "fmt"
 import "load"
 import "os"
 import "path"
+import "slices"
 import "sort"
 import "strconv"
 import "strings"
 import "time"
 
-let helpTest = `Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address|thread] [-timeout d] [-cpuprofile file] [-cc clang] [dir... | dir/...]
+let helpTest = `Usage: honk test [-run names] [-v] [-short] [-bench names [-benchtime d] [-count n] [-benchmem]] [-sanitize address|thread] [-timeout d] [-cpuprofile file] [-cc clang] [dir... | dir/...]
        honk test -fuzz FuzzXxx [-fuzztime d] [dir]
 
 Test builds the module in each dir (default: the current directory) with
@@ -80,13 +81,17 @@ from then on. Its corpus is kept in $XDG_CACHE_HOME/honk/fuzz (or
 
 Flags:
 
-    -run text      run only the tests whose names contain text
+    -run names     run only the tests whose names contain this text; A|B:
+                   either, ^A: that start with it, A$: that end with it,
+                   A/B: of the tests A, the parts B (t.Run, t.Go)
     -v             report every test, and what passing tests logged
-    -bench text    also run the benchmarks whose names contain text (. for
-                   all), after the tests
+    -bench names   also run these benchmarks (as -run; . for all), after the
+                   tests
     -benchtime d   how long each benchmark runs (default 1s), or Nx: exactly
                    N iterations
     -count n       run each benchmark n times
+    -benchmem      count each benchmark's allocations (allocs/op)
+    -short         make t.Short() true, for long tests to do less
     -timeout d     stop a module's tests after this long, and fail (a
                    duration: 30s, 5m; default: no limit)
     -sanitize m    address or thread: build with AddressSanitizer or ThreadSanitizer (Linux)
@@ -113,6 +118,8 @@ func testCmd(args []string) i64 {
     fs.String("bench", "", "also run the benchmarks whose names contain this text (. for all)")
     fs.String("benchtime", "1s", "how long each benchmark runs, or Nx: N iterations")
     fs.Duration("timeout", time.Duration(0), "stop a module's tests after this long (default: no limit)")
+    fs.Bool("benchmem", false, "count each benchmark's allocations")
+    fs.Bool("short", false, "tell long tests to do less (t.Short)")
     fs.Int("count", 1, "run each benchmark this many times")
     let pe = parseFlags("test", mut fs, args)
     if pe >= 0 {
@@ -162,6 +169,12 @@ func testCmd(args []string) i64 {
         append(mut extra, "-test.bench=" + fs.GetString("bench"))
         append(mut extra, "-test.benchtime=" + fs.GetString("benchtime"))
         append(mut extra, "-test.count=" + str(fs.GetInt("count")))
+        if fs.GetBool("benchmem") {
+            append(mut extra, "-test.benchmem")
+        }
+    }
+    if fs.GetBool("short") {
+        append(mut extra, "-test.short")
     }
     let mut code = 0
     for i in 0..len(dirs) {
@@ -267,7 +280,11 @@ func testDirs(dir string, out mut []string) {
 // report; false if it failed.
 func testDir(dir string, run string, verbose bool, cc string, san string, prof string, extra []string, limit time.Duration) bool {
     let start = time.Now()
-    let exe, ok = buildTest(dir, cc, san, "test")
+    let mut kind = "test"
+    if slices.Contains(extra, "-test.benchmem") {
+        kind = "benchmem"
+    }
+    let exe, ok = buildTest(dir, cc, san, kind)
     if !ok {
         // "none": no test files, reported
         return exe == "none"
@@ -309,7 +326,10 @@ func buildTest(dir string, cc string, san string, kind string) (string, bool) {
         return "", false
     }
     let verdict = startVerify(p, mut c, buildVerifier())
-    let ir, unsupported = check.Generate(p, c, goos, true, false)
+    let mut ir, unsupported = check.Generate(p, c, goos, true, false)
+    if kind == "benchmem" {
+        ir = countAllocs(ir)
+    }
     if !waitVerify(verdict) {
         fmt.Println(fmt.Sprintf("FAIL\t%v [build failed]", dir))
         return "", false
@@ -327,6 +347,19 @@ func buildTest(dir string, cc string, san string, kind string) (string, bool) {
         return "", false
     }
     return keepExe(stamp, exe, goos, p), true
+}
+
+// countAllocs makes the runtime count its calls for memory
+// (testing.alloc_count).
+func countAllocs(ir string) string {
+    let mut out = ir
+    for call in []string{"  %p = call ptr @calloc(", "  %q = call ptr @realloc("} {
+        if strings.Count(out, call) != 1 {
+            panic("honk test -benchmem: the runtime's " + call + " is not there once")
+        }
+        out = strings.Replace(out, call, "  %counted = atomicrmw add ptr @honk_allocs, i64 1 monotonic, align 8\n" + call, 1)
+    }
+    return out
 }
 
 // runTest runs the test executable exe of dir and reports it.

@@ -20,6 +20,8 @@ declare ptr @calloc(i64, i64)
 declare ptr @realloc(ptr, i64)
 declare void @free(ptr)
 
+@honk_allocs = internal global i64 0
+
 define private ptr @honk_sys_calloc(i64 %n, i64 %size) alwaysinline {
   %p = call ptr @calloc(i64 %n, i64 %size)
   ret ptr %p
@@ -10061,6 +10063,12 @@ held:
   %m = load %str, ptr %mp
   store %str zeroinitializer, ptr %mp
   ret %str %m`, true
+    }
+    if key == "std/testing.alloc_count" {
+        // counted only in honk test -benchmem's builds (countAllocs)
+        return `
+  %r = load atomic i64, ptr @honk_allocs monotonic, align 8
+  ret i64 %r`, true
     }
     if key == "std/testing.call_stop" {
         // calls f(mut t); true if a goexit or a panic stopped it: its
