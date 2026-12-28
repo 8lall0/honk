@@ -16,8 +16,8 @@ honk run blink
 
 The project's `honk.mod` names the board (`platform pico`), and
 `import "machine"` is that board: its pins, its light, and what else it has.
-What a board lacks is a compile error. `honk doc boards` lists the boards, and
-`honk doc board/pico` shows the functions of one.
+What a board lacks is a compile error. `honk doc board/pico` shows the
+functions of one.
 
 A board can be a directory of your own project too:
 [Another board](pico.md#another-board).
