@@ -195,7 +195,7 @@ LANGS = [("honk", "Honk"), ("rust", "Rust"), ("go", "Go")]
 SRC = f"{GITHUB}/blob/main/bench"
 # title, directory of the programs, what to know, rows: (name in bench.json, task, languages, note)
 BENCH = [
-    ("Sorting, maps and text", "runtime", "Rust's standard map hashes keys in a slower way that an attacker cannot force into collisions. Honk's map does not have that protection, so the fair speed comparison is the bar with a fast hash.", [
+    ("Sorting, maps and text", "runtime", "Rust's standard map hashes keys in a slower way that an attacker cannot force into collisions. Honk's map has that protection too since 0.5.4, but these numbers are of 0.5.3, which did not: compare them with the bar with a fast hash.", [
         ("sort5M", "Sort 5 million numbers", "", ""),
         ("map1M", "Map: add 1 million numbers, look up 2 million", "", ""),
         ("strings1M", "Join a million numbers into a text, then split it", "", "Go's parts share the text's memory; Honk and Rust copy each one."),
