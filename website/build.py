@@ -71,7 +71,7 @@ def top(up, now):
     def a(href, name):
         return f'<a href="{up}{href}"{" aria-current=page" if name == now else ""}>{name}</a>'
     return (f'<a class="skip" href="#main">Skip to the text</a>\n<nav class="top" aria-label="Site"><a class="name" href="{up or "./"}">Honk</a>'
-        + a("docs/", "Docs") + a("docs/std/", "Library") + a("playground/", "Playground") + f'<a href="{GITHUB}">GitHub</a></nav>')
+        + a("docs/", "Docs") + a("docs/std/", "Library") + a("benchmarks/", "Benchmarks") + a("playground/", "Playground") + f'<a href="{GITHUB}">GitHub</a></nav>')
 
 FOOT = f'<footer class="foot"><p>Honk {re.search(r"[0-9.]+", honk("version"))[0]}, MIT license. <a href="{GITHUB}">Source on GitHub</a></p></footer>'
 
@@ -189,6 +189,129 @@ page("std/index.html", "Standard library", f'<h1>Standard library</h1><p>Importe
 for n, _ in std:
     search.append([n, "Package", f"docs/std/{n}.html"])
     package(n)
+# ---------- the benchmarks, from bench.json (scripts/benchpage.py) ----------
+
+LANGS = [("honk", "Honk"), ("rust", "Rust"), ("go", "Go")]
+SRC = f"{GITHUB}/blob/main/bench"
+# title, directory of the programs, what to know, rows: (name in bench.json, task, languages, note)
+BENCH = [
+    ("Sorting, maps and text", "runtime", "Rust's standard map hashes keys in a slower way that an attacker cannot force into collisions. Honk's map does not have that protection, so the fair speed comparison is the bar with a fast hash.", [
+        ("sort5M", "Sort 5 million numbers", "", ""),
+        ("map1M", "Map: add 1 million numbers, look up 2 million", "", ""),
+        ("strings1M", "Join a million numbers into a text, then split it", "", "Go's parts share the text's memory; Honk and Rust copy each one."),
+        ("splitref1M", "The same, without copying the parts", "", ""),
+        ("wordcount1M", "Count a million words", "", ""),
+        ("trees", "Build and free millions of small tree nodes", "", "Go frees memory with a garbage collector, on several threads at once."),
+    ]),
+    ("Goroutines", "runtime", "Honk and Go only: Rust's standard library has system threads, a heavier thing that would not compare.", [
+        ("poolpingpong", "Pass a value to another goroutine and back", "honk go", ""),
+        ("goroutines100k", "Start 100,000 goroutines and wait for them", "honk go", "This one varies most from run to run."),
+    ]),
+    ("Regular expressions", "regex", "On 20,000 log lines. Rust with the <code>regex</code> crate, Go with its standard library.", [
+        ("rx_match_lines", "Test each line for a date", "", ""),
+        ("rx_findall", "Find every email address", "", ""),
+        ("rx_submatch", "Take two fields out of each line", "", ""),
+        ("rx_scan_miss", "Look for three words that are not there", "", ""),
+        ("rx_replaceall", "Replace every email address", "", ""),
+        ("rx_fold_findall", "Find three words in any case", "", ""),
+        ("rx_unicode_findall", "Find every Greek word", "", ""),
+    ]),
+    ("JSON", "json", "100,000 records, 19 MB. Rust with <code>serde_json</code>, Go with its standard library.", [
+        ("marshal100k", "Write JSON", "", ""),
+        ("unmarshal100k", "Read JSON", "", "Honk checks the whole text before it changes anything, as Go does. Rust does not, and is faster for it."),
+    ]),
+    ("Compression", "flate", "Deflate, the method inside gzip and zip, on JSON. Rust with the <code>flate2</code> crate and its default engine; it has faster ones to choose. Stronger settings give smaller files, and the three do not give the same size.", [
+        ("deflate1", "Compress, fastest setting", "", ""),
+        ("deflate6", "Compress, usual setting", "", ""),
+        ("deflate9", "Compress, strongest setting", "", ""),
+        ("deflate6size", "Size at the usual setting", "", ""),
+        ("inflate", "Decompress", "", ""),
+    ]),
+    ("WebAssembly", "wasm", "The same programs run in Node, against Rust. Honk uses 64-bit memory there and Rust 32-bit, which needs fewer checks. Both may use its vector instructions.", [
+        ("wasm_sort", "Sort a million numbers", "honk rust", ""),
+        ("wasm_map", "Map: 2 million updates", "honk rust", ""),
+        ("wasm_text", "Build a text and count its words", "honk rust", "Rust with its standard, slower hash."),
+        ("wasm_trees", "Build and free tree nodes", "honk rust", ""),
+        ("wasm_fib", "Many small function calls", "honk rust", ""),
+        ("wasm_matmul", "Multiply two matrices", "honk rust", ""),
+        ("wasm_mandel", "Draw a fractal", "honk rust", ""),
+        ("wasm_size", "Size of the program", "honk rust", ""),
+    ]),
+]
+
+def amount(v, unit):
+    if unit == "us":
+        v, unit = v / 1000, "ms"
+    if unit == "ms" and v >= 1000:
+        v, unit = v / 1000, "s"
+    digits = 0 if v >= 100 else 1 if v >= 10 else 2
+    return f"{v:,.{digits}f} {unit}"
+
+def benchmarks():
+    data = json.load(open(os.path.join(here, "bench.json"), encoding="utf-8"))
+    rows, body, ahead, total = data["rows"], [], [], 0
+    for title, where, about, tasks in BENCH:
+        items = []
+        for name, task, langs, note in tasks:
+            r = rows[name]
+            bars = [(k, label, r[k]) for k, label in LANGS if not langs or k in langs.split()]
+            if name + "_fast" in rows:
+                bars.insert(2, ("rust", "Rust, fast hash", rows[name + "_fast"]["rust"]))
+            most = max(v for _, _, v in bars)
+            h = "".join(f'<tr><th scope="row">{label}</th><td><span class="bar bar-{k}" style="width:{100 * v / most:.1f}%"></span></td><td>{amount(v, r["unit"])}</td></tr>' for k, label, v in bars)
+            items.append(f'<div class="task"><table><caption>{task}</caption><tbody>{h}</tbody></table>' + (f"<p>{note}</p>" if note else "") + "</div>")
+            if "rust" in dict((k, v) for k, _, v in bars) and r["unit"] != "KB":
+                rust = min(v for k, _, v in bars if k == "rust")
+                total += 1
+                ahead.append((rust / r["honk"], task, title))
+        body.append(f'<section><h2 id="{slug(title)}">{title}</h2><p>{about} <a href="{SRC}/{where}">The programs</a>.</p><div class="tasks">{"".join(items)}</div></section>')
+        search.append([title, "Benchmarks", f"benchmarks/#{slug(title)}"])
+    faster = sum(x > 1.05 for x, _, _ in ahead)
+    slower = sorted(x for x in ahead if x[0] < 0.95)
+    even = total - faster - len(slower)
+    v = data["versions"]
+    behind = "".join(f'<li>{t}{" on WebAssembly" if g == "WebAssembly" else ""}: {100 / x - 100:.0f}% longer</li>' for x, t, g in slower)
+    day = f'{int(data["date"][8:])} {["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][int(data["date"][5:7]) - 1]} {data["date"][:4]}'
+    write("benchmarks/index.html", f'''<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmarks - Honk</title>
+<meta name="description" content="Honk measured against Rust and Go: the same programs, on the same machine, losses included.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+{top("../", "Benchmarks")}
+<main id="main" class="bench">
+<h1>Honk against Rust and Go</h1>
+<p class="lead">Of {total} timed tasks that Honk and Rust both do, Honk is faster in {faster}, slower in {len(slower)}, and within 5% in {even}.</p>
+<p>Where Honk is slower:</p>
+<ul>{behind or "<li>nowhere</li>"}</ul>
+<p><strong>All of this was measured on one machine, the author's laptop, so your mileage may vary.</strong> On another processor or system the times will differ, and so may the order. <a href="#how">How it was measured</a> has the details.</p>
+<p>In every chart, shorter is better. Where two versions of Rust are shown, the count uses the faster one.</p>
+<p class="key" aria-hidden="true">{"".join(f'<span><i class="bar bar-{k}"></i>{label}</span>' for k, label in LANGS)}</p>
+{"".join(body)}
+<section>
+<h2 id="how">How this was measured</h2>
+<ul>
+<li>On {day}, on one laptop ({html.escape(data["cpu"])}, Linux).</li>
+<li>Honk {v["honk"]} with clang {v["clang"]}, Rust {v["rust"]}, Go {v["go"]}, Node {v["node"]}, each with its usual settings for a finished program (Honk's default build, <code>cargo --release</code>, <code>go build</code>).</li>
+<li>Each program ran {data["runs"]} times, in turn with the others. The bars show the best time.</li>
+<li>Honk stops a program when a number overflows, and it did so here. Rust's release builds and Go do not check.</li>
+<li>These are small programs written by the author of Honk and an AI assistant, and Honk was tuned on them. Rust and Go were not. A program of your own may behave differently.</li>
+<li>To run them yourself: <code>scripts/benchpage.py</code> in <a href="{GITHUB}">the repository</a>. If one of the Rust or Go programs could fairly be faster, please <a href="{GITHUB}/issues">say so</a>.</li>
+</ul>
+</section>
+</main>
+{FOOT}
+</body>
+</html>
+''')
+
+benchmarks()
+
 write("search.json", json.dumps(search, separators=(",", ":")))
 
 site = os.path.join(root, "playground", "site")

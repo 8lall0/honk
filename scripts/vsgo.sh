@@ -19,7 +19,7 @@ RUNS=${BENCH_RUNS:-3}
 XCRYPTO=${XCRYPTO:-v0.59.0} # golang.org/x/crypto (chacha20poly1305): a version in the module cache
 export HONKROOT="$ROOT"
 cd "$ROOT"
-T=$(mktemp -d /tmp/honk-vsgo.XXXXXX)
+T=$(mktemp -d /var/tmp/honk-vsgo.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 TWIN=main.go.txt
 [ "${VS:-}" = rust ] && TWIN=main.rs.txt
@@ -81,6 +81,7 @@ awk '
         for (i = 1; i <= n; i++) {
             k = names[i]
             if (!(k in g)) continue
+            if (!(k in h)) { printf "%-18s %12s %12.1f %-6s -\n", k, "-", g[k], unit[k]; continue } # only the other side has it
             s = (dir[k] == "higher") ? h[k] / g[k] : g[k] / h[k]
             printf "%-18s %12.1f %12.1f %-6s %.2fx%s\n", k, h[k], g[k], unit[k], s, (s < 1 ? "  <" : "")
         }

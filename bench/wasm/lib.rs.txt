@@ -1,0 +1,74 @@
+// The Rust twin of bench/wasm/main.hk (scripts/benchpage.py): a library for
+// wasm32-unknown-unknown, whose run prints as main.hk does. inline(never):
+// inlined in run, which is called once, a loop stays in V8's slow first tier.
+use std::collections::HashMap;
+use std::hint::black_box; // or the compiler works out some results itself, or outside the clock
+// Fast is a quick hash for whole numbers, much as Honk's maps have (std's
+// default, SipHash, also resists keys chosen to collide; this does not).
+#[derive(Default)]
+struct Fast(u64);
+impl std::hash::Hasher for Fast {
+    fn finish(&self) -> u64 { self.0 ^ (self.0 >> 29) }
+    fn write(&mut self, b: &[u8]) { for x in b { self.0 = (self.0 ^ *x as u64).wrapping_mul(0x9E3779B97F4A7C15) } }
+    fn write_i64(&mut self, x: i64) { self.0 = (x as u64).wrapping_mul(0x9E3779B97F4A7C15) }
+}
+type FastMap = HashMap<i64, i64, std::hash::BuildHasherDefault<Fast>>;
+#[inline(never)] fn mandel(w:i64,h:i64)->i64{
+    let step=3.0/w as f64; let mut total=0i64;
+    for r in 0..h{for c in 0..w{
+        let (cx,cy)=(-2.2+c as f64*step,-1.2+r as f64*step);
+        let (mut x,mut y,mut n)=(0.0f64,0.0f64,0i64);
+        while n<400{let(x2,y2)=(x*x,y*y); if x2+y2>256.0{break} y=2.0*x*y+cy; x=x2-y2+cx; n+=1}
+        total+=n}} total}
+fn next(s:&mut u64)->u64{*s^=*s<<13;*s^=*s>>7;*s^=*s<<17;*s}
+#[inline(never)] fn sort(n:i64)->i64{
+    let mut s=88172645463325252u64; let mut v:Vec<i64>=(0..n).map(|_|(next(&mut s)>>1) as i64).collect();
+    v.sort_unstable(); v[0]^v[n as usize/2]^v[n as usize-1]}
+#[inline(never)] fn map(n:i64)->i64{
+    let mut s=88172645463325252u64; let mut m:HashMap<i64,i64>=HashMap::new();
+    for i in 0..n{let k=(next(&mut s)%200000) as i64; *m.entry(k).or_insert(0)+=i}
+    let mut t=0i64; for(k,v)in &m{t^=k*31+v} t}
+#[inline(never)] fn map_fast(n:i64)->i64{
+    let mut s=88172645463325252u64; let mut m=FastMap::default();
+    for i in 0..n{let k=(next(&mut s)%200000) as i64; *m.entry(k).or_insert(0)+=i}
+    let mut t=0i64; for(k,v)in &m{t^=k*31+v} t}
+#[inline(never)] fn fib(n:i64)->i64{if n<2{n}else{fib(n-1)+fib(n-2)}}
+#[inline(never)] fn text(n:i64)->i64{
+    let mut out=String::new(); for i in 0..n{out.push_str(&i.to_string());out.push(if i%7==0{'\n'}else{' '})}
+    let mut m:HashMap<&str,i64>=HashMap::new(); for w in out.split_whitespace(){*m.entry(&w[..w.len().min(3)]).or_insert(0)+=1}
+    let mut t=out.len() as i64; for(k,v)in &m{t+=k.len() as i64*v} t}
+struct Node{l:Option<Box<Node>>,r:Option<Box<Node>>}
+fn mk(d:i64)->Box<Node>{Box::new(if d==0{Node{l:None,r:None}}else{Node{l:Some(mk(d-1)),r:Some(mk(d-1))}})}
+fn ct(n:&Node)->i64{1+n.l.as_ref().map_or(0,|x|ct(x))+n.r.as_ref().map_or(0,|x|ct(x))}
+#[inline(never)] fn trees(n:i64)->i64{let mut t=0;for _ in 0..n{t+=ct(&mk(16))}t}
+#[inline(never)] fn matmul(n:i64)->i64{
+    let n=n as usize; let a:Vec<f64>=(0..n*n).map(|i|(i%13) as f64).collect(); let b:Vec<f64>=(0..n*n).map(|i|(i%7) as f64).collect(); let mut c=vec![0.0f64;n*n];
+    for i in 0..n{for k in 0..n{let x=a[i*n+k];let row=&b[k*n..k*n+n];let o=&mut c[i*n..i*n+n];for j in 0..n{o[j]+=x*row[j]}}}
+    c.iter().sum::<f64>() as i64}
+
+#[link(wasm_import_module = "e")]
+extern "C" { fn now() -> f64; fn put(p: *const u8, n: usize); }
+
+fn report(name: &str, f: fn() -> i64) {
+    let mut best = 1e18f64;
+    let mut v = 0;
+    for _ in 0..5 {
+        let t = unsafe { now() };
+        v = black_box(f());
+        best = best.min(unsafe { now() } - t);
+    }
+    let s = format!("{} {:.1} {}\n", name, best, v);
+    unsafe { put(s.as_ptr(), s.len()) }
+}
+
+#[no_mangle]
+pub extern "C" fn run() {
+    report("mandel", || mandel(black_box(600), black_box(480)));
+    report("sort", || sort(black_box(1000000)));
+    report("map", || map(black_box(2000000)));
+    report("map_fast", || map_fast(black_box(2000000)));
+    report("fib", || fib(black_box(35)));
+    report("text", || text(black_box(500000)));
+    report("trees", || trees(black_box(20)));
+    report("matmul", || matmul(black_box(400)));
+}

@@ -1,0 +1,166 @@
+// Seven small programs as WebAssembly, run in Node beside their Rust twins
+// (lib.rs.txt) by scripts/benchpage.py. Lines "name ms result".
+module main
+
+import "fmt"
+import "slices"
+import "strings"
+import "time"
+
+func mandel(w i64, h i64) i64 {
+    let step = 3.0 / f64(w)
+    let mut total = 0
+    for r in 0..h {
+        for c in 0..w {
+            let cx = -2.2 + f64(c) * step
+            let cy = -1.2 + f64(r) * step
+            let mut x = 0.0
+            let mut y = 0.0
+            let mut n = 0
+            for n < 400 {
+                let x2 = x * x
+                let y2 = y * y
+                if x2 + y2 > 256.0 {
+                    break
+                }
+                y = 2.0 * x * y + cy
+                x = x2 - y2 + cx
+                n++
+            }
+            total += n
+        }
+    }
+    return total
+}
+
+func next(s mut u64) u64 {
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    return s
+}
+
+func sort(n i64) i64 {
+    let mut s = u64(88172645463325252)
+    let mut v = make([]i64, n)
+    for i in 0..n {
+        v[i] = i64(next(mut s) >> 1)
+    }
+    slices.Sort(mut v)
+    return v[0] ^ v[n / 2] ^ v[n - 1]
+}
+
+func table(n i64) i64 {
+    let mut s = u64(88172645463325252)
+    let mut m map[i64]i64
+    for i in 0..n {
+        let k = i64(next(mut s) % 200000)
+        m.entry(k) += i
+    }
+    let mut t = 0
+    for k, v in m {
+        t ^= k * 31 + v
+    }
+    return t
+}
+
+func fib(n i64) i64 {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func text(n i64) i64 {
+    let mut out = ""
+    for i in 0..n {
+        append(mut out, str(i))
+        if i % 7 == 0 {
+            append(mut out, "\n")
+        } else {
+            append(mut out, " ")
+        }
+    }
+    let mut m map[&string]i64
+    for w in strings.FieldsRef(out) {
+        m.entry(w[:min(len(w), 3)])++
+    }
+    let mut t = len(out)
+    for k, v in m {
+        t += len(k) * v
+    }
+    return t
+}
+
+enum Tree {
+    Leaf
+    Node(*Tree, *Tree)
+}
+
+func build(d i64) Tree {
+    if d == 0 {
+        let l *Tree
+        let r *Tree
+        return Node(l, r)
+    }
+    return Node(new(build(d - 1)), new(build(d - 1)))
+}
+
+func (t Tree) count() i64 {
+    if t is Node(l, r) {
+        return 1 + l.count() + r.count()
+    }
+    return 0
+}
+
+func trees(n i64) i64 {
+    let mut t = 0
+    for _ in 0..n {
+        t += build(16).count()
+    }
+    return t
+}
+
+func matmul(n i64) i64 {
+    let mut a = make([]f64, n * n)
+    let mut b = make([]f64, n * n)
+    for i in 0..n * n {
+        a[i] = f64(i % 13)
+        b[i] = f64(i % 7)
+    }
+    let mut c = make([]f64, n * n)
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i * n + k]
+            for j in 0..n {
+                c[i * n + j] += x * b[k * n + j]
+            }
+        }
+    }
+    let mut t = 0.0
+    for x in c {
+        t += x
+    }
+    return i64(t)
+}
+
+func report(name string, f func() i64) {
+    let mut best = 1e18
+    let mut v = 0
+    for _ in 0..5 {
+        let t = time.Now()
+        v = f()
+        best = min(best, f64(time.Since(t).Microseconds()) / 1000.0)
+    }
+    fmt.Printf("%s %.1f %v\n", name, best, v)
+}
+
+func main() {
+    report("mandel", func() i64 { return mandel(600, 480) })
+    report("sort", func() i64 { return sort(1000000) })
+    report("map", func() i64 { return table(2000000) })
+    report("fib", func() i64 { return fib(35) })
+    report("text", func() i64 { return text(500000) })
+    report("trees", func() i64 { return trees(20) })
+    report("matmul", func() i64 { return matmul(400) })
+}

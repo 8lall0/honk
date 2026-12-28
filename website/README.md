@@ -8,7 +8,9 @@ The presentation, the docs and the playground, as files for GitHub Pages.
     python3 -m http.server 8000 -d website/site
 
 The docs come from `docs/card.md`, the spec, `honk help` and `honk doc`: build
-again after changing them. Only `index.html` and `start.md` are written here.
+again after changing them. The benchmark page is made of `bench.json`, which
+`scripts/benchpage.py` measures (its words are in `build.py`). Only `index.html`
+and `start.md` are written here.
 
 To publish, put the contents of `website/site` on a branch of their own (say
 `gh-pages`), then choose that branch under Settings, Pages on GitHub. Links are
