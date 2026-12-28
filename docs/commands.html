@@ -15,7 +15,7 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html">The language</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html">The language</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#mcp">honk mcp</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>Commands</h1><p>What <code>honk help</code> says of each command.</p><h2 id="init"><a href="#init">honk init</a></h2><pre>Usage: honk init [-name n] [dir]
@@ -163,7 +163,7 @@ Flags:
     -verify-ir f  write the ownership IR -verify judges to file f (also
                 for a program the ownership checker refused)
     -func name  print the ownership IR of the functions named name (or
-                Type.name: any suffix after a dot) to stdout</pre><h2 id="test"><a href="#test">honk test</a></h2><pre>Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address|thread] [-cpuprofile file] [-cc clang] [dir... | dir/...]
+                Type.name: any suffix after a dot) to stdout</pre><h2 id="test"><a href="#test">honk test</a></h2><pre>Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address|thread] [-timeout d] [-cpuprofile file] [-cc clang] [dir... | dir/...]
        honk test -fuzz FuzzXxx [-fuzztime d] [dir]
 
 Test builds the module in each dir (default: the current directory) with
@@ -237,6 +237,8 @@ Flags:
     -benchtime d   how long each benchmark runs (default 1s), or Nx: exactly
                    N iterations
     -count n       run each benchmark n times
+    -timeout d     stop a module&#x27;s tests after this long, and fail (a
+                   duration: 30s, 5m; default: no limit)
     -sanitize m    address or thread: build with AddressSanitizer or ThreadSanitizer (Linux)
     -cpuprofile f  write a CPU profile of the tests to f, folded stacks to
                    f.folded (one directory; Linux; see honk help run)
@@ -335,7 +337,24 @@ Examples:
 
 A module is trusted (asm, C functions) only if the project&#x27;s trusted file
 names it (its import path), and only the project&#x27;s honk.mod links C
-libraries.</pre><h2 id="tokens"><a href="#tokens">honk tokens</a></h2><pre>Usage: honk tokens file...
+libraries.</pre><h2 id="mcp"><a href="#mcp">honk mcp</a></h2><pre>Usage: honk mcp
+
+Mcp is a server for AI assistants (the Model Context Protocol, JSON-RPC
+over stdin and stdout). The assistant&#x27;s program starts it itself, once it
+is told to. In Claude Code:
+
+    claude mcp add honk -- honk mcp
+
+Elsewhere, as an entry of the program&#x27;s list of servers:
+
+    {&quot;mcpServers&quot;: {&quot;honk&quot;: {&quot;command&quot;: &quot;honk&quot;, &quot;args&quot;: [&quot;mcp&quot;]}}}
+
+It gives the assistant the page that says how Honk differs from Go and
+Rust, and four tools: check (a directory, or a program given as text), run
+(the same; stopped after 10 seconds), test (stopped after 60) and doc.
+run and test run the program as you, with all you can do: nothing
+confines it. Assistants ask you first, unless you told them not to.
+Directories are relative to the one the server starts in.</pre><h2 id="tokens"><a href="#tokens">honk tokens</a></h2><pre>Usage: honk tokens file...
 
 Tokens prints, for each file, one line per token: position, kind, text,
 decoded string value and rune value. For debugging the lexer.</pre><h2 id="ast"><a href="#ast">honk ast</a></h2><pre>Usage: honk ast file...
@@ -375,7 +394,7 @@ lldb reads it with command script import, from a file named honk_lldb.py:
     lldb app -o &quot;command script import honk_lldb.py&quot;</pre>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.4.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.5.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>
