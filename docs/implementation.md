@@ -105,6 +105,10 @@ blocks, builds dominators (Cooper-Harvey-Kennedy) and checks bounds:
   arrays `i = c - x`, c < N); constants. i >= 0: constants, lengths,
   those loops, `sub hi, lo` under lo <= hi, facts (`slt i, 0` false...),
   a count multiplied without overflow (honk_alloc fails from 2^63 bytes).
+- A memset or memcpy of a whole array (`bigAggregates`, 16 elements or more)
+  is read as the store, or load and store, it stands for (`vWhole`): until
+  2026-12-28 the drop rules did not see them, and a big local array whose
+  elements own memory was refused (examples/big_arrays_owned).
 - Headers built by `insertvalue`: the chain's last one is judged; a view
   (`data + lo`, length `hi - lo`) needs a dominating `honk_view_check` /
   `honk_str_view_check` of (lo, hi, the data's length): the runtime's
@@ -792,6 +796,12 @@ Tried on both without a gain worth the code: decoding straight into the list,
 no path for errors and quicker space skipping (107 -> 102 together), strings
 growing by realloc (45.4 -> 44.2 when writing), short strings written first
 and looked at in the output 16 bytes at a time (1%).
+Writing 40 -> 28.7 ms on 2026-12-28 (serde_json 26-28): a member's quotes,
+name and colon are one append, integers and most floats
+(`fp.AppendShort`: the whole part and the fraction as integers) are written
+into the output, not into a string first, and string buffers are not cleared.
+Reading is 104 ms (serde_json 83): 16 are the check of the whole text before
+anything changes, which serde has not; the copy of the input is under 3.
 
 Unpacking deflate (2026-12-27; bench/flate): 13.5 -> 8.7 ms (Rust's flate2
 7.4). `Reader.run` decodes the common symbols with the bits in locals, room
@@ -806,7 +816,13 @@ one; the output is the same.
 `strings.SplitSeq` on one character looks at 16 bytes at a time and takes each
 separator from the mask: a million short parts 9.5 -> 3.6 ms (Rust 6.6), parts
 of 300 bytes 2.1 -> 2.4 (after 64 bytes without one it asks `index`).
-Sorting 5 million numbers takes 122 ms, Rust's 98-100. Tried there without a
+Sorting 5 million numbers takes 97 ms, as Rust's (141 before 2026-12-28).
+`Sort` of numbers without long runs splits without branches (`sortNumbers`,
+sorting networks for up to 32), and whole numbers from 65536 on are first dealt
+into 256 groups by their highest bits that differ (`sortDealt`, in place);
+random lists take 20-45% less, ordered ones as before. Tried without a gain:
+a counted loop with saturating bounds, `isSplit` inside the loop, one
+splitting function for both sorts (4% slower). Tried earlier, also without a
 gain: holding one number aside while splitting (with and without unrolling),
 a median of about the square root of the numbers, short sorts of 24 and 32.
 

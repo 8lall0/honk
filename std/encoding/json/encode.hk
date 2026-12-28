@@ -2,6 +2,7 @@ module json
 
 import "encoding"
 import "encoding/base64"
+import "internal/fp"
 import "math"
 import "slices"
 import "strconv"
@@ -98,20 +99,25 @@ func encodeValue[T any](v T, e mut encState, quoted bool) error {
         }
         i64, i8, i16, i32 {
             if quoted {
-                append(mut e.out, "\"")
-            }
-            append(mut e.out, str(i64(v)))
-            if quoted {
-                append(mut e.out, "\"")
+                append(mut e.out, "\"", str(i64(v)), "\"")
+            } else {
+                append(mut e.out, str(i64(v)))
             }
         }
         u8, u16, u32, u64 {
-            appendQuoted(mut e, strconv.FormatUint(u64(v), 10), quoted)
+            if quoted {
+                append(mut e.out, "\"", str(u64(v)), "\"")
+            } else {
+                append(mut e.out, str(u64(v)))
+            }
         }
         rune {
             appendQuoted(mut e, strconv.Itoa(i64(v)), quoted)
         }
         f64 {
+            if !quoted && fp.AppendShort(mut e.out, v) {
+                return error.No
+            }
             let s, ?err = floatText(v, false)
             appendQuoted(mut e, s, quoted)
         }
@@ -177,9 +183,7 @@ func encodeValue[T any](v T, e mut encState, quoted bool) error {
 
 func appendQuoted(e mut encState, s string, quoted bool) {
     if quoted {
-        append(mut e.out, "\"")
-        append(mut e.out, s)
-        append(mut e.out, "\"")
+        append(mut e.out, "\"", s, "\"")
     } else {
         append(mut e.out, s)
     }
@@ -385,13 +389,12 @@ func encodeMembers[T any](v T, e mut encState, first mut bool, taken map[string]
         }
         if plainTag(reflect.Tag(f, "json")) && len(taken) == 0 {
             // a name and no options, known when compiling: written as it is
-            if !first {
-                append(mut e.out, ",")
+            if first {
+                append(mut e.out, "\"", reflect.Tag(f, "json"), "\":")
+            } else {
+                append(mut e.out, ",\"", reflect.Tag(f, "json"), "\":")
             }
             first = false
-            append(mut e.out, "\"")
-            append(mut e.out, reflect.Tag(f, "json"))
-            append(mut e.out, "\":")
             let ?err = encodeValue(f, mut e, false)
             continue
         }

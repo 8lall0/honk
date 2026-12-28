@@ -1,0 +1,51 @@
+// Big arrays whose elements own memory: made empty, filled, moved, copied,
+// put in a box and dropped. And structs sorted in their natural order.
+module main
+
+import "fmt"
+import "slices"
+
+struct Task {
+    level i64
+    name  string
+}
+
+struct Board {
+    tasks [40]Task
+    n     i64
+}
+
+func names(n i64) [32]string {
+    let mut out [32]string
+    for i in 0..n {
+        out[i] = "name " + str(i)
+    }
+    return out
+}
+
+func main() {
+    let mut out [32]Task
+    out[3] = Task{ level: 1, name: "a" + str(len(out)) }
+    fmt.Println(out[3].name, out[4].name == "")
+    let xs = names(5)
+    let ys = xs
+    let mut zs = clone(ys)
+    zs[1] = "other"
+    fmt.Println(ys[1], zs[1], ys[31] == "")
+    let mut b Board
+    for i in 0..40 {
+        b.tasks[i] = Task{ level: i * 7 % 5, name: "t" + str(i) }
+    }
+    let boxed = new(b)
+    let arr = new(names(3))
+    fmt.Println(boxed.tasks[39].name, arr[2])
+    let mut list []Task
+    for i in 0..300 {
+        append(mut list, Task{ level: i * 7919 % 13, name: "t" + str(i * 31 % 100) })
+    }
+    slices.Sort(mut list)
+    fmt.Println(slices.IsSorted(list), list[0], list[299])
+    let mut rs = []rune{'z', 'b', 'é', 'a'}
+    slices.Sort(mut rs)
+    fmt.Println(rs)
+}

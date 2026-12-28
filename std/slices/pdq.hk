@@ -1,8 +1,8 @@
 module slices
 
 // Sorting: Go's pdqsort, in two copies (as Go's zsortordered.go and
-// zsortfunc.go): the natural order compared inline (numbers without
-// branches on it), and a cmp function.
+// zsortfunc.go): the natural order compared inline, and a cmp function.
+// Numbers in no order go to sortNumbers, which has no branch on them.
 // Only cmp(a, b) < 0 is asked (sort's less functions pass through it).
 
 let (
@@ -60,22 +60,22 @@ func breakPatterns[T any](xs mut []T, a i64, b i64) {
 // sorting network for it.
 func shortRange[T ordered]() i64 {
     match type T {
-        ~string {
-            return 12
+        ~i8, ~i16, ~i32, ~i64, ~u8, ~u16, ~u32, ~u64, ~rune, ~f32, ~f64 {
+            return 32
         }
         else {
-            return 20
+            return 12
         }
     }
 }
 
 func shortSortOrdered[T ordered](xs mut []T, a i64, b i64) {
     match type T {
-        ~string {
-            insertionSortOrdered(mut xs, a, b)
+        ~i8, ~i16, ~i32, ~i64, ~u8, ~u16, ~u32, ~u64, ~rune, ~f32, ~f64 {
+            shortSortNumbers(mut xs[a:b])
         }
         else {
-            shortSortNumbers(mut xs[a:b])
+            insertionSortOrdered(mut xs, a, b)
         }
     }
 }
@@ -94,31 +94,93 @@ func orderPair[T ordered](xs mut []T, i i64, j i64) {
     xs[j] = hi
 }
 
-// shortSortNumbers sorts the first 8 by a sorting network (19 pairs, the
-// fewest there are), then inserts the rest.
-func shortSortNumbers[T ordered](xs mut []T) {
+// sort9 sorts the first 9 by a network of 25 pairs, the fewest there are.
+func sort9[T ordered](xs mut []T) {
+    orderPair(mut xs, 0, 3)
+    orderPair(mut xs, 1, 7)
+    orderPair(mut xs, 2, 5)
+    orderPair(mut xs, 4, 8)
+    orderPair(mut xs, 0, 7)
+    orderPair(mut xs, 2, 4)
+    orderPair(mut xs, 3, 8)
+    orderPair(mut xs, 5, 6)
+    orderPair(mut xs, 0, 2)
+    orderPair(mut xs, 1, 3)
+    orderPair(mut xs, 4, 5)
+    orderPair(mut xs, 7, 8)
+    orderPair(mut xs, 1, 4)
+    orderPair(mut xs, 3, 6)
+    orderPair(mut xs, 5, 7)
+    orderPair(mut xs, 0, 1)
+    orderPair(mut xs, 2, 4)
+    orderPair(mut xs, 3, 5)
+    orderPair(mut xs, 6, 8)
+    orderPair(mut xs, 2, 3)
+    orderPair(mut xs, 4, 5)
+    orderPair(mut xs, 6, 7)
+    orderPair(mut xs, 1, 2)
+    orderPair(mut xs, 3, 4)
+    orderPair(mut xs, 5, 6)
+}
+
+// sort13 sorts the first 13 by a network of 45 pairs.
+func sort13[T ordered](xs mut []T) {
+    orderPair(mut xs, 0, 12)
+    orderPair(mut xs, 1, 10)
+    orderPair(mut xs, 2, 9)
+    orderPair(mut xs, 3, 7)
+    orderPair(mut xs, 5, 11)
+    orderPair(mut xs, 6, 8)
+    orderPair(mut xs, 1, 6)
+    orderPair(mut xs, 2, 3)
+    orderPair(mut xs, 4, 11)
+    orderPair(mut xs, 7, 9)
+    orderPair(mut xs, 8, 10)
+    orderPair(mut xs, 0, 4)
+    orderPair(mut xs, 1, 2)
+    orderPair(mut xs, 3, 6)
+    orderPair(mut xs, 7, 8)
+    orderPair(mut xs, 9, 10)
+    orderPair(mut xs, 11, 12)
+    orderPair(mut xs, 4, 6)
+    orderPair(mut xs, 5, 9)
+    orderPair(mut xs, 8, 11)
+    orderPair(mut xs, 10, 12)
+    orderPair(mut xs, 0, 5)
+    orderPair(mut xs, 3, 8)
+    orderPair(mut xs, 4, 7)
+    orderPair(mut xs, 6, 11)
+    orderPair(mut xs, 9, 10)
+    orderPair(mut xs, 0, 1)
+    orderPair(mut xs, 2, 5)
+    orderPair(mut xs, 6, 9)
+    orderPair(mut xs, 7, 8)
+    orderPair(mut xs, 10, 11)
+    orderPair(mut xs, 1, 3)
+    orderPair(mut xs, 2, 4)
+    orderPair(mut xs, 5, 6)
+    orderPair(mut xs, 9, 10)
+    orderPair(mut xs, 1, 2)
+    orderPair(mut xs, 3, 4)
+    orderPair(mut xs, 5, 7)
+    orderPair(mut xs, 6, 8)
+    orderPair(mut xs, 2, 3)
+    orderPair(mut xs, 4, 5)
+    orderPair(mut xs, 6, 7)
+    orderPair(mut xs, 8, 9)
+    orderPair(mut xs, 3, 4)
+    orderPair(mut xs, 5, 6)
+}
+
+// sortHalf sorts by a network as many as it can, then inserts the rest.
+func sortHalf[T ordered](xs mut []T) {
     let mut from = 1
-    if len(xs) >= 8 {
-        from = 8
-        orderPair(mut xs, 0, 2)
-        orderPair(mut xs, 1, 3)
-        orderPair(mut xs, 4, 6)
-        orderPair(mut xs, 5, 7)
-        orderPair(mut xs, 0, 4)
-        orderPair(mut xs, 1, 5)
-        orderPair(mut xs, 2, 6)
-        orderPair(mut xs, 3, 7)
-        orderPair(mut xs, 0, 1)
-        orderPair(mut xs, 2, 3)
-        orderPair(mut xs, 4, 5)
-        orderPair(mut xs, 6, 7)
-        orderPair(mut xs, 2, 4)
-        orderPair(mut xs, 3, 5)
-        orderPair(mut xs, 1, 4)
-        orderPair(mut xs, 3, 6)
-        orderPair(mut xs, 1, 2)
-        orderPair(mut xs, 3, 4)
-        orderPair(mut xs, 5, 6)
+    if len(xs) >= 13 {
+        sort13(mut xs[0:13])
+        from = 13
+    } else if len(xs) >= 9 {
+        sort9(mut xs[0:9])
+        from = 9
     }
     for i in from..len(xs) {
         let v = xs[i]
@@ -131,20 +193,328 @@ func shortSortNumbers[T ordered](xs mut []T) {
     }
 }
 
+// shortSortNumbers sorts up to 32: from 18 on as two halves, merged from
+// both ends at once with no branch on the values.
+func shortSortNumbers[T ordered](xs mut []T) {
+    let n = len(xs)
+    if n < 18 {
+        sortHalf(mut xs)
+        return
+    }
+    let half = n / 2
+    sortHalf(mut xs[0:half])
+    sortHalf(mut xs[half:])
+    let mut out [32]T
+    let mut l = 0
+    let mut r = half
+    let mut le = half - 1
+    let mut re = n - 1
+    for i in 0..half {
+        let a = xs[l]
+        let b = xs[r]
+        let mut lo = a
+        if less(b, a) {
+            lo = b
+            r++
+        } else {
+            l++
+        }
+        out[i] = lo
+        let c = xs[le]
+        let d = xs[re]
+        let mut hi = d
+        if less(d, c) {
+            hi = c
+            le--
+        } else {
+            re--
+        }
+        out[n - 1 - i] = hi
+    }
+    if n % 2 == 1 {
+        if l <= le {
+            out[half] = xs[l]
+        } else {
+            out[half] = xs[r]
+        }
+    }
+    for i in 0..n {
+        xs[i] = out[i]
+    }
+}
+
+// splitSome is splitNumbers for the next 8 numbers, from r on; l is where the
+// others start. Written out: one test is for all their places.
+func splitSome[T ordered](xs mut []T, pivot T, l0 i64, r i64) i64 {
+    let mut l = l0
+    if r < 0 || r >= len(xs) - 7 {
+        return l
+    }
+    let v0 = xs[r]
+    xs[r] = xs[l]
+    xs[l] = v0
+    if less(v0, pivot) {
+        l++
+    }
+    let v1 = xs[r + 1]
+    xs[r + 1] = xs[l]
+    xs[l] = v1
+    if less(v1, pivot) {
+        l++
+    }
+    let v2 = xs[r + 2]
+    xs[r + 2] = xs[l]
+    xs[l] = v2
+    if less(v2, pivot) {
+        l++
+    }
+    let v3 = xs[r + 3]
+    xs[r + 3] = xs[l]
+    xs[l] = v3
+    if less(v3, pivot) {
+        l++
+    }
+    let v4 = xs[r + 4]
+    xs[r + 4] = xs[l]
+    xs[l] = v4
+    if less(v4, pivot) {
+        l++
+    }
+    let v5 = xs[r + 5]
+    xs[r + 5] = xs[l]
+    xs[l] = v5
+    if less(v5, pivot) {
+        l++
+    }
+    let v6 = xs[r + 6]
+    xs[r + 6] = xs[l]
+    xs[l] = v6
+    if less(v6, pivot) {
+        l++
+    }
+    let v7 = xs[r + 7]
+    xs[r + 7] = xs[l]
+    xs[l] = v7
+    if less(v7, pivot) {
+        l++
+    }
+    return l
+}
+
 // splitNumbers moves the elements less than pivot to the front, and says
 // how many. Which way a number goes is no branch, which random numbers
 // would mispredict half of the time: xs[l:r] are the others seen so far.
 func splitNumbers[T ordered](xs mut []T, pivot T) i64 {
     let mut l = 0
-    for r in 0..len(xs) {
-        let v = xs[r]
-        xs[r] = xs[l]
+    let mut r = 0
+    for r + 8 <= len(xs) {
+        l = splitSome(mut xs, pivot, l, r)
+        r += 8
+    }
+    for i in r..len(xs) {
+        let v = xs[i]
+        xs[i] = xs[l]
         xs[l] = v
         if less(v, pivot) {
             l++
         }
     }
     return l
+}
+
+// splitEqual is splitNumbers for a pivot no element is less than: its
+// equals go to the front.
+func splitEqual[T ordered](xs mut []T, pivot T) i64 {
+    let mut l = 0
+    for r in 0..len(xs) {
+        let v = xs[r]
+        xs[r] = xs[l]
+        xs[l] = v
+        if !less(pivot, v) {
+            l++
+        }
+    }
+    return l
+}
+
+// median is the middle one of three, with no branch on the values.
+func median[T ordered](a T, b T, c T) T {
+    let mut lo = a
+    let mut hi = b
+    if less(b, a) {
+        lo = b
+        hi = a
+    }
+    let mut m = hi
+    if less(c, hi) {
+        m = c
+    }
+    if less(m, lo) {
+        m = lo
+    }
+    return m
+}
+
+// pickPivot is the median of three numbers of xs, each of them the median
+// of three more when xs is long, and so on.
+func pickPivot[T ordered](xs []T, at i64, n i64) T {
+    let step = n / 8
+    if n < 64 {
+        return median(xs[at], xs[at + step * 4], xs[at + step * 7])
+    }
+    return median(pickPivot(xs, at, step), pickPivot(xs, at + step * 4, step), pickPivot(xs, at + step * 7, step))
+}
+
+// sortNumbers is a quicksort with no branch on the values: most of the time
+// it would take goes to branches guessed wrong. xs has no element less than
+// floor, if hasFloor; heapsort after limit splits.
+func sortNumbers[T ordered](all mut []T, hasFloor bool, floor0 T, limit0 i64) {
+    let mut from = 0
+    let mut has = hasFloor
+    let mut floor = floor0
+    let mut limit = limit0
+    for {
+        let n = len(all)
+        if n - from <= 32 {
+            shortSortNumbers(mut all[from:n])
+            return
+        }
+        if limit == 0 {
+            heapSortOrdered(mut all, from, n)
+            return
+        }
+        limit--
+        let pivot = pickPivot(all, from, n - from)
+        if has && !less(floor, pivot) {
+            from += splitEqual(mut all[from:n], pivot)
+            has = false
+            continue
+        }
+        let mid = from + splitNumbers(mut all[from:n], pivot)
+        sortNumbers(mut all[from:mid], has, floor, limit)
+        from = mid
+        has = true
+        floor = pivot
+    }
+}
+
+// width is the size in bits of a type of whole numbers sortDealt takes, 0
+// for the others.
+func width[T ordered]() i64 {
+    match type T {
+        ~i64, ~u64 {
+            return 64
+        }
+        ~i32, ~u32 {
+            return 32
+        }
+        else {
+            return 0
+        }
+    }
+}
+
+// groupOf is bits shift to shift + 7 of x - low: the difference may not fit
+// T, but its bits do.
+func groupOf[T ordered](x T, low T, shift i64) i64 {
+    match type T {
+        ~i64, ~u64, ~i32, ~u32 {
+            return i64(wrapSub(x, low) >> shift & 255)
+        }
+        else {
+            return 0
+        }
+    }
+}
+
+// sortDealt sorts a long list of whole numbers: it deals them into up to 256
+// groups by size, in place, which takes less than the eight rounds of
+// splitting it stands for, then sorts each group. It does nothing and says
+// so if most would go to one group (64 from all over show it early).
+func sortDealt[T ordered](xs mut []T) bool {
+    let step = len(xs) / 64
+    let mut low = xs[0]
+    let mut high = xs[0]
+    for x in xs {
+        if less(x, low) {
+            low = x
+        }
+        if less(high, x) {
+            high = x
+        }
+    }
+    let mut shift = width[T]() - 8 // the highest 8 bits that differ
+    for shift > 0 && groupOf(high, low, shift) < 128 {
+        shift--
+    }
+    let mut next [256]i64
+    for i in 0..64 {
+        let g = groupOf(xs[i * step], low, shift)
+        next[g]++
+        if next[g] > 40 {
+            return false
+        }
+    }
+    next = [256]i64{}
+    for x in xs {
+        next[groupOf(x, low, shift)]++
+    }
+    let mut end [256]i64
+    let mut sum = 0
+    for g in 0..256 {
+        let n = next[g]
+        if n > len(xs) / 2 {
+            return false
+        }
+        next[g] = sum
+        sum += n
+        end[g] = sum
+    }
+    let mut from = 0
+    for g in 0..256 {
+        // each turn puts whatever is at i where it belongs; what it finds
+        // there comes to i, for the next pass over the group
+        for next[g] < end[g] {
+            for i in next[g]..end[g] {
+                let x = xs[i]
+                let to = groupOf(x, low, shift)
+                let at = next[to]
+                xs[i] = xs[at]
+                xs[at] = x
+                next[to] = at + 1
+            }
+        }
+        let to = end[g]
+        if shift > 0 && to - from > 1 {
+            sortNumbers(mut xs[from:to], false, low, 2 * bitsLen(to - from))
+        }
+        from = to
+    }
+    return true
+}
+
+// inRuns reports whether most of xs, looked at in some places, goes up or
+// down for four numbers in a row (a twelfth does where there is no order).
+func inRuns[T ordered](xs []T) bool {
+    let mut places = 16
+    if len(xs) >= 4096 {
+        places = 64
+    }
+    let step = len(xs) / places
+    let mut runs = 0
+    if step < 4 {
+        return false
+    }
+    for i in 0..places {
+        let a = xs[i * step]
+        let b = xs[i * step + 1]
+        let c = xs[i * step + 2]
+        let d = xs[i * step + 3]
+        if !less(b, a) && !less(c, b) && !less(d, c) || !less(a, b) && !less(b, c) && !less(c, d) {
+            runs++
+        }
+    }
+    return runs > places / 4 * 3
 }
 
 // insertionSortOrdered sorts xs[a:b] by insertion (short ranges).
@@ -241,6 +611,21 @@ func pdqsortOrdered[T ordered](xs mut []T, a0 i64, b0 i64, limit0 i64) {
     }
 }
 
+// splitPlain is splitNumbers, simpler. (sortNumbers keeps that for itself:
+// with one caller it is built into it, 4% of a long sort.)
+func splitPlain[T ordered](xs mut []T, pivot T) i64 {
+    let mut l = 0
+    for r in 0..len(xs) {
+        let v = xs[r]
+        xs[r] = xs[l]
+        xs[l] = v
+        if less(v, pivot) {
+            l++
+        }
+    }
+    return l
+}
+
 func partitionOrdered[T ordered](xs mut []T, a i64, b i64, pivot i64) (i64, bool) {
     swap(mut xs, a, pivot)
     let mut i = a + 1
@@ -259,7 +644,10 @@ func partitionOrdered[T ordered](xs mut []T, a i64, b i64, pivot i64) (i64, bool
     i++
     j--
     match type T {
-        ~string {
+        ~i8, ~i16, ~i32, ~i64, ~u8, ~u16, ~u32, ~u64, ~rune, ~f32, ~f64 {
+            j = i - 1 + splitPlain(mut xs[i:j + 1], xs[a])
+        }
+        else {
             for {
                 for i <= j && less(xs[i], xs[a]) {
                     i++
@@ -274,9 +662,6 @@ func partitionOrdered[T ordered](xs mut []T, a i64, b i64, pivot i64) (i64, bool
                 i++
                 j--
             }
-        }
-        else {
-            j = i - 1 + splitNumbers(mut xs[i:j + 1], xs[a])
         }
     }
     swap(mut xs, j, a)

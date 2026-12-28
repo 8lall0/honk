@@ -156,6 +156,21 @@ ok:
   ret ptr %p
 }
 
+; honk_alloc without the zeros: for memory that is written whole at once
+define private ptr @honk_alloc_raw(i64 %n) {
+  %m = call i64 @llvm.umax.i64(i64 %n, i64 1)
+  %p = call ptr @honk_sys_realloc(ptr null, i64 %m)
+  %null = icmp eq ptr %p, null
+  br i1 %null, label %oom, label %ok
+oom:
+  %msg = call %str @honk_static(ptr @.oom, i64 13)
+  %pos = call %str @honk_static(ptr @.empty, i64 0)
+  call void @honk_panic(%str %msg, %str %pos)
+  unreachable
+ok:
+  ret ptr %p
+}
+
 ; ---------- strings ----------
 
 ; String buffers are shared and counted: 16 bytes before the data hold
@@ -166,7 +181,7 @@ ok:
 define private ptr @honk_str_buf(i64 %n) {
   %n1 = call i64 @llvm.umax.i64(i64 %n, i64 1)
   %m = add i64 %n1, 16
-  %h = call ptr @honk_alloc(i64 %m)
+  %h = call ptr @honk_alloc_raw(i64 %m)
   store i64 1, ptr %h
   %p = getelementptr i8, ptr %h, i64 16
   ret ptr %p
@@ -297,6 +312,99 @@ done:
   %r2 = insertvalue %str %r1, i64 %tot1, 1
   %r3 = insertvalue %str %r2, i64 %cap, 2
   ret %str %r3
+}
+
+; several texts appended at once: str_reserve makes room for %more bytes and
+; gives back the text that was there (nothing if it stays), which str_close
+; frees when all parts are copied: a part may be of the string itself. put,
+; put_int (24 bytes) and put_rune (4) write at %d and give what comes after.
+define private %str @honk_str_reserve(ptr %sp, i64 %more) alwaysinline {
+entry:
+  %old = load %str, ptr %sp
+  %p = extractvalue %str %old, 0
+  %n = extractvalue %str %old, 1
+  %c = extractvalue %str %old, 2
+  %need = add i64 %n, %more
+  %fits = icmp ule i64 %need, %c
+  %counted = icmp sgt i64 %c, 0
+  %try = and i1 %fits, %counted
+  br i1 %try, label %uniq, label %slow
+uniq:
+  %hp = getelementptr i8, ptr %p, i64 -16
+  %cnt = load atomic i64, ptr %hp acquire, align 8
+  %one = icmp eq i64 %cnt, 1
+  br i1 %one, label %stay, label %slow
+stay:
+  ret %str zeroinitializer
+slow:
+  %was = call %str @honk_str_reserve_slow(ptr %sp, i64 %more)
+  ret %str %was
+}
+
+define private %str @honk_str_reserve_slow(ptr %sp, i64 %more) noinline {
+entry:
+  %none = icmp eq i64 %more, 0
+  br i1 %none, label %stay, label %grow
+stay:
+  ret %str zeroinitializer
+grow:
+  %old = load %str, ptr %sp
+  %p = extractvalue %str %old, 0
+  %n = extractvalue %str %old, 1
+  %need = add i64 %n, %more
+  %twice = mul i64 %need, 2
+  %nc = call i64 @llvm.umax.i64(i64 %twice, i64 16)
+  %nb = call ptr @honk_str_buf(i64 %nc)
+  call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %p, i64 %n, i1 false)
+  %r1 = insertvalue %str undef, ptr %nb, 0
+  %r2 = insertvalue %str %r1, i64 %n, 1
+  %r3 = insertvalue %str %r2, i64 %nc, 2
+  store %str %r3, ptr %sp
+  ret %str %old
+}
+
+define private ptr @honk_str_end(ptr %sp) alwaysinline {
+  %s = load %str, ptr %sp
+  %p = extractvalue %str %s, 0
+  %n = extractvalue %str %s, 1
+  %e = getelementptr i8, ptr %p, i64 %n
+  ret ptr %e
+}
+
+define private void @honk_str_close(ptr %sp, ptr %end, %str %old) alwaysinline {
+  %p = load ptr, ptr %sp
+  %pi = ptrtoint ptr %p to i64
+  %ei = ptrtoint ptr %end to i64
+  %n = sub i64 %ei, %pi
+  %lenp = getelementptr i8, ptr %sp, i64 8
+  store i64 %n, ptr %lenp
+  call void @honk_str_free_val(%str %old)
+  ret void
+}
+
+define private ptr @honk_put(ptr %d, %str %t) alwaysinline {
+  %tp = extractvalue %str %t, 0
+  %tn = extractvalue %str %t, 1
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %tp, i64 %tn, i1 false)
+  %e = getelementptr i8, ptr %d, i64 %tn
+  ret ptr %e
+}
+
+define private ptr @honk_put_int(ptr %d, i64 %v, i1 %unsigned) {
+entry:
+  %buf = alloca [48 x i8]
+  %at = call i64 @honk_int_digits(ptr %buf, i64 %v, i1 %unsigned)
+  %from = getelementptr i8, ptr %buf, i64 %at
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %from, i64 24, i1 false)
+  %n = sub i64 24, %at
+  %e = getelementptr i8, ptr %d, i64 %n
+  ret ptr %e
+}
+
+define private ptr @honk_put_rune(ptr %d, i32 %r) {
+  %n = call i64 @honk_rune_enc(i32 %r, ptr %d)
+  %e = getelementptr i8, ptr %d, i64 %n
+  ret ptr %e
 }
 
 ; appends t to the string at sp: inlined where there is room in an
@@ -722,10 +830,12 @@ ok:
   ret %str %r
 }
 
-; the decimal text of v (unsigned if %unsigned)
-define private %str @honk_int_str(i64 %v, i1 %unsigned) {
+@.two_digits = private unnamed_addr constant [200 x i8] c"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+
+; the decimal text of v (unsigned if %unsigned) at the end of buf's first 24
+; bytes: where it starts
+define private i64 @honk_int_digits(ptr %buf, i64 %v, i1 %unsigned) {
 entry:
-  %buf = alloca [24 x i8]
   %isneg = icmp slt i64 %v, 0
   %signed = xor i1 %unsigned, true
   %neg = and i1 %signed, %isneg
@@ -733,26 +843,46 @@ entry:
   %u = select i1 %neg, i64 %abs, i64 %v
   br label %loop
 loop:
-  %pos = phi i64 [ 24, %entry ], [ %p1, %loop ]
-  %x = phi i64 [ %u, %entry ], [ %q, %loop ]
-  %q = udiv i64 %x, 10
-  %r = urem i64 %x, 10
-  %d = trunc i64 %r to i8
-  %c = add i8 %d, 48
-  %p1 = sub i64 %pos, 1
-  %dp = getelementptr inbounds [24 x i8], ptr %buf, i64 0, i64 %p1
-  store i8 %c, ptr %dp
+  %pos = phi i64 [ 24, %entry ], [ %p1, %two ]
+  %x = phi i64 [ %u, %entry ], [ %q, %two ]
+  %many = icmp ugt i64 %x, 9
+  br i1 %many, label %two, label %last
+two: ; two digits a division
+  %q = udiv i64 %x, 100
+  %q100 = mul i64 %q, 100
+  %r = sub i64 %x, %q100
+  %tp = getelementptr inbounds [100 x i16], ptr @.two_digits, i64 0, i64 %r
+  %t = load i16, ptr %tp, align 1
+  %p1 = sub i64 %pos, 2
+  %dp = getelementptr inbounds i8, ptr %buf, i64 %p1
+  store i16 %t, ptr %dp, align 1
   %more = icmp ne i64 %q, 0
   br i1 %more, label %loop, label %sign
+last:
+  %d = trunc i64 %x to i8
+  %c = add i8 %d, 48
+  %p2 = sub i64 %pos, 1
+  %lp = getelementptr inbounds i8, ptr %buf, i64 %p2
+  store i8 %c, ptr %lp
+  br label %sign
 sign:
+  %at = phi i64 [ %p1, %two ], [ %p2, %last ]
   br i1 %neg, label %minus, label %out
 minus:
-  %p2 = sub i64 %p1, 1
-  %mp = getelementptr inbounds [24 x i8], ptr %buf, i64 0, i64 %p2
+  %p3 = sub i64 %at, 1
+  %mp = getelementptr inbounds i8, ptr %buf, i64 %p3
   store i8 45, ptr %mp
   br label %out
 out:
-  %start = phi i64 [ %p1, %sign ], [ %p2, %minus ]
+  %start = phi i64 [ %at, %sign ], [ %p3, %minus ]
+  ret i64 %start
+}
+
+; the decimal text of v (unsigned if %unsigned)
+define private %str @honk_int_str(i64 %v, i1 %unsigned) {
+entry:
+  %buf = alloca [24 x i8]
+  %start = call i64 @honk_int_digits(ptr %buf, i64 %v, i1 %unsigned)
   %sp = getelementptr inbounds [24 x i8], ptr %buf, i64 0, i64 %start
   %len = sub i64 24, %start
   %s = call %str @honk_str_new(ptr %sp, i64 %len)

@@ -84,7 +84,7 @@ struct Gen {
     trace         bool            // record frames for panics' stack traces (honk build -notrace: off)
     fnTable       []string        // { code, name } of each function value's code, for honk_fn_name
     fnLookup      bool            // honk_fn_name is used (go through a function value)
-    leafs         map[string]bool // the leaf functions compiled (by symbol)
+    leafs         map[string]bool // the leaf functions compiled (by symbol), and whether they are short (isShort)
     knownLeafs    map[string]bool // those of an earlier pass: no stop check after calling them
     noAlias       bool            // the next arg needs no copy of a large copy value (callMayAlias)
     mutRoots      map[i64]bool    // the call being compiled: variables its mut arguments (or mut receiver) name
@@ -99,7 +99,8 @@ struct Gen {
     body          string
     allocas       string
     strs          map[string]string
-    types         map[i64]string // named index → LLVM type name
+    constTexts    map[string]string // strConst's values → their texts
+    types         map[i64]string    // named index → LLVM type name
     helpers       map[string]bool
     mutate        string // HONK_GEN_MUTATE (debug, verify.sh): a planted backend bug ValidateIR must refuse
     dropMemo      map[i64]bool
@@ -892,7 +893,11 @@ func (g mut Gen) strConst(s string) string {
         append(mut g.globals, sp("%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", name, str(len(s)), llEscape(s)))
     }
     let name, _ = g.strs.get(s)
-    return sp("{ ptr %s, i64 %d, i64 0 }", name, str(len(s)))
+    let v = sp("{ ptr %s, i64 %d, i64 0 }", name, str(len(s)))
+    if !g.constTexts.has(v) {
+        g.constTexts.set(v, s)
+    }
+    return v
 }
 
 func llEscape(s string) string {
@@ -1209,7 +1214,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     if isLeaf(g.body, g.pureNames) {
         // a leaf (it calls no function): its callers need no stop check
         // after calling it, and it needs no stack check (it cannot recurse)
-        g.leafs.set(g.fnName(p, fd.Id), true)
+        g.leafs.set(g.fnName(p, fd.Id), isShort(g.body))
         // unless its frame may be larger than the 16 KB the check leaves
         // below the bound: arrays, structs, very long bodies
         if g.goos != "none" || (!strings.Contains(g.allocas, "alloca [") && !strings.Contains(g.allocas, "alloca {") && len(g.body) < 16000) {
@@ -2256,13 +2261,7 @@ func (g mut Gen) assign(p load.Program, s syntax.AssignStmt) {
             let mut parts []string
             g.plusParts(p, b.R, true, mut parts)
             let addr, _, _ = g.place(p, s.Target)
-            for i in 0..len(parts) {
-                if strings.HasPrefix(parts[i], "rune ") {
-                    g.emit(sp("call void @honk_str_append_rune(ptr %s, i32 %s)", addr, parts[i][5:]))
-                } else {
-                    g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", addr, parts[i]))
-                }
-            }
+            g.appendParts(addr, parts)
             return
         }
     }
@@ -2390,9 +2389,21 @@ func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
 // two looks at @honk_attention (some microseconds; a slice is 10 ms).
 let stopEvery = 1024
 
+// isShort reports whether a leaf takes no time to speak of: it has no loop
+// and copies no memory.
+func isShort(body string) bool {
+    for loop in []string{"\nfor.head", "\ntrunc.body", "\nkeys.body", "\neach.body", "@llvm.mem"} {
+        if strings.Contains(body, loop) {
+            return false
+        }
+    }
+    return len(body) < 8000
+}
+
 // runsNothing reports whether a loop's code has no loop inside and no call
-// but LLVM's on values and the panics: its iterations are short.
-func runsNothing(code string) bool {
+// but LLVM's on values, the panics, short leafs (known: isShort) and pure
+// functions: its iterations are short.
+func runsNothing(code string, known map[string]bool, pure map[string]bool) bool {
     if strings.Contains(code, "\nfor.head") {
         let _, inner, _ = strings.Cut(code, "\nfor.head")
         if strings.Contains(inner, "\nfor.head") {
@@ -2412,7 +2423,9 @@ func runsNothing(code string) bool {
             return false
         }
         let name = f[at:]
-        if !strings.HasPrefix(name, "@honk_panic") && name != "@honk_unwind" && (!strings.HasPrefix(name, "@llvm.") || strings.HasPrefix(name, "@llvm.mem")) {
+        let short, _ = known.get(name)
+        if !short && !pure.has(name) && !isBitsNative(name) && !strings.HasPrefix(name, "@honk_panic") && name != "@honk_unwind" &&
+            (!strings.HasPrefix(name, "@llvm.") || strings.HasPrefix(name, "@llvm.mem")) {
             return false
         }
         rest = call
@@ -2467,7 +2480,7 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     if !isNoStmt(s.Post) {
         g.stmt(p, s.Post)
     }
-    if checks && runsNothing(g.body[from:]) {
+    if checks && runsNothing(g.body[from:], g.knownLeafs, g.pureNames) {
         let n = g.newTmp()
         let n1 = g.newTmp()
         let more = g.newTmp()

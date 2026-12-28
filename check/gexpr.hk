@@ -986,22 +986,95 @@ func (g mut Gen) stringPlus(p load.Program, e syntax.BinaryExpr) string {
     return v
 }
 
-// plusParts flattens a + b + ... into parts; with runes, a str(r) of a
-// rune is "rune " + r (for s += ..., appended without a string)
-func (g mut Gen) plusParts(p load.Program, e syntax.Expr, runes bool, parts mut []string) {
+// appendParts appends plusParts' parts to the string at addr. Several go in
+// with one look for room, and the old text lives until the last is copied:
+// in s += s + s they are parts of it.
+func (g mut Gen) appendParts(addr string, parts []string) {
+    let mut ps []string // neighbouring constants as one
+    for x in parts {
+        let last = len(ps) - 1
+        if last >= 0 && g.constTexts.has(ps[last]) && g.constTexts.has(x) {
+            let a, _ = g.constTexts.getClone(ps[last])
+            let b, _ = g.constTexts.getClone(x)
+            ps[last] = g.strConst(a + b)
+        } else {
+            append(mut ps, clone(x))
+        }
+    }
+    if len(ps) == 1 && !strings.HasPrefix(ps[0], "int ") {
+        if strings.HasPrefix(ps[0], "rune ") {
+            g.emit(sp("call void @honk_str_append_rune(ptr %s, i32 %s)", addr, ps[0][5:]))
+        } else {
+            g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", addr, ps[0]))
+        }
+        return
+    }
+    let mut room = 0
+    let mut total = ""
+    for x in ps {
+        if strings.HasPrefix(x, "int ") {
+            room += 24
+        } else if strings.HasPrefix(x, "rune ") {
+            room += 4
+        } else if g.constTexts.has(x) {
+            let t, _ = g.constTexts.getClone(x)
+            room += len(t)
+        } else {
+            let n = g.newTmp()
+            g.emit(sp("%s = extractvalue %%str %s, 1", n, x))
+            if total == "" {
+                total = n
+            } else {
+                let sum = g.newTmp()
+                g.emit(sp("%s = add i64 %s, %s", sum, total, n))
+                total = sum
+            }
+        }
+    }
+    let more = g.newTmp()
+    if total == "" {
+        total = "0"
+    }
+    g.emit(sp("%s = add i64 %s, %d", more, total, str(room)))
+    let old = g.newTmp()
+    g.emit(sp("%s = call %%str @honk_str_reserve(ptr %s, i64 %s)", old, addr, more))
+    let mut at = g.newTmp()
+    g.emit(sp("%s = call ptr @honk_str_end(ptr %s)", at, addr))
+    for x in ps {
+        let next = g.newTmp()
+        if strings.HasPrefix(x, "int ") {
+            g.emit(sp("%s = call ptr @honk_put_int(ptr %s, %s)", next, at, x[4:]))
+        } else if strings.HasPrefix(x, "rune ") {
+            g.emit(sp("%s = call ptr @honk_put_rune(ptr %s, i32 %s)", next, at, x[5:]))
+        } else {
+            g.emit(sp("%s = call ptr @honk_put(ptr %s, %%str %s)", next, at, x))
+        }
+        at = next
+    }
+    g.emit(sp("call void @honk_str_close(ptr %s, ptr %s, %%str %s)", addr, at, old))
+}
+
+// plusParts flattens a + b + ... into parts; with direct, a str(x) of a
+// rune is "rune " + x and of an integer "int " + honk_put_int's arguments
+// (for appendParts: no string is made of them)
+func (g mut Gen) plusParts(p load.Program, e syntax.Expr, direct bool, parts mut []string) {
     if e is syntax.EBinary(b) {
         if b.Op == "+" && g.c.ts.u(g.c.ts.strRead(g.c.typeOf(b.L))) == TString {
-            g.plusParts(p, b.L, runes, mut parts)
-            g.plusParts(p, b.R, runes, mut parts)
+            g.plusParts(p, b.L, direct, mut parts)
+            g.plusParts(p, b.R, direct, mut parts)
             return
         }
     }
-    if runes && e is syntax.ECall(call) {
+    if direct && e is syntax.ECall(call) {
         let ci, ok = g.c.info.Calls.get(call.Id)
         if ok && ci.Kind == CallBuiltin && ci.Name == "str" && len(call.Args) == 1 {
             let at = g.c.typeOf(call.Args[0].X)
             if g.c.ts.u(at) == TRune || at == TUntypedRune {
                 append(mut parts, "rune " + g.value(p, call.Args[0].X))
+                return
+            }
+            if g.c.ts.isTypedInt(at) && g.stringMethod(at) < 0 {
+                append(mut parts, sp("int i64 %s, i1 %t", g.wideInt(g.value(p, call.Args[0].X), at, call.Pos), boolStr(at == TU64)))
                 return
             }
         }

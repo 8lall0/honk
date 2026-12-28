@@ -1,0 +1,49 @@
+// Appending several texts at once, some of them parts of the string that
+// grows: the old text lives until the last is copied.
+module main
+
+import "fmt"
+import "strings"
+
+struct S {
+    t string
+}
+
+func main() {
+    let mut s = strings.Repeat("abcdefgh", 3)
+    s += s + s
+    fmt.Println(s, len(s))
+    let mut x = S{ t: strings.Repeat("xyz", 9) }
+    x.t += "-" + x.t + "-" + x.t + str(7)
+    fmt.Println(x.t, len(x.t))
+    let mut y = strings.Repeat("q", 20)
+    append(mut y, y, "|", y)
+    fmt.Println(y, len(y))
+    let mut z = strings.Repeat("0123456789", 3)
+    z += z[2:5] + z[7:9] + z
+    fmt.Println(z, len(z))
+    more()
+}
+
+func more() {
+    let mut s = "a"
+    let mut r = '\u{1F600}'
+    let mut i = i64(-9223372036854775807) - 1
+    let mut u = u64(18446744073709551615)
+    s += str(i) + str(r) + str(u) + str(i8(-7)) + str(0) + "-" + str(100) + "" + str(99)
+    append(mut s, "x", "y", str(10), "", "z")
+    fmt.Println(s, len(s))
+    let mut e = ""
+    e += "" + s[0:0]
+    append(mut e, "", s[0:0])
+    fmt.Println(e == "", len(e))
+    let shared = s
+    let keep = clone(s)
+    s += "1" + shared + str(5)
+    fmt.Println(s, shared == keep)
+    let mut n = ""
+    for k in 0..12 {
+        n += str(k * 11) + ","
+    }
+    fmt.Println(n)
+}

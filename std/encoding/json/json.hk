@@ -774,13 +774,21 @@ let escapes = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..x...h.....................h.h..
 // \n \r \t, other controls and < > & as \u00XX, U+2028 and U+2029 as
 //   and  .
 func writeString(out mut string, s string, html bool) {
-    append(mut out, "\"")
     let mut plain = u8('h')
     if html {
         plain = '.'
     }
+    let mut from = 0
+    for from < len(s) && escapes[s[from]] <= plain {
+        from++
+    }
+    if from == len(s) { // most texts
+        append(mut out, "\"", s, "\"")
+        return
+    }
+    append(mut out, "\"")
     let mut start = 0
-    for let mut i = 0; i < len(s); {
+    for let mut i = from; i < len(s); {
         // most text needs no escape: a look in a table for each byte
         for i < len(s) && escapes[s[i]] <= plain {
             i++

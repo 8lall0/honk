@@ -442,6 +442,52 @@ func plain(neg bool, s []u8, dp i64) string {
     return text(out[0:n])
 }
 
+// AppendShort appends the shortest text of f that reads back, without an
+// exponent, for most numbers: false, and nothing appended, for zero, NaN,
+// infinities, subnormals and the ones below 1e-4 or from 1e17.
+func AppendShort(out mut string, f f64) bool {
+    let b = math.Float64bits(f)
+    let exp = i64(b >> float64MantBits) & 0x7ff
+    let abs = math.Abs(f)
+    if exp == 0 || !(abs >= 1e-4 && abs < 1e17) {
+        return false
+    }
+    let mant = b & ((u64(1) << float64MantBits) - 1) | u64(1) << float64MantBits
+    let d, p = shortFloat(mant << 11, exp + float64Bias - 11 - float64MantBits, float64MantBits, float64MinExp)
+    let mut sign = ""
+    if f < 0.0 {
+        sign = "-"
+    }
+    if p >= 0 {
+        append(mut out, sign, str(d * uint64pow10[p]))
+        return true
+    }
+    let mut k = -p // digits after the point
+    if k >= len(uint64pow10) {
+        return false
+    }
+    let whole = d / uint64pow10[k]
+    let mut frac = d % uint64pow10[k]
+    if frac == 0 {
+        append(mut out, sign, str(whole))
+        return true
+    }
+    if frac % 100000000 == 0 {
+        frac = frac / 100000000
+        k -= 8
+    }
+    if frac % 10000 == 0 {
+        frac = frac / 10000
+        k -= 4
+    }
+    for frac % 10 == 0 {
+        frac = frac / 10
+        k--
+    }
+    append(mut out, sign, str(whole), ".", "00000000000000000000"[0:k - numDigits(frac)], str(frac))
+    return true
+}
+
 func text(out []u8) string {
     let s, _ = string(out)
     return s

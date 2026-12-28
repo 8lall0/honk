@@ -173,6 +173,12 @@ buffer after copying, so `s += s` works). Since 2026-12-17 a
 `str(r)` of a rune among the appended parts makes no string: its UTF-8
 bytes are encoded on the stack and appended (`honk_str_append_rune`; the
 lexer's string literals: 11% of the compiler's allocations).
+Since 2026-12-28 several parts (`s += a + b`, `append(mut s, a, b)`) go in
+with one look for room (`appendParts`, `honk_str_reserve` .. `_close`),
+neighbouring constants as one, and a `str(n)` of an integer is written in
+place. This closed a hole: each part was appended alone, so in
+`s += s + s` the first could free the text the second was read from
+(examples/string_append_self; found by reading, ASan shows it on 0.5.0).
 
 ## match type
 
@@ -3627,6 +3633,16 @@ scaled in place: 5.5 times faster; the blur 76 -> 70 ms on 12 threads (Go
 counter, and `noalias readonly` on read parameters (no time won). A trap when
 measuring: a loop whose result is not used is deleted, and a constant radius
 makes another loop.
+Since 2026-12-28 calls of short functions that run nothing themselves count as
+nothing too (`isShort`: no loop, under 8000 characters of IR), and a constant
+bound stays constant in a generic function, so `for i in 0..64` there never
+looks.
+
+**Memory that is filled at once is not cleared** (2026-12-28): string buffers
+and `new(x)` take `honk_alloc_raw`. A string's bytes up to its length are
+written by whoever makes it; for a box gvalidate asks that the next
+instruction stores a whole value of the box's type (`filled`,
+tests/validate/bad_raw.ll). Trees 8% faster. Everything else is cleared.
 
 **LLVM's loop unswitching at -O2** (2026-12-26, main.hk `unswitch`): -O2
 leaves out the step that takes an unchanging test out of a loop (-O3 has it),

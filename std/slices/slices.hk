@@ -20,11 +20,31 @@ func compare[T ordered](a T, b T) i64 {
     return 0
 }
 
-// Sort sorts xs in its natural order. It is Go's pattern-defeating
-// quicksort: O(n log n), in place, not stable (equal elements of an
-// ordered type cannot be told apart anyway).
+// Sort sorts xs in its natural order: O(n log n), in place, not stable
+// (equal elements of an ordered type cannot be told apart anyway). It is
+// Go's pattern-defeating quicksort, and for numbers in no order a quicksort
+// without branches.
 func Sort[T ordered](xs mut []T) {
-    pdqsortOrdered(mut xs, 0, len(xs), bitsLen(len(xs)))
+    match type T {
+        ~i8, ~i16, ~i32, ~i64, ~u8, ~u16, ~u32, ~u64, ~rune, ~f32, ~f64 {
+            let n = len(xs)
+            let mut sorted = 1
+            for sorted < n && !less(xs[sorted], xs[sorted - 1]) {
+                sorted++
+            }
+            if sorted >= n {
+                return
+            }
+            if inRuns(xs) {
+                pdqsortOrdered(mut xs, 0, n, bitsLen(n)) // made for that
+            } else if n < 1 << 16 || width[T]() == 0 || !sortDealt(mut xs) {
+                sortNumbers(mut xs, false, xs[0], 2 * bitsLen(n))
+            }
+        }
+        else {
+            pdqsortOrdered(mut xs, 0, len(xs), bitsLen(len(xs)))
+        }
+    }
 }
 
 // SortFunc sorts xs by cmp. Not stable.

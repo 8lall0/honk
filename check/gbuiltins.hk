@@ -309,11 +309,9 @@ func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) 
         } else {
             let mut vs []string
             for i in 1..len(call.Args) {
-                append(mut vs, g.value(p, call.Args[i].X))
+                g.plusParts(p, call.Args[i].X, true, mut vs)
             }
-            for s in vs {
-                g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", addr, s))
-            }
+            g.appendParts(addr, vs)
         }
         return "", noTypes()
     } else if name == "append_rune" {
@@ -359,7 +357,7 @@ func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) 
         let v, t = g.move(p, call.Args[0].X)
         let lt = g.typeOf(t, pos)
         let nb = g.newTmp()
-        g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", nb, g.sizeOf(lt)))
+        g.emit(sp("%s = call ptr @honk_alloc_raw(i64 %s)", nb, g.sizeOf(lt)))
         g.emit(sp("store %s %s, ptr %s", lt, v, nb))
         return nb, oneT(g.c.ts.pointer(t))
     } else if name == "rc" {
@@ -694,17 +692,7 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
         }
         g.emit(sp("%s = call %%str %s(%s)", s, g.fnNameById(fd), arg))
     } else if g.c.ts.isIntType(t) {
-        let lt = g.typeOf(t, pos)
-        let mut w = v
-        if lt != "i64" {
-            w = g.newTmp()
-            let mut ext = "zext"
-            if g.signed(t) {
-                ext = "sext"
-            }
-            g.emit(sp("%s = %s %s %s to i64", w, ext, lt, v))
-        }
-        g.emit(sp("%s = call %%str @honk_int_str(i64 %s, i1 %t)", s, w, boolStr(t == TU64)))
+        g.emit(sp("%s = call %%str @honk_int_str(i64 %s, i1 %t)", s, g.wideInt(v, t, pos), boolStr(t == TU64)))
     } else {
         // any other value: as fmt prints it (structs, enums, slices, maps, ...)
         let addr = g.spill(v, t, owned, pos)
@@ -713,6 +701,21 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
         g.emit(sp("%s = load %%str, ptr %s", s, out))
     }
     return s, true
+}
+
+// wideInt is v, of the integer type t, as an i64.
+func (g mut Gen) wideInt(v string, t i64, pos syntax.Pos) string {
+    let lt = g.typeOf(t, pos)
+    if lt == "i64" {
+        return clone(v)
+    }
+    let w = g.newTmp()
+    let mut ext = "zext"
+    if g.signed(t) {
+        ext = "sext"
+    }
+    g.emit(sp("%s = %s %s %s to i64", w, ext, lt, v))
+    return w
 }
 
 // stringMethod is the FuncDecl of t's String() string method with a read

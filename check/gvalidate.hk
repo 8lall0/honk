@@ -41,7 +41,8 @@ struct vIns {
     def  string
     text string
     blk  i64
-    eff  i64 // the stores and calls before it in its block
+    eff  i64  // the stores and calls before it in its block
+    raw  bool // a honk_alloc_raw (its text says honk_alloc): filled says whether that is right
 }
 
 struct vFn {
@@ -434,35 +435,41 @@ func vParse(name string, body []string) vFn {
             append(mut v.labels, "entry")
             append(mut v.first, 0)
         }
-        let mut def = ""
-        let mut text = t
-        if strings.HasPrefix(t, "%") {
-            let eq = strings.Index(t, " = ")
-            if eq > 0 {
-                def = clone(t[0:eq])
-                text = clone(t[eq + 3:len(t)])
+        for t in vWhole(t, sp("%%copy.%d", str(len(v.ins)))) {
+            let mut def = ""
+            let mut text = t
+            if strings.HasPrefix(t, "%") {
+                let eq = strings.Index(t, " = ")
+                if eq > 0 {
+                    def = clone(t[0:eq])
+                    text = clone(t[eq + 3:len(t)])
+                }
             }
-        }
-        if def != "" {
-            v.defAt.set(clone(def), len(v.ins))
-        }
-        let e = vIsEffect(text)
-        let blk = len(v.labels) - 1
-        if strings.HasPrefix(text, "call void @honk_view_check(") || strings.HasPrefix(text, "call void @honk_str_view_check(") {
-            append(mut v.views, len(v.ins))
-        }
-        if strings.HasPrefix(text, "store ") {
-            let at = strings.LastIndex(text, ", ptr ")
-            if at > 0 {
-                let a = clone(text[at + len(", ptr "):len(text)])
-                let mut js, _ = v.stores.getClone(a)
-                append(mut js, len(v.ins))
-                v.stores.set(a, js)
+            if def != "" {
+                v.defAt.set(clone(def), len(v.ins))
             }
-        }
-        append(mut v.ins, vIns{ def: def, text: text, blk: blk, eff: eff })
-        if e {
-            eff++
+            let e = vIsEffect(text)
+            let blk = len(v.labels) - 1
+            if strings.HasPrefix(text, "call void @honk_view_check(") || strings.HasPrefix(text, "call void @honk_str_view_check(") {
+                append(mut v.views, len(v.ins))
+            }
+            if strings.HasPrefix(text, "store ") {
+                let at = strings.LastIndex(text, ", ptr ")
+                if at > 0 {
+                    let a = clone(text[at + len(", ptr "):len(text)])
+                    let mut js, _ = v.stores.getClone(a)
+                    append(mut js, len(v.ins))
+                    v.stores.set(a, js)
+                }
+            }
+            let raw = strings.HasPrefix(text, "call ptr @honk_alloc_raw(")
+            if raw {
+                text = "call ptr @honk_alloc(" + text[len("call ptr @honk_alloc_raw("):]
+            }
+            append(mut v.ins, vIns{ def: def, text: text, blk: blk, eff: eff, raw: raw })
+            if e {
+                eff++
+            }
         }
     }
     append(mut v.effs, eff)
@@ -1222,7 +1229,7 @@ let vRuntime = " honk_alloc honk_append_bytes honk_bool_str honk_bytes honk_byte
     " honk_panic_err honk_panic_g honk_panic_neg honk_panic_neg_g honk_print honk_quote honk_rc_read honk_rc_release honk_rc_retain honk_rc_unread" +
     " honk_rc_live honk_rc_unweak honk_rc_unwrite honk_rc_upgrade honk_rc_weak_retain honk_rc_write honk_cb_enter honk_cb_leave" +
     " honk_rune_check honk_rune_str honk_select honk_should_stop honk_slice_extend honk_slice_push honk_spawn" +
-    " honk_str_append honk_str_append_rune honk_str_clone_at honk_str_cmp honk_str_concat honk_str_concat_n honk_str_eq" +
+    " honk_str_append honk_str_append_rune honk_str_reserve honk_str_end honk_str_close honk_put honk_put_int honk_put_rune honk_str_clone_at honk_str_cmp honk_str_concat honk_str_concat_n honk_str_eq" +
     " honk_str_free honk_str_free_val honk_str_index honk_str_new_from honk_str_view_check honk_sys_free honk_unwind" +
     " honk_view_check honk_wrap llvm.memcpy.p0.p0.i64 llvm.memmove.p0.p0.i64 llvm.memset.p0.i64 "
 
@@ -1335,10 +1342,47 @@ func (v vFn) moved(i i64, t string, globals map[string]i64) string {
     return "elements copied without a count of their own"
 }
 
+// vWhole undoes bigAggregates on the instruction t: the store a memset of a
+// whole T is, or the load and the store a memcpy of one is (x: a new name).
+func vWhole(t string, x string) []string {
+    let size = strings.Index(t, ", i64 ptrtoint (ptr getelementptr (")
+    if size < 0 || !strings.HasSuffix(t, ", ptr null, i32 1) to i64), i1 false)") {
+        return []string{clone(t)}
+    }
+    let of = t[size + len(", i64 ptrtoint (ptr getelementptr ("):len(t) - len(", ptr null, i32 1) to i64), i1 false)")]
+    if strings.HasPrefix(t, "call void @llvm.memset.p0.i64(ptr ") && strings.HasSuffix(t[0:size], ", i8 0") {
+        let p = t[len("call void @llvm.memset.p0.i64(ptr "):size - len(", i8 0")]
+        return []string{"store " + of + " zeroinitializer, ptr " + p}
+    }
+    let dst, src, two = strings.Cut(t[0:size], ", ptr ")
+    if two && strings.HasPrefix(dst, "call void @llvm.memcpy.p0.p0.i64(ptr ") {
+        return []string{x + " = load " + of + ", ptr " + src, "store " + of + " " + x + ", ptr " + dst[len("call void @llvm.memcpy.p0.p0.i64(ptr "):]}
+    }
+    return []string{clone(t)}
+}
+
+// filled reports whether the instruction after the allocation at i stores a
+// whole T there, T being what the allocation is for.
+func (v vFn) filled(i i64) bool {
+    let t = v.ins[i].text
+    let of = v.sizeofType(clone(t[len("call ptr @honk_alloc(i64 "):len(t) - 1]))
+    if of == "" || i + 1 >= len(v.ins) || v.ins[i + 1].blk != v.ins[i].blk {
+        return false
+    }
+    let mut next = v.ins[i + 1].text
+    if strings.HasPrefix(v.ins[i + 1].def, "%copy.") && !strings.HasSuffix(next, ", ptr " + v.ins[i].def) {
+        next = v.ins[i + 2].text
+    }
+    return strings.HasPrefix(next, "store " + of + " ") && strings.HasSuffix(next, ", ptr " + v.ins[i].def)
+}
+
 func (v vFn) boundsAt(i i64, t string, globals map[string]i64) string {
     let mut why = ""
     if !strings.HasPrefix(v.name, "clib.") { // a C function's wrapper: what C does is trusted
         why = vUnknown(t)
+    }
+    if why == "" && v.ins[i].raw && !v.filled(i) {
+        why = "memory not cleared, and not filled at once"
     }
     if why == "" {
         why = v.constHeaders(t, globals)

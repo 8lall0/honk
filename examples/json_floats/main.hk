@@ -1,0 +1,58 @@
+// JSON writes floats straight into its output: the same digits as
+// strconv's, over random bits, round values and the ends of the short form.
+module main
+
+import "encoding/json"
+import "fmt"
+import "math"
+import "math/rand"
+import "strconv"
+
+func check(f f64, wrong mut i64) error {
+    let data, ?err = json.Marshal(f)
+    let got, ?serr = string(data)
+    let abs = math.Abs(f)
+    if abs != 0.0 && (abs < 1e-6 || abs >= 1e21) {
+        let back, ?perr = strconv.ParseFloat(got)
+        if back != f {
+            wrong++
+        }
+    } else if got != strconv.FormatFloat(f, 'f', -1) {
+        fmt.Println("wrong:", got, strconv.FormatFloat(f, 'f', -1))
+        wrong++
+    }
+    return error.No
+}
+
+func main() error {
+    let some = []f64{0.0, -0.0, 1.0, -1.5, 100.0, 1e16, 99999999999999984.0, 1e17, 1e20, 1e21, 0.1, 1e-4, 0.00012, 9.999e-5, 1e-6,
+        123456789.000000001, 1.000000001, 0.30000000000000004, 5e-324, 1.7976931348623157e308, 4503599627370497.5, 1200000000.25}
+    let data, ?err = json.Marshal(some)
+    let text, ?terr = string(data)
+    fmt.Println(text)
+    let mut wrong = 0
+    let mut n = 0
+    let mut pow = 1.0
+    let mut r = rand.New(1, 2)
+    for f in some {
+        let ?cerr = check(f, mut wrong)
+        n++
+    }
+    for i in 0..60000 {
+        let f = math.Float64frombits(r.Uint64())
+        if !math.IsNaN(f) && !math.IsInf(f, 0) {
+            let ?cerr = check(f, mut wrong)
+        }
+        if i % 24 == 0 {
+            pow = 1e-5
+        }
+        pow = pow * 10.0
+        let ?e1 = check((r.Float64() - 0.5) * pow, mut wrong)
+        let ?e2 = check(f64(r.IntN(100000)) / 1000.0 * pow, mut wrong)
+        let ?e3 = check(math.Float64frombits(math.Float64bits(pow) - 1), mut wrong)
+        let ?e4 = check(pow, mut wrong)
+        n += 5
+    }
+    fmt.Println(n, "floats,", wrong, "wrong")
+    return error.No
+}

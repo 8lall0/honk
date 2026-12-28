@@ -1,0 +1,125 @@
+// slices.Sort on numbers of every type, against a list that is right by
+// construction: sizes around each change of method (8 to 32, 200, 65536),
+// values in no order, in runs, few of them, one far from the rest, the
+// smallest and largest of the type, NaN.
+module main
+
+import "fmt"
+import "math"
+import "math/rand"
+import "slices"
+
+// sorted sorts a copy by merging, which slices.Sort does not do.
+func sorted[T any](xs []T, less func(T, T) bool) []T {
+    if len(xs) < 2 {
+        return clone(xs)
+    }
+    let a = sorted(xs[:len(xs) / 2], less)
+    let b = sorted(xs[len(xs) / 2:], less)
+    let mut out []T
+    let mut j = 0
+    for x in a {
+        for j < len(b) && less(b[j], x) {
+            append(mut out, clone(b[j]))
+            j++
+        }
+        append(mut out, clone(x))
+    }
+    for y in b[j:] {
+        append(mut out, clone(y))
+    }
+    return out
+}
+
+func value(kind i64, i i64, n i64, r mut rand.Rand) i64 {
+    match kind {
+        0 {
+            return r.Int()
+        }
+        1 {
+            return r.IntN(7) - 3
+        }
+        2 {
+            if r.IntN(50) == 0 {
+                return r.Int()
+            }
+            return i
+        }
+        3 {
+            return min(i, n - i)
+        }
+        4 {
+            if i == n / 2 {
+                return math.MinInt64
+            }
+            return r.IntN(1000)
+        }
+        5 {
+            if i % 3 == 0 {
+                return math.MaxInt64 - r.IntN(5)
+            }
+            return math.MinInt64 + r.IntN(5)
+        }
+        else {
+            return -r.Int() >> r.IntN(63)
+        }
+    }
+}
+
+func main() {
+    let mut r = rand.New(5, 6)
+    let mut wrong = 0
+    let mut lists = 0
+    let sizes = []i64{0, 1, 2, 7, 8, 9, 12, 13, 17, 18, 19, 25, 26, 27, 31, 32, 33, 47, 64, 200, 1000, 4100, 65535, 65536, 70001}
+    for n in sizes {
+        for kind in 0..7 {
+            let mut turns = 1
+            if n < 300 {
+                turns = 20
+            }
+            for _ in 0..turns {
+                let mut a []i64
+                let mut b []u64
+                let mut c []i8
+                let mut d []u32
+                let mut f []i32
+                let mut e []f64
+                for i in 0..n {
+                    let v = value(kind, i, n, mut r)
+                    append(mut a, v)
+                    append(mut b, u64(v & math.MaxInt64) << u64(i % 2))
+                    append(mut c, i8(v & 255 - 128))
+                    append(mut d, u32(v & 4294967295))
+                    append(mut f, i32(v >> 32))
+                    if v % 11 == 0 {
+                        append(mut e, math.NaN())
+                    } else {
+                        append(mut e, f64(v) / 3.0)
+                    }
+                }
+                let a1 = sorted(a, func(x i64, y i64) bool { return x < y })
+                let b1 = sorted(b, func(x u64, y u64) bool { return x < y })
+                let c1 = sorted(c, func(x i8, y i8) bool { return x < y })
+                let d1 = sorted(d, func(x u32, y u32) bool { return x < y })
+                let e1 = sorted(e, func(x f64, y f64) bool { return x < y || x != x && y == y })
+                let f1 = sorted(f, func(x i32, y i32) bool { return x < y })
+                slices.Sort(mut f)
+                slices.Sort(mut a)
+                slices.Sort(mut b)
+                slices.Sort(mut c)
+                slices.Sort(mut d)
+                slices.Sort(mut e)
+                let mut same = slices.Equal(a, a1) && slices.Equal(b, b1) && slices.Equal(c, c1) && slices.Equal(d, d1) && slices.Equal(f, f1) && len(e) == len(e1)
+                for i in 0..len(e) {
+                    same = same && (e[i] == e1[i] || e[i] != e[i] && e1[i] != e1[i])
+                }
+                lists += 6
+                if !same {
+                    wrong++
+                    fmt.Println("wrong:", n, kind)
+                }
+            }
+        }
+    }
+    fmt.Println(lists, "lists,", wrong, "wrong")
+}
