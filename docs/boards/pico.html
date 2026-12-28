@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raspberry Pi Pico - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/">Library</a><a href="../../docs/boards/" aria-current=page>Boards</a><a href="../../benchmarks/">Benchmarks</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/">Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/" aria-current=page>Boards</a><ul><li><a href="#what-you-need">What you need</a></li><li><a href="#the-first-program">The first program</a></li><li><a href="#the-board-s-functions">The board&#x27;s functions</a></li><li><a href="#a-button-and-two-things-at-once">A button, and two things at once</a></li><li><a href="#small-programs">Small programs</a></li><li><a href="#another-board">Another board</a></li><li><a href="#what-is-missing">What is missing</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>Honk on a Raspberry Pi Pico</h1>
+<p>Honk programs run on the Raspberry Pi Pico (the RP2040 chip) with no
+operating system: goroutines, channels, maps, <code>fmt</code> and every memory check
+included, in 264 KB of memory. The Pico W's and the Pico 2's own parts are
+not supported. This is experimental.</p>
+<h2 id="what-you-need"><a href="#what-you-need">What you need</a></h2>
+<ul>
+<li><code>honk</code>, clang and <code>ld.lld</code> (as for any program), and <code>arm-none-eabi-gcc</code>,
+whose small arithmetic library is used. Arch: <code>arm-none-eabi-gcc</code>; Debian
+and Ubuntu: <code>gcc-arm-none-eabi</code>.</li>
+<li>Linux, to put programs on the Pico with <code>honk run</code> (<code>honk build</code> makes the
+<code>.uf2</code> file anywhere <code>honk</code> works).</li>
+</ul>
+<h2 id="the-first-program"><a href="#the-first-program">The first program</a></h2>
+<pre><code>honk init -board pico blink
+</code></pre>
+<p>makes a project whose <code>honk.mod</code> says which board the program is for:</p>
+<pre><code>module blink
+platform pico
+</code></pre>
+<p>Its <code>main.hk</code> blinks the light on the board and prints over the USB cable:</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&quot;machine&quot;</span>
+<span class="k">import</span> <span class="s">&quot;fmt&quot;</span>
+<span class="k">import</span> <span class="s">&quot;time&quot;</span>
+
+<span class="k">func</span> main() {
+    machine.Output(machine.LED)
+    <span class="k">let</span> <span class="k">mut</span> n = <span class="n">0</span>
+    <span class="k">for</span> {
+        n++
+        fmt.Println(<span class="s">&quot;blink&quot;</span>, n)
+        machine.Set(machine.LED, true)
+        time.Sleep(<span class="n">200</span> * time.Millisecond)
+        machine.Set(machine.LED, false)
+        time.Sleep(<span class="n">800</span> * time.Millisecond)
+    }
+}
+</code></pre>
+<p>The first time, plug the Pico in while holding its BOOTSEL button. Then:</p>
+<pre><code>honk run blink
+</code></pre>
+<p>builds the program, puts it on the Pico, and shows what it prints; what you
+type goes to the program. Ctrl-C stops showing it: the program goes on. From
+then on the button is not needed, even after a panic: the Pico restarts by
+itself when its serial port is opened at 1200 baud, as Arduino boards do.</p>
+<p>To only make the file, for the drive that appears with BOOTSEL held:</p>
+<pre><code>honk build -o blink.uf2 blink
+</code></pre>
+<p>What was printed before a terminal opened is kept, up to 1023 bytes.</p>
+<h2 id="the-board-s-functions"><a href="#the-board-s-functions">The board's functions</a></h2>
+<p><code>machine</code> is the board <code>honk.mod</code> names, so one program can serve several
+boards. This one is <code>board/pico</code> (<code>honk doc board/pico</code>), which comes with
+<code>honk</code>; a program can import it by that name too, to use only this board.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>machine.Output(pin)</code></td>
+<td>makes a pin an output, low</td>
+</tr>
+<tr>
+<td><code>machine.Set(pin, high)</code></td>
+<td>sets an output</td>
+</tr>
+<tr>
+<td><code>machine.Input(pin, pull)</code></td>
+<td>makes a pin an input; <code>machine.PullUp</code>, <code>PullDown</code> or <code>PullNone</code>: what it reads with nothing connected</td>
+</tr>
+<tr>
+<td><code>machine.Get(pin)</code></td>
+<td>reads a pin</td>
+</tr>
+<tr>
+<td><code>machine.Analog(pin)</code></td>
+<td>the voltage on pin 26, 27 or 28, in millivolts</td>
+</tr>
+<tr>
+<td><code>machine.Temperature()</code></td>
+<td>the chip's temperature, in thousandths of a degree Celsius (some degrees off)</td>
+</tr>
+<tr>
+<td><code>machine.LED</code></td>
+<td>the pin of the light on the board</td>
+</tr>
+</tbody>
+</table></div>
+<p>Pins have the numbers of the chip (GP0 to GP28), not of the connector.</p>
+<h2 id="a-button-and-two-things-at-once"><a href="#a-button-and-two-things-at-once">A button, and two things at once</a></h2>
+<p>Connect a button between GP15 and ground. A goroutine blinks while <code>main</code>
+watches the button:</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&quot;machine&quot;</span>
+<span class="k">import</span> <span class="s">&quot;fmt&quot;</span>
+<span class="k">import</span> <span class="s">&quot;thread&quot;</span>
+<span class="k">import</span> <span class="s">&quot;time&quot;</span>
+
+<span class="k">func</span> blink() {
+    <span class="k">for</span> {
+        machine.Set(machine.LED, true)
+        time.Sleep(<span class="n">100</span> * time.Millisecond)
+        machine.Set(machine.LED, false)
+        time.Sleep(<span class="n">900</span> * time.Millisecond)
+    }
+}
+
+<span class="k">func</span> main() {
+    machine.Output(machine.LED)
+    machine.Input(<span class="n">15</span>, machine.PullUp)
+    <span class="k">let</span> p = thread.NewPool(<span class="n">1</span>)
+    p.Go(blink())
+    <span class="k">let</span> <span class="k">mut</span> was = false
+    <span class="k">for</span> {
+        <span class="k">let</span> pressed = !machine.Get(<span class="n">15</span>)
+        <span class="k">if</span> pressed &amp;&amp; !was {
+            fmt.Println(<span class="s">&quot;pressed&quot;</span>)
+        }
+        was = pressed
+        time.Sleep(<span class="n">10</span> * time.Millisecond)
+    }
+}
+</code></pre>
+<p><code>os.Stdin()</code> reads what is typed in the terminal, one line at a time with a
+<code>bufio.Scanner</code>; the other goroutines run while a program waits for it.</p>
+<h2 id="small-programs"><a href="#small-programs">Small programs</a></h2>
+<p>The compiler leaves out what a program does not use: the code that prints
+decimal numbers is there only if a decimal number is printed. <code>-panic=short</code>
+also takes the texts of panics out of the program. A panic then prints a
+code, and <code>honk explain</code> gives the text back from the file <code>blink.uf2.panics</code>
+that the build wrote beside the program:</p>
+<pre><code>$ honk build -panic=short -o blink.uf2 blink
+$ honk explain blink.uf2 '#c79d0090 5 2'
+index out of range: 5 with length 2
+    at main.hk:34:27
+</code></pre>
+<p><code>honk run -panic=short</code> does this by itself. Every check stays. A code from another build is refused, not guessed.</p>
+<p>Flash used, with printing over USB, against TinyGo 0.45:</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Program</th>
+<th>Honk</th>
+<th>Honk, <code>-panic=short</code></th>
+<th>TinyGo</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Blinks a light</td>
+<td>16 KB</td>
+<td>8 KB</td>
+<td>9 KB</td>
+</tr>
+<tr>
+<td>Also uses <code>fmt.Printf</code></td>
+<td>27 KB</td>
+<td>17 KB</td>
+<td>61 KB</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="another-board"><a href="#another-board">Another board</a></h2>
+<p>A board is a module of your own project too: <code>platform ./board armv6m</code> in
+<code>honk.mod</code>, with a linker script beside its code. Start from
+<a href="https://github.com/8lall0/honk/tree/main/std/board/pico">std/board/pico</a>.</p>
+<h2 id="what-is-missing"><a href="#what-is-missing">What is missing</a></h2>
+<p>One of the two cores is used. There are no drivers yet for I2C, SPI, PWM or
+the PIO, and none for sensors or displays. Files, the network and operating
+system threads are compile errors. A goroutine's stack is 8 KB; going over
+it is a panic, not a corrupted memory.</p>
+<h2 id="all"><a href="#all">Every function</a></h2><p><a href="pico_functions.html">What <code>honk doc board/pico</code> shows</a>.</p>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.6.1, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeAct MiniSTM32H743 - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/">Library</a><a href="../../docs/boards/" aria-current=page>Boards</a><a href="../../benchmarks/">Benchmarks</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../std/">Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/" aria-current=page>Boards</a><ul><li><a href="#the-first-program">The first program</a></li><li><a href="#the-board-s-functions">The board&#x27;s functions</a></li><li><a href="#what-is-not-there">What is not there</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>Honk on a WeAct MiniSTM32H743</h1>
+<p>Honk programs run on WeAct Studio's MiniSTM32H7xx board with the STM32H743
+(2 MB of flash, 512 KB of RAM used) with no operating system, and use its
+0.96 inch display. Experimental: tried on one board, on Linux.</p>
+<h2 id="the-first-program"><a href="#the-first-program">The first program</a></h2>
+<p>You need <code>honk</code>, clang with <code>ld.lld</code>, <code>arm-none-eabi-gcc</code> (for its small
+arithmetic library) and <code>dfu-util</code>.</p>
+<pre><code>honk init -board weact_h743 blink
+honk run blink
+</code></pre>
+<p>The first time, start the board in its loader: connect it, hold BOOT0, press
+and release NRST, let go of BOOT0. After that <code>honk run</code> mostly needs no
+buttons: a Honk program goes to the loader when asked over USB. About one time
+in six the chip's loader starts without appearing on USB; <code>honk run</code> then asks
+for the buttons again.</p>
+<p><code>honk run</code> shows what the program prints over the USB cable, and sends it what
+you type; Ctrl-C stops watching, not the program. <code>honk build -o app.bin blink</code> only makes the file, and <code>-panic=short</code> a smaller one (see
+<a href="../boards/pico.html">Honk on a Raspberry Pi Pico</a>, which applies here too).</p>
+<h2 id="the-board-s-functions"><a href="#the-board-s-functions">The board's functions</a></h2>
+<p><code>import &quot;machine&quot;</code> (or <code>import &quot;board/weact_h743&quot;</code>, to use only this board).</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>machine.Output(pin)</code></td>
+<td>makes a pin an output, low</td>
+</tr>
+<tr>
+<td><code>machine.Set(pin, high)</code></td>
+<td>sets an output</td>
+</tr>
+<tr>
+<td><code>machine.Input(pin, pull)</code></td>
+<td>makes a pin an input; <code>machine.PullUp</code>, <code>PullDown</code> or <code>PullNone</code>: what it reads with nothing connected</td>
+</tr>
+<tr>
+<td><code>machine.Get(pin)</code></td>
+<td>reads a pin</td>
+</tr>
+<tr>
+<td><code>machine.LED</code>, <code>machine.Key</code></td>
+<td>the light, and the key K1 (high while pressed, with <code>PullDown</code>)</td>
+</tr>
+<tr>
+<td><code>machine.Print(text, color)</code></td>
+<td>writes on the display, moving the text up when it is full: 8 lines of 26 characters</td>
+</tr>
+<tr>
+<td><code>machine.Text(x, y, text, color)</code></td>
+<td>writes at a dot, <code>x</code> 0 to 159, <code>y</code> 0 to 79</td>
+</tr>
+<tr>
+<td><code>machine.Fill(x, y, w, h, color)</code></td>
+<td>paints a rectangle</td>
+</tr>
+</tbody>
+</table></div>
+<p>A pin is its port plus its number: <code>machine.PE + 3</code> is PE3. Colors have 5 bits
+of red, 6 of green and 5 of blue: <code>machine.White</code>, <code>Black</code>, <code>Red</code>, <code>Green</code>,
+<code>Blue</code>, <code>Yellow</code>, or your own number.</p>
+<p>Let one goroutine at a time use the display: two would mix their dots.</p>
+<h2 id="what-is-not-there"><a href="#what-is-not-there">What is not there</a></h2>
+<ul>
+<li>The chip runs at 64 of its 480 MHz, without its unit for decimals: they are
+worked out in software.</li>
+<li>No I2C or SPI for your own parts, no voltages, no PWM, no SD card, no second
+flash chip, no camera.</li>
+<li>The STM32H750 version of the board has only 128 KB of flash: smaller programs
+should work there, but nobody has tried.</li>
+</ul>
+<h2 id="all"><a href="#all">Every function</a></h2><p><a href="weact_h743_functions.html">What <code>honk doc board/weact_h743</code> shows</a>.</p>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.6.1, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>
