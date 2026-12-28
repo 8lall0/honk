@@ -73,5 +73,5 @@ A panic prints its message and place.
 
 - [Honk on one page](card.html), for people who know Go or Rust
 - [The language](spec.html), in full
-- [On a Raspberry Pi Pico](pico.html), with no operating system
+- [Boards](boards/): a Raspberry Pi Pico, with no operating system
 - [The standard library](std/)

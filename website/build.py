@@ -37,18 +37,24 @@ def color(code):
 def slug(text):
     return re.sub(r"[^\w]+", "-", text.lower()).strip("-") or "section"
 
-def link(href):
-    """a link of docs/*.md, in the site"""
+BOARDS = [("README.md", "index.html", "Boards"), ("pico.md", "pico.html", "Raspberry Pi Pico"), ("weact_h743.md", "weact_h743.html", "WeAct MiniSTM32H743")]
+
+def link(href, up="", folder="docs"):
+    """a link of a guide in folder, in the site; up leads to the site's docs/"""
     if re.match(r"[a-z]+:|#", href) or href.endswith((".html", "/")):
         return href
-    name = os.path.normpath(os.path.join("docs", href.replace("%20", " ")))
-    pages = {"docs/" + SPEC: "spec.html", "docs/card.md": "card.html", "docs/pico.md": "pico.html"}
-    return pages.get(name) or f"{GITHUB}/blob/main/{name.replace(' ', '%20')}"
+    path, _, part = href.partition("#")
+    name = os.path.normpath(os.path.join(folder, path.replace("%20", " ")))
+    pages = {"docs/" + SPEC: "spec.html", "docs/card.md": "card.html"} | {"docs/boards/" + f: "boards/" + p for f, p, _ in BOARDS}
+    if name in pages:
+        return up + pages[name] + ("#" + part if part else "")
+    return f"{GITHUB}/blob/main/{name.replace(' ', '%20')}"
 
 def markdown(text, page, where):
     """the HTML of text, its title and its sections [(level, id, name)]"""
     h = subprocess.run(["cmark-gfm", "-e", "table", "-e", "autolink", "-e", "strikethrough"], input=text, capture_output=True, text=True, check=True).stdout
     seen, sections = {}, []
+    up, folder = ("../", "docs/boards") if page.startswith("docs/boards/") else ("", "docs")
     def heading(m):
         name = html.unescape(re.sub(r"<[^>]+>", "", m[2]))
         s = slug(name)
@@ -62,7 +68,7 @@ def markdown(text, page, where):
         return f'<h{m[1]} id="{s}"><a href="#{s}">{m[2]}</a></h{m[1]}>'
     h = re.sub(r"<h([1-4])>(.*?)</h\1>", heading, h)
     h = re.sub(r'<pre><code class="language-(?:go|honk)">(.*?)</code></pre>', lambda m: f"<pre><code>{color(html.unescape(m[1]))}</code></pre>", h, flags=re.S)
-    h = re.sub(r'href="([^"]*)"', lambda m: f'href="{html.escape(link(html.unescape(m[1])))}"', h)
+    h = re.sub(r'href="([^"]*)"', lambda m: f'href="{html.escape(link(html.unescape(m[1]), up, folder))}"', h)
     h = h.replace("<table>", '<div class="wide"><table>').replace("</table>", "</table></div>")
     title = re.search(r"<h1>(.*?)</h1>", h)
     return h, html.unescape(re.sub(r"<[^>]+>", "", title[1])) if title else "", sections
@@ -71,11 +77,11 @@ def top(up, now):
     def a(href, name):
         return f'<a href="{up}{href}"{" aria-current=page" if name == now else ""}>{name}</a>'
     return (f'<a class="skip" href="#main">Skip to the text</a>\n<nav class="top" aria-label="Site"><a class="name" href="{up or "./"}">Honk</a>'
-        + a("docs/", "Docs") + a("docs/std/", "Library") + a("benchmarks/", "Benchmarks") + a("playground/", "Playground") + f'<a href="{GITHUB}">GitHub</a></nav>')
+        + a("docs/", "Docs") + a("docs/std/", "Library") + a("docs/boards/", "Boards") + a("benchmarks/", "Benchmarks") + a("playground/", "Playground") + f'<a href="{GITHUB}">GitHub</a></nav>')
 
 FOOT = f'<footer class="foot"><p>Honk {re.search(r"[0-9.]+", honk("version"))[0]}, MIT license. <a href="{GITHUB}">Source on GitHub</a></p></footer>'
 
-PAGES = [("", "Getting started"), ("card.html", "Honk on one page"), ("spec.html", "The language"), ("std/", "Standard library"), ("commands.html", "Commands"), ("pico.html", "Raspberry Pi Pico")]
+PAGES = [("", "Getting started"), ("card.html", "Honk on one page"), ("spec.html", "The language"), ("std/", "Standard library"), ("commands.html", "Commands"), ("boards/", "Boards")]
 MORE = [("docs/decisions.md", "Design decisions"), ("docs/implementation.md", "How it works inside"), ("docs/limits.md", "Known limits"), ("proof/README.md", "The proof")]
 
 def page(name, title, body, sections=(), extra="", now=None):
@@ -97,7 +103,7 @@ def page(name, title, body, sections=(), extra="", now=None):
 <link rel="stylesheet" href="{up}../style.css">
 </head>
 <body>
-{top(up + "../", "Library" if name.startswith("std/") else "Docs")}
+{top(up + "../", {"std": "Library", "boards": "Boards"}.get(name.split("/")[0], "Docs"))}
 <div class="docs">
 <div class="side">
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
@@ -127,8 +133,8 @@ def words(text):
             blocks.append("<p>" + html.escape(part) + "</p>")
     return "".join(blocks)
 
-def package(name):
-    """the page of a std package, from honk doc -all"""
+def package(name, file, now):
+    """the page of a module that comes with honk, from honk doc -all"""
     lines = honk("doc", "-all", name).rstrip("\n").split("\n")
     i = next(k for k, l in enumerate(lines) if re.match(r"(func|struct|enum|interface|let|type) ", l)) if any(re.match(r"(func|struct|enum|interface|let|type) ", l) for l in lines) else len(lines)
     intro = "\n".join(lines[1:i])
@@ -146,7 +152,7 @@ def package(name):
         full = f"{inside}.{short}" if inside else short
         if full not in names:
             names.add(full)
-            search.append([full, name, f"docs/std/{name}.html#{full}"])
+            search.append([full, name, f"docs/{file}#{full}"])
         at = next((j for j, l in enumerate(rest) if l.startswith("func (")), len(rest))
         h = f'<div class="decl" id="{html.escape(full)}"><pre><code>{color(chr(10).join(sig))}</code></pre>'
         if any(l.strip() for l in rest[:at]):
@@ -158,8 +164,7 @@ def package(name):
     starts = [j for j in range(i, len(lines)) if re.match(r"\w", lines[j])]
     for a, b in zip(starts, starts[1:] + [len(lines)]):
         body.append(decl([l for l in lines[a:b]]))
-    up = "../" * name.count("/")
-    page(f"std/{name}.html", name, f'<h1>{name}</h1><pre><code>{color(f"import {chr(34)}{name}{chr(34)}")}</code></pre>{words(intro)}{"".join(body)}', now="std/")
+    page(file, name, f'<h1>{name}</h1><pre><code>{color(f"import {chr(34)}{name}{chr(34)}")}</code></pre>{words(intro)}{"".join(body)}', now=now)
 
 shutil.rmtree(out, ignore_errors=True)
 os.makedirs(out)
@@ -171,7 +176,7 @@ write(".nojekyll", "")
 home = read(here, "index.html").replace("<!--top-->", top("", "")).replace("<!--foot-->", FOOT)
 write("index.html", re.sub(r"<!--code\n(.*?)\n-->", lambda m: f"<pre><code>{color(m[1])}</code></pre>", home, flags=re.S))
 
-for src, name, where in [(read(here, "start.md"), "index.html", "Getting started"), (read(root, "docs/card.md"), "card.html", "One page"), (re.sub(r"\n[^\n]* · @\w+\n", "\n", read(root, "docs", SPEC), count=1), "spec.html", "Language"), (read(root, "docs/pico.md"), "pico.html", "Pico")]:
+for src, name, where in [(read(here, "start.md"), "index.html", "Getting started"), (read(root, "docs/card.md"), "card.html", "One page"), (re.sub(r"\n[^\n]* · @\w+\n", "\n", read(root, "docs", SPEC), count=1), "spec.html", "Language")]:
     h, title, sections = markdown(src, "docs/" + name, where)
     page(name, title, h, sections)
 
@@ -188,14 +193,26 @@ rows = "".join(f'<dt><a href="{n}.html">{n}</a></dt><dd>{html.escape(re.split(r"
 page("std/index.html", "Standard library", f'<h1>Standard library</h1><p>Imported as in Go: <code>import "strings"</code>. The packages follow Go\'s, with the differences the language brings: no global state, and values with one owner.</p><dl class="list">{rows}</dl>')
 for n, _ in std:
     search.append([n, "Package", f"docs/std/{n}.html"])
-    package(n)
+    package(n, f"std/{n}.html", "std/")
+
+# the boards: a guide and the functions of each, apart from the library
+for src, name, title in BOARDS:
+    h, _, sections = markdown(read(root, "docs/boards", src), "docs/boards/" + name, title)
+    if src != "README.md":
+        api = name.replace(".html", "_functions.html")
+        h += f'<h2 id="all"><a href="#all">Every function</a></h2><p><a href="{api}">What <code>honk doc board/{src[:-3]}</code> shows</a>.</p>'
+        package("board/" + src[:-3], "boards/" + api, "boards/")
+    page("boards/" + name, title, h, sections, now="boards/")
+# (where the Pico's guide was until 0.6.1)
+write("docs/pico.html", '<!DOCTYPE html>\n<html lang="en"><meta charset="utf-8"><title>Raspberry Pi Pico - Honk</title><meta http-equiv="refresh" content="0; url=boards/pico.html"><a href="boards/pico.html">Raspberry Pi Pico</a></html>\n')
+
 # ---------- the benchmarks, from bench.json (scripts/benchpage.py) ----------
 
 LANGS = [("honk", "Honk"), ("rust", "Rust"), ("go", "Go")]
 SRC = f"{GITHUB}/blob/main/bench"
 # title, directory of the programs, what to know, rows: (name in bench.json, task, languages, note)
 BENCH = [
-    ("Sorting, maps and text", "runtime", "Rust's standard map hashes keys in a slower way that an attacker cannot force into collisions. Honk's map does not have that protection, so the fair speed comparison is the bar with a fast hash.", [
+    ("Sorting, maps and text", "runtime", "Rust's standard map hashes keys in a slower way that an attacker cannot force into collisions. Honk's map has that protection too since 0.5.4, but these numbers are of 0.5.3, which did not: compare them with the bar with a fast hash.", [
         ("sort5M", "Sort 5 million numbers", "", ""),
         ("map1M", "Map: add 1 million numbers, look up 2 million", "", ""),
         ("strings1M", "Join a million numbers into a text, then split it", "", "Go's parts share the text's memory; Honk and Rust copy each one."),

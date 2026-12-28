@@ -858,7 +858,8 @@ func checkDocs(honk string) string {
         }
         n++
         let name = clone(f[0][strings.LastIndex(f[0], "/") + 1:])
-        if !strings.Contains(line, "Package " + name + " ") {
+        // (the boards have a list of their own: honk doc boards)
+        if !strings.Contains(line, "Package " + name + " ") || strings.HasPrefix(line, "board/") {
             append(mut bad, f[0])
         }
     }
@@ -866,7 +867,7 @@ func checkDocs(honk string) string {
         return fmt.Sprintf("honk doc std listed %v modules", n)
     }
     if len(bad) > 0 {
-        return "modules without a doc comment starting \"Package <name>\": " + strings.Join(bad, ", ")
+        return "modules without a doc comment starting \"Package <name>\", or boards: " + strings.Join(bad, ", ")
     }
     // one function's source, ownership IR and LLVM IR (what Claude reads
     // instead of whole files)

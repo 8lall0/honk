@@ -756,7 +756,17 @@ func stdSourcesIn(root string) ([]embed.Entry, string) {
 }
 
 // StdModules lists the standard library's module paths (like "math/big").
+// The boards, though their files are in std too, are not part of it (Boards).
 func StdModules() []string {
+    return stdModules(false)
+}
+
+// Boards lists the boards that come with honk (like "board/pico").
+func Boards() []string {
+    return stdModules(true)
+}
+
+func stdModules(boards bool) []string {
     let files, _ = stdSources()
     let mut seen map[string]bool
     let mut out []string
@@ -767,7 +777,7 @@ func StdModules() []string {
             continue
         }
         let mod = clone(p[4:slash])
-        if !seen.has(mod) {
+        if !seen.has(mod) && strings.HasPrefix(mod, "board/") == boards {
             seen.set(mod, true)
             append(mut out, mod)
         }

@@ -1,0 +1,25 @@
+// A command started does not have the files this program has open.
+module main
+
+import "fmt"
+import "os"
+import "os/exec"
+import "strings"
+
+func main() {
+    let name = os.TempDir() + "/honk_exec_files"
+    let mut w, werr = os.Create(name)
+    let _r, rerr = os.Open(name)
+    let _a, aerr = os.OpenAppend(name)
+    let _, _ = w.WriteString("ours")
+    let mut ls = exec.Command("ls", "-l", "/dev/fd/")
+    let out, err = ls.Output()
+    let list, _ = string(out)
+    fmt.Println(werr, rerr, aerr, err, len(list) > 0, strings.Contains(list, "honk_exec_files"))
+    // a file given to it is
+    let mut cat = exec.Command("cat")
+    cat.Stdin = _r
+    let got, _ = cat.Output()
+    fmt.Printf("%q\n", got)
+    let _ = os.Remove(name)
+}
