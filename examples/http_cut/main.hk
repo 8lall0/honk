@@ -1,0 +1,79 @@
+// A connection that ends before the message does, at every byte: the body
+// is an error for the client and for the server, never a shorter whole one.
+module main
+
+import "fmt"
+import "io"
+import "net"
+import "net/http"
+import "net/http/httptest"
+import "strings"
+import "thread"
+
+let answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-End\r\n\r\n4\r\nfour\r\n5;x=1\r\nfive!\r\n0\r\nX-End: yes\r\n\r\n"
+let upload = "POST /up HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nfour\r\n5\r\nfive!\r\n0\r\n\r\n"
+
+// answers sends each beginning of answer to a client, after its header.
+func answers(l own net.Listener, from i64) {
+    for n in from..len(answer) + 1 {
+        let mut c, _ = l.Accept()
+        let mut buf = make([]u8, 1000)
+        let _, _ = c.Read(mut buf)
+        let _, _ = io.WriteString(mut c, answer[:n])
+        let _ = c.Close()
+    }
+}
+
+func main() {
+    let l, lerr = net.Listen("tcp", "127.0.0.1:0")
+    if lerr != error.No {
+        fmt.Println(lerr)
+        return
+    }
+    let target = "http://" + l.Addr() + "/"
+    let from = strings.Index(answer, "\r\n\r\n") + 4
+    thread.Spawn(answers(l, from))
+    let mut whole = 0
+    let mut cut = 0
+    for _ in from..len(answer) + 1 {
+        let mut resp, err = http.Get(target)
+        if err != error.No {
+            fmt.Println(err)
+            continue
+        }
+        let body, rerr = io.ReadAll(mut resp.Body)
+        if rerr == error.No {
+            whole++
+            let text, _ = string(body)
+            fmt.Println(text, resp.Body.Trailer().Get("X-End"))
+        } else {
+            cut++
+        }
+    }
+    fmt.Println("client: whole", whole, "cut", cut, "of", len(answer) + 1 - from)
+
+    let said = make(chan string, 1000)
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/up", func(w mut http.ResponseWriter, r mut http.Request) {
+        let body, err = io.ReadAll(mut r.Body)
+        let text, _ = string(body)
+        send(said, fmt.Sprint(text, " ", err))
+    })
+    let mut ts = httptest.NewServer(mux)
+    let first = strings.Index(upload, "\r\n\r\n") + 4
+    let mut errs = 0
+    for n in first..len(upload) + 1 {
+        let mut c, _ = net.Dial("tcp", strings.TrimPrefix(ts.URL, "http://"))
+        let _, _ = io.WriteString(mut c, upload[:n])
+        let _ = c.CloseWrite()
+        let text, _ = recv(said)
+        if strings.HasSuffix(text, "error.No") {
+            fmt.Println(n == len(upload), text)
+        } else {
+            errs++
+        }
+        let _ = c.Close()
+    }
+    fmt.Println("server: cut", errs, "of", len(upload) - first)
+    ts.Close()
+}
