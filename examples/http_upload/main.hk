@@ -1,0 +1,128 @@
+// Uploads larger than what a server keeps in memory: the parts of a
+// multipart body as they come, however the pieces fall.
+module main
+
+import "crypto/sha256"
+import "encoding/hex"
+import "errors"
+import "fmt"
+import "io"
+import "mime/multipart"
+import "net/http"
+import "net/http/httptest"
+import "strings"
+import "thread"
+
+// pieces reads data n bytes at a time.
+struct pieces {
+    data string
+    at   i64
+    n    i64
+}
+
+func (p mut pieces) Read(buf mut []u8) (i64, error) {
+    if p.at >= len(p.data) {
+        return 0, io.EOF
+    }
+    let end = min(p.at + min(p.n, len(buf)), len(p.data))
+    let k = copy(mut buf, []u8(p.data[p.at:end]))
+    p.at += k
+    return k, error.No
+}
+
+func all(body string, n i64) string {
+    let mut r = multipart.NewReader(pieces{ data: body, n: n }, "B")
+    let mut out = ""
+    for {
+        let p, err = r.NextPart()
+        if err != error.No {
+            return out + str(err)
+        }
+        let mut hash = sha256.New()
+        let mut small = make([]u8, 3)
+        let mut size = 0
+        for {
+            let k, rerr = r.Read(mut small)
+            let _, _ = hash.Write(small[:k])
+            size += k
+            if errors.Is(rerr, io.EOF) {
+                break
+            }
+            if rerr != error.No {
+                return out + p.FormName() + " " + str(size) + " " + str(rerr)
+            }
+        }
+        out += p.FormName() + " " + str(size) + " " + hex.EncodeToString(hash.Sum([]u8{})[:4]) + "; "
+    }
+}
+
+// send writes a form with a file of n KB to w.
+func upload(w own io.PipeWriter, n i64) {
+    let mut p = w
+    let _, _ = io.WriteString(mut p, "--B\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nskipped\r\n--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big\"\r\n\r\n")
+    let block = make([]u8, 1024)
+    for _ in 0..n {
+        let _, _ = p.Write(block)
+    }
+    let _, _ = io.WriteString(mut p, "\r\n--B--\r\n")
+    let _ = p.Close()
+}
+
+func main() {
+    let body = "before\r\n--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n\r\n--\r\n--Bx\r\n-\r\n--B-\r\n--B\r\nContent-Disposition: form-data; name=\"none\"\r\n\r\n--B\r\nContent-Disposition: form-data;\r\n name=\"b\"\r\n\r\n" +
+        strings.Repeat("line\r\n--", 9000) + "\r\n--B--\r\nafter"
+    let want = all(body, 1 << 20)
+    fmt.Println(want)
+    let mut differ = 0
+    for n in []i64{1, 2, 3, 5, 7, 64, 1000, 4096, 32767, 32768, 32769} {
+        if all(body, n) != want {
+            differ++
+        }
+    }
+    // cut anywhere: an error, never fewer data that look whole
+    let mut whole = 0
+    let short = body[:260]
+    for n in 0..len(short) {
+        if strings.HasSuffix(all(short[:n], 1000), "; EOF") {
+            whole++
+        }
+    }
+    fmt.Println(differ, whole)
+
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/up", func(w mut http.ResponseWriter, r mut http.Request) {
+        let mut mr, err = r.MultipartReader()
+        if err != error.No {
+            http.Error(mut w, str(err), 400)
+            return
+        }
+        for {
+            let p, perr = mr.NextPart()
+            if perr != error.No {
+                let _, _ = fmt.Fprintln(mut w, perr)
+                return
+            }
+            if p.FileName() != "" {
+                let mut nowhere io.Discard
+                let n, cerr = io.Copy(mut nowhere, mut mr)
+                let _, _ = fmt.Fprintln(mut w, p.FileName(), n, cerr)
+            }
+        }
+    })
+    let mut ts = httptest.NewServer(mux)
+    let pr, pw = io.Pipe()
+    thread.Spawn(upload(pw, 40 << 10))
+    let mut req, _ = http.NewRequest("POST", ts.URL + "/up", []u8{})
+    req.Body = http.NewBodyReader(pr)
+    req.ContentLength = -1
+    req.Header.Set("Content-Type", "multipart/form-data; boundary=B")
+    let mut resp, err = http.NewClient().Do(req)
+    if err != error.No {
+        fmt.Println(err)
+        return
+    }
+    let answer, _ = io.ReadAll(mut resp.Body)
+    let text, _ = string(answer)
+    fmt.Print(resp.StatusCode, " ", text)
+    ts.Close()
+}

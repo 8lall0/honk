@@ -4014,3 +4014,11 @@ own. Templates wait for a design of Honk's.
   infinities, no negative zero, no Accuracy (dividing by zero panics, as an
   Int's). `Text('g', -1)` is always read back as the same number, where Go's
   loses powers of two. Refused: rounding modes, 'b', 'p' and 'x' formats.
+- **mime/multipart** reads as archive/tar does: NextPart goes to a part, the
+  Reader's Read gives its data, so an upload of any size passes through
+  (http.Request.MultipartReader); `ReadForm(limit)` keeps a form in memory.
+  A body cut in a part's header is an error too, where Go says EOF.
+- **csv.Writer.Flush** gives its error (Go: a second call, Error).
+- **docs/api.txt** has every exported declaration; the suite fails when one
+  changes, until somebody runs it with -update: from then on it is a
+  decision, not an accident.

@@ -4,6 +4,7 @@
 // written with a fixed boundary, and read back as a form.
 module main
 
+import "bytes"
 import "embed"
 import "errors"
 import "fmt"
@@ -77,7 +78,7 @@ func quoteBytes(b []u8) string {
 
 func read(name string, body string, boundary string) {
     fmt.Println("==", name)
-    let mut r = multipart.NewReader([]u8(body), boundary)
+    let mut r = multipart.NewReader(bytes.NewReader([]u8(body)), boundary)
     for {
         let p, err = r.NextPart()
         if err != error.No {
@@ -90,7 +91,12 @@ func read(name string, body string, boundary string) {
             }
             return
         }
-        fmt.Println(fmt.Sprintf("  part [%v] name=%v file=%v body=%v", header(p.Header), strconv.Quote(p.FormName()), strconv.Quote(p.FileName()), quoteBytes(p.Body)))
+        let data, derr = io.ReadAll(mut r)
+        if derr != error.No {
+            fmt.Println("  part error:", derr)
+            return
+        }
+        fmt.Println(fmt.Sprintf("  part [%v] name=%v file=%v body=%v", header(p.Header), strconv.Quote(p.FormName()), strconv.Quote(p.FileName()), quoteBytes(data)))
     }
 }
 
@@ -157,8 +163,8 @@ func main() error {
     let _ = w2.SetBoundary("with space")
     fmt.Println(w2.FormDataContentType())
 
-    let mut r = multipart.NewReader(w.Bytes(), "my-boundary")
-    let form, ferr = r.ReadForm()
+    let mut r = multipart.NewReader(bytes.NewReader(w.Bytes()), "my-boundary")
+    let form, ferr = r.ReadForm(1 << 20)
     fmt.Println("form error:", ferr)
     let mut keys = form.Value.keys()
     sorted(mut keys)

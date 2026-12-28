@@ -353,12 +353,13 @@ func (w mut Writer) Write(record []string) error {
     return err
 }
 
-// Flush sends the buffered records on (see Error).
-func (w mut Writer) Flush() {
+// Flush sends the buffered records on.
+func (w mut Writer) Flush() error {
     let err = w.w.Flush()
     if err != error.No {
-        w.err = err
+        w.err = clone(err)
     }
+    return err
 }
 
 // Error is the first error of a Write or Flush.

@@ -1,6 +1,7 @@
 module stdlib
 
 import "bytes"
+import "io"
 import "compress/brotli"
 import "compress/flate"
 import "compress/gzip"
@@ -456,7 +457,7 @@ func FuzzMime(f mut testing.F) {
 func FuzzMultipart(f mut testing.F) {
     f.Add([]u8("--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--B--\r\n"))
     f.Fuzz(func(t mut testing.T, data []u8) {
-        let mut r = multipart.NewReader(data, "B")
+        let mut r = multipart.NewReader(bytes.NewReader(clone(data)), "B")
         for _ in 0..100 {
             let p, err = r.NextPart()
             if err != error.No {
@@ -464,6 +465,7 @@ func FuzzMultipart(f mut testing.F) {
             }
             let _n = p.FormName()
             let _f = p.FileName()
+            let _d, _ = io.ReadAll(mut r)
         }
     })
 }

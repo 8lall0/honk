@@ -84,6 +84,14 @@ func main() error {
         fmt.Println(fmt.Sprintf("FAIL doc: %v", undocumented))
         failed++
     }
+    let mut changed = ""
+    if filter == "" || filter == "api" {
+        changed = checkAPI(honk, update)
+    }
+    if changed != "" {
+        fmt.Println(fmt.Sprintf("FAIL api: %v", changed))
+        failed++
+    }
     let unlisted = checkNatives()
     if unlisted != "" {
         fmt.Println(fmt.Sprintf("FAIL natives: %v", unlisted))
@@ -746,6 +754,92 @@ func checkFormat(honk string) string {
         "doc.hk", "test.hk"}
     let out, _, _ = honkRun(honk, args, "")
     return strings.TrimSpace(out)
+}
+
+// checkAPI compares the standard library's exported declarations with
+// docs/api.txt: programs are written against them, so none changes or goes
+// without somebody deciding it (-update writes the file).
+func checkAPI(honk string, update bool) string {
+    let list, errs, code = honkRun(honk, []string{"doc", "std"}, "")
+    if code != 0 {
+        return fmt.Sprintf("honk doc std: exit %v\n%v", code, errs)
+    }
+    let mut now = "# The standard library's exported declarations. Written by honk run tests -update.\n"
+    for line in strings.Split(list, "\n") {
+        let f = strings.Fields(line)
+        if len(f) == 0 {
+            continue
+        }
+        let out, oerrs, ocode = honkRun(honk, []string{"doc", "-all", f[0]}, "")
+        if ocode != 0 {
+            return fmt.Sprintf("honk doc -all %v: exit %v\n%v", f[0], ocode, oerrs)
+        }
+        now += "\n" + f[0] + "\n"
+        let short, _, _ = honkRun(honk, []string{"doc", f[0]}, "")
+        for l in strings.Split(short, "\n") {
+            if strings.HasPrefix(l, "    func (") { // a method (-all leaves them out)
+                now += l + "\n"
+            }
+        }
+        let mut inside = false
+        for l in strings.Split(out, "\n") {
+            let mut starts = false
+            for word in []string{"func ", "let ", "type ", "struct ", "enum ", "interface "} {
+                starts = starts || strings.HasPrefix(l, word)
+            }
+            if !inside && !starts {
+                continue
+            }
+            // without the comments beside and between fields
+            let mut text = clone(l)
+            let slashes = strings.Index(l, " // ")
+            if slashes >= 0 && !strings.Contains(l[:slashes], "\"") {
+                text = clone(l[:slashes])
+            }
+            if starts {
+                inside = strings.HasSuffix(text, "{")
+            } else if strings.HasPrefix(l, "}") {
+                inside = false
+            }
+            if !strings.HasPrefix(strings.TrimSpace(text), "//") && strings.TrimSpace(text) != "" {
+                now += "    " + strings.Join(strings.Fields(text), " ") + "\n"
+            }
+        }
+    }
+    let was, _ = os.ReadFile("docs/api.txt")
+    let old, _ = string(was)
+    if update && old != now {
+        let err = os.WriteFile("docs/api.txt", []u8(now))
+        if err != error.No {
+            return str(err)
+        }
+        return ""
+    }
+    if old == now {
+        return ""
+    }
+    let before = strings.Split(old, "\n")
+    let after = strings.Split(now, "\n")
+    let mut had map[string]bool
+    for l in before {
+        had.set(clone(l), true)
+    }
+    let mut have map[string]bool
+    for l in after {
+        have.set(clone(l), true)
+    }
+    let mut out = "the library's declarations are not docs/api.txt's (-update if it is meant)"
+    for l in before {
+        if !have.has(l) {
+            out += "\n  gone:" + l
+        }
+    }
+    for l in after {
+        if !had.has(l) {
+            out += "\n  new: " + l
+        }
+    }
+    return out
 }
 
 // checkDocs checks that honk doc std lists every standard library module

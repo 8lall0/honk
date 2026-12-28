@@ -2,6 +2,7 @@
 // per-connection loop and Server.
 module http
 
+import "bytes"
 import "context"
 import "crypto/tls"
 import "encoding/base64"
@@ -211,8 +212,10 @@ let ErrNotMultipart = error("request Content-Type isn't multipart/form-data")
 let ErrMissingBoundary = error("no multipart boundary param in Content-Type")
 let ErrMissingFile = error("http: no such file")
 
-// MultipartReader is a reader of the body's parts (a multipart/form-data
-// or multipart/mixed body), read whole first (up to 10 MB).
+// MultipartReader reads the body's parts (a multipart/form-data or
+// multipart/mixed body) as they come, however large: for a handler that
+// takes big files. FormValue and MultipartForm keep the whole body in memory
+// (up to 10 MB) instead; after one of them it reads what they kept.
 func (r mut Request) MultipartReader() (multipart.Reader, error) {
     let ct, params, err = mime.ParseMediaType(r.Header.Get("Content-Type"))
     if err != error.No || (ct != "multipart/form-data" && ct != "multipart/mixed") {
@@ -222,11 +225,13 @@ func (r mut Request) MultipartReader() (multipart.Reader, error) {
         return multipart.Reader{}, ErrMissingBoundary
     }
     let b, _ = params.get("boundary")
-    r.loadForm()
+    if !r.formRead {
+        return multipart.NewReader(take(mut r.Body), b), error.No
+    }
     if r.formErr != error.No {
         return multipart.Reader{}, clone(r.formErr)
     }
-    return multipart.NewReader(r.form, b), error.No
+    return multipart.NewReader(bytes.NewReader(clone(r.form)), b), error.No
 }
 
 // MultipartForm is the body as a multipart form (Go's ParseMultipartForm
@@ -236,8 +241,9 @@ func (r mut Request) MultipartForm() (multipart.Form, error) {
     if cerr != error.No || ct != "multipart/form-data" {
         return multipart.Form{}, ErrNotMultipart
     }
+    r.loadForm()
     let mut mr, ?err = r.MultipartReader()
-    return mr.ReadForm()
+    return mr.ReadForm(len(r.form))
 }
 
 // FormFile is the first file of the form named key.

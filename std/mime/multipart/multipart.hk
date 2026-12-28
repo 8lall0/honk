@@ -1,12 +1,19 @@
-// Package multipart is MIME multipart bodies (RFC 2046, RFC 7578), after
-// Go's mime/multipart, over whole bodies: a Reader parses one (NextPart,
-// ReadForm), a Writer builds one. Deviations, as net/http's bodies are
-// whole: NewReader takes the body as []u8, a Part's Body and a
-// FileHeader's Content are the data, and the Writer keeps what it writes
-// (Bytes) with WriteFile/WritePart in place of part writers. Quoted-
-// printable parts are decoded, as in Go.
+// Package multipart is MIME multipart bodies (RFC 2046, RFC 7578). A Reader
+// goes through one as it comes, however large:
+//
+//     let mut r = multipart.NewReader(body, boundary)
+//     for {
+//         let part, err = r.NextPart()          // io.EOF after the last
+//         ...
+//         let _, ?cerr = io.Copy(mut file, mut r) // the data of that part
+//     }
+//
+// ReadForm keeps a whole form in memory instead. A Writer builds a body and
+// keeps it (Bytes), with WriteFile and WritePart. Quoted-printable parts are
+// decoded.
 module multipart
 
+import "bytes"
 import "crypto/rand"
 import "encoding/hex"
 import "errors"
@@ -124,10 +131,9 @@ func (h Header) Keys() []string {
     return clone(h.keys)
 }
 
-// Part is one part of a multipart body.
+// Part is one part of a multipart body; its data is read from the Reader.
 struct Part {
     Header Header
-    Body   []u8
 }
 
 // FormName is the part's form field name (Content-Disposition
@@ -155,33 +161,152 @@ func (p Part) FileName() string {
     return path.Base(f)
 }
 
-// Reader reads the parts of a multipart body.
+// Reader reads the parts of a multipart body: NextPart goes to the next one,
+// Read reads its data.
 struct Reader {
-    data         []u8
+    src          io.Reader
+    open         bool // src is there (the zero Reader has none)
+    data         []u8 // read from src; from at on, not used yet
     at           i64
+    eof          bool
+    err          error // src's
+    inPart       bool  // in a part's data
+    fresh        bool  // at its first byte
+    decoded      bool  // the part was quoted-printable: its data is in plain
+    plain        []u8
+    plainAt      i64
     partsRead    i64
     nl           string // "\r\n", or "\n" once the first boundary line shows it
     dashBoundary string // "--boundary"
 }
 
+// maxLine bounds a line that is no part's data, and a part's header.
+let maxLine = 1 << 20
+
+// maxQuoted bounds a quoted-printable part, decoded in memory.
+let maxQuoted = 32 << 20
+
 // NewReader reads the parts of body, separated by boundary.
-func NewReader(body []u8, boundary string) Reader {
-    return Reader{ data: clone(body), nl: "\r\n", dashBoundary: format("--%v", boundary) }
+func NewReader(body own io.Reader, boundary string) Reader {
+    return Reader{ src: body, open: true, nl: "\r\n", dashBoundary: format("--%v", boundary) }
+}
+
+// fill reads more of src into data; false at its end.
+func (r mut Reader) fill() bool {
+    if r.eof || !r.open {
+        r.eof = true
+        return false
+    }
+    if r.at > 0 {
+        // what was used makes room
+        let left = len(r.data) - r.at
+        for i in 0..left {
+            r.data[i] = r.data[r.at + i]
+        }
+        truncate(mut r.data, left)
+        r.at = 0
+    }
+    let mut buf = make([]u8, 32 << 10)
+    for _ in 0..100 {
+        let n, err = r.src.Read(mut buf)
+        append(mut r.data, buf[:n]...)
+        if err != error.No {
+            r.eof = true
+            if !errors.Is(err, io.EOF) {
+                r.err = err
+            }
+            return n > 0
+        }
+        if n > 0 {
+            return true
+        }
+    }
+    r.eof = true
+    r.err = io.ErrNoProgress
+    return false
 }
 
 // line is the next line (its '\n' included), and whether the data ended
 // before a '\n'.
-func (r mut Reader) line() (string, bool) {
-    let start = r.at
-    for r.at < len(r.data) {
-        r.at++
-        if r.data[r.at - 1] == '\n' {
-            let s, _ = string(clone(r.data[start:r.at]))
-            return s, false
+func (r mut Reader) line() (string, bool, error) {
+    let mut seen = 0
+    for {
+        let i = bytes.IndexByte(r.data[r.at + seen:], '\n')
+        if i >= 0 {
+            let s, _ = string(clone(r.data[r.at:r.at + seen + i + 1]))
+            r.at += seen + i + 1
+            return s, false, error.No
+        }
+        seen = len(r.data) - r.at
+        if seen > maxLine {
+            return "", false, ErrMessageTooLarge
+        }
+        if !r.fill() {
+            let s, _ = string(clone(r.data[r.at:]))
+            r.at = len(r.data)
+            return s, true, clone(r.err)
         }
     }
-    let s, _ = string(clone(r.data[start:r.at]))
-    return s, true
+}
+
+// Read reads the data of the part NextPart gave (io.EOF at its end).
+func (r mut Reader) Read(buf mut []u8) (i64, error) {
+    if r.decoded {
+        if r.plainAt >= len(r.plain) {
+            return 0, io.EOF
+        }
+        let n = copy(mut buf, r.plain[r.plainAt:])
+        r.plainAt += n
+        return n, error.No
+    }
+    return r.raw(mut buf)
+}
+
+func (r mut Reader) raw(buf mut []u8) (i64, error) {
+    if !r.inPart {
+        return 0, io.EOF
+    }
+    if len(buf) == 0 {
+        return 0, error.No
+    }
+    let nlb = []u8(r.nl + r.dashBoundary)
+    let dash = len(r.dashBoundary)
+    for {
+        // a boundary, and the two bytes after it that make it one
+        for len(r.data) - r.at < len(nlb) + 2 && r.fill() {
+        }
+        let left = len(r.data) - r.at
+        if r.fresh {
+            // no data at all: the boundary without its line end
+            if hasPrefixAt(r.data, r.at, r.dashBoundary) && matchAfterPrefix(r.data, r.at, dash) == 1 {
+                r.inPart = false
+                return 0, io.EOF
+            }
+            r.fresh = false
+        }
+        let mut n = left // bytes known to be data
+        let i = bytes.Index(r.data[r.at:], nlb)
+        if i == 0 && matchAfterPrefix(r.data, r.at, len(nlb)) == 1 {
+            r.inPart = false
+            return 0, io.EOF
+        }
+        if i == 0 {
+            n = 1
+        } else if i > 0 {
+            n = i
+        } else if !r.eof {
+            n = left - len(nlb) + 1
+        } else if left == 0 {
+            r.inPart = false
+            if r.err != error.No {
+                return 0, clone(r.err)
+            }
+            return 0, io.ErrUnexpectedEOF
+        }
+        let k = copy(mut buf, r.data[r.at:r.at + n])
+        r.at += k
+        return k, error.No
+    }
 }
 
 func skipLWSP(s string) string {
@@ -247,39 +372,28 @@ func hasPrefixAt(buf []u8, at i64, p string) bool {
     return true
 }
 
-// body takes the current part's data: up to the next nl + boundary.
-func (r mut Reader) body() ([]u8, error) {
-    let start = r.at
-    if hasPrefixAt(r.data, start, r.dashBoundary) && matchAfterPrefix(r.data, start, len(r.dashBoundary)) == 1 {
-        return []u8{}, error.No
-    }
-    let nlb = format("%v%v", r.nl, r.dashBoundary)
-    for let mut i = start; i + len(nlb) <= len(r.data); i++ {
-        if hasPrefixAt(r.data, i, nlb) && matchAfterPrefix(r.data, i, len(nlb)) == 1 {
-            r.at = i
-            return clone(r.data[start:i]), error.No
-        }
-    }
-    r.at = len(r.data)
-    return clone(r.data[start:]), io.ErrUnexpectedEOF
-}
-
 // header reads a part's header lines up to an empty one.
 func (r mut Reader) header() (Header, error) {
     let mut h Header
     let mut count = 0
+    let mut size = 0
     for {
-        let raw, eof = r.line()
+        let raw, eof, ?lerr = r.line()
+        size += len(raw)
         let mut line = strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
         if eof && raw == "" {
-            return h, io.EOF
+            return h, io.ErrUnexpectedEOF
         }
         if line == "" {
             return h, error.No
         }
         // continuation lines
-        for r.at < len(r.data) && (r.data[r.at] == ' ' || r.data[r.at] == '\t') {
-            let more, _ = r.line()
+        for (r.at < len(r.data) || r.fill()) && (r.data[r.at] == ' ' || r.data[r.at] == '\t') {
+            let more, _, ?merr = r.line()
+            size += len(more)
+            if size > maxLine {
+                return h, ErrMessageTooLarge
+            }
             append(mut line, " ")
             append(mut line, strings.TrimSpace(more))
         }
@@ -288,18 +402,19 @@ func (r mut Reader) header() (Header, error) {
             return h, error(format("malformed MIME header line: %v", line))
         }
         count++
-        if count > maxHeaders {
+        if count > maxHeaders || size > maxLine {
             return h, ErrMessageTooLarge
         }
         h.Add(clone(line[0:colon]), strings.TrimSpace(clone(line[colon + 1:len(line)])))
         if eof {
-            return h, io.EOF
+            return h, io.ErrUnexpectedEOF
         }
     }
 }
 
-// NextPart is the next part (io.EOF after the last); a quoted-printable
-// part comes decoded, its Content-Transfer-Encoding removed.
+// NextPart goes to the next part (io.EOF after the last), past what was not
+// read of the one before; a quoted-printable part comes decoded, its
+// Content-Transfer-Encoding removed.
 func (r mut Reader) NextPart() (Part, error) {
     return r.next(false)
 }
@@ -313,9 +428,19 @@ func (r mut Reader) next(raw bool) (Part, error) {
     if r.dashBoundary == "--" {
         return Part{}, error("multipart: boundary is empty")
     }
+    r.decoded = false
+    if r.inPart {
+        let mut buf = make([]u8, 32 << 10)
+        for r.inPart {
+            let _, derr = r.raw(mut buf)
+            if derr != error.No && !errors.Is(derr, io.EOF) {
+                return Part{}, derr
+            }
+        }
+    }
     let mut expectNewPart = false
     for {
-        let line, eof = r.line()
+        let line, eof, ?lerr = r.line()
         if eof && r.isFinalBoundary(line) {
             return Part{}, io.EOF
         }
@@ -325,19 +450,17 @@ func (r mut Reader) next(raw bool) (Part, error) {
         if r.isBoundaryDelimiterLine(line) {
             r.partsRead++
             let mut h, ?herr = r.header()
-            let mut data, berr = r.body()
+            r.inPart = true
+            r.fresh = true
             if !raw && strings.EqualFold(h.Get("Content-Transfer-Encoding"), "quoted-printable") {
                 h.Del("Content-Transfer-Encoding")
-                let dec, qerr = quotedprintable.Decode(data)
-                if qerr != error.No {
-                    return Part{}, qerr
-                }
-                data = dec
+                let data, ?berr = r.whole(maxQuoted)
+                let dec, ?qerr = quotedprintable.Decode(data)
+                r.plain = dec
+                r.plainAt = 0
+                r.decoded = true
             }
-            if berr != error.No {
-                return Part{}, berr
-            }
-            return Part{ Header: h, Body: data }, error.No
+            return Part{ Header: h }, error.No
         }
         if r.isFinalBoundary(line) {
             return Part{}, io.EOF
@@ -354,6 +477,25 @@ func (r mut Reader) next(raw bool) (Part, error) {
             continue
         }
         return Part{}, error(format("multipart: unexpected line in Next(): %v", quote(line)))
+    }
+}
+
+// whole is the part's data as it is, up to limit bytes.
+func (r mut Reader) whole(limit i64) ([]u8, error) {
+    let mut out []u8
+    let mut buf = make([]u8, 32 << 10)
+    for {
+        let n, err = r.Read(mut buf)
+        append(mut out, buf[:n]...)
+        if len(out) > limit {
+            return []u8{}, ErrMessageTooLarge
+        }
+        if errors.Is(err, io.EOF) {
+            return out, error.No
+        }
+        if err != error.No {
+            return out, err
+        }
     }
 }
 
@@ -378,10 +520,12 @@ struct Form {
     File  map[string][]FileHeader
 }
 
-// ReadForm reads every part: those with a file name into File, the
-// others into Value (at most 1000 parts, as Go).
-func (r mut Reader) ReadForm() (Form, error) {
+// ReadForm reads every part into memory: those with a file name into File,
+// the others into Value. More than limit bytes of data, or 1000 parts, are
+// ErrMessageTooLarge.
+func (r mut Reader) ReadForm(limit i64) (Form, error) {
     let mut form Form
+    let mut left = limit
     let mut parts = 0
     for {
         let p, err = r.NextPart()
@@ -400,13 +544,15 @@ func (r mut Reader) ReadForm() (Form, error) {
             continue
         }
         let filename = p.FileName()
+        let data, ?derr = r.whole(left)
+        left -= len(data)
         if filename == "" {
             let mut vs []string
             if form.Value.has(name) {
                 let mut old, _ = form.Value.getClone(name)
                 vs = old
             }
-            let text, _ = string(clone(p.Body))
+            let text, _ = string(data)
             append(mut vs, text)
             form.Value.set(name, vs)
             continue
@@ -416,7 +562,7 @@ func (r mut Reader) ReadForm() (Form, error) {
             let mut old, _ = form.File.getClone(name)
             fs = old
         }
-        append(mut fs, FileHeader{ Filename: filename, Header: clone(p.Header), Size: len(p.Body), Content: clone(p.Body) })
+        append(mut fs, FileHeader{ Filename: filename, Header: clone(p.Header), Size: len(data), Content: data })
         form.File.set(name, fs)
     }
     return form, error.No
