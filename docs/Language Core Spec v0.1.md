@@ -1708,7 +1708,7 @@ The other way round: `export func f()` in a trusted module gives function `f` a 
 
 ## Freestanding programs
 
-*Experimental* (the bare-metal plan, P3 to P5). A program can run with no operating system: `honk.mod` names a **platform** module, its board, with `platform <dir> [arch]` (arch defaults to `arm64`; `armv6m` is a Cortex-M0, such as the RP2040 of a Raspberry Pi Pico: docs/pico.md). `honk build` then makes a freestanding ELF image (`-os none`: clang's `aarch64-none-elf`, no C library, `ld.lld` with the board's `link.ld`). `$HONK_PLATFORM=<board dir>` gives a board to any program, without changing its `honk.mod`.
+*Experimental* (the bare-metal plan, P3 to P5). A program can run with no operating system: `honk.mod` names a **platform** module, its board, with `platform <dir> [arch]` (arch defaults to `arm64`; `armv6m` is a Cortex-M0, such as the RP2040 of a Raspberry Pi Pico: docs/boards/pico.md). `honk build` then makes a freestanding ELF image (`-os none`: clang's `aarch64-none-elf`, no C library, `ld.lld` with the board's `link.ld`). `$HONK_PLATFORM=<board dir>` gives a board to any program, without changing its `honk.mod`.
 
 The board is an ordinary Honk module, trusted (so it may use `asm`, with system instructions such as `hlt` and `msr`, and `std/volatile`), whose functions the runtime calls for its platform services:
 

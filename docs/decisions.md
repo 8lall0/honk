@@ -750,7 +750,7 @@ Size matters there: functions are compiled minsize; on every -os none target
 `v is T` is false when compiling for a T no value of the program is made from
 (Gen.boxed, tested), which leaves fmt's float code out; `-panic=short` keeps
 panics' texts in FILE.panics (`honk explain`), never the checks: there is no
-option to leave checks out. docs/pico.md is the guide.
+option to leave checks out. docs/boards/pico.md is the guide.
 
 **Boards that come with honk** (2026-12-28, user's call: easy for anyone with
 a Pico): std/board/<name>, chosen by `platform <name>` (load.boardArch lists
@@ -769,7 +769,7 @@ never connects to USB (about 1 restart in 6, measured over some 150 with the
 window watchdog bringing the board back; not the display's pins, nor cured by
 waiting a second, a soft disconnect, resetting the controller, the USB voltage
 detector off, or its oscillator on beforehand; cause unknown). The display (lcd.hk) starts
-when first used. docs/weact_h743.md is the guide.
+when first used. docs/boards/weact_h743.md is the guide.
 
 **machine** (2026-12-28, user's call: under each board, not in the common
 library): in a program with a `platform` line, `import "machine"` is that
@@ -777,6 +777,12 @@ board's module, so one program can serve several boards; without one it is an
 error, and there is no std/machine. A board gives the same names for the same
 things (Output, Set, Input, Get, Analog, LED); what it lacks is a compile
 error, never a function that does nothing.
+
+**Boards are not the library** (2026-12-28, user's call): `honk doc std`,
+editors' completion and the "did you forget to import" hints leave
+them out (load.StdModules); `honk doc boards` lists them, and the website has
+them in a section of its own (docs/boards). Their files stay in std/board:
+that is where the compiler finds what it embeds and trusts.
 
 ## WebAssembly
 

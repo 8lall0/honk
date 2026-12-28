@@ -1,0 +1,23 @@
+# Boards
+
+Honk programs also run on small boards with no operating system, goroutines
+and every memory check included. This is experimental, and apart from the
+standard library: a board's functions exist only in programs for that board.
+
+| Board | Chip | Guide |
+| --- | --- | --- |
+| `pico` | RP2040, 264 KB of memory, 2 MB of flash | [Raspberry Pi Pico](pico.md) |
+| `weact_h743` | STM32H743, 512 KB of memory used, 2 MB of flash | [WeAct MiniSTM32H743](weact_h743.md) |
+
+```
+honk init -board pico blink
+honk run blink
+```
+
+The project's `honk.mod` names the board (`platform pico`), and
+`import "machine"` is that board: its pins, its light, and what else it has.
+What a board lacks is a compile error. `honk doc boards` lists the boards, and
+`honk doc board/pico` shows the functions of one.
+
+A board can be a directory of your own project too:
+[Another board](pico.md#another-board).

@@ -55,7 +55,10 @@ func docCmd(args []string) i64 {
     } else if len(rest) == 1 {
         let a = rest[0]
         if a == "std" {
-            return docStd()
+            return docList(load.StdModules())
+        }
+        if a == "boards" {
+            return docList(load.Boards())
         }
         // net/http.Client, Client, Client.Do, or a module
         let slash = strings.LastIndex(a, "/")
@@ -450,10 +453,10 @@ func printSymbol(m docModule, sym string, src bool) i64 {
     return 0
 }
 
-// docStd lists the standard library: each module's first sentence, and
+// docList lists modules: each module's first sentence, and
 // which are experimental.
-func docStd() i64 {
-    for p in load.StdModules() {
+func docList(modules []string) i64 {
+    for p in modules {
         if strings.Contains("/" + p + "/", "/internal/") {
             continue
         }
