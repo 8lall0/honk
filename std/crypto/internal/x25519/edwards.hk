@@ -1,0 +1,338 @@
+// Ed25519's group (RFC 8032), on the field of X25519: points of the curve
+// -x^2 + y^2 = 1 + dx^2y^2 in extended coordinates (x = X/Z, y = Y/Z,
+// xy = T/Z), whose addition has no special cases, and numbers modulo the
+// order of the base point. What works on secrets takes the same time for all.
+module x25519
+
+import "math/bits"
+
+let dee = fe{ l0: 0x34dca135978a3, l1: 0x1a8283b156ebd, l2: 0x5e7a26001c029, l3: 0x739c663a03cbb, l4: 0x52036cee2b6ff }
+let dee2 = fe{ l0: 0x69b9426b2f159, l1: 0x35050762add7a, l2: 0x3cf44c0038052, l3: 0x6738cc7407977, l4: 0x2406d9dc56dff }
+let rootMinus1 = fe{ l0: 0x61b274a0ea0b0, l1: 0xd5a5fc8f189d, l2: 0x7ef5e9cbd0c60, l3: 0x78595a6804c9e, l4: 0x2b8324804fc1d }
+
+// Point is a point of the curve.
+struct Point {
+    x fe
+    y fe
+    z fe
+    t fe
+}
+
+// near is a point ready to be added: y+x, y-x, 2z and 2dt.
+struct near {
+    sum  fe
+    diff fe
+    z2   fe
+    t2d  fe
+}
+
+func zero() Point {
+    return Point{ y: fe{ l0: 1 }, z: fe{ l0: 1 } }
+}
+
+func double(p Point) Point {
+    let a = square(p.x)
+    let b = square(p.y)
+    let zz = square(p.z)
+    let c = add(zz, zz)
+    let h = add(a, b)
+    let e = sub(h, square(add(p.x, p.y)))
+    let g = sub(a, b)
+    let f = add(c, g)
+    return Point{ x: mul(e, f), y: mul(g, h), t: mul(e, h), z: mul(f, g) }
+}
+
+func addNear(p Point, q near) Point {
+    let a = mul(sub(p.y, p.x), q.diff)
+    let b = mul(add(p.y, p.x), q.sum)
+    let c = mul(p.t, q.t2d)
+    let d = mul(p.z, q.z2)
+    let e = sub(b, a)
+    let f = sub(d, c)
+    let g = add(d, c)
+    let h = add(b, a)
+    return Point{ x: mul(e, f), y: mul(g, h), t: mul(e, h), z: mul(f, g) }
+}
+
+func toNear(p Point) near {
+    return near{ sum: add(p.y, p.x), diff: sub(p.y, p.x), z2: add(p.z, p.z), t2d: mul(p.t, dee2) }
+}
+
+func negNear(q near) near {
+    return near{ sum: q.diff, diff: q.sum, z2: q.z2, t2d: sub(fe{}, q.t2d) }
+}
+
+// Encode is a point's 32 bytes: y, and the sign of x in the highest bit.
+func (p Point) Encode() [32]u8 {
+    let zi = invert(p.z)
+    let x = feBytes(mul(p.x, zi))
+    let mut out = feBytes(mul(p.y, zi))
+    out[31] |= (x[0] & 1) << 7
+    return out
+}
+
+// feEqual is not for secrets.
+func feEqual(a fe, b fe) bool {
+    return feBytes(a) == feBytes(b)
+}
+
+// Decode is the point of 32 bytes; false if there is none. Like Go's, it
+// takes a y that is not reduced.
+func Decode(b []u8) (Point, bool) {
+    let y = feFromBytes(b)
+    let one = fe{ l0: 1 }
+    let yy = square(y)
+    let u = sub(yy, one)
+    let v = add(mul(yy, dee), one)
+    // x = u v^3 (u v^7)^((p-5)/8), times sqrt(-1) if that is -u/v's root
+    let v3 = mul(square(v), v)
+    let z = mul(mul(square(v3), v), u)
+    let mut x = mul(mul(u, v3), power58(z))
+    let vxx = mul(v, square(x))
+    if !feEqual(vxx, u) {
+        if !feEqual(vxx, sub(fe{}, u)) {
+            return zero(), false
+        }
+        x = mul(x, rootMinus1)
+    }
+    if feBytes(x)[0] & 1 != b[31] >> 7 {
+        x = sub(fe{}, x)
+    }
+    return Point{ x: x, y: y, z: one, t: mul(x, y) }, true
+}
+
+// power58 is z^((p-5)/8), by invert's chain.
+func power58(z fe) fe {
+    let z9 = mul(squares(z, 3), z)
+    let z11 = mul(z9, square(z))
+    let a5 = mul(square(z11), z9)
+    let a10 = mul(squares(a5, 5), a5)
+    let a20 = mul(squares(a10, 10), a10)
+    let a40 = mul(squares(a20, 20), a20)
+    let a50 = mul(squares(a40, 10), a10)
+    let a100 = mul(squares(a50, 50), a50)
+    let a200 = mul(squares(a100, 100), a100)
+    let a250 = mul(squares(a200, 50), a50)
+    return mul(squares(a250, 2), z)
+}
+
+// Scalar is a number below the base point's order, in 64-bit limbs.
+struct Scalar {
+    v [4]u64
+}
+
+let order = [4]u64{0x5812631a5cf5d3ed, 0x14def9dea2f79cd6, 0x0, 0x1000000000000000}
+let orderInv = u64(0xd2b51da312547e1b)                                                         // -1/order modulo 2^64
+let r1 = [4]u64{0xd6ec31748d98951d, 0xc6ef5bf4737dcf70, 0xfffffffffffffffe, 0xfffffffffffffff} // 2^256 modulo the order
+let r2 = [4]u64{0xa40611e3449c0f01, 0xd00e1ba768859347, 0xceec73d217f5be65, 0x399411b7c309a3d} // 2^512
+
+// montMul is a*b/2^256 modulo the order, for any a and a b below it.
+func montMul(a [4]u64, b [4]u64) [4]u64 {
+    let mut t [6]u64
+    for i in 0..4 {
+        t[5] = 0
+        for pass in 0..2 {
+            // t += a[i]*b, then t += m*order, whose lowest limb becomes 0
+            let mut m = a[i]
+            if pass == 1 {
+                m = wrapMul(t[0], orderInv)
+            }
+            let mut c = u64(0)
+            for j in 0..4 {
+                let mut n = b[j]
+                if pass == 1 {
+                    n = order[j]
+                }
+                let hi, lo = bits.Mul64(m, n)
+                let s, c1 = bits.Add64(lo, t[j], 0)
+                let s2, c2 = bits.Add64(s, c, 0)
+                t[j] = s2
+                c = wrapAdd(wrapAdd(hi, c1), c2)
+            }
+            let s, c1 = bits.Add64(t[4], c, 0)
+            t[4] = s
+            t[5] = wrapAdd(t[5], c1)
+        }
+        for j in 0..5 {
+            t[j] = t[j + 1]
+        }
+    }
+    return reduceOnce([4]u64{t[0], t[1], t[2], t[3]})
+}
+
+// reduceOnce is v, less than twice the order, below it.
+func reduceOnce(v [4]u64) [4]u64 {
+    let mut d [4]u64
+    let mut b = u64(0)
+    for i in 0..4 {
+        let x, b1 = bits.Sub64(v[i], order[i], b)
+        d[i] = x
+        b = b1
+    }
+    let keep = wrapSub(u64(0), b)
+    for i in 0..4 {
+        d[i] = v[i] & keep | d[i] & ^keep
+    }
+    return d
+}
+
+func addMod(a [4]u64, b [4]u64) [4]u64 {
+    let mut s [4]u64
+    let mut c = u64(0)
+    for i in 0..4 {
+        let x, c1 = bits.Add64(a[i], b[i], c)
+        s[i] = x
+        c = c1
+    }
+    return reduceOnce(s)
+}
+
+func limbs(b []u8) [4]u64 {
+    return [4]u64{le64(b, 0), le64(b, 8), le64(b, 16), le64(b, 24)}
+}
+
+// Reduce is the number of 32 or 64 little-endian bytes modulo the order.
+func Reduce(b []u8) Scalar {
+    let mut v = montMul(limbs(b), r1)
+    if len(b) == 64 {
+        v = addMod(v, montMul(limbs(b[32:]), r2))
+    }
+    return Scalar{ v: v }
+}
+
+// Canonical is the number of 32 bytes, false if it is not below the order.
+func Canonical(b []u8) (Scalar, bool) {
+    let v = limbs(b)
+    let mut borrow = u64(0)
+    for i in 0..4 {
+        let _, b1 = bits.Sub64(v[i], order[i], borrow)
+        borrow = b1
+    }
+    return Scalar{ v: v }, borrow == 1
+}
+
+// MulAdd is a*b + c.
+func MulAdd(a Scalar, b Scalar, c Scalar) Scalar {
+    return Scalar{ v: addMod(montMul(montMul(a.v, r2), b.v), c.v) }
+}
+
+func (s Scalar) Bytes() [32]u8 {
+    let mut out [32]u8
+    for i in 0..32 {
+        out[i] = u8(s.v[i / 8] >> u64(i % 8 * 8) & 255)
+    }
+    return out
+}
+
+// pickBase is digit*256^i*B, for a digit from -8 to 8: it looks at every
+// entry.
+func pickBase(i i64, digit i64) near {
+    let sign = digit >> 63 // 0 or -1
+    let size = (digit ^ sign) - sign
+    let mut v [15]u64
+    v[0] = 1
+    v[5] = 1
+    for j in 1..9 {
+        let same = u64(((size ^ j) - 1) >> 63 & 1)
+        let m = wrapSub(u64(0), same)
+        let from = (i * 8 + j - 1) * 15
+        for k in 0..15 {
+            v[k] = v[k] & ^m | baseTable[from + k] & m
+        }
+    }
+    let mut sum = fe{ l0: v[0], l1: v[1], l2: v[2], l3: v[3], l4: v[4] }
+    let mut diff = fe{ l0: v[5], l1: v[6], l2: v[7], l3: v[8], l4: v[9] }
+    let mut t2d = fe{ l0: v[10], l1: v[11], l2: v[12], l3: v[13], l4: v[14] }
+    let neg = u64(-sign)
+    cswap(mut sum, mut diff, neg)
+    let mut minus = sub(fe{}, t2d)
+    cswap(mut t2d, mut minus, neg)
+    return near{ sum: sum, diff: diff, z2: fe{ l0: 2 }, t2d: t2d }
+}
+
+// BaseMult is s*B.
+func BaseMult(s Scalar) Point {
+    // digits from -8 to 7 (the last to 8), in base 16
+    let b = s.Bytes()
+    let mut e [64]i64
+    for i in 0..32 {
+        e[2 * i] = i64(b[i] & 15)
+        e[2 * i + 1] = i64(b[i] >> 4)
+    }
+    let mut c = 0
+    for i in 0..63 {
+        e[i] += c
+        c = (e[i] + 8) >> 4
+        e[i] -= c << 4
+    }
+    e[63] += c
+    let mut p = zero()
+    for i in 0..32 {
+        p = addNear(p, pickBase(i, e[2 * i + 1]))
+    }
+    for _ in 0..4 {
+        p = double(p)
+    }
+    for i in 0..32 {
+        p = addNear(p, pickBase(i, e[2 * i]))
+    }
+    return p
+}
+
+// MultSub is s*B - k*a. Not for secrets: its time tells k.
+func MultSub(s Scalar, k Scalar, a Point) Point {
+    // k with digits odd, from -15 to 15, and at least 4 zeros after each
+    let mut d [256]i64
+    for i in 0..256 {
+        d[i] = i64(k.v[i / 64] >> u64(i % 64) & 1)
+    }
+    for i in 0..256 {
+        if d[i] == 0 {
+            continue
+        }
+        for b in 1..6 {
+            if i + b >= 256 || d[i + b] == 0 {
+                continue
+            }
+            let add = d[i + b] << u64(b)
+            if d[i] + add <= 15 {
+                d[i] += add
+                d[i + b] = 0
+            } else if d[i] - add >= -15 {
+                d[i] -= add
+                for j in i + b..256 {
+                    if d[j] == 0 {
+                        d[j] = 1
+                        break
+                    }
+                    d[j] = 0
+                }
+            } else {
+                break
+            }
+        }
+    }
+    let first = negNear(toNear(a))
+    let mut odd = [8]near{first, first, first, first, first, first, first, first} // -a, -3a, ... -15a
+    let twice = toNear(double(a))
+    let mut at = a
+    for i in 1..8 {
+        at = addNear(at, twice)
+        odd[i] = negNear(toNear(at))
+    }
+    let mut p = zero()
+    let mut i = 255
+    for i >= 0 && d[i] == 0 {
+        i--
+    }
+    for i >= 0 {
+        p = double(p)
+        if d[i] > 0 {
+            p = addNear(p, odd[d[i] / 2])
+        } else if d[i] < 0 {
+            p = addNear(p, negNear(odd[-d[i] / 2]))
+        }
+        i--
+    }
+    return addNear(p, toNear(BaseMult(s)))
+}

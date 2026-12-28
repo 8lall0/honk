@@ -1,0 +1,121 @@
+// Package ed25519 signs messages, and checks signatures, with Ed25519 keys
+// (RFC 8032): 32 bytes a key, 64 a signature, and no hash to choose.
+//
+//     let key, ?err = ed25519.GenerateKey()
+//     let sig = ed25519.Sign(key, []u8("hello"))
+//     ed25519.Verify(key.Public(), []u8("hello"), sig)   // true
+//
+// It accepts the signatures that Go's package accepts.
+module ed25519
+
+import "crypto/internal/x25519"
+import "crypto/rand"
+import "crypto/sha512"
+
+let PublicKeySize = 32
+let SeedSize = 32
+let SignatureSize = 64
+
+// PublicKey checks signatures.
+struct PublicKey {
+    b [32]u8
+}
+
+// PrivateKey signs. It is made from 32 random bytes, its seed: what to
+// store.
+struct PrivateKey {
+    seed   [32]u8
+    scalar x25519.Scalar
+    prefix [32]u8
+    pub    PublicKey
+}
+
+// GenerateKey makes a random key.
+func GenerateKey() (PrivateKey, error) {
+    return NewKeyFromSeed(rand.Bytes(SeedSize))
+}
+
+// NewKeyFromSeed is the key of a seed of 32 bytes (else an error).
+func NewKeyFromSeed(seed []u8) (PrivateKey, error) {
+    if len(seed) != SeedSize {
+        return PrivateKey{}, error("ed25519: a seed has 32 bytes")
+    }
+    let mut h = sha512.Sum512(seed)
+    let mut k PrivateKey
+    for i in 0..32 {
+        k.seed[i] = seed[i]
+        k.prefix[i] = h[32 + i]
+    }
+    h[0] &= 248
+    h[31] = h[31] & 63 | 64
+    k.scalar = x25519.Reduce(h[:32])
+    k.pub = PublicKey{ b: x25519.BaseMult(k.scalar).Encode() }
+    return k, error.No
+}
+
+// NewPublicKey is the key of its 32 bytes (else an error).
+func NewPublicKey(b []u8) (PublicKey, error) {
+    let mut k PublicKey
+    if len(b) != PublicKeySize {
+        return k, error("ed25519: a public key has 32 bytes")
+    }
+    for i in 0..32 {
+        k.b[i] = b[i]
+    }
+    return k, error.No
+}
+
+func (k PrivateKey) Public() PublicKey {
+    return k.pub
+}
+
+// Seed is what NewKeyFromSeed makes k from: a secret.
+func (k PrivateKey) Seed() []u8 {
+    return clone(k.seed[:])
+}
+
+func (k PublicKey) Bytes() []u8 {
+    return clone(k.b[:])
+}
+
+func (k PublicKey) Equal(o PublicKey) bool {
+    return k.b == o.b
+}
+
+func hash(a []u8, b []u8, c []u8) x25519.Scalar {
+    let mut h = sha512.New()
+    let _, _ = h.Write(a)
+    let _, _ = h.Write(b)
+    let _, _ = h.Write(c)
+    return x25519.Reduce(h.Sum([]u8{}))
+}
+
+// Sign is k's signature of a message, 64 bytes; always the same one.
+func Sign(k PrivateKey, message []u8) []u8 {
+    let r = hash(k.prefix[:], message, []u8{})
+    let point = x25519.BaseMult(r).Encode()
+    let mut sig = clone(point[:])
+    let s = x25519.MulAdd(hash(sig, k.pub.b[:], message), k.scalar, r).Bytes()
+    append(mut sig, s[:]...)
+    return sig
+}
+
+// Verify reports whether sig is a signature of the message by k.
+func Verify(k PublicKey, message []u8, sig []u8) bool {
+    if len(sig) != SignatureSize {
+        return false
+    }
+    let a, ok = x25519.Decode(k.b[:])
+    let s, canonical = x25519.Canonical(sig[32:])
+    if !ok || !canonical {
+        return false
+    }
+    // s*B - h*A is the signature's first half
+    let r = x25519.MultSub(s, hash(sig[:32], k.b[:], message), a).Encode()
+    for i in 0..32 {
+        if r[i] != sig[i] {
+            return false
+        }
+    }
+    return true
+}
