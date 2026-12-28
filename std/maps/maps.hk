@@ -1,0 +1,61 @@
+// Package maps works on whole maps of any types: comparing, merging,
+// thinning out. One key at a time is the language's own (m.get, m.set,
+// m.del), and so is a copy (clone(m)). The keys in order are
+// slices.Sorted(m.keys()).
+//
+//     maps.Merge(mut settings, given)
+//     maps.DeleteFunc(mut stock, func(name string, n i64) bool { return n == 0 })
+module maps
+
+// Values is a copy of the values of m, in the map's order (none in
+// particular).
+func Values[K comparable, V any](m map[K]V) []V {
+    let mut out []V
+    for _, v in m {
+        append(mut out, clone(v))
+    }
+    return out
+}
+
+// Equal reports whether a and b have the same keys with equal values.
+func Equal[K comparable, V comparable](a map[K]V, b map[K]V) bool {
+    return EqualFunc(a, b, func(x V, y V) bool { return x == y })
+}
+
+// EqualFunc is Equal with same telling which values are equal.
+func EqualFunc[K comparable, V any](a map[K]V, b map[K]V, same func(V, V) bool) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for k, v in a {
+        let w, has = b.getClone(k)
+        if !has {
+            return false
+        }
+        if !same(v, w) {
+            return false
+        }
+    }
+    return true
+}
+
+// Merge sets every key of src in dst to its value, over what dst had.
+func Merge[K comparable, V any](dst mut map[K]V, src map[K]V) {
+    for k, v in src {
+        dst.set(clone(k), clone(v))
+    }
+}
+
+// DeleteFunc drops the keys for which f, given the key and its value, is
+// true.
+func DeleteFunc[K comparable, V any](m mut map[K]V, f func(K, V) bool) {
+    let mut gone []K
+    for k, v in m {
+        if f(k, v) {
+            append(mut gone, clone(k))
+        }
+    }
+    for k in gone {
+        m.del(k)
+    }
+}

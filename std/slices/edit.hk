@@ -1,0 +1,202 @@
+// Changing a slice in place, and making new ones.
+module slices
+
+// Insert puts v at index i of xs, moving what was there and after it up by
+// one; at len(xs) it appends. It panics if i is outside 0 to len(xs).
+func Insert[T any](xs mut []T, i i64, v own T) {
+    checkRange("Insert", i, len(xs), len(xs))
+    append(mut xs, v)
+    for let mut k = len(xs) - 1; k > i; k-- {
+        swap(mut xs, k, k - 1)
+    }
+}
+
+// Replace puts the elements of vs in the place of xs[i:j], which are
+// dropped; the two can differ in number: with i == j it inserts vs.
+func Replace[T any](xs mut []T, i i64, j i64, vs own []T) {
+    checkRange("Replace", i, j, len(xs))
+    let mut rest []T
+    for k in j..len(xs) {
+        append(mut rest, take(mut xs[k]))
+    }
+    truncate(mut xs, i)
+    for k in 0..len(vs) {
+        append(mut xs, take(mut vs[k]))
+    }
+    for k in 0..len(rest) {
+        append(mut xs, take(mut rest[k]))
+    }
+}
+
+// Delete drops xs[i:j], moving what follows down.
+func Delete[T any](xs mut []T, i i64, j i64) {
+    checkRange("Delete", i, j, len(xs))
+    if i == j {
+        return
+    }
+    for k in j..len(xs) {
+        swap(mut xs, i + k - j, k)
+    }
+    truncate(mut xs, len(xs) - (j - i))
+}
+
+// DeleteFunc drops the elements for which f is true; the others keep their
+// order.
+func DeleteFunc[T any](xs mut []T, f func(T) bool) {
+    let mut n = 0
+    for k in 0..len(xs) {
+        if !f(xs[k]) {
+            if n != k {
+                swap(mut xs, n, k)
+            }
+            n++
+        }
+    }
+    truncate(mut xs, n)
+}
+
+// Compact keeps the first of each run of equal elements: on a sorted slice,
+// each element once.
+func Compact[T comparable](xs mut []T) {
+    CompactFunc(mut xs, func(a T, b T) bool { return a == b })
+}
+
+// CompactFunc is Compact with same telling which elements are equal.
+func CompactFunc[T any](xs mut []T, same func(T, T) bool) {
+    if len(xs) == 0 {
+        return
+    }
+    let mut n = 1
+    for k in 1..len(xs) {
+        if !same(xs[n - 1], xs[k]) {
+            if n != k {
+                swap(mut xs, n, k)
+            }
+            n++
+        }
+    }
+    truncate(mut xs, n)
+}
+
+// Sorted is xs in its natural order: for k in slices.Sorted(m.keys()).
+func Sorted[T ordered](xs own []T) []T {
+    Sort(mut xs)
+    return xs
+}
+
+// Concat is a new slice with the elements of each of parts, in turn.
+func Concat[T any](parts ...[]T) []T {
+    let mut out []T
+    for p in parts {
+        for x in p {
+            append(mut out, clone(x))
+        }
+    }
+    return out
+}
+
+// Repeat is a new slice with the elements of xs n times.
+func Repeat[T any](xs []T, n i64) []T {
+    if n < 0 {
+        panic("slices.Repeat: negative count")
+    }
+    let mut out []T
+    for _ in 0..n {
+        for x in xs {
+            append(mut out, clone(x))
+        }
+    }
+    return out
+}
+
+// Collect is a slice of what the iterator it gives:
+// slices.Collect(strings.SplitSeq(s, ",")).
+func Collect[T any](it func(func(T) bool)) []T {
+    let mut out []T
+    for x in it {
+        append(mut out, clone(x))
+    }
+    return out
+}
+
+// Chunk is an iterator over xs in pieces of n elements, the last one maybe
+// shorter; each piece is a view of xs.
+func Chunk[T any](xs []T, n i64) &func(func([]T) bool) {
+    if n < 1 {
+        panic("slices.Chunk: a piece needs at least 1 element")
+    }
+    return func(yield func([]T) bool) {
+        for let mut i = 0; i < len(xs); i += n {
+            if !yield(xs[i:min(i + n, len(xs))]) {
+                return
+            }
+        }
+    }
+}
+
+// Compare orders a and b by their first elements that differ (a natural
+// order), the shorter one first if there are none: negative, 0 or positive.
+func Compare[T ordered](a []T, b []T) i64 {
+    return CompareFunc(a, b, compare[T])
+}
+
+// CompareFunc is Compare with the order cmp.
+func CompareFunc[T any, U any](a []T, b []U, cmp func(T, U) i64) i64 {
+    for i in 0..min(len(a), len(b)) {
+        let c = cmp(a[i], b[i])
+        if c != 0 {
+            return c
+        }
+    }
+    return compare(len(a), len(b))
+}
+
+// EqualFunc reports whether a and b have the same length and same is true
+// for each pair of elements.
+func EqualFunc[T any, U any](a []T, b []U, same func(T, U) bool) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for i in 0..len(a) {
+        if !same(a[i], b[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+// MaxFunc is the largest element of xs by cmp, the first one of equals. It
+// panics on an empty slice.
+func MaxFunc[T any](xs []T, cmp func(T, T) i64) T {
+    if len(xs) == 0 {
+        panic("slices.MaxFunc: empty list")
+    }
+    let mut k = 0
+    for i in 1..len(xs) {
+        if cmp(xs[i], xs[k]) > 0 {
+            k = i
+        }
+    }
+    return clone(xs[k])
+}
+
+// MinFunc is the smallest element of xs by cmp, the first one of equals. It
+// panics on an empty slice.
+func MinFunc[T any](xs []T, cmp func(T, T) i64) T {
+    if len(xs) == 0 {
+        panic("slices.MinFunc: empty list")
+    }
+    let mut k = 0
+    for i in 1..len(xs) {
+        if cmp(xs[i], xs[k]) < 0 {
+            k = i
+        }
+    }
+    return clone(xs[k])
+}
+
+func checkRange(name string, i i64, j i64, n i64) {
+    if i < 0 || j < i || j > n {
+        panic("slices." + name + ": range [" + str(i) + ":" + str(j) + "] out of a slice of length " + str(n))
+    }
+}

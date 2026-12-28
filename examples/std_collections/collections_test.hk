@@ -1,0 +1,96 @@
+module main
+
+import "fmt"
+import "maps"
+import "slices"
+import "strings"
+import "testing"
+
+func same(t mut testing.T, what string, got []string, want string) {
+    if strings.Join(got, " ") != want {
+        t.Errorf("%v: %v, want %v", what, strings.Join(got, " "), want)
+    }
+}
+
+func words(s string) []string {
+    return strings.Fields(s)
+}
+
+func TestEdit(t mut testing.T) {
+    let mut xs = words("a b c")
+    slices.Insert(mut xs, 1, "x")
+    slices.Insert(mut xs, 0, "y")
+    slices.Insert(mut xs, 5, "z")
+    same(mut t, "Insert", xs, "y a x b c z")
+    slices.Delete(mut xs, 1, 3)
+    same(mut t, "Delete", xs, "y b c z")
+    slices.Delete(mut xs, 2, 2)
+    slices.Delete(mut xs, 3, 4)
+    same(mut t, "Delete at the end", xs, "y b c")
+    slices.Replace(mut xs, 1, 2, words("1 2 3"))
+    same(mut t, "Replace longer", xs, "y 1 2 3 c")
+    slices.Replace(mut xs, 0, 4, words("q"))
+    same(mut t, "Replace shorter", xs, "q c")
+    slices.Replace(mut xs, 2, 2, words("r s"))
+    same(mut t, "Replace as append", xs, "q c r s")
+    slices.DeleteFunc(mut xs, func(s string) bool { return s == "c" || s == "s" })
+    same(mut t, "DeleteFunc", xs, "q r")
+    let mut ys = words("a a b b b c a")
+    slices.Compact(mut ys)
+    same(mut t, "Compact", ys, "a b c a")
+    slices.CompactFunc(mut ys, func(a string, b string) bool { return true })
+    same(mut t, "CompactFunc", ys, "a")
+    slices.Delete(mut ys, 0, 1)
+    slices.Compact(mut ys)
+    same(mut t, "empty", ys, "")
+}
+
+func TestMake(t mut testing.T) {
+    same(mut t, "Concat", slices.Concat(words("a b"), words(""), words("c")), "a b c")
+    same(mut t, "Repeat", slices.Repeat(words("a b"), 3), "a b a b a b")
+    same(mut t, "Repeat 0", slices.Repeat(words("a b"), 0), "")
+    same(mut t, "Collect", slices.Collect(strings.SplitSeq("b,a,c", ",")), "b a c")
+    let mut pieces []string
+    let xs = []i64{1, 2, 3, 4, 5}
+    for p in slices.Chunk(xs, 2) {
+        append(mut pieces, fmt.Sprint(p))
+        if len(pieces) == 3 {
+            break
+        }
+    }
+    same(mut t, "Chunk", pieces, "[1 2] [3 4] [5]")
+}
+
+func TestCompare(t mut testing.T) {
+    let a = []i64{1, 2, 3}
+    if slices.Compare(a, []i64{1, 2}) <= 0 || slices.Compare(a, []i64{1, 3}) >= 0 || slices.Compare(a, a) != 0 {
+        t.Error("Compare")
+    }
+    let long = func(n i64, s string) bool { return n == len(s) }
+    if !slices.EqualFunc(a, words("x xx xxx"), long) || slices.EqualFunc(a, words("x xx"), long) {
+        t.Error("EqualFunc")
+    }
+    let byLen = func(a string, b string) i64 { return len(a) - len(b) }
+    let w = words("aa b cc d")
+    if slices.MaxFunc(w, byLen) != "aa" || slices.MinFunc(w, byLen) != "b" {
+        t.Error("MaxFunc, MinFunc: not the first of equals")
+    }
+}
+
+func TestMaps(t mut testing.T) {
+    let mut m = map[string]i64{ "a": 1, "b": 0, "c": 3 }
+    same(mut t, "sorted keys", slices.Sorted(m.keys()), "a b c")
+    if !maps.Equal(m, clone(m)) || maps.Equal(m, map[string]i64{ "a": 1, "b": 0, "d": 3 }) {
+        t.Error("Equal")
+    }
+    maps.DeleteFunc(mut m, func(k string, n i64) bool { return n == 0 })
+    maps.Merge(mut m, map[string]i64{ "c": 4, "d": 5 })
+    if fmt.Sprint(slices.Sorted(maps.Values(m))) != "[1 4 5]" || len(m) != 3 {
+        t.Errorf("Merge: %v", m)
+    }
+    let mut lists = map[i64][]string{ 1: words("a b") }
+    maps.Merge(mut lists, map[i64][]string{ 2: words("c") })
+    if !maps.EqualFunc(lists, clone(lists), func(a []string, b []string) bool { return slices.Equal(a, b) }) {
+        t.Error("EqualFunc")
+    }
+}
