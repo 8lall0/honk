@@ -1,25 +1,35 @@
 # Builds honk from the seed (clang only) and runs every test, on Linux,
-# arm64 Linux (under qemu) and Windows (MinGW clang from MSYS2).
+# arm64 Linux (under qemu), macOS (arm64) and Windows (MinGW clang from MSYS2).
+# HONK_VERIFY=0: honkverify is built for Linux only so far.
 name: test
 
 # Started by hand only: the tests run locally (scripts/ci-local.sh).
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: which system
+        type: choice
+        options: [all, linux, arm64, macos, windows]
+        default: all
+
+permissions:
+  contents: read
+
+env:
+  HONK_VERIFY: 0
 
 jobs:
-  unix:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            seed: seed/honk-linux.ll
-    runs-on: ${{ matrix.os }}
+  linux:
+    if: inputs.only == 'all' || inputs.only == 'linux'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - name: clang
         run: clang --version
       - name: stage0 from the seed
-        run: clang -O2 -Wno-override-module -pthread -lm ${{ matrix.seed }} -o honk0
+        run: clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0
       - name: build honk with itself
         run: ./honk0 build -o honk .
       - name: tests
@@ -30,7 +40,9 @@ jobs:
   # arm64 Linux under qemu-user: an amd64 honk cross-builds an arm64 honk,
   # which runs every test (its programs are arm64 too, run by binfmt).
   arm64:
+    if: inputs.only == 'all' || inputs.only == 'arm64'
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
       - name: qemu and an aarch64 sysroot
@@ -55,8 +67,34 @@ jobs:
           HONK_CC: ${{ github.workspace }}/cc-arm64
         run: ./honk run tests -bootstrap
 
+  # The seed is amd64: Rosetta runs it, to build the arm64 honk.
+  macos:
+    if: inputs.only == 'all' || inputs.only == 'macos'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: system
+        run: sw_vers; uname -m; clang --version
+      - name: stage0 from the seed
+        run: clang -arch x86_64 -O2 -Wno-override-module -pthread -lm seed/honk-darwin.ll -o honk0
+      - name: build honk with itself
+        run: |
+          # a program under Rosetta starts clang as amd64 too, for amd64
+          printf '#!/bin/sh\nexec arch -arm64 clang "$@"\n' > cc-arm64
+          chmod +x cc-arm64
+          ./honk0 build -arch arm64 -cc ./cc-arm64 -o honk .
+          file honk
+          ./honk version
+      - name: tests
+        env:
+          HONK_CC: clang
+        run: ./honk run tests -bootstrap
+
   windows:
+    if: inputs.only == 'all' || inputs.only == 'windows'
     runs-on: windows-latest
+    timeout-minutes: 90
     defaults:
       run:
         shell: msys2 {0}
