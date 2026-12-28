@@ -33,6 +33,10 @@ func FileServer(root string) func(mut ResponseWriter, mut Request) {
         if !strings.HasPrefix(p, "/") {
             p = "/" + p
         }
+        if !stays(p, os.GOOS() == "windows") {
+            NotFound(mut w, r)
+            return
+        }
         serveFile(mut w, r, dir + path.Clean(p), true)
     }
 }
@@ -54,11 +58,44 @@ func StripPrefix(prefix string, h own func(mut ResponseWriter, mut Request)) fun
     }
 }
 
+// stays reports whether the system reads p, a request's path, as names
+// under the served directory. Windows also takes a backslash for a
+// separator (/..\secret), a colon for a drive or a stream, and names like
+// NUL and COM1 for devices.
+func stays(p string, windows bool) bool {
+    if strings.Contains(p, "\u{0}") {
+        return false
+    }
+    if !windows {
+        return true
+    }
+    if strings.ContainsAny(p, "\\:") {
+        return false
+    }
+    for seg in strings.Split(p, "/") {
+        let name, _, _ = strings.Cut(strings.ToUpper(seg), ".")
+        let base = strings.TrimRight(name, " ")
+        match base {
+            "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" {
+                return false
+            }
+        }
+        if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
+            match clone(base[3:]) {
+                "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³" {
+                    return false
+                }
+            }
+        }
+    }
+    return true
+}
+
 func containsDotDot(v string) bool {
     if !strings.Contains(v, "..") {
         return false
     }
-    for seg in strings.SplitRef(v, "/") {
+    for seg in strings.Split(strings.ReplaceAll(v, "\\", "/"), "/") {
         if seg == ".." {
             return true
         }

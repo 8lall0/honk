@@ -1,0 +1,23 @@
+module http
+
+import "testing"
+
+// What a request may name under a served directory, here and on Windows.
+func TestStays(t mut testing.T) {
+    for p in []string{"/", "/a.txt", "/a/b/", "/console", "/com10", "/.hidden", "/a..b"} {
+        if !stays(p, true) || !stays(p, false) {
+            t.Errorf("%q refused", p)
+        }
+    }
+    for p in []string{"/..\\x", "/a\\..\\..\\x", "\\\\host\\share", "/C:/x", "/a.txt::$DATA", "/nul", "/a/NUL.txt", "/com1", "/Lpt9 .x/y", "/com²", "/conin$"} {
+        if stays(p, true) {
+            t.Errorf("%q served on Windows", p)
+        }
+        if !stays(p, false) {
+            t.Errorf("%q refused elsewhere", p)
+        }
+    }
+    if stays("/a.txt\u{0}.html", false) {
+        t.Errorf("a NUL served")
+    }
+}

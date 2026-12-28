@@ -437,14 +437,15 @@ func runExample(dir string, honk string, update bool, san string) string {
 }
 
 // framesHere is an expected output without the calls under a panic on
-// macOS, whose programs have none to show (docs/limits.md).
+// macOS, whose programs have none to show (docs/limits.md), only the
+// goroutine it was in.
 func framesHere(want string) string {
     if os.GOOS() != "darwin" {
         return want
     }
     let mut out []string
     for l in strings.Split(want, "\n") {
-        if !strings.HasPrefix(l, "    in ") && !strings.HasPrefix(l, "    ... ") {
+        if strings.HasPrefix(l, "    in goroutine ") || !strings.HasPrefix(l, "    in ") && !strings.HasPrefix(l, "    ... ") {
             append(mut out, l)
         }
     }

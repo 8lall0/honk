@@ -49,7 +49,8 @@ static i64 check(i64 r) {
   return r;
 }
 
-int open(const char *name, int flags, ...) { return (int)check(js_open(name, flags, 0644)); }
+// (without Linux's O_CLOEXEC: Node adds the system's own)
+int open(const char *name, int flags, ...) { return (int)check(js_open(name, flags & ~02000000, 0644)); }
 i64 read(int fd, void *p, size n) { return fd == 0 ? js_read(p, n) : check(js_fread(fd, p, n)); }
 i64 write(int fd, const void *p, size n) {
   if (fd == 1 || fd == 2) { js_write(fd, p, (i64)n); return (i64)n; }
