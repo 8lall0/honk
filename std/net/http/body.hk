@@ -5,6 +5,7 @@
 // or from bytes in memory.
 module http
 
+import "context"
 import "errors"
 import "io"
 import "strings"
@@ -45,6 +46,19 @@ struct Body {
     err     error // a failure, returned again
     closed  bool
     eof     bool
+    ctx     context.Context // a client's HTTP/2 or HTTP/3 request's
+    limited bool            // left more bytes may be read (Limit)
+    left    i64
+}
+
+// Limit bounds what is still to be read of the body to n bytes: a Read
+// past them fails with ErrBodyTooLarge. For a handler that takes less, or
+// more slowly, than Server.MaxBodyBytes allows:
+//
+//     r.Body.Limit(64 << 10)
+func (b mut Body) Limit(n i64) {
+    b.limited = true
+    b.left = max(n, 0)
 }
 
 // NewBody is a body that reads data.
@@ -71,6 +85,22 @@ func (b Body) streamed() bool {
 
 // Read reads up to len(buf) bytes of the body; 0 and io.EOF at its end.
 func (b mut Body) Read(buf mut []u8) (i64, error) {
+    if !b.limited || len(buf) == 0 {
+        return b.read(mut buf)
+    }
+    // one byte more than allowed tells a longer body from one that ends
+    let n, err = b.read(mut buf[:min(len(buf), b.left + 1)])
+    if n > b.left {
+        let k = b.left
+        b.left = 0
+        b.err = ErrBodyTooLarge
+        return k, ErrBodyTooLarge
+    }
+    b.left -= n
+    return n, err
+}
+
+func (b mut Body) read(buf mut []u8) (i64, error) {
     if b.closed {
         return 0, ErrBodyReadAfterClose
     }
@@ -164,7 +194,7 @@ func (b mut Body) Read(buf mut []u8) (i64, error) {
             return n, err
         }
         bodyPipe {
-            let n, err = b.pipe.read(mut buf, mut b.trailer)
+            let n, err = b.pipe.read(mut buf, mut b.trailer, b.ctx)
             if errors.Is(err, io.EOF) {
                 b.eof = true
             }
@@ -244,14 +274,14 @@ func (b Body) size() i64 {
 }
 
 // readUpTo reads the rest of the body, up to limit bytes (more:
-// errBodyTooLarge).
+// ErrBodyTooLarge).
 func (b mut Body) readUpTo(limit i64) ([]u8, error) {
     let mut out []u8
     let mut buf = make([]u8, 16384)
     for {
         let n, err = b.Read(mut buf)
         if len(out) + n > limit {
-            return out, errBodyTooLarge
+            return out, ErrBodyTooLarge
         }
         append(mut out, buf[:n]...)
         if err != error.No {
@@ -277,7 +307,7 @@ struct framing {
     left    i64  // frameLength: bytes left; frameChunked: left in the chunk
     sized   bool // frameChunked: the chunk's size line was read
     total   i64
-    limit   i64 // 0: none (more: errBodyTooLarge)
+    limit   i64 // 0: none (more: ErrBodyTooLarge)
     done    bool
     err     error
     trailer Header
@@ -299,7 +329,7 @@ func newFraming(h mut Header, untilClose bool, limit i64) (framing, error) {
     if len(cls) > 0 {
         let n, ?err = contentLength(cls)
         if limit > 0 && n > limit {
-            return framing{}, errBodyTooLarge
+            return framing{}, ErrBodyTooLarge
         }
         if n == 0 {
             return framing{ done: true }, error.No
@@ -332,8 +362,8 @@ func (f mut framing) read(r mut reader, c mut transport, buf mut []u8) (i64, err
     }
     f.total += n
     if f.limit > 0 && f.total > f.limit {
-        f.err = errBodyTooLarge
-        return 0, errBodyTooLarge
+        f.err = ErrBodyTooLarge
+        return 0, ErrBodyTooLarge
     }
     return n, err
 }
@@ -464,6 +494,7 @@ struct conn1 {
     expect100 bool // "Expect: 100-continue" not answered yet
     wrote     bool // the response started
     over      bool // the handler returned: the body is not its to read
+    taken     bool // the handler has the connection (Hijack)
 }
 
 // ---------- the client's HTTP/1 connection ----------
@@ -651,7 +682,7 @@ func (u mut upEnd) drop() {
 }
 
 // read waits for data or the end.
-func (p pipe) read(buf mut []u8, trailer mut Header) (i64, error) {
+func (p pipe) read(buf mut []u8, trailer mut Header, ctx context.Context) (i64, error) {
     for {
         let mut s, _ = recv(p.m)
         if s.at < len(s.data) {
@@ -671,9 +702,15 @@ func (p pipe) read(buf mut []u8, trailer mut Header) (i64, error) {
             return 0, io.EOF
         }
         send(p.m, s)
-        let _, ok = recv(p.wake)
-        if !ok {
-            return 0, ErrBodyReadAfterClose
+        select {
+            let _, ok = recv(p.wake) {
+                if !ok {
+                    return 0, ErrBodyReadAfterClose
+                }
+            }
+            let _, _ = recv(ctx.Done()) {
+                return 0, ctx.Err()
+            }
         }
     }
 }

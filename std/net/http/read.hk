@@ -3,15 +3,19 @@
 // the end), after Go's textproto and transfer.go.
 module http
 
+import "context"
 import "errors"
 import "io"
+import "os"
 import "strconv"
 import "strings"
 import "time"
 
 // the errors a server answers with a status of its own
 let errTooLarge = error("http: request too large")
-let errBodyTooLarge = error("http: request body too large")
+// ErrBodyTooLarge is the error of reading more of a body than
+// Server.MaxBodyBytes or Body.Limit allows.
+let ErrBodyTooLarge = error("http: request body too large")
 let errUnsupportedTE = error("unsupported transfer encoding")
 
 // transport is a connection HTTP runs over: a net.Conn, or a tls.Conn.
@@ -31,10 +35,32 @@ interface transport {
 struct reader {
     buf   []u8
     start i64 // the unread bytes are buf[start:]
+    // a client's request with a Context: fill looks now and then whether
+    // it is done
+    ctx     context.Context
+    watched bool
+    dl      time.Time
 }
 
 // readRoom is what fill adds to the buffer for one read.
 let readRoom = [4096]u8{}
+
+// overErr is ctx's error, also when its deadline passed and its timer is a
+// little late.
+func overErr(ctx context.Context) error {
+    let until, has = ctx.Deadline()
+    if has && !time.Now().Before(until) {
+        return context.DeadlineExceeded
+    }
+    return ctx.Err()
+}
+
+// watch makes reads fail once ctx is done, or at dl (zero: never).
+func (r mut reader) watch(ctx context.Context, dl time.Time) {
+    r.ctx = ctx
+    r.dl = dl
+    r.watched = ctx.Cancelable()
+}
 
 func (r reader) buffered() i64 {
     return len(r.buf) - r.start
@@ -51,6 +77,27 @@ func (r mut reader) fill(c mut transport) error {
     // read in place: room at the end, a view of it, then the bytes read
     let at = len(r.buf)
     append(mut r.buf, readRoom[:]...)
+    for r.watched {
+        let mut until = time.Now().Add(shutdownPoll)
+        if !r.dl.IsZero() && r.dl.Before(until) {
+            until = r.dl
+        }
+        let _ = c.SetReadDeadline(until)
+        let n, err = c.Read(mut r.buf[at:])
+        if errors.Is(err, os.ErrDeadlineExceeded) && n == 0 {
+            let cerr = overErr(r.ctx)
+            if cerr == error.No && (r.dl.IsZero() || time.Now().Before(r.dl)) {
+                continue
+            }
+            truncate(mut r.buf, at)
+            if cerr != error.No {
+                return cerr
+            }
+            return err
+        }
+        truncate(mut r.buf, at + n)
+        return err
+    }
     let n, err = c.Read(mut r.buf[at:])
     truncate(mut r.buf, at + n)
     return err
@@ -115,7 +162,7 @@ func (r mut reader) take(c mut transport, n i64, out mut []u8) error {
     return error.No
 }
 
-// rest appends all that c sends until it closes (errBodyTooLarge past
+// rest appends all that c sends until it closes (ErrBodyTooLarge past
 // limit bytes).
 func (r mut reader) rest(c mut transport, out mut []u8, limit i64) error {
     for {
@@ -124,7 +171,7 @@ func (r mut reader) rest(c mut transport, out mut []u8, limit i64) error {
         }
         r.start = len(r.buf)
         if len(out) > limit {
-            return errBodyTooLarge
+            return ErrBodyTooLarge
         }
         let err = r.fill(mut c)
         if errors.Is(err, io.EOF) {
@@ -224,7 +271,7 @@ func validMethod(m string) bool {
 
 // body reads a message's body as h frames it, appending to out:
 // chunked, Content-Length, or (untilClose) up to the end; limit bounds
-// it (errBodyTooLarge).
+// it (ErrBodyTooLarge).
 func (r mut reader) body(c mut transport, h mut Header, out mut []u8, limit i64, untilClose bool) error {
     let te = h.Values("Transfer-Encoding")
     if len(te) > 0 {
@@ -239,7 +286,7 @@ func (r mut reader) body(c mut transport, h mut Header, out mut []u8, limit i64,
     if len(cls) > 0 {
         let n, ?err = contentLength(cls)
         if n > limit {
-            return errBodyTooLarge
+            return ErrBodyTooLarge
         }
         return r.take(mut c, n, mut out)
     }
@@ -297,7 +344,7 @@ func (r mut reader) chunked(c mut transport, h mut Header, out mut []u8, limit i
             return r.header(mut c, mut h, mut budget)
         }
         if len(out) + n > limit {
-            return errBodyTooLarge
+            return ErrBodyTooLarge
         }
         let ?terr = r.take(mut c, n, mut out)
         let end, ?eerr = r.line(mut c, 2)

@@ -4,6 +4,7 @@ module http
 
 import "context"
 import "crypto/tls"
+import "encoding/base64"
 import "errors"
 import "fmt"
 import "io"
@@ -49,11 +50,17 @@ struct Request {
     RequestURI       string              // the request line's target, as sent
     Pattern          string              // the ServeMux pattern that matched
     TLS              tls.ConnectionState // over TLS: the handshake's state (Version 0: not TLS)
-    names            []string
-    values           []string
-    form             []u8 // the body, read for FormValue and MultipartForm
-    formRead         bool
-    formErr          error
+    // Context, set by a client, ends the request when it is done: Do and
+    // reads of the response's Body give its error. A handler gets
+    // context.Background(), and can put values in it for those it calls;
+    // a client that went away is seen by writes that fail.
+    Context  context.Context
+    names    []string
+    values   []string
+    form     []u8 // the body, read for FormValue and MultipartForm
+    formRead bool
+    formErr  error
+    proxied  bool // a client's: written with its whole URL
 }
 
 // maxFormBytes bounds a body read whole as a form (Go's 10 MB).
@@ -95,6 +102,52 @@ func (r mut Request) SetPathValue(name string, value string) {
 // ProtoAtLeast reports whether the request is at least HTTP/major.minor.
 func (r Request) ProtoAtLeast(major i64, minor i64) bool {
     return r.ProtoMajor > major || (r.ProtoMajor == major && r.ProtoMinor >= minor)
+}
+
+// BasicAuth is the name and password of the request's Authorization
+// header; false if it has none of HTTP's Basic form.
+func (r Request) BasicAuth() (string, string, bool) {
+    let kind, text, _ = strings.Cut(r.Header.Get("Authorization"), " ")
+    if !strings.EqualFold(kind, "Basic") {
+        return "", "", false
+    }
+    let data, err = base64.StdEncoding.DecodeString(text)
+    let plain, uerr = string(data)
+    if err != error.No || uerr != error.No {
+        return "", "", false
+    }
+    return strings.Cut(plain, ":")
+}
+
+// SetBasicAuth sets the Authorization header to HTTP's Basic form, which
+// anyone who sees the request can read: use it over https.
+func (r mut Request) SetBasicAuth(name string, password string) {
+    r.Header.Set("Authorization", "Basic " + base64.StdEncoding.EncodeToString([]u8(name + ":" + password)))
+}
+
+// SameOrigin reports whether r is safe from forgery by another site's
+// page (CSRF): it only reads (GET, HEAD, OPTIONS), or the browser says
+// that it comes from this site, or it is not a browser's. A handler that
+// changes something for a user known by a cookie refuses the others:
+//
+//     if !r.SameOrigin() {
+//         http.Error(mut w, "cross-origin request", http.StatusForbidden)
+//         return
+//     }
+func (r Request) SameOrigin() bool {
+    if r.Method == "GET" || r.Method == "HEAD" || r.Method == "OPTIONS" {
+        return true
+    }
+    let site = r.Header.Get("Sec-Fetch-Site")
+    if site != "" {
+        return site == "same-origin" || site == "none"
+    }
+    let origin = r.Header.Get("Origin")
+    if origin == "" {
+        return true
+    }
+    let u, err = url.Parse(origin)
+    return err == error.No && u.Host != "" && u.Host == r.Host
 }
 
 // UserAgent is the User-Agent header.
@@ -377,6 +430,110 @@ func (w mut ResponseWriter) flushBuf() {
     w.flushHead()
 }
 
+// SetWriteDeadline is when writes of this response start to fail (zero:
+// never), in place of the server's WriteTimeout: for one that lasts, such
+// as a stream of events, moved on as it goes.
+func (w mut ResponseWriter) SetWriteDeadline(t time.Time) error {
+    if w.h2 {
+        w.deadline = t
+        return error.No
+    }
+    if !w.live || w.err != error.No {
+        return clone(w.err)
+    }
+    let mut s, ok = recv(w.sh)
+    if !ok {
+        return net.ErrClosed
+    }
+    let err = s.c.SetWriteDeadline(t)
+    send(w.sh, s)
+    return err
+}
+
+// ErrHijacked is the error of writing a response whose connection the
+// handler took (Hijack).
+let ErrHijacked = error("http: connection has been hijacked")
+
+// Hijack takes the connection from the server, for another protocol over
+// it (a WebSocket, after a 101 answer the handler writes itself). The
+// server no longer touches it: the handler closes it, or drops it, and may
+// keep it after it returns. HTTP/1 only, before anything was written, and
+// after the request's body was read.
+func (w mut ResponseWriter) Hijack() (Conn, error) {
+    if !w.live || w.h2 {
+        return Conn{}, errors.ErrUnsupported
+    }
+    if w.status != 0 {
+        return Conn{}, error("http: Hijack after the response started")
+    }
+    if errors.Is(w.err, ErrHijacked) {
+        return Conn{}, ErrHijacked
+    }
+    let mut s, ok = recv(w.sh)
+    if !ok {
+        return Conn{}, net.ErrClosed
+    }
+    let mut c = Conn{ c: take(mut s.c), rd: take(mut s.rd) }
+    s.taken = true
+    s.over = true
+    s.wrote = true
+    send(w.sh, s)
+    w.err = ErrHijacked
+    w.status = StatusOK // (no WriteHeader of its own)
+    let _ = c.c.SetDeadline(time.Time{})
+    return c, error.No
+}
+
+// Conn is a connection taken from the server (Hijack).
+struct Conn {
+    c  transport
+    rd reader
+}
+
+// Read reads what the client sent, first what came with the request.
+func (c mut Conn) Read(buf mut []u8) (i64, error) {
+    if len(buf) == 0 {
+        return 0, error.No
+    }
+    if c.rd.buffered() == 0 {
+        return c.c.Read(mut buf)
+    }
+    let n = copy(mut buf, c.rd.buf[c.rd.start:])
+    c.rd.start += n
+    return n, error.No
+}
+
+func (c mut Conn) Write(data []u8) (i64, error) {
+    return c.c.Write(data)
+}
+
+func (c mut Conn) Close() error {
+    return c.c.Close()
+}
+
+// CloseWrite tells the client that no more comes; it can still be read.
+func (c mut Conn) CloseWrite() error {
+    return c.c.CloseWrite()
+}
+
+// SetDeadline is when reads and writes start to fail (zero: never).
+func (c mut Conn) SetDeadline(t time.Time) error {
+    return c.c.SetDeadline(t)
+}
+
+func (c mut Conn) SetReadDeadline(t time.Time) error {
+    return c.c.SetReadDeadline(t)
+}
+
+func (c mut Conn) SetWriteDeadline(t time.Time) error {
+    return c.c.SetWriteDeadline(t)
+}
+
+// RemoteAddr is the client's "ip:port".
+func (c Conn) RemoteAddr() string {
+    return c.c.RemoteAddr()
+}
+
 // flushHead writes the header if no body bytes took it along.
 func (w mut ResponseWriter) flushHead() {
     if len(w.head) > 0 {
@@ -568,6 +725,9 @@ func (w mut ResponseWriter) writeHeader(p []u8) {
 // finish ends the response after the handler returned.
 func (w mut ResponseWriter) finish() {
     w.done = true
+    if errors.Is(w.err, ErrHijacked) {
+        return
+    }
     if w.status == 0 {
         w.WriteHeader(200)
     }
@@ -1021,6 +1181,9 @@ func respond(c own transport, rd own reader, fr own framing, expect bool, req ow
     // the connection back from the body
     let mut s, _ = recv(sh)
     close(sh)
+    if s.taken {
+        return take(mut s.c), take(mut s.rd), true // (Hijack has it)
+    }
     let mut closeIt = w.closeAfter
     if !s.fr.done {
         // what the handler left unread: read past it (up to 256 KB, as
@@ -1129,7 +1292,7 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, framing, 
         if errors.Is(berr, errUnsupportedTE) {
             return req, fr, false, 501, ""
         }
-        if errors.Is(berr, errBodyTooLarge) {
+        if errors.Is(berr, ErrBodyTooLarge) {
             return req, fr, false, 413, "http: request body too large"
         }
         return req, fr, false, 400, ""

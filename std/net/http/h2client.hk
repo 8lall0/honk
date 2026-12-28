@@ -716,6 +716,13 @@ func h2Do(h h2handle, req Request, dl time.Time) (h2reply, bool) {
     if !h.submit(h2call{ req: clone(req), dl: dl, reply: reply }) {
         return h2reply{}, false
     }
-    let r, _ = recv(reply)
-    return r, true
+    select {
+        let r, _ = recv(reply) {
+            return r, true
+        }
+        // the loop drops the answer, and so ends the stream
+        let _, _ = recv(req.Context.Done()) {
+            return h2reply{ err: req.Context.Err() }, true
+        }
+    }
 }

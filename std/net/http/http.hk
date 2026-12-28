@@ -29,45 +29,87 @@
 module http
 
 import "strings"
+import "time"
 
 // ---------- status codes ----------
 
 let StatusContinue = 100
 let StatusSwitchingProtocols = 101
+let StatusProcessing = 102
+let StatusEarlyHints = 103
 let StatusOK = 200
 let StatusCreated = 201
 let StatusAccepted = 202
+let StatusNonAuthoritativeInfo = 203
 let StatusNoContent = 204
+let StatusResetContent = 205
 let StatusPartialContent = 206
+let StatusMultiStatus = 207
+let StatusAlreadyReported = 208
+let StatusIMUsed = 226
+let StatusMultipleChoices = 300
 let StatusMovedPermanently = 301
 let StatusFound = 302
 let StatusSeeOther = 303
 let StatusNotModified = 304
+let StatusUseProxy = 305
 let StatusTemporaryRedirect = 307
 let StatusPermanentRedirect = 308
 let StatusBadRequest = 400
 let StatusUnauthorized = 401
+let StatusPaymentRequired = 402
 let StatusForbidden = 403
 let StatusNotFound = 404
 let StatusMethodNotAllowed = 405
 let StatusNotAcceptable = 406
+let StatusProxyAuthRequired = 407
 let StatusRequestTimeout = 408
 let StatusConflict = 409
 let StatusGone = 410
 let StatusLengthRequired = 411
+let StatusPreconditionFailed = 412
 let StatusRequestEntityTooLarge = 413
+let StatusRequestURITooLong = 414
 let StatusUnsupportedMediaType = 415
+let StatusRequestedRangeNotSatisfiable = 416
+let StatusExpectationFailed = 417
+let StatusTeapot = 418
+let StatusMisdirectedRequest = 421
+let StatusUnprocessableEntity = 422
+let StatusLocked = 423
+let StatusFailedDependency = 424
+let StatusTooEarly = 425
+let StatusUpgradeRequired = 426
+let StatusPreconditionRequired = 428
 let StatusTooManyRequests = 429
 let StatusRequestHeaderFieldsTooLarge = 431
+let StatusUnavailableForLegalReasons = 451
 let StatusInternalServerError = 500
 let StatusNotImplemented = 501
 let StatusBadGateway = 502
 let StatusServiceUnavailable = 503
 let StatusGatewayTimeout = 504
 let StatusHTTPVersionNotSupported = 505
+let StatusVariantAlsoNegotiates = 506
+let StatusInsufficientStorage = 507
+let StatusLoopDetected = 508
+let StatusNotExtended = 510
+let StatusNetworkAuthenticationRequired = 511
 
 // TimeFormat is the layout of HTTP dates (in UTC).
 let TimeFormat = "Mon, 02 Jan 2006 15:04:05 GMT"
+
+// ParseTime reads an HTTP date: TimeFormat, or one of the two older forms
+// HTTP still allows.
+func ParseTime(text string) (time.Time, error) {
+    for form in []string{time.RFC850, time.ANSIC} {
+        let t, err = time.Parse(form, text)
+        if err == error.No {
+            return t, error.No
+        }
+    }
+    return time.Parse(TimeFormat, text)
+}
 
 // StatusText is the text of status code code (Go's), or "".
 func StatusText(code i64) string {

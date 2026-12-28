@@ -3,6 +3,8 @@
 // Go's url.Error ("Get \"http://x/\": dial tcp ...").
 module http
 
+import "bytes"
+import "encoding/base64"
 import "crypto/tls"
 import "errors"
 import "io"
@@ -49,8 +51,13 @@ struct Client {
     // Do with it, ErrUseLastResponse returns the redirect itself (its Body
     // unread). Zero: stop after 10 redirects.
     CheckRedirect func(Request, []Request) error
-    pool          sync.Mutex[idlePool]
-    pooled        bool
+    // Proxy is the URL of an HTTP proxy that every request goes through
+    // ("http://name:password@host:3128"; ""; none). https goes through it
+    // as a tunnel it cannot read. The usual variable is read like this:
+    // http.Client{ Proxy: os.Getenv("HTTPS_PROXY") }.
+    Proxy  string
+    pool   sync.Mutex[idlePool]
+    pooled bool
 }
 
 // an idle connection, ready for its host's next request
@@ -140,6 +147,99 @@ func (c Client) Get(target string) (Response, error) {
     return c.Do(req)
 }
 
+// Head sends a HEAD request.
+func (c Client) Head(target string) (Response, error) {
+    let req, ?err = NewRequest("HEAD", target, []u8{})
+    return c.Do(req)
+}
+
+// PostForm posts data as a form.
+func (c Client) PostForm(target string, data url.Values) (Response, error) {
+    return c.Post(target, "application/x-www-form-urlencoded", []u8(data.Encode()))
+}
+
+// CloseIdleConnections closes the connections kept for later requests;
+// those in use go on.
+func (c Client) CloseIdleConnections() {
+    if !c.pooled {
+        return
+    }
+    let mut conns []idleConn
+    let mut h2s []h2entry
+    c.pool.Lock(func(p mut idlePool) {
+        conns = take(mut p.conns)
+        h2s = take(mut p.h2s)
+    })
+    for e in h2s {
+        e.h.closeIdle()
+    }
+}
+
+// ErrNoLocation is the error of a response without a Location header.
+let ErrNoLocation = error("http: no Location header in response")
+
+// Location is where the response's Location header points, relative to the
+// request's URL.
+func (r Response) Location() (url.URL, error) {
+    let to = r.Header.Get("Location")
+    if to == "" {
+        return url.URL{}, ErrNoLocation
+    }
+    let u, ?err = url.Parse(to)
+    return r.Request.URL.ResolveReference(u), error.No
+}
+
+// proxyAt is a proxy's URL and its host:port.
+func proxyAt(text string) (url.URL, string, error) {
+    let u, ?err = url.Parse(text)
+    if u.Scheme != "http" || u.Host == "" {
+        return url.URL{}, "", error(format("http: proxy %v is not an http:// URL", strconv.Quote(u.Redacted())))
+    }
+    let mut port = u.Port()
+    if port == "" {
+        port = "80"
+    }
+    let at = net.JoinHostPort(u.Hostname(), port)
+    return u, at, error.No
+}
+
+func proxyAuth(h mut Header, u url.URL) {
+    let name = u.User.Username()
+    if name != "" {
+        let pass, _ = u.User.Password()
+        h.Set("Proxy-Authorization", "Basic " + base64.StdEncoding.EncodeToString([]u8(name + ":" + pass)))
+    }
+}
+
+// tunnel is a connection to addr through the proxy (CONNECT).
+func (c Client) tunnel(addr string, timeout time.Duration, dl time.Time) (net.Conn, error) {
+    let u, at, ?err = proxyAt(c.Proxy)
+    let mut cn, ?derr = net.DialTimeout("tcp", at, timeout)
+    let ?serr = cn.SetDeadline(dl)
+    let mut h Header
+    proxyAuth(mut h, u)
+    let _, ?werr = cn.Write([]u8(format("CONNECT %v HTTP/1.1\r\nHost: %v\r\n%v\r\n", addr, addr, h.text([]string{}))))
+    // a byte at a time: what follows the answer is the server's
+    let mut answer []u8
+    let mut b = make([]u8, 1)
+    for !bytes.HasSuffix(answer, []u8("\r\n\r\n")) {
+        let n, rerr = cn.Read(mut b)
+        if n > 0 {
+            append(mut answer, b[0])
+        }
+        if rerr != error.No || len(answer) > 64 << 10 {
+            return net.Conn{}, error("http: no answer from the proxy to CONNECT")
+        }
+    }
+    let text, _ = string(answer)
+    let line, _, _ = strings.Cut(text, "\r\n")
+    let _, status, _ = strings.Cut(line, " ")
+    if !strings.HasPrefix(status, "200") {
+        return net.Conn{}, error("http: the proxy refused CONNECT: " + status)
+    }
+    return cn, error.No
+}
+
 func (c Client) Post(target string, contentType string, body []u8) (Response, error) {
     let mut req, ?err = NewRequest("POST", target, body)
     req.Header.Set("Content-Type", contentType)
@@ -194,6 +294,10 @@ func (c Client) Do(req Request) (Response, error) {
     if c.Timeout > 0 {
         dl = time.Now().Add(c.Timeout)
     }
+    let until, has = req.Context.Deadline()
+    if has && (dl.IsZero() || until.Before(dl)) {
+        dl = until
+    }
     let mut via []Request
     for {
         // the jar's cookies for this URL join the request's own
@@ -205,8 +309,13 @@ func (c Client) Do(req Request) (Response, error) {
         let once = sent.Body.streamed()
         let mut resp, err = c.roundTrip(mut sent, dl)
         if err != error.No {
+            let cerr = overErr(req.Context)
+            if cerr != error.No {
+                return Response{}, wrap(cerr, errContext(cur))
+            }
             return Response{}, wrap(err, errContext(cur))
         }
+        resp.Body.ctx = req.Context
         resp.Request = new(sent)
         if c.Jar.on {
             c.Jar.SetCookies(cur.URL, resp.Cookies())
@@ -270,6 +379,7 @@ func (c Client) checkRedirect(req Request, via []Request) error {
 // pool has one (and once more on a new one if that fails before any
 // answer and the request may be repeated), else on a new connection.
 func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
+    let ?cerr = req.Context.Err()
     let secure = req.URL.Scheme == "https"
     if req.URL.Scheme != "http" && !secure {
         return Response{}, error(format("unsupported protocol scheme %v", strconv.Quote(req.URL.Scheme)))
@@ -286,7 +396,7 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
     }
     let addr = net.JoinHostPort(req.URL.Hostname(), port)
     let key = format("%v://%v", req.URL.Scheme, addr)
-    if secure && c.HTTP3 {
+    if secure && c.HTTP3 && c.Proxy == "" {
         let resp, err, used = c.h3RoundTrip(req, addr, dl)
         if used {
             return resp, err
@@ -306,6 +416,7 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
             }
         }
         let mut conn, rd, found = c.takeIdle(key)
+        rd.watch(req.Context, dl)
         if found {
             if !dl.IsZero() {
                 let _ = conn.SetDeadline(dl)
@@ -347,14 +458,29 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
             config.ServerName = req.URL.Hostname()
         }
         config.NextProtos = protos
-        let tc, ?terr = tls.DialTimeout("tcp", addr, config, timeout)
-        alpn = tc.ConnectionState().NegotiatedProtocol
-        conn = tc
-    } else {
+        if c.Proxy == "" {
+            let tc, ?terr = tls.DialTimeout("tcp", addr, config, timeout)
+            alpn = tc.ConnectionState().NegotiatedProtocol
+            conn = tc
+        } else {
+            let cn, ?perr = c.tunnel(addr, timeout, dl)
+            let mut tc = tls.Client(cn, config)
+            let ?herr = tc.Handshake()
+            alpn = tc.ConnectionState().NegotiatedProtocol
+            conn = tc
+        }
+    } else if c.Proxy == "" {
         let cn, ?err = net.DialTimeout("tcp", addr, timeout)
         conn = cn
+    } else {
+        let u, at, ?perr = proxyAt(c.Proxy)
+        let cn, ?err = net.DialTimeout("tcp", at, timeout)
+        conn = cn
+        req.proxied = true
+        proxyAuth(mut req.Header, u)
     }
-    let rd reader
+    let mut rd reader
+    rd.watch(req.Context, dl)
     if alpn == "h2" {
         // a loop of its own serves the connection (the pool's, if pooled)
         let h2c, ?herr = h2Start(mut conn)
@@ -578,7 +704,11 @@ func exchange(conn own transport, rd own reader, req mut Request) (Response, err
     if host == "" {
         host = req.URL.Host
     }
-    let mut head = format("%v %v HTTP/1.1\r\nHost: %v\r\n", req.Method, req.URL.RequestURI(), host)
+    let mut target = req.URL.RequestURI()
+    if req.proxied {
+        target = "http://" + req.URL.Host + target
+    }
+    let mut head = format("%v %v HTTP/1.1\r\nHost: %v\r\n", req.Method, target, host)
     let mut ua = req.Header.Get("User-Agent")
     if ua == "" {
         ua = "Honk-http-client/1.1"

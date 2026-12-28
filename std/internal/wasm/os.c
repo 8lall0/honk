@@ -63,7 +63,7 @@ int open(const char *name, int flags, ...) {
   __builtin_va_list a; __builtin_va_start(a, flags);
   int mode = __builtin_va_arg(a, int);
   __builtin_va_end(a);
-  return (int)check(js_open(name, flags, mode));
+  return (int)check(js_open(name, flags & ~02000000, mode)); // (Node adds the system's own O_CLOEXEC)
 }
 i64 read(int fd, void *p, size n) { return fd == 0 ? js_read(p, n) : check(js_fread(fd, p, n)); }
 i64 write(int fd, const void *p, size n) {

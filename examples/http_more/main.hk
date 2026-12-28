@@ -1,0 +1,306 @@
+// net/http beyond a request and its answer: contexts, body limits, basic
+// authentication, embedded files, a connection taken over, and a proxy.
+module main
+
+import "context"
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "errors"
+import "fmt"
+import "io"
+import "net"
+import "net/http"
+import "os"
+import "strings"
+import "thread"
+import "time"
+
+func serve(s own http.Server, l own net.Listener) {
+    let _ = s.Serve(l)
+}
+
+func serveTLS(s own http.Server, l own net.Listener, cert own tls.Certificate) {
+    let _ = s.ServeTLSWith(l, cert)
+}
+
+func routes() http.ServeMux {
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/", http.EmbedServer(embed.Dir("static"), "static"))
+    mux.HandleFunc("/slow", func(w mut http.ResponseWriter, r mut http.Request) {
+        if r.FormValue("part") != "" {
+            let _, _ = w.Write([]u8("begun "))
+            w.Flush()
+        }
+        time.Sleep(3 * time.Second)
+        let _, _ = w.Write([]u8("late"))
+    })
+    mux.HandleFunc("/limited", func(w mut http.ResponseWriter, r mut http.Request) {
+        r.Body.Limit(10)
+        let data, err = io.ReadAll(mut r.Body)
+        if errors.Is(err, http.ErrBodyTooLarge) {
+            http.Error(mut w, "too much", http.StatusRequestEntityTooLarge)
+            return
+        }
+        let _, _ = fmt.Fprintf(mut w, "%q %v", data, err)
+    })
+    mux.HandleFunc("/who", func(w mut http.ResponseWriter, r mut http.Request) {
+        let name, pass, ok = r.BasicAuth()
+        let _, _ = fmt.Fprintf(mut w, "%q %q %v", name, pass, ok)
+    })
+    mux.HandleFunc("/change", func(w mut http.ResponseWriter, r mut http.Request) {
+        let _, _ = fmt.Fprint(mut w, r.SameOrigin())
+    })
+    mux.HandleFunc("/moved", func(w mut http.ResponseWriter, r mut http.Request) {
+        http.Redirect(mut w, r, "docs/", 302)
+    })
+    // a protocol of its own after "101": lines sent back in capitals
+    mux.HandleFunc("/shout", func(w mut http.ResponseWriter, _ mut http.Request) {
+        let mut c, err = w.Hijack()
+        if err != error.No {
+            http.Error(mut w, str(err), 500)
+            return
+        }
+        let _, again = w.Write([]u8("x"))
+        let _, _ = c.Write([]u8("HTTP/1.1 101 Switching Protocols\r\nUpgrade: shout\r\nConnection: Upgrade\r\n\r\n"))
+        let _, _ = fmt.Fprintln(mut c, again)
+        thread.Spawn(shout(c))
+    })
+    return mux
+}
+
+// line reads up to a newline (kept).
+func line(c mut io.Reader) (string, error) {
+    let mut out []u8
+    let mut b = make([]u8, 1)
+    for len(out) == 0 || out[len(out) - 1] != '\n' {
+        let _, ?err = io.ReadFull(mut c, mut b)
+        append(mut out, b[0])
+    }
+    return string(out)
+}
+
+func shout(c own http.Conn) {
+    for {
+        let l, err = line(mut c)
+        if err != error.No {
+            return
+        }
+        let _, _ = c.Write([]u8(strings.ToUpper(l)))
+    }
+}
+
+// proxy answers whole URLs by fetching them and CONNECT by a tunnel, which
+// here talks to the server first and to the client then, in turns: enough
+// for TLS.
+func proxy() http.ServeMux {
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/", func(w mut http.ResponseWriter, r mut http.Request) {
+        w.Header.Set("Via", "proxy")
+        let auth = r.Header.Get("Proxy-Authorization")
+        let mut req, _ = http.NewRequest(r.Method, r.RequestURI, []u8{})
+        req.Header.Set("Authorization", auth)
+        let mut resp, err = http.NewClient().Do(req)
+        if err != error.No {
+            http.Error(mut w, str(err), 502)
+            return
+        }
+        let data, _ = io.ReadAll(mut resp.Body)
+        let _, _ = w.Write(data)
+    })
+    return mux
+}
+
+// tunnel accepts one CONNECT and carries it both ways.
+func tunnel(l own net.Listener) {
+    let mut ln = l
+    let mut c, _ = ln.Accept()
+    let mut to = ""
+    for {
+        let h, err = line(mut c)
+        if err != error.No {
+            return
+        }
+        if strings.HasPrefix(h, "CONNECT ") {
+            to = strings.Fields(h)[1]
+        }
+        if h == "\r\n" {
+            break
+        }
+    }
+    let mut s, _ = net.Dial("tcp", to)
+    let _, _ = c.Write([]u8("HTTP/1.1 200 Connection established\r\n\r\n"))
+    let mut buf = make([]u8, 65536)
+    for {
+        // each way in turn, a few milliseconds at a time
+        let _ = c.SetReadDeadline(time.Now().Add(5 * time.Millisecond))
+        let n, err = c.Read(mut buf)
+        let _, _ = s.Write(buf[:n])
+        if err != error.No && !errors.Is(err, os.ErrDeadlineExceeded) {
+            return
+        }
+        let _ = s.SetReadDeadline(time.Now().Add(5 * time.Millisecond))
+        let m, serr = s.Read(mut buf)
+        let _, _ = c.Write(buf[:m])
+        if serr != error.No && !errors.Is(serr, os.ErrDeadlineExceeded) {
+            return
+        }
+    }
+}
+
+func show(resp own http.Response, err own error) {
+    let mut r = resp
+    if err != error.No {
+        let _, why, _ = strings.Cut(str(err), "\": ")
+        fmt.Println("error:", why)
+        return
+    }
+    let data, rerr = io.ReadAll(mut r.Body)
+    fmt.Printf("%d %q %v\n", r.StatusCode, data, rerr)
+}
+
+func get(c http.Client, base string, path string, set func(mut http.Request)) http.Response {
+    let mut req, _ = http.NewRequest("GET", base + path, []u8{})
+    set(mut req)
+    let resp, err = c.Do(req)
+    let head = resp.Header.Get("Content-Range") + resp.Header.Get("Location")
+    let none = resp.Header.Get("Etag") == ""
+    let code = resp.StatusCode
+    fmt.Print(path, " ", head, " ", code, " ", none, " ")
+    show(resp, err)
+    let mut out http.Response
+    out.StatusCode = code
+    return out
+}
+
+func post(c http.Client, target string, body string, set func(mut http.Request)) {
+    let mut req, _ = http.NewRequest("POST", target, []u8(body))
+    set(mut req)
+    let resp, err = c.Do(req)
+    show(resp, err)
+}
+
+// both runs the same requests over HTTP/1 and HTTP/2.
+func both(c http.Client, base string) {
+    fmt.Println("--- the program's own files")
+    let plain = func(_ mut http.Request) {
+    }
+    let _ = get(c, base, "/", plain)
+    let _ = get(c, base, "/a.css", func(r mut http.Request) {
+        r.Header.Set("Range", "bytes=0-3")
+    })
+    let _ = get(c, base, "/docs", plain)
+    let _ = get(c, base, "/none.txt", plain)
+    let first, _ = c.Get(base + "/a.css")
+    let tag = first.Header.Get("Etag")
+    let _ = get(c, base, "/a.css", func(r mut http.Request) {
+        r.Header.Set("If-None-Match", tag)
+    })
+
+    fmt.Println("--- contexts")
+    let start = time.Now()
+    let ctx, cancel = context.WithTimeout(context.Background(), 100 * time.Millisecond)
+    let _ = get(c, base, "/slow", func(r mut http.Request) {
+        r.Context = ctx
+    })
+    cancel()
+    let ctx2, stop = context.WithCancel(context.Background())
+    let mut req, _ = http.NewRequest("GET", base + "/slow?part=1", []u8{})
+    req.Context = ctx2
+    let mut resp, err = c.Do(req)
+    fmt.Println(resp.StatusCode, err)
+    let mut buf = make([]u8, 6)
+    let n, rerr = io.ReadFull(mut resp.Body, mut buf)
+    fmt.Printf("%q %v\n", buf[:n], rerr)
+    stop()
+    let _, cerr = io.ReadAll(mut resp.Body)
+    fmt.Println(cerr, errors.Is(cerr, context.Canceled))
+    let _ = get(c, base, "/", func(r mut http.Request) {
+        r.Context = ctx2
+    })
+    fmt.Println("soon:", time.Since(start) < 2500 * time.Millisecond)
+
+    fmt.Println("--- handlers")
+    let none = func(_ mut http.Request) {
+    }
+    post(c, base + "/limited", "0123456789", none)
+    post(c, base + "/limited", "0123456789x", none)
+    post(c, base + "/limited", strings.Repeat("long ", 1000), none)
+    post(c, base + "/who", "", func(r mut http.Request) {
+        r.SetBasicAuth("ann", "a:b")
+    })
+    post(c, base + "/who", "", none)
+    post(c, base + "/change", "", none)
+    post(c, base + "/change", "", func(r mut http.Request) {
+        r.Header.Set("Origin", "https://other.example")
+    })
+    post(c, base + "/change", "", func(r mut http.Request) {
+        r.Header.Set("Sec-Fetch-Site", "same-origin")
+    })
+    let mut once = clone(c)
+    once.CheckRedirect = func(_ http.Request, _ []http.Request) error {
+        return http.ErrUseLastResponse
+    }
+    let moved, _ = once.Get(base + "/moved")
+    let to, lerr = moved.Location()
+    fmt.Println(strings.TrimPrefix(to.String(), base), lerr)
+    c.CloseIdleConnections()
+}
+
+func main() error {
+    let l, ?err = net.Listen("tcp", "127.0.0.1:0")
+    let at = l.Addr()
+    let base = "http://" + at
+    thread.Spawn(serve(http.Server{ Handler: routes(), Pool: thread.NewPool(4) }, l))
+    both(http.NewClient(), base)
+
+    let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
+    let ls, ?serr = net.Listen("tcp", "127.0.0.1:0")
+    let _, port, _ = net.SplitHostPort(ls.Addr())
+    let secure = "https://localhost:" + port
+    thread.Spawn(serveTLS(http.Server{ Handler: routes(), Pool: thread.NewPool(4) }, ls, cert))
+    let mut c = http.NewClient()
+    let mut roots = x509.NewCertPool()
+    let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
+    c.TLSClientConfig.RootCAs = roots
+    fmt.Println("=== HTTP/2")
+    both(c, secure)
+
+    fmt.Println("=== a connection taken over")
+    let mut raw, ?rerr = net.Dial("tcp", at)
+    let _, _ = raw.Write([]u8("GET /shout HTTP/1.1\r\nHost: x\r\n\r\nearly\n"))
+    for {
+        let h, ?herr = line(mut raw)
+        fmt.Printf("%q\n", h)
+        if h == "EARLY\n" {
+            break
+        }
+    }
+    let _, _ = raw.Write([]u8("one\ntwo\n"))
+    let a, _ = line(mut raw)
+    let b, _ = line(mut raw)
+    fmt.Printf("%q %q\n", a, b)
+    let refused, _ = c.Get(secure + "/shout")
+    show(refused, error.No)
+
+    fmt.Println("=== through a proxy")
+    let lp, ?perr = net.Listen("tcp", "127.0.0.1:0")
+    let mut p = http.NewClient()
+    p.Proxy = "http://me:secret@" + lp.Addr()
+    thread.Spawn(serve(http.Server{ Handler: proxy(), Pool: thread.NewPool(2) }, lp))
+    let r1, e1 = p.Get(base + "/who")
+    fmt.Print(r1.Header.Get("Via"), " ")
+    show(r1, e1)
+    let lt, ?terr = net.Listen("tcp", "127.0.0.1:0")
+    let mut t = c
+    t.Proxy = "http://" + lt.Addr()
+    t.CloseIdleConnections()
+    thread.Spawn(tunnel(lt))
+    let r2, e2 = t.Get(secure + "/docs/")
+    fmt.Print(r2.Proto, " ")
+    show(r2, e2)
+    t.CloseIdleConnections()
+    let _, e3 = http.Client{ Proxy: "socks5://x:1" }.Get(base)
+    show(http.Response{}, e3)
+    return error.No
+}

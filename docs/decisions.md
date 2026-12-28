@@ -3907,3 +3907,19 @@ own. Templates wait for a design of Honk's.
 - **os**: Expand, ExpandEnv. Refused: IsExist, IsNotExist, IsPermission
   (`errors.Is`), PathError and the like (the text names the file), Process
   and FindProcess (os/exec), File.Readdir (os.ReadDir), deadlines on files.
+- **os/exec**: StdinPipe, StdoutPipe, StderrPipe (pipes of the system's,
+  os.Pipe), CommandContext. Files a program opens are closed in the commands
+  it starts, unless given to them. Refused: ExitError and Error (ExitCode(),
+  the error's text), Cmd.Environ, WaitDelay.
+- **net/http**: ServeContent (Range, Etag, conditions; compared with Go on
+  60,000 requests), `EmbedServer` for embedded files, `Request.Context` (a
+  field, for clients), `Body.Limit(n)` for MaxBytesReader, BasicAuth,
+  `r.SameOrigin()` for CrossOriginProtection, Hijack (gives an http.Conn),
+  `w.SetWriteDeadline`, `Client.Proxy`, CloseIdleConnections, all the
+  status codes. Refused: Handler and HandlerFunc (a handler is a function),
+  RoundTripper and Transport (the Client has their fields), FileSystem and
+  Dir, DefaultClient and DefaultServeMux (no global state), TimeoutHandler
+  (nothing can stop a handler; WriteTimeout and Request.Context),
+  Server.Shutdown and Close (Server.Context), ConnState, Pusher, one-line
+  handlers (NotFoundHandler, RedirectHandler), Header.Clone (`clone`).
+  ParseForm is not needed: FormValue reads the body when asked.
