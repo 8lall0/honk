@@ -1,10 +1,10 @@
 // Package tar reads and writes tar archives.
 //
-//     let f, ?err = os.Open("site.tar.gz")
-//     let z, ?err2 = gzip.NewReader(f)
-//     let ?err3 = tar.Extract(z, "site")            // every file, in site
+//     let ?err = tar.Pack("site", "site.tar.gz")    // everything in site
+//     let ?err2 = tar.Unpack("site.tar.gz", "copy") // every file, in copy
 //
-//     let mut r = tar.NewReader(z)                  // or one by one
+//     let f, ?err3 = os.Open("site.tar")
+//     let mut r = tar.NewReader(f)                  // or one by one
 //     for {
 //         let h, err = r.Next()
 //         if errors.Is(err, io.EOF) { break }
@@ -19,11 +19,14 @@
 // where a name or a number does not fit.
 module tar
 
+import "compress/bzip2"
+import "compress/gzip"
 import "errors"
 import "internal/unpack"
 import "io"
 import "os"
 import "path"
+import "path/filepath"
 import "strconv"
 import "strings"
 import "time"
@@ -416,6 +419,81 @@ func (t mut Reader) Read(p mut []u8) (i64, error) {
     return n, err
 }
 
+// Pack writes everything in dir to the archive file name, compressed as the
+// name says: .tar.gz and .tgz with gzip, .tar not. An archive made inside dir
+// does not hold itself. When it fails, no file is left.
+func Pack(dir string, name string) error {
+    let zipped = strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tgz")
+    if !zipped && !strings.HasSuffix(name, ".tar") {
+        return errors.Wrap(errors.ErrUnsupported, "archive/tar: pack " + name + ": not .tar, .tar.gz or .tgz")
+    }
+    let info, ?serr = os.Stat(dir)
+    if !info.IsDir() {
+        return error("archive/tar: pack " + dir + ": not a directory")
+    }
+    let self, ?aerr = filepath.Abs(name)
+    let f, ?ferr = os.Create(name)
+    let mut err error
+    if zipped {
+        err = packTo(gzip.NewWriter(f), dir, self)
+    } else {
+        err = packTo(f, dir, self)
+    }
+    if err != error.No {
+        let _ = os.Remove(name)
+    }
+    return err
+}
+
+func packTo(w own io.Writer, dir string, self string) error {
+    let mut t = NewWriter(w)
+    let ?aerr = t.addDir(dir, self)
+    let mut out, ?err = t.Finish()
+    match out {
+        gzip.Writer(z) {
+            // shortcut: the file under it closes when dropped, its error lost (a
+            // network disk's); give gzip's Finish here once a match can move
+            return z.Close()
+        }
+        os.File(f) {
+            return f.Close()
+        }
+        else {
+            return error.No
+        }
+    }
+}
+
+// Unpack is Extract of the archive file name. What it is compressed with is
+// told from its contents: gzip, bzip2 or nothing. A compressed file that is
+// cut or damaged anywhere is an error, though files may be in dir by then.
+func Unpack(name string, dir string) error {
+    let mut f, ?err = os.Open(name)
+    let mut start = make([]u8, 3)
+    let n, rerr = io.ReadFull(mut f, mut start)
+    if rerr != error.No && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+        return rerr
+    }
+    if n == 0 {
+        return errors.Wrap(io.ErrUnexpectedEOF, "archive/tar: unpack " + name)
+    }
+    let _, ?serr = f.Seek(0, io.SeekStart)
+    let mut t Reader
+    if n >= 2 && start[0] == 0x1f && start[1] == 0x8b {
+        let z, ?zerr = gzip.NewReader(f)
+        t = NewReader(z)
+    } else if n == 3 && start[0] == 'B' && start[1] == 'Z' && start[2] == 'h' {
+        t = NewReader(bzip2.NewReader(f))
+    } else {
+        t = NewReader(f)
+    }
+    let ?xerr = t.extract(dir)
+    // on to the end, where gzip's checksum is
+    let mut rest = io.Discard{}
+    let _, derr = io.Copy(mut rest, mut t.r)
+    return derr
+}
+
 // Extract unpacks an archive in dir, which is made if it is not there.
 // Files replace those of the same name. Nothing is written outside dir: a
 // name or a link that leads out of it, or goes through a link, ends in
@@ -424,6 +502,10 @@ func (t mut Reader) Read(p mut []u8) (i64, error) {
 // from others, wrap r to bound how much it may write (io.LimitReader).
 func Extract(r own io.Reader, dir string) error {
     let mut t = NewReader(r)
+    return t.extract(dir)
+}
+
+func (t mut Reader) extract(dir string) error {
     let mut to, ?derr = unpack.New(dir)
     for {
         let h, err = t.Next()
@@ -663,7 +745,18 @@ func (t mut Writer) Write(p []u8) (i64, error) {
 // AddDir adds everything in dir: files, directories and symbolic links, by
 // their names in it.
 func (t mut Writer) AddDir(dir string) error {
+    return t.addDir(dir, "")
+}
+
+// addDir is AddDir without the file at the absolute path self.
+func (t mut Writer) addDir(dir string, self string) error {
     return unpack.Walk(dir, func(name string, at string, info os.FileInfo) error {
+        if self != "" {
+            let whole, ?aerr = filepath.Abs(at)
+            if whole == self {
+                return error.No
+            }
+        }
         let mut h = Header{ Name: name, Mode: i64(info.Mode().Perm()), ModTime: info.ModTime() }
         if info.IsDir() {
             h.Type = TypeDir

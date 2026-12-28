@@ -1,0 +1,21 @@
+// Symbolic links by path, and owners.
+module main
+
+import "fmt"
+import "os"
+
+func main() error {
+    let dir, ?err = os.MkdirTemp("", "honk-links")
+    let ?m = os.Mkdir(dir + "/sub")
+    let ?w = os.WriteFile(dir + "/a.txt", []u8("same file"))
+    let ?y1 = os.Symlink("../a.txt", dir + "/sub/up")
+    let to, ?y2 = os.Readlink(dir + "/sub/up")
+    let through, ?y3 = os.ReadFile(dir + "/sub/up")
+    let text, _ = string(through)
+    fmt.Println(to, text)
+    fmt.Println("over another:", os.Symlink("x", dir + "/sub/up") != error.No)
+    let ?y4 = os.Lchown(dir + "/sub/up", os.Getuid(), -1)
+    let ?y5 = os.Chown(dir + "/a.txt", -1, os.Getgid())
+    fmt.Println(os.Getuid() == os.Geteuid(), os.Getgid() == os.Getegid())
+    return os.RemoveAll(dir)
+}

@@ -1,0 +1,63 @@
+// tar.Pack and tar.Unpack: a directory to a .tar or .tar.gz file and back.
+module main
+
+import "archive/tar"
+import "bytes"
+import "fmt"
+import "os"
+import "strings"
+
+func same(a string, b string) bool {
+    let x, err = os.ReadFile(a)
+    let y, err2 = os.ReadFile(b)
+    return err == error.No && err2 == error.No && bytes.Equal(x, y)
+}
+
+func main() error {
+    let top, ?err = os.MkdirTemp("", "honk-pack")
+    let src = top + "/src"
+    let ?e1 = os.MkdirAll(src + "/a/b")
+    let ?e2 = os.WriteFile(src + "/a/b/long", []u8(strings.Repeat("a line\n", 50000)))
+    let ?e3 = os.WriteFile(src + "/empty", []u8{})
+    for name in []string{"x.tar", "x.tar.gz", "x.tgz"} {
+        let at = top + "/" + name
+        let ?perr = tar.Pack(src, at)
+        let ?uerr = tar.Unpack(at, top + "/out-" + name)
+        let info, ?serr = os.Stat(at)
+        fmt.Println(name, info.Size() < 10000, same(src + "/a/b/long", top + "/out-" + name + "/a/b/long"), same(src + "/empty", top + "/out-" + name + "/empty"))
+    }
+    // the contents say what it is, not the name
+    let ?rerr = os.Rename(top + "/x.tgz", top + "/unnamed")
+    let ?nerr = tar.Unpack(top + "/unnamed", top + "/named")
+    fmt.Println("no name:", same(src + "/a/b/long", top + "/named/a/b/long"))
+    // into the directory that is packed
+    for _ in 0..2 {
+        let ?ierr = tar.Pack(src, src + "/a/../self.tar.gz")
+    }
+    let ?ierr2 = tar.Unpack(src + "/self.tar.gz", top + "/self")
+    let _, serr2 = os.Stat(top + "/self/self.tar.gz")
+    fmt.Println("holds itself:", serr2 == error.No, same(src + "/a/b/long", top + "/self/a/b/long"))
+    // what cannot be
+    for name in []string{"/x.zip", "/x.tar.xz", "/none/x.tar"} {
+        let perr = tar.Pack(src, top + name)
+        let _, there = os.Stat(top + name)
+        fmt.Println(name, perr != error.No, there == error.No)
+    }
+    fmt.Println("no directory:", tar.Pack(top + "/missing", top + "/y.tar") != error.No, tar.Pack(src + "/empty", top + "/y.tar") != error.No)
+    // a file cut anywhere, or changed at its end, is never taken for a whole one
+    let data, ?derr = os.ReadFile(top + "/x.tar.gz")
+    let mut taken = 0
+    for n in 0..len(data) {
+        if n % 7 == 0 || n > len(data) - 20 {
+            let ?cerr = os.WriteFile(top + "/cut", data[:n])
+            if tar.Unpack(top + "/cut", top + "/cut-out") == error.No {
+                taken++
+            }
+        }
+    }
+    let mut wrong = clone(data)
+    wrong[len(wrong) - 6] ^= 1 // in the checksum
+    let ?werr = os.WriteFile(top + "/cut", wrong)
+    fmt.Println("cut and taken:", taken, "wrong:", tar.Unpack(top + "/cut", top + "/cut-out"))
+    return os.RemoveAll(top)
+}

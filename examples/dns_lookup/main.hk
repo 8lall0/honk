@@ -173,16 +173,23 @@ func serveTCP(l own net.Listener) {
     }
 }
 
+// listen gives one port for both: Windows keeps some of UDP's for itself.
+func listen() (net.Listener, net.UDPConn) {
+    for {
+        let l, lerr = net.Listen("tcp", "127.0.0.1:0")
+        if lerr != error.No {
+            panic(str(lerr))
+        }
+        let u, uerr = net.ListenUDP("udp", l.Addr())
+        if uerr == error.No {
+            return l, u
+        }
+    }
+}
+
 func main() {
-    let l, lerr = net.Listen("tcp", "127.0.0.1:0")
-    if lerr != error.No {
-        panic(str(lerr))
-    }
+    let l, u = listen()
     let at = l.Addr()
-    let u, uerr = net.ListenUDP("udp", at)
-    if uerr != error.No {
-        panic(str(uerr))
-    }
     thread.Spawn(serveUDP(u))
     thread.Spawn(serveTCP(l))
     let r = net.Resolver{ Servers: []string{at}, Timeout: time.Second }

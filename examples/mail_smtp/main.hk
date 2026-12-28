@@ -151,7 +151,7 @@ func main() {
     fmt.Println(smtp.Send(smtp.Server{ Addr: addr, User: "zoe", Password: "pass", TLS: clone(trust) }, m))
     let told, _ = recv(out)
     let at = strings.Index(told, "DATA\r\n")
-    fmt.Print(told[:at])
+    fmt.Print(strings.ReplaceAll(told[:at], "\r\n", "\n"))
     let sent = told[at + 6:strings.Index(told, "\r\n.\r\n") + 2]
     let got, gerr = mail.Parse([]u8(strings.ReplaceAll(sent, "\r\n..", "\r\n.")))
     fmt.Println(gerr, got.Text == back.Text, len(got.Files))
@@ -166,14 +166,14 @@ func main() {
     let addr3, out3 = start(config, false)
     fmt.Println(strings.Contains(str(smtp.Send(smtp.Server{ Addr: addr3 }, m)), "offers no TLS"))
     let told3, _ = recv(out3)
-    fmt.Print(told3)
+    fmt.Print(strings.ReplaceAll(told3, "\r\n", "\n"))
     let addr4, out4 = start(config, false)
     m.Cc = []mail.Address{mail.Address{ Address: "nobody@example.com" }}
     let nerr = smtp.Send(smtp.Server{ Addr: addr4, Plain: true }, m)
     let no, found = errors.As[smtp.Error](nerr)
     fmt.Println(nerr, found, no.Code)
     let told4, _ = recv(out4)
-    fmt.Print(told4)
+    fmt.Print(strings.ReplaceAll(told4, "\r\n", "\n"))
 
     // nothing gets in through a field
     let mut evil = clone(m)

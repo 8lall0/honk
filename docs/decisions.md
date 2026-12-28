@@ -3989,6 +3989,11 @@ own. Templates wait for a design of Honk's.
   everyone to write, and most get wrong once: never outside the directory,
   not through links either (Into in internal/unpack). Refused: sparse files
   (an error), xattrs, owners set, choosing the format, RegisterCompressor.
+- **tar.Pack(dir, file)** and **tar.Unpack(file, dir)** (2026-12-28, user's call):
+  a Writer owns the gzip writer under it, so packing a .tar.gz by hand meant
+  taking it back to close it, and forgetting that left a cut file. Unpack tells
+  the compression from the contents, and reads on after tar's end mark: a cut
+  .tar.gz used to unpack without an error, as it does with Go's packages.
 - **crypto/ed25519, rsa.GenerateKey, OAEP, x509.CreateCertificate and
   CreateCertificateRequest, tls.NewCertificate**: a request is read as a
   template for the certificate; MaxPathLen 0 is none and -1 any, as when
