@@ -41,19 +41,19 @@ platform pico
 <p>Its <code>main.hk</code> blinks the light on the board and prints over the USB cable:</p>
 <pre><code><span class="k">module</span> main
 
-<span class="k">import</span> <span class="s">&quot;board/pico&quot;</span>
+<span class="k">import</span> <span class="s">&quot;machine&quot;</span>
 <span class="k">import</span> <span class="s">&quot;fmt&quot;</span>
 <span class="k">import</span> <span class="s">&quot;time&quot;</span>
 
 <span class="k">func</span> main() {
-    pico.Output(pico.LED)
+    machine.Output(machine.LED)
     <span class="k">let</span> <span class="k">mut</span> n = <span class="n">0</span>
     <span class="k">for</span> {
         n++
         fmt.Println(<span class="s">&quot;blink&quot;</span>, n)
-        pico.Set(pico.LED, true)
+        machine.Set(machine.LED, true)
         time.Sleep(<span class="n">200</span> * time.Millisecond)
-        pico.Set(pico.LED, false)
+        machine.Set(machine.LED, false)
         time.Sleep(<span class="n">800</span> * time.Millisecond)
     }
 }
@@ -70,7 +70,9 @@ itself when its serial port is opened at 1200 baud, as Arduino boards do.</p>
 </code></pre>
 <p>What was printed before a terminal opened is kept, up to 1023 bytes.</p>
 <h2 id="the-board-s-functions"><a href="#the-board-s-functions">The board's functions</a></h2>
-<p>The package is <code>board/pico</code> (<code>honk doc board/pico</code>); it comes with <code>honk</code>.</p>
+<p><code>machine</code> is the board <code>honk.mod</code> names, so one program can serve several
+boards. This one is <code>board/pico</code> (<code>honk doc board/pico</code>), which comes with
+<code>honk</code>; a program can import it by that name too, to use only this board.</p>
 <div class="wide"><table>
 <thead>
 <tr>
@@ -80,31 +82,31 @@ itself when its serial port is opened at 1200 baud, as Arduino boards do.</p>
 </thead>
 <tbody>
 <tr>
-<td><code>pico.Output(pin)</code></td>
+<td><code>machine.Output(pin)</code></td>
 <td>makes a pin an output, low</td>
 </tr>
 <tr>
-<td><code>pico.Set(pin, high)</code></td>
+<td><code>machine.Set(pin, high)</code></td>
 <td>sets an output</td>
 </tr>
 <tr>
-<td><code>pico.Input(pin, pull)</code></td>
-<td>makes a pin an input; <code>pico.PullUp</code>, <code>PullDown</code> or <code>PullNone</code>: what it reads with nothing connected</td>
+<td><code>machine.Input(pin, pull)</code></td>
+<td>makes a pin an input; <code>machine.PullUp</code>, <code>PullDown</code> or <code>PullNone</code>: what it reads with nothing connected</td>
 </tr>
 <tr>
-<td><code>pico.Get(pin)</code></td>
+<td><code>machine.Get(pin)</code></td>
 <td>reads a pin</td>
 </tr>
 <tr>
-<td><code>pico.Analog(pin)</code></td>
+<td><code>machine.Analog(pin)</code></td>
 <td>the voltage on pin 26, 27 or 28, in millivolts</td>
 </tr>
 <tr>
-<td><code>pico.Temperature()</code></td>
+<td><code>machine.Temperature()</code></td>
 <td>the chip's temperature, in thousandths of a degree Celsius (some degrees off)</td>
 </tr>
 <tr>
-<td><code>pico.LED</code></td>
+<td><code>machine.LED</code></td>
 <td>the pin of the light on the board</td>
 </tr>
 </tbody>
@@ -115,28 +117,28 @@ itself when its serial port is opened at 1200 baud, as Arduino boards do.</p>
 watches the button:</p>
 <pre><code><span class="k">module</span> main
 
-<span class="k">import</span> <span class="s">&quot;board/pico&quot;</span>
+<span class="k">import</span> <span class="s">&quot;machine&quot;</span>
 <span class="k">import</span> <span class="s">&quot;fmt&quot;</span>
 <span class="k">import</span> <span class="s">&quot;thread&quot;</span>
 <span class="k">import</span> <span class="s">&quot;time&quot;</span>
 
 <span class="k">func</span> blink() {
     <span class="k">for</span> {
-        pico.Set(pico.LED, true)
+        machine.Set(machine.LED, true)
         time.Sleep(<span class="n">100</span> * time.Millisecond)
-        pico.Set(pico.LED, false)
+        machine.Set(machine.LED, false)
         time.Sleep(<span class="n">900</span> * time.Millisecond)
     }
 }
 
 <span class="k">func</span> main() {
-    pico.Output(pico.LED)
-    pico.Input(<span class="n">15</span>, pico.PullUp)
+    machine.Output(machine.LED)
+    machine.Input(<span class="n">15</span>, machine.PullUp)
     <span class="k">let</span> p = thread.NewPool(<span class="n">1</span>)
     p.Go(blink())
     <span class="k">let</span> <span class="k">mut</span> was = false
     <span class="k">for</span> {
-        <span class="k">let</span> pressed = !pico.Get(<span class="n">15</span>)
+        <span class="k">let</span> pressed = !machine.Get(<span class="n">15</span>)
         <span class="k">if</span> pressed &amp;&amp; !was {
             fmt.Println(<span class="s">&quot;pressed&quot;</span>)
         }
@@ -196,7 +198,7 @@ it is a panic, not a corrupted memory.</p>
 
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.1, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>
