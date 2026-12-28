@@ -107,7 +107,7 @@ func (c mut Checker) paramPassed(sym i64, callee i64, builtin string, i i64) {
         return
     }
     if callee == -2 {
-        if builtin != "swap" && builtin != "copy" {
+        if builtin != "swap" && builtin != "rotate" && builtin != "copy" {
             c.growParam(sym) // append, truncate, take
         }
         return
@@ -126,7 +126,7 @@ func (c mut Checker) viewArg(x syntax.Expr, t i64, callee i64, builtin string, f
     if c.ts.u(t) == TString {
         c.errorf(pos, fmt.Sprintf("%v: the string view %v is read only: string bytes cannot be changed", fname, what))
     } else if callee == -2 {
-        if builtin != "swap" && builtin != "copy" {
+        if builtin != "swap" && builtin != "rotate" && builtin != "copy" {
             c.errorf(pos, fmt.Sprintf("%v: the view %v cannot grow or be replaced, so it cannot be passed to %v", fname, what, builtin))
         }
     } else if callee < 0 && callee > ifaceBase {

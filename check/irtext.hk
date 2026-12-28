@@ -1753,6 +1753,68 @@ room:
   ret ptr %slot
 }
 
+; reorders the elements i to j of the slice at sp so that those from m come
+; first, as bytes: nothing is dropped or copied twice. The shorter part goes
+; through a buffer. true: not 0 <= i <= m <= j <= len, nothing done
+define private i1 @honk_slice_rotate(ptr %sp, i64 %i, i64 %m, i64 %j, i64 %size) {
+entry:
+  %small = alloca [64 x i8], align 16
+  %s = load %slice, ptr %sp
+  %buf = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  %b1 = icmp slt i64 %i, 0
+  %b2 = icmp slt i64 %m, %i
+  %b3 = icmp slt i64 %j, %m
+  %b4 = icmp sgt i64 %j, %n
+  %o1 = or i1 %b1, %b2
+  %o2 = or i1 %b3, %b4
+  %bad = or i1 %o1, %o2
+  br i1 %bad, label %out, label %sizes
+out:
+  ret i1 %bad
+sizes:
+  %ln = sub i64 %m, %i
+  %rn = sub i64 %j, %m
+  %l = mul i64 %ln, %size
+  %r = mul i64 %rn, %size
+  %k = call i64 @llvm.umin.i64(i64 %l, i64 %r)
+  %none = icmp eq i64 %k, 0
+  br i1 %none, label %out, label %work
+work:
+  %io = mul i64 %i, %size
+  %mo = mul i64 %m, %size
+  %a = getelementptr i8, ptr %buf, i64 %io
+  %b = getelementptr i8, ptr %buf, i64 %mo
+  %big = icmp ugt i64 %k, 64
+  br i1 %big, label %heap, label %have
+heap:
+  %h = call ptr @honk_alloc(i64 %k)
+  br label %have
+have:
+  %t = phi ptr [ %small, %work ], [ %h, %heap ]
+  %left = icmp ule i64 %l, %r
+  br i1 %left, label %lsmall, label %rsmall
+lsmall:
+  call void @llvm.memcpy.p0.p0.i64(ptr %t, ptr %a, i64 %l, i1 false)
+  call void @llvm.memmove.p0.p0.i64(ptr %a, ptr %b, i64 %r, i1 false)
+  %e = getelementptr i8, ptr %a, i64 %r
+  call void @llvm.memcpy.p0.p0.i64(ptr %e, ptr %t, i64 %l, i1 false)
+  br label %moved
+rsmall:
+  call void @llvm.memcpy.p0.p0.i64(ptr %t, ptr %b, i64 %r, i1 false)
+  %f = getelementptr i8, ptr %a, i64 %r
+  call void @llvm.memmove.p0.p0.i64(ptr %f, ptr %a, i64 %l, i1 false)
+  call void @llvm.memcpy.p0.p0.i64(ptr %a, ptr %t, i64 %r, i1 false)
+  br label %moved
+moved:
+  br i1 %big, label %free, label %done
+free:
+  call void @honk_sys_free(ptr %t)
+  br label %done
+done:
+  ret i1 false
+}
+
 ; ---------- maps ----------
 ;
 ; A map is a ptr to a %maphdr (null: the empty map, allocated by the first

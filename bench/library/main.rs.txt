@@ -1,0 +1,66 @@
+// cargo: foldhash = "0.1"
+use std::collections::HashMap;
+use std::hint::black_box;
+use std::io::{Read, Write};
+use std::time::Instant;
+
+type Map = HashMap<i64, i64, foldhash::fast::RandomState>;
+
+fn measure(name: &str, mut f: impl FnMut() -> i64) {
+    let (mut best, mut sum) = (1e18f64, 0);
+    for _ in 0..5 {
+        let start = Instant::now();
+        sum = black_box(f());
+        best = best.min(start.elapsed().as_nanos() as f64 / 1e6);
+    }
+    println!("{name} {best:.2} ms lower\nsum {name} {sum}");
+}
+
+fn numbers(n: usize) -> Vec<i64> {
+    let mut x = 12345i64;
+    (0..n).map(|_| { x = (x * 1103515245 + 12345) & 0x7fffffff; x }).collect()
+}
+
+fn main() {
+    let few = numbers(20000);
+    measure("insert", || {
+        let mut xs: Vec<i64> = Vec::new();
+        for &x in &few { let k = xs.len() / 2; xs.insert(k, x); }
+        xs[10000]
+    });
+    measure("delete", || {
+        let mut xs = few.clone();
+        while xs.len() > 1 { let k = xs.len() / 2; xs.drain(k..k + 1); }
+        xs[0]
+    });
+    let many = numbers(4000000);
+    measure("deleteFunc", || { let mut xs = many.clone(); xs.retain(|x| x & 3 != 0); xs.len() as i64 });
+    let runs: Vec<i64> = (0..many.len() as i64).map(|i| i / 3).collect();
+    measure("compact", || { let mut xs = runs.clone(); xs.dedup(); xs.len() as i64 });
+    measure("chunk", || many.chunks(8).map(|p| p[0]).sum());
+    let text = "the quick, brown fox; jumps over the lazy dog, 1234567890\n".repeat(100000);
+    measure("collect", || text.split(' ').map(String::from).collect::<Vec<_>>().len() as i64);
+    let words: Vec<String> = text.split_whitespace().map(String::from).collect();
+    measure("concat", || [&words[..], &words[..]].concat().len() as i64);
+    let table: Map = numbers(500000).into_iter().map(|x| (x, x)).collect();
+    measure("sortedKeys", || { let mut k: Vec<i64> = table.keys().copied().collect(); k.sort_unstable(); k[1000] });
+    let other = table.clone();
+    measure("mapsEqual", || (table == other) as i64);
+    measure("mapsMerge", || { let mut m = Map::default(); for (k, v) in &table { m.insert(*k, *v); } m.len() as i64 });
+    measure("stringsMap", || text.chars().map(|c| if c == 'o' { 'é' } else { c }).collect::<String>().len() as i64);
+    measure("splitAfter", || text.split_inclusive('\n').map(|l| l.len() as i64).sum());
+    measure("fieldsFunc", || text.split(|c| c == ' ' || c == ',' || c == '\n').filter(|p| !p.is_empty()).count() as i64);
+    let data = text.as_bytes();
+    measure("bytesDelete", || {
+        let mut out = Vec::new();
+        for c in text.chars().filter(|&c| c != ' ') { out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()); }
+        out.len() as i64
+    });
+    measure("readRune", || text.chars().map(|c| c as i64).sum());
+    measure("bufferCopy", || {
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        (&data[..]).read_to_end(&mut a).unwrap();
+        b.write_all(&a).unwrap();
+        b.len() as i64
+    });
+}

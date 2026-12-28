@@ -1,0 +1,142 @@
+// The library's everyday functions: lists, maps, text and bytes. Lines
+// "name value unit better", each the best of five; lines "sum name n" are
+// the results, the same in the Go and Rust twins.
+module main
+
+import "bytes"
+import "fmt"
+import "maps"
+import "slices"
+import "strconv"
+import "strings"
+import "time"
+
+// measure runs f five times and reports its best time and its result
+func measure(name string, f func() i64) {
+    let mut best = 1e18
+    let mut sum = 0
+    for _ in 0..5 {
+        let start = time.Now()
+        sum = f()
+        best = min(best, f64(time.Since(start).Nanoseconds()) / 1e6)
+    }
+    fmt.Println(name, strconv.FormatFloat(best, 'f', 2), "ms", "lower")
+    fmt.Println("sum", name, sum)
+}
+
+func numbers(n i64) []i64 {
+    let mut xs = make([]i64, n)
+    let mut x = 12345
+    for i in 0..n {
+        x = (x * 1103515245 + 12345) & 0x7fffffff
+        xs[i] = x
+    }
+    return xs
+}
+
+func main() {
+    let few = numbers(20000)
+    measure("insert", func() i64 {
+        let mut xs []i64
+        for x in few {
+            slices.Insert(mut xs, len(xs) / 2, x)
+        }
+        return xs[10000]
+    })
+    measure("delete", func() i64 {
+        let mut xs = clone(few)
+        for len(xs) > 1 {
+            let k = len(xs) / 2
+            slices.Delete(mut xs, k, k + 1)
+        }
+        return xs[0]
+    })
+    let many = numbers(4000000)
+    measure("deleteFunc", func() i64 {
+        let mut xs = clone(many)
+        slices.DeleteFunc(mut xs, func(x i64) bool { return x & 3 == 0 })
+        return len(xs)
+    })
+    let mut runs = clone(many)
+    for i in 0..len(runs) {
+        runs[i] = i / 3
+    }
+    measure("compact", func() i64 {
+        let mut xs = clone(runs)
+        slices.Compact(mut xs)
+        return len(xs)
+    })
+    measure("chunk", func() i64 {
+        let mut n = 0
+        for part in slices.Chunk(many, 8) {
+            n += part[0]
+        }
+        return n
+    })
+    let text = strings.Repeat("the quick, brown fox; jumps over the lazy dog, 1234567890\n", 100000)
+    measure("collect", func() i64 { return len(slices.Collect(strings.SplitSeq(text, " "))) })
+    let words = strings.Fields(text)
+    measure("concat", func() i64 { return len(slices.Concat(words, words)) })
+    let mut table map[i64]i64
+    for x in numbers(500000) {
+        table.set(x, x)
+    }
+    measure("sortedKeys", func() i64 { return slices.Sorted(table.keys())[1000] })
+    let other = clone(table)
+    measure("mapsEqual", func() i64 {
+        if maps.Equal(table, other) {
+            return 1
+        }
+        return 0
+    })
+    measure("mapsMerge", func() i64 {
+        let mut m map[i64]i64
+        maps.Merge(mut m, table)
+        return len(m)
+    })
+    measure("stringsMap", func() i64 {
+        return len(strings.Map(func(r rune) rune {
+            if r == 'o' {
+                return 'é'
+            }
+            return r
+        }, text))
+    })
+    measure("splitAfter", func() i64 {
+        let mut n = 0
+        for line in strings.SplitAfterSeq(text, "\n") {
+            n += len(line)
+        }
+        return n
+    })
+    measure("fieldsFunc", func() i64 {
+        let mut n = 0
+        for _ in strings.FieldsFuncSeq(text, func(r rune) bool { return r == ' ' || r == ',' || r == '\n' }) {
+            n++
+        }
+        return n
+    })
+    let data = []u8(text)
+    measure("bytesDelete", func() i64 {
+        return len(bytes.DeleteFunc(data, func(r rune) bool { return r == ' ' }))
+    })
+    measure("readRune", func() i64 {
+        let mut r = strings.NewReader(text)
+        let mut n = 0
+        for {
+            let c, _, err = r.ReadRune()
+            if err != error.No {
+                return n
+            }
+            n += i64(c)
+        }
+    })
+    measure("bufferCopy", func() i64 {
+        let mut from = strings.NewReader(text)
+        let mut a bytes.Buffer
+        let mut b bytes.Buffer
+        let _, _ = a.ReadFrom(mut from)
+        let n, _ = a.WriteTo(mut b)
+        return n
+    })
+}

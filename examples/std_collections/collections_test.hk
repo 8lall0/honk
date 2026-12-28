@@ -35,6 +35,8 @@ func TestEdit(t mut testing.T) {
     same(mut t, "Replace as append", xs, "q c r s")
     slices.DeleteFunc(mut xs, func(s string) bool { return s == "c" || s == "s" })
     same(mut t, "DeleteFunc", xs, "q r")
+    slices.Rotate(mut xs, 1)
+    same(mut t, "Rotate", xs, "r q")
     let mut ys = words("a a b b b c a")
     slices.Compact(mut ys)
     same(mut t, "Compact", ys, "a b c a")
@@ -43,6 +45,35 @@ func TestEdit(t mut testing.T) {
     slices.Delete(mut ys, 0, 1)
     slices.Compact(mut ys)
     same(mut t, "empty", ys, "")
+}
+
+// TestMoves compares Insert, Delete, Replace and Rotate with lists built one
+// element at a time: short and long moved parts, elements that own memory.
+func TestMoves(t mut testing.T) {
+    let n = 30
+    for i in 0..n + 1 {
+        for j in i..n + 1 {
+            let mut want []string
+            let mut xs []string
+            for k in 0..n {
+                append(mut xs, str(k))
+                if k < i || k >= j {
+                    append(mut want, str(k))
+                }
+            }
+            let mut ys = clone(xs)
+            slices.Delete(mut xs, i, j)
+            same(mut t, "Delete", xs, strings.Join(want, " "))
+            slices.Insert(mut xs, i, "new")
+            slices.Insert(mut want, i, "new")
+            slices.Replace(mut ys, i, j, words("new"))
+            same(mut t, "Replace", ys, strings.Join(xs, " "))
+            slices.Rotate(mut ys, i)
+            same(mut t, "Rotate", ys, strings.Join(slices.Concat(xs[i:], xs[:i]), " "))
+            slices.Rotate(mut ys, len(ys) - i)
+            same(mut t, "Rotate back", ys, strings.Join(xs, " "))
+        }
+    }
 }
 
 func TestMake(t mut testing.T) {

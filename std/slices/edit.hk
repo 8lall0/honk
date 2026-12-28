@@ -6,38 +6,33 @@ module slices
 func Insert[T any](xs mut []T, i i64, v own T) {
     checkRange("Insert", i, len(xs), len(xs))
     append(mut xs, v)
-    for let mut k = len(xs) - 1; k > i; k-- {
-        swap(mut xs, k, k - 1)
-    }
+    rotate(mut xs, i, len(xs) - 1, len(xs))
 }
 
 // Replace puts the elements of vs in the place of xs[i:j], which are
 // dropped; the two can differ in number: with i == j it inserts vs.
 func Replace[T any](xs mut []T, i i64, j i64, vs own []T) {
     checkRange("Replace", i, j, len(xs))
-    let mut rest []T
-    for k in j..len(xs) {
-        append(mut rest, take(mut xs[k]))
-    }
-    truncate(mut xs, i)
+    Delete(mut xs, i, j)
+    let n = len(xs)
     for k in 0..len(vs) {
         append(mut xs, take(mut vs[k]))
     }
-    for k in 0..len(rest) {
-        append(mut xs, take(mut rest[k]))
-    }
+    rotate(mut xs, i, n, len(xs))
 }
 
 // Delete drops xs[i:j], moving what follows down.
 func Delete[T any](xs mut []T, i i64, j i64) {
     checkRange("Delete", i, j, len(xs))
-    if i == j {
-        return
-    }
-    for k in j..len(xs) {
-        swap(mut xs, i + k - j, k)
-    }
+    rotate(mut xs, i, j, len(xs))
     truncate(mut xs, len(xs) - (j - i))
+}
+
+// Rotate turns xs so that xs[m] comes first: the first m elements go, in
+// their order, after the others. It panics if m is outside 0 to len(xs).
+func Rotate[T any](xs mut []T, m i64) {
+    checkRange("Rotate", m, m, len(xs))
+    rotate(mut xs, 0, m, len(xs))
 }
 
 // DeleteFunc drops the elements for which f is true; the others keep their
