@@ -51,12 +51,44 @@ func (g Gen) osSysIR() string {
             fstat = "@\"fstat$INODE64\""
         }
         s = strings.ReplaceAll(s, "{{cwd}}", "-2")
+        s += pipeDarwinIR()
         s += strings.ReplaceAll(osFstatDarwinIR(), "{{fstat}}", fstat)
     } else {
         s = strings.ReplaceAll(s, "{{cwd}}", "-100")
+        if g.arch == "wasm64" {
+            s += "\ndefine private i32 @honk_sys_pipe(ptr %fds) {\n  %e = call ptr @__errno_location()\n  store i32 38, ptr %e\n  ret i32 -1\n}\n"
+        } else {
+            s += "\ndeclare i32 @pipe2(ptr, i32)\ndefine private i32 @honk_sys_pipe(ptr %fds) {\n  %r = call i32 @pipe2(ptr %fds, i32 524288)\n  ret i32 %r\n}\n"
+        }
         s += osFstatLinuxIR()
     }
     return s
+}
+
+// pipeDarwinIR: there is no pipe2 there. shortcut: a command another thread
+// starts between pipe and fcntl inherits the pipe; take honk_spawn_mu here
+// if it is ever seen.
+func pipeDarwinIR() string {
+    return `
+declare i32 @pipe(ptr)
+declare i32 @fcntl(i32, i32, ...)
+
+define private i32 @honk_sys_pipe(ptr %fds) {
+entry:
+  %r = call i32 @pipe(ptr %fds)
+  %bad = icmp ne i32 %r, 0
+  br i1 %bad, label %out, label %yes
+yes:
+  %a = load i32, ptr %fds
+  %bp = getelementptr i32, ptr %fds, i64 1
+  %b = load i32, ptr %bp
+  %x = call i32 (i32, i32, ...) @fcntl(i32 %a, i32 2, i32 1)
+  %y = call i32 (i32, i32, ...) @fcntl(i32 %b, i32 2, i32 1)
+  br label %out
+out:
+  ret i32 %r
+}
+`
 }
 
 func osSysPosixIR() string {
@@ -150,8 +182,16 @@ done:
 
 define private i64 @honk_sys_fd(i64 %op, i64 %fd, i64 %x) {
 entry:
+  %fds = alloca [2 x i32], align 8
   %f = trunc i64 %fd to i32
-  switch i64 %op, label %sync [ i64 0, label %trunc  i64 2, label %chmod ]
+  switch i64 %op, label %sync [ i64 0, label %trunc  i64 2, label %chmod  i64 3, label %pipe ]
+pipe:
+  %pr = call i32 @honk_sys_pipe(ptr %fds)
+  %pbad = icmp ne i32 %pr, 0
+  br i1 %pbad, label %done, label %piped
+piped:
+  %both = load i64, ptr %fds, align 8 ; the reading end below, the writing one above
+  ret i64 %both
 trunc:
   %r0 = call i32 @ftruncate(i32 %f, i64 %x)
   br label %done
@@ -163,7 +203,7 @@ chmod:
   %r2 = call i32 @fchmod(i32 %f, i32 %m)
   br label %done
 done:
-  %r = phi i32 [ %r0, %trunc ], [ %r1, %sync ], [ %r2, %chmod ]
+  %r = phi i32 [ %r0, %trunc ], [ %r1, %sync ], [ %r2, %chmod ], [ %pr, %pipe ]
   %r64 = sext i32 %r to i64
   %v = call i64 @honk_sys_result(i64 %r64)
   ret i64 %v
@@ -305,6 +345,7 @@ declare i8 @CreateSymbolicLinkW(ptr, ptr, i32)
 declare i32 @SetFileTime(ptr, ptr, ptr, ptr)
 declare i32 @_chsize_s(i32, i64)
 declare i32 @_commit(i32)
+declare i32 @_pipe(ptr, i32, i32)
 declare i32 @DeviceIoControl(ptr, i32, ptr, i32, ptr, i32, ptr, ptr)
 
 ; GetLastError as -errno, with the codes honk_win_errno does not tell apart
@@ -394,8 +435,16 @@ done:
 
 define private i64 @honk_sys_fd(i64 %op, i64 %fd, i64 %x) {
 entry:
+  %fds = alloca [2 x i32], align 8
   %f = trunc i64 %fd to i32
-  switch i64 %op, label %nosys [ i64 0, label %trunc  i64 1, label %sync ]
+  switch i64 %op, label %nosys [ i64 0, label %trunc  i64 1, label %sync  i64 3, label %pipe ]
+pipe:
+  %pr = call i32 @_pipe(ptr %fds, i32 65536, i32 32896)
+  %pbad = icmp ne i32 %pr, 0
+  br i1 %pbad, label %fail, label %piped
+piped:
+  %both = load i64, ptr %fds, align 8
+  ret i64 %both
 nosys:
   ret i64 -40
 trunc:

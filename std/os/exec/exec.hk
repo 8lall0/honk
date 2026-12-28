@@ -8,6 +8,13 @@
 //     let mut v = exec.Command("go", "version")
 //     let out, ?err = v.Output()
 //
+//     // a program's lines as it writes them, until ctx is done
+//     let mut t = exec.CommandContext(ctx, "tail", "-f", "log")
+//     let mut lines, ?err = t.StdoutPipe()
+//     let ?err2 = t.Start()
+//     ... read lines ...
+//     let ?err3 = t.Wait()
+//
 // A stream that is an os.File is passed to the command as it is, so its
 // output appears as it is written. Any other Writer receives the command's
 // output when it has exited (Go copies it while the command runs), and any
@@ -15,6 +22,7 @@
 // is the null device. An empty Env inherits this process's environment.
 module exec
 
+import "context"
 import "io"
 import "os"
 import "path"
@@ -39,6 +47,9 @@ struct Cmd {
     done   bool
     wait   chan result // the running command's, after Start
     waited bool
+    piped  [3]bool // which of its streams are pipes of StdinPipe and the like
+    ctx    context.Context
+    hasCtx bool
     // Process is the running command, after Start (Pid, Kill, Signal).
     Process Process
 }
@@ -149,6 +160,58 @@ func Command(name string, args ...string) Cmd {
     return c
 }
 
+// CommandContext is Command whose command is killed when ctx is done; Run,
+// Wait and the others then give ctx's error.
+func CommandContext(ctx context.Context, name string, args ...string) Cmd {
+    let mut c = Command(name, args...)
+    c.ctx = ctx
+    c.hasCtx = true
+    return c
+}
+
+// StdinPipe, before Start, is a file whose writes the command reads; Close
+// it to end the command's input.
+func (c mut Cmd) StdinPipe() (os.File, error) {
+    if c.Stdin is io.Reader(_) {
+        return os.File{}, error("exec: Stdin already set")
+    }
+    let r, w, ?err = c.pipe()
+    c.Stdin = r
+    c.piped[0] = true
+    return w, error.No
+}
+
+// StdoutPipe, before Start, is a file to read what the command writes while
+// it runs. Read it to the end, then call Wait: a pipe nobody reads fills up
+// and the command waits.
+func (c mut Cmd) StdoutPipe() (os.File, error) {
+    if c.Stdout is io.Writer(_) {
+        return os.File{}, error("exec: Stdout already set")
+    }
+    let r, w, ?err = c.pipe()
+    c.Stdout = w
+    c.piped[1] = true
+    return r, error.No
+}
+
+// StderrPipe is StdoutPipe for the command's error output.
+func (c mut Cmd) StderrPipe() (os.File, error) {
+    if c.Stderr is io.Writer(_) {
+        return os.File{}, error("exec: Stderr already set")
+    }
+    let r, w, ?err = c.pipe()
+    c.Stderr = w
+    c.piped[2] = true
+    return r, error.No
+}
+
+func (c Cmd) pipe() (os.File, os.File, error) {
+    if c.done {
+        return os.File{}, os.File{}, error("exec: a pipe after the command started")
+    }
+    return os.Pipe()
+}
+
 // Run starts the command and waits for it. A command that exits with a
 // non-zero status gives the error "exit status N".
 func (c mut Cmd) Run() error {
@@ -199,14 +262,55 @@ func (c Cmd) String() string {
 // Wait waits for it to exit. Output for a Writer that is not an os.File
 // arrives at Wait (a thread of this process collects it meanwhile).
 func (c mut Cmd) Start() error {
-    let j, ?err = c.prepare(0)
-    let h, pid, p0, p1, p2, ?serr = spawn(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds)
+    return c.start(0)
+}
+
+func (c mut Cmd) start(capture i64) error {
+    let j, ?err = c.prepare(capture)
+    if c.hasCtx && c.ctx.Err() != error.No {
+        c.closePipes()
+        return c.ctx.Err()
+    }
+    let h, pid, p0, p1, p2, serr = spawn(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds)
+    c.closePipes()
+    if serr != error.No {
+        return serr
+    }
     let state = sync.NewMutex(procState{ h: h })
     c.Process = Process{ Pid: pid, started: true, state: state }
     let done = make(chan result, 1)
-    thread.Spawn(waitJob(h, p0, p1, p2, j.input, state, done))
+    let over = make(chan bool)
+    if c.hasCtx {
+        thread.Spawn(killWhenDone(c.ctx, c.Process, over))
+    }
+    thread.Spawn(waitJob(h, p0, p1, p2, j.input, state, done, over))
     c.wait = done
     return error.No
+}
+
+// closePipes closes this process's copies of the ends the command has, or
+// their readers would never see the end.
+func (c mut Cmd) closePipes() {
+    if c.piped[0] {
+        c.Stdin = os.File{}
+    }
+    if c.piped[1] {
+        c.Stdout = os.File{}
+    }
+    if c.piped[2] {
+        c.Stderr = os.File{}
+    }
+}
+
+// killWhenDone kills p when ctx is done, unless it is over before.
+func killWhenDone(ctx context.Context, p Process, over chan bool) {
+    select {
+        let _, _ = recv(ctx.Done()) {
+            let _ = p.Kill()
+        }
+        let _, _ = recv(over) {
+        }
+    }
 }
 
 // Wait waits for a command started by Start and returns its error, as
@@ -219,21 +323,32 @@ func (c mut Cmd) Wait() error {
         return error("exec: not started")
     }
     c.waited = true
-    let r, ok = recv(c.wait)
-    if !ok {
-        return error("exec: not started")
-    }
-    let _, err = c.finish(r, 0)
+    let _, err = c.collect(0)
     return err
 }
 
+// collect waits for what waitJob sends; a command that did not end well
+// because its context was done gives the context's error.
+func (c mut Cmd) collect(capture i64) ([]u8, error) {
+    let r, ok = recv(c.wait)
+    if !ok {
+        return make([]u8, 0), error("exec: not started")
+    }
+    let out, err = c.finish(r, capture)
+    if err != error.No && c.hasCtx && c.ctx.Err() != error.No {
+        return out, c.ctx.Err()
+    }
+    return out, err
+}
+
 // waitJob waits for a started command; it is reaped while Kill cannot run.
-func waitJob(h i64, p0 i64, p1 i64, p2 i64, input own []u8, state own sync.Mutex[procState], done chan result) {
+func waitJob(h i64, p0 i64, p1 i64, p2 i64, input own []u8, state own sync.Mutex[procState], done chan result, over chan bool) {
     let out, errOut = wait(h, p0, p1, p2, input)
     state.Lock(func(st mut procState) {
         st.done = true
         st.status = reap(st.h)
     })
+    close(over)
     let mut status = 0
     state.Lock(func(st mut procState) {
         status = st.status
@@ -244,9 +359,15 @@ func waitJob(h i64, p0 i64, p1 i64, p2 i64, input own []u8, state own sync.Mutex
 // execute runs the command; capture 1 captures stdout, 2 stdout and
 // stderr together.
 func (c mut Cmd) execute(capture i64) ([]u8, error) {
+    if c.hasCtx {
+        let ?serr = c.start(capture)
+        c.waited = true
+        return c.collect(capture)
+    }
     let j, ?err = c.prepare(capture)
     let h, _, p0, p1, p2, serr = spawn(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds)
     c.waited = true
+    c.closePipes()
     if serr != error.No {
         return c.finish(result{ err: serr }, capture)
     }

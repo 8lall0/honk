@@ -1,0 +1,74 @@
+// Commands talked to while they run, and stopped by a context.
+module main
+
+import "bufio"
+import "context"
+import "errors"
+import "fmt"
+import "io"
+import "os"
+import "os/exec"
+import "strings"
+import "time"
+
+func talk() error {
+    // one question, one answer, twice: nothing waits for the end
+    let mut c = exec.Command("sh", "-c", "while read x; do echo \"got $x\"; done; echo bye >&2")
+    let mut ask, ?err = c.StdinPipe()
+    let answers, ?err2 = c.StdoutPipe()
+    let mut problems, ?err3 = c.StderrPipe()
+    let ?err4 = c.Start()
+    let mut lines = bufio.NewReader(answers)
+    for q in []string{"one", "two"} {
+        let _, ?werr = ask.WriteString(q + "\n")
+        let a, ?rerr = lines.ReadString('\n')
+        fmt.Print(a)
+    }
+    let ?cerr = ask.Close()
+    let rest, rerr = lines.ReadString('\n')
+    fmt.Printf("%q %v\n", rest, errors.Is(rerr, io.EOF))
+    let last, ?perr = io.ReadAll(mut problems)
+    fmt.Printf("%q\n", last)
+    return c.Wait()
+}
+
+func stopped() {
+    let ctx, cancel = context.WithTimeout(context.Background(), 50 * time.Millisecond)
+    let start = time.Now()
+    let mut c = exec.CommandContext(ctx, "sleep", "20")
+    fmt.Println(c.Run(), c.ExitCode(), time.Since(start) < 10 * time.Second)
+    cancel()
+
+    let mut late = exec.CommandContext(ctx, "echo", "never")
+    let out, err = late.Output()
+    fmt.Println(len(out), err)
+
+    // one that ends by itself, and one that fails by itself
+    let live, end = context.WithCancel(context.Background())
+    let mut fine = exec.CommandContext(live, "echo", "fine")
+    let said, ferr = fine.Output()
+    fmt.Printf("%q %v\n", said, ferr)
+    let mut bad = exec.CommandContext(live, "sh", "-c", "exit 3")
+    fmt.Println(bad.Run(), bad.ExitCode())
+    end()
+}
+
+func main() {
+    fmt.Println(talk())
+    stopped()
+
+    // a pipe within the program, and the files a command does not get
+    let mut r, w, _ = os.Pipe()
+    let mut c = exec.Command("sh", "-c", "echo through the pipe")
+    c.Stdout = w
+    fmt.Println(c.Run())
+    c.Stdout = os.File{}
+    let text, _ = io.ReadAll(mut r)
+    fmt.Printf("%q\n", text)
+    let _f, ferr = os.Open("/etc/hosts")
+    let _g, gerr = os.OpenFile("/etc/hosts", os.O_RDONLY, 0)
+    let mut ls = exec.Command("ls", "-l", "/dev/fd/")
+    let open, _ = ls.CombinedOutput()
+    let names, _ = string(open)
+    fmt.Println(ferr, gerr, strings.Contains(names, "hosts"))
+}

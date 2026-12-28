@@ -1329,10 +1329,10 @@ func (g Gen) osRuntime() string {
     let mut getcwd = "getcwd"
     let mut rmdir = "rmdir"
     let mut errno = "__errno_location"
-    let mut rdonly = "0"
-    let mut create = "577"    // Linux: O_WRONLY 1, O_CREAT 0x40, O_TRUNC 0x200
-    let mut appendFl = "1089" // O_APPEND 0x400
-    let mut perm = "420"      // 0o644
+    let mut rdonly = "524288"   // Linux: O_CLOEXEC, so that commands started do not have it
+    let mut create = "524865"   // and O_WRONLY 1, O_CREAT 0x40, O_TRUNC 0x200
+    let mut appendFl = "525377" // O_APPEND 0x400
+    let mut perm = "420"        // 0o644
     match g.goos {
         "windows" {
             open = "_wopen"
@@ -1342,15 +1342,16 @@ func (g Gen) osRuntime() string {
             getcwd = "_getcwd"
             rmdir = "_rmdir"
             errno = "_errno"
-            rdonly = "32768"
-            create = "33537"
-            appendFl = "33033"
+            rdonly = "32896" // (with _O_NOINHERIT 128, as O_CLOEXEC)
+            create = "33665"
+            appendFl = "33161"
             perm = "384"
         }
         "darwin" {
             errno = "__error"
-            create = "1537"
-            appendFl = "521"
+            rdonly = "16777216" // O_CLOEXEC
+            create = "16778753"
+            appendFl = "16777737"
         }
     }
     let windows = g.goos == "windows"

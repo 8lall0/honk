@@ -58,15 +58,16 @@ let (
 func OpenFile(name string, flag i64, perm FileMode) (File, error) {
     // the systems' own numbers for APPEND, CREATE, EXCL, SYNC, TRUNC
     let mut bits = [5]i64{1024, 64, 128, 1052672, 512}
-    let mut sys = flag & 3
+    let mut sys = flag & 3 | 524288 // close when a command is started
     let mut mode = i64(perm.Perm())
     match GOOS() {
         "darwin" {
             bits = [5]i64{8, 512, 2048, 128, 1024}
+            sys = flag & 3 | 16777216
         }
         "windows" {
             bits = [5]i64{8, 256, 1024, 0, 512}
-            sys |= 32768 // bytes as they are
+            sys = flag & 3 | 32768 | 128 // bytes as they are, not for commands
             mode = 256 | mode & 128
         }
         else {
@@ -80,6 +81,20 @@ func OpenFile(name string, flag i64, perm FileMode) (File, error) {
     let fd = sys_path(0, name, "", sys, mode)
     let ?err = sysErr("open", name, fd)
     return File{ fd: fd, name: name, open: true, appends: flag & O_APPEND != 0 }, error.No
+}
+
+// Pipe is a pipe of the system's: what is written to the second file is read
+// from the first. The two can be a command's Stdin and Stdout; between
+// goroutines io.Pipe is lighter. Reading ends (io.EOF) when every copy of
+// the writing end is closed.
+func Pipe() (File, File, error) {
+    let r = sys_fd(3, 0, 0)
+    if r < 0 {
+        return File{}, File{}, sysErr("pipe", "", r)
+    }
+    let a = File{ fd: r & 0xffffffff, name: "|0", open: true }
+    let b = File{ fd: r >> 32, name: "|1", open: true }
+    return a, b, error.No
 }
 
 // tempName is pattern with a random number in the place of its last *, or
