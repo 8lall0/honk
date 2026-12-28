@@ -66,7 +66,7 @@ set aside by the user (2026-11-26); the open choice is compile-time checked temp
 
 ## regexp
 
-no CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex; replaceall ~1.2x Rust's time (no Teddy or multi-literal prefilters; the inner literal strategy only when P cannot read L's bytes); AVX2 only through asm on amd64 (Honk cannot compile one function for another CPU level).
+no CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex; no Teddy or multi-literal prefilters; the inner literal strategy only when P cannot read L's bytes; AVX2 only through asm on amd64 (Honk cannot compile one function for another CPU level).
 
 ## simd
 

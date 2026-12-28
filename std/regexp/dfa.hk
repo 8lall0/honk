@@ -105,6 +105,7 @@ struct dfa {
     // with one load and leaves its loop on one compare (off < wsp)
     wt     []i64
     wsp    i64
+    wm     i64    // from here to wsp: the states that match and are not idle
     wmatch []bool // by new id < wsp
     widle  []bool
     wstart []i64 // offsets of the start states, by startSlot
@@ -531,7 +532,13 @@ func (d mut dfa) renumber() {
     let ns = len(d.sets)
     let mut order = []i64{0}
     for id in 1..ns {
-        if d.flags[id] & dMatch != 0 || d.idle[id] {
+        if d.idle[id] {
+            append(mut order, id)
+        }
+    }
+    let nidle = len(order)
+    for id in 1..ns {
+        if d.flags[id] & dMatch != 0 && !d.idle[id] {
             append(mut order, id)
         }
     }
@@ -553,6 +560,7 @@ func (d mut dfa) renumber() {
         }
     }
     d.wsp = nsp * st
+    d.wm = nidle * st
     d.wmatch = make([]bool, nsp)
     d.widle = make([]bool, nsp)
     for i in 1..nsp {
@@ -567,6 +575,11 @@ func (d mut dfa) renumber() {
     }
 }
 
+// ends reports whether the state at offset off matches.
+func (d dfa) ends(off i64) bool {
+    return off < d.wsp && (off >= d.wm || d.wmatch[off / d.stride])
+}
+
 // fwdWhole is fwd on a whole DFA (eager's): nothing to make, read-only.
 func (d dfa) fwdWhole(bc byteClasses, s string, pos i64, anchored bool, earliest bool) i64 {
     let mut prev = -1
@@ -575,6 +588,7 @@ func (d dfa) fwdWhole(bc byteClasses, s string, pos i64, anchored bool, earliest
     }
     let stride = d.stride
     let sp = d.wsp
+    let wm = d.wm
     let mut off = d.wstart[startSlot(prev, anchored)]
     let mut last = -1
     let n = len(s)
@@ -587,11 +601,17 @@ func (d dfa) fwdWhole(bc byteClasses, s string, pos i64, anchored bool, earliest
                 off = wt[off + of[s[at]]]
                 at++
                 if off < sp {
-                    break
+                    if off < wm {
+                        break
+                    }
+                    last = at - 1
+                    if earliest {
+                        return last
+                    }
                 }
             }
         }
-        if off >= sp {
+        if off >= wm {
             break
         }
         // a special state, after s[at - 1]
@@ -611,7 +631,7 @@ func (d dfa) fwdWhole(bc byteClasses, s string, pos i64, anchored bool, earliest
         }
     }
     let e = d.wt[off + bc.n]
-    if e < sp && d.wmatch[e / stride] {
+    if d.ends(e) {
         last = n
     }
     return last
@@ -625,6 +645,7 @@ func (d dfa) revWhole(bc byteClasses, s string, lo i64, end i64) i64 {
     }
     let stride = d.stride
     let sp = d.wsp
+    let wm = d.wm
     let mut off = d.wstart[startSlot(prev, true)]
     let mut last = -1
     let mut at = end
@@ -636,11 +657,14 @@ func (d dfa) revWhole(bc byteClasses, s string, lo i64, end i64) i64 {
                 off = wt[off + of[s[at - 1]]]
                 at--
                 if off < sp {
-                    break
+                    if off < wm {
+                        break
+                    }
+                    last = at + 1
                 }
             }
         }
-        if off >= sp {
+        if off >= wm {
             break
         }
         if off == 0 {
@@ -655,7 +679,7 @@ func (d dfa) revWhole(bc byteClasses, s string, lo i64, end i64) i64 {
         cls = bc.of[s[lo - 1]]
     }
     let e = d.wt[off + cls]
-    if e < sp && d.wmatch[e / stride] {
+    if d.ends(e) {
         last = lo
     }
     return last

@@ -49,7 +49,8 @@ func checkEngines(t mut testing.T, pat string, s string) {
                 if pos < len(s) && s[pos] & 0xC0 == 0x80 {
                     continue
                 }
-                let got = re.find(s, pos, ncap, mut sr)
+                let mut got []i64
+                re.find(s, pos, ncap, mut sr, mut got)
                 let want = re.exec(b, pos, ncap)
                 if !same(got, want) {
                     t.Errorf("%q longest=%v ncap=%d on %q from %d: byte engines %v, Pike VM %v", pat, longest, ncap, s, pos, got, want)
@@ -57,7 +58,8 @@ func checkEngines(t mut testing.T, pat string, s string) {
                 }
                 if !longest {
                     // the DFAs too (find leaves short texts to the backtracker)
-                    let d, done = re.findDFA(s, pos, ncap, mut sr)
+                    let mut d []i64
+                    let done = re.findDFA(s, pos, ncap, mut sr, mut d)
                     if done && !same(d, want) {
                         t.Errorf("%q ncap=%d on %q from %d: DFA %v, Pike VM %v", pat, ncap, s, pos, d, want)
                         return

@@ -2002,6 +2002,14 @@ std/regexp searches with a port of Rust's regex-automata (decision
 - **exec.hk**: the old rune-level Pike VM, for `[]u8` that is not valid
   UTF-8, and the fuzzer's reference.
 
+Faster since 2026-12-28 (us, before, now, Rust): replacing 3100, 1950,
+2430; finding all 3150, 2150, 2890; with (?i) 2550, 1770, 2360; Unicode
+4650, 3350, 5310; groups 6950, 6450, 7200. A whole DFA numbers its states
+dead, idle, match, others (`renumber`), so its loops note a match with two
+comparisons and go on; they left the loop and divided, for each byte of
+`[a-z0-9]+`. `find` fills the caller's list, the same one for each match
+of a replace, whose text is appended in place.
+
 Tests: examples/regexp_re2 (Go's re2-search.txt, 1888 cases),
 scripts/regexp-exhaustive.sh (Go's 5.7M exhaustive cases), FuzzEngines
 and TestStrategies (std/regexp/engines_test.hk). Forcing every search on
