@@ -88,6 +88,12 @@ sent (Timeout and the Context's deadline end those too). A handler is not
 told that its client went away until it writes. EmbedServer copies the file
 for each request.
 
+## net
+
+IPv6 addresses have no zone (`fe80::1%eth0`), so what only has meaning on one
+link cannot be dialed or sent to. In a WebAssembly program there are no
+interfaces and no multicast groups (an error).
+
 ## Windows and macOS
 
 The suite runs on real machines (GitHub, started by hand): a few cases are left out there, each saying why in its directory (unix and linux files). A panic on macOS shows its message and place, not the calls under it (the debug information is outside the executable). os/signal on Windows (console control events) and Windows stat of devices, pipes and symlinks have no test of their own.

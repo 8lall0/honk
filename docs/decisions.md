@@ -3965,3 +3965,17 @@ own. Templates wait for a design of Honk's.
   ctx, revocation lists.
 - **text/tabwriter**: as Go's, on whole texts at Flush. Refused: \v and \f
   as separators, FilterHTML and StripEscape.
+- **net/mail, net/smtp**: a message is a struct (To, Subject, Text, HTML,
+  Files) that Bytes writes and Parse reads, which Go leaves to others;
+  Send takes all of To, Cc and Bcc. TLS or an error (Plain allows less), a
+  password never without it but to this computer, nothing in a field can add
+  a header. mime.EncodeHeader and DecodeHeader are Go's word encoder and
+  decoder. Refused: a client of single commands, CRAM-MD5, other charsets
+  than UTF-8 and ISO-8859-1.
+- **DNS**: LookupMX, TXT, NS, SRV, CNAME, Addr, of the system's servers or a
+  net.Resolver's; net.ErrNotFound. Names without the last dot (Go keeps it).
+  Refused: search domains, a cache, DNSSEC, other names than ASCII.
+- **net.Interfaces**: addresses are in the Interface (Go asks again for
+  each). Refused: the MTU, InterfaceAddrs and ByName (a loop).
+- **net.ListenMulticastUDP** takes an interface's number. Zones of IPv6
+  addresses (fe80::1%eth0) are not there yet: docs/limits.md.

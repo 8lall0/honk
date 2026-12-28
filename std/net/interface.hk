@@ -1,0 +1,266 @@
+// The computer's network interfaces, and groups (multicast).
+module net
+
+import "os"
+
+// Interface is a network interface. Addrs has its addresses, each with how
+// many of its first bits are its network's.
+struct Interface {
+    Index        i64
+    Name         string
+    MAC          string // "00:00:5e:00:53:01", or empty
+    Up           bool
+    Loopback     bool
+    PointToPoint bool
+    Multicast    bool
+    Addrs        []IPNet
+}
+
+// Interfaces lists the computer's network interfaces. A program for the web
+// has none to ask about: an error.
+func Interfaces() ([]Interface, error) {
+    if os.GOOS() == "windows" {
+        let list, _, err = adapters()
+        return list, err
+    }
+    let mut out []Interface
+    let mut buf = make([]u8, 128 * 64)
+    let mut n = 0
+    for {
+        let count, code = interfaces(mut buf)
+        if code != 0 {
+            return out, sysError("getifaddrs", code)
+        }
+        n = count
+        if n * 128 <= len(buf) {
+            break
+        }
+        buf = make([]u8, 128 * (n + 16))
+    }
+    let mac = os.GOOS() == "darwin"
+    for i in 0..n {
+        let r = clone(buf[i * 128:i * 128 + 128])
+        let mut end = 4
+        for r[end] != 0 {
+            end++
+        }
+        let name, nerr = string(clone(r[4:end]))
+        if nerr != error.No {
+            continue
+        }
+        let mut k = 0
+        for k < len(out) && out[k].Name != name {
+            k++
+        }
+        if k == len(out) {
+            let flags = le32(r, 0)
+            let mut multicast = u32(0x1000)
+            if mac {
+                multicast = 0x8000
+            }
+            append(mut out, Interface{ Name: name, Up: flags & 1 != 0, Loopback: flags & 8 != 0, PointToPoint: flags & 16 != 0, Multicast: flags & multicast != 0 })
+        }
+        // the address: a family (macOS: after a length), then what it needs
+        let mut family = i64(r[64])
+        if mac {
+            family = i64(r[65])
+        }
+        if family == 2 {
+            append(mut out[k].Addrs, IPNet{ IP: ipOf(r[68:84], 4), Bits: ones(r[100:104]) })
+        } else if family == 10 && !mac || family == 30 && mac {
+            append(mut out[k].Addrs, IPNet{ IP: ipOf(r[72:88], 16), Bits: ones(r[104:120]) })
+        } else if family == 17 && !mac {
+            out[k].Index = i64(le32(r, 68))
+            out[k].MAC = macText(r[76:84], i64(r[75]))
+        } else if family == 18 && mac {
+            out[k].Index = i64(r[66]) | i64(r[67]) << 8
+            let at = 72 + i64(r[69])
+            if at + 6 <= 96 {
+                out[k].MAC = macText(r[at:at + 6], i64(r[70]))
+            }
+        }
+    }
+    return out, error.No
+}
+
+// le32 is 4 bytes as every system Honk runs on has a number.
+func le32(b []u8, at i64) u32 {
+    return u32(b[at]) | u32(b[at + 1]) << 8 | u32(b[at + 2]) << 16 | u32(b[at + 3]) << 24
+}
+
+func le64(b []u8, at i64) i64 {
+    return i64(le32(b, at)) | i64(le32(b, at + 4) & 0x7fffffff) << 32
+}
+
+func ones(mask []u8) i64 {
+    let mut n = 0
+    for n < len(mask) * 8 && mask[n / 8] & (u8(128) >> (n & 7)) != 0 {
+        n++
+    }
+    return n
+}
+
+func digitOf(n u8) rune {
+    if n < 10 {
+        return rune('0' + n)
+    }
+    return rune('a' + n - 10)
+}
+
+func macText(b []u8, n i64) string {
+    let mut out = ""
+    let mut all = u8(0)
+    if n != 6 {
+        return ""
+    }
+    for i in 0..6 {
+        if i > 0 {
+            out += ":"
+        }
+        append_rune(mut out, digitOf(b[i] >> 4))
+        append_rune(mut out, digitOf(b[i] & 15))
+        all |= b[i]
+    }
+    if all == 0 { // the loopback's
+        return ""
+    }
+    return out
+}
+
+// adapters reads Windows's list (IP_ADAPTER_ADDRESSES): the interfaces, and
+// the DNS servers of those that are up. What the list points to is in it.
+func adapters() ([]Interface, []string, error) {
+    let mut out []Interface
+    let mut servers []string
+    let mut buf = make([]u8, 32768)
+    let mut base = 0
+    for {
+        let at, code = interfaces(mut buf)
+        if code == 232 { // ERROR_NO_DATA
+            return out, servers, error.No
+        }
+        if code == 111 && len(buf) < 1 << 26 {
+            buf = make([]u8, len(buf) * 2)
+            continue
+        }
+        if code != 0 {
+            return out, servers, sysError("getadaptersaddresses", code)
+        }
+        base = at
+        break
+    }
+    let mut at = 0
+    for at >= 0 && at + 112 <= len(buf) {
+        let kind = le32(buf, at + 100)
+        let mut i = Interface{ Index: i64(le32(buf, at + 4)), Name: wide(buf, le64(buf, at + 72) - base), Up: le32(buf, at + 104) == 1, Loopback: kind == 24, PointToPoint: kind == 23, Multicast: le32(buf, at + 92) & 16 == 0 }
+        if i.Index == 0 { // IPv6 only
+            i.Index = i64(le32(buf, at + 108))
+        }
+        i.MAC = macText(buf[at + 80:at + 88], i64(le32(buf, at + 88)))
+        let mut u = le64(buf, at + 24) - base
+        for u >= 0 && u + 57 <= len(buf) {
+            let ip = sockIP(buf, le64(buf, u + 16) - base)
+            if len(ip) > 0 {
+                append(mut i.Addrs, IPNet{ IP: ip, Bits: i64(buf[u + 56]) })
+            }
+            u = le64(buf, u + 8) - base
+        }
+        let mut d = le64(buf, at + 48) - base
+        for i.Up && d >= 0 && d + 32 <= len(buf) {
+            let ip = sockIP(buf, le64(buf, d + 16) - base)
+            // (fec0:: are what Windows says when it has none)
+            if len(ip) > 0 && !(ip[0] == 0xfe && ip[1] & 0xc0 == 0xc0) {
+                append(mut servers, ip.String())
+            }
+            d = le64(buf, d + 8) - base
+        }
+        append(mut out, i)
+        at = le64(buf, at + 8) - base
+    }
+    return out, servers, error.No
+}
+
+func sockIP(b []u8, at i64) IP {
+    if at >= 0 && at + 16 <= len(b) && b[at] == 2 {
+        return ipOf(b[at + 4:at + 8], 4)
+    }
+    if at >= 0 && at + 28 <= len(b) && b[at] == 23 {
+        return ipOf(b[at + 8:at + 24], 16)
+    }
+    return IP{}
+}
+
+// wide is a UTF-16 text that ends with a 0.
+func wide(b []u8, start i64) string {
+    let mut out = ""
+    let mut at = start
+    for at >= 0 && at + 2 <= len(b) {
+        let mut c = u32(b[at]) | u32(b[at + 1]) << 8
+        if c == 0 {
+            break
+        }
+        at += 2
+        if c >= 0xd800 && c < 0xdc00 && at + 2 <= len(b) {
+            c = 0x10000 + (c - 0xd800) << 10 + (u32(b[at]) | u32(b[at + 1]) << 8) & 0x3ff
+            at += 2
+        }
+        append_rune(mut out, rune(c))
+    }
+    return out
+}
+
+// ListenMulticastUDP receives what is sent to a group ("224.0.0.251:5353")
+// on interface index (0: the one the system chooses). Other programs may
+// listen to it at the same time. With IPv6, and on Windows, what is sent to
+// the port in other ways comes too.
+func ListenMulticastUDP(network string, index i64, address string) (UDPConn, error) {
+    if !udpNetwork(network) {
+        return UDPConn{}, error(format("listen %v: unknown network %v", network, network))
+    }
+    let host, port, ?serr = SplitHostPort(address)
+    let pn, ?perr = LookupPort("udp", port)
+    let ip, ok = ParseIP(host)
+    if !ok || !ip.IsMulticast() || !suits("tcp" + network[3:], ip) {
+        return UDPConn{}, opError("listen", network, "", "", addrError(host, "not a multicast address"))
+    }
+    let six = !ip.v4()
+    let mut mode = 4
+    if six {
+        mode = 6
+    }
+    let fd, code = sock_open_udp(mode)
+    if code != 0 {
+        return UDPConn{}, opError("listen", network, "", address, sysError("socket", code))
+    }
+    // the group's address, so that nothing sent to another comes; Windows
+    // only takes the computer's own, or any, and an IPv6 group's would need
+    // its interface
+    let group = ip.sock()
+    let mut at = clone(group)
+    if six || os.GOOS() == "windows" {
+        at = make([]u8, len(group))
+    }
+    let bc = sock_bind(fd, at, pn)
+    if bc != 0 {
+        let _ = sock_close(fd)
+        return UDPConn{}, opError("listen", network, "", address, sysError("bind", bc))
+    }
+    let mut on = index
+    if index > 0 && !six && os.GOOS() == "windows" { // by its address
+        let all, _ = Interfaces()
+        for i in all {
+            for a in i.Addrs {
+                if i.Index == index && a.IP.v4() {
+                    let b = a.IP.sock()
+                    on = i64(b[0]) << 24 | i64(b[1]) << 16 | i64(b[2]) << 8 | i64(b[3])
+                }
+            }
+        }
+    }
+    let jc = sock_join(fd, group, on)
+    if jc != 0 {
+        let _ = sock_close(fd)
+        return UDPConn{}, opError("listen", network, "", address, sysError("setsockopt", jc))
+    }
+    return UDPConn{ fd: fd, open: true, net: network, local: sockAddr(fd, 0), six: six }, error.No
+}

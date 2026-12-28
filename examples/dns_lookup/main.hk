@@ -1,0 +1,251 @@
+// DNS questions to a server in the program: its answers, those that are
+// wrong, damaged or too long for a datagram; the computer's interfaces, and
+// a multicast group.
+module main
+
+import "errors"
+import "fmt"
+import "io"
+import "math/rand"
+import "net"
+import "strings"
+import "thread"
+import "time"
+
+func put16(b mut []u8, n i64) {
+    append(mut b, u8(n >> 8 & 255), u8(n & 255))
+}
+
+func name(b mut []u8, s string) {
+    if s != "" {
+        for l in strings.Split(s, ".") {
+            append(mut b, u8(len(l)))
+            append(mut b, []u8(l)...)
+        }
+    }
+    append(mut b, 0)
+}
+
+// answer adds a record whose owner is where the question's name is.
+func answer(b mut []u8, kind i64, data []u8) {
+    append(mut b, 0xc0, 12)
+    put16(mut b, kind)
+    append(mut b, 0, 1, 0, 0, 0, 60)
+    put16(mut b, len(data))
+    append(mut b, data...)
+}
+
+// reply answers q, whose first label says how.
+func reply(q []u8, tcp bool, r mut rand.Rand) []u8 {
+    let mut end = 12
+    let mut asked = ""
+    for q[end] != 0 {
+        let l, _ = string(clone(q[end + 1:end + 1 + i64(q[end])]))
+        asked += l + "."
+        end += 1 + i64(q[end])
+    }
+    let kind = i64(q[end + 1]) << 8 | i64(q[end + 2])
+    let mut b = clone(q[:end + 5])
+    b[2] = 0x81
+    b[3] = 0x80
+    b[10] = 0
+    b[11] = 0
+    let how, _, _ = strings.Cut(asked, ".")
+    let mut n = 0
+    let mut d []u8
+    match how {
+        "none" {
+            b[3] = 0x83
+        }
+        "fails" {
+            b[3] = 0x82
+        }
+        "mail", "damaged" {
+            for host in []string{"30 c", "10 a", "20 b"} {
+                let pref, h, _ = strings.Cut(host, " ")
+                d = []u8{0, (pref[0] - '0') * 10}
+                append(mut d, 1, h[0], 0xc0, 12)
+                answer(mut b, 15, d)
+                n++
+            }
+        }
+        "alias" {
+            // the alias's target comes first
+            let mut to []u8
+            name(mut to, "real.example")
+            append(mut b, to...)
+            if kind == 1 {
+                append(mut b, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 192, 0, 2, 1)
+            } else {
+                append(mut b, 0, 28, 0, 1, 0, 0, 0, 9, 0, 16, 0x20, 1, 13, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+            }
+            answer(mut b, 5, to)
+            n = 2
+        }
+        "texts" {
+            answer(mut b, 16, []u8{2, 'a', 'b', 1, 'c'})
+            answer(mut b, 16, []u8{1, 0xe8})
+            answer(mut b, 16, []u8{9, 'x'}) // says 9, has 1
+            n = 3
+        }
+        "long" {
+            if tcp {
+                for _ in 0..300 {
+                    answer(mut b, 16, []u8{5, 'a', 'g', 'a', 'i', 'n'})
+                    n++
+                }
+            } else {
+                b[2] |= 2
+            }
+        }
+        "loop" {
+            // a name that points to itself
+            let at = len(b) + 12
+            answer(mut b, 2, []u8{0xc0 | u8(at >> 8), u8(at & 255)})
+            n = 1
+        }
+        "odd" {
+            answer(mut b, 2, []u8{4, 'a', '.', 0, '\\', 0})
+            n = 1
+        }
+        "_sip" {
+            for i in 0..3 {
+                d = []u8{0, u8(2 - i), 0, 0, 0, 80, 1, 'a' + u8(i), 0}
+                answer(mut b, 33, d)
+                n++
+            }
+        }
+        "1" {
+            answer(mut b, 12, []u8{4, 'h', 'o', 's', 't', 0})
+            n = 1
+        }
+        else {}
+    }
+    b[6] = u8(n >> 8)
+    b[7] = u8(n & 255)
+    if how == "damaged" {
+        for _ in 0..1 + r.IntN(4) {
+            b[r.IntN(len(b) - end) + end] = u8(r.IntN(256))
+        }
+        if r.IntN(4) == 0 {
+            truncate(mut b, end + r.IntN(len(b) - end))
+        }
+    }
+    return b
+}
+
+func serveUDP(own_ own net.UDPConn) {
+    let mut c = own_
+    let mut r = rand.New(1, 2)
+    let mut buf = make([]u8, 2000)
+    for {
+        let n, from, err = c.ReadFrom(mut buf)
+        if err != error.No {
+            return
+        }
+        let b = reply(buf[:n], false, mut r)
+        // first, answers to something else
+        let mut wrong = clone(b)
+        wrong[0] ^= 1
+        let _, _ = c.WriteTo(wrong, from)
+        let _, _ = c.WriteTo(b[:5], from)
+        let _, _ = c.WriteTo(b, from)
+    }
+}
+
+func serveTCP(l own net.Listener) {
+    let mut ln = l
+    let mut r = rand.New(1, 2)
+    for {
+        let mut c, err = ln.Accept()
+        if err != error.No {
+            return
+        }
+        let mut head = make([]u8, 2)
+        let _, _ = io.ReadFull(mut c, mut head)
+        let mut q = make([]u8, i64(head[0]) << 8 | i64(head[1]))
+        let _, _ = io.ReadFull(mut c, mut q)
+        let b = reply(q, true, mut r)
+        let mut out []u8
+        put16(mut out, len(b))
+        append(mut out, b...)
+        let _, _ = c.Write(out)
+    }
+}
+
+func main() {
+    let l, lerr = net.Listen("tcp", "127.0.0.1:0")
+    if lerr != error.No {
+        panic(str(lerr))
+    }
+    let at = l.Addr()
+    let u, uerr = net.ListenUDP("udp", at)
+    if uerr != error.No {
+        panic(str(uerr))
+    }
+    thread.Spawn(serveUDP(u))
+    thread.Spawn(serveTCP(l))
+    let r = net.Resolver{ Servers: []string{at}, Timeout: time.Second }
+
+    let mx, e1 = r.LookupMX("mail.example")
+    for m in mx {
+        fmt.Println(m.Host, m.Pref)
+    }
+    fmt.Println(e1)
+    let hosts, e2 = r.LookupHost("alias.example")
+    fmt.Println(hosts, e2)
+    let real, e3 = r.LookupCNAME("alias.example.")
+    fmt.Println(real, e3)
+    let texts, e4 = r.LookupTXT("texts.example")
+    fmt.Println(texts, e4)
+    let long, e5 = r.LookupTXT("long.example")
+    fmt.Println(len(long), long[299], e5)
+    let odd, e6 = r.LookupNS("odd.example")
+    fmt.Println(odd[0], e6)
+    let srv, e7 = r.LookupSRV("sip", "tcp", "example")
+    for s in srv {
+        fmt.Println(s.Target, s.Port, s.Priority)
+    }
+    fmt.Println(e7)
+    let names, e8 = r.LookupAddr("192.0.2.1")
+    fmt.Println(names, e8)
+    for n in []string{"none.example", "empty.example", "loop.example", "a..b", "", "é.example", "fails.example"} {
+        let _, err = r.LookupNS(n)
+        fmt.Println(strings.ReplaceAll(str(err), at, "it"), errors.Is(err, net.ErrNotFound))
+    }
+
+    // damaged answers: something or an error, and an end
+    let quick = net.Resolver{ Servers: []string{at}, Timeout: 2 * time.Millisecond }
+    let mut good = 0
+    for _ in 0..2000 {
+        let _, err = quick.LookupMX("damaged.example")
+        if err == error.No {
+            good++
+        }
+    }
+    fmt.Println(good > 500, good < 2000)
+
+    let local, e9 = net.LookupAddr("127.0.0.1")
+    fmt.Println(len(local) > 0 || errors.Is(e9, net.ErrNotFound))
+
+    let all, ierr = net.Interfaces()
+    let mut index = 0
+    for i in all {
+        for a in i.Addrs {
+            if i.Loopback && i.Up && a.String() == "127.0.0.1/8" {
+                index = i.Index
+            }
+        }
+    }
+    fmt.Println(index > 0, ierr)
+
+    // two listeners of a group on one port (nothing is sent: a computer
+    // without a network has no way to a group)
+    let a, aerr = net.ListenMulticastUDP("udp4", index, "239.1.2.3:0")
+    fmt.Println(aerr)
+    let _, port, _ = net.SplitHostPort(a.LocalAddr())
+    let _, berr = net.ListenMulticastUDP("udp4", index, "239.1.2.3:" + port)
+    fmt.Println(port != "0", berr)
+    let _, werr = net.ListenMulticastUDP("udp", index, "192.0.2.1:99")
+    fmt.Println(werr)
+}

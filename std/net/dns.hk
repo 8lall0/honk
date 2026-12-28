@@ -1,0 +1,586 @@
+// Questions to DNS servers (RFC 1035), besides a host's addresses
+// (LookupHost): where its mail goes, its texts, its servers, its names.
+module net
+
+import "crypto/rand"
+import "errors"
+import "os"
+import "slices"
+import "io"
+import "strings"
+import "time"
+
+// MX is a server that takes a domain's mail; a lower Pref is tried first.
+struct MX {
+    Host string
+    Pref i64
+}
+
+// SRV is a server of a service; a lower Priority is tried first, and of
+// equals the one with more Weight more often.
+struct SRV {
+    Target   string
+    Port     i64
+    Priority i64
+    Weight   i64
+}
+
+// Resolver asks DNS servers. The zero one asks the system's; LookupMX and
+// the other functions of the package are its methods.
+//
+//     let r = net.Resolver{ Servers: []string{"9.9.9.9"} }
+//     let all, ?err = r.LookupMX("example.com")
+//
+// A name is a full one (no "search" domains), without the dot at its end, as
+// are those in answers. Letters outside ASCII are written as in "xn--...".
+// Of a name's odd bytes answers have the number, "\046". errors.Is(err,
+// net.ErrNotFound) tells that there is nothing from that a server failed.
+struct Resolver {
+    Servers []string      // addresses, or addresses and ports
+    Timeout time.Duration // of each try (5 seconds if 0)
+}
+
+// LookupMX is the servers that take name's mail, the first to try first.
+func LookupMX(name string) ([]MX, error) {
+    return Resolver{}.LookupMX(name)
+}
+
+// LookupTXT is name's texts.
+func LookupTXT(name string) ([]string, error) {
+    return Resolver{}.LookupTXT(name)
+}
+
+// LookupNS is the DNS servers of name.
+func LookupNS(name string) ([]string, error) {
+    return Resolver{}.LookupNS(name)
+}
+
+// LookupCNAME is the name that name stands for: itself, if it is no alias.
+func LookupCNAME(name string) (string, error) {
+    return Resolver{}.LookupCNAME(name)
+}
+
+// LookupSRV is the servers of a service, in the order to try them:
+// LookupSRV("xmpp-client", "tcp", "example.com") asks for
+// _xmpp-client._tcp.example.com. With service and proto empty it asks for
+// name itself.
+func LookupSRV(service string, proto string, name string) ([]SRV, error) {
+    return Resolver{}.LookupSRV(service, proto, name)
+}
+
+// LookupAddr is the names of an address: those in the system's hosts file,
+// else what DNS says.
+func LookupAddr(addr string) ([]string, error) {
+    let ip, ok = ParseIP(addr)
+    if !ok {
+        return []string{}, wrap(addrError(addr, "not an IP address"), "lookup")
+    }
+    let mut file = "/etc/hosts"
+    if os.GOOS() == "windows" {
+        file = os.Getenv("SystemRoot") + "\\System32\\drivers\\etc\\hosts"
+    }
+    let data, _ = os.ReadFile(file)
+    let text, _ = string(data)
+    let mut out []string
+    for l in strings.Split(text, "\n") {
+        let f = strings.Fields(clone(l[:cutAt(l, "#")]))
+        if len(f) > 1 {
+            let a, aok = ParseIP(f[0])
+            if aok && a.Equal(ip) {
+                append(mut out, f[1:]...)
+            }
+        }
+    }
+    if len(out) > 0 {
+        return out, error.No
+    }
+    return Resolver{}.LookupAddr(addr)
+}
+
+func cutAt(s string, sep string) i64 {
+    let i = strings.Index(s, sep)
+    if i < 0 {
+        return len(s)
+    }
+    return i
+}
+
+let typeA = u16(1)
+let typeNS = u16(2)
+let typeCNAME = u16(5)
+let typePTR = u16(12)
+let typeMX = u16(15)
+let typeTXT = u16(16)
+let typeAAAA = u16(28)
+let typeSRV = u16(33)
+
+func (r Resolver) LookupMX(name string) ([]MX, error) {
+    let m, _, ?err = r.ask(name, typeMX)
+    let mut out []MX
+    for a in m.found {
+        if a.size >= 3 {
+            let host, _, ok = m.name(a.at + 2)
+            if ok {
+                append(mut out, MX{ Host: host, Pref: m.u16(a.at) })
+            }
+        }
+    }
+    // equals in any order: the load is shared
+    out = mixed(out)
+    slices.SortStableFunc(mut out, func(a MX, b MX) i64 { return a.Pref - b.Pref })
+    return some(out, name)
+}
+
+func (r Resolver) LookupTXT(name string) ([]string, error) {
+    let m, _, ?err = r.ask(name, typeTXT)
+    let mut out []string
+    for a in m.found {
+        let mut b []u8
+        let mut at = a.at
+        let end = a.at + a.size
+        for at < end && at + 1 + i64(m.b[at]) <= end {
+            let n = i64(m.b[at])
+            append(mut b, m.b[at + 1:at + 1 + n]...)
+            at += 1 + n
+        }
+        let s, serr = string(clone(b))
+        if serr == error.No {
+            append(mut out, s)
+        } else { // not UTF-8: each byte a letter
+            let mut t = ""
+            for i in 0..len(b) {
+                append_rune(mut t, rune(b[i]))
+            }
+            append(mut out, t)
+        }
+    }
+    return some(out, name)
+}
+
+func (r Resolver) LookupNS(name string) ([]string, error) {
+    return r.names(name, typeNS)
+}
+
+func (r Resolver) LookupAddr(addr string) ([]string, error) {
+    let ip, ok = ParseIP(addr)
+    if !ok {
+        return []string{}, wrap(addrError(addr, "not an IP address"), "lookup")
+    }
+    let b = ip.sock()
+    let mut name = ""
+    if len(b) == 4 {
+        name = format("%v.%v.%v.%v.in-addr.arpa", b[3], b[2], b[1], b[0])
+    } else {
+        for i in 0..16 {
+            append_rune(mut name, digitOf(b[15 - i] & 15))
+            name += "."
+            append_rune(mut name, digitOf(b[15 - i] >> 4))
+            name += "."
+        }
+        name += "ip6.arpa"
+    }
+    let out, err = r.names(name, typePTR)
+    if errors.Is(err, ErrNotFound) {
+        return out, wrap(ErrNotFound, "lookup " + addr)
+    }
+    return out, err
+}
+
+// LookupHost is the addresses of a host: IPv4 ones first.
+func (r Resolver) LookupHost(host string) ([]string, error) {
+    let ip, ok = ParseIP(host)
+    if ok {
+        return []string{ip.String()}, error.No
+    }
+    let mut out []string
+    let mut failed error
+    for kind in []u16{typeA, typeAAAA} {
+        let m, _, err = r.ask(host, kind)
+        if err != error.No && !errors.Is(err, ErrNotFound) {
+            failed = err
+        }
+        for a in m.found {
+            if a.size == 4 && kind == typeA || a.size == 16 && kind == typeAAAA {
+                append(mut out, ipOf(m.b[a.at:a.at + a.size], a.size).String())
+            }
+        }
+    }
+    if len(out) == 0 && failed != error.No {
+        return out, failed
+    }
+    return some(out, host)
+}
+
+func (r Resolver) LookupCNAME(name string) (string, error) {
+    let m, real, err = r.ask(name, typeA)
+    if err != error.No && errors.Is(err, ErrNotFound) && !m.exists {
+        return "", err
+    }
+    if err != error.No && !m.exists {
+        return "", err
+    }
+    return real, error.No
+}
+
+func (r Resolver) LookupSRV(service string, proto string, name string) ([]SRV, error) {
+    let mut full = name
+    if service != "" || proto != "" {
+        full = "_" + service + "._" + proto + "." + name
+    }
+    let m, _, ?err = r.ask(full, typeSRV)
+    let mut left []SRV
+    for a in m.found {
+        if a.size >= 7 {
+            let host, _, ok = m.name(a.at + 6)
+            if ok {
+                append(mut left, SRV{ Target: host, Port: m.u16(a.at + 4), Priority: m.u16(a.at), Weight: m.u16(a.at + 2) })
+            }
+        }
+    }
+    // RFC 2782: of the lowest priority, one by lot, by weight; again
+    let mut out []SRV
+    left = mixed(left)
+    for len(left) > 0 {
+        let mut low = left[0].Priority
+        for x in left {
+            low = min(low, x.Priority)
+        }
+        let mut sum = 0
+        for x in left {
+            if x.Priority == low {
+                sum += x.Weight
+            }
+        }
+        let mut lot = below(sum + 1)
+        let mut pick = -1
+        for i, x in left {
+            if x.Priority == low && (pick < 0 || lot > 0) {
+                pick = i
+                lot -= x.Weight
+            }
+        }
+        append(mut out, clone(left[pick]))
+        left[pick] = clone(left[len(left) - 1])
+        truncate(mut left, len(left) - 1)
+    }
+    return some(out, full)
+}
+
+func (r Resolver) names(name string, kind u16) ([]string, error) {
+    let m, _, ?err = r.ask(name, kind)
+    let mut out []string
+    for a in m.found {
+        let n, _, ok = m.name(a.at)
+        if ok {
+            append(mut out, n)
+        }
+    }
+    return some(out, name)
+}
+
+// some is what was found for name; nothing is an error.
+func some[T any](out own []T, name string) ([]T, error) {
+    if len(out) == 0 {
+        return out, wrap(ErrNotFound, "lookup " + name)
+    }
+    return out, error.No
+}
+
+// below is a random number under n.
+func below(n i64) i64 {
+    let b = rand.Bytes(4)
+    return i64(le32(b, 0)) % n
+}
+
+func mixed[T clonable](xs []T) []T {
+    let mut out = clone(xs)
+    for i in 1..len(out) {
+        let j = below(i + 1)
+        let a = clone(out[i])
+        out[i] = clone(out[j])
+        out[j] = a
+    }
+    return out
+}
+
+// ---------- messages ----------
+
+// record is where the data of an answer is.
+struct record {
+    at   i64
+    size i64
+}
+
+struct entry {
+    owner string
+    kind  u16
+    at    i64
+    size  i64
+}
+
+struct message {
+    b      []u8
+    found  []record // of the kind asked for, for the name asked for
+    exists bool     // the name does
+}
+
+func (m message) u16(at i64) i64 {
+    return i64(m.b[at]) << 8 | i64(m.b[at + 1])
+}
+
+// name reads the one at a place: it, where it ends, and whether it is right.
+func (m message) name(start i64) (string, i64, bool) {
+    let mut out = ""
+    let mut at = start
+    let mut end = -1
+    let mut left = len(m.b) // a name points back at most this often
+    let mut size = 0
+    for at < len(m.b) && left > 0 {
+        left--
+        let n = i64(m.b[at])
+        if n == 0 {
+            if end < 0 {
+                end = at + 1
+            }
+            if out == "" {
+                out = "."
+            }
+            return out, end, true
+        }
+        if n >= 192 {
+            if at + 1 >= len(m.b) {
+                break
+            }
+            if end < 0 {
+                end = at + 2
+            }
+            at = (n & 63) << 8 | i64(m.b[at + 1])
+            continue
+        }
+        size += n + 1
+        if n > 63 || size > 254 || at + 1 + n > len(m.b) {
+            break
+        }
+        if out != "" {
+            out += "."
+        }
+        for i in at + 1..at + 1 + n {
+            let c = m.b[i]
+            if c > ' ' && c < 127 && c != '.' && c != '\\' {
+                append_rune(mut out, rune(c))
+            } else {
+                out += "\\"
+                append_rune(mut out, rune('0' + c / 100))
+                append_rune(mut out, rune('0' + c / 10 % 10))
+                append_rune(mut out, rune('0' + c % 10))
+            }
+        }
+        at += 1 + n
+    }
+    return "", 0, false
+}
+
+// question is the message that asks for name's records of a kind.
+func question(id []u8, name string, kind u16) ([]u8, bool) {
+    // one question, recursion wanted, and a record that says how much an
+    // answer may have (EDNS)
+    let mut b = []u8{id[0], id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 1}
+    let full = strings.TrimSuffix(name, ".")
+    if len(full) > 253 || full == "" && name != "." {
+        return b, false
+    }
+    if full != "" {
+        for label in strings.Split(full, ".") {
+            if label == "" || len(label) > 63 {
+                return b, false
+            }
+            append(mut b, u8(len(label)))
+            for i in 0..len(label) {
+                if label[i] <= ' ' || label[i] >= 127 || label[i] == '\\' {
+                    return b, false
+                }
+                append(mut b, label[i])
+            }
+        }
+    }
+    append(mut b, 0, u8(kind >> 8), u8(kind & 255), 0, 1)
+    append(mut b, 0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0)
+    return b, true
+}
+
+// answers reports whether m answers question q.
+func (m message) answers(q []u8) bool {
+    let end = len(q) - 11
+    if len(m.b) < end || m.b[0] != q[0] || m.b[1] != q[1] || m.b[2] & 0xf8 != 0x80 || m.u16(4) != 1 {
+        return false
+    }
+    for i in 12..end {
+        let mut a = m.b[i]
+        let mut b = q[i]
+        if a >= 'A' && a <= 'Z' {
+            a += 32
+        }
+        if b >= 'A' && b <= 'Z' {
+            b += 32
+        }
+        if a != b {
+            return false
+        }
+    }
+    return true
+}
+
+// read finds the records asked for, going from alias to alias; it gives the
+// last name.
+func (m mut message) read(start i64, name string, kind u16) (string, bool) {
+    let mut all []entry
+    let mut at = start
+    for _ in 0..m.u16(6) {
+        let owner, end, ok = m.name(at)
+        if !ok || end + 10 > len(m.b) {
+            return "", false
+        }
+        let size = m.u16(end + 8)
+        at = end + 10 + size
+        if at > len(m.b) {
+            return "", false
+        }
+        if m.u16(end + 2) == 1 {
+            append(mut all, entry{ owner: owner, kind: u16(m.u16(end)), at: end + 10, size: size })
+        }
+    }
+    let mut now = strings.TrimSuffix(name, ".")
+    if now == "" {
+        now = "."
+    }
+    for _ in 0..len(all) + 1 {
+        let mut next = ""
+        for e in all {
+            if !strings.EqualFold(e.owner, now) {
+                continue
+            }
+            if e.kind == kind {
+                append(mut m.found, record{ at: e.at, size: e.size })
+            } else if e.kind == typeCNAME {
+                let to, _, ok = m.name(e.at)
+                if !ok {
+                    return "", false
+                }
+                next = to
+            }
+        }
+        if next == "" || len(m.found) > 0 {
+            break
+        }
+        now = next
+    }
+    return now, true
+}
+
+// ask gives the answer, and the name that name stands for.
+func (r Resolver) ask(name string, kind u16) (message, string, error) {
+    let mut servers = clone(r.Servers)
+    if len(servers) == 0 {
+        servers = systemServers()
+    }
+    let mut timeout = r.Timeout
+    if timeout == 0 {
+        timeout = 5 * time.Second
+    }
+    let mut last = error("no DNS server")
+    for _ in 0..2 {
+        for s in servers {
+            let id = rand.Bytes(2)
+            let q, ok = question(id, name, kind)
+            if !ok {
+                return message{}, "", wrap(ErrNotFound, "lookup " + name)
+            }
+            let b, err = exchange(s, q, timeout)
+            if err != error.No {
+                last = err
+                continue
+            }
+            let mut m = message{ b: b }
+            let code = m.b[3] & 15
+            if code != 0 && code != 3 {
+                last = error(format("the DNS server %v answered with error %v", s, code))
+                continue
+            }
+            let real, rok = m.read(len(q) - 11, name, kind)
+            if !rok {
+                last = error(format("the DNS server %v gave an answer that is not right", s))
+                continue
+            }
+            m.exists = code == 0
+            if len(m.found) == 0 {
+                return m, real, wrap(ErrNotFound, "lookup " + name)
+            }
+            return m, real, error.No
+        }
+    }
+    return message{}, "", wrap(last, "lookup " + name)
+}
+
+func exchange(server string, q []u8, timeout time.Duration) ([]u8, error) {
+    let mut at = server
+    let _, isIP = ParseIP(server)
+    if isIP {
+        at = JoinHostPort(server, "53")
+    }
+    let end = time.Now().Add(timeout)
+    // (a socket of its own for each question: another port each time)
+    let mut c, ?err = DialUDP("udp", at)
+    let ?derr = c.SetDeadline(end)
+    let _, ?werr = c.Write(q)
+    let mut buf = make([]u8, 4096)
+    for {
+        let n, ?rerr = c.Read(mut buf)
+        let m = message{ b: clone(buf[:n]) }
+        if !m.answers(q) { // somebody else's
+            continue
+        }
+        if m.b[2] & 2 == 0 {
+            return m.b, error.No
+        }
+        break
+    }
+    // too long for a datagram: over TCP, after its length
+    let mut t, ?terr = DialTimeout("tcp", at, timeout)
+    let ?tderr = t.SetDeadline(end)
+    let mut long = []u8{u8(len(q) >> 8), u8(len(q) & 255)}
+    append(mut long, q...)
+    let _, ?twerr = t.Write(long)
+    let mut head = make([]u8, 2)
+    let _, ?herr = io.ReadFull(mut t, mut head)
+    let mut b = make([]u8, i64(head[0]) << 8 | i64(head[1]))
+    let _, ?berr = io.ReadFull(mut t, mut b)
+    let m = message{ b: b }
+    if !m.answers(q) {
+        return []u8{}, error("the DNS server " + server + " gave an answer to something else")
+    }
+    return m.b, error.No
+}
+
+func systemServers() []string {
+    let mut out []string
+    if os.GOOS() == "windows" {
+        let _, all, _ = adapters()
+        out = all
+    } else {
+        let data, _ = os.ReadFile("/etc/resolv.conf")
+        let text, _ = string(data)
+        for l in strings.Split(text, "\n") {
+            let f = strings.Fields(l)
+            if len(f) > 1 && f[0] == "nameserver" {
+                let _, ok = ParseIP(f[1])
+                if ok && len(out) < 3 {
+                    append(mut out, clone(f[1]))
+                }
+            }
+        }
+    }
+    if len(out) == 0 {
+        out = []string{"127.0.0.1"}
+    }
+    return out
+}

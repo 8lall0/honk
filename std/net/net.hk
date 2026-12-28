@@ -32,13 +32,17 @@ import "strconv"
 import "strings"
 import "time"
 
+// ErrNotFound is the error of a name that does not exist, or has nothing of
+// the kind asked for.
+let ErrNotFound = error("no such host")
+
 // ErrClosed is the error of a use of a closed Conn or Listener.
 let ErrClosed = error("use of closed network connection")
 
 // the runtime (check/gnet.hk): handles are ints, failures an errno or
 // WSA code (0: none); an ip is 4 or 16 bytes
-func sock_open(mode i64) (i64, i64) // 0 IPv4, 1 IPv6 with IPv4, 2 IPv6 only
-func sock_open_udp(mode i64) (i64, i64)
+func sock_open(mode i64) (i64, i64)     // 0 IPv4, 1 IPv6 with IPv4, 2 IPv6 only
+func sock_open_udp(mode i64) (i64, i64) // + 4: others may use the port too
 func sock_bind(fd i64, ip []u8, port i64) i64
 func sock_listen(fd i64) i64
 func sock_connect(fd i64, ip []u8, port i64, ms i64) i64 // ms < 0: no limit; -1 on timeout
@@ -52,7 +56,9 @@ func sock_recv(fd i64, buf mut []u8) (i64, i64)
 func sock_send(fd i64, data []u8) (i64, i64)
 func sock_recvfrom(fd i64, buf mut []u8, from mut []u8) (i64, i64) // from: ip length, 16 bytes of ip, port (2)
 func sock_sendto(fd i64, data []u8, ip []u8, port i64) (i64, i64)
+func sock_join(fd i64, group []u8, index i64) i64 // gets what is sent to group
 func sock_close(fd i64) i64
+func interfaces(out mut []u8) (i64, i64) // interface.hk
 func sock_shutdown(fd i64, how i64) i64
 func lookup(host string, out mut []u8) (i64, i64) // 17-byte records: 4 or 6, 16 bytes of ip
 func error_text(code i64) string
@@ -484,7 +490,11 @@ func resolveHost(host string) ([]IP, error) {
     let mut buf [272]u8 // 16 records
     let n, code = lookup(host, mut buf[:])
     if code != 0 {
-        return ips, error(format("lookup %v: %v", host, lookupErrorText(code)))
+        let why = lookupErrorText(code)
+        if why == "no such host" {
+            return ips, wrap(ErrNotFound, "lookup " + host)
+        }
+        return ips, error(format("lookup %v: %v", host, why))
     }
     for i in 0..n {
         let mut len_ = 16
@@ -503,7 +513,7 @@ func resolveHost(host string) ([]IP, error) {
         }
     }
     if len(ips) == 0 {
-        return ips, error(format("lookup %v: no such host", host))
+        return ips, wrap(ErrNotFound, "lookup " + host)
     }
     return ips, error.No
 }

@@ -69,6 +69,12 @@ func (g mut Gen) netNative(key string) string {
         "lookup" {
             return "\n  %h = load %str, ptr %p0\n  %r = call { i64, i64 } @honk_net_lookup(%str %h, ptr %p1)\n  ret { i64, i64 } %r"
         }
+        "sock_join" {
+            return "\n  %r = call i64 @honk_net_join(i64 %p0, ptr %p1, i64 %p2)\n  ret i64 %r"
+        }
+        "interfaces" {
+            return "\n  %r = call { i64, i64 } @honk_net_interfaces(ptr %p0)\n  ret { i64, i64 } %r"
+        }
         "error_text" {
             return "\n  %r = call %str @honk_net_error_text(i64 %p0)\n  ret %str %r"
         }
@@ -83,7 +89,7 @@ func (g mut Gen) netNative(key string) string {
 func isNetNative(key string) bool {
     let names = []string{"sock_open", "sock_open_udp", "sock_bind", "sock_listen", "sock_connect", "sock_accept", "sock_name", "sock_recv", "sock_send",
         "sock_recvfrom", "sock_sendto", "sock_close", "sock_shutdown", "sock_wait", "lookup", "error_text", "lookup_error_text",
-        "sock_open_unix", "sock_bind_unix", "sock_connect_unix"}
+        "sock_open_unix", "sock_bind_unix", "sock_connect_unix", "sock_join", "interfaces"}
     for i in 0..len(names) {
         if key == "std/net." + names[i] {
             return true
@@ -120,6 +126,39 @@ func (g Gen) netRuntime() string {
     s = strings.ReplaceAll(s, "{{SETFAM}}", setFam)
     s = strings.ReplaceAll(s, "{{GETFAM}}", getFam)
     s = strings.ReplaceAll(s, "{{AF6}}", af6)
+    let mut join = netJoinIR
+    match g.goos {
+        "windows" {
+            join = strings.ReplaceAll(strings.ReplaceAll(join, "  %fd32 = trunc i64 %fd to i32\n", ""), "i32 %fd32", "i64 %fd")
+            // ip_mreq: the group, then the interface's number as an address
+            join = strings.ReplaceAll(join, "{{MREQ4}}", "  %be = call i32 @llvm.bswap.i32(i32 %ix)\n  %ap = getelementptr i8, ptr %req, i64 4\n  store i32 %be, ptr %ap\n")
+            join = strings.ReplaceAll(strings.ReplaceAll(join, "{{LEN4}}", "8"), "i32 @honk_errno()", "i32 @WSAGetLastError()")
+            join = strings.ReplaceAll(strings.ReplaceAll(join, "{{JOIN4}}", "12"), "{{JOIN6}}", "12")
+        }
+        else {
+            // ip_mreqn: the group, an address (none), the interface's number
+            join = strings.ReplaceAll(join, "{{MREQ4}}", "  %ap = getelementptr i8, ptr %req, i64 8\n  store i32 %ix, ptr %ap\n")
+            join = strings.ReplaceAll(join, "{{LEN4}}", "12")
+            let mut j4 = "35"
+            let mut j6 = "20"
+            if g.goos == "darwin" {
+                j4 = "12"
+                j6 = "12"
+            }
+            join = strings.ReplaceAll(strings.ReplaceAll(join, "{{JOIN4}}", j4), "{{JOIN6}}", j6)
+        }
+    }
+    s += join
+    let mut saSize = "  %f16 = load i16, ptr %sa\n  %v4 = icmp eq i16 %f16, 2\n  %n4 = select i1 %v4, i64 16, i64 28\n  %ll = icmp eq i16 %f16, 17\n  %n = select i1 %ll, i64 20, i64 %n4\n"
+    if g.goos == "darwin" { // sa_len says
+        saSize = "  %l8 = load i8, ptr %sa\n  %l64 = zext i8 %l8 to i64\n  %big = icmp ugt i64 %l64, 32\n  %n = select i1 %big, i64 32, i64 %l64\n"
+    }
+    s = strings.ReplaceAll(s, "{{SASIZE}}", saSize)
+    let mut port = "" // several listeners of a group on one port
+    if g.goos == "darwin" {
+        port = "  %so3 = call i32 @setsockopt(i32 %fd, i32 65535, i32 512, ptr %opt, i32 4)\n"
+    }
+    s = strings.ReplaceAll(s, "{{REUSEPORT}}", port)
     if g.goos == "darwin" {
         // no SOCK_CLOEXEC, accept4 or MSG_NOSIGNAL: fcntl and SO_NOSIGPIPE
         s = strings.ReplaceAll(s, "{{STREAM}}", "1")
@@ -144,9 +183,7 @@ func (g Gen) netRuntime() string {
         s = strings.ReplaceAll(s, "{{INPROGRESS}}", "36")
         s = strings.ReplaceAll(s, "{{SOERROR}}", "4103")
         s = strings.ReplaceAll(s, "{{SETUP}}", `  %cx = call i32 (i32, i32, ...) @fcntl(i32 %fd, i32 2, i32 1)
-  %one = alloca i32
-  store i32 1, ptr %one
-  %np = call i32 @setsockopt(i32 %fd, i32 65535, i32 4130, ptr %one, i32 4)
+  %np = call i32 @setsockopt(i32 %fd, i32 65535, i32 4130, ptr @honk_net_one, i32 4)
 `)
     } else if g.goos != "windows" {
         // non-blocking sockets (SOCK_NONBLOCK): a call that would block
@@ -904,6 +941,51 @@ done:
 }
 `
 
+// netJoinIR makes a socket get what is sent to a group (4 or 16 bytes) on
+// the interface of a number (0: the system's choice).
+let netJoinIR = `
+@honk_net_one = private constant i32 1
+declare i32 @llvm.bswap.i32(i32)
+define private i64 @honk_net_join(i64 %fd, ptr %ipp, i64 %index) {
+entry:
+  %req = alloca [20 x i8]
+  call void @llvm.memset.p0.i64(ptr %req, i8 0, i64 20, i1 false)
+  %fd32 = trunc i64 %fd to i32
+  %ix = trunc i64 %index to i32
+  %ip = load %slice, ptr %ipp
+  %ipd = extractvalue %slice %ip, 0
+  %ipn = extractvalue %slice %ip, 1
+  %v6 = icmp eq i64 %ipn, 16
+  br i1 %v6, label %six, label %maybe
+maybe:
+  %v4 = icmp eq i64 %ipn, 4
+  br i1 %v4, label %four, label %bad
+bad:
+  ret i64 22
+four:
+  %g4 = load i32, ptr %ipd, align 1
+  store i32 %g4, ptr %req
+{{MREQ4}}  %r4 = call i32 @setsockopt(i32 %fd32, i32 0, i32 {{JOIN4}}, ptr %req, i32 {{LEN4}})
+  br label %end
+six:
+  call void @llvm.memcpy.p0.p0.i64(ptr %req, ptr %ipd, i64 16, i1 false)
+  %xp = getelementptr i8, ptr %req, i64 16
+  store i32 %ix, ptr %xp
+  %r6 = call i32 @setsockopt(i32 %fd32, i32 41, i32 {{JOIN6}}, ptr %req, i32 20)
+  br label %end
+end:
+  %r = phi i32 [ %r4, %four ], [ %r6, %six ]
+  %ok = icmp eq i32 %r, 0
+  br i1 %ok, label %done, label %fail
+done:
+  ret i64 0
+fail:
+  %en = call i32 @honk_errno()
+  %en64 = sext i32 %en to i64
+  ret i64 %en64
+}
+`
+
 // netPosixIR is the socket runtime over BSD sockets: {{STREAM}} is
 // SOCK_STREAM (with SOCK_CLOEXEC where it exists), {{SETUP}} what a new
 // socket needs besides (macOS: FD_CLOEXEC, SO_NOSIGPIPE).
@@ -925,12 +1007,18 @@ declare i32 @poll(ptr, i64, i32)
 declare i32 @getaddrinfo(ptr, ptr, ptr, ptr)
 declare void @freeaddrinfo(ptr)
 declare ptr @gai_strerror(i32)
+declare i32 @getifaddrs(ptr)
+declare void @freeifaddrs(ptr)
+declare i64 @strnlen(ptr, i64)
 {{DECLS}}
 ; honk_net_open makes a TCP (udp 0) or UDP socket: mode 0 IPv4, 1 IPv6
 ; taking IPv4 too (IPV6_V6ONLY off), 2 IPv6 only; { fd, error }
-define private { i64, i64 } @honk_net_open(i64 %mode, i64 %udp) {
+define private { i64, i64 } @honk_net_open(i64 %modes, i64 %udp) {
 entry:
   %opt = alloca i32
+  %mode = and i64 %modes, 3
+  %re = and i64 %modes, 4
+  %reuse = icmp ne i64 %re, 0
   %is6 = icmp ne i64 %mode, 0
   %fam = select i1 %is6, i32 {{AF6}}, i32 2
   %isudp = icmp ne i64 %udp, 0
@@ -941,7 +1029,13 @@ entry:
 made:
   %tcp = xor i1 %isudp, true
   call void @honk_net_nodelay(i32 %fd, i1 %tcp)
-{{SETUP}}  br i1 %is6, label %v6, label %done
+{{SETUP}}  br i1 %reuse, label %share, label %family
+share:
+  store i32 1, ptr %opt
+  %so2 = call i32 @setsockopt(i32 %fd, i32 {{SOL}}, i32 {{REUSE}}, ptr %opt, i32 4)
+{{REUSEPORT}}  br label %family
+family:
+  br i1 %is6, label %v6, label %done
 v6:
   %only = icmp eq i64 %mode, 2
   %ov = zext i1 %only to i32
@@ -972,9 +1066,12 @@ entry:
   %ty = call i32 @getsockopt(i32 %fd32, i32 {{SOL}}, i32 {{SOTYPE}}, ptr %opt, ptr %optlen)
   %type = load i32, ptr %opt
   %stream = icmp eq i32 %type, 1
-  %reuse = zext i1 %stream to i32
-  store i32 %reuse, ptr %opt
+  br i1 %stream, label %again, label %go
+again:
+  store i32 1, ptr %opt
   %so = call i32 @setsockopt(i32 %fd32, i32 {{SOL}}, i32 {{REUSE}}, ptr %opt, i32 4)
+  br label %go
+go:
   %ip = load %slice, ptr %ipp
   %ipd = extractvalue %slice %ip, 0
   %ipn = extractvalue %slice %ip, 1
@@ -1366,6 +1463,79 @@ entry:
   ret %str %s
 }
 
+; honk_net_interfaces writes getifaddrs's list into out (a []u8) as
+; records of 128 bytes: the flags (4), the name (at 4, at most 59 and a 0),
+; the address (at 64) and the netmask (at 96), each a sockaddr of at most 32
+; bytes (none: zeros). { how many there are, errno }: more than fit are
+; counted, not written.
+define private { i64, i64 } @honk_net_interfaces(ptr %outp) {
+entry:
+  %list = alloca ptr
+  %out = load %slice, ptr %outp
+  %data = extractvalue %slice %out, 0
+  %olen = extractvalue %slice %out, 1
+  %cap = sdiv i64 %olen, 128
+  %rc = call i32 @getifaddrs(ptr %list)
+  %ok = icmp eq i32 %rc, 0
+  br i1 %ok, label %start, label %fail
+start:
+  %first = load ptr, ptr %list
+  br label %loop
+loop:
+  %e = phi ptr [ %first, %start ], [ %next, %step ]
+  %k = phi i64 [ 0, %start ], [ %k1, %step ]
+  %end = icmp eq ptr %e, null
+  br i1 %end, label %done, label %body
+body:
+  %fits = icmp slt i64 %k, %cap
+  br i1 %fits, label %write, label %step
+write:
+  %at = mul i64 %k, 128
+  %rec = getelementptr i8, ptr %data, i64 %at
+  call void @llvm.memset.p0.i64(ptr %rec, i8 0, i64 128, i1 false)
+  %fp = getelementptr i8, ptr %e, i64 16
+  %flags = load i32, ptr %fp
+  store i32 %flags, ptr %rec
+  %namep = getelementptr i8, ptr %e, i64 8
+  %name = load ptr, ptr %namep
+  %nn = call i64 @strnlen(ptr %name, i64 59)
+  %nd = getelementptr i8, ptr %rec, i64 4
+  call void @llvm.memcpy.p0.p0.i64(ptr %nd, ptr %name, i64 %nn, i1 false)
+  %ap = getelementptr i8, ptr %e, i64 24
+  %addr = load ptr, ptr %ap
+  %ad = getelementptr i8, ptr %rec, i64 64
+  call void @honk_net_copysa(ptr %ad, ptr %addr)
+  %mp = getelementptr i8, ptr %e, i64 32
+  %mask = load ptr, ptr %mp
+  %md = getelementptr i8, ptr %rec, i64 96
+  call void @honk_net_copysa(ptr %md, ptr %mask)
+  br label %step
+step:
+  %k1 = add i64 %k, 1
+  %next = load ptr, ptr %e
+  br label %loop
+done:
+  call void @freeifaddrs(ptr %first)
+  %r = insertvalue { i64, i64 } zeroinitializer, i64 %k, 0
+  ret { i64, i64 } %r
+fail:
+  %en = call i32 @honk_errno()
+  %en64 = sext i32 %en to i64
+  %f = insertvalue { i64, i64 } zeroinitializer, i64 %en64, 1
+  ret { i64, i64 } %f
+}
+
+define private void @honk_net_copysa(ptr %to, ptr %sa) {
+entry:
+  %none = icmp eq ptr %sa, null
+  br i1 %none, label %done, label %copy
+copy:
+{{SASIZE}}  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %sa, i64 %n, i1 false)
+  br label %done
+done:
+  ret void
+}
+
 define private %str @honk_net_lookup_error_text(i64 %code) {
 entry:
   %c = trunc i64 %code to i32
@@ -1482,6 +1652,7 @@ declare i32 @select(i32, ptr, ptr, ptr, ptr)
 declare i32 @WSAPoll(ptr, i32, i32)
 declare i32 @getaddrinfo(ptr, ptr, ptr, ptr)
 declare void @freeaddrinfo(ptr)
+declare i32 @GetAdaptersAddresses(i32, i32, ptr, ptr, ptr)
 declare i32 @FormatMessageW(i32, ptr, i32, i32, ptr, i32, ptr)
 
 @honk_wsa_ready = internal global i32 0
@@ -1509,10 +1680,13 @@ entry:
 
 ; mode 0 IPv4, 1 IPv6 taking IPv4 too, 2 IPv6 only; WSA_FLAG_OVERLAPPED
 ; | WSA_FLAG_NO_HANDLE_INHERIT
-define private { i64, i64 } @honk_net_open(i64 %mode, i64 %udp) {
+define private { i64, i64 } @honk_net_open(i64 %modes, i64 %udp) {
 entry:
   %opt = alloca i32
   call void @honk_wsa_init()
+  %mode = and i64 %modes, 3
+  %re = and i64 %modes, 4
+  %reuse = icmp ne i64 %re, 0
   %is6 = icmp ne i64 %mode, 0
   %fam = select i1 %is6, i32 {{AF6}}, i32 2
   %isudp = icmp ne i64 %udp, 0
@@ -1523,6 +1697,12 @@ entry:
 made:
   %tcp = xor i1 %isudp, true
   call void @honk_net_nodelay(i64 %fd, i1 %tcp)
+  br i1 %reuse, label %share, label %family
+share:
+  store i32 1, ptr %opt
+  %so2 = call i32 @setsockopt(i64 %fd, i32 65535, i32 4, ptr %opt, i32 4)
+  br label %family
+family:
   br i1 %is6, label %v6, label %done
 v6:
   %only = icmp eq i64 %mode, 2
@@ -1922,6 +2102,29 @@ fail:
   %rc64 = sext i32 %rc to i64
   %f = insertvalue { i64, i64 } zeroinitializer, i64 %rc64, 1
   ret { i64, i64 } %f
+}
+
+; honk_net_interfaces fills out (a []u8) with GetAdaptersAddresses's list.
+; Its pointers are into out itself: { out's address, the error }, for std/net
+; to read them as offsets (111: out is too small)
+define private { i64, i64 } @honk_net_interfaces(ptr %outp) {
+entry:
+  %size = alloca i32
+  %out = load %slice, ptr %outp
+  %data = extractvalue %slice %out, 0
+  %olen = extractvalue %slice %out, 1
+  %big = icmp ugt i64 %olen, 1073741824
+  %n = select i1 %big, i64 1073741824, i64 %olen
+  %n32 = trunc i64 %n to i32
+  store i32 %n32, ptr %size
+  call void @honk_enter_native()
+  %rc = call i32 @GetAdaptersAddresses(i32 0, i32 6, ptr null, ptr %data, ptr %size)
+  call void @honk_leave_native()
+  %rc64 = zext i32 %rc to i64
+  %base = ptrtoint ptr %data to i64
+  %r0 = insertvalue { i64, i64 } zeroinitializer, i64 %base, 0
+  %r = insertvalue { i64, i64 } %r0, i64 %rc64, 1
+  ret { i64, i64 } %r
 }
 
 ; FORMAT_MESSAGE_FROM_SYSTEM | IGNORE_INSERTS, in US English, else the

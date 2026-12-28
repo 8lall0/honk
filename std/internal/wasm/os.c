@@ -170,6 +170,7 @@ i64 readlink(const char *name, char *buf, size cap) {
 // sockets (check/gnet.hk), with Linux's numbers and layouts
 int socket(int family, int type, int protocol) { return (int)check(js_sock_open(family, type & 15)); }
 int setsockopt(int fd, int level, int name, const int *value, int len) {
+  if ((level == 0 && name == 35) || (level == 41 && name == 20)) return (int)check(-38); // joining a group: ENOSYS
   return level == 41 && name == 26 ? (int)check(js_sock_only6(fd, *value)) : 0; // IPV6_V6ONLY
 }
 int getsockopt(int fd, int level, int name, int *value, int *len) { // SO_ERROR
@@ -207,5 +208,7 @@ int getaddrinfo(const char *host, const char *service, const struct addrinfo *hi
   *out = n > 0 ? all : 0;
   return 0;
 }
+int getifaddrs(void **out) { return (int)check(-38); } // a page has none, Node is not asked: ENOSYS
+void freeifaddrs(void *list) {}
 void freeaddrinfo(struct addrinfo *first) {}
 const char *gai_strerror(int code) { return code == -3 ? "Temporary failure in name resolution" : "no such host"; }
