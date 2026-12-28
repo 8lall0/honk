@@ -4009,3 +4009,8 @@ own. Templates wait for a design of Honk's.
   structs, whose fields and columns must be the same; a null needs a
   `sqlite.Null`. Refused: database/sql, an interface for drivers there is one
   of, and its Scan into loose variables.
+- **big.Float** rounds to the nearest, a tie to the even one, and nothing
+  else; an operation's precision is the larger of its operands'. No
+  infinities, no negative zero, no Accuracy (dividing by zero panics, as an
+  Int's). `Text('g', -1)` is always read back as the same number, where Go's
+  loses powers of two. Refused: rounding modes, 'b', 'p' and 'x' formats.

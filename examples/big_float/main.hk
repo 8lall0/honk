@@ -1,0 +1,48 @@
+// big.Float: numbers of a chosen precision.
+module main
+
+import "fmt"
+import "math"
+import "math/big"
+
+// pi by the arithmetic-geometric mean (Gauss, Legendre): each round doubles
+// the digits.
+func pi(prec i64) big.Float {
+    let two = big.NewFloat(2.0, prec)
+    let mut a = big.NewFloat(1.0, prec)
+    let mut b = a.Quo(two.Sqrt())
+    let mut t = big.NewFloat(0.25, prec)
+    let mut p = big.NewFloat(1.0, prec)
+    for let mut bits = 1; bits < prec; bits *= 2 {
+        let next = a.Add(b).Quo(two)
+        b = a.Mul(b).Sqrt()
+        let d = a.Sub(next)
+        t = t.Sub(p.Mul(d).Mul(d))
+        p = p.Mul(two)
+        a = next
+    }
+    let s = a.Add(b)
+    return s.Mul(s).Quo(t.Mul(big.NewFloat(4.0, prec)))
+}
+
+func main() {
+    fmt.Println(pi(400).Text('f', 100))
+    let x, ok = big.ParseFloat("0.1", 53)
+    let y, _ = big.ParseFloat("0.1", 200)
+    fmt.Println(ok, x.Cmp(y), x.Float64() == 0.1, x.Text('g', -1), y.Text('g', -1), x.Text('f', 30))
+    let huge, _ = big.ParseFloat("1e5000", 64)
+    let tiny, _ = big.ParseFloat("-3e-5000", 64)
+    fmt.Println(huge.Add(tiny).Cmp(huge), huge.Mul(tiny), huge.Quo(tiny), huge.Float64(), tiny.Float64())
+    fmt.Println(big.FloatRat(big.NewRat(-2, 3), 30), big.FloatInt(big.NewInt(1000001), 10).Int(), x.Rat())
+    // a power of two is read back too
+    let half = big.NewFloat(math.Ldexp(1.0, 50), 5)
+    let back, _ = big.ParseFloat(half.Text('g', -1), 5)
+    fmt.Println(half.Text('g', -1), back.Cmp(half))
+    for s in []string{"", "-", ".", "1e", "1e99999999", "0x10", "1_0", "+-1", "nan", "é"} {
+        let _, bad = big.ParseFloat(s, 53)
+        fmt.Print(bad, " ")
+    }
+    fmt.Println()
+    let zero = big.NewFloat(-0.0, 53)
+    fmt.Println(zero, zero.Sign(), zero.Text('f', 2), zero.Text('e', 1), zero.Float64(), x.Sub(x), big.NewFloat(1e6, 53), big.NewFloat(12.5, 53).Text('g', 1))
+}

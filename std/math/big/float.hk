@@ -1,0 +1,477 @@
+module big
+
+import "math"
+import "strconv"
+import "strings"
+
+// Float is a number of a chosen precision: at most Prec bits, times a power
+// of two as large or small as wanted. An operation gives the exact result
+// rounded to the nearest Float of the larger precision of the two (a tie to
+// the even one), as f64 does with 53 bits. There are no infinities and no
+// negative zero: dividing by zero panics, as with an Int.
+struct Float {
+    neg  bool
+    mant Int // odd, or zero
+    exp  i64 // the value is mant * 2^exp
+    prec i64
+}
+
+// NewFloat is x exactly, with prec bits (rounded if they are under 53). It
+// panics if x is not finite.
+func NewFloat(x f64, prec i64) Float {
+    if math.IsNaN(x) || math.IsInf(x, 0) {
+        panic("big: NewFloat of a number that is not finite")
+    }
+    let frac, exp = math.Frexp(math.Abs(x))
+    return rounded(x < 0.0, NewInt(i64(math.Ldexp(frac, 53))), exp - 53, false, prec)
+}
+
+// FloatInt is x with prec bits.
+func FloatInt(x Int, prec i64) Float {
+    return rounded(x.Sign() < 0, x.Abs(), 0, false, prec)
+}
+
+// FloatRat is x with prec bits.
+func FloatRat(x Rat, prec i64) Float {
+    return ratio(x.Sign() < 0, x.Num().Abs(), x.Denom(), 0, checked(prec))
+}
+
+// ParseFloat reads a decimal number ("-12.5", "1e-30") with prec bits; false
+// if s is none, or has an exponent past a million.
+func ParseFloat(s string, prec i64) (Float, bool) {
+    let _ = checked(prec)
+    let mut t = clone(s)
+    let mut neg = false
+    if strings.HasPrefix(t, "-") || strings.HasPrefix(t, "+") {
+        neg = t[0] == '-'
+        t = clone(t[1:])
+    }
+    let mut exp = 0
+    let at = strings.IndexAny(t, "eE")
+    if at >= 0 {
+        let e, err = strconv.ParseInt(t[at + 1:], 10)
+        if err != error.No || e > maxExp10 || e < -maxExp10 {
+            return Float{ prec: prec }, false
+        }
+        exp = e
+        t = clone(t[:at])
+    }
+    let dot = strings.IndexByte(t, '.')
+    if dot >= 0 {
+        exp -= len(t) - dot - 1
+        t = t[:dot] + t[dot + 1:]
+    }
+    if t == "" {
+        return Float{ prec: prec }, false
+    }
+    for i in 0..len(t) {
+        if t[i] < '0' || t[i] > '9' {
+            return Float{ prec: prec }, false
+        }
+    }
+    let digits, ok = Parse(t, 10)
+    if !ok {
+        return Float{ prec: prec }, false
+    }
+    let mut out = decimal(digits, exp, prec)
+    out.neg = neg && out.mant.Sign() != 0
+    return out, true
+}
+
+let maxExp10 = 1000000
+
+func checked(prec i64) i64 {
+    if prec < 1 {
+        panic("big: a Float of less than one bit")
+    }
+    return prec
+}
+
+func pow10(n i64) Int {
+    return NewInt(10).Exp(NewInt(n), NewInt(0))
+}
+
+// decimal is digits * 10^exp.
+func decimal(digits Int, exp i64, prec i64) Float {
+    if exp >= 0 {
+        return rounded(false, digits.Mul(pow10(exp)), 0, false, prec)
+    }
+    return ratio(false, digits, pow10(-exp), 0, prec)
+}
+
+// rounded is m * 2^exp (and a little more, if more) in prec bits.
+func rounded(neg bool, m Int, exp i64, more bool, prec i64) Float {
+    let _ = checked(prec)
+    if m.Sign() == 0 {
+        return Float{ prec: prec }
+    }
+    let mut mant = clone(m)
+    let mut e = exp
+    let cut = m.BitLen() - prec
+    if cut > 0 {
+        let half = m.Bit(cut - 1) == 1
+        let past = more || m.TrailingZeroBits() < cut - 1
+        mant = m.Rsh(cut)
+        e += cut
+        if half && (past || mant.Bit(0) == 1) {
+            mant.AddAssign(NewInt(1))
+        }
+    }
+    let zeros = mant.TrailingZeroBits()
+    if zeros > 0 {
+        mant.RshAssign(zeros)
+        e += zeros
+    }
+    return Float{ neg: neg, mant: mant, exp: e, prec: prec }
+}
+
+// ratio is a / b * 2^exp.
+func ratio(neg bool, a Int, b Int, exp i64, prec i64) Float {
+    let k = max(0, prec + 2 + b.BitLen() - a.BitLen())
+    let q, r = a.Lsh(k).QuoRem(b)
+    return rounded(neg, q, exp - k, r.Sign() != 0, prec)
+}
+
+// Prec is the number of bits x can have.
+func (x Float) Prec() i64 {
+    return x.prec
+}
+
+// WithPrec is x rounded to prec bits.
+func (x Float) WithPrec(prec i64) Float {
+    return rounded(x.neg, x.mant, x.exp, false, prec)
+}
+
+// Sign is -1, 0 or 1.
+func (x Float) Sign() i64 {
+    if x.neg {
+        return -1
+    }
+    return x.mant.Sign()
+}
+
+func (x Float) Neg() Float {
+    let mut z = clone(x)
+    z.neg = !x.neg && x.mant.Sign() != 0
+    return z
+}
+
+func (x Float) Abs() Float {
+    let mut z = clone(x)
+    z.neg = false
+    return z
+}
+
+// IsInt says whether x is a whole number.
+func (x Float) IsInt() bool {
+    return x.exp >= 0
+}
+
+// top is the place of x's highest bit: x is under 2^top.
+func (x Float) top() i64 {
+    return x.exp + x.mant.BitLen()
+}
+
+// Cmp is -1 if x < y, 0 if they are equal, 1 if x > y.
+func (x Float) Cmp(y Float) i64 {
+    if x.Sign() != y.Sign() {
+        if x.Sign() < y.Sign() {
+            return -1
+        }
+        return 1
+    }
+    return x.CmpAbs(y) * x.Sign()
+}
+
+// CmpAbs compares the absolute values.
+func (x Float) CmpAbs(y Float) i64 {
+    if x.mant.Sign() == 0 || y.mant.Sign() == 0 {
+        return x.mant.Sign() - y.mant.Sign()
+    }
+    if x.top() != y.top() {
+        if x.top() < y.top() {
+            return -1
+        }
+        return 1
+    }
+    // the same highest bit: no more apart than their bits
+    let low = min(x.exp, y.exp)
+    return x.mant.Lsh(x.exp - low).Cmp(y.mant.Lsh(y.exp - low))
+}
+
+func (x Float) Add(y Float) Float {
+    let prec = max(x.prec, y.prec)
+    if x.mant.Sign() == 0 {
+        return y.WithPrec(prec)
+    }
+    if y.mant.Sign() == 0 {
+        return x.WithPrec(prec)
+    }
+    if x.top() < y.top() {
+        return y.Add(x)
+    }
+    let a = clone(x)
+    let mut b = clone(y)
+    // b far under the last bit of a counts only as being there: one bit
+    // there, instead of a number as long as the distance
+    let floor = min(a.exp, a.top() - prec) - 3
+    if b.top() < floor {
+        b = Float{ neg: b.neg, mant: NewInt(1), exp: floor - 1, prec: b.prec }
+    }
+    let low = min(a.exp, b.exp)
+    let p = a.mant.Lsh(a.exp - low)
+    let q = b.mant.Lsh(b.exp - low)
+    if a.neg == b.neg {
+        return rounded(a.neg, p.Add(q), low, false, prec)
+    }
+    let d = p.Sub(q)
+    return rounded(a.neg != (d.Sign() < 0), d.Abs(), low, false, prec)
+}
+
+func (x Float) Sub(y Float) Float {
+    return x.Add(y.Neg())
+}
+
+func (x Float) Mul(y Float) Float {
+    return rounded(x.neg != y.neg, x.mant.Mul(y.mant), x.exp + y.exp, false, max(x.prec, y.prec))
+}
+
+// Quo is x / y; it panics if y is zero.
+func (x Float) Quo(y Float) Float {
+    if y.mant.Sign() == 0 {
+        panic("big: division by zero")
+    }
+    return ratio(x.neg != y.neg, x.mant, y.mant, x.exp - y.exp, max(x.prec, y.prec))
+}
+
+// Sqrt is the square root of x; it panics if x is negative.
+func (x Float) Sqrt() Float {
+    if x.neg {
+        panic("big: square root of a negative number")
+    }
+    let mut k = max(0, 2 * (x.prec + 2) - x.mant.BitLen())
+    if (x.exp - k) % 2 != 0 {
+        k++
+    }
+    let m = x.mant.Lsh(k)
+    let r = m.Sqrt()
+    return rounded(false, r, (x.exp - k) / 2, r.Mul(r).Cmp(m) != 0, x.prec)
+}
+
+// Int is x without what is after the point.
+func (x Float) Int() Int {
+    let mut z Int
+    if x.exp >= 0 {
+        z = x.mant.Lsh(x.exp)
+    } else if x.top() > 0 {
+        z = x.mant.Rsh(-x.exp)
+    }
+    if x.neg {
+        return z.Neg()
+    }
+    return z
+}
+
+// Rat is x exactly.
+func (x Float) Rat() Rat {
+    let mut m = clone(x.mant)
+    if x.neg {
+        m = m.Neg()
+    }
+    if x.exp >= 0 {
+        return RatOf(m.Lsh(x.exp), NewInt(1))
+    }
+    return RatOf(m, NewInt(1).Lsh(-x.exp))
+}
+
+// Float64 is the f64 nearest to x: an infinity if x is past the largest.
+func (x Float) Float64() f64 {
+    if x.mant.Sign() == 0 {
+        return 0.0
+    }
+    // under 2^-1022 an f64 has fewer bits, down to none
+    let bits = min(53, x.top() + 1074)
+    let mut f = 0.0
+    if bits >= 1 {
+        let r = x.WithPrec(bits)
+        if r.top() > 1024 {
+            f = math.Inf(1)
+        } else {
+            f = math.Ldexp(r.mant.Float64(), r.exp)
+        }
+    } else if bits == 0 && x.mant.BitLen() > 1 {
+        f = math.SmallestNonzeroFloat64 // over half of it
+    }
+    if x.neg {
+        return -f
+    }
+    return f
+}
+
+// tens is the exponent of x (not zero) in decimal: 10^tens <= |x|.
+func (x Float) tens() i64 {
+    let mut e = i64(math.Floor(f64(x.top() - 1) * 0.30102999566398120))
+    // (the guess is at most one off)
+    for x.scaled(-e - 1, false).Sign() > 0 {
+        e++
+    }
+    for x.scaled(-e, false).Sign() == 0 {
+        e--
+    }
+    return e
+}
+
+// scaled is |x| * 10^n as a whole number: rounded down, or up to the
+// nearest (a tie to the even one).
+func (x Float) scaled(n i64, near bool) Int {
+    let mut a = clone(x.mant)
+    let mut b = NewInt(1)
+    if n >= 0 {
+        a = a.Mul(pow10(n))
+    } else {
+        b = pow10(-n)
+    }
+    if x.exp >= 0 {
+        a = a.Lsh(x.exp)
+    } else {
+        b = b.Lsh(-x.exp)
+    }
+    let q, r = a.QuoRem(b)
+    if near {
+        let c = r.Lsh(1).Cmp(b)
+        if c > 0 || c == 0 && q.Bit(0) == 1 {
+            return q.Add(NewInt(1))
+        }
+    }
+    return q
+}
+
+// digits is the n first decimal digits of |x| (not zero), rounded, and the
+// exponent of the first.
+func (x Float) digits(n i64) (string, i64) {
+    let e = x.tens()
+    let s = x.scaled(n - 1 - e, true).String()
+    if len(s) > n {
+        return clone(s[:n]), e + 1 // 9.99 became 10.0
+    }
+    return s, e
+}
+
+// shortest is the fewest digits that ParseFloat reads back as |x|.
+func (x Float) shortest() (string, i64) {
+    let e = x.tens()
+    let mut lo = 1
+    let mut hi = x.prec * 30103 / 100000 + 3
+    for lo < hi {
+        let mid = (lo + hi) / 2
+        if x.fewer(e, mid) == "" {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    let s = x.fewer(e, lo)
+    return strings.TrimRight(s, "0"), e + len(s) - lo
+}
+
+// fewer is the nearest number of n digits that is read back as |x|, "" if
+// there is none.
+func (x Float) fewer(e i64, n i64) string {
+    let near = x.scaled(n - 1 - e, true)
+    let down = x.scaled(n - 1 - e, false)
+    let mut other = down.Add(NewInt(1))
+    if near.Cmp(down) != 0 {
+        other = down
+    }
+    for d in []Int{near, other} {
+        if decimal(d, e - n + 1, x.prec).CmpAbs(x) == 0 {
+            return d.String()
+        }
+    }
+    return ""
+}
+
+// Text is x in decimal: verb 'f' (12.50), 'e' (1.25e+01) with prec digits
+// after the point, or 'g', the shorter of them with prec digits in all. A
+// prec of -1 is as many as are needed for ParseFloat to give x back.
+func (x Float) Text(verb u8, prec i64) string {
+    let mut sign = ""
+    if x.neg {
+        sign = "-"
+    }
+    let mut d = "0"
+    let mut e = 0
+    if verb != 'f' && verb != 'e' && verb != 'g' {
+        panic("big: Float.Text takes 'f', 'e' or 'g'")
+    }
+    if x.mant.Sign() == 0 {
+        // (as it is)
+    } else if prec < 0 {
+        let s, at = x.shortest()
+        d = s
+        e = at
+    } else if verb == 'f' {
+        d = x.scaled(prec, true).String()
+        e = len(d) - 1 - prec
+    } else if verb == 'e' {
+        let s, at = x.digits(prec + 1)
+        d = s
+        e = at
+    } else {
+        let s, at = x.digits(max(prec, 1))
+        d = strings.TrimRight(s, "0")
+        e = at
+    }
+    if verb == 'e' || verb == 'g' {
+        let mut most = max(prec, 1)
+        if verb == 'g' {
+            if most > len(d) && len(d) >= e + 1 {
+                most = len(d)
+            }
+            if prec < 0 {
+                most = 6
+            }
+        }
+        if verb == 'e' || e < -4 || e >= most {
+            let mut frac = clone(d[1:])
+            if verb == 'e' && prec > len(frac) {
+                frac += strings.Repeat("0", prec - len(frac))
+            }
+            if frac != "" {
+                frac = "." + frac
+            }
+            let mut exp = str(e)
+            if e < 0 {
+                exp = str(-e)
+            }
+            if len(exp) < 2 {
+                exp = "0" + exp
+            }
+            if e < 0 {
+                return sign + d[:1] + frac + "e-" + exp
+            }
+            return sign + d[:1] + frac + "e+" + exp
+        }
+    }
+    // the point after the digit of 10^0
+    if e < 0 {
+        d = strings.Repeat("0", -e) + d
+        e = 0
+    }
+    if len(d) < e + 1 {
+        d += strings.Repeat("0", e + 1 - len(d))
+    }
+    let mut frac = clone(d[e + 1:])
+    if verb == 'f' && prec > len(frac) {
+        frac += strings.Repeat("0", prec - len(frac))
+    }
+    if frac != "" {
+        frac = "." + frac
+    }
+    return sign + d[:e + 1] + frac
+}
+
+// String is x with 10 digits.
+func (x Float) String() string {
+    return x.Text('g', 10)
+}
