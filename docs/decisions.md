@@ -3817,3 +3817,17 @@ redirect response itself with its Body unread; zero: the old rule (stop
 after 10 redirects). `Response.Request` is a `*Request`, the request sent
 for that response (the last hop's, with the jar's cookies).
 
+## Symbolic links are not followed
+
+**Symbolic links are not followed** (2026-12-28, a data-loss hole found
+while completing std/os): `os.RemoveAll` removed what a link led to, and
+`os.ReadDir`'s entries said a link to a directory was one, so
+`filepath.WalkDir` left the tree (or never ended). Now as Go's:
+`RemoveAll` starts from Lstat, `DirEntry.IsDir` is false for a link and
+`DirEntry.Type` tells it (ModeSymlink; on Windows a junction too, where
+Go says ModeIrregular). `honk get` clones with core.symlinks=false: a link
+in a module becomes a file holding its target, so nothing outside a module
+is hashed, compiled or copied; `honk mod vendor` leaves links out.
+RemoveAll goes by path names: a directory swapped for a link by another
+program while it runs can still mislead it (Go's openat walk is not done).
+examples/os_links, scripts/deps-test.sh.
