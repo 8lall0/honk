@@ -1,0 +1,146 @@
+// tar and zip: a directory packed and unpacked, and archives that try to
+// write outside.
+module main
+
+import "archive/tar"
+import "archive/zip"
+import "bytes"
+import "errors"
+import "fmt"
+import "io"
+import "os"
+import "path/filepath"
+import "strings"
+import "time"
+
+func tree(dir string) {
+    let _ = filepath.WalkDir(dir, func(p string, e os.DirEntry, _ error) error {
+        let rel, _ = filepath.Rel(dir, p)
+        let info, _ = os.Lstat(p)
+        let mut data []u8
+        if !e.IsDir() {
+            let d, _ = os.ReadFile(p)
+            data = d
+        }
+        fmt.Println(" ", filepath.ToSlash(rel), e.IsDir(), len(data), info.ModTime().Unix() == 1000000000)
+        return error.No
+    })
+}
+
+func written(w own io.Writer) []u8 {
+    if w is bytes.Buffer(b) {
+        return clone(b.Bytes())
+    }
+    return []u8{}
+}
+
+func main() {
+    let dir, _ = os.MkdirTemp("", "archives")
+    let src = filepath.Join(dir, "src")
+    let _ = os.MkdirAll(filepath.Join(src, "a/b"))
+    let _ = os.WriteFile(filepath.Join(src, "a/one"), []u8("one"))
+    let _ = os.WriteFile(filepath.Join(src, "a/b/" + strings.Repeat("long", 40)), []u8(strings.Repeat("two", 1000)))
+    let _ = os.WriteFile(filepath.Join(src, "caffè"), []u8{})
+    let when = time.Unix(1000000000, 0)
+    for name in []string{"a/one", "a/b/" + strings.Repeat("long", 40), "caffè", "a/b", "a", "."} {
+        let _ = os.Chtimes(filepath.Join(src, name), when, when)
+    }
+
+    let mut t = tar.NewWriter(bytes.Buffer{})
+    fmt.Println(t.AddDir(src))
+    let tw, terr = t.Finish()
+    let tdata = written(tw)
+    fmt.Println(terr, len(tdata))
+    fmt.Println(tar.Extract(bytes.NewReader(clone(tdata)), filepath.Join(dir, "t")))
+    tree(filepath.Join(dir, "t"))
+
+    let mut z = zip.NewWriter(bytes.Buffer{})
+    fmt.Println(z.AddDir(src))
+    let zw, zerr = z.Finish()
+    let zdata = written(zw)
+    fmt.Println(zerr)
+    let _ = os.WriteFile(filepath.Join(dir, "x.zip"), zdata)
+    let r, rerr = zip.Open(filepath.Join(dir, "x.zip"))
+    fmt.Println(rerr)
+    for h in r.Files {
+        fmt.Println(h.Name, h.Size, h.CompressedSize < 100, h.Method, h.ModTime.Unix())
+    }
+    let one, oerr = r.ReadFile("a/one")
+    let _, noerr = r.ReadFile("a/two")
+    fmt.Println(str(one), oerr, errors.Is(noerr, os.ErrNotExist))
+    fmt.Println(r.Extract(filepath.Join(dir, "z")))
+    tree(filepath.Join(dir, "z"))
+
+    // out of the directory
+    for name in []string{"../out", "/out", "a/../../out", "", "x\u{0}y"} {
+        let mut w = zip.NewWriter(bytes.Buffer{})
+        let err = w.WriteHeader(zip.Header{ Name: name, Method: zip.Store })
+        let _, _ = w.Write([]u8("bad"))
+        let b, _ = w.Finish()
+        let data = written(b)
+        let size = len(data)
+        let q, _ = zip.NewReader(bytes.NewReader(data), size)
+        fmt.Printf("%q %v: %v\n", name, err, errors.Is(q.Extract(filepath.Join(dir, "in")), zip.ErrInsecurePath))
+    }
+    for target in []string{"..", "/", "b/../..", "."} {
+        let mut w = tar.NewWriter(bytes.Buffer{})
+        let _ = w.WriteHeader(tar.Header{ Name: "l", Type: tar.TypeSymlink, Link: target })
+        let _ = w.WriteHeader(tar.Header{ Name: "l/out", Size: 3 })
+        let _, _ = w.Write([]u8("bad"))
+        let b, err = w.Finish()
+        fmt.Println(target, err, errors.Is(tar.Extract(bytes.NewReader(written(b)), filepath.Join(dir, "in2")), tar.ErrInsecurePath))
+    }
+    let _, gone = os.Lstat(filepath.Join(dir, "out"))
+    fmt.Println(errors.Is(gone, os.ErrNotExist))
+
+    // damaged: an error, and not a panic
+    let mut bad = 0
+    for i in 0..len(tdata) {
+        if i % 7 == 0 {
+            let mut d = clone(tdata)
+            d[i] = d[i] ^ 0x91
+            let mut tr = tar.NewReader(bytes.NewReader(d))
+            for {
+                let _, err = tr.Next()
+                if err != error.No {
+                    if !errors.Is(err, io.EOF) {
+                        bad++
+                    }
+                    break
+                }
+            }
+        }
+    }
+    fmt.Println(bad > 100)
+    let mut wrong = 0
+    for i in 0..len(zdata) {
+        let mut d = clone(zdata)
+        d[i] = d[i] ^ 0x91
+        let size = len(d)
+        let q, err = zip.NewReader(bytes.NewReader(d), size)
+        if err != error.No {
+            wrong++
+            continue
+        }
+        for h in q.Files {
+            let mut f, ferr = q.OpenFile(h)
+            let _, ferr2 = io.ReadAll(mut f)
+            if ferr != error.No || ferr2 != error.No {
+                wrong++
+                break
+            }
+        }
+    }
+    fmt.Println(wrong > 100)
+
+    let mut w = tar.NewWriter(bytes.Buffer{})
+    fmt.Println(w.WriteHeader(tar.Header{ Name: "short", Size: 5 }))
+    let n, werr = w.Write([]u8("abc"))
+    fmt.Println(n, werr)
+    fmt.Println(w.Close())
+    let mut w2 = tar.NewWriter(bytes.Buffer{})
+    let _ = w2.WriteHeader(tar.Header{ Name: "long", Size: 2 })
+    let n2, werr2 = w2.Write([]u8("abc"))
+    fmt.Println(n2, werr2)
+    let _ = os.RemoveAll(dir)
+}

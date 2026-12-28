@@ -3951,3 +3951,9 @@ own. Templates wait for a design of Honk's.
 - **mime/quotedprintable**: Encode and Decode of a whole text (a mail's part
   is in memory). Go's Writer loses a line end that follows \r and an escaped
   byte; its base32 takes more = than belong: neither is copied.
+- **archive/tar, archive/zip**: Next and Read as Go's tar, for zip a list
+  (Files, OpenFile, ReadFile); a Writer of one shape for both
+  (WriteHeader, Write, AddDir, Close, Finish). Extract, which Go leaves to
+  everyone to write, and most get wrong once: never outside the directory,
+  not through links either (Into in internal/unpack). Refused: sparse files
+  (an error), xattrs, owners set, choosing the format, RegisterCompressor.

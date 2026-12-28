@@ -1,0 +1,706 @@
+// Package tar reads and writes tar archives.
+//
+//     let f, ?err = os.Open("site.tar.gz")
+//     let z, ?err2 = gzip.NewReader(f)
+//     let ?err3 = tar.Extract(z, "site")            // every file, in site
+//
+//     let mut r = tar.NewReader(z)                  // or one by one
+//     for {
+//         let h, err = r.Next()
+//         if errors.Is(err, io.EOF) { break }
+//         ... h.Name, and io.ReadAll(mut r) for its contents ...
+//     }
+//
+//     let mut w = tar.NewWriter(own f)
+//     let ?err4 = w.AddDir("site")
+//     let ?err5 = w.Close()
+//
+// It reads the formats in use (ustar, pax, GNU) and writes ustar, or pax
+// where a name or a number does not fit.
+module tar
+
+import "errors"
+import "internal/unpack"
+import "io"
+import "os"
+import "path"
+import "strconv"
+import "strings"
+import "time"
+
+let ErrHeader = error("archive/tar: invalid tar header")
+let ErrWriteTooLong = error("archive/tar: write too long")
+
+// ErrInsecurePath is Extract's error for a name or a link that leads out of
+// the directory.
+let ErrInsecurePath = unpack.ErrInsecure
+
+// what an entry is (Header.Type)
+let TypeFile = u8('0')
+let TypeLink = u8('1') // another name of the file Header.Link
+let TypeSymlink = u8('2')
+let TypeChar = u8('3')
+let TypeBlock = u8('4')
+let TypeDir = u8('5')
+let TypeFifo = u8('6')
+
+// Header is what an archive says of a file.
+struct Header {
+    Name     string
+    Type     u8     // TypeFile if 0
+    Link     string // a link's target
+    Size     i64    // of a file's contents
+    Mode     i64    // permissions, 0o644
+    Uid      i64
+    Gid      i64
+    Uname    string
+    Gname    string
+    ModTime  time.Time
+    Devmajor i64 // of TypeChar and TypeBlock
+    Devminor i64
+}
+
+// Reader reads an archive in order. Next goes to the next file, Read reads
+// that file's contents.
+struct Reader {
+    r    io.Reader
+    left i64               // of this file's contents
+    pad  i64               // then to skip
+    pax  map[string]string // records for every file from here on
+    err  error
+}
+
+func NewReader(r own io.Reader) Reader {
+    return Reader{ r: r }
+}
+
+// longest a file's own header may be (names, records)
+let maxExtra = 1 << 20
+
+// Next is the header of the next file; io.EOF after the last. What is left
+// of the current one is skipped.
+func (t mut Reader) Next() (Header, error) {
+    if t.err != error.No {
+        return Header{}, clone(t.err)
+    }
+    let h, err = t.next()
+    if err != error.No {
+        t.err = clone(err)
+        t.left = 0
+    }
+    return h, err
+}
+
+func (t mut Reader) skip() error {
+    let n = t.left + t.pad
+    t.left = 0
+    t.pad = 0
+    if n == 0 {
+        return error.No
+    }
+    let mut buf = make([]u8, min(n, 32768))
+    let mut left = n
+    for left > 0 {
+        let ?err = readFull(mut t.r, mut buf[:min(left, len(buf))])
+        left -= min(left, len(buf))
+    }
+    return error.No
+}
+
+func readFull(r mut io.Reader, buf mut []u8) error {
+    let _, err = io.ReadFull(mut r, mut buf)
+    if errors.Is(err, io.EOF) {
+        return io.ErrUnexpectedEOF
+    }
+    return err
+}
+
+func (t mut Reader) next() (Header, error) {
+    let mut records = clone(t.pax)
+    let mut longName = ""
+    let mut longLink = ""
+    for {
+        let ?serr = t.skip()
+        let mut b = make([]u8, 512)
+        let _, err = io.ReadFull(mut t.r, mut b)
+        if err != error.No {
+            return Header{}, err // (io.EOF: an archive without its end blocks)
+        }
+        if zeros(b) {
+            let _, err2 = io.ReadFull(mut t.r, mut b)
+            if err2 == error.No && !zeros(b) {
+                return Header{}, ErrHeader
+            }
+            if err2 != error.No && !errors.Is(err2, io.EOF) {
+                return Header{}, err2
+            }
+            return Header{}, io.EOF
+        }
+        let mut h, ?herr = parse(b)
+        let kind = h.Type
+        if kind == 'x' || kind == 'g' || kind == 'L' || kind == 'K' {
+            if h.Size > maxExtra {
+                return Header{}, ErrHeader
+            }
+            let mut data = make([]u8, h.Size)
+            let ?rerr = readFull(mut t.r, mut data)
+            t.pad = padding(h.Size)
+            if kind == 'L' {
+                longName = text(data)
+            } else if kind == 'K' {
+                longLink = text(data)
+            } else {
+                let ?perr = readRecords(data, mut records)
+                if kind == 'g' {
+                    t.pax = clone(records)
+                }
+            }
+            continue
+        }
+        if longName != "" {
+            h.Name = longName
+        }
+        if longLink != "" {
+            h.Link = longLink
+        }
+        let ?merr = apply(mut h, records)
+        if kind == 0 || kind == '7' {
+            h.Type = TypeFile
+        }
+        if h.Type == TypeFile && strings.HasSuffix(h.Name, "/") {
+            h.Type = TypeDir
+        }
+        if h.Type == 'S' || records.has("GNU.sparse.major") || records.has("GNU.sparse.map") {
+            return h, error("archive/tar: sparse files are not supported: " + h.Name)
+        }
+        if h.Type >= TypeLink && h.Type <= TypeFifo {
+            h.Size = 0 // (a header alone)
+        }
+        if h.Size < 0 {
+            return Header{}, ErrHeader
+        }
+        t.left = h.Size
+        t.pad = padding(h.Size)
+        return h, error.No
+    }
+}
+
+func padding(n i64) i64 {
+    return (512 - n % 512) % 512
+}
+
+func zeros(b []u8) bool {
+    for i in 0..len(b) {
+        if b[i] != 0 {
+            return false
+        }
+    }
+    return true
+}
+
+// text is a field up to its NUL; what is not UTF-8 in it is replaced.
+func text(b []u8) string {
+    let mut n = 0
+    for n < len(b) && b[n] != 0 {
+        n++
+    }
+    let s, err = string(clone(b[:n]))
+    if err == error.No {
+        return s
+    }
+    let mut out = ""
+    for i in 0..n {
+        if b[i] < 128 {
+            append_rune(mut out, rune(b[i]))
+        } else {
+            out += "\u{fffd}"
+        }
+    }
+    return out
+}
+
+// number reads a field: octal digits, or GNU's binary form.
+func number(b []u8) (i64, error) {
+    if b[0] & 0x80 != 0 {
+        let mut flip = u8(0)
+        if b[0] & 0x40 != 0 {
+            flip = 255 // a negative one
+        }
+        let mut v = 0
+        for i in 0..len(b) {
+            let mut c = b[i] ^ flip
+            if i == 0 {
+                c &= 0x7f
+            }
+            if v >= 1 << 55 {
+                return 0, ErrHeader
+            }
+            v = v << 8 | i64(c)
+        }
+        if flip != 0 {
+            v = -v - 1
+        }
+        return v, error.No
+    }
+    let mut v = 0
+    let mut i = 0
+    for i < len(b) && (b[i] == ' ' || b[i] == 0) {
+        i++
+    }
+    for i < len(b) && b[i] != ' ' && b[i] != 0 {
+        if b[i] < '0' || b[i] > '7' || v >= 1 << 59 {
+            return 0, ErrHeader
+        }
+        v = v * 8 + i64(b[i] - '0')
+        i++
+    }
+    return v, error.No
+}
+
+// parse reads a header block and checks its sum.
+func parse(b []u8) (Header, error) {
+    let sum, ?serr = number(b[148:156])
+    let mut unsigned = 0
+    let mut signed = 0
+    for i in 0..512 {
+        let mut c = b[i]
+        if i >= 148 && i < 156 {
+            c = ' '
+        }
+        unsigned += i64(c)
+        signed += i64(c)
+        if c >= 128 {
+            signed -= 256
+        }
+    }
+    if sum != unsigned && sum != signed {
+        return Header{}, ErrHeader
+    }
+    let mut h = Header{ Name: text(b[0:100]), Type: b[156], Link: text(b[157:257]) }
+    let mode, ?e1 = number(b[100:108])
+    let uid, ?e2 = number(b[108:116])
+    let gid, ?e3 = number(b[116:124])
+    let size, ?e4 = number(b[124:136])
+    let mtime, ?e5 = number(b[136:148])
+    h.Mode = mode
+    h.Uid = uid
+    h.Gid = gid
+    h.Size = size
+    h.ModTime = time.Unix(mtime, 0)
+    if size < 0 {
+        return Header{}, ErrHeader
+    }
+    let magic = text(b[257:263])
+    if strings.HasPrefix(magic, "ustar") {
+        h.Uname = text(b[265:297])
+        h.Gname = text(b[297:329])
+        if h.Type == TypeChar || h.Type == TypeBlock {
+            let major, ?e6 = number(b[329:337])
+            let minor, ?e7 = number(b[337:345])
+            h.Devmajor = major
+            h.Devminor = minor
+        }
+        let prefix = text(b[345:500])
+        if magic == "ustar" && prefix != "" {
+            h.Name = prefix + "/" + h.Name
+        }
+    }
+    return h, error.No
+}
+
+// readRecords reads pax's "length key=value\n" records; an empty value
+// takes a key back.
+func readRecords(data []u8, out mut map[string]string) error {
+    let mut at = 0
+    for at < len(data) {
+        let mut n = 0
+        let mut i = at
+        for i < len(data) && data[i] >= '0' && data[i] <= '9' && n < 1 << 30 {
+            n = n * 10 + i64(data[i] - '0')
+            i++
+        }
+        if i == at || i >= len(data) || data[i] != ' ' || n > len(data) - at || at + n < i + 3 || data[at + n - 1] != '\n' {
+            return ErrHeader
+        }
+        let body = text(data[i + 1:at + n - 1])
+        let key, value, found = strings.Cut(body, "=")
+        if !found || key == "" {
+            return ErrHeader
+        }
+        if value == "" {
+            out.del(key)
+        } else {
+            out.set(key, value)
+        }
+        at += n
+    }
+    return error.No
+}
+
+func apply(h mut Header, records map[string]string) error {
+    for k, val in records {
+        let v = clone(val)
+        match k {
+            "path" {
+                h.Name = v
+            }
+            "linkpath" {
+                h.Link = v
+            }
+            "uname" {
+                h.Uname = v
+            }
+            "gname" {
+                h.Gname = v
+            }
+            "size", "uid", "gid" {
+                let n, err = strconv.ParseInt(v, 10)
+                if err != error.No {
+                    return ErrHeader
+                }
+                if k == "size" {
+                    h.Size = n
+                } else if k == "uid" {
+                    h.Uid = n
+                } else {
+                    h.Gid = n
+                }
+            }
+            "mtime" {
+                let whole, part, _ = strings.Cut(v, ".")
+                let secs, err = strconv.ParseInt(whole, 10)
+                let mut ns = 0
+                for i in 0..9 {
+                    let mut c = u8('0')
+                    if i < len(part) {
+                        c = part[i]
+                    }
+                    if c < '0' || c > '9' {
+                        return ErrHeader
+                    }
+                    ns = ns * 10 + i64(c - '0')
+                }
+                if err != error.No {
+                    return ErrHeader
+                }
+                if strings.HasPrefix(v, "-") {
+                    h.ModTime = time.Unix(secs, -ns)
+                } else {
+                    h.ModTime = time.Unix(secs, ns)
+                }
+            }
+            else {}
+        }
+    }
+    return error.No
+}
+
+// Read reads the contents of the file Next went to; io.EOF at its end.
+func (t mut Reader) Read(p mut []u8) (i64, error) {
+    if t.err != error.No {
+        return 0, clone(t.err)
+    }
+    if t.left == 0 {
+        return 0, io.EOF
+    }
+    let n, err = t.r.Read(mut p[:min(len(p), t.left)])
+    t.left -= n
+    if errors.Is(err, io.EOF) {
+        if t.left > 0 {
+            t.err = io.ErrUnexpectedEOF
+            return n, io.ErrUnexpectedEOF
+        }
+        return n, error.No
+    }
+    return n, err
+}
+
+// Extract unpacks an archive in dir, which is made if it is not there.
+// Files replace those of the same name. Nothing is written outside dir: a
+// name or a link that leads out of it, or goes through a link, ends in
+// ErrInsecurePath. Files get their permissions and times, not their owner;
+// hard links become copies, devices are left out. For an archive that comes
+// from others, wrap r to bound how much it may write (io.LimitReader).
+func Extract(r own io.Reader, dir string) error {
+    let mut t = NewReader(r)
+    let mut to, ?derr = unpack.New(dir)
+    for {
+        let h, err = t.Next()
+        if errors.Is(err, io.EOF) {
+            return to.Finish()
+        }
+        let ?nerr = err
+        match h.Type {
+            TypeFile {
+                let ?e = to.File(h.Name, h.Mode, h.ModTime, mut t)
+            }
+            TypeDir {
+                let ?e = to.Dir(h.Name, h.Mode, h.ModTime)
+            }
+            TypeSymlink {
+                let ?e = to.Symlink(h.Name, h.Link)
+            }
+            TypeLink {
+                let ?e = to.Copy(h.Name, h.Link, h.Mode, h.ModTime)
+            }
+            else {}
+        }
+    }
+}
+
+// Writer writes an archive: WriteHeader for each file, then its contents,
+// Size bytes; Close at the end.
+struct Writer {
+    w      io.Writer
+    left   i64
+    pad    i64
+    closed bool
+    err    error
+}
+
+func NewWriter(w own io.Writer) Writer {
+    return Writer{ w: w }
+}
+
+// put is a field of n digits in octal, a NUL after them; false if v does
+// not fit.
+func put(b mut []u8, at i64, size i64, v i64) bool {
+    let mut x = v
+    for let mut i = size - 2; i >= 0; i-- {
+        b[at + i] = u8('0' + (x & 7))
+        x >>= 3
+    }
+    return x == 0 && v >= 0
+}
+
+func putText(b mut []u8, at i64, size i64, s string) bool {
+    let mut ascii = true
+    for i in 0..len(s) {
+        ascii = ascii && s[i] < 128 && s[i] != 0
+        if i < size {
+            b[at + i] = s[i]
+        }
+    }
+    return ascii && len(s) <= size
+}
+
+// split cuts a long name where ustar can put it together again.
+func split(name string) (string, string, bool) {
+    if len(name) <= 100 || len(name) > 256 {
+        return "", name, false
+    }
+    let mut i = min(155, len(name) - 2)
+    for i > 0 && name[i] != '/' {
+        i--
+    }
+    if i == 0 || len(name) - i - 1 > 100 {
+        return "", name, false
+    }
+    return clone(name[:i]), clone(name[i + 1:]), true
+}
+
+// WriteHeader starts a file, once the one before is complete.
+func (t mut Writer) WriteHeader(h Header) error {
+    if t.err == error.No && t.closed {
+        return error("archive/tar: write after close")
+    }
+    if t.err == error.No {
+        t.err = t.header(h)
+    }
+    return clone(t.err)
+}
+
+func (t mut Writer) header(h Header) error {
+    let ?perr = t.finish()
+    let mut kind = h.Type
+    let mut name = h.Name
+    if kind == 0 {
+        kind = TypeFile
+    }
+    if kind == TypeDir && !strings.HasSuffix(name, "/") {
+        name += "/"
+    }
+    let mut size = h.Size
+    if kind != TypeFile {
+        size = 0
+    }
+    if name == "" || size < 0 || strings.Contains(name + h.Link + h.Uname + h.Gname, "\u{0}") {
+        return ErrHeader
+    }
+    let mut records = ""
+    let mut b = make([]u8, 512)
+    if !putText(mut b, 0, 100, name) {
+        let prefix, rest, ok = split(name)
+        if ok && putText(mut b, 345, 155, prefix) {
+            for i in 0..100 {
+                b[i] = 0
+            }
+            if !putText(mut b, 0, 100, rest) {
+                for i in 345..500 {
+                    b[i] = 0
+                }
+                record(mut records, "path", name)
+            }
+        } else {
+            for i in 345..500 {
+                b[i] = 0
+            }
+            record(mut records, "path", name)
+        }
+    }
+    if !putText(mut b, 157, 100, h.Link) {
+        record(mut records, "linkpath", h.Link)
+    }
+    if !putText(mut b, 265, 32, h.Uname) {
+        record(mut records, "uname", h.Uname)
+    }
+    if !putText(mut b, 297, 32, h.Gname) {
+        record(mut records, "gname", h.Gname)
+    }
+    let mut mtime = 0
+    if !h.ModTime.IsZero() {
+        mtime = h.ModTime.Unix()
+    }
+    if !put(mut b, 100, 8, h.Mode & 0o7777) || !put(mut b, 329, 8, h.Devmajor) || !put(mut b, 337, 8, h.Devminor) {
+        return ErrHeader
+    }
+    if !put(mut b, 108, 8, h.Uid) {
+        record(mut records, "uid", str(h.Uid))
+    }
+    if !put(mut b, 116, 8, h.Gid) {
+        record(mut records, "gid", str(h.Gid))
+    }
+    if !put(mut b, 124, 12, size) {
+        record(mut records, "size", str(size))
+    }
+    if !put(mut b, 136, 12, mtime) {
+        record(mut records, "mtime", str(mtime))
+    }
+    b[156] = kind
+    if records != "" {
+        let mut x = make([]u8, 512)
+        let _ = putText(mut x, 0, 100, "PaxHeaders.0/" + shortName(name))
+        let _ = put(mut x, 100, 8, 0o644)
+        let _ = put(mut x, 124, 12, len(records))
+        x[156] = 'x'
+        let ?xerr = t.block(mut x)
+        let mut data = []u8(records)
+        append(mut data, make([]u8, padding(len(records)))...)
+        let _, ?werr = t.w.Write(data)
+    }
+    let ?berr = t.block(mut b)
+    t.left = size
+    t.pad = padding(size)
+    return error.No
+}
+
+func shortName(name string) string {
+    let base = path.Base(name)
+    let mut out = ""
+    for _, c in base {
+        if len(out) < 80 && c >= ' ' && c <= '~' {
+            append_rune(mut out, c)
+        }
+    }
+    return out
+}
+
+// record adds "length key=value\n", whose length counts itself.
+func record(out mut string, key string, value string) {
+    let body = " " + key + "=" + value + "\n"
+    let mut n = len(body)
+    for n != len(body) + len(str(n)) {
+        n = len(body) + len(str(n))
+    }
+    out += str(n) + body
+}
+
+func (t mut Writer) block(b mut []u8) error {
+    let _ = putText(mut b, 257, 6, "ustar")
+    b[263] = '0'
+    b[264] = '0'
+    let mut sum = 8 * i64(' ')
+    for i in 0..512 {
+        sum += i64(b[i])
+    }
+    let _ = put(mut b, 148, 7, sum)
+    b[155] = ' '
+    let _, err = t.w.Write(b)
+    return err
+}
+
+// finish ends the current file.
+func (t mut Writer) finish() error {
+    if t.left > 0 {
+        return error(format("archive/tar: missed writing %v bytes", t.left))
+    }
+    if t.pad > 0 {
+        let _, ?err = t.w.Write(make([]u8, t.pad))
+        t.pad = 0
+    }
+    return error.No
+}
+
+// Write writes contents of the current file, Size bytes in all.
+func (t mut Writer) Write(p []u8) (i64, error) {
+    if t.err != error.No {
+        return 0, clone(t.err)
+    }
+    let n, err = t.w.Write(p[:min(len(p), t.left)])
+    t.left -= n
+    if err != error.No {
+        t.err = clone(err)
+        return n, err
+    }
+    if n < len(p) {
+        return n, ErrWriteTooLong
+    }
+    return n, error.No
+}
+
+// AddDir adds everything in dir: files, directories and symbolic links, by
+// their names in it.
+func (t mut Writer) AddDir(dir string) error {
+    return unpack.Walk(dir, func(name string, at string, info os.FileInfo) error {
+        let mut h = Header{ Name: name, Mode: i64(info.Mode().Perm()), ModTime: info.ModTime() }
+        if info.IsDir() {
+            h.Type = TypeDir
+            return t.WriteHeader(h)
+        }
+        if info.Mode() & os.ModeSymlink != 0 {
+            let to, ?lerr = os.Readlink(at)
+            h.Type = TypeSymlink
+            h.Link = to
+            return t.WriteHeader(h)
+        }
+        if !info.Mode().IsRegular() {
+            return error.No
+        }
+        h.Size = info.Size()
+        let mut f, ?oerr = os.Open(at)
+        let ?herr = t.WriteHeader(h)
+        let _, err = io.Copy(mut t, mut f)
+        return err
+    })
+}
+
+// Close writes the end of the archive. The writer stays open.
+func (t mut Writer) Close() error {
+    if t.err != error.No || t.closed {
+        return clone(t.err)
+    }
+    t.err = t.finish()
+    if t.err == error.No {
+        t.closed = true
+        let _, err = t.w.Write(make([]u8, 1024))
+        t.err = err
+    }
+    return clone(t.err)
+}
+
+// Finish is Close, giving the writer back.
+func (t own Writer) Finish() (io.Writer, error) {
+    let mut x = t
+    let err = x.Close()
+    return x.w, err
+}

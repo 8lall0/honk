@@ -1,0 +1,176 @@
+// Package unpack puts an archive's files in a directory, for archive/tar
+// and archive/zip: never outside it, whatever the archive says.
+module unpack
+
+import "fmt"
+import "io"
+import "os"
+import "path"
+import "path/filepath"
+import "slices"
+import "strings"
+import "time"
+
+// ErrInsecure is the error of a name that leads out of the directory, or of
+// a link that does.
+let ErrInsecure = error("archive: insecure file path")
+
+// Into is the directory; it is made if it is not there.
+struct Into {
+    root string
+    kept []made
+}
+
+// made is a directory, whose times and permissions are set at the end.
+struct made {
+    at   string
+    mode i64
+    mod  time.Time
+}
+
+func New(dir string) (Into, error) {
+    let err = os.MkdirAll(dir)
+    return Into{ root: dir }, err
+}
+
+// place is where name goes: a path in the directory, whose parents are
+// directories, made if they are not there; one that is a link, which could
+// lead out, is an error.
+func (d Into) place(name string) (string, error) {
+    let clean = path.Clean(name)
+    if name == "" || strings.Contains(name, "\u{0}") || !filepath.IsLocal(clean) || os.GOOS() == "windows" && strings.ContainsAny(name, "\\:") {
+        return "", bad(name)
+    }
+    let mut at = d.root
+    if clean == "." {
+        return at, error.No
+    }
+    let parts = strings.Split(clean, "/")
+    for i, p in parts {
+        at = filepath.Join(at, p)
+        if i == len(parts) - 1 {
+            break
+        }
+        let info, err = os.Lstat(at)
+        if err != error.No {
+            let ?merr = os.Mkdir(at)
+        } else if !info.IsDir() {
+            return "", bad(name)
+        }
+    }
+    return at, error.No
+}
+
+func bad(name string) error {
+    return fmt.Errorf("%w: %q", ErrInsecure, name)
+}
+
+// free removes what is at a file's place, unless it is a directory.
+func free(at string) error {
+    let info, err = os.Lstat(at)
+    if err != error.No {
+        return error.No
+    }
+    if info.IsDir() {
+        return error("archive: a directory is in the way: " + at)
+    }
+    return os.Remove(at)
+}
+
+// Dir makes a directory.
+func (d mut Into) Dir(name string, mode i64, mod time.Time) error {
+    let at, ?err = d.place(name)
+    let info, lerr = os.Lstat(at)
+    if lerr != error.No {
+        let ?merr = os.Mkdir(at)
+    } else if !info.IsDir() {
+        return bad(name)
+    }
+    append(mut d.kept, made{ at: at, mode: mode & 0o777, mod: mod })
+    return error.No
+}
+
+// File writes a file, replacing one of the name, with the permissions of
+// mode (not its set-user bits).
+func (d mut Into) File(name string, mode i64, mod time.Time, from mut io.Reader) error {
+    let at, ?err = d.place(name)
+    let ?ferr = free(at)
+    // O_EXCL: a new file, never through a link
+    let mut perm = mode & 0o777
+    if os.GOOS() == "windows" {
+        perm |= 0o200 // a read-only file could not be given its time
+    }
+    let mut f, ?oerr = os.OpenFile(at, os.O_WRONLY | os.O_CREATE | os.O_EXCL, os.FileMode(perm))
+    let _, ?cerr = io.Copy(mut f, mut from)
+    let ?xerr = f.Close()
+    return stamp(at, mod)
+}
+
+func stamp(at string, mod time.Time) error {
+    if mod.IsZero() {
+        return error.No
+    }
+    return os.Chtimes(at, mod, mod)
+}
+
+// Symlink makes a symbolic link, to a place in the directory only. A ..
+// after a name in the target is refused too: that name may be a link, and
+// the .. another place than it says.
+func (d mut Into) Symlink(name string, target string) error {
+    let at, ?err = d.place(name)
+    let to = path.Join(path.Dir(path.Clean(name)), target)
+    let mut down = false
+    for part in strings.Split(target, "/") {
+        if part == ".." && down {
+            return bad(name + " -> " + target)
+        }
+        down = down || part != ".." && part != "." && part != ""
+    }
+    if target == "" || strings.HasPrefix(target, "/") || !filepath.IsLocal(to) || os.GOOS() == "windows" && strings.ContainsAny(target, "\\:") {
+        return bad(name + " -> " + target)
+    }
+    let ?ferr = free(at)
+    return os.Symlink(filepath.FromSlash(target), at)
+}
+
+// Copy makes name a copy of old, a file unpacked before (a hard link).
+func (d mut Into) Copy(name string, old string, mode i64, mod time.Time) error {
+    let from, ?err = d.place(old)
+    let info, ?lerr = os.Lstat(from)
+    if !info.Mode().IsRegular() {
+        return bad(name + " -> " + old)
+    }
+    if path.Clean(name) == path.Clean(old) {
+        return error.No
+    }
+    let mut f, ?oerr = os.Open(from)
+    return d.File(name, mode, mod, mut f)
+}
+
+// Finish sets the directories' permissions and times, which writing in
+// them would have changed.
+func (d mut Into) Finish() error {
+    // what is in a directory before it: it may not be entered after
+    slices.SortStableFunc(mut d.kept, func(a made, b made) i64 { return len(b.at) - len(a.at) })
+    for m in d.kept {
+        let ?terr = stamp(m.at, m.mod)
+        if os.GOOS() != "windows" {
+            let ?merr = os.Chmod(m.at, m.mode)
+        }
+    }
+    return error.No
+}
+
+// Walk calls fn for what is in dir, directories before what they hold: with
+// its name in an archive (slashes), and its place.
+func Walk(dir string, fn func(string, string, os.FileInfo) error) error {
+    return filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
+        let ?werr = clone(err)
+        let rel, ?rerr = filepath.Rel(dir, p)
+        if rel == "." {
+            return error.No
+        }
+        let info, ?ierr = os.Lstat(p)
+        return fn(filepath.ToSlash(rel), p, info)
+    })
+}

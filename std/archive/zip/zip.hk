@@ -1,0 +1,805 @@
+// Package zip reads and writes zip archives.
+//
+//     let z, ?err = zip.Open("site.zip")
+//     let ?err2 = z.Extract("site")                 // every file, in site
+//
+//     for h in z.Files {                            // or one by one
+//         let data, ?err3 = z.ReadFile(h.Name)
+//     }
+//
+//     let mut w = zip.NewWriter(out)
+//     let ?err4 = w.AddDir("site")
+//     let ?err5 = w.Close()
+//
+// Files stored or deflated, zip64 included; encrypted ones cannot be read.
+module zip
+
+import "compress/flate"
+import "encoding/binary"
+import "errors"
+import "hash/crc32"
+import "internal/unpack"
+import "io"
+import "os"
+import "strings"
+import "time"
+
+let ErrFormat = error("archive/zip: not a valid zip file")
+let ErrAlgorithm = error("archive/zip: unsupported compression algorithm")
+let ErrChecksum = error("archive/zip: checksum error")
+
+// ErrInsecurePath is Extract's error for a name or a link that leads out of
+// the directory.
+let ErrInsecurePath = unpack.ErrInsecure
+
+// how a file is kept (Header.Method)
+let (
+    Deflate = 8
+    Store = 0
+)
+
+// Header is what an archive says of a file. The name of a directory ends
+// in a slash.
+struct Header {
+    Name           string
+    Comment        string
+    Method         i64
+    Mode           os.FileMode // permissions, os.ModeDir or os.ModeSymlink
+    ModTime        time.Time   // in archives of old, without a zone: as if UTC
+    CRC32          u32
+    Size           i64
+    CompressedSize i64
+    flags          i64
+    offset         i64
+}
+
+// IsDir reports whether the file is a directory.
+func (h Header) IsDir() bool {
+    return strings.HasSuffix(h.Name, "/")
+}
+
+// Reader is an archive that can be read at any place. Its files can be read
+// at the same time.
+struct Reader {
+    Files   []Header
+    Comment string
+    r       rc io.ReaderAt
+    size    i64
+}
+
+// Open reads the list of a file's archive.
+func Open(name string) (Reader, error) {
+    let f, err = os.Open(name)
+    if err != error.No {
+        return Reader{ r: nothing() }, err
+    }
+    let info, serr = f.Stat()
+    if serr != error.No {
+        return Reader{ r: nothing() }, serr
+    }
+    return NewReader(f, info.Size())
+}
+
+// nothing is what a Reader that could not be opened reads.
+func nothing() rc io.ReaderAt {
+    let r io.ReaderAt = empty{}
+    return rc(r)
+}
+
+struct empty {}
+
+func (_ empty) ReadAt(_ mut []u8, _ i64) (i64, error) {
+    return 0, io.EOF
+}
+
+func u16at(b []u8, at i64) i64 {
+    return i64(binary.LittleEndian.Uint16(b[at:at + 2]))
+}
+
+func u32at(b []u8, at i64) i64 {
+    return i64(binary.LittleEndian.Uint32(b[at:at + 4]))
+}
+
+// u64at is a size or a place; false if it is no i64.
+func u64at(b []u8, at i64) (i64, bool) {
+    let v = binary.LittleEndian.Uint64(b[at:at + 8])
+    if v >= 1 << 62 {
+        return 0, false
+    }
+    return i64(v), true
+}
+
+// readAt reads n bytes at a place: all of them, or an error.
+func readAt(r rc io.ReaderAt, at i64, n i64) ([]u8, error) {
+    let mut b = make([]u8, n)
+    let mut got = 0
+    let mut err error
+    r.read(func(x io.ReaderAt) {
+        let k, rerr = x.ReadAt(mut b, at)
+        got = k
+        err = rerr
+    })
+    if got == n {
+        return b, error.No
+    }
+    if err == error.No || errors.Is(err, io.EOF) {
+        return b, io.ErrUnexpectedEOF
+    }
+    return b, err
+}
+
+// NewReader reads the list of the archive that is r's first size bytes.
+func NewReader(r own io.ReaderAt, size i64) (Reader, error) {
+    let mut z = Reader{ r: rc(r), size: size }
+    let err = z.list()
+    return z, err
+}
+
+func (z mut Reader) list() error {
+    // the end record, before a comment of up to 65535 bytes
+    let tail = min(z.size, 22 + 65535)
+    if tail < 22 {
+        return ErrFormat
+    }
+    let b, ?err = readAt(z.r, z.size - tail, tail)
+    let mut at = tail - 22
+    for at >= 0 && !(b[at] == 'P' && b[at + 1] == 'K' && b[at + 2] == 5 && b[at + 3] == 6 && at + 22 + u16at(b, at + 20) <= tail) {
+        at--
+    }
+    if at < 0 {
+        return ErrFormat
+    }
+    let mut count = u16at(b, at + 10)
+    let mut dirSize = u32at(b, at + 12)
+    let mut dirAt = u32at(b, at + 16)
+    let mut end = z.size - tail + at
+    z.Comment = text(b[at + 22:at + 22 + u16at(b, at + 20)])
+    if end >= 20 && (count == 0xffff || dirSize == 0xffffffff || dirAt == 0xffffffff) {
+        let loc, ?lerr = readAt(z.r, end - 20, 20)
+        if u32at(loc, 0) == 0x07064b50 {
+            let place, ok = u64at(loc, 8)
+            if !ok || place > end - 56 {
+                return ErrFormat
+            }
+            let e, ?eerr = readAt(z.r, place, 56)
+            let n, ok1 = u64at(e, 32)
+            let s, ok2 = u64at(e, 40)
+            let o, ok3 = u64at(e, 48)
+            if u32at(e, 0) != 0x06064b50 || !ok1 || !ok2 || !ok3 {
+                return ErrFormat
+            }
+            count = n
+            dirSize = s
+            dirAt = o
+            end = place
+        }
+    }
+    // what is before the archive (a program that unpacks itself) moves
+    // every offset
+    if dirSize > end || dirAt > end - dirSize {
+        return ErrFormat
+    }
+    let mut base = end - dirSize - dirAt
+    if base > 0 && dirSize >= 4 {
+        let probe, ?perr = readAt(z.r, dirAt, 4)
+        if u32at(probe, 0) == 0x02014b50 {
+            base = 0
+        }
+    }
+    if count > dirSize / 46 {
+        return ErrFormat
+    }
+    let dir, ?derr = readAt(z.r, base + dirAt, dirSize)
+    let mut p = 0
+    for _ in 0..count {
+        if len(dir) - p < 46 || u32at(dir, p) != 0x02014b50 {
+            return ErrFormat
+        }
+        let n = u16at(dir, p + 28)
+        let x = u16at(dir, p + 30)
+        let c = u16at(dir, p + 32)
+        if len(dir) - p < 46 + n + x + c {
+            return ErrFormat
+        }
+        let mut h, ?herr = entry(dir[p:p + 46 + n + x + c], n, x)
+        if h.offset > end - base {
+            return ErrFormat
+        }
+        h.offset += base
+        append(mut z.Files, h)
+        p += 46 + n + x + c
+    }
+    return error.No
+}
+
+// the upper half of code page 437, the names of old archives
+let cp437 = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}"
+
+func text(b []u8) string {
+    let s, err = string(clone(b))
+    if err == error.No {
+        return s
+    }
+    let mut table []rune
+    for _, r in cp437 {
+        append(mut table, r)
+    }
+    let mut out = ""
+    for i in 0..len(b) {
+        if b[i] < 128 {
+            append_rune(mut out, rune(b[i]))
+        } else {
+            append_rune(mut out, table[i64(b[i]) - 128])
+        }
+    }
+    return out
+}
+
+// entry reads a record of the list: 46 bytes, a name of n, x of extras, a
+// comment.
+func entry(b []u8, n i64, x i64) (Header, error) {
+    let mut h = Header{
+        Name: text(b[46:46 + n]),
+        Comment: text(b[46 + n + x:]),
+        flags: u16at(b, 8),
+        Method: u16at(b, 10),
+        CRC32: u32(u32at(b, 16)),
+        CompressedSize: u32at(b, 20),
+        Size: u32at(b, 24),
+        offset: u32at(b, 42),
+    }
+    let t = u16at(b, 12)
+    let d = u16at(b, 14)
+    h.ModTime = time.Date(1980 + (d >> 9), time.Month(d >> 5 & 15), d & 31, t >> 11, t >> 5 & 63, t & 31 * 2, 0, time.UTC)
+    let attrs = u32at(b, 38)
+    let system = b[5]
+    if system == 3 || system == 19 { // unix, macOS
+        h.Mode = os.FileMode(attrs >> 16 & 0o777)
+        match attrs >> 28 {
+            4 {
+                h.Mode |= os.ModeDir
+            }
+            10 {
+                h.Mode |= os.ModeSymlink
+            }
+            0, 8 {}
+            else {
+                h.Mode |= os.ModeIrregular
+            }
+        }
+    } else if attrs & 1 != 0 {
+        h.Mode = 0o444
+    } else {
+        h.Mode = 0o644
+    }
+    if h.IsDir() {
+        h.Mode |= os.ModeDir
+        if h.Mode.Perm() == 0o644 || h.Mode.Perm() == 0o444 {
+            h.Mode |= 0o111
+        }
+    }
+    let mut p = 46 + n
+    let end = p + x
+    for end - p >= 4 {
+        let kind = u16at(b, p)
+        let size = u16at(b, p + 2)
+        p += 4
+        if size > end - p {
+            break // (some programs pad with anything)
+        }
+        if kind == 1 { // zip64
+            let mut q = p
+            for k in 0..3 {
+                let field = [3]i64{h.Size, h.CompressedSize, h.offset}[k]
+                if field != 0xffffffff {
+                    continue
+                }
+                if q + 8 > p + size {
+                    return Header{}, ErrFormat
+                }
+                let v, ok = u64at(b, q)
+                if !ok {
+                    return Header{}, ErrFormat
+                }
+                q += 8
+                if k == 0 {
+                    h.Size = v
+                } else if k == 1 {
+                    h.CompressedSize = v
+                } else {
+                    h.offset = v
+                }
+            }
+        } else if kind == 0x5455 && size >= 5 && b[p] & 1 != 0 { // unix time
+            h.ModTime = time.Unix(signed(u32at(b, p + 1)), 0)
+        }
+        p += size
+    }
+    return h, error.No
+}
+
+func signed(v i64) i64 {
+    if v >= 1 << 31 {
+        return v - (1 << 32)
+    }
+    return v
+}
+
+// File is a file of an archive, being read. At its end its checksum has
+// been compared.
+struct File {
+    Header Header
+    raw    io.Reader // stored, or inflated
+    crc    crc32.Digest
+    got    i64
+    err    error
+}
+
+// at is where a file's data start.
+func (z Reader) at(h Header) (i64, error) {
+    let b, ?err = readAt(z.r, h.offset, 30)
+    if u32at(b, 0) != 0x04034b50 {
+        return 0, ErrFormat
+    }
+    let at = h.offset + 30 + u16at(b, 26) + u16at(b, 28)
+    if h.CompressedSize > z.size - at {
+        return 0, ErrFormat
+    }
+    return at, error.No
+}
+
+struct shared {
+    r rc io.ReaderAt
+}
+
+func (s shared) ReadAt(buf mut []u8, off i64) (i64, error) {
+    // (a slice of its own: the closure could give buf another)
+    let mut b = make([]u8, len(buf))
+    let mut n = 0
+    let mut err error
+    s.r.read(func(x io.ReaderAt) {
+        let got, rerr = x.ReadAt(mut b, off)
+        n = got
+        err = rerr
+    })
+    let _ = copy(mut buf, b[:n])
+    return n, err
+}
+
+// OpenFile starts reading the file of a header in Files.
+func (z Reader) OpenFile(h Header) (File, error) {
+    let mut f = File{ Header: clone(h), raw: strings.NewReader(""), crc: crc32.NewIEEE() }
+    let at, err = z.at(h)
+    if err != error.No {
+        return f, err
+    }
+    if h.flags & 1 != 0 {
+        return f, error("archive/zip: encrypted: " + h.Name)
+    }
+    let part = io.NewSectionReader(shared{ r: clone(z.r) }, at, h.CompressedSize)
+    if h.Method == Store {
+        f.raw = part
+    } else if h.Method == Deflate {
+        f.raw = flate.NewReader(part)
+    } else {
+        return f, ErrAlgorithm
+    }
+    return f, error.No
+}
+
+func (f mut File) Read(p mut []u8) (i64, error) {
+    if f.err != error.No {
+        return 0, clone(f.err)
+    }
+    if len(p) == 0 {
+        return 0, error.No
+    }
+    let n, err = f.raw.Read(mut p)
+    f.got += n
+    let _, _ = f.crc.Write(p[:n])
+    if f.got > f.Header.Size {
+        f.err = ErrFormat // more than it says
+        return 0, ErrFormat
+    }
+    if errors.Is(err, io.EOF) {
+        f.err = io.EOF
+        if f.got != f.Header.Size {
+            f.err = io.ErrUnexpectedEOF
+        } else if f.crc.Sum32() != f.Header.CRC32 {
+            f.err = ErrChecksum
+        }
+        if n > 0 && errors.Is(f.err, io.EOF) {
+            return n, error.No
+        }
+        return n, clone(f.err)
+    }
+    if err != error.No {
+        f.err = clone(err)
+    }
+    return n, err
+}
+
+// ReadFile is the contents of the file of that name: the last one, if there
+// are more.
+func (z Reader) ReadFile(name string) ([]u8, error) {
+    for let mut i = len(z.Files) - 1; i >= 0; i-- {
+        if z.Files[i].Name == name {
+            let mut f, ?err = z.OpenFile(z.Files[i])
+            return io.ReadAll(mut f)
+        }
+    }
+    return []u8{}, os.ErrNotExist
+}
+
+// Extract unpacks the archive in dir, which is made if it is not there.
+// Files replace those of the same name. Nothing is written outside dir: a
+// name or a link that leads out of it, or goes through a link, ends in
+// ErrInsecurePath. An archive whose files share their data, as those made
+// to fill a disk do, is refused; a file may still be 1000 times its size
+// here: for archives from others, look at each Header's Size before.
+func (z Reader) Extract(dir string) error {
+    let mut packed = 0
+    for h in z.Files {
+        if h.CompressedSize > z.size - packed {
+            return ErrFormat
+        }
+        packed += h.CompressedSize
+    }
+    let mut to, ?derr = unpack.New(dir)
+    for h in z.Files {
+        let mode = i64(h.Mode.Perm())
+        if h.IsDir() {
+            let ?err = to.Dir(h.Name, mode, h.ModTime)
+            continue
+        }
+        if h.Mode & os.ModeIrregular != 0 {
+            continue // a device or the like
+        }
+        let mut f, ?oerr = z.OpenFile(h)
+        if h.Mode & os.ModeSymlink != 0 {
+            if h.Size > 4096 {
+                return ErrFormat
+            }
+            let target, ?rerr = io.ReadAll(mut f)
+            let ?serr = to.Symlink(h.Name, text(target))
+            continue
+        }
+        let ?ferr = to.File(h.Name, mode, h.ModTime, mut f)
+    }
+    return to.Finish()
+}
+
+// Writer writes an archive: WriteHeader for each file, then its contents;
+// Close at the end.
+struct Writer {
+    out     io.Writer // not here while z has it
+    at      i64       // bytes written to it
+    z       flate.Writer
+    packing bool // z has out
+    open    bool // a file is being written
+    files   []Header
+    from    i64 // where the file's data start
+    crc     crc32.Digest
+    size    i64
+    closed  bool
+    comment string
+    err     error
+}
+
+func NewWriter(w own io.Writer) Writer {
+    return Writer{ out: w, crc: crc32.NewIEEE() }
+}
+
+// SetComment sets the archive's comment, up to 65535 bytes.
+func (z mut Writer) SetComment(s string) error {
+    if len(s) > 65535 {
+        return error("archive/zip: comment too long")
+    }
+    z.comment = clone(s)
+    return error.No
+}
+
+func (z mut Writer) put(b []u8) error {
+    let n, err = z.out.Write(b)
+    z.at += n
+    return err
+}
+
+func p16(b mut []u8, v i64) {
+    binary.LittleEndian.AppendUint16(mut b, u16(v))
+}
+
+func p32(b mut []u8, v i64) {
+    binary.LittleEndian.AppendUint32(mut b, u32(v))
+}
+
+func p64(b mut []u8, v i64) {
+    binary.LittleEndian.AppendUint64(mut b, u64(v))
+}
+
+// WriteHeader starts a file, once the one before is complete: h's Name,
+// Comment, Method (Deflate or Store), Mode and ModTime count.
+func (z mut Writer) WriteHeader(h Header) error {
+    if z.err != error.No {
+        return clone(z.err)
+    }
+    if z.closed {
+        return error("archive/zip: write after close")
+    }
+    let mut x = clone(h)
+    if x.Mode & os.ModeDir != 0 && !x.IsDir() {
+        x.Name += "/"
+    }
+    if x.IsDir() {
+        x.Mode |= os.ModeDir
+        x.Method = Store
+    }
+    if x.Mode.Perm() == 0 {
+        x.Mode |= 0o644
+        if x.IsDir() {
+            x.Mode |= 0o755
+        }
+    }
+    if x.Name == "" || len(x.Name) > 65535 || len(x.Comment) > 65535 {
+        return error("archive/zip: name or comment empty or too long")
+    }
+    if x.Method != Store && x.Method != Deflate {
+        return ErrAlgorithm
+    }
+    z.err = z.start(x)
+    return clone(z.err)
+}
+
+func dosTime(t time.Time) (i64, i64) {
+    let year, month, day = t.Date()
+    let hour, minute, sec = t.Clock()
+    if year < 1980 || year > 2107 {
+        return 0, 1 << 5 | 1
+    }
+    return hour << 11 | minute << 5 | sec / 2, (year - 1980) << 9 | i64(month) << 5 | day
+}
+
+// times is the extra field with the time, if it fits in it.
+func times(h Header) []u8 {
+    let mut b []u8
+    let t = h.ModTime.Unix()
+    if !h.ModTime.IsZero() && t >= -(1 << 31) && t < 1 << 31 {
+        p16(mut b, 0x5455)
+        p16(mut b, 5)
+        append(mut b, 1)
+        p32(mut b, t & 0xffffffff)
+    }
+    return b
+}
+
+func (z mut Writer) start(x own Header) error {
+    let ?ferr = z.finish()
+    let mut h = x
+    h.offset = z.at
+    // sizes and checksum after the data (8); the name is UTF-8 (0x800)
+    h.flags = 0x808
+    if h.IsDir() {
+        h.flags = 0x800
+    }
+    let extra = times(h)
+    let t, d = dosTime(h.ModTime)
+    let mut b []u8
+    p32(mut b, 0x04034b50)
+    p16(mut b, 20)
+    p16(mut b, h.flags)
+    p16(mut b, h.Method)
+    p16(mut b, t)
+    p16(mut b, d)
+    p32(mut b, 0)
+    p32(mut b, 0)
+    p32(mut b, 0)
+    p16(mut b, len(h.Name))
+    p16(mut b, len(extra))
+    append(mut b, []u8(h.Name)...)
+    append(mut b, extra...)
+    let ?werr = z.put(b)
+    z.from = z.at
+    z.size = 0
+    z.crc.Reset()
+    if h.Method == Deflate {
+        let fz, ?zerr = flate.NewWriter(take(mut z.out), 6)
+        z.z = fz
+        z.packing = true
+    }
+    z.open = true
+    append(mut z.files, h)
+    return error.No
+}
+
+// finish ends the current file.
+func (z mut Writer) finish() error {
+    if !z.open {
+        return error.No
+    }
+    z.open = false
+    if z.packing {
+        z.packing = false
+        let mut fz = take(mut z.z)
+        let err = fz.Close()
+        z.at += fz.Written()
+        let out, _ = fz.Finish()
+        z.out = out
+        let ?zerr = err
+    }
+    let packed = z.at - z.from
+    let last = len(z.files) - 1
+    let crc = z.crc.Sum32()
+    let size = z.size
+    let h = mut z.files[last]
+    h.CRC32 = crc
+    h.Size = size
+    h.CompressedSize = packed
+    if h.IsDir() {
+        return error.No
+    }
+    let mut b []u8
+    p32(mut b, 0x08074b50)
+    p32(mut b, i64(crc))
+    if size >= 0xffffffff || packed >= 0xffffffff {
+        p64(mut b, packed)
+        p64(mut b, size)
+    } else {
+        p32(mut b, packed)
+        p32(mut b, size)
+    }
+    return z.put(b)
+}
+
+// Write writes contents of the current file.
+func (z mut Writer) Write(p []u8) (i64, error) {
+    if z.err != error.No {
+        return 0, clone(z.err)
+    }
+    if !z.open || len(p) > 0 && z.files[len(z.files) - 1].IsDir() {
+        return 0, error("archive/zip: contents without a file")
+    }
+    let _, _ = z.crc.Write(p)
+    z.size += len(p)
+    let mut n = 0
+    let mut err error
+    if z.packing {
+        let m, werr = z.z.Write(p)
+        n = m
+        err = werr
+    } else {
+        let m, werr = z.out.Write(p)
+        n = m
+        z.at += m
+        err = werr
+    }
+    z.err = clone(err)
+    return n, err
+}
+
+// AddDir adds everything in dir: files, directories and symbolic links, by
+// their names in it.
+func (z mut Writer) AddDir(dir string) error {
+    return unpack.Walk(dir, func(name string, at string, info os.FileInfo) error {
+        let mut h = Header{ Name: name, Mode: info.Mode(), ModTime: info.ModTime(), Method: Deflate }
+        if info.IsDir() {
+            return z.WriteHeader(h)
+        }
+        if info.Mode() & os.ModeSymlink != 0 {
+            let to, ?lerr = os.Readlink(at)
+            h.Method = Store
+            let ?serr = z.WriteHeader(h)
+            let _, werr = z.Write([]u8(to))
+            return werr
+        }
+        if !info.Mode().IsRegular() {
+            return error.No
+        }
+        let mut f, ?oerr = os.Open(at)
+        let ?herr = z.WriteHeader(h)
+        let _, err = io.Copy(mut z, mut f)
+        return err
+    })
+}
+
+// Close writes the archive's list. The writer stays open.
+func (z mut Writer) Close() error {
+    if z.err != error.No || z.closed {
+        return clone(z.err)
+    }
+    z.closed = true
+    z.err = z.end()
+    return clone(z.err)
+}
+
+func (z mut Writer) end() error {
+    let ?ferr = z.finish()
+    let start = z.at
+    for h in z.files {
+        let mut extra = times(h)
+        let big = h.Size >= 0xffffffff || h.CompressedSize >= 0xffffffff || h.offset >= 0xffffffff
+        let mut version = 20
+        if big {
+            version = 45
+            p16(mut extra, 1)
+            p16(mut extra, 24)
+            p64(mut extra, h.Size)
+            p64(mut extra, h.CompressedSize)
+            p64(mut extra, h.offset)
+        }
+        let t, d = dosTime(h.ModTime)
+        let mut kind = 8
+        let mut dos = 0
+        if h.IsDir() {
+            kind = 4
+            dos = 16
+        } else if h.Mode & os.ModeSymlink != 0 {
+            kind = 10
+        }
+        let mut b []u8
+        p32(mut b, 0x02014b50)
+        p16(mut b, 3 << 8 | version) // made on unix
+        p16(mut b, version)
+        p16(mut b, h.flags)
+        p16(mut b, h.Method)
+        p16(mut b, t)
+        p16(mut b, d)
+        p32(mut b, i64(h.CRC32))
+        p32(mut b, limit(h.CompressedSize, big))
+        p32(mut b, limit(h.Size, big))
+        p16(mut b, len(h.Name))
+        p16(mut b, len(extra))
+        p16(mut b, len(h.Comment))
+        p16(mut b, 0)
+        p16(mut b, 0)
+        p32(mut b, (kind << 12 | i64(h.Mode.Perm())) << 16 | dos)
+        p32(mut b, limit(h.offset, big))
+        append(mut b, []u8(h.Name)...)
+        append(mut b, extra...)
+        append(mut b, []u8(h.Comment)...)
+        let ?werr = z.put(b)
+    }
+    let end = z.at
+    let count = len(z.files)
+    let big = count >= 0xffff || end >= 0xffffffff
+    let mut b []u8
+    if big {
+        p32(mut b, 0x06064b50)
+        p64(mut b, 44)
+        p16(mut b, 45)
+        p16(mut b, 45)
+        p32(mut b, 0)
+        p32(mut b, 0)
+        p64(mut b, count)
+        p64(mut b, count)
+        p64(mut b, end - start)
+        p64(mut b, start)
+        p32(mut b, 0x07064b50)
+        p32(mut b, 0)
+        p64(mut b, end)
+        p32(mut b, 1)
+    }
+    p32(mut b, 0x06054b50)
+    p16(mut b, 0)
+    p16(mut b, 0)
+    p16(mut b, min(count, 0xffff))
+    p16(mut b, min(count, 0xffff))
+    p32(mut b, limit(end - start, big))
+    p32(mut b, limit(start, big))
+    p16(mut b, len(z.comment))
+    append(mut b, []u8(z.comment)...)
+    return z.put(b)
+}
+
+func limit(v i64, big bool) i64 {
+    if big {
+        return 0xffffffff
+    }
+    return v
+}
+
+// Finish is Close, giving the writer back.
+func (z own Writer) Finish() (io.Writer, error) {
+    let mut x = z
+    let err = x.Close()
+    return x.out, err
+}
