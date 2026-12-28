@@ -1,0 +1,109 @@
+// Package quotedprintable is the encoding of mail for text that is mostly
+// ASCII (RFC 2045 6.7): other bytes are written =XX, lines are cut at 76
+// letters.
+module quotedprintable
+
+// Decode is the data that quoted-printable text stands for: its =XX
+// escapes read, its soft line breaks and the white space at the end of
+// lines gone.
+func Decode(data []u8) ([]u8, error) {
+    let mut out []u8
+    let mut lineStart = 0
+    for lineStart < len(data) {
+        let mut end = lineStart
+        for end < len(data) && data[end] != '\n' {
+            end++
+        }
+        let hasLF = end < len(data)
+        let mut e = end
+        if e > lineStart && data[e - 1] == '\r' {
+            e--
+        }
+        // trailing white space is not part of the data
+        for e > lineStart && (data[e - 1] == ' ' || data[e - 1] == '\t') {
+            e--
+        }
+        let mut soft = false
+        let mut i = lineStart
+        for i < e {
+            let c = data[i]
+            if c == '=' {
+                if i + 1 == e {
+                    soft = true
+                    i++
+                    continue
+                }
+                if i + 2 < e {
+                    let hi = hexVal(data[i + 1])
+                    let lo = hexVal(data[i + 2])
+                    if hi >= 0 && lo >= 0 {
+                        append(mut out, u8(hi * 16 + lo))
+                        i += 3
+                        continue
+                    }
+                }
+                return []u8{}, error("quotedprintable: invalid escape")
+            }
+            append(mut out, c)
+            i++
+        }
+        if hasLF && !soft {
+            if end > lineStart && data[end - 1] == '\r' {
+                append(mut out, '\r')
+            }
+            append(mut out, '\n')
+        }
+        lineStart = end + 1
+    }
+    return out, error.No
+}
+
+// Encode is data as quoted-printable text. Line ends (\n,
+// \r\n or \r) stay line ends, written \r\n; if binary, they are bytes as
+// the others.
+func Encode(data []u8, binary bool) string {
+    let digits = "0123456789ABCDEF"
+    let mut out = ""
+    let mut col = 0
+    for i in 0..len(data) {
+        let c = data[i]
+        if !binary && (c == '\n' || c == '\r') {
+            if c == '\r' || i == 0 || data[i - 1] != '\r' {
+                out += "\r\n"
+                col = 0
+            }
+            continue
+        }
+        let last = i + 1 == len(data) || !binary && (data[i + 1] == '\n' || data[i + 1] == '\r')
+        let plain = c > ' ' && c < 127 && c != '=' || (c == ' ' || c == '\t') && !last
+        let mut size = 3
+        if plain {
+            size = 1
+        }
+        // room for the = of a soft break, unless the line ends here
+        if col + size > 76 || col + size == 76 && !last {
+            out += "=\r\n"
+            col = 0
+        }
+        col += size
+        if plain {
+            append_rune(mut out, rune(c))
+        } else {
+            out += "="
+            out += digits[i64(c >> 4):i64(c >> 4) + 1]
+            out += digits[i64(c & 15):i64(c & 15) + 1]
+        }
+    }
+    return out
+}
+
+func hexVal(c u8) i64 {
+    if c >= '0' && c <= '9' {
+        return i64(c - '0')
+    } else if c >= 'a' && c <= 'f' {
+        return i64(c - 'a') + 10
+    } else if c >= 'A' && c <= 'F' {
+        return i64(c - 'A') + 10
+    }
+    return -1
+}

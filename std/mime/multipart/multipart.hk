@@ -12,6 +12,7 @@ import "encoding/hex"
 import "errors"
 import "io"
 import "mime"
+import "mime/quotedprintable"
 import "path"
 import "strconv"
 import "strings"
@@ -327,7 +328,7 @@ func (r mut Reader) next(raw bool) (Part, error) {
             let mut data, berr = r.body()
             if !raw && strings.EqualFold(h.Get("Content-Transfer-Encoding"), "quoted-printable") {
                 h.Del("Content-Transfer-Encoding")
-                let dec, qerr = decodeQP(data)
+                let dec, qerr = quotedprintable.Decode(data)
                 if qerr != error.No {
                     return Part{}, qerr
                 }
@@ -359,71 +360,6 @@ func (r mut Reader) next(raw bool) (Part, error) {
 // quote is Go's %q of a line.
 func quote(s string) string {
     return strconv.Quote(s)
-}
-
-// decodeQP decodes quoted-printable data (RFC 2045 §6.7): =XX escapes,
-// soft line breaks, trailing white space dropped.
-func decodeQP(data []u8) ([]u8, error) {
-    let mut out []u8
-    let mut lineStart = 0
-    for lineStart < len(data) {
-        let mut end = lineStart
-        for end < len(data) && data[end] != '\n' {
-            end++
-        }
-        let hasLF = end < len(data)
-        let mut e = end
-        if e > lineStart && data[e - 1] == '\r' {
-            e--
-        }
-        // trailing white space is not part of the data
-        for e > lineStart && (data[e - 1] == ' ' || data[e - 1] == '\t') {
-            e--
-        }
-        let mut soft = false
-        let mut i = lineStart
-        for i < e {
-            let c = data[i]
-            if c == '=' {
-                if i + 1 == e {
-                    soft = true
-                    i++
-                    continue
-                }
-                if i + 2 < e {
-                    let hi = hexVal(data[i + 1])
-                    let lo = hexVal(data[i + 2])
-                    if hi >= 0 && lo >= 0 {
-                        append(mut out, u8(hi * 16 + lo))
-                        i += 3
-                        continue
-                    }
-                }
-                return []u8{}, error("multipart: invalid quoted-printable escape")
-            }
-            append(mut out, c)
-            i++
-        }
-        if hasLF && !soft {
-            if end > lineStart && data[end - 1] == '\r' {
-                append(mut out, '\r')
-            }
-            append(mut out, '\n')
-        }
-        lineStart = end + 1
-    }
-    return out, error.No
-}
-
-func hexVal(c u8) i64 {
-    if c >= '0' && c <= '9' {
-        return i64(c - '0')
-    } else if c >= 'a' && c <= 'f' {
-        return i64(c - 'a') + 10
-    } else if c >= 'A' && c <= 'F' {
-        return i64(c - 'A') + 10
-    }
-    return -1
 }
 
 // ---------- forms ----------

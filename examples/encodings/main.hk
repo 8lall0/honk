@@ -1,0 +1,168 @@
+// base64, base32, hex and quoted-printable, at once and as streams.
+module main
+
+import "bufio"
+import "bytes"
+import "encoding/base32"
+import "encoding/base64"
+import "encoding/hex"
+import "fmt"
+import "io"
+import "mime/quotedprintable"
+import "os"
+
+struct rng {
+    x i64
+}
+
+func (r mut rng) n(n i64) i64 {
+    r.x = (r.x * 1103515245 + 12345) & 0x7fffffff
+    return (r.x >> 8) % n
+}
+
+func chunks(b []u8, w mut io.Writer, r mut rng) {
+    let mut at = 0
+    for at < len(b) {
+        let n = min(r.n(9) + 1, len(b) - at)
+        let _, _ = w.Write(b[at:at + n])
+        at += n
+    }
+}
+
+func junk(s string, r mut rng) string {
+    let mut b = []u8(s)
+    for let mut k = r.n(4); k > 0 && len(b) > 0; k-- {
+        let i = r.n(len(b))
+        let mut one = u8('\n')
+        match r.n(5) {
+            0 {
+                b[i] = "=\n\rA!z7"[r.n(7)]
+                continue
+            }
+            1 {
+                let mut c = clone(b[:i])
+                append(mut c, b[i + 1:]...)
+                b = c
+                continue
+            }
+            2 {
+                one = "=\n\rA"[r.n(4)]
+            }
+            3 {
+                append(mut b, '=')
+                continue
+            }
+            else {}
+        }
+        let mut c = clone(b[:i])
+        append(mut c, one)
+        append(mut c, b[i:]...)
+        b = c
+    }
+    let out, _ = string(b)
+    return out
+}
+
+// stream decodes text again through a reader that gives it in pieces, and
+// panics if that differs.
+func same(what string, got []u8, err error, d own io.Reader, r mut rng) {
+    let mut dec = d
+    let mut all []u8
+    let mut buf = make([]u8, 50)
+    let mut derr error
+    for {
+        let n, e = dec.Read(mut buf[:r.n(50) + 1])
+        append(mut all, buf[:n]...)
+        if e != error.No {
+            if str(e) != "EOF" {
+                derr = e
+            }
+            break
+        }
+    }
+    if !bytes.Equal(all, got) || str(derr) != str(err) && str(derr) != "unexpected EOF" {
+        panic(what + fmt.Sprintf("stream: %x %v, at once: %x %v", all, derr, got, err))
+    }
+}
+
+func content(w own io.Writer) string {
+    let t = w
+    if t is bytes.Buffer(b) {
+        let s, _ = string(clone(b.Bytes()))
+        return s
+    }
+    return "?"
+}
+
+struct slow {
+    data []u8
+    at   i64
+    g    rng
+}
+
+func (s mut slow) Read(p mut []u8) (i64, error) {
+    if s.at == len(s.data) {
+        return 0, io.EOF
+    }
+    let n = copy(mut p, s.data[s.at:min(len(s.data), s.at + 1 + s.g.n(9))])
+    s.at += n
+    return n, error.No
+}
+
+func main() {
+    let e64 = []base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding, base64.StdEncoding.Strict()}
+    let e32 = []base32.Encoding{base32.StdEncoding, base32.HexEncoding, base32.RawStdEncoding, base32.RawHexEncoding}
+    let mut r = rng{ x: 7 }
+    let mut g2 = rng{ x: 99 }
+    let mut out = bufio.NewWriter(os.Stdout())
+    let count = 25
+    for i in 0..count {
+        let mut n = r.n(40)
+        if r.n(400) == 0 {
+            n = 9000 + r.n(9000)
+        }
+        let mut d = make([]u8, n)
+        for k in 0..n {
+            d[k] = u8(r.n(256))
+        }
+        let a = e64[r.n(5)]
+        let s = a.EncodeToString(d)
+        let mut w = base64.NewEncoder(a, bytes.Buffer{})
+        chunks(d, mut w, mut r)
+        let b, _ = w.Finish()
+        let _, _ = fmt.Fprintln(mut out, i, s, content(b) == s)
+        let j = junk(s, mut r)
+        let got, err = a.DecodeString(j)
+        same(j, got, err, base64.NewDecoder(a, slow{ data: []u8(j), g: g2 }), mut g2)
+        let _, _ = fmt.Fprintf(mut out, "%x %v\n", got, err)
+        let c = e32[r.n(4)]
+        let s2 = c.EncodeToString(d)
+        let mut w2 = base32.NewEncoder(c, bytes.Buffer{})
+        chunks(d, mut w2, mut r)
+        let b2, _ = w2.Finish()
+        let _, _ = fmt.Fprintln(mut out, s2, content(b2) == s2)
+        let j2 = junk(s2, mut r)
+        let got2, err2 = c.DecodeString(j2)
+        same(j2, got2, err2, base32.NewDecoder(c, slow{ data: []u8(j2), g: g2 }), mut g2)
+        if err2 != error.No {
+            let _, _ = fmt.Fprintln(mut out, "bad")
+        } else {
+            let _, _ = fmt.Fprintf(mut out, "%x\n", got2)
+        }
+        let s3 = hex.EncodeToString(d)
+        let _, _ = fmt.Fprintln(mut out, s3)
+        let j3 = junk(s3, mut r)
+        let got3, err3 = hex.DecodeString(j3)
+        same(j3, got3, err3, hex.NewDecoder(slow{ data: []u8(j3), g: g2 }), mut g2)
+        let _, _ = fmt.Fprintf(mut out, "%x %v\n", got3, err3)
+        for k in 0..n {
+            if r.n(3) > 0 {
+                d[k] = "ab =\t\n\r.xyz"[r.n(11)]
+            }
+        }
+        let bin = r.n(2) == 0
+        let q = quotedprintable.Encode(d, bin)
+        let _, _ = fmt.Fprintf(mut out, "%v %x\n%s\n", bin, d, q)
+    }
+    let _ = out.Flush()
+}

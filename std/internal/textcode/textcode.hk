@@ -1,0 +1,148 @@
+// Package textcode is what base64, base32 and hex share: their streams.
+module textcode
+
+import "errors"
+import "io"
+
+// Encoder encodes what is written to it, for w. Close writes the end.
+struct Encoder {
+    w    io.Writer
+    unit i64 // bytes that make a whole group of letters
+    enc  func([]u8) string
+    rest []u8
+    err  error
+}
+
+func NewEncoder(w own io.Writer, unit i64, enc own func([]u8) string) Encoder {
+    return Encoder{ w: w, unit: unit, enc: enc }
+}
+
+func (e mut Encoder) Write(p []u8) (i64, error) {
+    if e.err != error.No {
+        return 0, clone(e.err)
+    }
+    let mut at = 0
+    if len(e.rest) > 0 {
+        at = min(e.unit - len(e.rest), len(p))
+        append(mut e.rest, p[:at]...)
+        if len(e.rest) < e.unit {
+            return len(p), error.No
+        }
+        let first = take(mut e.rest)
+        if !e.put(first) {
+            return 0, clone(e.err)
+        }
+    }
+    let step = 3840 / e.unit * e.unit // (what a write of a few KB makes)
+    for at + e.unit <= len(p) {
+        let n = min(step, (len(p) - at) / e.unit * e.unit)
+        if !e.put(p[at:at + n]) {
+            return at, clone(e.err)
+        }
+        at += n
+    }
+    append(mut e.rest, p[at:]...)
+    return len(p), error.No
+}
+
+func (e mut Encoder) put(p []u8) bool {
+    let _, err = io.WriteString(mut e.w, e.enc(p))
+    if err != error.No {
+        e.err = err
+        return false
+    }
+    return true
+}
+
+// Close writes what is left of the last group. The writer stays open.
+func (e mut Encoder) Close() error {
+    if e.err == error.No && len(e.rest) > 0 {
+        let last = take(mut e.rest)
+        let _ = e.put(last)
+    }
+    return clone(e.err)
+}
+
+// Finish is Close, giving the writer back.
+func (e own Encoder) Finish() (io.Writer, error) {
+    let mut x = e
+    let err = x.Close()
+    return x.w, err
+}
+
+// Decoder reads the bytes that the text r gives encodes.
+struct Decoder {
+    r     io.Reader
+    unit  i64  // letters of a group
+    lines bool // line ends are skipped
+    dec   func([]u8, i64, bool) ([]u8, error)
+    text  []u8
+    at    i64 // where text starts in the input
+    out   []u8
+    got   i64
+    err   error
+}
+
+// NewDecoder: dec decodes whole groups, or the last of the text, given the
+// place where they start and whether more text follows them.
+func NewDecoder(r own io.Reader, unit i64, lines bool, dec own func([]u8, i64, bool) ([]u8, error)) Decoder {
+    return Decoder{ r: r, unit: unit, lines: lines, dec: dec }
+}
+
+func (d mut Decoder) Read(p mut []u8) (i64, error) {
+    if len(p) == 0 {
+        return 0, error.No
+    }
+    let mut buf = []u8{}
+    for d.got == len(d.out) {
+        if d.err != error.No {
+            return 0, clone(d.err)
+        }
+        if len(buf) == 0 {
+            buf = make([]u8, 4096)
+        }
+        let n, err = d.r.Read(mut buf)
+        append(mut d.text, buf[:n]...)
+        let mut cut = len(d.text)
+        let more = err == error.No
+        if more {
+            cut = d.whole()
+        } else if !errors.Is(err, io.EOF) {
+            d.err = err
+            return 0, clone(d.err)
+        }
+        let out, derr = d.dec(d.text[:cut], d.at, more)
+        d.out = out
+        d.got = 0
+        d.at += cut
+        let mut rest []u8
+        append(mut rest, d.text[cut:]...)
+        d.text = rest
+        if derr != error.No {
+            d.err = derr
+        } else if err != error.No {
+            d.err = err
+        }
+    }
+    let n = copy(mut p, d.out[d.got:])
+    d.got += n
+    return n, error.No
+}
+
+// whole is how much of the text makes whole groups that something follows:
+// the last group stays, as what comes after it may be wrong.
+func (d Decoder) whole() i64 {
+    let mut letters = 0
+    let mut cut = 0
+    for i in 0..len(d.text) {
+        let c = d.text[i]
+        if d.lines && (c == '\n' || c == '\r') {
+            continue
+        }
+        if letters % d.unit == 0 {
+            cut = i
+        }
+        letters++
+    }
+    return cut
+}

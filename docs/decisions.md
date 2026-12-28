@@ -3944,3 +3944,10 @@ own. Templates wait for a design of Honk's.
   run together), TB, TestMain, B.Loop (`for _ in 0..b.N` is the loop),
   RunParallel, Context (context.WithCancel and Cleanup), testing/quick (fuzz
   tests), testing/iotest, fstest.
+- **encoding/base64, base32, hex**: NewEncoder and NewDecoder (their type is
+  one, internal/textcode's; Finish gives the writer back), NewEncoding for
+  other alphabets, base32. Refused: another padding letter than =,
+  AppendEncode and Encode into a slice, hex.Dumper (`hex.Dump`).
+- **mime/quotedprintable**: Encode and Decode of a whole text (a mail's part
+  is in memory). Go's Writer loses a line end that follows \r and an escaped
+  byte; its base32 takes more = than belong: neither is copied.

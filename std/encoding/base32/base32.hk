@@ -1,0 +1,183 @@
+// Package base32 is RFC 4648's base32 (Go's encoding/base32): letters that
+// survive being read aloud or put in upper case.
+//
+//     base32.StdEncoding.EncodeToString([]u8("hi"))   // "NBUQ===="
+module base32
+
+import "internal/textcode"
+import "io"
+
+// Encoding is an alphabet, padded or not.
+struct Encoding {
+    alphabet string
+    pad      bool
+    values   [256]u8 // of each letter; 255: not one
+}
+
+let std = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+let hex = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+let stdValues = [256]u8{
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 26, 27, 28, 29, 30, 31, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255
+}
+let hexValues = [256]u8{
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255, 255, 255, 255, 255, 255,
+    255, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255
+}
+
+// StdEncoding is the standard alphabet, padded.
+let StdEncoding = Encoding{ alphabet: std, pad: true, values: stdValues }
+
+// HexEncoding is the "extended hex" alphabet, which keeps the order of
+// what it encodes, padded.
+let HexEncoding = Encoding{ alphabet: hex, pad: true, values: hexValues }
+
+// RawStdEncoding is StdEncoding without padding.
+let RawStdEncoding = Encoding{ alphabet: std, values: stdValues }
+
+// RawHexEncoding is HexEncoding without padding.
+let RawHexEncoding = Encoding{ alphabet: hex, values: hexValues }
+
+// NewEncoding is an encoding with another alphabet, 32 different ASCII
+// letters (else it panics), padded with = or not.
+func NewEncoding(alphabet string, pad bool) Encoding {
+    let mut e = Encoding{ alphabet: alphabet, pad: pad }
+    for i in 0..256 {
+        e.values[i] = 255
+    }
+    if len(alphabet) != 32 {
+        panic("base32: an alphabet has 32 letters")
+    }
+    for i in 0..32 {
+        let c = i64(alphabet[i])
+        if c >= 128 || c == '\n' || c == '\r' || c == '=' || e.values[c] != 255 {
+            panic("base32: an alphabet's letters are different, ASCII, and not = or a line end")
+        }
+        e.values[c] = u8(i)
+    }
+    return e
+}
+
+// EncodedLen is the length of n bytes encoded.
+func (e Encoding) EncodedLen(n i64) i64 {
+    if e.pad {
+        return (n + 4) / 5 * 8
+    }
+    return n / 5 * 8 + (n % 5 * 8 + 4) / 5
+}
+
+// EncodeToString is src in base32.
+func (e Encoding) EncodeToString(src []u8) string {
+    let mut out = make([]u8, e.EncodedLen(len(src)))
+    let mut at = 0
+    let mut bits = 0
+    let mut v = 0
+    for i in 0..len(src) {
+        v = v << 8 & 0xfff | i64(src[i])
+        bits += 8
+        for bits >= 5 {
+            bits -= 5
+            out[at] = e.alphabet[v >> u64(bits) & 31]
+            at++
+        }
+    }
+    if bits > 0 {
+        out[at] = e.alphabet[v << u64(5 - bits) & 31]
+        at++
+    }
+    for at < len(out) {
+        out[at] = '='
+        at++
+    }
+    let s, _ = string(out)
+    return s
+}
+
+func corrupt(at i64) error {
+    return error(format("illegal base32 data at input byte %v", at))
+}
+
+// DecodeString is the bytes s encodes. \r and \n are skipped; on an error
+// the bytes decoded before it are returned.
+func (e Encoding) DecodeString(s string) ([]u8, error) {
+    return e.decode([]u8(s), 0, false)
+}
+
+// decode decodes s, which starts at base in the input; more: and is not all
+// of it.
+func (e Encoding) decode(s []u8, base i64, more bool) ([]u8, error) {
+    let mut out []u8
+    let mut group = [5]u8{}
+    let mut n = 0 // letters of the group
+    let mut pad = 0
+    let mut closed = false // the text ended with =
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == '\n' || c == '\r' {
+            continue
+        }
+        if closed {
+            return out, corrupt(base + i)
+        }
+        if c == '=' && e.pad && n > 0 {
+            // 2, 4, 5 or 7 letters, then = up to 8
+            if pad == 0 && n != 2 && n != 4 && n != 5 && n != 7 {
+                return out, corrupt(base + i)
+            }
+            pad++
+            if n + pad == 8 {
+                append(mut out, group[:n * 5 / 8]...)
+                n = 0
+                closed = true
+            }
+            continue
+        }
+        let v = e.values[i64(c)]
+        if v == 255 || pad > 0 {
+            return out, corrupt(base + i)
+        }
+        let at = 5 * n
+        let two = i64(v) << u64(11 - at % 8) // the letter in the 16 bits from its byte on
+        group[at / 8] |= u8(two >> 8)
+        if two & 255 != 0 {
+            group[at / 8 + 1] |= u8(two & 255)
+        }
+        n++
+        if n == 8 {
+            append(mut out, group[:]...)
+            group = [5]u8{}
+            n = 0
+        }
+    }
+    if closed && more || e.pad && n > 0 || n == 1 || n == 3 || n == 6 {
+        return out, corrupt(base + len(s))
+    }
+    append(mut out, group[:n * 5 / 8]...)
+    return out, error.No
+}
+
+// NewEncoder encodes what is written to it, for w. Close it at the end, or
+// Finish it to have w back.
+func NewEncoder(e Encoding, w own io.Writer) textcode.Encoder {
+    let enc = e
+    return textcode.NewEncoder(w, 5, func(p []u8) string { return enc.EncodeToString(p) })
+}
+
+// NewDecoder reads what the text that r gives encodes; line ends in it are
+// skipped.
+func NewDecoder(e Encoding, r own io.Reader) textcode.Decoder {
+    let enc = e
+    return textcode.NewDecoder(r, 8, true, func(text []u8, at i64, more bool) ([]u8, error) { return enc.decode(text, at, more) })
+}

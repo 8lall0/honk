@@ -1,6 +1,9 @@
 // Package hex encodes bytes as hexadecimal digits (Go's encoding/hex).
 module hex
 
+import "errors"
+import "internal/textcode"
+import "io"
 import "strconv"
 import "unicode"
 
@@ -10,13 +13,30 @@ let ErrLength = error("encoding/hex: odd length hex string")
 // EncodeToString is src in lower-case hex.
 func EncodeToString(src []u8) string {
     let digits = "0123456789abcdef"
-    let mut out []u8
+    let mut out = make([]u8, 2 * len(src))
     for i in 0..len(src) {
-        append(mut out, digits[i64(src[i] >> 4)])
-        append(mut out, digits[i64(src[i] & 15)])
+        out[2 * i] = digits[i64(src[i] >> 4)]
+        out[2 * i + 1] = digits[i64(src[i] & 15)]
     }
     let s, _ = string(out)
     return s
+}
+
+// NewEncoder writes what is written to it to w, in hex.
+func NewEncoder(w own io.Writer) textcode.Encoder {
+    return textcode.NewEncoder(w, 1, func(p []u8) string { return EncodeToString(p) })
+}
+
+// NewDecoder reads the bytes that the digits r gives stand for; an odd
+// number of them ends in io.ErrUnexpectedEOF.
+func NewDecoder(r own io.Reader) textcode.Decoder {
+    return textcode.NewDecoder(r, 2, false, func(text []u8, _ i64, _ bool) ([]u8, error) {
+        let out, err = decode(text)
+        if errors.Is(err, ErrLength) {
+            return out, io.ErrUnexpectedEOF
+        }
+        return out, err
+    })
 }
 
 func fromHex(c u8) (u8, bool) {
@@ -43,6 +63,10 @@ func invalidByte(c u8) error {
 
 // DecodeString is the bytes hex digits s stand for.
 func DecodeString(s string) ([]u8, error) {
+    return decode([]u8(s))
+}
+
+func decode(s []u8) ([]u8, error) {
     let mut out []u8
     let mut i = 0
     for i + 1 < len(s) {
