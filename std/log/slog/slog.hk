@@ -1,0 +1,256 @@
+// Package slog writes log lines that programs can read: a message, a level
+// and named values, as text or as JSON, in the forms of Go's log/slog.
+//
+//     let l = slog.New(os.Stderr(), slog.Options{})
+//     l.Info("served", slog.KV("path", p), slog.KV("took", d))
+//         // time=2026-12-28T20:30:00.000+01:00 level=INFO msg=served path=/a took=1.5ms
+//
+//     let mine = l.With(slog.KV("request", id)) // on each of its lines
+//     mine.Error("no such file", slog.KV("err", err))
+//
+// A value keeps its kind: numbers and booleans are JSON's own, a time and
+// a duration are written as text, anything else as fmt prints it.
+module slog
+
+import "fmt"
+import "io"
+import "strings"
+import "sync"
+import "time"
+import "unicode"
+
+// Level is how much a line matters; others than these four are allowed,
+// and written like "INFO+2".
+type Level i64
+
+let LevelDebug = Level(-4)
+let LevelInfo = Level(0)
+let LevelWarn = Level(4)
+let LevelError = Level(8)
+
+func (l Level) String() string {
+    let mut name = "DEBUG"
+    let mut off = i64(l) + 4
+    if l >= LevelError {
+        name = "ERROR"
+        off = i64(l) - 8
+    } else if l >= LevelWarn {
+        name = "WARN"
+        off = i64(l) - 4
+    } else if l >= LevelInfo {
+        name = "INFO"
+        off = i64(l)
+    }
+    if off == 0 {
+        return name
+    }
+    return fmt.Sprintf("%s%+d", name, off)
+}
+
+// Attr is a named value of a line: KV makes one, Group one that holds
+// others.
+struct Attr {
+    key   string
+    text  string
+    plain bool // a number or a boolean: JSON writes it without quotes
+    group []Attr
+    many  bool // a Group
+}
+
+// KV is a value and its name.
+func KV[T any](key string, v T) Attr {
+    let mut plain = false
+    let mut text = ""
+    match type T {
+        bool, ~i8, ~i16, ~i32, ~u8, ~u16, ~u32, ~u64 {
+            plain = true
+            text = str(v)
+        }
+        i64 {
+            plain = true
+            text = str(v)
+        }
+        f64, f32 {
+            text = str(v)
+            plain = text != "NaN" && !strings.HasSuffix(text, "Inf")
+        }
+        time.Time {
+            text = v.Format(time.RFC3339Nano)
+        }
+        else {
+            text = str(v)
+        }
+    }
+    return Attr{ key: key, text: text, plain: plain }
+}
+
+// Group is values under one name: "name.key=value" in text, an object in
+// JSON.
+func Group(name string, attrs ...Attr) Attr {
+    return Attr{ key: name, group: clone(attrs), many: true }
+}
+
+// Options are a Logger's: the zero value writes text, from LevelInfo up.
+struct Options {
+    JSON   bool
+    Level  Level // lines below it are not written
+    NoTime bool  // for output that is compared, or stamped by what reads it
+}
+
+// Logger writes lines to a writer it shares with its copies, whole lines
+// at a time, from any goroutine.
+struct Logger {
+    out   sync.Mutex[io.Writer]
+    opt   Options
+    attrs []Attr
+}
+
+// New is a Logger writing to out.
+func New(out own io.Writer, opt Options) Logger {
+    return Logger{ out: sync.NewMutex(out), opt: opt }
+}
+
+// With is l with attrs on each of its lines.
+func (l Logger) With(attrs ...Attr) Logger {
+    let mut out = clone(l)
+    for a in attrs {
+        append(mut out.attrs, clone(a))
+    }
+    return out
+}
+
+// Enabled reports whether l writes lines of this level: for values that
+// cost much to compute.
+func (l Logger) Enabled(level Level) bool {
+    return level >= l.opt.Level
+}
+
+func (l Logger) Debug(msg string, attrs ...Attr) {
+    l.Log(LevelDebug, msg, attrs...)
+}
+
+func (l Logger) Info(msg string, attrs ...Attr) {
+    l.Log(LevelInfo, msg, attrs...)
+}
+
+func (l Logger) Warn(msg string, attrs ...Attr) {
+    l.Log(LevelWarn, msg, attrs...)
+}
+
+func (l Logger) Error(msg string, attrs ...Attr) {
+    l.Log(LevelError, msg, attrs...)
+}
+
+// Log writes a line of any level. An error of the writer is not reported:
+// there is nowhere to.
+func (l Logger) Log(level Level, msg string, attrs ...Attr) {
+    if !l.Enabled(level) {
+        return
+    }
+    let mut s = ""
+    let mut first = []Attr{}
+    if !l.opt.NoTime {
+        append(mut first, Attr{ key: "time", text: time.Now().Format("2006-01-02T15:04:05.000Z07:00") })
+    }
+    append(mut first, Attr{ key: "level", text: level.String() }, Attr{ key: "msg", text: msg })
+    if l.opt.JSON {
+        s = "{"
+        writeJSON(mut s, first)
+        writeJSON(mut s, l.attrs)
+        writeJSON(mut s, attrs)
+        s += "}\n"
+    } else {
+        writeText(mut s, "", first)
+        writeText(mut s, "", l.attrs)
+        writeText(mut s, "", attrs)
+        s += "\n"
+    }
+    l.out.Lock(func(w mut io.Writer) {
+        let _, _ = io.WriteString(mut w, s)
+    })
+}
+
+func writeText(s mut string, prefix string, attrs []Attr) {
+    for a in attrs {
+        if a.many {
+            writeText(mut s, prefix + a.key + ".", a.group)
+            continue
+        }
+        if s != "" {
+            s += " "
+        }
+        s += word(prefix + a.key)
+        s += "="
+        s += word(a.text)
+    }
+}
+
+// word is t as it is, or quoted if a reader would split it.
+func word(t string) string {
+    let mut plain = t != ""
+    for _, c in t {
+        plain = plain && c != '=' && c != '"' && c != ' ' && unicode.IsPrint(c)
+    }
+    if plain {
+        return t
+    }
+    return fmt.Sprintf("%q", t)
+}
+
+func writeJSON(s mut string, attrs []Attr) {
+    for a in attrs {
+        if a.many && len(a.group) == 0 {
+            continue
+        }
+        if s[len(s) - 1] != '{' {
+            s += ","
+        }
+        quote(mut s, a.key)
+        s += ":"
+        if a.many {
+            s += "{"
+            writeJSON(mut s, a.group)
+            s += "}"
+        } else if a.plain {
+            s += a.text
+        } else {
+            quote(mut s, a.text)
+        }
+    }
+}
+
+// quote appends t as a JSON string.
+func quote(s mut string, t string) {
+    s += "\""
+    let mut done = 0
+    for i in 0..len(t) {
+        let c = t[i]
+        if c >= ' ' && c != '"' && c != '\\' {
+            continue
+        }
+        s += t[done:i]
+        done = i + 1
+        match c {
+            '"' {
+                s += "\\\""
+            }
+            '\\' {
+                s += "\\\\"
+            }
+            '\n' {
+                s += "\\n"
+            }
+            '\t' {
+                s += "\\t"
+            }
+            '\r' {
+                s += "\\r"
+            }
+            else {
+                s += fmt.Sprintf("\\u%04x", c)
+            }
+        }
+    }
+    s += t[done:]
+    s += "\""
+}

@@ -3923,3 +3923,15 @@ own. Templates wait for a design of Honk's.
   Server.Shutdown and Close (Server.Context), ConnState, Pusher, one-line
   handlers (NotFoundHandler, RedirectHandler), Header.Clone (`clone`).
   ParseForm is not needed: FormValue reads the body when asked.
+- **net**: IP.IsPrivate, IsMulticast, IsGlobalUnicast..., Mask; ParseCIDR and
+  `IPNet{ IP, Bits }`; ParseMAC (compared with Go). Refused: Go's masks as
+  bytes (a network's length in bits), Dialer, ListenConfig and Resolver
+  (DialTimeout, Listen), the types per protocol (TCPAddr, TCPConn, UnixConn:
+  addresses are texts, and Conn is one type), Pipe (Listen on 127.0.0.1:0),
+  the error types (`errors.Is`, the error's text).
+- **log/slog**: a value and its name are one argument, `slog.KV("path", p)`,
+  of any type and checked when compiled (Go's loose "path", p, goes wrong as
+  the program runs: !BADKEY). Text and JSON in Go's forms, but a duration is
+  "1.5ms" in both and times keep their nanoseconds. Refused: Handler (the
+  Logger writes to any io.Writer), Default and SetDefault (no global state),
+  LogValuer, Record, the typed attributes (KV is generic), ReplaceAttr.

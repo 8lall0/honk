@@ -1,0 +1,36 @@
+// Log lines with named values, as text and as JSON.
+module main
+
+import "fmt"
+import "log/slog"
+import "os"
+import "time"
+
+type Port u16
+
+struct Point {
+    x i64
+    y i64
+}
+
+func lines(l slog.Logger) {
+    l.Info("hello")
+    l.Info("two words", slog.KV("count", 3), slog.KV("ratio", 0.25), slog.KV("ok", true), slog.KV("port", Port(8080)))
+    l.Debug("not written")
+    l.Error("failed", slog.KV("err", error("no \"such\" file\n")), slog.KV("took", 1500 * time.Microsecond), slog.KV("empty", ""))
+    let mine = l.With(slog.KV("request", u8(7)), slog.Group("user", slog.KV("name", "Ann Lee"), slog.KV("id", 12)))
+    mine.Warn("slow", slog.KV("at", time.Unix(1000000000, 5000).UTC()), slog.KV("where", Point{ x: 1, y: -2 }))
+    mine.Log(slog.LevelInfo + 2, "é ∆ \u{1} \\", slog.KV("a=b", "x=y"), slog.Group("none"), slog.KV("nan", 0.0 / zero()))
+}
+
+func zero() f64 {
+    return 0.0
+}
+
+func main() {
+    lines(slog.New(os.Stdout(), slog.Options{ NoTime: true }))
+    lines(slog.New(os.Stdout(), slog.Options{ NoTime: true, JSON: true }))
+    let quiet = slog.New(os.Stdout(), slog.Options{ Level: slog.LevelError })
+    quiet.Warn("not written")
+    fmt.Println(quiet.Enabled(slog.LevelWarn), quiet.Enabled(slog.LevelError), slog.LevelError + 1, slog.LevelDebug - 1)
+}

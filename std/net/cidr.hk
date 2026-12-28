@@ -1,0 +1,159 @@
+// Kinds of addresses, and networks written "192.0.2.0/24".
+module net
+
+import "strconv"
+import "strings"
+
+// Is4 reports whether ip is an IPv4 address.
+func (ip IP) Is4() bool {
+    return ip.v4()
+}
+
+// has reports whether ip is in the network of bits bits at, an IPv4 one if
+// v4.
+func (ip IP) has(v4 bool, bits i64, at []u8) bool {
+    if len(ip) != 16 || ip.v4() != v4 {
+        return false
+    }
+    let mut from = 0
+    if v4 {
+        from = 12
+    }
+    for i in 0..bits {
+        let bit = u8(128) >> (i & 7)
+        if i / 8 < len(at) && at[i / 8] & bit != ip[from + i / 8] & bit || i / 8 >= len(at) && ip[from + i / 8] & bit != 0 {
+            return false
+        }
+    }
+    return true
+}
+
+// IsPrivate reports whether ip is one of those for use inside a network:
+// 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7.
+func (ip IP) IsPrivate() bool {
+    return ip.has(true, 8, []u8{10}) || ip.has(true, 12, []u8{172, 16}) || ip.has(true, 16, []u8{192, 168}) || ip.has(false, 7, []u8{0xfc})
+}
+
+// IsMulticast reports whether ip is a group's: 224.0.0.0/4, ff00::/8.
+func (ip IP) IsMulticast() bool {
+    return ip.has(true, 4, []u8{224}) || ip.has(false, 8, []u8{255})
+}
+
+// IsLinkLocalMulticast reports whether ip is a group's on one link:
+// 224.0.0.0/24, ff02::/16 (and the like with flags).
+func (ip IP) IsLinkLocalMulticast() bool {
+    return ip.has(true, 24, []u8{224}) || ip.has(false, 8, []u8{255}) && ip[1] & 15 == 2
+}
+
+// IsLinkLocalUnicast reports whether ip only means something on its link:
+// 169.254.0.0/16, fe80::/10.
+func (ip IP) IsLinkLocalUnicast() bool {
+    return ip.has(true, 16, []u8{169, 254}) || ip.has(false, 10, []u8{0xfe, 0x80})
+}
+
+// IsGlobalUnicast reports whether ip is one machine's that others may
+// reach, private ones included: none of the special kinds.
+func (ip IP) IsGlobalUnicast() bool {
+    return len(ip) == 16 && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsMulticast() && !ip.IsLinkLocalUnicast() &&
+        !ip.has(true, 32, []u8{255, 255, 255, 255})
+}
+
+// IPNet is a network: the addresses whose first Bits bits are IP's.
+struct IPNet {
+    IP   IP
+    Bits i64
+}
+
+// ParseCIDR parses an address and its network's length, "192.0.2.1/24" or
+// "2001:db8::1/32": the address, and the network (192.0.2.0/24).
+func ParseCIDR(s string) (IP, IPNet, error) {
+    let addr, size, found = strings.Cut(s, "/")
+    let ip, ok = ParseIP(addr)
+    let mut most = 128
+    if !strings.Contains(addr, ":") {
+        most = 32
+    }
+    let mut digits = size != "" && len(size) <= 3
+    for i in 0..len(size) {
+        digits = digits && size[i] >= '0' && size[i] <= '9'
+    }
+    if !found || !ok || !digits {
+        return IP{}, IPNet{}, error("invalid CIDR address: " + s)
+    }
+    let mut bits, _ = strconv.Atoi(size)
+    if bits > most {
+        return IP{}, IPNet{}, error("invalid CIDR address: " + s)
+    }
+    if most == 128 && ip.v4() { // ::ffff:192.0.2.1/120
+        if bits < 96 {
+            return IP{}, IPNet{}, error("invalid CIDR address: " + s)
+        }
+        bits -= 96
+    }
+    let net = IPNet{ IP: ip.Mask(bits), Bits: bits }
+    return ip, net, error.No
+}
+
+// Mask is ip with only its first bits bits: its network's address.
+func (ip IP) Mask(bits i64) IP {
+    let mut out = clone(ip)
+    let mut from = bits
+    if ip.v4() {
+        from += 96
+    }
+    for i in from..8 * len(out) {
+        out[i / 8] &= ^(u8(128) >> (i & 7))
+    }
+    return out
+}
+
+// Contains reports whether ip is in the network.
+func (n IPNet) Contains(ip IP) bool {
+    return len(ip) == 16 && ip.v4() == n.IP.v4() && ip.Mask(n.Bits).Equal(n.IP.Mask(n.Bits))
+}
+
+// String is the network as "192.0.2.0/24".
+func (n IPNet) String() string {
+    return n.IP.String() + "/" + str(n.Bits)
+}
+
+// ParseMAC parses a hardware address of 6, 8 or 20 bytes:
+// "00:00:5e:00:53:01", "00-00-5e-00-53-01" or "0000.5e00.5301".
+func ParseMAC(s string) ([]u8, error) {
+    let bad = error("address " + s + ": invalid MAC address")
+    let mut out []u8
+    let mut sep = u8(':')
+    let mut group = 2
+    if len(s) > 4 && s[4] == '.' {
+        sep = '.'
+        group = 4
+    } else if len(s) > 2 && s[2] == '-' {
+        sep = '-'
+    }
+    let mut i = 0
+    for {
+        if i + group > len(s) {
+            return make([]u8, 0), bad
+        }
+        for let mut k = 0; k < group; k += 2 {
+            let hi = hexDigit(s[i + k])
+            let lo = hexDigit(s[i + k + 1])
+            if hi < 0 || lo < 0 {
+                return make([]u8, 0), bad
+            }
+            append(mut out, u8(hi * 16 + lo))
+        }
+        i += group
+        if i == len(s) {
+            break
+        }
+        if s[i] != sep {
+            return make([]u8, 0), bad
+        }
+        i++
+    }
+    if len(out) != 6 && len(out) != 8 && len(out) != 20 {
+        return make([]u8, 0), bad
+    }
+    return out, error.No
+}

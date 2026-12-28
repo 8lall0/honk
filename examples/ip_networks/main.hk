@@ -1,0 +1,49 @@
+// Kinds of IP addresses, networks (CIDR) and hardware addresses.
+module main
+
+import "fmt"
+import "net"
+
+struct rng {
+    x i64
+}
+
+func (r mut rng) n(n i64) i64 {
+    r.x = (r.x * 1103515245 + 12345) & 0x7fffffff
+    return (r.x >> 8) % n
+}
+
+func main() {
+    let seeds = []string{"0.0.0.0","10.1.2.3","9.255.255.255","11.0.0.0","127.0.0.1","128.0.0.1","172.15.255.255","172.16.0.1","172.31.9.9","172.32.0.0","192.168.1.1","192.169.0.1","169.254.3.4","169.255.0.0","224.0.0.1","224.0.1.1","239.1.1.1","240.0.0.1","255.255.255.255","8.8.8.8","::","::1","::2","fc00::1","fd12:3456::1","fe00::1","fe80::1","febf::1","fec0::1","ff02::1","ff12::5","ff05::2","ff0e::1","2001:db8::68","::ffff:10.0.0.1","2001:4860:4860::8888"}
+    let macs = []string{"00:00:5e:00:53:01","02:00:5e:10:00:00:00:01","00-00-5e-00-53-01","0000.5e00.5301","0200.5e10.0000.0001","00:00-5e:00:53:01","0:0:5e:0:53:1","","00:00:5e:00:53","00:00:5e:00:53:01:","zz:00:5e:00:53:01","0000.5e00.53","AB:cd:EF:01:02:03","00:00:00:00:fe:80:00:00:00:00:00:00:02:00:5e:10:00:00:00:01"}
+    for s in seeds {
+        let ip, _ = net.ParseIP(s)
+        fmt.Println(s, ip.IsPrivate(), ip.IsMulticast(), ip.IsLinkLocalMulticast(), ip.IsLinkLocalUnicast(), ip.IsGlobalUnicast(), ip.Is4())
+    }
+    for m in macs {
+        let a, err = net.ParseMAC(m)
+        fmt.Printf("%q %x %v\n", m, a, err != error.No)
+    }
+    for s in []string{"1.2.3.4", "1.2.3.4/", "/8", "1.2.3.4/33", "1.2.3.4/-1", "1.2.3.4/+8", "1.2.3.4/08", "::1/129", "::1/128", "1.2.3/8", "1.2.3.4/8/9", "x/1", "1.2.3.4/0", "::/0"} {
+        let _, n, err = net.ParseCIDR(s)
+        if err != error.No {
+            fmt.Println(s, err)
+        } else {
+            fmt.Println(s, n)
+        }
+    }
+    let mut r = rng{ x: 99 }
+    for _ in 0..40 {
+        let a = seeds[r.n(len(seeds) - 2)]
+        let b = seeds[r.n(len(seeds) - 2)]
+        let p, _ = net.ParseIP(a)
+        let mut most = 129
+        if p.Is4() {
+            most = 33
+        }
+        let c = fmt.Sprintf("%s/%d", a, r.n(most))
+        let ip, n, err = net.ParseCIDR(c)
+        let q, _ = net.ParseIP(b)
+        fmt.Println(c, ip, n, err != error.No, n.Contains(q))
+    }
+}
