@@ -15,10 +15,10 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html">The language</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#mcp">honk mcp</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html">The language</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#explain">honk explain</a></li><li><a href="#mcp">honk mcp</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li><li><a href="pico.html">Raspberry Pi Pico</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
-<h1>Commands</h1><p>What <code>honk help</code> says of each command.</p><h2 id="init"><a href="#init">honk init</a></h2><pre>Usage: honk init [-name n] [dir]
+<h1>Commands</h1><p>What <code>honk help</code> says of each command.</p><h2 id="init"><a href="#init">honk init</a></h2><pre>Usage: honk init [-name n] [-board pico] [dir]
 
 Init starts a project in dir (default: the current directory; made if it
 does not exist): it writes honk.mod, &quot;module &lt;name&gt;&quot;, which marks the
@@ -29,17 +29,23 @@ directory&#x27;s name. Init does nothing if honk.mod exists.
 Flags:
 
     -name n     the project&#x27;s name (one word)
+    -board b    a program for a board, with no operating system: pico, a
+                Raspberry Pi Pico (docs/pico.md)
 
 Examples:
 
     honk init                start a project in the current directory
     honk init hello          in ./hello, named hello
-    honk init -name app src</pre><h2 id="run"><a href="#run">honk run</a></h2><pre>Usage: honk run [-arch amd64|arm64] [-cpu c] [-cc clang] [-notrace] [-g] [-noopt] [-max-run d] [-cpuprofile f] [dir [args...]]
+    honk init -name app src
+    honk init -board pico blink</pre><h2 id="run"><a href="#run">honk run</a></h2><pre>Usage: honk run [-arch amd64|arm64] [-cpu c] [-cc clang] [-notrace] [-g] [-noopt] [-max-run d] [-cpuprofile f] [-panic=short] [dir [args...]]
 
 Run builds the program whose main module is in dir (default: the current
 directory) into a temporary executable, runs it, and exits with its exit
 code. The arguments after dir go to the program: its os.Args() is
 [dir, args...]. Standard input and output are the program&#x27;s.
+
+A program for a Raspberry Pi Pico (&quot;platform pico&quot; in honk.mod) is put on
+the Pico plugged in; what it prints is shown until honk is stopped (Linux).
 
 Flags:
 
@@ -64,6 +70,8 @@ Flags:
                 stacks (flame graphs: flamegraph.pl, speedscope). An
                 executable from honk build profiles itself when
                 HONK_CPUPROFILE names the file.
+    -panic m    for a board: short leaves panics&#x27; texts out of the program,
+                and explains the codes it prints
 
 Exit codes: 0 success; 1 a compile error, or main returned an error
 (&quot;error: &lt;message&gt;&quot; on stderr); 2 a panic (message, position and stack
@@ -81,7 +89,7 @@ Examples:
 
     honk run                       run the program in the current directory
     honk run examples/eval         run another one
-    honk run mytool in.txt out.txt pass two arguments to it</pre><h2 id="build"><a href="#build">honk build</a></h2><pre>Usage: honk build [-os o] [-arch amd64|arm64] [-cpu c] [-o file] [-emit-llvm [-func name]] [-cc clang] [-notrace] [-g] [-noopt] [dir]
+    honk run mytool in.txt out.txt pass two arguments to it</pre><h2 id="build"><a href="#build">honk build</a></h2><pre>Usage: honk build [-os o] [-arch amd64|arm64] [-cpu c] [-o file] [-emit-llvm [-func name]] [-cc clang] [-notrace] [-panic short] [-g] [-noopt] [dir]
 
 Build compiles the program whose main module is in dir (default: the current
 directory) to a native executable. It emits LLVM IR and runs clang on it; on
@@ -127,6 +135,9 @@ Flags:
                 that clang compiles in parallel and lld links with ThinLTO
                 (needs ld.lld; much faster builds, code across units a
                 little less specialized)
+    -panic p    full (the default), or short: for small chips (-os none), a
+                panic prints a code instead of its text, which goes to the
+                file FILE.panics beside the program (see honk explain)
     -notrace    no stack traces in panics: the executable carries no DWARF
                 line tables (traces read them back when a panic happens;
                 they cost nothing until then, but take space and build
@@ -337,7 +348,15 @@ Examples:
 
 A module is trusted (asm, C functions) only if the project&#x27;s trusted file
 names it (its import path), and only the project&#x27;s honk.mod links C
-libraries.</pre><h2 id="mcp"><a href="#mcp">honk mcp</a></h2><pre>Usage: honk mcp
+libraries.</pre><h2 id="explain"><a href="#explain">honk explain</a></h2><pre>Usage: honk explain file [code values...]
+
+Explain gives the text of the panics of a program built with -panic=short,
+from file.panics, which honk build wrote beside it:
+
+    honk explain blink.uf2 &#x27;#c79d0090 5 2&#x27;
+
+Without a code it copies its standard input (what the program printed),
+with each code replaced by its text. A code of another build is refused.</pre><h2 id="mcp"><a href="#mcp">honk mcp</a></h2><pre>Usage: honk mcp
 
 Mcp is a server for AI assistants (the Model Context Protocol, JSON-RPC
 over stdin and stdout). The assistant&#x27;s program starts it itself, once it
@@ -394,7 +413,7 @@ lldb reads it with command script import, from a file named honk_lldb.py:
     lldb app -o &quot;command script import honk_lldb.py&quot;</pre>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.5.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>
