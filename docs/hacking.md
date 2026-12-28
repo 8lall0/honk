@@ -13,7 +13,7 @@ from `seed/honkverify` (the C Lean wrote for it) and the submodules in
 ```sh
 scripts/install-verifier.sh                                                 # ./honkverify
 clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0    # macOS: seed/honk-darwin.ll
-# Windows: clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows.ll -o honk0.exe
+# Windows: clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows.ll -o honk0.exe -lbcrypt
 ./honk0 build -o honk .
 ```
 
