@@ -379,6 +379,11 @@ func (c Client) checkRedirect(req Request, via []Request) error {
     return error.No
 }
 
+// upgrades reports whether h asks for another protocol (a WebSocket).
+func upgrades(h Header) bool {
+    return h.Has("Upgrade") && hasToken(strings.Join(h.Values("Connection"), ","), "upgrade")
+}
+
 // roundTrip makes one exchange: on an idle connection to the host if the
 // pool has one (and once more on a new one if that fails before any
 // answer and the request may be repeated), else on a new connection.
@@ -400,7 +405,9 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
     }
     let addr = net.JoinHostPort(req.URL.Hostname(), port)
     let key = format("%v://%v", req.URL.Scheme, addr)
-    if secure && c.HTTP3 && c.Proxy == "" {
+    // only HTTP/1.1 changes to another protocol
+    let upgrade = upgrades(req.Header)
+    if secure && c.HTTP3 && c.Proxy == "" && !upgrade {
         let resp, err, used = c.h3RoundTrip(req, addr, dl)
         if used {
             return resp, err
@@ -410,7 +417,7 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
         // an HTTP/2 connection with room: a stream on it (the server may
         // have closed it since: an unprocessed request goes on a new one)
         let h, haveH2 = c.findH2(key)
-        if haveH2 {
+        if haveH2 && !upgrade {
             let r, sent = h2Do(h, req, dl)
             if sent && (r.err == error.No || !r.unprocessed) {
                 if r.err != error.No {
@@ -454,7 +461,7 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
     let mut alpn = ""
     if secure {
         let mut protos = []string{"h2", "http/1.1"}
-        if c.DisableHTTP2 {
+        if c.DisableHTTP2 || upgrade {
             protos = []string{"http/1.1"}
         }
         let mut config = clone(c.TLSClientConfig)
@@ -729,7 +736,9 @@ func exchange(conn own transport, rd own reader, req mut Request) (Response, err
     } else if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
         append(mut head, format("Content-Length: %v\r\n", len(req.Body.data)))
     }
-    if req.Close {
+    if upgrades(req.Header) {
+        append(mut head, "Connection: Upgrade\r\n")
+    } else if req.Close {
         append(mut head, "Connection: close\r\n")
     }
     append(mut head, req.Header.text([]string{"Host", "User-Agent", "Content-Length", "Transfer-Encoding", "Connection"}))
@@ -797,6 +806,11 @@ func exchange(conn own transport, rd own reader, req mut Request) (Response, err
     }
     let h = resp.Header.Get("Connection")
     resp.Close = hasToken(h, "close") || (resp.ProtoMajor == 1 && resp.ProtoMinor == 0 && !hasToken(h, "keep-alive"))
+    if resp.StatusCode == StatusSwitchingProtocols {
+        // another protocol from here on: Response.Hijack
+        resp.ContentLength = -1
+        return resp, error.No, false, cn, r, framing{ mode: frameClose }, false
+    }
     let mut reuse = !resp.Close && !req.Close
     if req.Method == "HEAD" || !bodyAllowedForStatus(resp.StatusCode) {
         resp.ContentLength = 0

@@ -519,9 +519,7 @@ func (c mut Conn) Read(buf mut []u8) (i64, error) {
     if c.rd.buffered() == 0 {
         return c.c.Read(mut buf)
     }
-    let n = copy(mut buf, c.rd.buf[c.rd.start:])
-    c.rd.start += n
-    return n, error.No
+    return c.rd.pull(mut buf), error.No
 }
 
 func (c mut Conn) Write(data []u8) (i64, error) {

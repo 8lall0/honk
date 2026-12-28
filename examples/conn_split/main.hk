@@ -1,0 +1,222 @@
+// Connections in two halves: one goroutine reads while another writes, over
+// TCP, TLS 1.2 and TLS 1.3; a half that ends the other's wait; and a protocol
+// a request upgrades to, spoken through a reverse proxy.
+module main
+
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "errors"
+import "fmt"
+import "io"
+import "net"
+import "net/http"
+import "net/http/httptest"
+import "net/http/httputil"
+import "strings"
+import "thread"
+
+let size = 3000000
+
+// echo sends all it reads back, then "." once the other side is done
+func echo[R io.Reader, W io.WriteCloser](from own R, to own W) {
+    let mut r = from
+    let mut w = to
+    let mut buf = make([]u8, 5000)
+    for {
+        let n, err = r.Read(mut buf)
+        if n > 0 {
+            let _, werr = w.Write(buf[:n])
+            if werr != error.No {
+                return
+            }
+        }
+        if err != error.No {
+            let _, _ = w.Write([]u8("."))
+            let _ = w.Close()
+            return
+        }
+    }
+}
+
+// both sends size bytes while pool reads what comes back: neither side could
+// hold them all, so this ends only if both ways work at once
+func both[R io.Reader, W io.WriteCloser](name string, r own R, w own W, pool thread.Pool) {
+    let result = make(chan string, 1)
+    pool.Go(checked(r, result))
+    let mut out = w
+    let mut piece = make([]u8, 7000)
+    let mut sent = 0
+    for sent < size {
+        let n = min(len(piece), size - sent)
+        for i in 0..n {
+            piece[i] = u8((sent + i) % 251)
+        }
+        let _, err = out.Write(piece[:n])
+        if err != error.No {
+            fmt.Println(name, "write:", err)
+            break
+        }
+        sent += n
+    }
+    let cerr = out.Close()
+    let got, _ = recv(result)
+    fmt.Println(name, got, cerr)
+}
+
+func checked[R io.Reader](from own R, result chan string) {
+    let mut r = from
+    let mut buf = make([]u8, 9000)
+    let mut at = 0
+    let mut wrong = 0
+    let mut last = u8(0)
+    for {
+        let n, err = r.Read(mut buf)
+        for i in 0..n {
+            if at < size && buf[i] != u8(at % 251) {
+                wrong++
+            }
+            last = buf[i]
+            at++
+        }
+        if err != error.No {
+            send(result, fmt.Sprintf("%d bytes, %d wrong, last %d, %v", at, wrong, last, err))
+            return
+        }
+    }
+}
+
+func overTCP(pool thread.Pool) error {
+    let mut l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
+    let mut c, ?err = net.Dial("tcp", l.Addr())
+    let mut s, ?aerr = l.Accept()
+    let sr, sw, ?e1 = s.Split()
+    pool.Go(echo(sr, sw))
+    let cr, cw, ?e2 = c.Split()
+    let _, gone = c.Write([]u8("x"))
+    fmt.Println("the whole one:", errors.Is(gone, net.ErrClosed))
+    both("tcp", cr, cw, pool)
+    // Shutdown ends the wait of the other half
+    let mut c2, ?err2 = net.Dial("tcp", l.Addr())
+    let _s2, ?aerr2 = l.Accept()
+    let r2, mine, ?e3 = c2.Split()
+    let mut w2 = mine
+    let result = make(chan string, 1)
+    pool.Go(checked(r2, result))
+    let ?serr = w2.Shutdown()
+    let got, _ = recv(result)
+    fmt.Println("shut down:", got)
+    return error.No
+}
+
+func overTLS(name string, most i64, pool thread.Pool) error {
+    let cert, ?err = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
+    let mut l, ?lerr = tls.Listen("tcp", "127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, MaxVersion: most })
+    let addr = l.Addr()
+    let ready = make(chan bool, 1)
+    pool.Go(acceptTLS(l, ready))
+    let mut roots = x509.NewCertPool()
+    let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
+    let mut c, ?derr = tls.Dial("tcp", addr, tls.Config{ ServerName: "localhost", RootCAs: roots })
+    let r, w, ?serr = c.Split()
+    both(name, r, w, pool)
+    return error.No
+}
+
+func acceptTLS(l own tls.Listener, ready chan bool) {
+    let mut ln = l
+    let mut s, err = ln.Accept()
+    if err == error.No {
+        let r, w, serr = s.Split()
+        if serr == error.No {
+            echo(r, w)
+        }
+    }
+    send(ready, true)
+}
+
+func main() error {
+    let pool = thread.NewPool(4)
+    let ?e1 = overTCP(pool)
+    let ?e2 = overTLS("tls 1.2", tls.VersionTLS12, pool)
+    let ?e3 = overTLS("tls 1.3", tls.VersionTLS13, pool)
+    return upgrades(pool)
+}
+
+// echoing speaks "echo" once a request asks for it
+func echoing(w mut http.ResponseWriter, r mut http.Request) {
+    if r.Header.Get("Upgrade") != "echo" {
+        let _, _ = fmt.Fprintf(mut w, "upgrade %q, connection %q\n", r.Header.Get("Upgrade"), r.Header.Get("Connection"))
+        return
+    }
+    let mut c, err = w.Hijack()
+    if err != error.No {
+        http.Error(mut w, str(err), 500)
+        return
+    }
+    let mut answer = "echo"
+    if r.URL.Path == "/other" {
+        answer = "something else"
+    }
+    let _, _ = fmt.Fprintf(mut c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\nX-Path: %s\r\n\r\n", answer, r.URL.Path)
+    let from, to, serr = c.Split()
+    if serr == error.No {
+        echo(from, to)
+    }
+}
+
+func only(h own func(mut http.ResponseWriter, mut http.Request)) http.ServeMux {
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/", h)
+    return mux
+}
+
+func ask(client http.Client, url string, protocol string) (http.Response, error) {
+    let mut req, ?err = http.NewRequest("GET", url, []u8{})
+    req.Header.Set("Connection", "keep-alive, Upgrade")
+    req.Header.Set("Upgrade", protocol)
+    return client.Do(req)
+}
+
+func upgrades(pool thread.Pool) error {
+    let behind = httptest.NewServer(only(echoing))
+    let plain, ?perr = httputil.ReverseProxy(behind.URL)
+    let front = httptest.NewServer(only(plain))
+    let secret = httptest.NewTLSServer(only(echoing))
+    let toTLS, ?terr = httputil.ReverseProxyWith(secret.URL, secret.Client(), func(_ mut http.Request, _ http.Request) {})
+    let frontTLS = httptest.NewTLSServer(only(toTLS))
+
+    let mut direct, ?derr = ask(behind.Client(), behind.URL + "/a", "echo")
+    fmt.Println(direct.Status, direct.Header.Get("X-Path"))
+    let mut dc, ?dherr = direct.Hijack()
+    let dr, dw, ?dserr = dc.Split()
+    both("direct", dr, dw, pool)
+
+    let mut via, ?verr = ask(front.Client(), front.URL + "/b", "echo")
+    fmt.Println(via.Status, via.Header.Get("X-Path"))
+    let mut vc, ?vherr = via.Hijack()
+    let vr, vw, ?vserr = vc.Split()
+    both("proxy", vr, vw, pool)
+
+    let mut viaTLS, ?sverr = ask(frontTLS.Client(), frontTLS.URL + "/c", "echo")
+    fmt.Println(viaTLS.Status, viaTLS.Header.Get("X-Path"))
+    let mut sc, ?sherr = viaTLS.Hijack()
+    let sr, sw, ?sserr = sc.Split()
+    both("proxy, tls", sr, sw, pool)
+
+    // what does not become another protocol
+    for what in []string{"h2c", "echo, h2c", "/other"} {
+        let mut url = front.URL + "/"
+        let mut protocol = clone(what)
+        if strings.HasPrefix(what, "/") {
+            url = front.URL + what
+            protocol = "echo"
+        }
+        let mut resp, ?err = ask(front.Client(), url, protocol)
+        let _, herr = resp.Hijack()
+        let body, ?rerr = io.ReadAll(mut resp.Body)
+        let text, _ = string(body)
+        fmt.Printf("%s: %s, %v, %s", what, resp.Status, herr, text)
+    }
+    return error.No
+}

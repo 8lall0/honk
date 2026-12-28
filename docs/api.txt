@@ -679,6 +679,7 @@ crypto/tls
     func (c Conn) LocalAddr() string
     func (c Conn) RemoteAddr() string
     func (c Conn) ConnectionState() ConnectionState
+    func (c mut Conn) Split() (ReadHalf, WriteHalf, error)
     func (l mut Listener) Accept() (Conn, error)
     func (l Listener) Addr() string
     func (l mut Listener) SetDeadline(t time.Time) error
@@ -703,6 +704,18 @@ crypto/tls
     func (q QUICServer) ServerName() string
     func (q QUICServer) Alert() i64
     func (q mut QUICServer) Feed(level i64, data []u8) error
+    func (h mut ReadHalf) Read(buf mut []u8) (i64, error)
+    func (h mut ReadHalf) SetReadDeadline(t time.Time) error
+    func (h mut ReadHalf) Shutdown() error
+    func (h mut ReadHalf) Close() error
+    func (h ReadHalf) LocalAddr() string
+    func (h ReadHalf) RemoteAddr() string
+    func (h mut WriteHalf) Write(data []u8) (i64, error)
+    func (h mut WriteHalf) SetWriteDeadline(t time.Time) error
+    func (h mut WriteHalf) Shutdown() error
+    func (h mut WriteHalf) Close() error
+    func (h WriteHalf) LocalAddr() string
+    func (h WriteHalf) RemoteAddr() string
     let VersionTLS12 = 0x0303
     let VersionTLS13 = 0x0304
     let TLS_AES_128_GCM_SHA256 = 0x1301
@@ -792,6 +805,10 @@ crypto/tls
     struct QUICServer {
     }
     struct ClientSessionCache {
+    }
+    struct ReadHalf {
+    }
+    struct WriteHalf {
     }
 
 crypto/x509
@@ -2027,6 +2044,7 @@ net
     func (c mut Conn) SetWriteDeadline(t time.Time) error
     func (c Conn) LocalAddr() string
     func (c Conn) RemoteAddr() string
+    func (c mut Conn) Split() (ReadHalf, WriteHalf, error)
     func (c mut UDPConn) ReadFrom(buf mut []u8) (i64, string, error)
     func (c mut UDPConn) WriteTo(data []u8, addr string) (i64, error)
     func (c mut UDPConn) Read(buf mut []u8) (i64, error)
@@ -2037,6 +2055,18 @@ net
     func (c mut UDPConn) SetWriteDeadline(t time.Time) error
     func (c UDPConn) LocalAddr() string
     func (c UDPConn) RemoteAddr() string
+    func (h mut ReadHalf) Read(buf mut []u8) (i64, error)
+    func (h mut ReadHalf) SetReadDeadline(t time.Time) error
+    func (h mut ReadHalf) Shutdown() error
+    func (h mut ReadHalf) Close() error
+    func (h ReadHalf) LocalAddr() string
+    func (h ReadHalf) RemoteAddr() string
+    func (h mut WriteHalf) Write(data []u8) (i64, error)
+    func (h mut WriteHalf) SetWriteDeadline(t time.Time) error
+    func (h mut WriteHalf) Shutdown() error
+    func (h mut WriteHalf) Close() error
+    func (h WriteHalf) LocalAddr() string
+    func (h WriteHalf) RemoteAddr() string
     let ErrNotFound = error("no such host")
     let ErrClosed = error("use of closed network connection")
     type IP []u8
@@ -2095,6 +2125,10 @@ net
     }
     struct UDPConn {
     }
+    struct ReadHalf {
+    }
+    struct WriteHalf {
+    }
 
 net/http
     func (h Header) Get(key string) string
@@ -2111,6 +2145,7 @@ net/http
     func (b Body) Trailer() Header
     func (r Response) Location() (url.URL, error)
     func (r Response) Cookies() []Cookie
+    func (r mut Response) Hijack() (Conn, error)
     func (c Client) Get(target string) (Response, error)
     func (c Client) Head(target string) (Response, error)
     func (c Client) PostForm(target string, data url.Values) (Response, error)
@@ -2120,6 +2155,14 @@ net/http
     func (c Client) Do(req Request) (Response, error)
     func (c Cookie) String() string
     func (c Cookie) Valid() error
+    func (h mut ReadHalf) Read(buf mut []u8) (i64, error)
+    func (h mut ReadHalf) SetReadDeadline(t time.Time) error
+    func (h mut ReadHalf) Shutdown() error
+    func (h mut ReadHalf) Close() error
+    func (h mut WriteHalf) Write(data []u8) (i64, error)
+    func (h mut WriteHalf) SetWriteDeadline(t time.Time) error
+    func (h mut WriteHalf) Shutdown() error
+    func (h mut WriteHalf) Close() error
     func (j CookieJar) SetCookies(u url.URL, cookies []Cookie)
     func (j CookieJar) Cookies(u url.URL) []Cookie
     func (m mut ServeMux) HandleFunc(pattern string, handler own func(mut ResponseWriter, mut Request))
@@ -2151,6 +2194,7 @@ net/http
     func (w mut ResponseWriter) Abort()
     func (w mut ResponseWriter) SetWriteDeadline(t time.Time) error
     func (w mut ResponseWriter) Hijack() (Conn, error)
+    func (c mut Conn) Split() (ReadHalf, WriteHalf, error)
     func (c mut Conn) Read(buf mut []u8) (i64, error)
     func (c mut Conn) Write(data []u8) (i64, error)
     func (c mut Conn) Close() error
@@ -2331,6 +2375,10 @@ net/http
     Partitioned bool
     Raw string
     Unparsed []string
+    }
+    struct ReadHalf {
+    }
+    struct WriteHalf {
     }
     struct CookieJar {
     }

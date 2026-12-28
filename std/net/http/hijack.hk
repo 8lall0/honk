@@ -1,0 +1,127 @@
+module http
+
+import "crypto/tls"
+import "errors"
+import "net"
+import "time"
+
+interface receiving {
+    mut Read(buf mut []u8) (i64, error)
+    mut SetReadDeadline(t time.Time) error
+    mut Shutdown() error
+    mut Close() error
+}
+
+interface transmitting {
+    mut Write(data []u8) (i64, error)
+    mut SetWriteDeadline(t time.Time) error
+    mut Shutdown() error
+    mut Close() error
+}
+
+// ReadHalf is the receiving side of a connection (Conn.Split): an io.Reader.
+struct ReadHalf {
+    c  receiving
+    rd reader
+}
+
+// WriteHalf is the sending side of a connection (Conn.Split): an io.Writer.
+// Dropping it ends what is sent: the other end reads io.EOF.
+struct WriteHalf {
+    c transmitting
+}
+
+// Hijack takes the connection of a response whose status is 101 (Switching
+// Protocols), to speak the protocol the request's Upgrade field asked for:
+//
+//     req.Header.Set("Connection", "Upgrade")
+//     req.Header.Set("Upgrade", "websocket")
+//     let mut resp, ?err = client.Do(req)
+//     let mut conn, ?herr = resp.Hijack()
+//
+// Other responses are errors.ErrUnsupported. The client's time limit ends here.
+func (r mut Response) Hijack() (Conn, error) {
+    if r.StatusCode != StatusSwitchingProtocols || r.Body.kind != bodyClient {
+        return Conn{}, errors.ErrUnsupported
+    }
+    let mut s, ok = recv(r.Body.cl)
+    if !ok {
+        return Conn{}, ErrHijacked
+    }
+    close(r.Body.cl)
+    let mut c = Conn{ c: take(mut s.c), rd: take(mut s.rd) }
+    let _ = c.c.SetDeadline(time.Time{})
+    return c, error.No
+}
+
+// Split makes two halves of the connection, for two goroutines: one reads
+// while the other writes (net.Conn's Split).
+func (c mut Conn) Split() (ReadHalf, WriteHalf, error) {
+    match c.c {
+        net.Conn(t) {
+            let r, w, ?err = t.Split()
+            return ReadHalf{ c: r, rd: take(mut c.rd) }, WriteHalf{ c: w }, error.No
+        }
+        tls.Conn(t) {
+            let r, w, ?err = t.Split()
+            return ReadHalf{ c: r, rd: take(mut c.rd) }, WriteHalf{ c: w }, error.No
+        }
+        else {
+            return ReadHalf{}, WriteHalf{}, errors.ErrUnsupported
+        }
+    }
+}
+
+// Read reads what the other end sent, first what came with the header.
+func (h mut ReadHalf) Read(buf mut []u8) (i64, error) {
+    let n = h.rd.pull(mut buf)
+    if n > 0 || len(buf) == 0 {
+        return n, error.No
+    }
+    return h.c.Read(mut buf)
+}
+
+// SetReadDeadline ends reads at t (the zero Time: never).
+func (h mut ReadHalf) SetReadDeadline(t time.Time) error {
+    return h.c.SetReadDeadline(t)
+}
+
+// Shutdown ends the connection both ways: a Read or a Write the other half
+// is waiting in returns.
+func (h mut ReadHalf) Shutdown() error {
+    return h.c.Shutdown()
+}
+
+// Close gives up reading; the other half goes on.
+func (h mut ReadHalf) Close() error {
+    return h.c.Close()
+}
+
+// Write sends data.
+func (h mut WriteHalf) Write(data []u8) (i64, error) {
+    return h.c.Write(data)
+}
+
+// SetWriteDeadline ends writes at t (the zero Time: never).
+func (h mut WriteHalf) SetWriteDeadline(t time.Time) error {
+    return h.c.SetWriteDeadline(t)
+}
+
+// Shutdown ends the connection both ways: a Read or a Write the other half
+// is waiting in returns.
+func (h mut WriteHalf) Shutdown() error {
+    return h.c.Shutdown()
+}
+
+// Close ends what is sent: the other end reads io.EOF. The other half can
+// still read.
+func (h mut WriteHalf) Close() error {
+    return h.c.Close()
+}
+
+// pull copies what is buffered to buf.
+func (r mut reader) pull(buf mut []u8) i64 {
+    let n = copy(mut buf, r.buf[r.start:])
+    r.start += n
+    return n
+}

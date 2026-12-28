@@ -44,6 +44,7 @@ i64 js_sock_send(int fd, const void *p, size n, const void *sa, int len);
 i64 js_sock_shutdown(int fd, int how);
 i64 js_sock_error(int fd);
 i64 js_sock_close(int fd);
+i64 js_sock_dup(int fd);
 i64 js_lookup(const char *host, void *out, size cap);          // 17-byte records (4 or 6, 16 bytes of ip): how many, or -EAI_...
 
 // js_text's texts
@@ -189,6 +190,7 @@ i64 recv(int fd, void *p, size n, int flags) { return check(js_sock_recv(fd, p, 
 i64 recvfrom(int fd, void *p, size n, int flags, void *sa, int *len) { return check(js_sock_recv(fd, p, n, sa)); }
 i64 send(int fd, const void *p, size n, int flags) { return check(js_sock_send(fd, p, n, 0, 0)); }
 i64 sendto(int fd, const void *p, size n, int flags, const void *sa, int len) { return check(js_sock_send(fd, p, n, sa, len)); }
+int dup(int fd) { return (int)check(js_sock_dup(fd)); }
 int shutdown(int fd, int how) { return (int)check(js_sock_shutdown(fd, how)); }
 
 struct addrinfo { int flags, family, type, protocol; unsigned len; void *addr; char *name; struct addrinfo *next; };

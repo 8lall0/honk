@@ -1149,6 +1149,10 @@ function socketCalls(fs, bytes, sleep, node, env) {
     const close = (fd, reset) => {
         const s = socket(fd)
         sockets.delete(fd)
+        if (s.others > 0) { // js_sock_dup: another number is left
+            s.others--
+            return
+        }
         s.server?.close()
         s.udp?.close()
         if (s.link) { // what is written still goes out
@@ -1238,6 +1242,12 @@ function socketCalls(fs, bytes, sleep, node, env) {
             const e = s.error
             s.error = undefined
             return e ? errors[e][0] : 0
+        }),
+        js_sock_dup: call(fd => {
+            const s = socket(fd)
+            s.others = (s.others ?? 0) + 1
+            sockets.set(++last, s)
+            return last
         }),
         js_sock_close: call(fd => close(fd, false)),
         // js_sock_arm marks g as waiting for the socket, unless it is ready: 1

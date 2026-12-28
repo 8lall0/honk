@@ -7,6 +7,8 @@
 // The other server is told of the client in X-Forwarded-For, -Host and
 // -Proto; what the client itself wrote in those is dropped, for anybody can
 // write them. Bodies are passed on as they come, both ways.
+// A WebSocket goes through too (HTTP/1.1), as does any protocol a request
+// upgrades to but h2c, by which requests could pass unseen.
 module httputil
 
 import "errors"
@@ -14,7 +16,9 @@ import "io"
 import "net"
 import "net/http"
 import "net/url"
+import "routine"
 import "strings"
+import "thread"
 
 // ReverseProxy is a handler that passes requests on to the server at target,
 // a request for /x to target's path with /x after it. The answer when that
@@ -35,6 +39,7 @@ func ReverseProxyWith(target string, client own http.Client, change own func(mut
         return func(_ mut http.ResponseWriter, _ mut http.Request) {}, error("httputil: a target that is not http://host or https://host: " + target)
     }
     let mut c = client
+    let pool = thread.NewPool(routine.NumCPU())
     // the client is the one to follow a redirect
     c.CheckRedirect = func(_ http.Request, _ []http.Request) error { return http.ErrUseLastResponse }
     return func(w mut http.ResponseWriter, r mut http.Request) {
@@ -43,10 +48,23 @@ func ReverseProxyWith(target string, client own http.Client, change own func(mut
             http.Error(mut w, "Bad Request", 400)
             return
         }
+        let protocol = upgrade(r)
+        if protocol != "" {
+            out.Header.Set("Connection", "Upgrade")
+            out.Header.Set("Upgrade", protocol)
+        }
         change(mut out, r)
         let mut resp, derr = c.Do(out)
         if derr != error.No {
             http.Error(mut w, "Bad Gateway", 502)
+            return
+        }
+        if resp.StatusCode == http.StatusSwitchingProtocols {
+            if protocol == "" || !strings.EqualFold(resp.Header.Get("Upgrade"), protocol) {
+                http.Error(mut w, "Bad Gateway", 502)
+                return
+            }
+            join(mut w, mut resp, pool)
             return
         }
         passBack(mut w, mut resp)
@@ -139,4 +157,72 @@ func passBack(w mut http.ResponseWriter, resp mut http.Response) {
         }
     }
     let _ = resp.Body.Close()
+}
+
+// upgrade is the one protocol r asks to change to, or "".
+func upgrade(r http.Request) string {
+    let mut asked = false
+    for line in r.Header.Values("Connection") {
+        for name in strings.Split(line, ",") {
+            asked = asked || strings.EqualFold(strings.TrimSpace(name), "upgrade")
+        }
+    }
+    let p = r.Header.Get("Upgrade")
+    if !asked || r.ProtoMajor != 1 || strings.Contains(p, ",") || strings.EqualFold(p, "h2c") {
+        return ""
+    }
+    return p
+}
+
+// join answers w with resp, a 101, and passes on what either side sends
+// until both are done.
+func join(w mut http.ResponseWriter, resp mut http.Response, pool thread.Pool) {
+    let mut back, berr = resp.Hijack()
+    if berr != error.No {
+        http.Error(mut w, "Bad Gateway", 502)
+        return
+    }
+    let mut front, ferr = w.Hijack()
+    if ferr != error.No {
+        http.Error(mut w, "Internal Server Error", 500)
+        return
+    }
+    let mut head = "HTTP/1.1 101 Switching Protocols\r\n"
+    for name in resp.Header.Keys() {
+        for v in resp.Header.Values(name) {
+            append(mut head, name + ": " + v + "\r\n")
+        }
+    }
+    let _, werr = front.Write([]u8(head + "\r\n"))
+    if werr != error.No {
+        return
+    }
+    let fr, fw, e1 = front.Split()
+    let br, bw, e2 = back.Split()
+    if e1 != error.No || e2 != error.No {
+        return
+    }
+    let done = pool.Go(pass(br, fw))
+    let _ = pass(fr, bw)
+    let _, _ = recv(done)
+}
+
+// pass sends to one side what the other sent. Its end is passed on alone (the
+// other way may go on); a failure ends both ways.
+func pass(from own http.ReadHalf, to own http.WriteHalf) error {
+    let mut r = from
+    let mut w = to
+    let mut buf = make([]u8, 32 << 10)
+    for {
+        let n, err = r.Read(mut buf)
+        let _, werr = w.Write(buf[:n])
+        if err == error.No && werr == error.No {
+            continue
+        }
+        if werr == error.No && errors.Is(err, io.EOF) {
+            return w.Close()
+        }
+        let _ = r.Shutdown()
+        return w.Shutdown()
+    }
 }

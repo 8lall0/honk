@@ -3850,6 +3850,18 @@ own. Templates wait for a design of Honk's.
   assign; `Sorted` takes the list, not an iterator. Refused: Clone
   (`clone(xs)`), Clip, All/Values/Backward
   (`for i, x in xs`, `for i in 0..n`).
+- **Connections in two halves** (2026-12-28): `c.Split()` on net.Conn, tls.Conn
+  and http.Conn gives a ReadHalf and a WriteHalf, one goroutine each; Go shares
+  one Conn between goroutines, which an owned value cannot be. Each half has a
+  descriptor of its own (dup), so the poller, which knows one waiter per
+  descriptor, is as it was; TLS halves share what is sent behind a Mutex, for
+  the reading one answers key updates. Dropping the WriteHalf ends what is sent;
+  `Shutdown` on either ends the other's wait. It takes the Conn by `mut` and
+  leaves it closed, as Hijack does: an interface's value cannot be moved out.
+- **http.Response.Hijack** takes the connection after a 101 (Go gives a Body
+  that can also be written). A 101's connection used to go back to the pool.
+  **ReverseProxy** passes on any protocol a request upgrades to but `h2c`
+  (requests on it would pass the proxy's rules unseen).
 - **maps**: Merge (Go's Copy), Equal, EqualFunc, DeleteFunc, Values. Refused:
   Clone (`clone(m)`), Keys (`m.keys()`), Collect/Insert/All.
 - **strings, bytes**: `Map` maps, `DeleteFunc` drops (Go: Map's negative

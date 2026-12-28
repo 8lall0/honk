@@ -86,8 +86,7 @@ A canceled Context ends a client's request while it waits for the answer
 or its body, not while it connects or while a server does not read what is
 sent (Timeout and the Context's deadline end those too). A handler is not
 told that its client went away until it writes. EmbedServer copies the file
-for each request. httputil.ReverseProxy passes on no change of protocol
-(WebSocket) and no trailers.
+for each request. httputil.ReverseProxy passes on no trailers.
 
 ## net
 

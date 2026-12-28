@@ -1,0 +1,161 @@
+module tls
+
+import "net"
+import "sync"
+import "time"
+
+// sending is what the halves share: the reading one answers the peer's key
+// updates and tells it of its mistakes.
+struct sending {
+    conn   net.WriteHalf
+    out    halfConn
+    closed bool
+}
+
+// ReadHalf is the receiving side of a connection (Conn.Split): an io.Reader.
+struct ReadHalf {
+    c Conn
+}
+
+// WriteHalf is the sending side of a connection (Conn.Split): an io.Writer.
+// Dropping it ends what is sent: the other end reads io.EOF.
+struct WriteHalf {
+    sender sync.Mutex[sending]
+    remote string
+    local  string
+}
+
+// Split makes two halves of the connection, for two goroutines: one reads
+// while the other writes (net.Conn's Split). It runs the handshake first.
+func (c mut Conn) Split() (ReadHalf, WriteHalf, error) {
+    let ?herr = c.Handshake()
+    let mut cn = take(mut c)
+    if cn.closed {
+        return ReadHalf{}, WriteHalf{}, net.ErrClosed
+    }
+    let ?ferr = cn.flush()
+    let local = cn.LocalAddr()
+    let remote = cn.RemoteAddr()
+    let r, w, ?err = take(mut cn.conn).Split()
+    let sender = sync.NewMutex(sending{ conn: w, out: take(mut cn.out) })
+    cn.from = r
+    cn.sender = sender
+    cn.split = true
+    return ReadHalf{ c: cn }, WriteHalf{ sender: sender, local: local, remote: remote }, error.No
+}
+
+func (s mut sending) write(typ i64, data []u8) error {
+    if s.closed {
+        return net.ErrClosed
+    }
+    let mut at = 0
+    for at < len(data) {
+        let end = min(at + 16384, len(data))
+        let _, ?err = s.conn.Write(s.out.record(typ, data[at:end]))
+        at = end
+    }
+    return error.No
+}
+
+func (s mut sending) close() error {
+    if s.closed {
+        return net.ErrClosed
+    }
+    let _ = s.write(recordAlert, []u8{1, 0})
+    s.closed = true
+    return s.conn.Close()
+}
+
+// Read is Conn's Read.
+func (h mut ReadHalf) Read(buf mut []u8) (i64, error) {
+    return h.c.Read(mut buf)
+}
+
+// SetReadDeadline ends reads at t (the zero Time: never).
+func (h mut ReadHalf) SetReadDeadline(t time.Time) error {
+    return h.c.from.SetReadDeadline(t)
+}
+
+// Shutdown ends the connection both ways: a Read or a Write the other half
+// is waiting in returns.
+func (h mut ReadHalf) Shutdown() error {
+    return h.c.from.Shutdown()
+}
+
+// Close gives up reading; the other half goes on.
+func (h mut ReadHalf) Close() error {
+    return h.c.from.Close()
+}
+
+// LocalAddr is this side's "ip:port".
+func (h ReadHalf) LocalAddr() string {
+    return h.c.from.LocalAddr()
+}
+
+// RemoteAddr is the other side's "ip:port".
+func (h ReadHalf) RemoteAddr() string {
+    return h.c.from.RemoteAddr()
+}
+
+// Write is Conn's Write.
+func (h mut WriteHalf) Write(data []u8) (i64, error) {
+    let mut at = 0
+    // a record at a time: the other half may have an answer to send
+    for at < len(data) {
+        let end = min(at + 16384, len(data))
+        let mut err error
+        h.sender.Lock(func(s mut sending) {
+            err = s.write(recordApplicationData, data[at:end])
+        })
+        if err != error.No {
+            return at, err
+        }
+        at = end
+    }
+    return at, error.No
+}
+
+// SetWriteDeadline ends writes at t (the zero Time: never).
+func (h mut WriteHalf) SetWriteDeadline(t time.Time) error {
+    let mut err error
+    h.sender.Lock(func(s mut sending) {
+        err = s.conn.SetWriteDeadline(t)
+    })
+    return err
+}
+
+// Shutdown ends the connection both ways: a Read or a Write the other half
+// is waiting in returns.
+func (h mut WriteHalf) Shutdown() error {
+    let mut err error
+    h.sender.Lock(func(s mut sending) {
+        err = s.conn.Shutdown()
+    })
+    return err
+}
+
+// Close sends close_notify: the other end reads io.EOF. The other half can
+// still read.
+func (h mut WriteHalf) Close() error {
+    let mut err error
+    h.sender.Lock(func(s mut sending) {
+        err = s.close()
+    })
+    return err
+}
+
+// LocalAddr is this side's "ip:port".
+func (h WriteHalf) LocalAddr() string {
+    return h.local
+}
+
+// RemoteAddr is the other side's "ip:port".
+func (h WriteHalf) RemoteAddr() string {
+    return h.remote
+}
+
+func (h mut WriteHalf) drop() {
+    h.sender.Lock(func(s mut sending) {
+        let _ = s.close()
+    })
+}

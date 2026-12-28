@@ -60,6 +60,7 @@ func sock_join(fd i64, group []u8, index i64) i64 // gets what is sent to group
 func sock_close(fd i64) i64
 func interfaces(out mut []u8) (i64, i64) // interface.hk
 func sock_shutdown(fd i64, how i64) i64
+func sock_dup(fd i64) (i64, i64)                  // a second descriptor of the socket
 func lookup(host string, out mut []u8) (i64, i64) // 17-byte records: 4 or 6, 16 bytes of ip
 func error_text(code i64) string
 func lookup_error_text(code i64) string
@@ -1006,6 +1007,9 @@ func (c mut Conn) Read(buf mut []u8) (i64, error) {
                 return 0, opError("read", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
             }
             continue
+        }
+        if code == 10058 { // Windows, after a Shutdown of this side
+            return 0, io.EOF
         }
         if code != 0 {
             return 0, opError("read", c.net, c.local, c.remote, sysError("read", code))

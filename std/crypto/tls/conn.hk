@@ -8,6 +8,7 @@ import "crypto/x509"
 import "errors"
 import "io"
 import "net"
+import "sync"
 import "time"
 
 // halfConn is one direction's protection: none until keys are set.
@@ -90,6 +91,9 @@ struct Conn {
     cacheKey  string // a client's key in its session cache
     buffering bool   // during the handshake: records wait in wbuf
     wbuf      []u8   // a flight, sent whole before the next read
+    split     bool   // a ReadHalf's: it reads from, and answers through sender
+    from      net.ReadHalf
+    sender    sync.Mutex[sending]
 }
 
 // Client is a TLS client over conn (the handshake on first use).
@@ -163,7 +167,16 @@ func (c mut Conn) flush() error {
 func (c mut Conn) fill() error {
     let ?ferr = c.flush()
     let mut buf [8192]u8
-    let n, ?err = c.conn.Read(mut buf[:])
+    let mut n = 0
+    let mut err error
+    if c.split {
+        n, err = c.from.Read(mut buf[:])
+    } else {
+        n, err = c.conn.Read(mut buf[:])
+    }
+    if err != error.No {
+        return err
+    }
     for i in 0..n {
         append(mut c.raw, buf[i])
     }
@@ -311,52 +324,64 @@ func (c mut Conn) readMessage() ([]u8, error) {
     return msg, error.No
 }
 
+// record is chunk (at most 16384 bytes) as a record, protected if keys are set.
+func (h mut halfConn) record(typ i64, chunk []u8) []u8 {
+    let mut rec []u8
+    if !h.active || typ == recordChangeCipherSpec {
+        put8(mut rec, typ)
+        put16(mut rec, VersionTLS12)
+        putVec(mut rec, 2, chunk)
+    } else if h.tls13 {
+        let mut inner = clone(chunk)
+        put8(mut inner, typ)
+        let mut header []u8
+        put8(mut header, recordApplicationData)
+        put16(mut header, VersionTLS12)
+        put16(mut header, len(inner) + 16)
+        let ct = h.aead.Seal([]u8{}, h.nonce(), inner, header)
+        h.seq++
+        rec = header
+        putBytes(mut rec, ct)
+    } else {
+        let mut aad = seqBytes(h.seq)
+        put8(mut aad, typ)
+        put16(mut aad, VersionTLS12)
+        put16(mut aad, len(chunk))
+        let mut payload []u8
+        if h.gcm12 {
+            let explicit = seqBytes(h.seq)
+            let mut nonce = clone(h.iv)
+            putBytes(mut nonce, explicit)
+            payload = explicit
+            putBytes(mut payload, h.aead.Seal([]u8{}, nonce, chunk, aad))
+        } else {
+            payload = h.aead.Seal([]u8{}, h.nonce(), chunk, aad)
+        }
+        h.seq++
+        put8(mut rec, typ)
+        put16(mut rec, VersionTLS12)
+        putVec(mut rec, 2, payload)
+    }
+    return rec
+}
+
 // writeRecord sends data as records of type typ (protected if keys are
 // set), at most 16 KB each.
 func (c mut Conn) writeRecord(typ i64, data []u8) error {
+    if c.split {
+        let mut err error
+        c.sender.Lock(func(s mut sending) {
+            err = s.write(typ, data)
+        })
+        return err
+    }
     let mut at = 0
     for at < len(data) || (len(data) == 0 && at == 0) {
         let mut end = at + 16384
         if end > len(data) {
             end = len(data)
         }
-        let chunk = clone(data[at:end])
-        let mut rec []u8
-        if !c.out.active || typ == recordChangeCipherSpec {
-            put8(mut rec, typ)
-            put16(mut rec, VersionTLS12)
-            putVec(mut rec, 2, chunk)
-        } else if c.out.tls13 {
-            let mut inner = chunk
-            put8(mut inner, typ)
-            let mut header []u8
-            put8(mut header, recordApplicationData)
-            put16(mut header, VersionTLS12)
-            put16(mut header, len(inner) + 16)
-            let ct = c.out.aead.Seal([]u8{}, c.out.nonce(), inner, header)
-            c.out.seq++
-            rec = header
-            putBytes(mut rec, ct)
-        } else {
-            let mut aad = seqBytes(c.out.seq)
-            put8(mut aad, typ)
-            put16(mut aad, VersionTLS12)
-            put16(mut aad, len(chunk))
-            let mut payload []u8
-            if c.out.gcm12 {
-                let explicit = seqBytes(c.out.seq)
-                let mut nonce = clone(c.out.iv)
-                putBytes(mut nonce, explicit)
-                payload = explicit
-                putBytes(mut payload, c.out.aead.Seal([]u8{}, nonce, chunk, aad))
-            } else {
-                payload = c.out.aead.Seal([]u8{}, c.out.nonce(), chunk, aad)
-            }
-            c.out.seq++
-            put8(mut rec, typ)
-            put16(mut rec, VersionTLS12)
-            putVec(mut rec, 2, payload)
-        }
+        let rec = c.out.record(typ, data[at:end])
         if c.buffering {
             putBytes(mut c.wbuf, rec)
         } else {
@@ -486,6 +511,18 @@ func (c mut Conn) postHandshake(msg []u8) error {
         c.in.set13(s, next)
         if msg[4] == 1 {
             // update_requested: answer, then use the next write key
+            if c.split {
+                let mut err error
+                c.sender.Lock(func(o mut sending) {
+                    if o.closed {
+                        return // nothing more is sent: no key to change
+                    }
+                    err = o.write(recordHandshake, message(typeKeyUpdate, []u8{0}))
+                    let nw = s.expandLabel(o.out.secret, "traffic upd", []u8{}, s.hashLen())
+                    o.out.set13(s, nw)
+                })
+                return err
+            }
             let ?werr = c.writeRecord(recordHandshake, message(typeKeyUpdate, []u8{0}))
             let nw = s.expandLabel(c.out.secret, "traffic upd", []u8{}, s.hashLen())
             c.out.set13(s, nw)

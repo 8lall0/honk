@@ -1,0 +1,120 @@
+module net
+
+import "time"
+
+// ReadHalf is the receiving side of a connection (Conn.Split): an io.Reader.
+// Dropping it leaves the other half working.
+struct ReadHalf {
+    c Conn
+}
+
+// WriteHalf is the sending side of a connection (Conn.Split): an io.Writer.
+// Dropping it ends what is sent: the other end reads io.EOF.
+struct WriteHalf {
+    c Conn
+}
+
+// Split makes two halves of the connection, for two goroutines: one reads
+// while the other writes. The connection is closed once both are gone. A
+// deadline stays with its half. c itself is closed from here on; so is the
+// connection on an error (no descriptor left).
+//
+//     let mut r, w, ?err = conn.Split()
+//     thread.Spawn(receive(r))
+func (c mut Conn) Split() (ReadHalf, WriteHalf, error) {
+    if !c.open {
+        return ReadHalf{}, WriteHalf{}, opError("split", c.net, c.local, c.remote, ErrClosed)
+    }
+    let r = take(mut c)
+    let fd, code = sock_dup(r.fd)
+    if code != 0 {
+        return ReadHalf{}, WriteHalf{}, opError("split", r.net, r.local, r.remote, sysError("dup", code))
+    }
+    let w = Conn{ fd: fd, open: true, net: r.net, local: r.local, remote: r.remote, wdl: r.wdl }
+    return ReadHalf{ c: r }, WriteHalf{ c: w }, error.No
+}
+
+// Read is Conn's Read.
+func (h mut ReadHalf) Read(buf mut []u8) (i64, error) {
+    return h.c.Read(mut buf)
+}
+
+// SetReadDeadline is Conn's SetReadDeadline.
+func (h mut ReadHalf) SetReadDeadline(t time.Time) error {
+    return h.c.SetReadDeadline(t)
+}
+
+// Shutdown ends the connection both ways: a Read or a Write the other half
+// is waiting in returns.
+func (h mut ReadHalf) Shutdown() error {
+    return h.c.shutdown()
+}
+
+// Close gives up reading; the other half goes on.
+func (h mut ReadHalf) Close() error {
+    return h.c.Close()
+}
+
+// LocalAddr is this side's address.
+func (h ReadHalf) LocalAddr() string {
+    return h.c.LocalAddr()
+}
+
+// RemoteAddr is the other side's address.
+func (h ReadHalf) RemoteAddr() string {
+    return h.c.RemoteAddr()
+}
+
+// Write is Conn's Write.
+func (h mut WriteHalf) Write(data []u8) (i64, error) {
+    return h.c.Write(data)
+}
+
+// SetWriteDeadline is Conn's SetWriteDeadline.
+func (h mut WriteHalf) SetWriteDeadline(t time.Time) error {
+    return h.c.SetWriteDeadline(t)
+}
+
+// Shutdown ends the connection both ways: a Read or a Write the other half
+// is waiting in returns.
+func (h mut WriteHalf) Shutdown() error {
+    return h.c.shutdown()
+}
+
+// Close ends what is sent: the other end reads io.EOF. The other half can
+// still read.
+func (h mut WriteHalf) Close() error {
+    let err = h.c.CloseWrite()
+    let cerr = h.c.Close()
+    if err != error.No {
+        return err
+    }
+    return cerr
+}
+
+// LocalAddr is this side's address.
+func (h WriteHalf) LocalAddr() string {
+    return h.c.LocalAddr()
+}
+
+// RemoteAddr is the other side's address.
+func (h WriteHalf) RemoteAddr() string {
+    return h.c.RemoteAddr()
+}
+
+func (h mut WriteHalf) drop() {
+    if h.c.open {
+        let _ = h.c.CloseWrite()
+    }
+}
+
+func (c mut Conn) shutdown() error {
+    if !c.open {
+        return opError("close", c.net, c.local, c.remote, ErrClosed)
+    }
+    let code = sock_shutdown(c.fd, 2)
+    if code != 0 {
+        return opError("close", c.net, c.local, c.remote, sysError("shutdown", code))
+    }
+    return error.No
+}

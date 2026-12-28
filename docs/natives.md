@@ -227,6 +227,7 @@ Tests: `examples/bare_refused`, `examples/h2_client`, `examples/h2_server`
 | `std/net.sock_close` | `func sock_close(fd i64) i64` | H |  |
 | `std/net.sock_connect` | `func sock_connect(fd i64, ip []u8, port i64, ms i64) i64` | HR |  |
 | `std/net.sock_connect_unix` | `func sock_connect_unix(fd i64, path string) i64` | HR |  |
+| `std/net.sock_dup` | `func sock_dup(fd i64) (i64, i64)` | H | a second descriptor: each is closed by its own half, once; the poller's record is per descriptor, so the halves wait apart |
 | `std/net.sock_join` | `func sock_join(fd i64, group []u8, index i64) i64` | HR | group of 4 or 16 bytes, else EINVAL |
 | `std/net.sock_listen` | `func sock_listen(fd i64) i64` | H |  |
 | `std/net.sock_name` | `func sock_name(fd i64, peer i64, ip mut []u8) (i64, i64)` | HW | writes 16 bytes of address; a shorter ip buffer gets none (2026-12-23: it trusted the caller's [16]u8) |
