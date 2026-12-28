@@ -99,6 +99,26 @@ jobs:
           wait $pid
           file honk
           ./honk version
+      - name: a panic and a stack overflow end with exit code 2
+        run: |
+          mkdir p q
+          printf 'module p\n' > p/honk.mod
+          printf 'module q\n' > q/honk.mod
+          printf 'module main\n\nimport "fmt"\n\nfunc main() {\n    let xs = []i64{1, 2}\n    fmt.Println(xs[len(xs) + 3])\n}\n' > p/main.hk
+          printf 'module main\n\nimport "fmt"\n\nfunc down(n i64) i64 {\n    return down(n + 1) + n\n}\n\nfunc main() {\n    fmt.Println(down(1))\n}\n' > q/main.hk
+          bad=0
+          for t in p q; do
+            ./honk build -emit-llvm -o $t.ll $t
+            # (its functions keep their names)
+            sed 's/^define private /define internal /' $t.ll > $t.named.ll
+            clang -O1 -g -Wno-override-module -pthread $t.named.ll -o $t.out
+            code=0; ./$t.out || code=$?
+            echo "$t: exit code $code"
+            [ $code = 2 ] && continue
+            bad=1
+            lldb -b -o run -o 'bt 30' -o 'register read' -o 'disassemble --pc --count 12' -o 'image lookup -a $pc' ./$t.out 2>&1 | head -120 || true
+          done
+          exit $bad
       - name: tests
         env:
           HONK_CC: clang
