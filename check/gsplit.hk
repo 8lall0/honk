@@ -162,10 +162,11 @@ func SplitIR(ir string) []string {
         for k in f.first..f.last + 1 {
             scanRefs(lines[k], mut refs, mut none)
         }
+        let everywhere = copiedIn(lines, f)
         for r in refs.keys() {
             if fnAt.has(r) {
                 let j, _ = fnAt.get(r)
-                if funcs[j].unit != f.unit {
+                if (everywhere || funcs[j].unit != f.unit) && !copiedIn(lines, funcs[j]) {
                     exported.set(r, true)
                 }
             }
@@ -266,6 +267,13 @@ func unitWorker(todo chan i64, done chan unitOut, in rc splitIn) {
     }
 }
 
+// copiedIn reports whether each unit that calls f has a copy of its own: the
+// runtime's always inlined functions, which ThinLTO inlines or not by its
+// estimates (honk_map_find was called or not as the program grew).
+func copiedIn(lines []string, f irFunc) bool {
+    return strings.HasPrefix(f.name, "@honk_") && strings.HasPrefix(lines[f.first], "define private ") && strings.Contains(lines[f.first], " alwaysinline")
+}
+
 // funcBytes is the size of a function's text.
 func funcBytes(lines []string, f irFunc) i64 {
     let mut n = 0
@@ -309,6 +317,23 @@ func unitText(lines []string, u i64, types []string, decls []string, named []str
     }
     if !any {
         return ""
+    }
+    let mut copied map[string]bool
+    let mut more = true
+    for more { // a copied function may name others
+        more = false
+        for name in refs.keys() {
+            let j, isFn = fnAt.get(name)
+            if !isFn || funcs[j].unit == u || copied.has(name) || !copiedIn(lines, funcs[j]) {
+                continue
+            }
+            copied.set(name, true)
+            more = true
+            for k in funcs[j].first..funcs[j].last + 1 {
+                append(mut rbody, rn.line(lines[k], globals, mut refs), "\n")
+            }
+            append(mut rbody, "\n")
+        }
     }
     // unit 0 defines the globals with an identity
     let mut rowned = ""
@@ -356,7 +381,7 @@ func unitText(lines []string, u i64, types []string, decls []string, named []str
     for name in refs.keys() {
         if fnAt.has(name) {
             let j, _ = fnAt.get(name)
-            if funcs[j].unit != u {
+            if funcs[j].unit != u && !copied.has(name) {
                 let mut d = declOf(lines[funcs[j].first])
                 if funcs[j].mark != "" {
                     d = funcs[j].mark + "\n" + d // its sources, or a native, for its callers' ValidateIR

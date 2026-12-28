@@ -114,7 +114,7 @@ def _entries(m, limit):
     data = hdr["entries"]["data"]
     bits = b""
     if dead > 0:
-        at = int(hdr["slots"]) + 8 * int(hdr["nslots"])
+        at = int(hdr["slots"]) + 4 * int(hdr["nslots"])
         bits = bytes(gdb.selected_inferior().read_memory(at, (n + 7) // 8))
     es = []
     for i in range(n):

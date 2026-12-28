@@ -831,6 +831,17 @@ splitting function for both sorts (4% slower). Tried earlier, also without a
 gain: holding one number aside while splitting (with and without unrolling),
 a median of about the square root of the numbers, short sorts of 24 and 32.
 
+Maps look faster since 2026-12-28: a million numbers set and two million
+looked up in 131 ms (147 before; Rust 175), two million `m.entry(k) += v`
+over 200,000 keys in 54 (79; Rust 74), in WebAssembly 72 (100; Rust 81).
+The index holds i32, half the memory, so more of it is in the caches; a map
+past 2^31 entries panics. A lookup of a whole number (`honk_map_find_int`)
+is always inlined, hash and comparison too: which of them ThinLTO inlined
+depended on the rest of the program (the same loop took from 147 to 200 ms).
+`alwaysinline` alone does nothing for a function of another unit, so
+gsplit.hk copies those of the runtime into each unit that calls them
+(`copiedIn`).
+
 ## encoding/xml performance
 
 **encoding/xml performance** (2026-12-13, user's call: Go's is slow,

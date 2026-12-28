@@ -1759,7 +1759,8 @@ room:
 ; set). Its entries are kept in insertion order in a slice of { key, value }
 ; records of es bytes each; a key is stored first, as an i64 (integer kinds,
 ; bool, rune, enum tags) or as a %str (isstr). slots is an open-addressing
-; index of nslots i64 (entry index + 1, 0 for free), rebuilt when the
+; index of nslots i32 (entry index + 1, 0 for free: at most 2^31 entries,
+; for half the memory of i64, which the caches feel), rebuilt when the
 ; entries grow. A deleted entry leaves the index and stays in place, dead,
 ; so the order is kept and a loop over the map can delete: after the slots
 ; comes one bit per entry (1: dead), and the header counts the dead ones.
@@ -1768,13 +1769,20 @@ room:
 
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)
 
+@.s.bigmap = private unnamed_addr constant [37 x i8] c"map too large: more than 2^31 entries"
+
+define private i64 @honk_hash_int(i64 %ik) alwaysinline {
+  %m = mul i64 %ik, -7046029254386353131
+  %sh = lshr i64 %m, 29
+  %x = xor i64 %m, %sh
+  ret i64 %x
+}
+
 define private i64 @honk_hash(i64 %ik, %str %sk, i1 %isstr) {
 entry:
   br i1 %isstr, label %s, label %i
 i:
-  %m = mul i64 %ik, -7046029254386353131
-  %sh = lshr i64 %m, 29
-  %x = xor i64 %m, %sh
+  %x = call i64 @honk_hash_int(i64 %ik)
   ret i64 %x
 s:
   %p = extractvalue %str %sk, 0
@@ -1897,7 +1905,7 @@ define private ptr @honk_map_dead(ptr %m) {
   %slots = load ptr, ptr %slp
   %nsp = getelementptr %maphdr, ptr %m, i32 0, i32 2
   %ns = load i64, ptr %nsp
-  %bits = getelementptr i64, ptr %slots, i64 %ns
+  %bits = getelementptr i32, ptr %slots, i64 %ns
   ret ptr %bits
 }
 
@@ -1946,8 +1954,20 @@ define private ptr @honk_map_entry(ptr %m, i64 %idx, i64 %es) {
   ret ptr %e
 }
 
-; honk_map_find returns the index of the entry with the key, or -1.
-define private i64 @honk_map_find(ptr %m, i64 %ik, %str %sk, i1 %isstr, i64 %es) {
+; honk_map_find returns the index of the entry with the key, or -1. Whole
+; numbers are looked up in place, always (gsplit.hk copiedIn): left to LLVM, a change elsewhere
+; could turn that off (a loop over a big map: a third slower).
+define private i64 @honk_map_find(ptr %m, i64 %ik, %str %sk, i1 %isstr, i64 %es) alwaysinline {
+  br i1 %isstr, label %s, label %i
+s:
+  %rs = call i64 @honk_map_find_str(ptr %m, %str %sk, i64 %es)
+  ret i64 %rs
+i:
+  %ri = call i64 @honk_map_find_int(ptr %m, i64 %ik, i64 %es)
+  ret i64 %ri
+}
+
+define private i64 @honk_map_find_int(ptr %m, i64 %ik, i64 %es) alwaysinline {
 entry:
   %null = icmp eq ptr %m, null
   br i1 %null, label %miss, label %have
@@ -1960,19 +1980,59 @@ start:
   %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
   %slots = load ptr, ptr %slp
   %mask = sub i64 %ns, 1
-  %h = call i64 @honk_hash(i64 %ik, %str %sk, i1 %isstr)
+  %h = call i64 @honk_hash_int(i64 %ik)
   %h0 = and i64 %h, %mask
   br label %probe
 probe:
   %i = phi i64 [ %h0, %start ], [ %i1, %next ]
-  %sp = getelementptr i64, ptr %slots, i64 %i
-  %s = load i64, ptr %sp
+  %sp = getelementptr i32, ptr %slots, i64 %i
+  %s4 = load i32, ptr %sp
+  %s = zext i32 %s4 to i64
   %free = icmp eq i64 %s, 0
   br i1 %free, label %miss, label %check
 check:
   %idx = sub i64 %s, 1
   %e = call ptr @honk_map_entry(ptr %m, i64 %idx, i64 %es)
-  %eq = call i1 @honk_map_keyeq(ptr %e, i64 %ik, %str %sk, i1 %isstr)
+  %key = load i64, ptr %e
+  %eq = icmp eq i64 %key, %ik
+  br i1 %eq, label %hit, label %next
+next:
+  %ia = add i64 %i, 1
+  %i1 = and i64 %ia, %mask
+  br label %probe
+hit:
+  ret i64 %idx
+miss:
+  ret i64 -1
+}
+
+define private i64 @honk_map_find_str(ptr %m, %str %sk, i64 %es) {
+entry:
+  %null = icmp eq ptr %m, null
+  br i1 %null, label %miss, label %have
+have:
+  %nsp = getelementptr %maphdr, ptr %m, i32 0, i32 2
+  %ns = load i64, ptr %nsp
+  %empty = icmp eq i64 %ns, 0
+  br i1 %empty, label %miss, label %start
+start:
+  %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
+  %slots = load ptr, ptr %slp
+  %mask = sub i64 %ns, 1
+  %h = call i64 @honk_hash(i64 0, %str %sk, i1 true)
+  %h0 = and i64 %h, %mask
+  br label %probe
+probe:
+  %i = phi i64 [ %h0, %start ], [ %i1, %next ]
+  %sp = getelementptr i32, ptr %slots, i64 %i
+  %s4 = load i32, ptr %sp
+  %s = zext i32 %s4 to i64
+  %free = icmp eq i64 %s, 0
+  br i1 %free, label %miss, label %check
+check:
+  %idx = sub i64 %s, 1
+  %e = call ptr @honk_map_entry(ptr %m, i64 %idx, i64 %es)
+  %eq = call i1 @honk_map_keyeq(ptr %e, i64 0, %str %sk, i1 true)
   br i1 %eq, label %hit, label %next
 next:
   %ia = add i64 %i, 1
@@ -1991,13 +2051,21 @@ define private void @honk_map_reindex(ptr %m, i64 %es, i1 %isstr) {
 entry:
   %cp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 2
   %cap = load i64, ptr %cp
+  %fits = icmp ule i64 %cap, 2147483648
+  br i1 %fits, label %ok, label %big
+big:
+  %msg = call %str @honk_static(ptr @.s.bigmap, i64 37)
+  call void @honk_panic(%str %msg, %str zeroinitializer)
+  unreachable
+ok:
   %ns = mul i64 %cap, 2
   %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
   %old = load ptr, ptr %slp
   call void @honk_sys_free(ptr %old)
   %up = add i64 %cap, 63
   %words = lshr i64 %up, 6
-  %both = add i64 %ns, %words
+  %half = lshr i64 %ns, 1 ; 4 bytes a slot, 8 a word of bits
+  %both = add i64 %half, %words
   %bytes = mul i64 %both, 8
   %slots = call ptr @honk_alloc(i64 %bytes)
   store ptr %slots, ptr %slp
@@ -2008,7 +2076,7 @@ entry:
   %mask = sub i64 %ns, 1
   br label %loop
 loop:
-  %k = phi i64 [ 0, %entry ], [ %k1, %place ]
+  %k = phi i64 [ 0, %ok ], [ %k1, %place ]
   %more = icmp slt i64 %k, %n
   br i1 %more, label %body, label %done
 body:
@@ -2018,8 +2086,9 @@ body:
   br label %probe
 probe:
   %i = phi i64 [ %h0, %body ], [ %i1, %taken ]
-  %sp = getelementptr i64, ptr %slots, i64 %i
-  %s = load i64, ptr %sp
+  %sp = getelementptr i32, ptr %slots, i64 %i
+  %s4 = load i32, ptr %sp
+  %s = zext i32 %s4 to i64
   %free = icmp eq i64 %s, 0
   br i1 %free, label %place, label %taken
 taken:
@@ -2028,7 +2097,8 @@ taken:
   br label %probe
 place:
   %k1 = add i64 %k, 1
-  store i64 %k1, ptr %sp
+  %k4 = trunc i64 %k1 to i32
+  store i32 %k4, ptr %sp
   br label %loop
 done:
   ret void
@@ -2105,8 +2175,9 @@ slot:
   br label %probe
 probe:
   %i = phi i64 [ %h0, %slot ], [ %i1, %taken ]
-  %sp = getelementptr i64, ptr %slots, i64 %i
-  %s = load i64, ptr %sp
+  %sp = getelementptr i32, ptr %slots, i64 %i
+  %s4 = load i32, ptr %sp
+  %s = zext i32 %s4 to i64
   %free = icmp eq i64 %s, 0
   br i1 %free, label %place, label %taken
 taken:
@@ -2114,7 +2185,8 @@ taken:
   %i1 = and i64 %ia, %mask
   br label %probe
 place:
-  store i64 %n, ptr %sp
+  %n4s = trunc i64 %n to i32
+  store i32 %n4s, ptr %sp
   ret ptr %e
 }
 
@@ -2135,8 +2207,9 @@ entry:
   br label %find
 find:
   %i = phi i64 [ %h0, %entry ], [ %i1, %other ]
-  %sp = getelementptr i64, ptr %slots, i64 %i
-  %s = load i64, ptr %sp
+  %sp = getelementptr i32, ptr %slots, i64 %i
+  %s4 = load i32, ptr %sp
+  %s = zext i32 %s4 to i64
   %at = icmp eq i64 %s, %mark
   br i1 %at, label %shift, label %other
 other:
@@ -2150,8 +2223,9 @@ shift:
   %j0 = phi i64 [ %i, %find ], [ %j, %stay ], [ %j, %fill ]
   %ja = add i64 %j0, 1
   %j = and i64 %ja, %mask
-  %jp = getelementptr i64, ptr %slots, i64 %j
-  %js = load i64, ptr %jp
+  %jp = getelementptr i32, ptr %slots, i64 %j
+  %js4 = load i32, ptr %jp
+  %js = zext i32 %js4 to i64
   %free = icmp eq i64 %js, 0
   br i1 %free, label %last, label %look
 look:
@@ -2165,14 +2239,14 @@ look:
   %reach = icmp uge i64 %home, %back
   br i1 %reach, label %fill, label %stay
 fill:
-  %hp = getelementptr i64, ptr %slots, i64 %hole
-  store i64 %js, ptr %hp
+  %hp = getelementptr i32, ptr %slots, i64 %hole
+  store i32 %js4, ptr %hp
   br label %shift
 stay:
   br label %shift
 last:
-  %lhp = getelementptr i64, ptr %slots, i64 %hole
-  store i64 0, ptr %lhp
+  %lhp = getelementptr i32, ptr %slots, i64 %hole
+  store i32 0, ptr %lhp
   %bits = call ptr @honk_map_dead(ptr %m)
   %w = lshr i64 %idx, 6
   %wp = getelementptr i64, ptr %bits, i64 %w

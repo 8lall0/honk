@@ -473,7 +473,8 @@ m.del(k) no longer moves the later entries nor rebuilds the index
 (Rust the same), and `for k in m { m.del(k) }` left every other key, each
 delete shifting the entries under the loop; it visits them all now. The
 deleted entry leaves the index (the slots after it move back, so lookups
-are unchanged), stays in place with its bit set, after the slots, and is
+are unchanged; a slot is an i32 since 2026-12-28: a map past 2^31 entries
+panics), stays in place with its bit set, after the slots, and is
 squeezed out when the entries are full; a map emptied by deletes keeps its
 memory, as in Go and Rust. Nothing is squeezed while reading: maps lent to
 several goroutines are only read. Loops go through `honk_map_next`
