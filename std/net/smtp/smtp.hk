@@ -1,0 +1,306 @@
+// Package smtp sends mail (RFC 5321) through a server, over TLS.
+//
+//     let s = smtp.Server{ Addr: "smtp.example.com:587", User: "zoe", Password: secret }
+//     let ?err = smtp.Send(s, message)              // a mail.Message
+//
+// On port 465 the connection is TLS from the start; on others it becomes so
+// (STARTTLS). A server that offers no TLS is an error, unless Plain says it
+// may be used without: then no password is ever sent to it, but to this
+// computer.
+module smtp
+
+import "crypto/tls"
+import "encoding/base64"
+import "errors"
+import "net"
+import "net/mail"
+import "strconv"
+import "strings"
+import "time"
+
+// Server is where mail is sent through.
+struct Server {
+    Addr     string // "host:port"
+    User     string // empty: no login
+    Password string
+    Plain    bool          // may do without TLS
+    TLS      tls.Config    // RootCAs...
+    Name     string        // of this computer ("localhost" if empty)
+    Timeout  time.Duration // of each step (30 seconds if 0)
+}
+
+// Error is what a server answered to say no (errors.As finds it).
+struct Error {
+    Code i64
+    Text string
+}
+
+func (e Error) Error() string {
+    return format("smtp: %v %v", e.Code, e.Text)
+}
+
+struct client {
+    open    net.Conn // before TLS
+    tls     tls.Conn
+    secure  bool // tls is the one
+    buf     []u8
+    timeout time.Duration
+}
+
+func (c mut client) read(p mut []u8) (i64, error) {
+    let end = time.Now().Add(c.timeout)
+    if c.secure {
+        let ?err = c.tls.SetDeadline(end)
+        return c.tls.Read(mut p)
+    }
+    let ?err = c.open.SetDeadline(end)
+    return c.open.Read(mut p)
+}
+
+func (c mut client) write(p []u8) error {
+    let mut at = 0
+    // (in pieces, each with its time)
+    for at < len(p) {
+        let next = min(len(p), at + 65536)
+        let end = time.Now().Add(c.timeout)
+        if c.secure {
+            let ?err = c.tls.SetDeadline(end)
+            let _, ?werr = c.tls.Write(p[at:next])
+        } else {
+            let ?err = c.open.SetDeadline(end)
+            let _, ?werr = c.open.Write(p[at:next])
+        }
+        at = next
+    }
+    return error.No
+}
+
+// start makes the connection TLS.
+func (c mut client) start(config tls.Config) {
+    c.tls = tls.Client(take(mut c.open), config)
+    c.secure = true
+}
+
+func (c mut client) line() (string, error) {
+    for {
+        for i in 0..len(c.buf) {
+            if c.buf[i] == '\n' {
+                let s, err = string(clone(c.buf[:i]))
+                c.buf = clone(c.buf[i + 1:])
+                if err != error.No {
+                    return "", error("smtp: an answer that is not text")
+                }
+                return strings.TrimRight(s, "\r"), error.No
+            }
+        }
+        if len(c.buf) > 65536 {
+            return "", error("smtp: an answer too long")
+        }
+        let mut p = make([]u8, 4096)
+        let n, ?err = c.read(mut p)
+        append(mut c.buf, p[:n]...)
+    }
+}
+
+// answer reads a reply; one whose code does not start with want is an Error.
+func (c mut client) answer(want i64) (string, error) {
+    let mut text = ""
+    for count in 0..1000 {
+        let l, ?err = c.line()
+        let code, cerr = strconv.ParseInt(clone(first(l, 3)), 10)
+        if cerr != error.No || code < 200 || code > 599 || len(l) > 3 && l[3] != ' ' && l[3] != '-' {
+            return "", error("smtp: not an answer of a mail server")
+        }
+        if count > 0 {
+            text += "\n"
+        }
+        if len(l) > 4 {
+            text += l[4:]
+        }
+        if len(l) == 3 || l[3] == ' ' {
+            if code / 100 != want {
+                return "", errors.From(Error{ Code: code, Text: text })
+            }
+            return text, error.No
+        }
+    }
+    return "", error("smtp: an answer too long")
+}
+
+func first(s string, n i64) string {
+    let mut out = ""
+    for i in 0..min(n, len(s)) {
+        if s[i] < 128 {
+            append_rune(mut out, rune(s[i]))
+        }
+    }
+    return out
+}
+
+func (c mut client) ask(what string, want i64) (string, error) {
+    let ?err = c.write([]u8(what + "\r\n"))
+    return c.answer(want)
+}
+
+// Send sends m to everyone in To, Cc and Bcc. If the server refuses one of
+// them nobody gets it.
+func Send(s Server, m mail.Message) error {
+    let data, ?err = m.Bytes()
+    let mut to []string
+    for l in []&[]mail.Address{m.To, m.Cc, m.Bcc} {
+        for a in l {
+            let ?aerr = a.Check()
+            append(mut to, a.Address)
+        }
+    }
+    return SendBytes(s, m.From.Address, to, data)
+}
+
+// SendBytes sends a message already written.
+func SendBytes(s Server, from string, to []string, data []u8) error {
+    if len(to) == 0 {
+        return error("smtp: a message to nobody")
+    }
+    let mut ascii = true
+    for a in to {
+        let ?err = mail.Address{ Address: a }.Check()
+        ascii = ascii && isASCII(a)
+    }
+    let ?ferr = mail.Address{ Address: from }.Check()
+    ascii = ascii && isASCII(from)
+    let host, port, ?herr = net.SplitHostPort(s.Addr)
+    let mut timeout = s.Timeout
+    if timeout == 0 {
+        timeout = 30 * time.Second
+    }
+    let mut name = s.Name
+    if name == "" {
+        name = "localhost"
+    }
+    if strings.ContainsAny(name, " \r\n") {
+        return error("smtp: not a computer's name")
+    }
+    let mut config = clone(s.TLS)
+    if config.ServerName == "" {
+        config.ServerName = host
+    }
+    let conn, ?derr = net.DialTimeout("tcp", s.Addr, timeout)
+    let mut c = client{ open: conn, timeout: timeout }
+    if port == "465" {
+        c.start(config)
+    }
+    let _, ?gerr = c.answer(2)
+    let mut can, ?eerr = c.ask("EHLO " + name, 2)
+    if !c.secure && has(can, "STARTTLS") {
+        let _, ?serr = c.ask("STARTTLS", 2)
+        // what came before TLS is not to be believed
+        if len(c.buf) > 0 {
+            return error("smtp: the server spoke before TLS")
+        }
+        c.start(config)
+        let again, ?eerr2 = c.ask("EHLO " + name, 2)
+        can = again
+    }
+    if !c.secure && !s.Plain {
+        return error("smtp: " + s.Addr + " offers no TLS (Server.Plain allows it)")
+    }
+    if s.User != "" {
+        if !c.secure && host != "localhost" && host != "127.0.0.1" && host != "::1" {
+            return error("smtp: no password is sent without TLS")
+        }
+        let ?aerr = c.login(s, can)
+    }
+    let mut options = ""
+    if !ascii {
+        if !has(can, "SMTPUTF8") {
+            return error("smtp: the server takes no addresses outside ASCII")
+        }
+        options = " SMTPUTF8"
+    }
+    let _, ?merr = c.ask("MAIL FROM:<" + from + ">" + options, 2)
+    for a in to {
+        let _, ?rerr = c.ask("RCPT TO:<" + a + ">", 2)
+    }
+    let _, ?berr = c.ask("DATA", 3)
+    let ?werr = c.write(stuffed(data))
+    let _, ?oerr = c.answer(2)
+    // (it is sent: how the goodbye goes does not matter)
+    let _, _ = c.ask("QUIT", 2)
+    return error.No
+}
+
+func isASCII(s string) bool {
+    for i in 0..len(s) {
+        if s[i] >= 128 {
+            return false
+        }
+    }
+    return true
+}
+
+// has reports whether the server's list of what it can do has a word.
+func has(can string, what string) bool {
+    for l in strings.Split(can, "\n") {
+        let f = strings.Fields(l)
+        if len(f) > 0 && strings.EqualFold(f[0], what) {
+            return true
+        }
+    }
+    return false
+}
+
+func (c mut client) login(s Server, can string) error {
+    let mut ways []string
+    for l in strings.Split(can, "\n") {
+        let f = strings.Fields(strings.ToUpper(l))
+        if len(f) > 0 && f[0] == "AUTH" {
+            append(mut ways, f[1:]...)
+        }
+    }
+    let enc = base64.StdEncoding
+    for w in ways {
+        if w == "PLAIN" {
+            if strings.Contains(s.User + s.Password, "\u{0}") {
+                return error("smtp: a NUL in the user or the password")
+            }
+            let _, err = c.ask("AUTH PLAIN " + enc.EncodeToString([]u8("\u{0}" + s.User + "\u{0}" + s.Password)), 2)
+            return err
+        }
+    }
+    for w in ways {
+        if w == "LOGIN" {
+            let _, ?err = c.ask("AUTH LOGIN", 3)
+            let _, ?uerr = c.ask(enc.EncodeToString([]u8(s.User)), 3)
+            let _, perr = c.ask(enc.EncodeToString([]u8(s.Password)), 2)
+            return perr
+        }
+    }
+    return error("smtp: the server offers no login known here (PLAIN, LOGIN)")
+}
+
+// stuffed is data with \r\n for every line end, a second dot before one that
+// starts a line, and the dot that ends it all.
+func stuffed(data []u8) []u8 {
+    let mut out []u8
+    let mut start = true
+    for i in 0..len(data) {
+        let b = data[i]
+        if b == '\r' || b == '\n' {
+            if b == '\r' || i == 0 || data[i - 1] != '\r' {
+                append(mut out, '\r', '\n')
+                start = true
+            }
+            continue
+        }
+        if start && b == '.' {
+            append(mut out, '.')
+        }
+        append(mut out, b)
+        start = false
+    }
+    if !start {
+        append(mut out, '\r', '\n')
+    }
+    append(mut out, '.', '\r', '\n')
+    return out
+}

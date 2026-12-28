@@ -1,0 +1,710 @@
+// Package mail writes and reads mail messages (RFC 5322 and MIME): what
+// net/smtp sends.
+//
+//     let m = mail.Message{
+//         From: mail.Address{ Name: "Zoë", Address: "zoe@example.com" },
+//         To: []mail.Address{mail.Address{ Address: "you@example.com" }},
+//         Subject: "Photos",
+//         Text: "Here they are.",
+//         Files: []mail.File{mail.File{ Name: "sea.jpg", Data: photo }},
+//     }
+//     let data, ?err = m.Bytes()
+//
+//     let got, ?err2 = mail.Parse(data)   // got.Subject, got.Text, got.Files
+//
+// Nothing in a field can add a header: a line end in one is an error.
+module mail
+
+import "crypto/rand"
+import "encoding/base64"
+import "encoding/hex"
+import "mime"
+import "mime/multipart"
+import "mime/quotedprintable"
+import "path"
+import "strings"
+import "time"
+
+// Address is who mail is from or to; Name may be empty.
+struct Address {
+    Name    string
+    Address string
+}
+
+// File is an attachment. Type is guessed from Name if empty.
+struct File {
+    Name string
+    Type string
+    Data []u8
+}
+
+// Message is a mail. Header has the other headers; Parse puts all there.
+struct Message {
+    From    Address
+    ReplyTo []Address
+    To      []Address
+    Cc      []Address
+    Bcc     []Address // who gets it unknown to the others: not in Bytes
+    Subject string
+    Date    time.Time // zero: now
+    Text    string
+    HTML    string // the same, for who can show it
+    Files   []File
+    Header  multipart.Header
+}
+
+// String is the address as a header has it.
+func (a Address) String() string {
+    if a.Name == "" {
+        return "<" + a.Address + ">"
+    }
+    let mut plain = true
+    let mut quoted = ""
+    for i in 0..len(a.Name) {
+        let c = a.Name[i]
+        plain = plain && c >= ' ' && c < 127
+        if c == '"' || c == '\\' {
+            quoted += "\\"
+        }
+        if c < 128 {
+            append_rune(mut quoted, rune(c))
+        }
+    }
+    if plain && !strings.Contains(a.Name, "=?") {
+        return "\"" + quoted + "\" <" + a.Address + ">"
+    }
+    return mime.EncodeHeader(a.Name) + " <" + a.Address + ">"
+}
+
+// Check is an error if the address is not one mail can be sent to.
+func (a Address) Check() error {
+    let l, err = ParseAddress("<" + a.Address + ">")
+    if err != error.No || l.Address != a.Address {
+        return error(format("mail: not an address: %v", quoted(a.Address)))
+    }
+    return error.No
+}
+
+func quoted(s string) string {
+    let mut out = "\""
+    for _, r in s {
+        if r < ' ' || r == rune(127) {
+            out += "?"
+        } else {
+            append_rune(mut out, r)
+        }
+    }
+    return out + "\""
+}
+
+// ---------- addresses ----------
+
+struct parser {
+    s  string
+    at i64
+}
+
+func (p parser) peek() u8 {
+    if p.at < len(p.s) {
+        return p.s[p.at]
+    }
+    return 0
+}
+
+// space skips white space and comments; false if one does not end.
+func (p mut parser) space() bool {
+    let mut depth = 0
+    for p.at < len(p.s) {
+        let c = p.s[p.at]
+        if c == '(' {
+            depth++
+        } else if depth > 0 {
+            if c == ')' {
+                depth--
+            } else if c == '\\' && p.at + 1 < len(p.s) {
+                p.at++
+            }
+        } else if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+            return true
+        }
+        p.at++
+    }
+    return depth == 0
+}
+
+func atomChar(c u8) bool {
+    return c >= 128 || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("!#$%&'*+-/=?^_`{|}~.", c) >= 0
+}
+
+func (p mut parser) atom() string {
+    let start = p.at
+    for p.at < len(p.s) && atomChar(p.s[p.at]) {
+        p.at++
+    }
+    return clone(p.s[start:p.at])
+}
+
+// quoted is a "..." text, without its quotes; false if it does not end.
+func (p mut parser) quoted() (string, bool) {
+    let mut b []u8
+    p.at++
+    for p.at < len(p.s) {
+        let mut c = p.s[p.at]
+        p.at++
+        if c == '"' {
+            let s, err = string(b)
+            return s, err == error.No
+        }
+        if c == '\\' && p.at < len(p.s) {
+            c = p.s[p.at]
+            p.at++
+        }
+        if c < ' ' && c != '\t' {
+            return "", false
+        }
+        append(mut b, c)
+    }
+    return "", false
+}
+
+func dotted(s string) bool {
+    return s != "" && s[0] != '.' && s[len(s) - 1] != '.' && !strings.Contains(s, "..")
+}
+
+// domain reads what follows the @.
+func (p mut parser) domain() (string, bool) {
+    if p.peek() == '[' {
+        let end = strings.Index(p.s[p.at:], "]")
+        if end < 0 {
+            return "", false
+        }
+        let d = clone(p.s[p.at:p.at + end + 1])
+        p.at += end + 1
+        for i in 1..len(d) - 1 {
+            if d[i] <= ' ' || d[i] >= 127 || d[i] == '[' || d[i] == '\\' {
+                return "", false
+            }
+        }
+        return d, true
+    }
+    let d = p.atom()
+    return d, dotted(d)
+}
+
+// address reads one: a@b, or a name and <a@b>.
+func (p mut parser) address() (Address, bool) {
+    let mut name = ""
+    let mut words = 0
+    let mut last = ""
+    let mut lastQuoted = false
+    for {
+        let end = p.at
+        if !p.space() {
+            return Address{}, false
+        }
+        let c = p.peek()
+        if c == '@' && words == 1 && p.at == end {
+            p.at++
+            let d, ok = p.domain()
+            if !ok || !lastQuoted && !dotted(last) {
+                return Address{}, false
+            }
+            return Address{ Address: local(last, lastQuoted) + "@" + d }, true
+        }
+        if c == '<' {
+            p.at++
+            if !p.space() {
+                return Address{}, false
+            }
+            break
+        }
+        if words > 0 {
+            name += " "
+        }
+        if c == '"' {
+            let w, ok = p.quoted()
+            if !ok {
+                return Address{}, false
+            }
+            last = w
+            lastQuoted = true
+        } else {
+            last = p.atom()
+            lastQuoted = false
+            if last == "" {
+                return Address{}, false
+            }
+        }
+        name += last
+        words++
+    }
+    let mut who = ""
+    let mut ok = true
+    let mut inQuotes = false
+    if p.peek() == '"' {
+        let w, wok = p.quoted()
+        who = w
+        ok = wok && w != ""
+        inQuotes = true
+    } else {
+        who = p.atom()
+        ok = dotted(who)
+    }
+    if !ok || p.peek() != '@' {
+        return Address{}, false
+    }
+    p.at++
+    let d, dok = p.domain()
+    if !dok || p.peek() != '>' {
+        return Address{}, false
+    }
+    p.at++
+    return Address{ Name: mime.DecodeHeader(name), Address: local(who, inQuotes) + "@" + d }, true
+}
+
+// local is the part before the @, in quotes if it must be.
+func local(s string, inQuotes bool) string {
+    let mut plain = dotted(s)
+    for i in 0..len(s) {
+        plain = plain && atomChar(s[i])
+    }
+    if !inQuotes || plain {
+        return s
+    }
+    return "\"" + strings.ReplaceAll(strings.ReplaceAll(s, "\\", "\\\\"), "\"", "\\\"") + "\""
+}
+
+// ParseAddress reads one address: "zoe@example.com" or
+// "Zoë <zoe@example.com>".
+func ParseAddress(s string) (Address, error) {
+    let mut p = parser{ s: s }
+    let a, ok = p.address()
+    if !ok || !p.space() || p.at < len(s) {
+        return Address{}, bad(s)
+    }
+    return a, error.No
+}
+
+// ParseAddressList reads addresses with commas between them. Those of a
+// group ("Friends: a@b, c@d;") are listed as the others.
+func ParseAddressList(s string) ([]Address, error) {
+    let mut p = parser{ s: s }
+    let mut out []Address
+    let mut group = false
+    for {
+        if !p.space() {
+            return out, bad(s)
+        }
+        if p.at >= len(s) {
+            break
+        }
+        if group && p.peek() == ';' {
+            p.at++
+            group = false
+        } else if p.peek() != ',' {
+            // a group's name?
+            let start = p.at
+            if !group {
+                let mut word = p.atom()
+                for word != "" {
+                    let _ = p.space()
+                    word = p.atom()
+                }
+            }
+            if !group && p.at > start && p.peek() == ':' {
+                p.at++
+                group = true
+                continue
+            }
+            p.at = start
+            let a, ok = p.address()
+            if !ok || !p.space() {
+                return out, bad(s)
+            }
+            append(mut out, a)
+            if group && p.peek() == ';' {
+                continue
+            }
+        }
+        if p.at >= len(s) {
+            break
+        }
+        if !p.space() || p.at < len(s) && p.peek() != ',' {
+            return out, bad(s)
+        }
+        p.at++
+    }
+    if group || len(out) == 0 {
+        return out, bad(s)
+    }
+    return out, error.No
+}
+
+func bad(s string) error {
+    return error("mail: not an address: " + quoted(s))
+}
+
+// ---------- writing ----------
+
+func fits(s string) error {
+    for i in 0..len(s) {
+        if s[i] < ' ' && s[i] != '\t' || s[i] == 127 {
+            return error("mail: a line end or another control character in a header: " + quoted(s))
+        }
+    }
+    return error.No
+}
+
+func header(out mut string, name string, value string) error {
+    let ?err = fits(value)
+    out += name + ": "
+    // lines are cut at spaces, after about 76 letters
+    let mut col = len(name) + 2
+    for i, w in strings.Split(value, " ") {
+        if i > 0 {
+            if col + 1 + len(w) > 76 && w != "" {
+                out += "\r\n"
+                col = 0
+            }
+            out += " "
+            col++
+        }
+        out += w
+        col += len(w)
+    }
+    out += "\r\n"
+    return error.No
+}
+
+func addresses(out mut string, name string, list []Address) error {
+    if len(list) == 0 {
+        return error.No
+    }
+    let mut all []string
+    for a in list {
+        let ?err = a.Check()
+        let ?nerr = fits(a.Name)
+        append(mut all, a.String())
+    }
+    return header(mut out, name, strings.Join(all, ", "))
+}
+
+// lines64 is data in base64, in lines of 76 letters.
+func lines64(data []u8) string {
+    let s = base64.StdEncoding.EncodeToString(data)
+    let mut out = ""
+    let mut at = 0
+    for at < len(s) {
+        let end = min(len(s), at + 76)
+        out += s[at:end]
+        out += "\r\n"
+        at = end
+    }
+    return out
+}
+
+func textPart(kind string, text string) string {
+    return "Content-Type: text/" + kind + "; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" + quotedprintable.Encode([]u8(text), false)
+}
+
+// parts puts parts, each with its headers, in one of a multipart kind.
+func parts(kind string, all []string) string {
+    if len(all) == 1 {
+        return all[0]
+    }
+    let b = hex.EncodeToString(rand.Bytes(16))
+    let mut out = "Content-Type: multipart/" + kind + "; boundary=" + b + "\r\n"
+    for p in all {
+        out += "\r\n--" + b + "\r\n" + p
+    }
+    return out + "\r\n--" + b + "--\r\n"
+}
+
+func filePart(f File) (string, error) {
+    let ?err = fits(f.Name)
+    let ?terr = fits(f.Type)
+    let mut kind = f.Type
+    if kind == "" {
+        kind = mime.TypeByExtension(path.Ext(f.Name))
+    }
+    if kind == "" {
+        kind = "application/octet-stream"
+    }
+    let mut params map[string]string
+    params.set("filename", f.Name)
+    return "Content-Type: " + kind + "\r\nContent-Disposition: " + mime.FormatMediaType("attachment", params) + "\r\nContent-Transfer-Encoding: base64\r\n\r\n" + lines64(f.Data), error.No
+}
+
+// Bytes is the message as it is sent. Bcc is not in it.
+func (m Message) Bytes() ([]u8, error) {
+    let mut out = ""
+    let ?e1 = m.From.Check()
+    let ?e2 = addresses(mut out, "From", []Address{clone(m.From)})
+    let ?e3 = addresses(mut out, "Reply-To", m.ReplyTo)
+    let ?e4 = addresses(mut out, "To", m.To)
+    let ?e5 = addresses(mut out, "Cc", m.Cc)
+    let ?e6 = fits(m.Subject)
+    let ?e7 = header(mut out, "Subject", mime.EncodeHeader(m.Subject))
+    let mut date = m.Date
+    if date.IsZero() {
+        date = time.Now()
+    }
+    let ?e8 = header(mut out, "Date", date.Format(time.RFC1123Z))
+    if m.Header.Get("Message-Id") == "" {
+        let host = m.From.Address[strings.LastIndex(m.From.Address, "@") + 1:]
+        let ?e9 = header(mut out, "Message-Id", "<" + hex.EncodeToString(rand.Bytes(16)) + "@" + host + ">")
+    }
+    for k in m.Header.Keys() {
+        match k {
+            // (what a message read before had of its own)
+            "From", "Reply-To", "To", "Cc", "Bcc", "Subject", "Date", "Mime-Version", "Content-Type", "Content-Transfer-Encoding", "Content-Disposition" {
+                continue
+            }
+            else {}
+        }
+        for i in 0..len(k) {
+            if k[i] <= ' ' || k[i] >= 127 || k[i] == ':' {
+                return []u8{}, error("mail: not a header's name: " + quoted(k))
+            }
+        }
+        for v in m.Header.Values(k) {
+            let ?err = fits(v)
+            let ?herr = header(mut out, k, mime.EncodeHeader(v))
+        }
+    }
+    let mut texts []string
+    if m.Text != "" || m.HTML == "" {
+        append(mut texts, textPart("plain", m.Text))
+    }
+    if m.HTML != "" {
+        append(mut texts, textPart("html", m.HTML))
+    }
+    let mut all = []string{parts("alternative", texts)}
+    for f in m.Files {
+        let p, ?err = filePart(f)
+        append(mut all, p)
+    }
+    return []u8(out + "Mime-Version: 1.0\r\n" + parts("mixed", all)), error.No
+}
+
+// ---------- reading ----------
+
+// Parse reads a message. Text and HTML are the first of their kind, in
+// UTF-8 (ISO-8859-1 is converted; in another charset what is not ASCII is
+// replaced), with "\n" for line ends; every other part is one of Files.
+func Parse(data []u8) (Message, error) {
+    let mut m Message
+    let h, at, ?err = headers(data)
+    m.Subject = mime.DecodeHeader(h.Get("Subject"))
+    // (a list that cannot be read is left empty: Header has its text)
+    let from, _ = ParseAddressList(h.Get("From"))
+    if len(from) > 0 {
+        m.From = clone(from[0])
+    }
+    m.ReplyTo = list(h, "Reply-To")
+    m.To = list(h, "To")
+    m.Cc = list(h, "Cc")
+    m.Bcc = list(h, "Bcc")
+    let date, derr = parseDate(h.Get("Date"))
+    if derr == error.No {
+        m.Date = date
+    }
+    let ?perr = m.part(h, data[at:], 0)
+    m.Header = h
+    return m, error.No
+}
+
+func list(h multipart.Header, name string) []Address {
+    let mut out []Address
+    for v in h.Values(name) {
+        let l, err = ParseAddressList(v)
+        if err == error.No {
+            append(mut out, l...)
+        }
+    }
+    return out
+}
+
+func parseDate(s string) (time.Time, error) {
+    let text, _, _ = strings.Cut(s, "(")
+    let clean = strings.Join(strings.Fields(text), " ")
+    let mut last = error("mail: not a date")
+    for day in []string{"Mon, ", ""} {
+        for secs in []string{":05", ""} {
+            for zone in []string{" -0700", " MST"} {
+                let t, err = time.Parse(day + "2 Jan 2006 15:04" + secs + zone, clean)
+                if err == error.No {
+                    return t, error.No
+                }
+                last = err
+            }
+        }
+    }
+    return time.Time{}, last
+}
+
+// latin is bytes as text: UTF-8 if they are, else each a letter.
+func latin(b []u8) string {
+    let s, err = string(clone(b))
+    if err == error.No {
+        return s
+    }
+    let mut out = ""
+    for i in 0..len(b) {
+        append_rune(mut out, rune(b[i]))
+    }
+    return out
+}
+
+// headers reads the headers data starts with, and says where the body is.
+func headers(data []u8) (multipart.Header, i64, error) {
+    let mut h multipart.Header
+    let mut key = ""
+    let mut value = ""
+    let mut at = 0
+    let mut count = 0
+    for at < len(data) {
+        let mut end = at
+        for end < len(data) && data[end] != '\n' {
+            end++
+        }
+        let mut stop = end
+        if stop > at && data[stop - 1] == '\r' {
+            stop--
+        }
+        let line = latin(data[at:stop])
+        at = min(len(data), end + 1)
+        if line != "" && (line[0] == ' ' || line[0] == '\t') {
+            if key == "" {
+                return h, at, error("mail: a message that starts with a space")
+            }
+            value += " " + strings.TrimSpace(line)
+            continue
+        }
+        if key != "" {
+            h.Add(key, value)
+            count++
+        }
+        if line == "" {
+            return h, at, error.No
+        }
+        let k, v, found = strings.Cut(line, ":")
+        let name = strings.TrimSpace(k)
+        if !found || name == "" || strings.Contains(name, " ") || count > 10000 {
+            return h, at, error("mail: malformed header line: " + quoted(line))
+        }
+        key = name
+        value = strings.TrimSpace(v)
+    }
+    if key != "" {
+        h.Add(key, value)
+    }
+    return h, at, error.No
+}
+
+func decoded(h multipart.Header, body []u8) []u8 {
+    match strings.ToLower(strings.TrimSpace(h.Get("Content-Transfer-Encoding"))) {
+        "base64" {
+            let mut clean []u8
+            for i in 0..len(body) {
+                if body[i] > ' ' {
+                    append(mut clean, body[i])
+                }
+            }
+            let d, _ = base64.StdEncoding.DecodeString(latin(clean))
+            return d
+        }
+        "quoted-printable" {
+            let d, err = quotedprintable.Decode(body)
+            if err == error.No {
+                return d
+            }
+        }
+        else {}
+    }
+    return clone(body)
+}
+
+func inCharset(b []u8, charset string) string {
+    let c = strings.ToLower(charset)
+    let s, err = string(clone(b))
+    if err == error.No && c != "iso-8859-1" && c != "windows-1252" {
+        return s
+    }
+    let mut out = ""
+    for i in 0..len(b) {
+        if b[i] < 128 || c == "iso-8859-1" || c == "windows-1252" && b[i] >= 160 {
+            append_rune(mut out, rune(b[i]))
+        } else {
+            out += "\u{fffd}"
+        }
+    }
+    return out
+}
+
+func (m mut Message) part(h multipart.Header, body []u8, depth i64) error {
+    let mut kind, params, terr = mime.ParseMediaType(h.Get("Content-Type"))
+    if terr != error.No || kind == "" {
+        kind = "text/plain"
+    }
+    if strings.HasPrefix(kind, "multipart/") {
+        let boundary, _ = params.getClone("boundary")
+        if boundary == "" || depth > 20 {
+            return error("mail: a multipart without a boundary, or too deep")
+        }
+        let mark = "--" + boundary
+        // the lines that are the mark
+        let mut start = -1
+        let mut at = 0
+        for at < len(body) {
+            let mut end = at
+            for end < len(body) && body[end] != '\n' {
+                end++
+            }
+            if end - at >= len(mark) && body[at] == '-' && body[at + 1] == '-' {
+                let line = strings.TrimRight(latin(body[at:end]), " \t\r")
+                let closing = line == mark + "--"
+                if line == mark || closing {
+                    if start >= 0 {
+                        let mut stop = max(start, at - 1)
+                        if stop > start && body[stop - 1] == '\r' {
+                            stop--
+                        }
+                        let ph, from, ?err = headers(body[start:stop])
+                        let ?perr = m.part(ph, body[start + from:stop], depth + 1)
+                    }
+                    if closing {
+                        return error.No
+                    }
+                    start = min(len(body), end + 1)
+                }
+            }
+            at = end + 1
+        }
+        if start >= 0 { // a message cut short
+            let ph, from, ?err = headers(body[start:])
+            return m.part(ph, body[start + from:], depth + 1)
+        }
+        return error.No
+    }
+    let how, dparams, _ = mime.ParseMediaType(h.Get("Content-Disposition"))
+    let mut name, _ = dparams.getClone("filename")
+    if name == "" {
+        let other, _ = params.getClone("name")
+        name = other
+    }
+    let data = decoded(h, body)
+    let charset, _ = params.getClone("charset")
+    if how != "attachment" && name == "" {
+        if kind == "text/plain" && m.Text == "" {
+            m.Text = strings.ReplaceAll(inCharset(data, charset), "\r\n", "\n")
+            return error.No
+        }
+        if kind == "text/html" && m.HTML == "" {
+            m.HTML = strings.ReplaceAll(inCharset(data, charset), "\r\n", "\n")
+            return error.No
+        }
+    }
+    append(mut m.Files, File{ Name: mime.DecodeHeader(name), Type: kind, Data: data })
+    return error.No
+}

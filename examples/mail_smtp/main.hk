@@ -1,0 +1,202 @@
+// A mail written, sent to a small server in the program, and read again.
+module main
+
+import "bytes"
+import "crypto/ed25519"
+import "crypto/tls"
+import "crypto/x509"
+import "errors"
+import "fmt"
+import "io"
+import "mime"
+import "net"
+import "net/mail"
+import "net/smtp"
+import "strings"
+import "thread"
+import "time"
+
+// talk answers one client; over TLS after STARTTLS, if there is a
+// certificate. It gives what it was told, one line after the other.
+func talk(l own net.Listener, config own tls.Config, secure bool, out chan string) {
+    let mut ln = l
+    let mut c, _ = ln.Accept()
+    let _, _ = io.WriteString(mut c, "220 hello\r\n")
+    if !secure {
+        serve(mut c, "250-test\r\n250 AUTH PLAIN\r\n", out)
+        return
+    }
+    let mut said = ""
+    for !strings.Contains(said, "STARTTLS") {
+        let mut b = make([]u8, 200)
+        let n, err = c.Read(mut b)
+        if err != error.No {
+            break
+        }
+        let s, _ = string(clone(b[:n]))
+        said += s
+        if strings.HasPrefix(s, "EHLO") {
+            let _, _ = io.WriteString(mut c, "250-test\r\n250 STARTTLS\r\n")
+        }
+    }
+    let _, _ = io.WriteString(mut c, "220 go\r\n")
+    let mut t = tls.Server(c, config)
+    serve(mut t, "250-test\r\n250-SMTPUTF8\r\n250 AUTH LOGIN PLAIN\r\n", out)
+}
+
+func serve(c mut io.ReadWriter, can string, out chan string) {
+    let mut told = ""
+    let mut text = []u8{}
+    let mut data = false
+    for {
+        // a line at a time, whatever the pieces
+        let mut end = bytes.IndexByte(text, '\n')
+        for end < 0 {
+            let mut b = make([]u8, 1000)
+            let n, err = c.Read(mut b)
+            append(mut text, b[:n]...)
+            if err != error.No {
+                send(out, told)
+                return
+            }
+            end = bytes.IndexByte(text, '\n')
+        }
+        let line, _ = string(clone(text[:end + 1]))
+        text = clone(text[end + 1:])
+        told += line
+        let mut answer = "250 ok\r\n"
+        if data {
+            if line != ".\r\n" {
+                continue
+            }
+            data = false
+        } else if strings.HasPrefix(line, "EHLO") {
+            answer = can
+        } else if strings.HasPrefix(line, "AUTH") {
+            answer = "235 welcome\r\n"
+        } else if strings.HasPrefix(line, "RCPT TO:<nobody") {
+            answer = "550-no such\r\n550 mailbox\r\n"
+        } else if line == "DATA\r\n" {
+            answer = "354 go on\r\n"
+            data = true
+        }
+        let _, _ = io.WriteString(mut c, answer)
+    }
+}
+
+func start(config tls.Config, secure bool) (string, chan string) {
+    let l, err = net.Listen("tcp", "127.0.0.1:0")
+    if err != error.No {
+        panic(str(err))
+    }
+    let addr = l.Addr()
+    let out = make(chan string, 1)
+    thread.Spawn(talk(l, clone(config), secure, out))
+    return addr, out
+}
+
+func show(m mail.Message) {
+    fmt.Printf("from %v, to %v, cc %v, bcc %v\n%q %v\n%q\n%q\n", m.From, len(m.To), len(m.Cc), len(m.Bcc), m.Subject, m.Date.Unix(), m.Text, m.HTML)
+    for f in m.Files {
+        fmt.Printf("%q %v %v\n", f.Name, f.Type, len(f.Data))
+    }
+}
+
+func main() {
+    for s in []string{"zoe@example.com", "<zoe@example.com>", "Zoe Q. Smith <zoe@example.com>", "\"Smith, \\\"Zoe\\\"\" <zoe@example.com>", "=?utf-8?q?Zo=C3=AB?= <z@x.org>", "zoe@example.com (home (or) not)", "\"a b\"@example.com", "z@[127.0.0.1]", "", "zoe", "zoe@", "@x.org", "a@b, c@d", "<a@b", "a..b@c.org", "a b@c.org", "a@b\r\nRCPT TO:<c@d>", "a@b (\\"} {
+        let a, err = mail.ParseAddress(s)
+        fmt.Printf("%q: %q %q %v | %v\n", s, a.Name, a.Address, err, a)
+    }
+    let list, lerr = mail.ParseAddressList("a@b.org, Friends: c@d.org, E <e@f.org>;, , \"g\" <g@h.org>")
+    fmt.Println(len(list), lerr)
+    for s in []string{"plain", "caffè =?", strings.Repeat("è", 60)} {
+        let e = mime.EncodeHeader(s)
+        fmt.Println(e, mime.DecodeHeader(e) == s)
+    }
+    fmt.Println(mime.DecodeHeader("=?iso-8859-1?Q?caff=E8_x?=  =?utf-8*it?b?w6g=?= =?big5?q?x?= =?utf-8?q?=C3?= =?"))
+
+    let mut m = mail.Message{
+        From: mail.Address{ Name: "Zoë", Address: "zoe@example.com" },
+        To: []mail.Address{mail.Address{ Name: "You, \"there\"", Address: "you@example.com" }},
+        Bcc: []mail.Address{mail.Address{ Address: "secret@example.com" }},
+        Subject: "Caffè, " + strings.Repeat("a long subject ", 8),
+        Date: time.Unix(1000000000, 0),
+        Text: ".\nA line with è = " + strings.Repeat("x", 100) + "\n..two dots\n.",
+        HTML: "<p>.</p>\n",
+        Files: []mail.File{mail.File{ Name: "caffè.png", Data: make([]u8, 1000) }, mail.File{ Name: "a;b\"c.unknown" }},
+    }
+    m.Header.Set("X-Note", "one")
+    let data, err = m.Bytes()
+    let whole, _ = string(clone(data))
+    let mut longest = 0
+    for l in strings.Split(whole, "\r\n") {
+        longest = max(longest, len(l))
+    }
+    fmt.Println(err, longest < 100, strings.Contains(whole, "secret"), strings.Count(whole, "\n") == strings.Count(whole, "\r\n"))
+    let back, perr = mail.Parse(data)
+    fmt.Println(perr, back.Header.Get("x-note"))
+    show(back)
+
+    // with a certificate, a login and TLS
+    let key, _ = ed25519.GenerateKey()
+    let t = x509.Certificate{ IPAddresses: []string{"127.0.0.1"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: true }
+    let der, _ = x509.CreateCertificate(t, t, key.Public(), key)
+    let ca, _ = x509.ParseCertificate(der)
+    let cert, _ = tls.NewCertificate([][]u8{der}, key)
+    let config = tls.Config{ Certificates: []tls.Certificate{cert} }
+    let mut trust tls.Config
+    trust.RootCAs = x509.NewCertPool()
+    trust.RootCAs.AddCert(ca)
+    let addr, out = start(config, true)
+    fmt.Println(smtp.Send(smtp.Server{ Addr: addr, User: "zoe", Password: "pass", TLS: clone(trust) }, m))
+    let told, _ = recv(out)
+    let at = strings.Index(told, "DATA\r\n")
+    fmt.Print(told[:at])
+    let sent = told[at + 6:strings.Index(told, "\r\n.\r\n") + 2]
+    let got, gerr = mail.Parse([]u8(strings.ReplaceAll(sent, "\r\n..", "\r\n.")))
+    fmt.Println(gerr, got.Text == back.Text, len(got.Files))
+
+    // who does not trust it, sends nothing
+    let addr2, out2 = start(config, true)
+    let uerr = smtp.Send(smtp.Server{ Addr: addr2, User: "zoe", Password: "pass" }, m)
+    let told2, _ = recv(out2)
+    fmt.Println(strings.Contains(str(uerr), "x509"), told2 == "")
+
+    // no TLS
+    let addr3, out3 = start(config, false)
+    fmt.Println(strings.Contains(str(smtp.Send(smtp.Server{ Addr: addr3 }, m)), "offers no TLS"))
+    let told3, _ = recv(out3)
+    fmt.Print(told3)
+    let addr4, out4 = start(config, false)
+    m.Cc = []mail.Address{mail.Address{ Address: "nobody@example.com" }}
+    let nerr = smtp.Send(smtp.Server{ Addr: addr4, Plain: true }, m)
+    let no, found = errors.As[smtp.Error](nerr)
+    fmt.Println(nerr, found, no.Code)
+    let told4, _ = recv(out4)
+    fmt.Print(told4)
+
+    // nothing gets in through a field
+    let mut evil = clone(m)
+    evil.Subject = "x\r\nBcc: all@example.com"
+    fmt.Println(smtp.Send(smtp.Server{ Addr: "127.0.0.1:1" }, evil))
+    evil = clone(m)
+    evil.To[0].Address = "a@b>\r\nRCPT TO:<c@d"
+    fmt.Println(smtp.Send(smtp.Server{ Addr: "127.0.0.1:1" }, evil))
+    evil = clone(m)
+    evil.Files[0].Name = "x\r\ny"
+    let _, ferr = evil.Bytes()
+    fmt.Println(ferr)
+
+    // damaged: an error or something, not a panic
+    let mut fine = 0
+    for i in 0..len(data) {
+        let mut d = clone(data)
+        d[i] ^= 0x93
+        let _, derr = mail.Parse(d)
+        let _, cut = mail.Parse(data[:i])
+        if derr == error.No && cut == error.No {
+            fine++
+        }
+    }
+    fmt.Println(fine > 100)
+}

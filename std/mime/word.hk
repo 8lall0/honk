@@ -1,0 +1,121 @@
+// Text outside ASCII in headers: encoded words (RFC 2047).
+module mime
+
+import "encoding/base64"
+import "strings"
+
+// EncodeHeader is s as a header can hold it: s itself if it is printable
+// ASCII, else encoded words of UTF-8, of at most 75 letters each.
+func EncodeHeader(s string) string {
+    let mut plain = !strings.Contains(s, "=?")
+    for i in 0..len(s) {
+        plain = plain && s[i] >= ' ' && s[i] < 127
+    }
+    if plain {
+        return s
+    }
+    let mut out = ""
+    let mut word = ""
+    for _, r in s {
+        let c = str(r)
+        if len(word) + len(c) > 45 {
+            out += "=?utf-8?B?" + base64.StdEncoding.EncodeToString([]u8(word)) + "?= "
+            word = ""
+        }
+        word += c
+    }
+    return out + "=?utf-8?B?" + base64.StdEncoding.EncodeToString([]u8(word)) + "?="
+}
+
+// DecodeHeader is the text of a header with encoded words in it. Words in
+// another charset than UTF-8, ISO-8859-1 and US-ASCII, and those that are not
+// right, stay as they are.
+func DecodeHeader(s string) string {
+    let mut out = ""
+    let mut at = 0
+    let mut afterWord = false
+    for at < len(s) {
+        let start = strings.Index(s[at:], "=?")
+        if start < 0 {
+            break
+        }
+        let from = at + start
+        let word, size, ok = decodeWord(s[from:])
+        let between = s[at:from]
+        if !ok {
+            out += between + "=?"
+            at = from + 2
+            afterWord = false
+            continue
+        }
+        // (white space between two words is not text)
+        if !afterWord || strings.TrimSpace(between) != "" {
+            out += between
+        }
+        out += word
+        at = from + size
+        afterWord = true
+    }
+    return out + s[at:]
+}
+
+// decodeWord reads the word s starts with, and gives its length.
+func decodeWord(s string) (string, i64, bool) {
+    let c1 = strings.Index(s[2:], "?")
+    if c1 < 1 {
+        return "", 0, false
+    }
+    let q = 2 + c1
+    if q + 3 > len(s) || s[q + 2] != '?' {
+        return "", 0, false
+    }
+    let end = strings.Index(s[q + 3:], "?=")
+    if end < 0 {
+        return "", 0, false
+    }
+    let text = s[q + 3:q + 3 + end]
+    let size = q + 3 + end + 2
+    let mut data []u8
+    if s[q + 1] == 'B' || s[q + 1] == 'b' {
+        let d, err = base64.StdEncoding.DecodeString(text)
+        if err != error.No {
+            return "", 0, false
+        }
+        data = d
+    } else if s[q + 1] == 'Q' || s[q + 1] == 'q' {
+        let mut i = 0
+        for i < len(text) {
+            let c = text[i]
+            if c == '_' {
+                append(mut data, ' ')
+            } else if c == '=' {
+                if i + 2 >= len(text) || !ishex(text[i + 1]) || !ishex(text[i + 2]) {
+                    return "", 0, false
+                }
+                append(mut data, unhex(text[i + 1]) << 4 | unhex(text[i + 2]))
+                i += 2
+            } else if c > ' ' && c < 127 || c == ' ' || c == '\t' {
+                append(mut data, c)
+            } else {
+                return "", 0, false
+            }
+            i++
+        }
+    } else {
+        return "", 0, false
+    }
+    // (a language may follow the charset: utf-8*en)
+    let name, _, _ = strings.Cut(strings.ToLower(s[2:q]), "*")
+    if name == "iso-8859-1" {
+        let mut out = ""
+        for i in 0..len(data) {
+            append_rune(mut out, rune(data[i]))
+        }
+        return out, size, true
+    }
+    if name != "utf-8" && name != "us-ascii" {
+        return "", 0, false
+    }
+    let out, err = string(data)
+    return out, size, err == error.No
+}
