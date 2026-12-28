@@ -58,13 +58,16 @@ func ContainsFunc(s []u8, f func(rune) bool) bool {
 // DeleteFunc is s without the runes for which f is true.
 func DeleteFunc(s []u8, f func(rune) bool) []u8 {
     let mut out []u8
+    let mut kept = 0 // s[kept:i] is to keep and not in out yet
     for let mut i = 0; i < len(s); {
         let r, w = utf8.DecodeRune(s[i:])
-        if !f(r) {
-            append(mut out, s[i:i + w]...)
+        if f(r) {
+            append(mut out, s[kept:i]...)
+            kept = i + w
         }
         i += w
     }
+    append(mut out, s[kept:]...)
     return out
 }
 

@@ -2,25 +2,36 @@ module strings
 
 import "errors"
 import "io"
+import "unicode/utf8"
 
 // Map is s with each rune replaced by f's result for it. To drop runes
 // instead, see DeleteFunc.
 func Map(f func(rune) rune, s string) string {
     let mut out = ""
-    for _, r in s {
-        append_rune(mut out, f(r))
+    let mut kept = 0 // s[kept:i] is unchanged and not in out yet
+    for i, r in s {
+        let c = f(r)
+        if c != r {
+            append(mut out, s[kept:i])
+            append_rune(mut out, c)
+            kept = i + utf8.RuneLen(r)
+        }
     }
+    append(mut out, s[kept:])
     return out
 }
 
 // DeleteFunc is s without the runes for which f is true.
 func DeleteFunc(s string, f func(rune) bool) string {
     let mut out = ""
-    for _, r in s {
-        if !f(r) {
-            append_rune(mut out, r)
+    let mut kept = 0 // s[kept:i] is to keep and not in out yet
+    for i, r in s {
+        if f(r) {
+            append(mut out, s[kept:i])
+            kept = i + utf8.RuneLen(r)
         }
     }
+    append(mut out, s[kept:])
     return out
 }
 
@@ -169,7 +180,12 @@ func (r mut Reader) ReadRune() (rune, i64, error) {
     if r.pos >= len(r.s) {
         return rune(0), 0, io.EOF
     }
-    if r.s[r.pos] & 0xC0 == 0x80 {
+    let b = r.s[r.pos]
+    if b < 0x80 {
+        r.pos++
+        return rune(b), 1, error.No
+    }
+    if b & 0xC0 == 0x80 {
         r.pos++
         return '\u{FFFD}', 1, error.No
     }
@@ -197,6 +213,17 @@ func (r mut Reader) Seek(offset i64, whence i64) (i64, error) {
     return at, error.No
 }
 
+// copyFrom copies the bytes of s from at on into buf, as many as fit, and
+// returns how many; at can be inside a rune, where no view of s can start.
+func copyFrom(buf mut []u8, s string, at i64) i64 {
+    let mut n = 0
+    for n < len(buf) && at + n < len(s) && s[at + n] & 0xC0 == 0x80 {
+        buf[n] = s[at + n]
+        n++
+    }
+    return n + copy(mut buf[n:], s[at + n:])
+}
+
 // ReadAt fills buf from offset off, without moving the reader; io.EOF when
 // the string ends before buf is full.
 func (r Reader) ReadAt(buf mut []u8, off i64) (i64, error) {
@@ -206,10 +233,7 @@ func (r Reader) ReadAt(buf mut []u8, off i64) (i64, error) {
     if off >= len(r.s) {
         return 0, io.EOF
     }
-    let n = min(len(buf), len(r.s) - off)
-    for i in 0..n {
-        buf[i] = r.s[off + i]
-    }
+    let n = copyFrom(mut buf, r.s, off)
     if n < len(buf) {
         return n, io.EOF
     }

@@ -668,12 +668,8 @@ func (r mut Reader) Read(buf mut []u8) (i64, error) {
     if r.pos >= len(r.s) {
         return 0, io.EOF
     }
-    let mut n = 0
-    for n < len(buf) && r.pos < len(r.s) {
-        buf[n] = r.s[r.pos]
-        n++
-        r.pos++
-    }
+    let n = copyFrom(mut buf, r.s, r.pos)
+    r.pos += n
     return n, error.No
 }
 
