@@ -126,6 +126,8 @@ struct Gen {
     debug         bool              // -g: DWARF line tables (gdebug.hk)
     lines         bool              // DWARF line tables at all: -g, or for panics' stack traces (trace)
     tracePrint    string            // std/internal/trace's Print, which honk_trace calls (trace)
+    templates     map[i64]bool      // fmt's functions of a template: Printf, Sprintf, Fprintf, Errorf
+    verbs         u64               // the verbs templates have, bit r - 'A' (fmt's verb_used)
     fpValue       i64               // std/internal/fp's Value (float text: str(x), %v), compiled once used
     platformFns   map[string]string // -os none: the board's sys functions (alloc, write...) → LLVM names
     platformIds   map[string]i64    // ... their FuncDecl ids (named once the functions are generated)
@@ -216,6 +218,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     let mut g = Gen{ c: c, goos: goos, arch: p.Arch, fd: -1, trace: trace, debug: debug, knownLeafs: clone(known),
         mutate: os.Getenv("HONK_GEN_MUTATE") }
     g.fpValue = stdFuncId(p, "std/internal/fp", "Value")
+    for name in []string{"Printf", "Sprintf", "Fprintf", "Errorf"} {
+        g.templates.set(stdFuncId(p, "std/fmt", name), true)
+    }
     if goos == "none" {
         g.platformSetup(p)
     }
@@ -297,6 +302,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     append(mut out, g.typeDefs)
     append(mut out, "\n")
     append(mut out, g.globals)
+    append(mut out, sp("@honk_verbs = private constant i64 %d\n", str(g.verbs)))
     if g.zeroSize > 0 {
         // never-used boxes read as this (derefBoxRead, derefBox's guard):
         // zero bits, never written
@@ -831,12 +837,44 @@ func (g mut Gen) curLabel() string {
 }
 
 func (g mut Gen) fnName(p load.Program, fd i64) string {
-    return g.fnNameById(fd)
+    return g.symbol(fd)
 }
 
 // fnNameById is a function's LLVM name; a standard library function is
 // queued for compiling the first time.
 func (g mut Gen) fnNameById(fd i64) string {
+    if g.templates.has(fd) {
+        g.verbs = ^u64(0) // a template not seen here (templateCall)
+    }
+    return g.symbol(fd)
+}
+
+// templateCall is fnNameById for the function of a call: when it is one of
+// fmt's with a literal template, only that one's verbs count as used. Inside
+// fmt the template is what the caller gave.
+func (g mut Gen) templateCall(p load.Program, call syntax.CallExpr, ci CallInfo) string {
+    if !g.templates.has(ci.Func) {
+        return g.fnNameById(ci.Func)
+    }
+    let loc, _ = g.c.funcLoc.get(g.fd)
+    if g.c.modPaths[loc.Mod] == "std/fmt" {
+        return g.symbol(ci.Func)
+    }
+    let sig, _ = g.c.info.Sigs.get(ci.Func)
+    let at = len(g.c.ts.list[sig].Params) - 2 // before args ...any
+    if at < len(call.Args) && call.Args[at].X is syntax.EString(s) {
+        let vs, msg = parseVerbs(s.Val)
+        if msg == "" {
+            for v in vs {
+                g.verbs |= u64(1) << u64(v.verb - 'A')
+            }
+            return g.symbol(ci.Func)
+        }
+    }
+    return g.fnNameById(ci.Func)
+}
+
+func (g mut Gen) symbol(fd i64) string {
     let loc, _ = g.c.funcLoc.get(fd)
     let path = g.c.modPaths[loc.Mod]
     let inst = loc.Idx < 0

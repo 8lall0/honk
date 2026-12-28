@@ -2,8 +2,10 @@ module main
 
 import "fmt"
 import "thread"
+import "time"
 
-func waits(c chan i64) i64 {
+func waits(c chan i64, after time.Duration) i64 {
+    time.Sleep(after) // the last to wait makes the report
     let v, _ = recv(c)
     return v
 }
@@ -12,6 +14,6 @@ func main() {
     let p = thread.NewPool(2)
     let c = make(chan i64, 0)
     let d = make(chan i64, 0)
-    let a, b = p.All(waits(c), waits(d))
+    let a, b = p.All(waits(c, 20 * time.Millisecond), waits(d, 0))
     fmt.Println(a, b)
 }

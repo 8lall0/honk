@@ -141,6 +141,7 @@ Tests: `examples/aead_port`, `examples/append_values`, `examples/arrays`
 | `std/fmt.error_from` | `func error_from(msg string, args []any, ws []i64) error` | RAC |  |
 | `std/fmt.str_value` | `func str_value(v any) string` | AC |  |
 | `std/fmt.type_name` | `func type_name(v any) string` | AC |  |
+| `std/fmt.verb_used` | `func verb_used(r rune) bool` | AC |  |
 
 ## std/math/bits
 

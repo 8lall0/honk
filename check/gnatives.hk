@@ -1097,10 +1097,33 @@ define private void @honk_ov_wide(i64 %a, i64 %b, i64 %f, ptr %out) {
   ret void
 }
 
+; a failed check's text k (0 the operation or message, 1 the type, 2 the
+; position) in its descriptor (checkPanic)
+define private %str @honk_chk_text(ptr %d, i64 %k) {
+entry:
+  %first = getelementptr i8, ptr %d, i64 8
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %next ]
+  %p = phi ptr [ %first, %entry ], [ %after, %next ]
+  %i1 = add i64 %i, 1
+  %np = getelementptr i16, ptr %d, i64 %i1
+  %n16 = load i16, ptr %np
+  %n = zext i16 %n16 to i64
+  %this = icmp eq i64 %i, %k
+  br i1 %this, label %done, label %next
+next:
+  %after = getelementptr i8, ptr %p, i64 %n
+  br label %loop
+done:
+  %s = call %str @honk_static(ptr %p, i64 %n)
+  ret %str %s
+}
+
 define private void @honk_panic_ov(i64 %a, i64 %b, ptr %d) noreturn cold noinline {
   %w = alloca [4 x i128]
-  %fp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 3
-  %f = load i64, ptr %fp
+  %f16 = load i16, ptr %d
+  %f = zext i16 %f16 to i64
   call void @honk_ov_wide(i64 %a, i64 %b, i64 %f, ptr %w)
   %aw = load i128, ptr %w
   %p1 = getelementptr i128, ptr %w, i64 1
@@ -1110,19 +1133,17 @@ define private void @honk_panic_ov(i64 %a, i64 %b, ptr %d) noreturn cold noinlin
   %p3 = getelementptr i128, ptr %w, i64 3
   %rz = load i128, ptr %p3
   %runs = trunc i128 %rz to i1
-  %op = load %str, ptr %d
-  %kp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 1
-  %kind = load %str, ptr %kp
-  %pp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 2
-  %pos = load %str, ptr %pp
+  %op = call %str @honk_chk_text(ptr %d, i64 0)
+  %kind = call %str @honk_chk_text(ptr %d, i64 1)
+  %pos = call %str @honk_chk_text(ptr %d, i64 2)
   call void @honk_panic_arith(i128 %aw, %str %op, i128 %bw, i128 %r, i1 %runs, %str %kind, %str %pos)
   unreachable
 }
 
 define private void @honk_panic_ov_g(i64 %a, i64 %b, ptr %d) cold noinline {
   %w = alloca [4 x i128]
-  %fp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 3
-  %f = load i64, ptr %fp
+  %f16 = load i16, ptr %d
+  %f = zext i16 %f16 to i64
   call void @honk_ov_wide(i64 %a, i64 %b, i64 %f, ptr %w)
   %aw = load i128, ptr %w
   %p1 = getelementptr i128, ptr %w, i64 1
@@ -1132,11 +1153,9 @@ define private void @honk_panic_ov_g(i64 %a, i64 %b, ptr %d) cold noinline {
   %p3 = getelementptr i128, ptr %w, i64 3
   %rz = load i128, ptr %p3
   %runs = trunc i128 %rz to i1
-  %op = load %str, ptr %d
-  %kp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 1
-  %kind = load %str, ptr %kp
-  %pp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 2
-  %pos = load %str, ptr %pp
+  %op = call %str @honk_chk_text(ptr %d, i64 0)
+  %kind = call %str @honk_chk_text(ptr %d, i64 1)
+  %pos = call %str @honk_chk_text(ptr %d, i64 2)
   call void @honk_panic_arith_g(i128 %aw, %str %op, i128 %bw, i128 %r, i1 %runs, %str %kind, %str %pos)
   ret void
 }
@@ -1144,22 +1163,20 @@ define private void @honk_panic_ov_g(i64 %a, i64 %b, ptr %d) cold noinline {
 ; panic_at is a failed check's panic (checkPanic): an index out of range
 ; (flags 256: a index, b length) or an overflow (honk_panic_ov)
 define private void @honk_panic_at(i64 %a, i64 %b, ptr %d) noreturn cold noinline {
-  %fp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 3
-  %f = load i64, ptr %fp
+  %f16 = load i16, ptr %d
+  %f = zext i16 %f16 to i64
   %msg = icmp eq i64 %f, 512
   br i1 %msg, label %fixed, label %other
 fixed:
-  %m = load %str, ptr %d
-  %mpp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 2
-  %mpos = load %str, ptr %mpp
+  %m = call %str @honk_chk_text(ptr %d, i64 0)
+  %mpos = call %str @honk_chk_text(ptr %d, i64 2)
   call void @honk_panic(%str %m, %str %mpos)
   unreachable
 other:
   %ix = icmp eq i64 %f, 256
   br i1 %ix, label %index, label %ov
 index:
-  %pp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 2
-  %pos = load %str, ptr %pp
+  %pos = call %str @honk_chk_text(ptr %d, i64 2)
   call void @honk_panic_index(i64 %a, i64 %b, %str %pos)
   unreachable
 ov:
@@ -1170,22 +1187,20 @@ ov:
 ; panic_at_g, in a goroutine program: returns, the unwinding counted
 ; (honk_unwind(1) for the caller, which goes to its stop.exit)
 define private void @honk_panic_at_g(i64 %a, i64 %b, ptr %d) cold noinline {
-  %fp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 3
-  %f = load i64, ptr %fp
+  %f16 = load i16, ptr %d
+  %f = zext i16 %f16 to i64
   %msg = icmp eq i64 %f, 512
   br i1 %msg, label %fixed, label %other
 fixed:
-  %m = load %str, ptr %d
-  %mpp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 2
-  %mpos = load %str, ptr %mpp
+  %m = call %str @honk_chk_text(ptr %d, i64 0)
+  %mpos = call %str @honk_chk_text(ptr %d, i64 2)
   call void @honk_panic_g(%str %m, %str %mpos)
   br label %out
 other:
   %ix = icmp eq i64 %f, 256
   br i1 %ix, label %index, label %ov
 index:
-  %pp = getelementptr { %str, %str, %str, i64 }, ptr %d, i32 0, i32 2
-  %pos = load %str, ptr %pp
+  %pos = call %str @honk_chk_text(ptr %d, i64 2)
   call void @honk_panic_index_g(i64 %a, i64 %b, %str %pos)
   br label %out
 ov:

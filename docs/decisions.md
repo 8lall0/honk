@@ -3644,6 +3644,17 @@ written by whoever makes it; for a box gvalidate asks that the next
 instruction stores a whole value of the box's type (`filled`,
 tests/validate/bad_raw.ll). Trees 8% faster. Everything else is cleared.
 
+**Smaller programs** (2026-12-28): a failed check's texts are one packed
+constant (`checkPanic`, `honk_chk_text`: about 22 bytes, 93 before); and fmt
+formats only the verbs a program's templates have: when every call of Printf,
+Sprintf, Fprintf and Errorf has a literal template, their verbs are a constant
+(`@honk_verbs`, fmt's native `verb_used`) and LLVM leaves out the rest. Any
+other use of the four (a template in a variable, args passed on by your own
+wrapper or by log) counts as all verbs. A WebAssembly program with sorting,
+maps and floats: 127 -> 97 KB (Rust 73 for the same work, printing included;
+the 42 KB noted before had no formatting in it), a Linux hello 170 -> 154 KB,
+the compiler 6% smaller. Examples: fmt_verbs_literal, fmt_verbs_passed.
+
 **LLVM's loop unswitching at -O2** (2026-12-26, main.hk `unswitch`): -O2
 leaves out the step that takes an unchanging test out of a loop (-O3 has it),
 and Honk's checks are such tests: `w - 1` overflowing was asked at every

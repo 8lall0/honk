@@ -5102,9 +5102,14 @@ done:
 
 ; none_outside reports that nothing outside the goroutines can wake one:
 ; no thread runs, no timer is pending and no call is posted (a deadlock
-; needs all; the global lock is held)
+; needs all; the global lock is held). Nor that a deadlock is being reported:
+; that thread ends the program, and a second one that finds it parks.
 define private i1 @honk_none_outside() {
 entry:
+  %rep = load i64, ptr @honk_deadlocked
+  %quiet = icmp eq i64 %rep, 0
+  br i1 %quiet, label %look, label %no
+look:
   %nt = load i64, ptr @honk_threads
   %sl = load %slice, ptr @honk_timers
   %nm = extractvalue %slice %sl, 1
@@ -9578,6 +9583,18 @@ len:
 done:
   %r = call %str @honk_static(ptr %start, i64 %j)
   ret %str %r`, true
+    }
+    if key == "std/fmt.verb_used" {
+        return `
+  %m = load i64, ptr @honk_verbs
+  %c = sub i32 %p0, 65
+  %in = icmp ult i32 %c, 64
+  %c6 = and i32 %c, 63
+  %k = zext i32 %c6 to i64
+  %b = lshr i64 %m, %k
+  %t = trunc i64 %b to i1
+  %r = and i1 %in, %t
+  ret i1 %r`, true
     }
     if key == "std/fmt.str_value" {
         return `

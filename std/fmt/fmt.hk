@@ -24,6 +24,15 @@ interface Stringer {
 
 func str_value(v any) string
 func type_name(v any) string
+
+// verb_used reports whether a template of this program may have the verb r
+// (always, once one is not a literal): a constant when compiling, so what
+// formats the others is left out.
+func verb_used(r rune) bool
+
+func asks(r rune, verb rune) bool {
+    return r == verb && verb_used(verb)
+}
 func error_from(msg string, args []any, ws []i64) error
 
 // formatted returns v as text: its String method if it has one.
@@ -210,7 +219,7 @@ func formatArg(v any, r rune, sp spec) string {
             if isInt {
                 return fmtInteger(neg, mag, r, sp)
             }
-            if r == 'q' {
+            if asks(r, 'q') {
                 if v is []string(xs) {
                     return eachText(xs, 'q', sp)
                 }
@@ -221,12 +230,12 @@ func formatArg(v any, r rune, sp spec) string {
                     return eachTexts(xss, 'q', sp)
                 }
             }
-            if r == 'x' || r == 'X' || r == 'q' {
+            if asks(r, 'x') || asks(r, 'X') || asks(r, 'q') {
                 if v is string(s) {
                     return fmtText(s, r, sp)
                 }
                 if v is []u8(b) {
-                    if r == 'q' {
+                    if asks(r, 'q') {
                         return fmtText(bytesText(b), r, sp)
                     }
                     // the bytes themselves (as text they would have to be
@@ -237,7 +246,7 @@ func formatArg(v any, r rune, sp spec) string {
                     return hexText(b, r, sp)
                 }
             }
-            if r == 'x' || r == 'X' || r == 'b' {
+            if asks(r, 'x') || asks(r, 'X') || asks(r, 'b') {
                 let f, isFloat = floatOf(v)
                 if isFloat {
                     return fmtFloat(f, v is f32, r, sp)
@@ -269,7 +278,7 @@ func formatArg(v any, r rune, sp spec) string {
         }
         'e', 'E', 'f', 'F', 'g', 'G' {
             let f, isFloat = floatOf(v)
-            if isFloat {
+            if isFloat && (asks(r, 'e') || asks(r, 'E') || asks(r, 'f') || asks(r, 'F') || asks(r, 'g') || asks(r, 'G')) {
                 return fmtFloat(f, v is f32, r, sp)
             }
         }
@@ -363,13 +372,13 @@ func floatOf(v any) (f64, bool) {
 
 // fmtInteger is Go's fmtInteger, with %c, %q and %U.
 func fmtInteger(neg bool, mag u64, r rune, sp spec) string {
-    if r == 'c' {
+    if asks(r, 'c') {
         return pad(str(rune(mag)), sp, false)
     }
-    if r == 'q' {
+    if asks(r, 'q') {
         return pad(strconv.QuoteRune(rune(mag)), sp, false)
     }
-    if r == 'U' {
+    if asks(r, 'U') {
         let mut h = strings.ToUpper(strconv.FormatUint(mag, 16))
         let mut prec = 4
         if sp.prec > 4 {
@@ -393,7 +402,7 @@ func fmtInteger(neg bool, mag u64, r rune, sp spec) string {
         base = 16
     }
     let mut ds = strconv.FormatUint(mag, base)
-    if r == 'X' {
+    if asks(r, 'X') {
         ds = strings.ToUpper(ds)
     }
     if sp.prec == 0 && mag == 0 {
@@ -519,10 +528,10 @@ func fmtText(s string, r rune, sp spec) string {
         }
         t = clone(t[0:cut])
     }
-    if r == 'q' {
+    if asks(r, 'q') {
         return pad(strconv.Quote(t), sp, false)
     }
-    if r == 'x' || r == 'X' {
+    if asks(r, 'x') || asks(r, 'X') {
         return hexText([]u8(t), r, sp)
     }
     return pad(t, sp, false)
@@ -545,7 +554,7 @@ func hexText(t []u8, r rune, sp spec) string {
         }
         let hi = i64(t[i] >> 4)
         let lo = i64(t[i] & 15)
-        if r == 'X' {
+        if asks(r, 'X') {
             h += strings.ToUpper(hexd[hi:hi + 1]) + strings.ToUpper(hexd[lo:lo + 1])
         } else {
             h += hexd[hi:hi + 1] + hexd[lo:lo + 1]

@@ -1,0 +1,21 @@
+// Only literal templates: the compiler leaves out what formats the verbs no
+// template has, and each one here must still print as Go's.
+module main
+
+import "errors"
+import "fmt"
+import "io"
+import "os"
+
+func main() {
+    fmt.Printf("%d %b %o %x %X %c %q %U %#U %+d %05d %#x %x\n", 42, 5, 64, 255, 255, 'h', 'h', 'h', 'h', 7, 42, 255, -255)
+    fmt.Printf("%s|%q|%x|%X|% x|%.2s|%6s|%-6s|\n", "honk", "ho\"nk", "honk", "honk", "honk", "honk", "honk", "honk")
+    fmt.Printf("%e %E %f %F %g %G %.1f %8.3f %+.2f\n", 1234.5, 1234.5, 1234.5, 1234.5, 1e21, 1e-7, 0.25, 3.14159, 2.0)
+    fmt.Printf("%b %x %X\n", 1.0, 1.5, 1.5)
+    fmt.Printf("%t %v %T %T %%\n", true, []i64{1, 2}, "s", 1.5)
+    let s = fmt.Sprintf("%q %s %x", []string{"a", "b"}, []string{"c", "d"}, []u8("hi"))
+    let err = fmt.Errorf("reading %q: %w", "f", io.EOF)
+    fmt.Println(s, err, errors.Is(err, io.EOF))
+    let mut out = os.Stdout()
+    let _, _ = fmt.Fprintf(mut out, "%*d|%-*d|%.*f\n", 5, 42, 5, 42, 2, 1.0)
+}

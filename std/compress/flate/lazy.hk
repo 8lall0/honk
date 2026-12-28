@@ -156,6 +156,27 @@ func (z mut Writer) lazy(sync bool) {
     }
 }
 
+// nextSame walks the chain from i to a position whose four bytes in at are
+// want: the position and the tries left, or no tries.
+func nextSame(at []u8, prev []i32, want u32, i0 i64, minIndex i64, hoff i64, tries0 i64) (i64, i64) {
+    let mut i = i0
+    let mut tries = tries0
+    for tries > 0 {
+        if le32(at, i) == want {
+            return i, tries
+        }
+        if i <= minIndex {
+            return i, 0
+        }
+        i = i64(prev[i & wmask]) - hoff
+        if i < minIndex {
+            return i, 0
+        }
+        tries--
+    }
+    return i, 0
+}
+
 // findMatch walks the chain from prevHead for the longest match at pos
 // (Go's findMatch): at level 9 a longer match must also gain more over
 // the literals it replaces than the best so far.
@@ -173,31 +194,33 @@ func (z Writer) findMatch(pos i64, prevHead i64, look i64) (i64, i64, bool) {
     let minIndex = max(pos - wsize, 0)
     let mut cGain = 4
     let mut i = prevHead
-    for tries > 0 {
-        if wEnd == le32(win, i + length - 3) {
-            let n = matchLen(win, i, pos, minLook)
-            let mut better = n > length
-            if better && levelChain[lv] >= 100 {
-                let mut raw = 0
-                for c in win[pos:pos + n] {
-                    raw += z.litCost[c]
-                }
-                let gain = raw - distExtra[distCode(pos - i)] - 3 - lengthExtra[lengthCodes[(n - 3) & 255]]
-                if gain <= cGain {
-                    better = false
-                } else {
-                    cGain = gain
-                }
+    for {
+        i, tries = nextSame(win[length - 3:length + 1 + pos], z.prev[0:wsize], wEnd, i, minIndex, z.hoff, tries)
+        if tries == 0 {
+            break
+        }
+        let n = matchLen(win, i, pos, minLook)
+        let mut better = n > length
+        if better && levelChain[lv] >= 100 {
+            let mut raw = 0
+            for c in win[pos:pos + n] {
+                raw += z.litCost[c]
             }
-            if better {
-                length = n
-                offset = pos - i
-                ok = true
-                if n >= nice {
-                    break
-                }
-                wEnd = le32(win, pos + n - 3)
+            let gain = raw - distExtra[distCode(pos - i)] - 3 - lengthExtra[lengthCodes[(n - 3) & 255]]
+            if gain <= cGain {
+                better = false
+            } else {
+                cGain = gain
             }
+        }
+        if better {
+            length = n
+            offset = pos - i
+            ok = true
+            if n >= nice {
+                break
+            }
+            wEnd = le32(win, pos + n - 3)
         }
         if i <= minIndex {
             break

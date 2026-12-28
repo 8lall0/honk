@@ -808,10 +808,15 @@ Unpacking deflate (2026-12-27; bench/flate): 13.5 -> 8.7 ms (Rust's flate2
 for the output made ahead and 8 bytes of input loaded at a time; anything
 else (a code over 9 bits, a block's end, an error, the last bytes) is left to
 `fill`, one symbol at a time, as before. examples/flate_random.
+8.7 -> 8.0 ms on 2026-12-28: a match follows literals without another load
+when 48 bits are left, and is copied 8 bytes at a time to its end and over.
+Tried without a gain: the tables as parameters, base and extra bits in one
+table, `Decompress` giving back the window itself.
 
 Packing at level 9: 326 -> 304 ms (flate2 289, its output 1.6% larger). A
 candidate is tried when four bytes match at the end of the best so far, not
-one; the output is the same.
+one; the output is the same. 312 -> 304 since: `nextSame` walks the chain over
+two fixed views, so most checks are done once a call.
 
 `strings.SplitSeq` on one character looks at 16 bytes at a time and takes each
 separator from the mask: a million short parts 9.5 -> 3.6 ms (Rust 6.6), parts

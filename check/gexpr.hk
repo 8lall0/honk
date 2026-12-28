@@ -857,8 +857,7 @@ func (g mut Gen) boundsCheck(bad string, idx string, n string, pos syntax.Pos) {
     }
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", bad, fail, ok))
     g.startBlock(fail)
-    let none = "zeroinitializer"
-    g.checkPanic(fail, idx, n, none, none, pos, 256)
+    g.checkPanic(fail, idx, n, "", "", pos, 256)
     g.startBlock(ok)
 }
 
@@ -1743,21 +1742,23 @@ func (g mut Gen) arithPanicIf(cond string, l string, op string, r string, lt str
     if signed {
         flags++
     }
-    g.checkPanic(bad, a, b, g.strConst(op), g.strConst(kind), pos, flags)
+    g.checkPanic(bad, a, b, op, kind, pos, flags)
     g.startBlock(ok)
 }
 
 // checkPanic ends the block label (a failed check) with its panic: a
-// static descriptor { op, kind, position, flags } (flags: bit 0 signed,
-// bits 1-2 the operation, 256 an index out of range, 512 a fixed message
-// in op: panicIf), then a branch to the
+// static descriptor of flags (bit 0 signed, bits 1-2 the operation, 256 an
+// index out of range, 512 a fixed message in op: panicIf), the lengths of op,
+// kind and position, and their texts one after the other (honk_chk_text: a
+// program has hundreds), then a branch to the
 // function's chk.panic block (emitExits), or with no temporaries to drop
 // in a goroutine program, the call here.
 func (g mut Gen) checkPanic(label string, a string, b string, op string, kind string, pos syntax.Pos, flags i64) {
-    let poss = g.strConst(g.c.posText(pos))
+    let at = g.c.posText(pos)
+    let text = op + kind + at
     let d = sp("@.chk.%d", str(len(g.globals)))
-    append(mut g.globals, sp("%s = private unnamed_addr constant { %%str, %%str, %%str, i64 } { %%str %s, %%str %s, %%str %s, i64 %d }\n", d, op, kind, poss,
-        str(flags)))
+    append(mut g.globals, sp("%s = private unnamed_addr constant <{ i16, i16, i16, i16, [%d x i8] }> <{ i16 %d, i16 %d, i16 %d, i16 %d, [%d x i8] c\"%s\" }>, align 2\n",
+        d, str(len(text)), str(flags), str(len(op)), str(len(kind)), str(len(at)), str(len(text)), llEscape(text)))
     if !g.usesGo || len(g.temps) == 0 {
         append(mut g.chkSites, panicSite{ label: label, a: a, b: b, desc: d })
         g.terminate("br label %chk.panic")
@@ -1832,7 +1833,7 @@ func (g mut Gen) panicIf(cond string, msg string, pos syntax.Pos) {
     g.startBlock(bad)
     // the message in the descriptor's first string (flags 512), shared
     // like the other checks (checkPanic)
-    g.checkPanic(bad, "0", "0", g.strConst(msg), "zeroinitializer", pos, 512)
+    g.checkPanic(bad, "0", "0", msg, "", pos, 512)
     g.startBlock(ok)
 }
 
@@ -2250,7 +2251,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         return g.cVarCall(p, call, ci)
     }
     if ci.Kind == CallFunc || ci.Kind == CallTypeMethod {
-        callee = g.fnNameById(ci.Func)
+        callee = g.templateCall(p, call, ci)
         let s, _ = g.c.info.Sigs.get(ci.Func)
         sig = s
     } else if ci.Kind == CallMethod {

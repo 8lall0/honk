@@ -425,14 +425,16 @@ func (f mut Reader) run(want i64) {
     let mut nb = f.nbits
     let mut w = len(f.win)
     let end = f.rd + want
-    // room for what is wanted, and for one match over it
-    let mut room = min(end - w, 32768) + 258
+    // room for what is wanted, and over it for 4 literals and one match,
+    // whose copy may write 8 bytes too many
+    let over = 4 + 258 + 8
+    let mut room = min(end - w, 32768) + over
     for room > 0 {
         let n = min(room, 258)
         append(mut f.win, zeroMatch[0:n]...)
         room -= n
     }
-    let stop = min(end, len(f.win) - 258)
+    let stop = min(end, len(f.win) - over)
     let mask = u64((1 << fastBits) - 1)
     for w < stop && pos + 8 <= len(f.in) {
         // at least 56 bits: a length, a distance and their extra bits are
@@ -451,11 +453,8 @@ func (f mut Reader) run(want i64) {
             lits++
             e = f.lit.fast[i64(b & mask)]
         }
-        if lits > 0 && w < stop {
+        if nb < 48 {
             continue // the bits may not do for a match
-        }
-        if lits > 0 {
-            break
         }
         let li = (e >> 4) - 257
         if li < 0 || li >= 29 {
@@ -481,17 +480,15 @@ func (f mut Reader) run(want i64) {
         b = mb >> u64(dx)
         nb -= used
         let start = w - d
-        let mut j = 0
         if d >= 8 {
-            for j + 8 <= length {
+            for let mut j = 0; j < length; j += 8 {
                 let v = binary.LittleEndian.Uint64(f.win[start + j:start + j + 8])
                 binary.LittleEndian.PutUint64(mut f.win[w + j:w + j + 8], v)
-                j += 8
             }
-        }
-        for j < length {
-            f.win[w + j] = f.win[start + j]
-            j++
+        } else {
+            for j in 0..length {
+                f.win[w + j] = f.win[start + j]
+            }
         }
         w += length
     }
