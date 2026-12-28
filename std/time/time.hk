@@ -397,6 +397,10 @@ func Unix(sec i64, nsec i64) Time {
 }
 
 // UnixMilli is the time msec milliseconds after the Unix epoch.
+func UnixMicro(usec i64) Time {
+    return Unix(floorDiv(usec, 1000000), (usec - floorDiv(usec, 1000000) * 1000000) * 1000)
+}
+
 func UnixMilli(msec i64) Time {
     return Unix(floorDiv(msec, 1000), (msec - floorDiv(msec, 1000) * 1000) * nsPerMs)
 }
@@ -758,6 +762,11 @@ func (t Time) Unix() i64 {
 
 func (t Time) UnixMilli() i64 {
     return t.sec * 1000 + t.nsec / nsPerMs
+}
+
+// UnixMicro is t in microseconds since 1970.
+func (t Time) UnixMicro() i64 {
+    return t.sec * 1000000 + t.nsec / 1000
 }
 
 func (t Time) UnixNano() i64 {

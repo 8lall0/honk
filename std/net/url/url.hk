@@ -13,6 +13,7 @@
 module url
 
 import "net"
+import "path"
 import "sort"
 import "strconv"
 import "strings"
@@ -717,6 +718,50 @@ func (u URL) ResolveReference(ref URL) URL {
     return url
 }
 
+// Parse is raw, which may be relative, resolved against u: the page a link
+// on the page u leads to.
+func (u URL) Parse(raw string) (URL, error) {
+    let ref, ?err = Parse(raw)
+    return u.ResolveReference(ref), error.No
+}
+
+// JoinPath is u with elems added to its path, . and .. taken away; it never
+// goes above the root.
+func (u URL) JoinPath(elems ...string) URL {
+    let mut url = clone(u)
+    let mut p = u.EscapedPath()
+    let rooted = p == "" && u.Host != "" || strings.HasPrefix(p, "/")
+    let mut slash = strings.HasSuffix(p, "/")
+    for e in elems {
+        slash = strings.HasSuffix(e, "/")
+        if e != "" {
+            if !strings.HasSuffix(p, "/") {
+                append(mut p, "/")
+            }
+            append(mut p, e)
+        }
+    }
+    p = path.Clean("/" + p)
+    if slash && !strings.HasSuffix(p, "/") {
+        append(mut p, "/")
+    }
+    if !rooted {
+        p = clone(p[1:])
+    }
+    let _ = url.setPath(p)
+    return url
+}
+
+// Redacted is String with xxxxx in place of the password, for logs.
+func (u URL) Redacted() string {
+    if !u.User.passwordSet {
+        return u.String()
+    }
+    let mut url = clone(u)
+    url.User.password = "xxxxx"
+    return url.String()
+}
+
 // resolvePath is Go's: ref relative to base's directory, dot segments
 // removed.
 func resolvePath(base string, ref string) string {
@@ -777,6 +822,12 @@ func resolvePath(base string, ref string) string {
         return clone(dst[1:len(dst)])
     }
     return dst
+}
+
+// JoinPath is the URL base with elems added to its path.
+func JoinPath(base string, elems ...string) (string, error) {
+    let u, ?err = Parse(base)
+    return u.JoinPath(elems...).String(), error.No
 }
 
 // ---------- query values ----------

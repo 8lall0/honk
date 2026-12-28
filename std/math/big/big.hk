@@ -17,6 +17,8 @@
 // as Go does.
 module big
 
+import "math/bits"
+
 let mask = u64(4294967295)
 
 // Int is an integer of any size: a sign and the magnitude in 32-bit
@@ -118,6 +120,17 @@ func subAbs(a []u32, b []u32) []u32 {
     return r
 }
 
+// wordOf is the largest power of base in 32 bits, and which one it is
+func wordOf(base i64) (u64, i64) {
+    let mut v = base
+    let mut n = 1
+    for v * base <= 4294967295 {
+        v *= base
+        n++
+    }
+    return u64(v), n
+}
+
 func mulAbs(a []u32, b []u32) []u32 {
     if len(a) == 0 || len(b) == 0 {
         let mut none []u32
@@ -160,17 +173,11 @@ func bitLenAbs(a []u32) i64 {
     if len(a) == 0 {
         return 0
     }
-    let mut top = a[len(a) - 1]
-    let mut n = 0
-    for top != 0 {
-        top >>= 1
-        n++
-    }
-    return (len(a) - 1) * 32 + n
+    return 32 * len(a) - bits.LeadingZeros32(a[len(a) - 1])
 }
 
 func bitAt(a []u32, i i64) bool {
-    return (a[i / 32] >> u32(i % 32)) & 1 == 1
+    return i / 32 < len(a) && (a[i / 32] >> u32(i % 32)) & 1 == 1
 }
 
 func lshAbs(a []u32, n i64) []u32 {
@@ -179,13 +186,13 @@ func lshAbs(a []u32, n i64) []u32 {
         return r
     }
     let limbs = n / 32
-    let bits = u64(n % 32)
+    let by = u64(n % 32)
     for _ in 0..limbs {
         append(mut r, u32(0))
     }
     let mut carry = u64(0)
     for i in 0..len(a) {
-        let v = (u64(a[i]) << bits) | carry
+        let v = (u64(a[i]) << by) | carry
         append(mut r, u32(v & mask))
         carry = v >> 32
     }
@@ -196,16 +203,18 @@ func lshAbs(a []u32, n i64) []u32 {
 func rshAbs(a []u32, n i64) []u32 {
     let mut r []u32
     let limbs = n / 32
-    let bits = u64(n % 32)
+    let by = u64(n % 32)
     for i in limbs..len(a) {
-        let lo = u64(a[i]) >> bits
-        let hi = (limb(a, i + 1) << (32 - bits)) & mask
+        let lo = u64(a[i]) >> by
+        let hi = (limb(a, i + 1) << (32 - by)) & mask
         append(mut r, u32(lo | hi))
     }
     return r
 }
 
-// divAbs divides magnitudes: one limb by short division, more bit by bit.
+// divAbs divides magnitudes, b not 0: quotient and rest, by Knuth's
+// algorithm D: a word of the quotient at a time, guessed from the top words
+// and at most two too large.
 func divAbs(a []u32, b []u32) ([]u32, []u32) {
     if cmpAbs(a, b) < 0 {
         let mut none []u32
@@ -217,26 +226,51 @@ func divAbs(a []u32, b []u32) ([]u32, []u32) {
         append(mut rem, r)
         return q, rem
     }
-    let mut q []u32
-    for _ in 0..len(a) {
-        append(mut q, u32(0))
-    }
-    let mut r []u32
-    for let mut i = bitLenAbs(a) - 1; i >= 0; i-- {
-        r = trim(lshAbs(r, 1))
-        if bitAt(a, i) {
-            if len(r) == 0 {
-                append(mut r, u32(1))
-            } else {
-                r[0] |= 1
+    // both shifted so that b's top bit is set
+    let n = len(b)
+    let shift = 32 * n - bitLenAbs(b)
+    let v = trim(lshAbs(b, shift))
+    let mut u = lshAbs(a, shift) // one word more than a
+    let m = len(u) - n
+    let mut q = make([]u32, m)
+    let top = u64(v[n - 1])
+    let second = u64(v[n - 2])
+    for let mut j = m - 1; j >= 0; j-- {
+        let head = u64(u[j + n]) << 32 | u64(u[j + n - 1])
+        let mut guess = head / top
+        let mut rest = head % top
+        for guess > mask || guess * second > (rest << 32 | u64(u[j + n - 2])) {
+            guess--
+            rest += top
+            if rest > mask {
+                break
             }
         }
-        if cmpAbs(r, b) >= 0 {
-            r = trim(subAbs(r, b))
-            q[i / 32] = q[i / 32] | (u32(1) << u32(i % 32))
+        let mut carry = u64(0)
+        let mut borrow = u64(0)
+        for i in 0..n {
+            let p = guess * u64(v[i]) + carry
+            carry = p >> 32
+            let d = wrapSub(wrapSub(u64(u[i + j]), p & mask), borrow)
+            u[i + j] = u32(d & mask)
+            borrow = d >> 63
         }
+        let d = wrapSub(wrapSub(u64(u[j + n]), carry), borrow)
+        u[j + n] = u32(d & mask)
+        if d >> 63 == 1 { // one too many: b is added back
+            guess--
+            let mut c = u64(0)
+            for i in 0..n {
+                let w = u64(u[i + j]) + u64(v[i]) + c
+                u[i + j] = u32(w & mask)
+                c = w >> 32
+            }
+            u[j + n] = wrapAdd(u[j + n], u32(c))
+        }
+        q[j] = u32(guess)
     }
-    return q, r
+    truncate(mut u, n)
+    return q, trim(rshAbs(u, shift))
 }
 
 func trim(a own []u32) []u32 {
@@ -425,7 +459,7 @@ func (z mut Int) LshAssign(n i64) {
         return
     }
     let limbs = n / 32
-    let bits = u64(n % 32)
+    let by = u64(n % 32)
     let old = len(z.abs)
     for _ in 0..limbs + 1 {
         append(mut z.abs, 0)
@@ -433,7 +467,7 @@ func (z mut Int) LshAssign(n i64) {
     // from the top down, so each limb is read before it is overwritten
     let mut carry = u64(0)
     for let mut i = old - 1; i >= 0; i-- {
-        let v = u64(z.abs[i]) << bits
+        let v = u64(z.abs[i]) << by
         z.abs[i + limbs + 1] = u32((v >> 32) | carry)
         carry = v & mask
     }
@@ -451,14 +485,14 @@ func (z mut Int) RshAssign(n i64) {
         return
     }
     let limbs = n / 32
-    let bits = u64(n % 32)
+    let by = u64(n % 32)
     if limbs >= len(z.abs) {
         truncate(mut z.abs, 0)
         return
     }
     for i in limbs..len(z.abs) {
-        let lo = u64(z.abs[i]) >> bits
-        let hi = (limb(z.abs, i + 1) << (32 - bits)) & mask
+        let lo = u64(z.abs[i]) >> by
+        let hi = (limb(z.abs, i + 1) << (32 - by)) & mask
         z.abs[i - limbs] = u32(lo | hi)
     }
     truncate(mut z.abs, len(z.abs) - limbs)
@@ -731,10 +765,25 @@ func (x Int) Text(base i64) string {
     let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
     let mut rev []u8
     let mut m = clone(x.abs)
+    let chunk, size = wordOf(base)
     for len(m) > 0 {
-        let q, r = divSmall(m, u32(base))
-        append(mut rev, digits[i64(r)])
-        m = trim(q)
+        // m / chunk in place; what is left is size digits
+        let mut left = u64(0)
+        for let mut i = len(m) - 1; i >= 0; i-- {
+            let cur = left << 32 | u64(m[i])
+            m[i] = u32(cur / chunk)
+            left = cur % chunk
+        }
+        for len(m) > 0 && m[len(m) - 1] == 0 {
+            truncate(mut m, len(m) - 1)
+        }
+        for _ in 0..size {
+            if len(m) == 0 && left == 0 {
+                break // no zeros before the first digit
+            }
+            append(mut rev, digits[i64(left % u64(base))])
+            left /= u64(base)
+        }
     }
     let mut out []u8
     if x.neg {
@@ -791,6 +840,11 @@ func Parse(s string, base0 i64) (Int, bool) {
     }
     let mut abs []u32
     let mut any = false
+    // digits gather in word until there are size of them
+    let chunk, size = wordOf(base)
+    let mut word = u64(0)
+    let mut have = 0
+    let mut scale = u64(1)
     for i < len(s) {
         let c = s[i]
         i++
@@ -806,9 +860,18 @@ func Parse(s string, base0 i64) (Int, bool) {
         if d >= base {
             return Int{}, false
         }
-        mulAddSmall(mut abs, u64(base), u64(d))
+        word = word * u64(base) + u64(d)
+        scale *= u64(base)
+        have++
+        if have == size {
+            mulAddSmall(mut abs, chunk, word)
+            word = 0
+            scale = 1
+            have = 0
+        }
         any = true
     }
+    mulAddSmall(mut abs, scale, word)
     if !any {
         return Int{}, false
     }

@@ -488,3 +488,14 @@ func ruleDay(s string, at mut i64, w mut []i64) bool {
     append(mut w, time)
     return ok
 }
+
+// ISOWeek is the year and the week (1 to 53) t is in, as ISO 8601 counts
+// them: weeks start on Monday, and week 1 is the one with January 4, so the
+// first and last days of a year can be in a week of the year beside.
+func (t Time) ISOWeek() (i64, i64) {
+    // the Thursday of t's week is in the week's year
+    let days = floorDiv(t.abs(), 86400)
+    let monday0 = days + 3 - floorDiv(days + 3, 7) * 7
+    let y, m, d = civil(days - monday0 + 3)
+    return y, (daysFrom(y, m, d) - daysFrom(y, 1, 1)) / 7 + 1
+}

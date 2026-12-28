@@ -1,0 +1,189 @@
+module big
+
+import "math"
+import "strconv"
+import "strings"
+
+// Rat is a fraction of two Ints, in lowest terms: exact, whatever is added,
+// taken away, multiplied or divided. The zero Rat is 0.
+struct Rat {
+    num Int
+    den Int // above 0; the zero Rat's 0 counts as 1
+}
+
+// NewRat is a / b. It panics if b is 0.
+func NewRat(a i64, b i64) Rat {
+    return RatOf(NewInt(a), NewInt(b))
+}
+
+// RatOf is a / b. It panics if b is 0.
+func RatOf(a Int, b Int) Rat {
+    if b.Sign() == 0 {
+        divZero()
+    }
+    let g = a.GCD(b)
+    let mut num = a.Quo(g)
+    let mut den = b.Quo(g)
+    if den.neg {
+        num = num.Neg()
+        den = den.Neg()
+    }
+    return Rat{ num: num, den: den }
+}
+
+// RatFloat64 is exactly f; false for an infinity or NaN.
+func RatFloat64(f f64) (Rat, bool) {
+    if f != f || f - f != 0.0 {
+        return Rat{}, false
+    }
+    let frac, exp = math.Frexp(f)
+    let m = NewInt(i64(frac * 9007199254740992.0)) // 2^53
+    if exp >= 53 {
+        return RatOf(m.Lsh(exp - 53), NewInt(1)), true
+    }
+    return RatOf(m, NewInt(1).Lsh(53 - exp)), true
+}
+
+// ParseRat reads "3/4", "-1.25" or "2.5e-3"; false if s is none of them.
+func ParseRat(s string) (Rat, bool) {
+    let slash = strings.IndexByte(s, '/')
+    if slash >= 0 {
+        let a, ok = Parse(clone(s[:slash]), 10)
+        let b, ok2 = Parse(clone(s[slash + 1:]), 10)
+        let c = s[min(slash + 1, len(s) - 1)]
+        if !ok || !ok2 || b.Sign() == 0 || c == '-' || c == '+' {
+            return Rat{}, false
+        }
+        return RatOf(a, b), true
+    }
+    let mut mant = clone(s)
+    let mut exp = 0
+    let e = strings.IndexAny(s, "eE")
+    if e >= 0 {
+        let n, err = strconv.Atoi(clone(s[e + 1:]))
+        if err != error.No || n > 1000000 || n < -1000000 {
+            return Rat{}, false
+        }
+        exp = n
+        mant = clone(s[:e])
+    }
+    let dot = strings.IndexByte(mant, '.')
+    if dot >= 0 {
+        exp -= len(mant) - dot - 1
+        mant = clone(mant[:dot]) + clone(mant[dot + 1:])
+    }
+    if strings.IndexByte(mant, '_') >= 0 {
+        return Rat{}, false
+    }
+    let n, ok = Parse(mant, 10)
+    if !ok {
+        return Rat{}, false
+    }
+    let ten = NewInt(10).Exp(NewInt(max(exp, -exp)), Int{})
+    if exp < 0 {
+        return RatOf(n, ten), true
+    }
+    return RatOf(n.Mul(ten), NewInt(1)), true
+}
+
+// Num is the number above the line: x's sign is its.
+func (x Rat) Num() Int {
+    return clone(x.num)
+}
+
+// Denom is the number below the line, always above 0.
+func (x Rat) Denom() Int {
+    if x.den.Sign() == 0 {
+        return NewInt(1)
+    }
+    return clone(x.den)
+}
+
+func (x Rat) Sign() i64 {
+    return x.num.Sign()
+}
+
+// IsInt reports whether x is a whole number.
+func (x Rat) IsInt() bool {
+    return x.Denom().Cmp(NewInt(1)) == 0
+}
+
+func (x Rat) Cmp(y Rat) i64 {
+    return x.num.Mul(y.Denom()).Cmp(y.num.Mul(x.Denom()))
+}
+
+func (x Rat) Neg() Rat {
+    return Rat{ num: x.num.Neg(), den: x.Denom() }
+}
+
+func (x Rat) Abs() Rat {
+    return Rat{ num: x.num.Abs(), den: x.Denom() }
+}
+
+// Inv is 1 / x. It panics if x is 0.
+func (x Rat) Inv() Rat {
+    return RatOf(x.Denom(), x.num)
+}
+
+func (x Rat) Add(y Rat) Rat {
+    return RatOf(x.num.Mul(y.Denom()).Add(y.num.Mul(x.Denom())), x.Denom().Mul(y.Denom()))
+}
+
+func (x Rat) Sub(y Rat) Rat {
+    return x.Add(y.Neg())
+}
+
+func (x Rat) Mul(y Rat) Rat {
+    return RatOf(x.num.Mul(y.num), x.Denom().Mul(y.Denom()))
+}
+
+// Quo is x / y. It panics if y is 0.
+func (x Rat) Quo(y Rat) Rat {
+    return RatOf(x.num.Mul(y.Denom()), x.Denom().Mul(y.num))
+}
+
+// Float64 is the f64 nearest to x, and whether it is exactly x.
+func (x Rat) Float64() (f64, bool) {
+    let mut f = nearest(x.num.abs, x.Denom().abs)
+    if x.num.neg {
+        f = -f
+    }
+    let back, ok = RatFloat64(f)
+    return f, ok && back.Cmp(x) == 0
+}
+
+// String is x as "a/b", also when b is 1 (see RatString).
+func (x Rat) String() string {
+    return x.num.String() + "/" + x.Denom().String()
+}
+
+// RatString is x as "a/b", or "a" for a whole number.
+func (x Rat) RatString() string {
+    if x.IsInt() {
+        return x.num.String()
+    }
+    return x.String()
+}
+
+// FloatString is x with prec digits after the point, the last one rounded,
+// a half away from zero.
+func (x Rat) FloatString(prec i64) string {
+    let ten = NewInt(10).Exp(NewInt(prec), Int{})
+    let den = x.Denom()
+    // (|a| 10^prec + b/2) / b, twice both
+    let n = x.num.Abs().Mul(ten).Lsh(1).Add(den).Quo(den.Lsh(1))
+    let mut digits = n.String()
+    for len(digits) <= prec {
+        digits = "0" + digits
+    }
+    let mut out = ""
+    if x.num.neg {
+        out = "-"
+    }
+    append(mut out, clone(digits[:len(digits) - prec]))
+    if prec > 0 {
+        append(mut out, ".")
+        append(mut out, clone(digits[len(digits) - prec:]))
+    }
+    return out
+}

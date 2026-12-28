@@ -1,0 +1,567 @@
+module big
+
+import "math"
+import "math/bits"
+import "math/rand"
+
+// ---------- powers, roots, divisors ----------
+
+// Exp is x to the y; with m not 0, the rest of that divided by m, from 0 to
+// |m| - 1, without ever holding the whole power. y below 0 needs an m: it
+// takes x's inverse (ModInverse), and 0 is the result if there is none.
+// The time it takes tells about its numbers: secrets go to crypto/rsa.
+func (x Int) Exp(y Int, m Int) Int {
+    if m.Sign() == 0 {
+        if y.Sign() <= 0 {
+            return NewInt(1)
+        }
+        let mut z = NewInt(1)
+        for let mut i = y.BitLen() - 1; i >= 0; i-- {
+            z = z.Mul(z)
+            if y.Bit(i) == 1 {
+                z.MulAssign(x)
+            }
+        }
+        return z
+    }
+    let n = m.Abs()
+    let mut base = x.Mod(n)
+    if y.Sign() < 0 {
+        let inverse, ok = x.ModInverse(n)
+        if !ok {
+            return NewInt(0)
+        }
+        base = inverse
+    }
+    if n.BitLen() == 1 {
+        return NewInt(0)
+    }
+    if n.Bit(0) == 1 && len(n.abs) > 1 {
+        return mk(false, montExp(base.abs, y.abs, n))
+    }
+    let mut z = NewInt(1)
+    for let mut i = y.BitLen() - 1; i >= 0; i-- {
+        z = z.Mul(z).Rem(n)
+        if y.Bit(i) == 1 {
+            z = z.Mul(base).Rem(n)
+        }
+    }
+    return z
+}
+
+// montExp is base to the e modulo the odd n, by Montgomery's products and
+// four bits of e at a time
+func montExp(base []u32, e []u32, n Int) []u32 {
+    let k = len(n.abs)
+    // -1/n modulo 2^32
+    let mut inv = u32(1)
+    for _ in 0..5 {
+        inv = wrapMul(inv, wrapSub(2, wrapMul(n.abs[0], inv)))
+    }
+    inv = wrapSub(0, inv)
+    let widen = func(a own []u32) []u32 {
+        let mut w = a
+        for len(w) < k {
+            append(mut w, 0)
+        }
+        return w
+    }
+    let one = widen(NewInt(1).Lsh(32 * k).Rem(n).abs)
+    let b = widen(mk(false, clone(base)).Lsh(32 * k).Rem(n).abs)
+    let mut powers = [][]u32{clone(one), clone(b)}
+    let mut room = make([]u32, k + 2)
+    for i in 2..16 {
+        append(mut powers, montMul(powers[i - 1], b, n.abs, inv, mut room))
+    }
+    let mut z = one
+    for let mut i = (bitLenAbs(e) + 3) / 4 - 1; i >= 0; i-- {
+        for _ in 0..4 {
+            z = montMul(z, z, n.abs, inv, mut room)
+        }
+        let d = i64(e[i / 8] >> (4 * (i % 8)) & 15)
+        if d > 0 {
+            z = montMul(z, powers[d], n.abs, inv, mut room)
+        }
+    }
+    let mut unit = make([]u32, k)
+    unit[0] = 1
+    return montMul(z, unit, n.abs, inv, mut room)
+}
+
+// montMul is a * b / 2^(32k) modulo n, all of n's k words; t is room for
+// k + 2
+func montMul(a []u32, b []u32, n []u32, inv u32, t mut []u32) []u32 {
+    let k = len(n)
+    for i in 0..k + 2 {
+        t[i] = 0
+    }
+    for i in 0..k {
+        let ai = u64(a[i])
+        let mut c = u64(0)
+        for j in 0..k {
+            let v = u64(t[j]) + ai * u64(b[j]) + c
+            t[j] = u32(v & mask)
+            c = v >> 32
+        }
+        let v = u64(t[k]) + c
+        t[k] = u32(v & mask)
+        t[k + 1] = u32(v >> 32)
+        let m = u64(wrapMul(t[0], inv))
+        c = (u64(t[0]) + m * u64(n[0])) >> 32
+        for j in 1..k {
+            let w = u64(t[j]) + m * u64(n[j]) + c
+            t[j - 1] = u32(w & mask)
+            c = w >> 32
+        }
+        let w = u64(t[k]) + c
+        t[k - 1] = u32(w & mask)
+        t[k] = t[k + 1] + u32(w >> 32)
+    }
+    // below 2n: once less n, if that can be
+    let mut out = make([]u32, k)
+    let mut borrow = u64(0)
+    for j in 0..k {
+        let d = wrapSub(wrapSub(u64(t[j]), u64(n[j])), borrow)
+        out[j] = u32(d & mask)
+        borrow = d >> 63
+    }
+    if u64(t[k]) < borrow {
+        for j in 0..k {
+            out[j] = t[j]
+        }
+    }
+    return out
+}
+
+// Sqrt is the largest integer whose square is not above x. It panics if x
+// is negative.
+func (x Int) Sqrt() Int {
+    if x.neg {
+        panic("big.Sqrt: a negative number has no square root")
+    }
+    if x.Sign() == 0 {
+        return NewInt(0)
+    }
+    // Newton's steps down from a power of two above the root
+    let mut z = NewInt(1).Lsh((x.BitLen() + 1) / 2)
+    for {
+        let next = z.Add(x.Quo(z)).Rsh(1)
+        if next.Cmp(z) >= 0 {
+            return z
+        }
+        z = next
+    }
+    return z
+}
+
+// GCD is the greatest number that divides both x and y, never negative.
+func (x Int) GCD(y Int) Int {
+    let mut a = x.Abs()
+    let mut b = y.Abs()
+    for b.Sign() != 0 {
+        let r = a.Rem(b)
+        a = b
+        b = r
+    }
+    return a
+}
+
+// ExtendedGCD is g = GCD(x, y) with an s and a t for which
+// x*s + y*t == g.
+func (x Int) ExtendedGCD(y Int) (Int, Int, Int) {
+    let mut a = x.Abs()
+    let mut b = y.Abs()
+    let mut s = NewInt(1)
+    let mut s1 = NewInt(0)
+    let mut t = NewInt(0)
+    let mut t1 = NewInt(1)
+    for b.Sign() != 0 {
+        let q, r = a.QuoRem(b)
+        a = b
+        b = r
+        let s2 = s.Sub(q.Mul(s1))
+        s = s1
+        s1 = s2
+        let t2 = t.Sub(q.Mul(t1))
+        t = t1
+        t1 = t2
+    }
+    if x.neg {
+        s = s.Neg()
+    }
+    if y.neg {
+        t = t.Neg()
+    }
+    return a, s, t
+}
+
+// ModInverse is the number from 0 to |n| - 1 that x times it leaves 1 when
+// divided by n; false if there is none (x and n share a divisor).
+func (x Int) ModInverse(n Int) (Int, bool) {
+    let m = n.Abs()
+    if m.Sign() == 0 {
+        return NewInt(0), false
+    }
+    let g, s, _ = x.Mod(m).ExtendedGCD(m)
+    if g.Cmp(NewInt(1)) != 0 {
+        return NewInt(0), false
+    }
+    return s.Mod(m), true
+}
+
+// MulRange is the product of every integer from a to b: 1 if there is none.
+func MulRange(a i64, b i64) Int {
+    if a > b {
+        return NewInt(1)
+    }
+    if a <= 0 && b >= 0 {
+        return NewInt(0)
+    }
+    if a == b {
+        return NewInt(a)
+    }
+    let mid = a + (b - a) / 2
+    return MulRange(a, mid).Mul(MulRange(mid + 1, b))
+}
+
+// Binomial is in how many ways k things can be chosen of n.
+func Binomial(n i64, k0 i64) Int {
+    if k0 < 0 || k0 > n {
+        return NewInt(0)
+    }
+    let k = min(k0, n - k0)
+    return MulRange(n - k + 1, n).Quo(MulRange(1, k))
+}
+
+// ---------- bits and bytes ----------
+
+// Bit is bit i of x, 0 the lowest one; a negative x has ones without end.
+func (x Int) Bit(i i64) u32 {
+    if i < 0 {
+        panic("big.Bit: a negative place")
+    }
+    if x.neg {
+        if bitAt(x.Not().abs, i) {
+            return 0
+        }
+        return 1
+    }
+    if bitAt(x.abs, i) {
+        return 1
+    }
+    return 0
+}
+
+// SetBit is x with bit i made b, 0 or 1.
+func (x Int) SetBit(i i64, b u32) Int {
+    if b > 1 {
+        panic("big.SetBit: a bit is 0 or 1")
+    }
+    if x.Bit(i) == b {
+        return clone(x)
+    }
+    return x.Xor(NewInt(1).Lsh(i))
+}
+
+// TrailingZeroBits is how many zero bits |x| ends with; 0 for 0.
+func (x Int) TrailingZeroBits() i64 {
+    for i in 0..len(x.abs) {
+        if x.abs[i] != 0 {
+            return 32 * i + bits.TrailingZeros32(x.abs[i])
+        }
+    }
+    return 0
+}
+
+// FillBytes writes |x| over the whole of buf, the highest byte first and
+// zeros before it. It panics if x does not fit.
+func (x Int) FillBytes(buf mut []u8) {
+    if x.BitLen() > 8 * len(buf) {
+        panic("big.FillBytes: the buffer is too small")
+    }
+    for i in 0..len(buf) {
+        let at = len(buf) - 1 - i
+        buf[at] = 0
+        if i / 4 < len(x.abs) {
+            buf[at] = u8(x.abs[i / 4] >> (8 * (i % 4)) & 255)
+        }
+    }
+}
+
+// Float64 is the f64 nearest to x, infinite if x is too large.
+func (x Int) Float64() f64 {
+    let f = nearest(x.abs, []u32{1})
+    if x.neg {
+        return -f
+    }
+    return f
+}
+
+// nearest is a / b as the nearest f64, the even one of two as near
+func nearest(a []u32, b []u32) f64 {
+    if len(a) == 0 {
+        return 0.0
+    }
+    // q with 55 bits or more, or down to a quarter of the smallest f64
+    let unit = max(bitLenAbs(a) - bitLenAbs(b) - 55, -1076)
+    if unit > 1024 {
+        return math.Inf(1)
+    }
+    let mut num = clone(a)
+    let mut den = clone(b)
+    if unit < 0 {
+        num = trim(lshAbs(a, -unit))
+    } else {
+        den = trim(lshAbs(b, unit))
+    }
+    let q0, r0 = divAbs(num, den)
+    let q = low64(q0)
+    let drop = max(bits.Len64(q) - 53, -1074 - unit)
+    let mut m = q >> u64(drop)
+    let rest = q & (u64(1) << u64(drop) - 1)
+    let half = u64(1) << u64(drop - 1)
+    let more = len(trim(r0)) > 0
+    if rest > half || rest == half && (more || m & 1 == 1) {
+        m++
+    }
+    return math.Ldexp(f64(m), unit + drop)
+}
+
+// ---------- chance and primes ----------
+
+// Random is a number from 0 to n - 1, each as likely, made with r. It
+// panics if n is not above 0. Secrets want crypto/rand.Int.
+func Random(r mut rand.Rand, n Int) Int {
+    if n.Sign() <= 0 {
+        panic("big.Random: the limit must be above 0")
+    }
+    let last = n.Sub(NewInt(1))
+    let words = len(last.abs)
+    if words == 0 {
+        return NewInt(0)
+    }
+    let mut top = u32(0xffffffff)
+    let used = last.BitLen() - 32 * (words - 1)
+    if used < 32 {
+        top = u32(1) << u32(used) - 1
+    }
+    for {
+        let mut abs = make([]u32, words)
+        for i in 0..words {
+            abs[i] = r.Uint32()
+        }
+        abs[words - 1] &= top
+        let z = mk(false, abs)
+        if z.Cmp(n) < 0 {
+            return z
+        }
+    }
+    return NewInt(0)
+}
+
+// ProbablyPrime reports whether x is prime: always right for x below 2^64;
+// above, false is certain and true wrong for no number anybody has found
+// (Baillie-PSW), nor for one made to deceive, but with a chance below 1 in
+// 4^n (Miller-Rabin with n numbers of its own choice).
+func (x Int) ProbablyPrime(n i64) bool {
+    if n < 0 {
+        panic("big.ProbablyPrime: a negative count")
+    }
+    if x.neg || x.Sign() == 0 {
+        return false
+    }
+    if x.BitLen() <= 6 {
+        return u64(1) << x.Uint64() & 0x28208a20a08a28ac != 0
+    }
+    if x.Bit(0) == 0 {
+        return false
+    }
+    // the primes up to 53, their product in two halves
+    let r = x.Rem(NewUint64(16294579238595022365)).Uint64()
+    for p in []u64{3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53} {
+        if r % p == 0 {
+            return false
+        }
+    }
+    return x.millerRabin(n + 1) && x.lucas()
+}
+
+// millerRabin tries n numbers, the last one 2
+func (x Int) millerRabin(n i64) bool {
+    let one = NewInt(1)
+    let two = NewInt(2)
+    let last = x.Sub(one)
+    let k = last.TrailingZeroBits()
+    let q = last.Rsh(k)
+    let mut r = rand.New(low64(x.abs), u64(len(x.abs)))
+    let choices = x.Sub(NewInt(3))
+    for i in 0..n {
+        let mut base = clone(two)
+        if i < n - 1 {
+            base = Random(mut r, choices).Add(two)
+        }
+        let mut y = base.Exp(q, x)
+        if y.Cmp(one) == 0 || y.Cmp(last) == 0 {
+            continue
+        }
+        let mut good = false
+        for _ in 1..k {
+            y = y.Mul(y).Rem(x)
+            if y.Cmp(last) == 0 {
+                good = true
+                break
+            }
+            if y.Cmp(one) == 0 {
+                return false
+            }
+        }
+        if !good {
+            return false
+        }
+    }
+    return true
+}
+
+// lucas is the "almost extra strong" Lucas test (Baillie, 2^i Q = 1)
+func (n Int) lucas() bool {
+    // the smallest p with p*p - 4 no square modulo n
+    let mut p = 3
+    for {
+        let j = Jacobi(NewInt(p * p - 4), n)
+        if j == -1 {
+            break
+        }
+        if j == 0 {
+            return n.Cmp(NewInt(p + 2)) == 0
+        }
+        if p == 40 {
+            // n could be a square, for which there is no such p
+            let root = n.Sqrt()
+            if root.Mul(root).Cmp(n) == 0 {
+                return false
+            }
+        }
+        p++
+    }
+    // V at (n + 1) / 2^r, by doubling: V(2k) = V(k)^2 - 2 and
+    // V(2k+1) = V(k) V(k+1) - p
+    let s0 = n.Add(NewInt(1))
+    let r = s0.TrailingZeroBits()
+    let s = s0.Rsh(r)
+    let two = NewInt(2)
+    let minus = n.Sub(two)
+    let bigP = NewInt(p)
+    let mut v = clone(two)
+    let mut v1 = clone(bigP)
+    for let mut i = s.BitLen() - 1; i >= 0; i-- {
+        let cross = v.Mul(v1).Sub(bigP).Mod(n)
+        if s.Bit(i) == 1 {
+            v = cross
+            v1 = v1.Mul(v1).Sub(two).Mod(n)
+        } else {
+            v1 = cross
+            v = v.Mul(v).Sub(two).Mod(n)
+        }
+    }
+    if v.Cmp(two) == 0 || v.Cmp(minus) == 0 {
+        // and U(s) = 0: 2 V(s+1) = p V(s)
+        let left = v.Mul(bigP)
+        let right = v1.Lsh(1)
+        if left.Sub(right).Mod(n).Sign() == 0 {
+            return true
+        }
+    }
+    for _ in 0..r - 1 {
+        if v.Sign() == 0 {
+            return true
+        }
+        if v.Cmp(two) == 0 {
+            return false
+        }
+        v = v.Mul(v).Sub(two).Mod(n)
+    }
+    return false
+}
+
+// Jacobi is the Jacobi symbol of x over the odd y: 1, -1 or 0. For a prime
+// y it tells whether x is a square modulo y. It panics if y is even.
+func Jacobi(x Int, y Int) i64 {
+    if y.Bit(0) == 0 {
+        panic("big.Jacobi: the second number must be odd")
+    }
+    let mut a = clone(x)
+    let mut b = clone(y)
+    let mut j = 1
+    if b.neg {
+        if a.neg {
+            j = -1
+        }
+        b = b.Neg()
+    }
+    for {
+        if b.Cmp(NewInt(1)) == 0 {
+            return j
+        }
+        a = a.Mod(b)
+        if a.Sign() == 0 {
+            return 0
+        }
+        let s = a.TrailingZeroBits()
+        let low = b.abs[0] & 7
+        if s % 2 == 1 && (low == 3 || low == 5) {
+            j = -j
+        }
+        let c = a.Rsh(s)
+        if low & 3 == 3 && c.abs[0] & 3 == 3 {
+            j = -j
+        }
+        a = b
+        b = c
+    }
+    return 0
+}
+
+// ModSqrt is a number whose square leaves x when divided by the odd prime
+// p; false if there is none.
+func (x Int) ModSqrt(p Int) (Int, bool) {
+    let a = x.Mod(p)
+    let j = Jacobi(a, p)
+    if j <= 0 {
+        return NewInt(0), j == 0
+    }
+    let one = NewInt(1)
+    if p.abs[0] & 3 == 3 {
+        return a.Exp(p.Add(one).Rsh(2), p), true
+    }
+    // Tonelli and Shanks: p - 1 = s * 2^e
+    let last = p.Sub(one)
+    let e = last.TrailingZeroBits()
+    let s = last.Rsh(e)
+    let mut n = NewInt(2)
+    for Jacobi(n, p) != -1 {
+        n = n.Add(one)
+    }
+    let mut y = a.Exp(s.Add(one).Rsh(1), p)
+    let mut b = a.Exp(s, p)
+    let mut g = n.Exp(s, p)
+    let mut r = e
+    for {
+        let mut m = 0
+        let mut t = clone(b)
+        for t.Cmp(one) != 0 {
+            t = t.Mul(t).Rem(p)
+            m++
+        }
+        if m == 0 {
+            return y, true
+        }
+        for _ in 0..r - m - 1 {
+            g = g.Mul(g).Rem(p)
+        }
+        y = y.Mul(g).Rem(p)
+        g = g.Mul(g).Rem(p)
+        b = b.Mul(g).Rem(p)
+        r = m
+    }
+    return y, true
+}

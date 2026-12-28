@@ -1,0 +1,51 @@
+// Package class has the classes of Unicode by name: its scripts ("Greek",
+// "Han") and its categories ("Lu", capital letters; "Sc", currency signs).
+// Go's unicode.Is(unicode.Greek, r):
+//
+//     let greek, _ = class.Named("Greek", "Coptic")
+//     if greek.Has(r) { ... }
+//
+// It is a package of its own for its tables (40 KB); the everyday classes
+// are functions of unicode.
+module class
+
+// Class is a set of runes.
+struct Class {
+    sets [][]u32 // ranges in order: first and last rune of each
+}
+
+// Named is the runes in any of the classes named, and whether there is one
+// of each name. Names are as Unicode has them, with one capital: "Greek",
+// "Oldpersian", "L" or "Letter".
+func Named(names ...string) (Class, bool) {
+    let mut c = Class{}
+    for name in names {
+        let ranges, ok = Ranges(name)
+        if !ok {
+            return Class{}, false
+        }
+        append(mut c.sets, ranges)
+    }
+    return c, true
+}
+
+// Has reports whether r is in c.
+func (c Class) Has(r rune) bool {
+    let v = u32(r)
+    for i in 0..len(c.sets) {
+        let mut lo = 0
+        let mut hi = len(c.sets[i]) / 2
+        for lo < hi {
+            let mid = (lo + hi) / 2
+            if c.sets[i][2 * mid + 1] < v {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if 2 * lo < len(c.sets[i]) && c.sets[i][2 * lo] <= v {
+            return true
+        }
+    }
+    return false
+}

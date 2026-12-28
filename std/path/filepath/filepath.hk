@@ -5,9 +5,9 @@
 module filepath
 
 import "errors"
+import "internal/glob"
 import "os"
 import "strings"
-import "unicode/utf8"
 
 // ErrBadPattern is Match's error for a malformed pattern.
 let ErrBadPattern = error("syntax error in pattern")
@@ -507,175 +507,7 @@ func rel(basepath string, targpath string, w bool) (string, error) {
 // non-separators), ?, [range] ([^...] negated), and \ escaping (not on
 // Windows, where \ is the separator). The error is ErrBadPattern.
 func Match(pattern string, name string) (bool, error) {
-    return match(pattern, name, win())
-}
-
-func match(pattern0 string, name0 string, w bool) (bool, error) {
-    let mut pattern = clone(pattern0)
-    let mut name = clone(name0)
-    let sep = sepOf(w)
-    for len(pattern) > 0 {
-        let star, chunk, rest = scanChunk(pattern, w)
-        pattern = rest
-        if star && chunk == "" {
-            return strings.IndexByte(name, sep) < 0, error.No
-        }
-        let t, ok, ?err = matchChunk(chunk, name, w)
-        if ok && (len(t) == 0 || len(pattern) > 0) {
-            name = t
-            continue
-        }
-        let mut found = false
-        if star {
-            for let mut i = 0; i < len(name) && name[i] != sep; i++ {
-                let t2, ok2, ?err2 = matchChunk(chunk, name[i + 1:], w)
-                if ok2 {
-                    if len(pattern) == 0 && len(t2) > 0 {
-                        continue
-                    }
-                    name = t2
-                    found = true
-                    break
-                }
-            }
-        }
-        if found {
-            continue
-        }
-        for len(pattern) > 0 {
-            let _, c2, r2 = scanChunk(pattern, w)
-            pattern = r2
-            let _, _, ?err3 = matchChunk(c2, "", w)
-        }
-        return false, error.No
-    }
-    return len(name) == 0, error.No
-}
-
-func scanChunk(pattern0 string, w bool) (bool, string, string) {
-    let mut p = 0
-    let mut star = false
-    for p < len(pattern0) && pattern0[p] == '*' {
-        p++
-        star = true
-    }
-    let pattern = pattern0[p:]
-    let mut inrange = false
-    let mut i = 0
-    for i < len(pattern) {
-        let c = pattern[i]
-        if c == '\\' {
-            if !w && i + 1 < len(pattern) {
-                i++
-            }
-        } else if c == '[' {
-            inrange = true
-        } else if c == ']' {
-            inrange = false
-        } else if c == '*' && !inrange {
-            break
-        }
-        i++
-    }
-    return star, clone(pattern[0:i]), clone(pattern[i:])
-}
-
-func matchChunk(chunk0 string, s0 string, w bool) (string, bool, error) {
-    let mut chunk = clone(chunk0)
-    let mut s = clone(s0)
-    let mut failed = false
-    for len(chunk) > 0 {
-        if !failed && len(s) == 0 {
-            failed = true
-        }
-        let c = chunk[0]
-        if c == '[' {
-            let mut r = rune(0)
-            if !failed {
-                let r1, n = utf8.DecodeRuneInString(s)
-                r = r1
-                s = clone(s[n:])
-            }
-            chunk = clone(chunk[1:])
-            let mut negated = false
-            if len(chunk) > 0 && chunk[0] == '^' {
-                negated = true
-                chunk = clone(chunk[1:])
-            }
-            let mut matched = false
-            let mut nrange = 0
-            for {
-                if len(chunk) > 0 && chunk[0] == ']' && nrange > 0 {
-                    chunk = clone(chunk[1:])
-                    break
-                }
-                let lo, c1, ?err = getEsc(chunk, w)
-                chunk = c1
-                let mut hi = lo
-                if chunk[0] == '-' {
-                    let h, c2, ?err2 = getEsc(chunk[1:], w)
-                    hi = h
-                    chunk = c2
-                }
-                if lo <= r && r <= hi {
-                    matched = true
-                }
-                nrange++
-            }
-            if matched == negated {
-                failed = true
-            }
-        } else if c == '?' {
-            if !failed {
-                if s[0] == sepOf(w) {
-                    failed = true
-                }
-                let _, n = utf8.DecodeRuneInString(s)
-                s = clone(s[n:])
-            }
-            chunk = clone(chunk[1:])
-        } else {
-            if c == '\\' && !w {
-                chunk = clone(chunk[1:])
-                if len(chunk) == 0 {
-                    return "", false, ErrBadPattern
-                }
-            }
-            if !failed {
-                if chunk[0] != s[0] {
-                    failed = true
-                }
-                s = clone(s[1:])
-            }
-            chunk = clone(chunk[1:])
-        }
-    }
-    if failed {
-        return "", false, error.No
-    }
-    return s, true, error.No
-}
-
-func getEsc(chunk0 string, w bool) (rune, string, error) {
-    if len(chunk0) == 0 || chunk0[0] == '-' || chunk0[0] == ']' {
-        return rune(0), "", ErrBadPattern
-    }
-    let mut chunk = clone(chunk0)
-    if chunk[0] == '\\' && !w {
-        chunk = clone(chunk0[1:])
-        if len(chunk) == 0 {
-            return rune(0), "", ErrBadPattern
-        }
-    }
-    let r, n = utf8.DecodeRuneInString(chunk)
-    if r == '\u{FFFD}' && n == 1 {
-        return rune(0), "", ErrBadPattern
-    }
-    let rest = chunk[n:]
-    if len(rest) == 0 {
-        return rune(0), "", ErrBadPattern
-    }
-    return r, clone(rest), error.No
+    return glob.Match(pattern, name, win())
 }
 
 func hasMeta(p string, w bool) bool {
@@ -690,12 +522,12 @@ func hasMeta(p string, w bool) bool {
 // without meta characters names the file if it exists. Errors reading
 // directories are ignored; the error is ErrBadPattern.
 func Glob(pattern string) ([]string, error) {
-    return glob(pattern, win())
+    return globFiles(pattern, win())
 }
 
-func glob(pattern string, w bool) ([]string, error) {
+func globFiles(pattern string, w bool) ([]string, error) {
     let mut out []string
-    let _, ?err = match(pattern, "", w)
+    let _, ?err = glob.Match(pattern, "", w)
     if !hasMeta(pattern, w) {
         let _, lerr = os.Lstat(pattern)
         if lerr == error.No {
@@ -718,7 +550,7 @@ func glob(pattern string, w bool) ([]string, error) {
     if d == pattern {
         return out, ErrBadPattern
     }
-    let dirs, ?err2 = glob(d, w)
+    let dirs, ?err2 = globFiles(d, w)
     for di in dirs {
         globDir(di, file, mut out, w)
     }
@@ -763,7 +595,7 @@ func globDir(d string, pattern string, out mut []string, w bool) {
         return
     }
     for e in entries {
-        let ok, merr = match(pattern, e.Name(), w)
+        let ok, merr = glob.Match(pattern, e.Name(), w)
         if merr == error.No && ok {
             append(mut out, join([]string{d, e.Name()}, w))
         }
@@ -818,4 +650,112 @@ func walkDir(p string, d os.DirEntry, fn func(string, os.DirEntry, error) error)
         }
     }
     return error.No
+}
+
+// IsLocal reports whether p stays, by its words, in the directory it is
+// read from: not empty, not absolute, and with no .. that leads out. It
+// does not look at the files, where a symbolic link can still lead out.
+func IsLocal(p string) bool {
+    return isLocal(p, win())
+}
+
+func isLocal(p string, w bool) bool {
+    if p == "" || isAbs(p, w) || isSep(p[0], w) || volLen(p, w) > 0 {
+        return false
+    }
+    if w {
+        for part in strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+            if reserved(part) {
+                return false
+            }
+        }
+    }
+    let c = clean(p, w)
+    return c != ".." && !(len(c) > 2 && c[0] == '.' && c[1] == '.' && isSep(c[2], w))
+}
+
+// reserved reports whether Windows takes a file name for a device: NUL,
+// COM1 and the like, whatever follows a dot or a colon
+func reserved(name string) bool {
+    let mut end = 0
+    for end < len(name) && name[end] != '.' && name[end] != ':' {
+        end++
+    }
+    let base = strings.ToUpper(strings.TrimRight(name[:end], " "))
+    match base {
+        "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" {
+            return true
+        }
+    }
+    if !strings.HasPrefix(base, "COM") && !strings.HasPrefix(base, "LPT") {
+        return false
+    }
+    let n = clone(base[3:])
+    return len(n) == 1 && n[0] >= '1' && n[0] <= '9' || n == "¹" || n == "²" || n == "³"
+}
+
+// EvalSymlinks is p with every symbolic link in it followed, Cleaned: the
+// name of the file itself. Every part of p must exist.
+func EvalSymlinks(p string) (string, error) {
+    let w = win()
+    let mut rest = p // still to follow
+    let mut root = volLen(p, w)
+    if root < len(p) && isSep(p[root], w) {
+        root++
+    }
+    let mut done = clone(p[:root])
+    rest = clone(p[root:])
+    let mut links = 0
+    for rest != "" {
+        let mut n = 0
+        for n < len(rest) && !isSep(rest[n], w) {
+            n++
+        }
+        let part = clone(rest[:n])
+        let more = n < len(rest)
+        rest = clone(rest[min(n + 1, len(rest)):])
+        if part == "" || part == "." {
+            continue
+        }
+        if part == ".." {
+            let last = base(done, w)
+            if done == clone(done[:min(root, len(done))]) && root > 0 {
+                continue // above the root is the root
+            }
+            if done == "" || last == ".." {
+                done = join([]string{done, ".."}, w)
+            } else {
+                done = dir(done, w)
+                if done == "." {
+                    done = ""
+                }
+            }
+            continue
+        }
+        let next = join([]string{done, part}, w)
+        let info, ?err = os.Lstat(next)
+        if info.Mode() & os.ModeSymlink == 0 {
+            if more && !info.IsDir() {
+                return "", error("not a directory: " + next)
+            }
+            done = next
+            continue
+        }
+        links++
+        if links > 255 {
+            return "", error("EvalSymlinks: too many links: " + p)
+        }
+        let to, ?lerr = os.Readlink(next)
+        rest = join([]string{to, rest}, w)
+        let mut top = volLen(rest, w)
+        if top < len(rest) && isSep(rest[top], w) {
+            top++
+        }
+        if top > 0 {
+            root = top
+            done = clone(rest[:top])
+            rest = clone(rest[top:])
+        }
+    }
+    return clean(done, w), error.No
 }

@@ -1,5 +1,6 @@
 module filepath
 
+import "internal/glob"
 import "os"
 import "strings"
 import "testing"
@@ -25,7 +26,7 @@ func rl(t mut testing.T, w bool, b string, targ string, want string, fails bool)
 }
 
 func mt(t mut testing.T, w bool, p string, name string, want bool, fails bool) {
-    let got, err = match(p, name, w)
+    let got, err = glob.Match(p, name, w)
     if got != want || (err != error.No) != fails {
         t.Errorf("windows %v: Match(%q, %q) = %v, %v; Go %v, error %v", w, p, name, got, err, want, fails)
     }
@@ -332,4 +333,38 @@ func TestGlobWalkDir(t mut testing.T) {
     if abs != Join(wd, "y") {
         t.Fatalf("Abs: %q", abs)
     }
+}
+
+func TestEvalSymlinks(t mut testing.T) {
+    if win() {
+        return // making links needs a right there
+    }
+    let top, err = os.MkdirTemp("", "links")
+    let here, err2 = EvalSymlinks(top) // the temporary directory can be a link itself
+    if err != error.No || err2 != error.No {
+        t.Fatal(err, err2)
+    }
+    let _ = os.MkdirAll(Join(here, "a/b"))
+    let _ = os.WriteFile(Join(here, "a/b/f"), []u8("x"))
+    let _ = os.Symlink("a/b", Join(here, "rel"))
+    let _ = os.Symlink(Join(here, "a"), Join(here, "abs"))
+    let _ = os.Symlink("../../rel/f", Join(here, "a/b/up"))
+    let _ = os.Symlink("loop", Join(here, "loop"))
+    for c in [][2]string{[2]string{"rel/f", "a/b/f"}, [2]string{"abs/b/up", "a/b/f"}, [2]string{"rel/..", "a"}, [2]string{"./a//b/.", "a/b"}, [2]string{"abs/../abs/b", "a/b"}, [2]string{"rel/../../rel", "a/b"}} {
+        let got, bad = EvalSymlinks(here + "/" + c[0])
+        if bad != error.No || got != Join(here, c[1]) {
+            t.Errorf("EvalSymlinks(%s) = %s, %v", c[0], got, bad)
+        }
+    }
+    for c in []string{"loop", "none", "a/b/f/x", "a/b/f/.."} {
+        let got, bad = EvalSymlinks(here + "/" + c)
+        if bad == error.No && c != "a/b/f/.." {
+            t.Errorf("EvalSymlinks(%s) = %s", c, got)
+        }
+    }
+    let root, _ = EvalSymlinks("/../..")
+    if root != "/" {
+        t.Error("above the root:", root)
+    }
+    let _ = os.RemoveAll(here)
 }

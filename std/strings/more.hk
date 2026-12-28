@@ -2,6 +2,7 @@ module strings
 
 import "errors"
 import "io"
+import "unicode"
 import "unicode/utf8"
 
 // Map is s with each rune replaced by f's result for it. To drop runes
@@ -241,4 +242,10 @@ func (r Reader) ReadAt(buf mut []u8, off i64) (i64, error) {
         return n, io.EOF
     }
     return n, error.No
+}
+
+// ToTitle is s with every letter in title case: what ToUpper does, but for
+// the few letters that are two in one (ǆ becomes ǅ).
+func ToTitle(s string) string {
+    return Map(unicode.ToTitle, s)
 }

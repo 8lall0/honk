@@ -1,0 +1,217 @@
+// Smaller functions of many packages, compared with Go: expected.out is
+// what the same program in Go prints, up to the line "Honk's own".
+module main
+
+import "bytes"
+import "encoding/hex"
+import "flag"
+import "fmt"
+import "math"
+import "math/rand"
+import "net/url"
+import "os"
+import "path"
+import "path/filepath"
+import "strconv"
+import "strings"
+import "sync"
+import "thread"
+import "time"
+import "unicode"
+import "unicode/class"
+
+func errs(e error) string {
+    if e != error.No {
+        return "error"
+    }
+    return "ok"
+}
+
+func mix(h mut u64, v u64) {
+    h = wrapAdd(wrapMul(h, 31), v)
+}
+
+func classes() {
+    let mut h = u64(0)
+    let both, _ = class.Named("Greek", "Han")
+    for c in 0..0x110000 {
+        if c >= 0xd800 && c < 0xe000 {
+            continue
+        }
+        let r = rune(c)
+        for i, yes in [5]bool{unicode.IsMark(r), unicode.IsSymbol(r), unicode.IsTitle(r), unicode.IsGraphic(r), both.Has(r)} {
+            if yes {
+                mix(mut h, u64(c + i))
+            }
+        }
+    }
+    fmt.Printf("%x\n", h)
+}
+
+func quoting() {
+    for s in []string{"", "plain", "tab\t\"q\" é 日 \u{1F600} \u{1}", "a`b", "x\ny"} {
+        fmt.Println(strconv.QuoteToASCII(s), strconv.CanBackquote(s))
+    }
+    fmt.Println(strconv.QuoteRuneToASCII('é'), strconv.QuoteRuneToASCII('\''), strconv.QuoteRuneToASCII('a'))
+    for s in []string{`"a\"b" c`, "`x\\` y", `'q' w`, `"open`, `none`, `"bad \q"`, ``} {
+        let p, err = strconv.QuotedPrefix(s)
+        fmt.Printf("%q %s\n", p, errs(err))
+    }
+}
+
+func weeks() {
+    for s in []string{"2021-01-03T00:00:00Z", "2020-12-31T23:59:59Z", "2026-12-28T19:00:00Z", "2027-01-01T00:00:00Z", "1969-12-29T00:00:00Z", "2016-01-03T12:00:00Z"} {
+        let t, _ = time.Parse(time.RFC3339, s)
+        let y, w = t.ISOWeek()
+        fmt.Println(y, w, t.UnixMicro(), time.UnixMicro(t.UnixMicro() - 1).UTC().Format(time.RFC3339Nano))
+    }
+}
+
+func pieces() {
+    for c in [][3]string{[3]string{"a,b,a", "a", "xy"}, [3]string{"héé", "", "-"}, [3]string{"", "", "z"}, [3]string{"none", "q", "z"}, [3]string{"aaaa", "aa", ""}} {
+        for n in []i64{-1, 0, 1, 2} {
+            fmt.Printf("%q ", bytes.Replace([]u8(c[0]), []u8(c[1]), []u8(c[2]), n))
+        }
+        fmt.Println()
+    }
+    for c in [][2]string{[2]string{"a,b,,c", ","}, [2]string{"", ","}, [2]string{"né", ""}, [2]string{"abc", "z"}} {
+        let s = []u8(c[0])
+        let sep = []u8(c[1])
+        for p in bytes.SplitSeq(s, sep) {
+            fmt.Printf("%q ", p)
+        }
+        fmt.Println()
+    }
+    let text = []u8("one\n\ntwo\nlast")
+    for p in bytes.Lines(text) {
+        fmt.Printf("%q ", p)
+    }
+    let words = []u8("  a b\t\n c")
+    for p in bytes.FieldsSeq(words) {
+        fmt.Printf("%q ", p)
+    }
+    let digits = []u8("1a22b")
+    let isDigit = func(r rune) bool { return unicode.IsDigit(r) }
+    for p in bytes.FieldsFuncSeq(digits, isDigit) {
+        fmt.Printf("%q ", p)
+    }
+    fmt.Println(bytes.LastIndexAny([]u8("a.b/c"), "/."), bytes.LastIndexAny([]u8("abc"), "/."))
+    fmt.Printf("%q %q\n", bytes.ToValidUTF8([]u8{'a', 0xff, 0xfe, 'b', 0xe2, 0x82, 'c'}, []u8("?")), bytes.ToTitle([]u8("ǆe")))
+    fmt.Println(strings.ToTitle("ǆ abc"))
+    let mut raw = []u8("hello, world\n")
+    append(mut raw, 0)
+    append(mut raw, 0xff)
+    append(mut raw, []u8(" and more")...)
+    fmt.Print(hex.Dump(raw), hex.Dump([]u8{}), hex.Dump([]u8("0123456789abcdef")))
+}
+
+func addresses() {
+    for c in [][]string{[]string{"http://h/a/b", "../c", "d/"}, []string{"http://h", "x"}, []string{"http://h/a/", ""}, []string{"http://h/a%2Fb", "c d"}, []string{"http://h/a", "../../.."}, []string{"rel/p", "../q"}, []string{"http://h/a", "/b"}} {
+        let s, err = url.JoinPath(c[0], c[1:]...)
+        fmt.Println(s, errs(err))
+    }
+    let u, _ = url.Parse("https://me:secret@h/p/q?x=1")
+    fmt.Println(u.Redacted())
+    let v, _ = u.Parse("../z?y")
+    fmt.Println(v)
+    for s in []string{"a $HOME ${X}b", "$", "$$", "${", "${}", "${a", "$1x", "x$-y", "no", "é$é", "${*}", "a$ b"} {
+        fmt.Printf("%q ", os.Expand(s, func(n string) string { return "<" + n + ">" }))
+    }
+    fmt.Println()
+    for c in [][2]string{[2]string{"*.go", "a.go"}, [2]string{"*.go", "d/a.go"}, [2]string{"a[b-d]?", "ace"}, [2]string{"a[^b]", "ab"}, [2]string{"[", "a"}, [2]string{"\\*", "*"}} {
+        let ok, err = path.Match(c[0], c[1])
+        fmt.Printf("%v%s ", ok, errs(err))
+    }
+    fmt.Println()
+}
+
+func chance() {
+    let mut r = rand.New(1, 2)
+    let mut h = u64(0)
+    for _ in 0..200000 {
+        mix(mut h, math.Float64bits(r.NormFloat64()))
+        mix(mut h, math.Float64bits(r.ExpFloat64()))
+    }
+    let z = rand.NewZipf(1.5, 2.0, 1000)
+    for _ in 0..20000 {
+        mix(mut h, z.Next(mut r))
+    }
+    fmt.Printf("%x\n", h)
+}
+
+func flags() {
+    let mut out = os.Stdout()
+    let mut fs = flag.NewFlagSet("t")
+    fs.Uint("n", 3, "how many")
+    fs.Int("k", 0, "a `count`")
+    fs.Bool("v", false, "talk")
+    fs.PrintDefaults(mut out)
+    fmt.Println(errs(fs.Parse([]string{"-n", "0x10", "-v"})), fs.GetUint("n"))
+    fmt.Println(fs.Parse([]string{"-n", "-1"}))
+}
+
+func honkOnly() {
+    fmt.Println("Honk's own")
+    let mut fs = flag.NewFlagSet("t")
+    fs.Strings("I", "a `directory` to look in")
+    fs.Bool("v", false, "talk")
+    fmt.Println(fs.Parse([]string{"-I", "a", "-I=b", "rest"}), fs.GetStrings("I"), fs.Args())
+    fmt.Printf("%+v\n", fs.Flags())
+
+    // one value made once, however many ask at a time
+    let made = sync.NewMutex(0)
+    let once = sync.NewOnce(func() string {
+        made.Lock(func(n mut i64) { n++ })
+        time.Sleep(5 * time.Millisecond)
+        return "made"
+    })
+    let p = thread.NewPool(4)
+    let out = make(chan string, 8)
+    for _ in 0..8 {
+        p.Go(ask(once, out))
+    }
+    for _ in 0..8 {
+        let s, _ = recv(out)
+        if s != "made" {
+            fmt.Println("once gave", s)
+        }
+    }
+    made.Lock(func(n mut i64) { fmt.Println("made", n) })
+
+    let m = sync.NewMutex([]i64{1})
+    m.Lock(func(xs mut []i64) {
+        append(mut xs, 2)
+        fmt.Println(m.TryLock(func(_ys mut []i64) { fmt.Println("both have it") }))
+    })
+    fmt.Println(m.TryLock(func(xs mut []i64) { fmt.Println(xs) }))
+
+    let seen = sync.NewMap[string, i64]()
+    let a, had = seen.GetOrSet("a", 1)
+    let b, again = seen.GetOrSet("a", 2)
+    let c, gone = seen.Take("a")
+    let d, none = seen.Take("a")
+    fmt.Println(a, had, b, again, c, gone, d, none, seen.Len())
+    seen.Set("x", 1)
+    seen.Clear()
+    fmt.Println(seen.Len(), seen.Has("x"))
+
+    for s in []string{"a/b", "", "/a", "../a", "a/../..", "a/../b", ".."} {
+        fmt.Print(filepath.IsLocal(s), " ")
+    }
+    fmt.Println()
+}
+
+func ask(once sync.Once[string], out chan string) {
+    send(out, once.Get())
+}
+
+func main() {
+    classes()
+    quoting()
+    weeks()
+    pieces()
+    addresses()
+    chance()
+    flags()
+    honkOnly()
+}

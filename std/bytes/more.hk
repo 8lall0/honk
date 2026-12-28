@@ -2,6 +2,7 @@ module bytes
 
 import "errors"
 import "io"
+import "unicode"
 import "unicode/utf8"
 
 // LastIndexByte returns the index of the last c in s, or -1.
@@ -249,4 +250,157 @@ func (r Reader) ReadAt(buf mut []u8, off i64) (i64, error) {
         return n, io.EOF
     }
     return n, error.No
+}
+
+// Replace is s with the first n old replaced by with (all of them if n < 0).
+// An empty old is before each rune and at the end.
+func Replace(s []u8, old []u8, with []u8, n i64) []u8 {
+    let mut out []u8
+    let mut start = 0
+    let mut done = 0
+    for n < 0 || done < n {
+        let mut at = start
+        if len(old) == 0 {
+            if done > 0 {
+                if start == len(s) {
+                    break
+                }
+                let _, w = utf8.DecodeRune(s[start:])
+                at += w
+            }
+        } else {
+            let i = Index(s[start:], old)
+            if i < 0 {
+                break
+            }
+            at += i
+        }
+        append(mut out, s[start:at]...)
+        append(mut out, with...)
+        start = at + len(old)
+        done++
+    }
+    append(mut out, s[start:]...)
+    return out
+}
+
+// ReplaceAll is s with every old replaced by with.
+func ReplaceAll(s []u8, old []u8, with []u8) []u8 {
+    return Replace(s, old, with, -1)
+}
+
+// LastIndexAny is where the last rune of s that is in chars starts, or -1.
+func LastIndexAny(s []u8, chars string) i64 {
+    return LastIndexFunc(s, func(r rune) bool { return inSet(r, chars) })
+}
+
+// SplitSeq gives the parts of s between seps one by one, as Split cuts it.
+func SplitSeq(s []u8, sep []u8) &func(func([]u8) bool) from s, sep {
+    return func(yield func([]u8) bool) {
+        let mut start = 0
+        for len(sep) > 0 {
+            let i = Index(s[start:], sep)
+            if i < 0 {
+                let _ = yield(s[start:])
+                return
+            }
+            if !yield(s[start:start + i]) {
+                return
+            }
+            start += i + len(sep)
+        }
+        for start < len(s) {
+            let _, w = utf8.DecodeRune(s[start:])
+            if !yield(s[start:start + w]) {
+                return
+            }
+            start += w
+        }
+    }
+}
+
+// Lines gives the lines of s one by one, each with its newline.
+func Lines(s []u8) &func(func([]u8) bool) from s {
+    return func(yield func([]u8) bool) {
+        let mut start = 0
+        for start < len(s) {
+            let i = IndexByte(s[start:], '\n')
+            let mut end = len(s)
+            if i >= 0 {
+                end = start + i + 1
+            }
+            if !yield(s[start:end]) {
+                return
+            }
+            start = end
+        }
+    }
+}
+
+// FieldsSeq gives the words of s, what is between white space, one by one.
+func FieldsSeq(s []u8) &func(func([]u8) bool) from s {
+    return func(yield func([]u8) bool) {
+        fieldsEach(s, unicode.IsSpace, yield)
+    }
+}
+
+// FieldsFuncSeq gives what is between the runes f is true for, one by one.
+func FieldsFuncSeq(s []u8, f func(rune) bool) &func(func([]u8) bool) from s, f {
+    return func(yield func([]u8) bool) {
+        fieldsEach(s, f, yield)
+    }
+}
+
+func fieldsEach(s []u8, f func(rune) bool, yield func([]u8) bool) {
+    let mut start = -1
+    let mut i = 0
+    for i < len(s) {
+        let r, w = utf8.DecodeRune(s[i:])
+        if f(r) {
+            if start >= 0 && !yield(s[start:i]) {
+                return
+            }
+            start = -1
+        } else if start < 0 {
+            start = i
+        }
+        i += w
+    }
+    if start >= 0 {
+        let _ = yield(s[start:])
+    }
+}
+
+// ToTitle is s with every letter in title case.
+func ToTitle(s []u8) []u8 {
+    return Map(unicode.ToTitle, s)
+}
+
+// ToValidUTF8 is s with each run of bytes that are not UTF-8 replaced by
+// with.
+func ToValidUTF8(s []u8, with []u8) []u8 {
+    let mut out []u8
+    let mut i = 0
+    let mut bad = false
+    for i < len(s) {
+        let r, w = utf8.DecodeRune(s[i:])
+        let wrong = r == '\u{FFFD}' && w == 1
+        if !wrong {
+            append(mut out, s[i:i + w]...)
+        } else if !bad {
+            append(mut out, with...)
+        }
+        bad = wrong
+        i += w
+    }
+    return out
+}
+
+// Peek is (a copy of) the next n unread bytes, or all that are left with
+// io.EOF, without reading past them.
+func (b Buffer) Peek(n i64) ([]u8, error) {
+    if n > b.Len() {
+        return clone(b.data[b.pos:]), io.EOF
+    }
+    return clone(b.data[b.pos:b.pos + n]), error.No
 }

@@ -1,0 +1,177 @@
+// math/big beyond arithmetic, compared with Go: expected.out is what the
+// same program in Go prints. Random numbers as a sum, the rest as it is.
+module main
+
+import "fmt"
+import "math"
+import "math/big"
+import "math/rand"
+
+func num(r mut rand.Rand, bits i64) big.Int {
+    let n = 1 + r.IntN(bits)
+    let mut z = big.NewInt(0)
+    for let mut i = 0; i < n; i += 32 {
+        z = z.Lsh(32).Or(big.NewUint64(u64(r.Uint32())))
+    }
+    if r.IntN(3) == 0 {
+        return z.Neg()
+    }
+    return z
+}
+
+func mix(h mut big.Int, x big.Int) {
+    let m, _ = big.Parse("170141183460469231731687303715884105727", 10)
+    h = h.Mul(big.NewInt(1000003)).Add(x).Mod(m)
+}
+
+func bitsOf(f f64) big.Int {
+    return big.NewUint64(math.Float64bits(f))
+}
+
+func integers(r mut rand.Rand) {
+    let mut h = big.NewInt(0)
+    for i in 0..1500 {
+        let x = num(mut r, 700)
+        let y = num(mut r, 200)
+        let mut m = num(mut r, 600)
+        if m.Sign() == 0 {
+            m = big.NewInt(7)
+        }
+        mix(mut h, x.Exp(y.Abs(), m))
+        mix(mut h, x.Abs().Sqrt())
+        let g, s, t = x.ExtendedGCD(y)
+        mix(mut h, g)
+        if g.Cmp(x.GCD(y)) != 0 || x.Mul(s).Add(y.Mul(t)).Cmp(g) != 0 {
+            fmt.Println("ExtendedGCD", x, y)
+        }
+        let v, ok = x.ModInverse(m)
+        if ok {
+            mix(mut h, v)
+        }
+        mix(mut h, big.NewInt(x.TrailingZeroBits()))
+        let k = r.IntN(800)
+        mix(mut h, big.NewInt(i64(x.Bit(k))))
+        mix(mut h, x.SetBit(k, u32(i & 1)))
+        mix(mut h, bitsOf(x.Float64()))
+        m = m.Abs().SetBit(0, 1)
+        mix(mut h, big.NewInt(big.Jacobi(x, m)))
+        let mut buf = make([]u8, 100)
+        x.FillBytes(mut buf)
+        let mut back = big.NewInt(0)
+        back.SetBytes(buf)
+        if back.CmpAbs(x) != 0 {
+            fmt.Println("FillBytes", x)
+        }
+    }
+    fmt.Println(h)
+    let none = big.NewInt(0)
+    for i in 1..70 {
+        fmt.Print(big.NewInt(i).Exp(big.NewInt(i % 9), none), " ")
+    }
+    fmt.Println()
+}
+
+// divisions whose guessed words are wrong as often as they can be: numbers
+// of words that are all zeros, all ones, or a single bit
+func divisions(r mut rand.Rand) {
+    let words = [5]u64{0, 1, 0x80000000, 0xffffffff, 0x7fffffff}
+    for _ in 0..30000 {
+        let mut two = [2]big.Int{big.NewInt(1), big.NewInt(1)}
+        for k in 0..2 {
+            for _ in 0..1 + r.IntN(5 - 2 * k) {
+                two[k] = two[k].Lsh(32).Add(big.NewUint64(words[r.IntN(5)]))
+            }
+        }
+        let q, rest = two[0].QuoRem(two[1])
+        if q.Mul(two[1]).Add(rest).Cmp(two[0]) != 0 || rest.Sign() < 0 || rest.Cmp(two[1]) >= 0 {
+            fmt.Println("QuoRem", two[0], two[1])
+        }
+    }
+}
+
+func primes(r mut rand.Rand) {
+    let mut n = 0
+    for i in -3..20000 {
+        if big.NewInt(i).ProbablyPrime(0) {
+            n++
+        }
+    }
+    fmt.Println(n)
+    // primes, and numbers that some tests take for one
+    for s in []string{"18446744073709551557", "18446744073709551556", "170141183460469231731687303715884105727", "170141183460469231731687303715884105729", "3317044064679887385961981", "2047", "3215031751", "989", "3239", "5777", "10877", "1194649", "12327121", "531137992816767098689588206552468627329593117727031923199444138200403559860852242739162502265229285668889329486246501015346579337652707239409519978766587351943831270835393219031728127", "57896044618658097711785492504343953926634992332820282019728792003956564819949", "115792089237316195423570985008687907853269984665640564039457584007908834671663"} {
+        let x, _ = big.Parse(s, 10)
+        fmt.Printf("%v %v ", x.ProbablyPrime(0), x.ProbablyPrime(10))
+    }
+    fmt.Println()
+    for _ in 0..25 {
+        let mut p = num(mut r, 260).Abs().SetBit(0, 1)
+        for !p.ProbablyPrime(1) {
+            p = p.Add(big.NewInt(2))
+        }
+        fmt.Println(p)
+        let a = num(mut r, 300).Abs()
+        let q = a.Mul(a).Mod(p)
+        if p.Cmp(big.NewInt(2)) > 0 {
+            let s, ok = q.ModSqrt(p)
+            fmt.Println(s.Mul(s).Mod(p).Cmp(q))
+            if !ok {
+                fmt.Println("ModSqrt found none", q, p)
+            }
+        }
+    }
+    fmt.Println(big.MulRange(1, 60), big.MulRange(-3, -1), big.MulRange(5, 4), big.MulRange(-1, 1), big.Binomial(200, 73), big.Binomial(5, 6))
+}
+
+func fractions(r mut rand.Rand) {
+    for s in []string{"3/4", "-6/8", "1.25", "-1.5e-3", "2e5", ".5", "7", "1/0", "x", "1/-2", "", "0", "1e-400", "2.5e-324", "1.7976931348623159e308", "4.9e-324", "0.1", "9007199254740993", "1/3", "-0.005"} {
+        let q, ok = big.ParseRat(s)
+        if !ok {
+            fmt.Printf("%s %v\n", s, false)
+            continue
+        }
+        let f, exact = q.Float64()
+        fmt.Printf("%s %s %d %s %s %d %v\n", s, q.RatString(), len(q.String()), q.FloatString(2), q.FloatString(0), math.Float64bits(f), exact)
+    }
+    let mut h = big.NewInt(0)
+    let mut acc = big.NewRat(1, 1)
+    for i in 0..3000 {
+        let a = num(mut r, 300)
+        let mut b = num(mut r, 300)
+        if b.Sign() == 0 {
+            b = big.NewInt(3)
+        }
+        let q = big.RatOf(a, b)
+        let f, _ = q.Float64()
+        mix(mut h, bitsOf(f))
+        let w = math.Float64frombits(r.Uint64())
+        let z, finite = big.RatFloat64(w)
+        if finite {
+            let g, exact = z.Float64()
+            if g != w || !exact {
+                fmt.Println("round trip", w)
+            }
+            let c, _ = q.Quo(z).Float64()
+            mix(mut h, bitsOf(c))
+        }
+        if i % 100 == 0 {
+            acc = big.NewRat(1, 1)
+        }
+        acc = acc.Sub(q).Mul(big.NewRat(i % 7 + 1, 3))
+        if i % 10 == 9 {
+            acc = big.RatOf(acc.Num().Rsh(5000), acc.Denom())
+        }
+        mix(mut h, acc.Num())
+        mix(mut h, acc.Denom())
+        mix(mut h, big.NewInt(acc.Cmp(q)))
+    }
+    fmt.Println(h)
+}
+
+func main() {
+    let mut r = rand.New(3, 4)
+    integers(mut r)
+    let mut other = rand.New(5, 6)
+    divisions(mut other)
+    primes(mut r)
+    fractions(mut r)
+}

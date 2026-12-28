@@ -3858,3 +3858,52 @@ own. Templates wait for a design of Honk's.
   unsafe), and Honk has no global mutable state; a child's is
   `exec.Cmd.Env`. File.Fd stays, NewFile does not exist: a number is not
   a file one owns.
+- **io, bufio**: refused: ReadWriter (one struct of two), ReadLine and
+  ReadSlice (Go's own page sends to others), split functions of one's own
+  (they hand out views of the buffer; a loop over ReadBytes does it),
+  CopyBuffer, WriterTo/ReaderFrom (Copy is already in big pieces),
+  UnreadRune (UnreadByte, Peek).
+- **time**: `zones.Load("Europe/Rome")` (package time/zones) is Go's
+  LoadLocation: with the system's data, else with its own copy (70 KB, only
+  in programs that import it), so it works on Windows and in the browser. A
+  Time stays a few numbers to copy: a loaded zone is a place in a table of
+  the program that only grows. ZoneBounds says whether there is a start and
+  an end, instead of a zero Time. Refused: AppendFormat (below), ParseError.
+- **context**: a value is a text under a text (`WithValue(ctx, "user",
+  "ada")`), not any under any: what a function needs is a parameter.
+  `Cause`, `WithCancelCause`, `WithoutCancel`. Refused: TODO,
+  WithDeadlineCause, WithTimeoutCause; AfterFunc
+  (`thread.Spawn` of a function that waits on `ctx.Done()`).
+- **Append...** (strconv, fmt, time, hex, base64, big): refused everywhere;
+  `append(mut out, str(x))` is as short, and the text built is freed at once.
+- **strconv**: QuoteToASCII, QuotedPrefix, CanBackquote. Refused: NumError
+  (`errors.Is(err, strconv.ErrRange)`), UnquoteChar, complex numbers (the
+  language has none).
+- **unicode**: IsMark, IsSymbol, IsTitle, IsGraphic; scripts and categories
+  by name in unicode/class (`class.Named("Greek", "Han")`, 40 KB apart).
+  Refused: RangeTable, SpecialCase.
+- **sort**: Search and Find; sorting is `slices.Sort`, `SortFunc`. Refused:
+  Interface and all that takes it, Slice, SearchInts and the like's twins.
+- **sync**: a Mutex owns what it guards, so there is no Unlock to forget;
+  TryLock, `Once[T]` (Go's OnceValue), Map.GetOrSet/Take/Clear. Refused:
+  Cond (a chan), Pool (a chan of buffers), WaitGroup.Go (`p.All`), Locker,
+  sync/atomic (a Mutex, a chan). RWMutex: when somebody measures that it is
+  missed.
+- **flag**: Uint, `Strings` (a flag given many times), `Flags`. Refused: the
+  package's own FlagSet (no global state), Var, Func, TextVar
+  (read the text with GetString and convert it), output and exit policies
+  (Parse returns the error).
+- **fmt**: refused: Formatter, State, GoStringer (String() is the one way a
+  type writes itself).
+- **errors**: AsType is `errors.As[T]`.
+- **math/rand** is Go's v2; Zipf makes its numbers with the Rand it is given.
+  Refused: the package's own functions (`rand.Seeded()`), v1's names.
+- **math/big**: Rat, and Int's Exp, Sqrt, GCD, ExtendedGCD, ModInverse,
+  ModSqrt, ProbablyPrime, Bit, SetBit, FillBytes, Float64; MulRange,
+  Binomial, Jacobi, Random. Operations return their result (Go: z.Add(x, y)
+  into z). Refused: Bits/SetBits (the words inside), Scan, Format.
+- **path/filepath**: IsLocal, EvalSymlinks, path.Match. Refused: Walk (Go
+  calls it slower than WalkDir), Localize, HasPrefix.
+- **os**: Expand, ExpandEnv. Refused: IsExist, IsNotExist, IsPermission
+  (`errors.Is`), PathError and the like (the text names the file), Process
+  and FindProcess (os/exec), File.Readdir (os.ReadDir), deadlines on files.

@@ -1,6 +1,7 @@
 // Package path manipulates slash-separated paths, like Go's path.
 module path
 
+import "internal/glob"
 import "strings"
 
 // Clean returns the shortest equivalent path: "a/./b/../c/" is "a/c".
@@ -119,4 +120,14 @@ func Join(elems ...string) string {
 func Split(p string) (string, string) {
     let i = strings.LastIndex(p, "/")
     return clone(p[0:i + 1]), clone(p[i + 1:len(p)])
+}
+
+// ErrBadPattern is Match's error for a malformed pattern.
+let ErrBadPattern = error("syntax error in pattern")
+
+// Match reports whether name matches the shell pattern: * is any run of
+// characters but /, ? any one, [a-z] one of them ([^a-z] none of them), and
+// \ takes the next as it is. The error is ErrBadPattern.
+func Match(pattern string, name string) (bool, error) {
+    return glob.Match(pattern, name, false)
 }

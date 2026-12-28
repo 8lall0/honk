@@ -33,6 +33,8 @@ enum value {
     intV(i64)
     floatV(f64)
     durationV(time.Duration)
+    uintV(u64)
+    listV([]string)
 }
 
 struct flagDef {
@@ -84,6 +86,16 @@ func (f mut FlagSet) Float64(name string, def f64, usage string) {
 // Duration defines a duration flag (values like "1.5s").
 func (f mut FlagSet) Duration(name string, def time.Duration, usage string) {
     f.define(name, durationV(def), usage)
+}
+
+// Uint defines a flag for a number that is not negative.
+func (f mut FlagSet) Uint(name string, def u64, usage string) {
+    f.define(name, uintV(def), usage)
+}
+
+// Strings defines a flag that can be given more than once: -I a -I b.
+func (f mut FlagSet) Strings(name string, usage string) {
+    f.define(name, listV(make([]string, 0)), usage)
 }
 
 // define adds a flag, replacing one of the same name.
@@ -169,6 +181,47 @@ func (f FlagSet) GetDuration(name string) time.Duration {
         }
     }
     return 0
+}
+
+// GetUint returns the value of a Uint flag.
+func (f FlagSet) GetUint(name string) u64 {
+    let i = f.find(name)
+    if i >= 0 {
+        if f.flags[i].val is uintV(n) {
+            return n
+        }
+    }
+    return 0
+}
+
+// GetStrings returns every value given to a Strings flag, in order.
+func (f FlagSet) GetStrings(name string) []string {
+    let i = f.find(name)
+    if i >= 0 {
+        if f.flags[i].val is listV(xs) {
+            return clone(xs)
+        }
+    }
+    return make([]string, 0)
+}
+
+// Flag is what a FlagSet knows of one flag.
+struct Flag {
+    Name     string
+    Usage    string
+    Value    string // as text
+    DefValue string
+    Set      bool // whether it was given
+}
+
+// Flags is every flag defined, in order of name.
+func (f FlagSet) Flags() []Flag {
+    let mut out []Flag
+    for i in f.sorted() {
+        let d = f.flags[i]
+        append(mut out, Flag{ Name: d.name, Usage: d.usage, Value: text(d.val), DefValue: text(d.def), Set: d.set })
+    }
+    return out
 }
 
 // IsSet reports whether the flag was given on the command line (or by Set).
@@ -331,6 +384,18 @@ func parseAs(v value, text string) (value, error) {
             }
             return floatV(nx), error.No
         }
+        uintV(_) {
+            let nu, err = strconv.ParseUint(text, 0)
+            if err != error.No {
+                return uintV(0), numError(err)
+            }
+            return uintV(nu), error.No
+        }
+        listV(xs) {
+            let mut more = clone(xs)
+            append(mut more, text)
+            return listV(more), error.No
+        }
         else {
             let nd, err = time.ParseDuration(text)
             if err != error.No {
@@ -372,6 +437,13 @@ func (f FlagSet) Usage(w mut io.Writer) {
 //     -o file
 //         the file to write (default "a.out")
 func (f FlagSet) PrintDefaults(w mut io.Writer) {
+    for i in f.sorted() {
+        let _, _ = io.WriteString(mut w, describe(f.flags[i]))
+    }
+}
+
+// sorted is the flags' places in f.flags, in order of name
+func (f FlagSet) sorted() []i64 {
     let mut order []i64
     for i in 0..len(f.flags) {
         let mut j = len(order)
@@ -382,9 +454,7 @@ func (f FlagSet) PrintDefaults(w mut io.Writer) {
         }
         order[j] = i
     }
-    for k in 0..len(order) {
-        let _, _ = io.WriteString(mut w, describe(f.flags[order[k]]))
-    }
+    return order
 }
 
 func describe(fl flagDef) string {
@@ -445,6 +515,12 @@ func unquoteUsage(fl flagDef) (string, string) {
         durationV(_) {
             kind = "duration"
         }
+        uintV(_) {
+            kind = "uint"
+        }
+        listV(_) {
+            kind = "string"
+        }
     }
     return kind, fl.usage
 }
@@ -462,6 +538,12 @@ func isZero(v value) bool {
         }
         floatV(x) {
             return x == 0.0
+        }
+        uintV(n) {
+            return n == 0
+        }
+        listV(xs) {
+            return len(xs) == 0
         }
         else {
             return durationOf(v) == 0
@@ -482,6 +564,12 @@ func text(v value) string {
         }
         floatV(x) {
             return strconv.FormatFloat(x, 'g', -1)
+        }
+        uintV(n) {
+            return strconv.FormatUint(n, 10)
+        }
+        listV(xs) {
+            return strings.Join(xs, ",")
         }
         else {
             return durationOf(v).String()

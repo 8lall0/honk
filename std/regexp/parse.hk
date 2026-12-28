@@ -4,6 +4,7 @@ import "errors"
 import "slices"
 import "strings"
 import "unicode"
+import "unicode/class"
 import "unicode/utf8"
 
 // The parsed form of a regexp (Go's regexp/syntax.Regexp). Code points
@@ -827,7 +828,7 @@ func (p mut parser) unicodeClass(pos mut i64, rs mut []i64) bool {
     if cn == "Any" {
         tab = []i64{0, maxRune}
     } else if cn == "Assigned" {
-        let cnt, _ = unicodeTable("Cn")
+        let cnt, _ = class.Ranges("Cn")
         for x in cnt {
             append(mut tab, i64(x))
         }
@@ -835,7 +836,7 @@ func (p mut parser) unicodeClass(pos mut i64, rs mut []i64) bool {
     } else if cn == "Ascii" {
         tab = []i64{0, 127}
     } else {
-        let ut, ok = unicodeTable(cn)
+        let ut, ok = class.Ranges(cn)
         if !ok {
             p.fail("invalid character class range", seq)
             return false

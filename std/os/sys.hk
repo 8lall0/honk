@@ -350,3 +350,66 @@ func (f File) WriteAt(data []u8, off i64) (i64, error) {
     }
     return n, error.No
 }
+
+// Expand is s with each $name or ${name} replaced by what mapping gives for
+// it.
+func Expand(s string, mapping func(string) string) string {
+    let mut out = ""
+    let mut kept = 0 // s[kept:i] is not in out yet
+    let mut i = 0
+    for i < len(s) {
+        if s[i] != '$' || i + 1 == len(s) {
+            i++
+            continue
+        }
+        append(mut out, clone(s[kept:i]))
+        let start = i + 1
+        let mut end = start
+        let mut from = start // the name is s[from:to]
+        let mut to = start
+        if s[start] == '{' {
+            from++
+            to = from
+            for to < len(s) && s[to] != '}' {
+                to++
+            }
+            if to == len(s) { // no }: the ${ is dropped
+                end = from
+                to = from
+            } else {
+                end = to + 1
+            }
+        } else {
+            for to < len(s) && inName(s[to]) {
+                to++
+                if s[start] >= '0' && s[start] <= '9' {
+                    break
+                }
+            }
+            if to == start && strings.IndexByte("*#$@!?-", s[start]) >= 0 {
+                to++
+            }
+            end = to
+            if to == start { // a $ on its own stays
+                append(mut out, "$")
+            }
+        }
+        if to > from {
+            append(mut out, mapping(clone(s[from:to])))
+        }
+        i = end
+        kept = end
+    }
+    append(mut out, clone(s[kept:]))
+    return out
+}
+
+func inName(c u8) bool {
+    return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// ExpandEnv is Expand with the environment's variables; one that is not set
+// is "".
+func ExpandEnv(s string) string {
+    return Expand(s, Getenv)
+}

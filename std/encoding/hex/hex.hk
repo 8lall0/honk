@@ -66,3 +66,40 @@ func DecodeString(s string) ([]u8, error) {
     }
     return out, error.No
 }
+
+// Dump is data as hexdump -C shows it: 16 bytes a line, where they are, and
+// as text.
+func Dump(data []u8) string {
+    let digits = "0123456789abcdef"
+    let mut out []u8
+    for let mut at = 0; at < len(data); at += 16 {
+        for shift in 0..8 {
+            append(mut out, digits[(at >> (28 - 4 * shift)) & 15])
+        }
+        append(mut out, ' ')
+        for k in 0..16 {
+            if k % 8 == 0 {
+                append(mut out, ' ')
+            }
+            if at + k < len(data) {
+                append(mut out, digits[i64(data[at + k] >> 4)])
+                append(mut out, digits[i64(data[at + k] & 15)])
+                append(mut out, ' ')
+            } else {
+                append(mut out, []u8("   ")...)
+            }
+        }
+        append(mut out, []u8(" |")...)
+        for c in data[at:min(at + 16, len(data))] {
+            if c < 32 || c > 126 {
+                append(mut out, '.')
+            } else {
+                append(mut out, c)
+            }
+        }
+        append(mut out, '|')
+        append(mut out, '\n')
+    }
+    let s, _ = string(out)
+    return s
+}

@@ -31,6 +31,57 @@ func (m Mutex[T]) Lock(f func(mut T)) {
     send(m.ch, v)
 }
 
+// TryLock is Lock if no other goroutine has the value now; if one has, it
+// returns false at once and f does not run.
+func (m Mutex[T]) TryLock(f func(mut T)) bool {
+    let mut held []T
+    select {
+        let v, ok = recv(m.ch) {
+            if ok {
+                append(mut held, v)
+            }
+        }
+        else {
+        }
+    }
+    if len(held) == 0 {
+        return false
+    }
+    let mut v = take(mut held[0])
+    f(mut v)
+    send(m.ch, v)
+    return true
+}
+
+// Once makes a value the first time it is asked for, whichever goroutine
+// asks; the others wait for it. Go's OnceValue.
+struct Once[T clonable] {
+    m Mutex[onceState[T]]
+}
+
+struct onceState[T clonable] {
+    make_ []func() T // the function, until it has run
+    value []T
+}
+
+// NewOnce is a Once whose value f makes.
+func NewOnce[T clonable](f own func() T) Once[T] {
+    return Once[T]{ m: NewMutex(onceState[T]{ make_: []func() T{f} }) }
+}
+
+// Get is (a copy of) the value.
+func (o Once[T]) Get() T {
+    let mut out []T
+    o.m.Lock(func(s mut onceState[T]) {
+        if len(s.value) == 0 {
+            append(mut s.value, s.make_[0]())
+            truncate(mut s.make_, 0)
+        }
+        append(mut out, clone(s.value[0]))
+    })
+    return take(mut out[0])
+}
+
 // Map is a map shared by goroutines; every method locks it.
 struct Map[K comparable, V clonable] {
     m Mutex[map[K]V]
@@ -97,6 +148,49 @@ func (s Map[K, V]) Keys() []K {
         out = m.keys()
     })
     return out
+}
+
+// GetOrSet returns the value of k and true, or sets it to v and returns v
+// and false, as one step.
+func (s Map[K, V]) GetOrSet(k own K, v own V) (V, bool) {
+    let mut key = k
+    let mut val = v
+    let mut out V
+    let mut found = false
+    s.m.Lock(func(m mut map[K]V) {
+        if m.has(key) {
+            let cur, _ = m.getClone(key)
+            out = cur
+            found = true
+        } else {
+            out = clone(val)
+            m.set(take(mut key), take(mut val))
+        }
+    })
+    return out, found
+}
+
+// Take removes k and returns the value it had, and whether it was there.
+func (s Map[K, V]) Take(k K) (V, bool) {
+    let mut out V
+    let mut found = false
+    s.m.Lock(func(m mut map[K]V) {
+        if m.has(k) {
+            let cur, _ = m.getClone(k)
+            out = cur
+            m.del(k)
+            found = true
+        }
+    })
+    return out, found
+}
+
+// Clear removes every key.
+func (s Map[K, V]) Clear() {
+    s.m.Lock(func(m mut map[K]V) {
+        let empty map[K]V
+        m = empty
+    })
 }
 
 // Update runs f on the value of k (the zero value if k is missing), as one

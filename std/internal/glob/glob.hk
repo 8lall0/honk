@@ -1,0 +1,185 @@
+// Package glob matches shell patterns, for path and path/filepath.
+module glob
+
+import "strings"
+import "unicode/utf8"
+
+// ErrBadPattern is the error of a malformed pattern.
+let ErrBadPattern = error("syntax error in pattern")
+
+func sepOf(w bool) u8 {
+    if w {
+        return '\\'
+    }
+    return '/'
+}
+
+// Match reports whether name matches the shell pattern: path.Match, and
+// with w filepath.Match as it is on Windows.
+func Match(pattern0 string, name0 string, w bool) (bool, error) {
+    let mut pattern = clone(pattern0)
+    let mut name = clone(name0)
+    let sep = sepOf(w)
+    for len(pattern) > 0 {
+        let star, chunk, rest = scanChunk(pattern, w)
+        pattern = rest
+        if star && chunk == "" {
+            return strings.IndexByte(name, sep) < 0, error.No
+        }
+        let t, ok, ?err = matchChunk(chunk, name, w)
+        if ok && (len(t) == 0 || len(pattern) > 0) {
+            name = t
+            continue
+        }
+        let mut found = false
+        if star {
+            for let mut i = 0; i < len(name) && name[i] != sep; i++ {
+                let t2, ok2, ?err2 = matchChunk(chunk, name[i + 1:], w)
+                if ok2 {
+                    if len(pattern) == 0 && len(t2) > 0 {
+                        continue
+                    }
+                    name = t2
+                    found = true
+                    break
+                }
+            }
+        }
+        if found {
+            continue
+        }
+        for len(pattern) > 0 {
+            let _, c2, r2 = scanChunk(pattern, w)
+            pattern = r2
+            let _, _, ?err3 = matchChunk(c2, "", w)
+        }
+        return false, error.No
+    }
+    return len(name) == 0, error.No
+}
+
+func scanChunk(pattern0 string, w bool) (bool, string, string) {
+    let mut p = 0
+    let mut star = false
+    for p < len(pattern0) && pattern0[p] == '*' {
+        p++
+        star = true
+    }
+    let pattern = pattern0[p:]
+    let mut inrange = false
+    let mut i = 0
+    for i < len(pattern) {
+        let c = pattern[i]
+        if c == '\\' {
+            if !w && i + 1 < len(pattern) {
+                i++
+            }
+        } else if c == '[' {
+            inrange = true
+        } else if c == ']' {
+            inrange = false
+        } else if c == '*' && !inrange {
+            break
+        }
+        i++
+    }
+    return star, clone(pattern[0:i]), clone(pattern[i:])
+}
+
+func matchChunk(chunk0 string, s0 string, w bool) (string, bool, error) {
+    let mut chunk = clone(chunk0)
+    let mut s = clone(s0)
+    let mut failed = false
+    for len(chunk) > 0 {
+        if !failed && len(s) == 0 {
+            failed = true
+        }
+        let c = chunk[0]
+        if c == '[' {
+            let mut r = rune(0)
+            if !failed {
+                let r1, n = utf8.DecodeRuneInString(s)
+                r = r1
+                s = clone(s[n:])
+            }
+            chunk = clone(chunk[1:])
+            let mut negated = false
+            if len(chunk) > 0 && chunk[0] == '^' {
+                negated = true
+                chunk = clone(chunk[1:])
+            }
+            let mut matched = false
+            let mut nrange = 0
+            for {
+                if len(chunk) > 0 && chunk[0] == ']' && nrange > 0 {
+                    chunk = clone(chunk[1:])
+                    break
+                }
+                let lo, c1, ?err = getEsc(chunk, w)
+                chunk = c1
+                let mut hi = lo
+                if chunk[0] == '-' {
+                    let h, c2, ?err2 = getEsc(chunk[1:], w)
+                    hi = h
+                    chunk = c2
+                }
+                if lo <= r && r <= hi {
+                    matched = true
+                }
+                nrange++
+            }
+            if matched == negated {
+                failed = true
+            }
+        } else if c == '?' {
+            if !failed {
+                if s[0] == sepOf(w) {
+                    failed = true
+                }
+                let _, n = utf8.DecodeRuneInString(s)
+                s = clone(s[n:])
+            }
+            chunk = clone(chunk[1:])
+        } else {
+            if c == '\\' && !w {
+                chunk = clone(chunk[1:])
+                if len(chunk) == 0 {
+                    return "", false, ErrBadPattern
+                }
+            }
+            if !failed {
+                if chunk[0] != s[0] {
+                    failed = true
+                }
+                s = clone(s[1:])
+            }
+            chunk = clone(chunk[1:])
+        }
+    }
+    if failed {
+        return "", false, error.No
+    }
+    return s, true, error.No
+}
+
+func getEsc(chunk0 string, w bool) (rune, string, error) {
+    if len(chunk0) == 0 || chunk0[0] == '-' || chunk0[0] == ']' {
+        return rune(0), "", ErrBadPattern
+    }
+    let mut chunk = clone(chunk0)
+    if chunk[0] == '\\' && !w {
+        chunk = clone(chunk0[1:])
+        if len(chunk) == 0 {
+            return rune(0), "", ErrBadPattern
+        }
+    }
+    let r, n = utf8.DecodeRuneInString(chunk)
+    if r == '\u{FFFD}' && n == 1 {
+        return rune(0), "", ErrBadPattern
+    }
+    let rest = chunk[n:]
+    if len(rest) == 0 {
+        return rune(0), "", ErrBadPattern
+    }
+    return r, clone(rest), error.No
+}
