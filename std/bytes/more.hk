@@ -1,0 +1,249 @@
+module bytes
+
+import "errors"
+import "io"
+import "unicode/utf8"
+
+// LastIndexByte returns the index of the last c in s, or -1.
+func LastIndexByte(s []u8, c u8) i64 {
+    for let mut i = len(s) - 1; i >= 0; i-- {
+        if s[i] == c {
+            return i
+        }
+    }
+    return -1
+}
+
+// IndexFunc is the index of the first rune of s for which f is true, or -1.
+func IndexFunc(s []u8, f func(rune) bool) i64 {
+    for let mut i = 0; i < len(s); {
+        let r, w = utf8.DecodeRune(s[i:])
+        if f(r) {
+            return i
+        }
+        i += w
+    }
+    return -1
+}
+
+// LastIndexFunc is the index of the last rune of s for which f is true, or
+// -1.
+func LastIndexFunc(s []u8, f func(rune) bool) i64 {
+    let mut end = len(s)
+    for end > 0 {
+        let r, w = utf8.DecodeLastRune(s[:end])
+        end -= w
+        if f(r) {
+            return end
+        }
+    }
+    return -1
+}
+
+// IndexRune returns the index of the first r in s, or -1.
+func IndexRune(s []u8, r rune) i64 {
+    return IndexFunc(s, func(c rune) bool { return c == r })
+}
+
+// ContainsRune reports whether s holds r.
+func ContainsRune(s []u8, r rune) bool {
+    return IndexRune(s, r) >= 0
+}
+
+// ContainsFunc reports whether f is true for a rune of s.
+func ContainsFunc(s []u8, f func(rune) bool) bool {
+    return IndexFunc(s, f) >= 0
+}
+
+// DeleteFunc is s without the runes for which f is true.
+func DeleteFunc(s []u8, f func(rune) bool) []u8 {
+    let mut out []u8
+    for let mut i = 0; i < len(s); {
+        let r, w = utf8.DecodeRune(s[i:])
+        if !f(r) {
+            append(mut out, s[i:i + w]...)
+        }
+        i += w
+    }
+    return out
+}
+
+// CutPrefix is s without prefix, and whether s began with it (copies).
+func CutPrefix(s []u8, prefix []u8) ([]u8, bool) {
+    return TrimPrefix(s, prefix), HasPrefix(s, prefix)
+}
+
+// CutSuffix is s without suffix, and whether s ended with it (copies).
+func CutSuffix(s []u8, suffix []u8) ([]u8, bool) {
+    return TrimSuffix(s, suffix), HasSuffix(s, suffix)
+}
+
+// CutLast is Cut around the last sep of s (if there is none: s, empty and
+// false).
+func CutLast(s []u8, sep []u8) ([]u8, []u8, bool) {
+    let i = LastIndex(s, sep)
+    if i < 0 {
+        return clone(s), []u8{}, false
+    }
+    return clone(s[:i]), clone(s[i + len(sep):]), true
+}
+
+// SplitAfter cuts s after each sep: the parts keep it, and together they are
+// s. An empty sep splits s after each UTF-8 sequence.
+func SplitAfter(s []u8, sep []u8) [][]u8 {
+    return SplitAfterN(s, sep, -1)
+}
+
+// SplitAfterN is SplitAfter returning at most n parts (all of them if
+// n < 0); the last part holds the rest of s.
+func SplitAfterN(s []u8, sep []u8, n i64) [][]u8 {
+    let mut parts = SplitN(s, sep, n)
+    for i in 0..len(parts) - 1 {
+        append(mut parts[i], sep...)
+    }
+    return parts
+}
+
+// Runes is the runes of s; an invalid byte is U+FFFD.
+func Runes(s []u8) []rune {
+    let mut out []rune
+    for let mut i = 0; i < len(s); {
+        let r, w = utf8.DecodeRune(s[i:])
+        append(mut out, r)
+        i += w
+    }
+    return out
+}
+
+// ReadFrom appends all that r gives until io.EOF, and returns how many bytes
+// that was.
+func (b mut Buffer) ReadFrom(r mut io.Reader) (i64, error) {
+    let mut chunk = make([]u8, 32768)
+    let mut total = 0
+    for {
+        let n, err = r.Read(mut chunk)
+        append(mut b.data, chunk[:n]...)
+        total += n
+        if errors.Is(err, io.EOF) {
+            return total, error.No
+        }
+        if err != error.No {
+            return total, err
+        }
+    }
+}
+
+// WriteTo writes the unread bytes to w, reading past what w took.
+func (b mut Buffer) WriteTo(w mut io.Writer) (i64, error) {
+    if b.Len() == 0 {
+        return 0, error.No
+    }
+    let n, ?err = w.Write(b.data[b.pos:])
+    b.pos += n
+    if b.Len() > 0 {
+        return n, io.ErrShortWrite
+    }
+    b.Reset()
+    return n, error.No
+}
+
+// Reader reads from a []u8: an io.Reader, io.Seeker, io.ReaderAt and
+// io.ByteReader that, unlike Buffer, can go back.
+struct Reader {
+    data []u8
+    pos  i64
+}
+
+// NewReader returns a Reader of data.
+func NewReader(data own []u8) Reader {
+    return Reader{ data: data }
+}
+
+func (r mut Reader) Read(buf mut []u8) (i64, error) {
+    if r.pos >= len(r.data) {
+        return 0, io.EOF
+    }
+    let n = copy(mut buf, r.data[r.pos:])
+    r.pos += n
+    return n, error.No
+}
+
+// Len returns how many bytes are left to read.
+func (r Reader) Len() i64 {
+    return max(len(r.data) - r.pos, 0)
+}
+
+// Size is the length of the data, whatever was read of it.
+func (r Reader) Size() i64 {
+    return len(r.data)
+}
+
+// Reset makes the reader read data from its start.
+func (r mut Reader) Reset(data own []u8) {
+    r.data = data
+    r.pos = 0
+}
+
+// ReadByte reads the next byte; io.EOF at the end.
+func (r mut Reader) ReadByte() (u8, error) {
+    if r.pos >= len(r.data) {
+        return 0, io.EOF
+    }
+    r.pos++
+    return r.data[r.pos - 1], error.No
+}
+
+// UnreadByte steps back one byte, whatever was read last.
+func (r mut Reader) UnreadByte() error {
+    if r.pos <= 0 {
+        return errors.New("bytes.Reader.UnreadByte: at beginning of slice")
+    }
+    r.pos--
+    return error.No
+}
+
+// ReadRune reads the next rune, and gives its length in bytes; io.EOF at the
+// end. An invalid byte reads as U+FFFD of size 1.
+func (r mut Reader) ReadRune() (rune, i64, error) {
+    if r.pos >= len(r.data) {
+        return rune(0), 0, io.EOF
+    }
+    let c, w = utf8.DecodeRune(r.data[r.pos:])
+    r.pos += w
+    return c, w, error.No
+}
+
+// Seek moves to offset from whence: io.SeekStart, io.SeekCurrent or
+// io.SeekEnd. It returns the new place from the start; one past the end
+// reads io.EOF.
+func (r mut Reader) Seek(offset i64, whence i64) (i64, error) {
+    let mut at = offset
+    if whence == io.SeekCurrent {
+        at += r.pos
+    } else if whence == io.SeekEnd {
+        at += len(r.data)
+    } else if whence != io.SeekStart {
+        return 0, errors.New("bytes.Reader.Seek: invalid whence")
+    }
+    if at < 0 {
+        return 0, errors.New("bytes.Reader.Seek: negative position")
+    }
+    r.pos = at
+    return at, error.No
+}
+
+// ReadAt fills buf from offset off, without moving the reader; io.EOF when
+// the data ends before buf is full.
+func (r Reader) ReadAt(buf mut []u8, off i64) (i64, error) {
+    if off < 0 {
+        return 0, errors.New("bytes.Reader.ReadAt: negative offset")
+    }
+    if off >= len(r.data) {
+        return 0, io.EOF
+    }
+    let n = copy(mut buf, r.data[off:])
+    if n < len(buf) {
+        return n, io.EOF
+    }
+    return n, error.No
+}

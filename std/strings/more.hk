@@ -183,18 +183,12 @@ func (r mut Reader) ReadRune() (rune, i64, error) {
 // reads io.EOF.
 func (r mut Reader) Seek(offset i64, whence i64) (i64, error) {
     let mut at = offset
-    match whence {
-        0 {
-        }
-        1 {
-            at += r.pos
-        }
-        2 {
-            at += len(r.s)
-        }
-        else {
-            return 0, errors.New("strings.Reader.Seek: invalid whence")
-        }
+    if whence == io.SeekCurrent {
+        at += r.pos
+    } else if whence == io.SeekEnd {
+        at += len(r.s)
+    } else if whence != io.SeekStart {
+        return 0, errors.New("strings.Reader.Seek: invalid whence")
     }
     if at < 0 {
         return 0, errors.New("strings.Reader.Seek: negative position")

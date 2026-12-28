@@ -1,0 +1,72 @@
+// bytes, compared with Go: expected.out is what the same program in Go prints
+// (with <nil> for error.No).
+module main
+
+import "bytes"
+import "fmt"
+import "strings"
+
+func main() {
+    let sep = func(r rune) bool { return r == ',' || r == ' ' || r == '\u{FFFD}' }
+    for s in [][]u8{{}, { 97 }, { 97, 44, 98, 44, 99 }, { 44, 97, 44, 44, 98, 44 }, { 104, 195, 169, 108, 108, 111, 44, 32, 119, 195, 182, 114, 108, 100, 44 }, { 32, 32, 115, 112, 32, 32, 97, 99, 101, 32 }, { 255, 44, 195, 40, 44, 230, 151 }, { 230, 151, 165, 44, 232, 170, 158, 44 }, { 120, 44, 44 }} {
+        fmt.Println(bytes.LastIndexByte(s, ','))
+        fmt.Println(bytes.IndexFunc(s, sep))
+        fmt.Println(bytes.LastIndexFunc(s, sep))
+        fmt.Println(bytes.IndexRune(s, 'é'))
+        fmt.Println(bytes.ContainsRune(s, 'ö'))
+        fmt.Println(bytes.ContainsFunc(s, sep))
+        fmt.Println(bytes.Runes(s))
+        fmt.Println(bytes.DeleteFunc(s, sep))
+        fmt.Println(bytes.SplitAfterN(s, []u8(","), -1))
+        fmt.Println(bytes.SplitAfterN(s, []u8(","), 0))
+        fmt.Println(bytes.SplitAfterN(s, []u8(","), 2))
+        fmt.Println(bytes.SplitAfterN(s, []u8(""), -1))
+        fmt.Println(bytes.SplitAfterN(s, []u8(""), 0))
+        fmt.Println(bytes.SplitAfterN(s, []u8(""), 2))
+        fmt.Println(bytes.SplitAfterN(s, []u8("a"), -1))
+        fmt.Println(bytes.SplitAfterN(s, []u8("a"), 0))
+        fmt.Println(bytes.SplitAfterN(s, []u8("a"), 2))
+        fmt.Println(bytes.SplitAfterN(s, []u8("b,"), -1))
+        fmt.Println(bytes.SplitAfterN(s, []u8("b,"), 0))
+        fmt.Println(bytes.SplitAfterN(s, []u8("b,"), 2))
+        let prefix, okPrefix = bytes.CutPrefix(s, []u8(","))
+        fmt.Println(prefix, okPrefix)
+        let suffix, okSuffix = bytes.CutSuffix(s, []u8(","))
+        fmt.Println(suffix, okSuffix)
+        let a, b, ok = bytes.CutLast(s, []u8(","))
+        fmt.Println(a, b, ok)
+    }
+    let mut data = []u8("aé日")
+    append(mut data, 0xff, 'b')
+    let mut r = bytes.NewReader(data)
+    for _ in 0..6 {
+        let c, n, e = r.ReadRune()
+        fmt.Println(i64(c), n, e, r.Len(), r.Size())
+    }
+    fmt.Println(r.UnreadByte())
+    for _ in 0..2 {
+        let b, e = r.ReadByte()
+        fmt.Println(b, e)
+    }
+    for x in [][2]i64{{2, 0}, { 1, 1 }, { -1, 2 }, { -9, 1 }, { 0, 7 }, { 20, 0 }} {
+        let n, e = r.Seek(x[0], x[1])
+        fmt.Println(n, e, r.Len())
+        let c, m, e2 = r.ReadRune()
+        fmt.Println(i64(c), m, e2)
+    }
+    let mut buf = make([]u8, 4)
+    for o in []i64{0, 3, 5, 8, -1} {
+        let n, e = r.ReadAt(mut buf, o)
+        fmt.Println(n, e, buf)
+    }
+    let mut b bytes.Buffer
+    let mut w bytes.Buffer
+    let mut from = strings.NewReader(strings.Repeat("0123456789", 10000))
+    let n, e = b.ReadFrom(mut from)
+    fmt.Println(n, e, b.Len())
+    let _ = b.Next(99990)
+    let n2, e2 = b.WriteTo(mut w)
+    fmt.Println(n2, e2, b.Len(), w.String())
+    let n3, e3 = b.WriteTo(mut w)
+    fmt.Println(n3, e3, w.Len())
+}
