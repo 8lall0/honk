@@ -5,6 +5,7 @@ import "errors"
 import "fmt"
 import "os"
 import "strings"
+import "time"
 
 func say(what string, err error) {
     if errors.Is(err, os.ErrEscapes) {
@@ -64,6 +65,14 @@ func files(top string) error {
     }
     let info, ?serr = r.Stat("d/c.txt")
     fmt.Println(info.Name(), info.Size(), info.IsDir())
+    let when = time.Unix(1000000000, 0)
+    say("chtimes", r.Chtimes("d/c.txt", when, when))
+    say("chtimes of a directory", r.Chtimes("d/e", when, when))
+    say("chmod", r.Chmod("d/c.txt", os.FileMode(0o444)))
+    say("chmod out", r.Chmod("../secret", os.FileMode(0)))
+    let after, ?aerr = r.Stat("d/c.txt")
+    let dir, ?direrr = r.Stat("d/e")
+    fmt.Println(after.ModTime().Unix(), dir.ModTime().Unix(), after.Mode().Perm() == os.FileMode(0o444))
     let mut sub, ?suberr = r.OpenRoot("d/e")
     read(sub, "f/b.txt")
     read(sub, "../c.txt")
@@ -108,6 +117,8 @@ func links(top string) error {
     fmt.Println(text, li.Mode() & os.ModeSymlink != 0)
     let _, serr = r.Stat("up")
     say("stat up", serr)
+    say("chtimes out through a link", r.Chtimes("up", time.Unix(1, 0), time.Unix(1, 0)))
+    say("chmod out through a link", r.Chmod("up", os.FileMode(0)))
     say("removeall a link's inside", r.RemoveAll("out/keep"))
     say("removeall a link", r.RemoveAll("out"))
     say("remove a link", r.Remove("in"))

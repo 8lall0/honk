@@ -3855,12 +3855,15 @@ own. Templates wait for a design of Honk's.
   a time in Honk (std/os/root.hk), each step from an open directory
   (openat and the like; NtCreateFile on Windows), a link read and walked too.
   ReadDir gives FileInfos, already looked up, where os.ReadDir's entries look
-  up again by path. Refused: Go's FS() (an interface over it), Link, Chown,
-  Lchown, Chmod and Chtimes (File has Chmod). Not on WebAssembly.
+  up again by path. Refused: Go's FS() (an interface over it), Link, Chown and
+  Lchown. On WebAssembly std/internal/wasm/os.c has the calls by path.
 - **os.RemoveAll** goes the same way now. It looked whether a name was a
   directory and then opened it by its path: a program that put a link there in
   between had it delete files elsewhere (129 times in 15 s when tried; Rust's
   CVE-2022-21658). "/", "." and ".." as the last name are errors.
+  **Extract** of archive/tar and archive/zip too: with a directory it unpacks
+  into swapped for a link again and again, it wrote outside 40,000 times in
+  15 s, and now never.
 - **Connections in two halves** (2026-12-28): `c.Split()` on net.Conn, tls.Conn
   and http.Conn gives a ReadHalf and a WriteHalf, one goroutine each; Go shares
   one Conn between goroutines, which an owned value cannot be. Each half has a

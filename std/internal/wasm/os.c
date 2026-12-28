@@ -51,6 +51,7 @@ i64 js_lookup(const char *host, void *out, size cap);          // 17-byte record
 enum { ARG, ENV, GETENV, CWD, ERROR, SELF, LINK };
 
 void *honk_c_alloc(size n);
+void honk_c_free(void *p);
 
 // each js function gives an error as -errno
 static int err;
@@ -60,10 +61,73 @@ static i64 check(i64 r) {
   return r;
 }
 
+// An open directory (O_DIRECTORY) is a number from 1 << 30 and its path: what
+// is opened in it is so by name, as Node has no other way.
+enum { DIRS = 1 << 30, NOW = -100, NOFOLLOW = 0400000, DIRECTORY = 0200000 };
+static char **dirs; static int dirsLen;
+char *getcwd(char *buf, size cap);
+static size len(const char *s) { size n = 0; while (s[n]) n++; return n; }
+static char *join(const char *a, const char *b) { // to free
+  size n = len(a), m = len(b);
+  char *c = honk_c_alloc(n + m + 2);
+  for (size i = 0; i < n; i++) c[i] = a[i];
+  c[n] = '/';
+  for (size i = 0; i <= m; i++) c[n + 1 + i] = b[i];
+  return c;
+}
+static const char *dirPath(int dir) {
+  return dir >= DIRS && dir - DIRS < dirsLen && dirs[dir - DIRS] ? dirs[dir - DIRS] : 0;
+}
+static i64 kind(const char *name, int follow) { // S_IFMT's bits, or -errno
+  i64 v[4], r = js_stat(name, follow, v);
+  return r < 0 ? r : v[1] & 0170000;
+}
+static int openDir(const char *name, int flags) {
+  i64 k = kind(name, !(flags & NOFOLLOW));
+  if (k != 0040000) return (int)check(k < 0 ? k : -20);
+  char *path;
+  if (name[0] == '/' || (name[0] && name[1] == ':')) path = join(name, "");
+  else {
+    char here[4097];
+    if (!getcwd(here, sizeof here)) return -1;
+    path = join(here, name);
+  }
+  int i = 0; while (i < dirsLen && dirs[i]) i++;
+  if (i == dirsLen) {
+    int n = dirsLen * 2 + 8;
+    char **more = honk_c_alloc((size)n * sizeof(char *));
+    for (int k = 0; k < n; k++) more[k] = k < dirsLen ? dirs[k] : 0;
+    if (dirs) honk_c_free(dirs);
+    dirs = more; dirsLen = n;
+  }
+  dirs[i] = path;
+  return DIRS + i;
+}
+static int openAt(const char *name, int flags, int mode) {
+  if (flags & DIRECTORY) return openDir(name, flags);
+  if (flags & NOFOLLOW && kind(name, 0) == 0120000) return (int)check(-40);
+  return (int)check(js_open(name, flags & ~(02000000 | NOFOLLOW), mode)); // (Node adds the system's own O_CLOEXEC)
+}
+// how a function of a name does its work on that name in dir
+#define IN(dir, name, call) \
+  const char *at_ = dirPath(dir); \
+  if (!at_) return (int)check(-9); \
+  char *path = join(at_, name); \
+  int r_ = (int)(call); \
+  honk_c_free(path); \
+  return r_;
+int openat(int dir, const char *name, int flags, ...) {
+  __builtin_va_list a; __builtin_va_start(a, flags);
+  int mode = flags & 0100 ? __builtin_va_arg(a, int) : 0;
+  __builtin_va_end(a);
+  IN(dir, name, openAt(path, flags, mode))
+}
+
 int open(const char *name, int flags, ...) {
   __builtin_va_list a; __builtin_va_start(a, flags);
   int mode = __builtin_va_arg(a, int);
   __builtin_va_end(a);
+  if (flags & DIRECTORY) return openDir(name, flags);
   return (int)check(js_open(name, flags & ~02000000, mode)); // (Node adds the system's own O_CLOEXEC)
 }
 i64 read(int fd, void *p, size n) { return fd == 0 ? js_read(p, n) : check(js_fread(fd, p, n)); }
@@ -72,7 +136,13 @@ i64 write(int fd, const void *p, size n) {
   return check(js_fwrite(fd, p, n));
 }
 // honk.js numbers its sockets from 1 << 20
-int close(int fd) { return (int)check(fd >= 1 << 20 ? js_sock_close(fd) : js_close(fd)); }
+int close(int fd) {
+  if (fd >= DIRS) {
+    if (!dirPath(fd)) return (int)check(-9);
+    honk_c_free(dirs[fd - DIRS]); dirs[fd - DIRS] = 0;
+    return 0;
+  }
+  return (int)check(fd >= 1 << 20 ? js_sock_close(fd) : js_close(fd)); }
 i64 lseek(int fd, i64 off, int whence) { return check(js_seek(fd, off, whence)); }
 int remove(const char *name) { return (int)check(js_remove(name, 0)); }
 int rmdir(const char *name) { return (int)check(js_remove(name, 1)); }
@@ -83,7 +153,20 @@ int chdir(const char *name) { return (int)check(js_chdir(name)); }
 int access(const char *name, int mode) { return (int)check(js_access(name, mode)); }
 int link(const char *from, const char *to) { return (int)check(js_link(from, to, 0)); }
 int symlink(const char *to, const char *name) { return (int)check(js_link(to, name, 1)); }
+int mkdirat(int dir, const char *name, int mode) { IN(dir, name, mkdir(path, mode)) }
+int unlinkat(int dir, const char *name, int flags) {
+  IN(dir, name, flags & 512 ? rmdir(path) : kind(path, 0) == 0040000 ? check(-21) : remove(path))
+}
+int symlinkat(const char *to, int dir, const char *name) { IN(dir, name, symlink(to, path)) }
+int renameat(int dir, const char *from, int dir2, const char *to) {
+  const char *b = dirPath(dir2);
+  if (!b) return (int)check(-9);
+  char *path2 = join(b, to);
+  IN(dir, from, (r_ = rename(path, path2), honk_c_free(path2), r_))
+}
+int fchmodat(int dir, const char *name, int mode, int flags) { IN(dir, name, chmod(path, mode)) }
 int utimensat(int at, const char *name, const i64 *t, int flags) {
+  if (at != NOW) { IN(at, name, utimensat(NOW, path, t, 0)) }
   return (int)check(js_times(name, t[0] * 1000000000 + t[1], t[2] * 1000000000 + t[3]));
 }
 int chown(const char *name, int uid, int gid) { return (int)check(js_chown(name, uid, gid, 1)); }
@@ -144,11 +227,22 @@ void *readdir(void *dir) {
   ent[19 + n] = 0;
   return ent;
 }
+void *fdopendir(int fd) {
+  const char *path = dirPath(fd);
+  void *d = path ? opendir(path) : 0;
+  if (d) close(fd); // its path is not needed any more
+  return d;
+}
 int closedir(void *dir) { js_readdir((i64)dir, 0, 0); return 0; }
 
 // struct statx: the mode at 28, the size at 40, the time at 112 and 120
 int statx(int at, const char *name, int flags, int mask, char *out) {
   i64 v[4];
+  if (at >= DIRS) {
+    if (!(flags & 4096)) { IN(at, name, statx(NOW, path, flags, mask, out)) }
+    name = dirPath(at); flags = 0;
+    if (!name) return (int)check(-9);
+  }
   if (check(flags & 4096 ? js_fstat(at, v) : js_stat(name, !(flags & 256), v)) < 0) return -1;
   *(unsigned short *)(out + 28) = (unsigned short)v[1];
   *(i64 *)(out + 40) = v[0];
@@ -167,6 +261,7 @@ i64 readlink(const char *name, char *buf, size cap) {
   err = n == -2 ? 2 : 22;
   return -1;
 }
+i64 readlinkat(int dir, const char *name, char *buf, size cap) { IN(dir, name, readlink(path, buf, cap)) }
 
 // sockets (check/gnet.hk), with Linux's numbers and layouts
 int socket(int family, int type, int protocol) { return (int)check(js_sock_open(family, type & 15)); }

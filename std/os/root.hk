@@ -25,7 +25,8 @@ let (
 //
 // A symbolic link that stays inside is followed; one that does not, or is
 // absolute, is ErrEscapes. What is mounted inside, and hard links, are inside.
-// A WebAssembly program has none (errors.ErrUnsupported).
+// In Node.js (-os wasm) names and links cannot lead out either, but a program
+// that changes the directories at the same moment could.
 struct Root {
     fd   i64
     name string
@@ -34,9 +35,6 @@ struct Root {
 
 // OpenRoot opens the directory name; name itself is followed as always.
 func OpenRoot(name string) (Root, error) {
-    if GOARCH() == "wasm64" {
-        return Root{}, wrap(errors.ErrUnsupported, "open " + name)
-    }
     let mut fd = 0
     if GOOS() == "windows" {
         fd = sys_rel(5, 0, name, 0, "", 0, 0)
@@ -472,13 +470,52 @@ func (r Root) Rename(oldname string, newname string) error {
 }
 
 // Symlink makes newname a symbolic link to the path target. The link may lead
-// anywhere: a Root does not follow it out. Not on Windows
-// (errors.ErrUnsupported).
+// anywhere: a Root does not follow it out. On Windows it needs the right to
+// make links, and only a relative target (else errors.ErrUnsupported).
 func (r Root) Symlink(target string, newname string) error {
+    let mut text = clone(target)
+    let mut dir = 0
     if GOOS() == "windows" {
-        return wrap(errors.ErrUnsupported, "symlink " + newname)
+        if strings.HasPrefix(target, "/") || strings.HasPrefix(target, "\\") || strings.Contains(target, ":") {
+            return wrap(errors.ErrUnsupported, "symlink " + target + " " + newname)
+        }
+        text = strings.ReplaceAll(target, "/", "\\")
+        // which tells links to directories apart
+        let info, err = r.Stat(newname[:len(newname) - len(baseName(newname))] + target)
+        if err == error.No && info.IsDir() {
+            dir = 1
+        }
     }
-    return r.result("symlink", newname, r.at(newname, false, func(dir i64, base string) i64 { return sys_rel(4, dir, base, 0, target, 0, 0) }))
+    return r.result("symlink", newname, r.at(newname, false, func(at i64, base string) i64 { return sys_rel(4, at, base, 0, text, dir, 0) }))
+}
+
+// Chmod sets a file's permission bits (on Windows only whether it may be
+// written); of a link, those of what it links to.
+func (r Root) Chmod(name string, mode FileMode) error {
+    return r.change("chmod", name, func(dir i64, base string) i64 { return sys_rel(7, dir, base, 0, "", i64(mode.Perm()), 0) })
+}
+
+// Chtimes sets when a file was last read and changed; of a link, what it
+// links to.
+func (r Root) Chtimes(name string, atime time.Time, mtime time.Time) error {
+    return r.change("chtimes", name, func(dir i64, base string) i64 { return sys_rel(8, dir, base, 0, "", atime.UnixNano(), mtime.UnixNano()) })
+}
+
+// change calls act, which changes a link itself, with a name that is none.
+func (r Root) change(op string, name string, act func(i64, string) i64) error {
+    return r.result(op, name, r.at(name, true, func(dir i64, base string) i64 {
+        let fi, code = statIn(dir, base)
+        if code < 0 {
+            return code
+        }
+        if fi.mode & ModeSymlink != 0 {
+            return -40
+        }
+        if base == "." && GOOS() == "windows" {
+            return act(dir, "") // its name for the directory itself
+        }
+        return act(dir, base)
+    }))
 }
 
 // Readlink is the path a symbolic link holds.

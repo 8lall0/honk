@@ -100,12 +100,11 @@ The suite runs on real machines (GitHub, started by hand): a few cases are left 
 
 ## os
 
-os.Root makes no symbolic links on Windows, and is not on WebAssembly.
-Extract of archive/tar and archive/zip refuses every name and link that leads
-out, but looks names up by path: another program that changes the directory
-meanwhile could lead it elsewhere (os.Root would not).
+os.Root.Symlink on Windows needs the right to make links (Developer Mode is
+not enough, as it is for os.Symlink), and a relative target. In Node.js
+(-os wasm) a Root cannot stop a program that changes the directories at the
+same moment: Node has no openat.
 
-No Setenv, and no Root (Go's OpenRoot: files of one directory, whatever links are in it, safe against somebody changing it meanwhile): it needs openat on each system.
 
 ## log
 
@@ -121,7 +120,7 @@ no zlib preset dictionaries; the block writer is not Go's (tokens are Go's at ev
 
 ## testing
 
-no b.Fatal (benchmarks run on main: t.FailNow there, and in fuzz inputs under libFuzzer, panics); a test's panic fails only that test (Go ends the binary); test binaries always start a pool (stop checks compiled in); no t.Setenv, no t.Parallel; subtests do not take -test.run patterns with /; benchmarks: no b.Run (sub-benchmarks), no -benchmem/ReportAllocs, -bench matches a substring (not a regexp), results print when the module's run ends.
+no b.Fatal (benchmarks run on main: t.FailNow there, and in fuzz inputs under libFuzzer, panics); a test's panic fails only that test (Go ends the binary); test binaries always start a pool (stop checks compiled in); no t.Setenv; -bench matches names as -run does (not a regexp), results print when the module's run ends.
 
 ## Write sets
 

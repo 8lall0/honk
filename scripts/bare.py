@@ -17,6 +17,10 @@ wasm = os.environ.get("HONK_OS") == "wasm"
 env = dict(os.environ, HONKROOT=root) if wasm else dict(os.environ, HONK_PLATFORM=os.path.join(root, "examples/bare_virt/board"),
            HONK_EXEC=os.path.join(root, "scripts/qemu-virt.sh"), HONKROOT=root)
 
+# what docs/limits.md says is not there, and what takes too long
+NOT_WASM = {"time_format": "time zones: only UTC", "dns_lookup": "no interfaces, no multicast", "exec_pipes": "no pipes"}
+NOT_BARE = {"big_more": "2 minutes in QEMU alone"}
+
 def expected(d):
     text = open(os.path.join(d, "expected.out"), encoding="utf-8", errors="replace").read()
     out, _, rest = text.partition("--- stderr\n")
@@ -32,8 +36,9 @@ def one(name):
             return name, "skip", skip
     if wasm and os.path.exists(os.path.join(d, "platform")): # (it is about its board)
         return name, "skip", "platform"
-    if wasm and name == "time_format": # (time zones: only UTC there, docs/limits.md)
-        return name, "skip", "time zones"
+    why = (NOT_WASM if wasm else NOT_BARE).get(name)
+    if why:
+        return name, "skip", why
     try:
         r = subprocess.run([honk, "run", d], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=400, cwd=root if name == "native_os" else d) # (it reads std/sort; a cold build of the largest takes 30 s alone)
     except subprocess.TimeoutExpired:
@@ -52,7 +57,9 @@ def one(name):
     # interleaved on the one UART
     if not wasm and sorted(out.splitlines()) == sorted((want + werr).splitlines()) and r.returncode == code:
         return name, "ok", ""
-    return name, "differ", f"exit {r.returncode} (want {code}); stderr: {err.strip()[:200]}"
+    pairs = zip((out + err).splitlines() + ["(end)"], (want + werr).splitlines() + ["(end)"])
+    first = next((f"got {g[:100]!r} want {w[:100]!r}" for g, w in pairs if g != w), "")
+    return name, "differ", first + f" exit {r.returncode} (want {code}); stderr: {err.strip()[:200]}"
 
 names = sorted(n for n in os.listdir(os.path.join(root, "examples"))
                if os.path.exists(os.path.join(root, "examples", n, "expected.out")) and filt in n

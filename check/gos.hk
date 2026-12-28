@@ -66,19 +66,15 @@ func (g Gen) osSysIR() string {
         }
         s = strings.ReplaceAll(s, "{{cwd}}", "-2")
         // O_RDONLY | O_DIRECTORY | O_CLOEXEC; a name follows its length there
-        s += strings.ReplaceAll(strings.ReplaceAll(osRelPosixIR(), "{{listflags}}", "17825792"), "{{dname}}", "21")
+        s += strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(osRelPosixIR(), "{{listflags}}", "17825792"), "{{dname}}", "21"), "{{nofollow}}", "32")
         s += pipeDarwinIR()
         s += strings.ReplaceAll(strings.ReplaceAll(osFstatDarwinIR(), "{{fstat}}", fstat), "{{fstatat}}", fstatat)
     } else {
         s = strings.ReplaceAll(s, "{{cwd}}", "-100")
         if g.arch == "wasm64" {
-            s += osRelNoneIR() + "\ndefine private i32 @honk_sys_pipe(ptr %fds) {\n  %e = call ptr @__errno_location()\n  store i32 38, ptr %e\n  ret i32 -1\n}\n"
+            s += osRelLinuxIR(g.arch) + "\ndefine private i32 @honk_sys_pipe(ptr %fds) {\n  %e = call ptr @__errno_location()\n  store i32 38, ptr %e\n  ret i32 -1\n}\n"
         } else {
-            let mut list = "589824"
-            if g.arch == "arm64" {
-                list = "540672" // O_DIRECTORY is another number there
-            }
-            s += strings.ReplaceAll(strings.ReplaceAll(osRelPosixIR(), "{{listflags}}", list), "{{dname}}", "19")
+            s += osRelLinuxIR(g.arch)
             s += "\ndeclare i32 @pipe2(ptr, i32)\ndefine private i32 @honk_sys_pipe(ptr %fds) {\n  %r = call i32 @pipe2(ptr %fds, i32 524288)\n  ret i32 %r\n}\n"
         }
         s += osFstatLinuxIR()
@@ -112,9 +108,18 @@ out:
 `
 }
 
+func osRelLinuxIR(arch string) string {
+    let mut list = "589824" // O_DIRECTORY | O_CLOEXEC
+    if arch == "arm64" {
+        list = "540672" // O_DIRECTORY is another number there
+    }
+    return strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(osRelPosixIR(), "{{listflags}}", list), "{{dname}}", "19"), "{{nofollow}}", "256")
+}
+
 // osRelIR: what os.Root is made of, each on one name in an open directory
 // (never a path, never through a link). op: 0 open, 1 make a directory,
-// 2 remove (x: the flag for a directory), 3 rename, 4 link to the text b.
+// 2 remove (x: the flag for a directory), 3 rename, 4 link to the text b,
+// 7 permissions, 8 times (as honk_sys_path's).
 func osRelPosixIR() string {
     return `
 declare i32 @openat(i32, ptr, i32, ...)
@@ -122,6 +127,8 @@ declare i32 @mkdirat(i32, ptr, i32)
 declare i32 @unlinkat(i32, ptr, i32)
 declare i32 @renameat(i32, ptr, i32, ptr)
 declare i32 @symlinkat(ptr, i32, ptr)
+declare i32 @fchmodat(i32, ptr, i32, i32)
+declare i32 @utimensat(i32, ptr, ptr, i32)
 declare i64 @readlinkat(i32, ptr, ptr, i64)
 declare ptr @fdopendir(i32)
 declare ptr @readdir(ptr)
@@ -130,13 +137,14 @@ declare i32 @closedir(ptr)
 
 define private i64 @honk_sys_rel(i64 %op, i64 %dir, %str %a, i64 %dir2, %str %b, i64 %x, i64 %y) {
 entry:
+  %ts = alloca [4 x i64], align 8
   %ca = call ptr @honk_cstr(%str %a)
   %cb = call ptr @honk_cstr(%str %b)
   %d = trunc i64 %dir to i32
   %d2 = trunc i64 %dir2 to i32
   %x32 = trunc i64 %x to i32
   %y32 = trunc i64 %y to i32
-  switch i64 %op, label %symlink [ i64 0, label %open  i64 1, label %mkdir  i64 2, label %remove  i64 3, label %rename ]
+  switch i64 %op, label %symlink [ i64 0, label %open  i64 1, label %mkdir  i64 2, label %remove  i64 3, label %rename  i64 7, label %chmod  i64 8, label %times ]
 open:
   %r0 = call i32 (i32, ptr, i32, ...) @openat(i32 %d, ptr %ca, i32 %x32, i32 %y32)
   br label %done
@@ -152,8 +160,15 @@ rename:
 symlink:
   %r4 = call i32 @symlinkat(ptr %cb, i32 %d, ptr %ca)
   br label %done
+chmod:
+  %r7 = call i32 @fchmodat(i32 %d, ptr %ca, i32 %x32, i32 {{nofollow}})
+  br label %done
+times:
+  call void @honk_sys_timespecs(ptr %ts, i64 %x, i64 %y)
+  %r8 = call i32 @utimensat(i32 %d, ptr %ca, ptr %ts, i32 {{nofollow}})
+  br label %done
 done:
-  %r = phi i32 [ %r0, %open ], [ %r1, %mkdir ], [ %r2, %remove ], [ %r3, %rename ], [ %r4, %symlink ]
+  %r = phi i32 [ %r0, %open ], [ %r1, %mkdir ], [ %r2, %remove ], [ %r3, %rename ], [ %r4, %symlink ], [ %r7, %chmod ], [ %r8, %times ]
   %r64 = sext i32 %r to i64
   %v = call i64 @honk_sys_result(i64 %r64)
   call void @honk_sys_free(ptr %ca)
@@ -229,21 +244,6 @@ done:
 `
 }
 
-// osRelNoneIR: a WebAssembly program's files have no such calls.
-func osRelNoneIR() string {
-    return `
-define private i64 @honk_sys_rel(i64 %op, i64 %dir, %str %a, i64 %dir2, %str %b, i64 %x, i64 %y) {
-  ret i64 -38
-}
-define private { %str, i64 } @honk_sys_rellink(i64 %dir, %str %name) {
-  ret { %str, i64 } { %str zeroinitializer, i64 -38 }
-}
-define private { %slice, i64 } @honk_sys_names(i64 %dir) {
-  ret { %slice, i64 } { %slice zeroinitializer, i64 -38 }
-}
-`
-}
-
 func osSysPosixIR() string {
     return `
 declare i32 @link(ptr, ptr)
@@ -274,26 +274,7 @@ fail:
   ret i64 %n
 }
 
-define private i64 @honk_sys_path(i64 %op, %str %a, %str %b, i64 %x, i64 %y) {
-entry:
-  %ts = alloca [4 x i64], align 8
-  %ca = call ptr @honk_cstr(%str %a)
-  %cb = call ptr @honk_cstr(%str %b)
-  %x32 = trunc i64 %x to i32
-  %y32 = trunc i64 %y to i32
-  switch i64 %op, label %none [ i64 0, label %open  i64 1, label %link  i64 2, label %symlink  i64 3, label %times  i64 4, label %chown  i64 5, label %lchown ]
-none:
-  br label %done
-open:
-  %r0 = call i32 (ptr, i32, ...) @open(ptr %ca, i32 %x32, i32 %y32)
-  br label %done
-link:
-  %r1 = call i32 @link(ptr %ca, ptr %cb)
-  br label %done
-symlink:
-  %r2 = call i32 @symlink(ptr %ca, ptr %cb)
-  br label %done
-times:
+define private void @honk_sys_timespecs(ptr %ts, i64 %x, i64 %y) {
   ; x and y are nanoseconds since 1970; a part of a second counts forward
   %xs = sdiv i64 %x, 1000000000
   %xn = srem i64 %x, 1000000000
@@ -316,6 +297,30 @@ times:
   store i64 %xn2, ptr %t1
   store i64 %ys2, ptr %t2
   store i64 %yn2, ptr %t3
+  ret void
+}
+
+define private i64 @honk_sys_path(i64 %op, %str %a, %str %b, i64 %x, i64 %y) {
+entry:
+  %ts = alloca [4 x i64], align 8
+  %ca = call ptr @honk_cstr(%str %a)
+  %cb = call ptr @honk_cstr(%str %b)
+  %x32 = trunc i64 %x to i32
+  %y32 = trunc i64 %y to i32
+  switch i64 %op, label %none [ i64 0, label %open  i64 1, label %link  i64 2, label %symlink  i64 3, label %times  i64 4, label %chown  i64 5, label %lchown ]
+none:
+  br label %done
+open:
+  %r0 = call i32 (ptr, i32, ...) @open(ptr %ca, i32 %x32, i32 %y32)
+  br label %done
+link:
+  %r1 = call i32 @link(ptr %ca, ptr %cb)
+  br label %done
+symlink:
+  %r2 = call i32 @symlink(ptr %ca, ptr %cb)
+  br label %done
+times:
+  call void @honk_sys_timespecs(ptr %ts, i64 %x, i64 %y)
   %r3 = call i32 @utimensat(i32 {{cwd}}, ptr %ca, ptr %ts, i32 0)
   br label %done
 chown:
@@ -971,8 +976,9 @@ define private i64 @honk_sys_rel(i64 %op, i64 %dir, %str %a, i64 %dir2, %str %b,
 entry:
   %one = alloca i32
   %io = alloca [16 x i8], align 8
+  %info = alloca [40 x i8], align 8
   %x32 = trunc i64 %x to i32
-  switch i64 %op, label %nosys [ i64 0, label %open  i64 1, label %mkdir  i64 2, label %remove  i64 3, label %rename  i64 5, label %root  i64 6, label %opendir ]
+  switch i64 %op, label %nosys [ i64 0, label %open  i64 1, label %mkdir  i64 2, label %remove  i64 3, label %rename  i64 4, label %symlink  i64 5, label %root  i64 6, label %opendir  i64 7, label %chmod  i64 8, label %times ]
 nosys:
   ret i64 -40
 open:
@@ -1033,6 +1039,78 @@ made:
   %h1p = inttoptr i64 %h1 to ptr
   %c1 = call i32 @CloseHandle(ptr %h1p)
   ret i64 0
+symlink:
+  ; x: 1 for a link to a directory
+  %isdir = icmp eq i32 %x32, 1
+  %lopt = select i1 %isdir, i32 1, i32 64
+  %h4 = call i64 @honk_sys_ntopen(i64 %dir, %str %a, i32 65792, i32 2, i32 %lopt) ; DELETE | FILE_WRITE_ATTRIBUTES
+  %b4 = icmp slt i64 %h4, 0
+  br i1 %b4, label %lnfail, label %ln
+lnfail:
+  ret i64 %h4
+ln:
+  %h4p = inttoptr i64 %h4 to ptr
+  %wt = call ptr @honk_wide_str(%str %b)
+  %tn = call i64 @honk_sys_wlen(ptr %wt)
+  %long = icmp ugt i64 %tn, 4000
+  br i1 %long, label %lnlong, label %lnset
+lnset:
+  %e4 = call i64 @honk_sys_ntlink(ptr %h4p, ptr %wt, i64 %tn)
+  br label %lnlong
+lnlong:
+  %r4 = phi i64 [ -22, %ln ], [ %e4, %lnset ]
+  call void @honk_sys_free(ptr %wt)
+  %lnbad = icmp slt i64 %r4, 0
+  br i1 %lnbad, label %lnundo, label %lnclose
+lnundo:
+  ; FileDispositionInfo: what was made for it goes with the handle
+  store i32 1, ptr %one
+  %un = call i32 @SetFileInformationByHandle(ptr %h4p, i32 4, ptr %one, i32 1)
+  br label %lnclose
+lnclose:
+  %c4 = call i32 @CloseHandle(ptr %h4p)
+  ret i64 %r4
+chmod:
+  %h7 = call i64 @honk_sys_ntopen(i64 %dir, %str %a, i32 256, i32 1, i32 0)
+  %b7 = icmp slt i64 %h7, 0
+  br i1 %b7, label %setfail, label %setmode
+setmode:
+  ; FileBasicInfo: a time of 0 stays; read only without the owner's write bit
+  %h7p = inttoptr i64 %h7 to ptr
+  call void @llvm.memset.p0.i64(ptr %info, i8 0, i64 40, i1 false)
+  %wbit = and i32 %x32, 128
+  %ronly = icmp eq i32 %wbit, 0
+  %attr = select i1 %ronly, i32 1, i32 128
+  %atp = getelementptr i8, ptr %info, i64 32
+  store i32 %attr, ptr %atp
+  %ok7 = call i32 @SetFileInformationByHandle(ptr %h7p, i32 0, ptr %info, i32 40)
+  br label %setdone
+times:
+  %h8 = call i64 @honk_sys_ntopen(i64 %dir, %str %a, i32 256, i32 1, i32 0)
+  %b8 = icmp slt i64 %h8, 0
+  br i1 %b8, label %setfail, label %settimes
+setfail:
+  %e78 = phi i64 [ %h7, %chmod ], [ %h8, %times ]
+  ret i64 %e78
+settimes:
+  %h8p = inttoptr i64 %h8 to ptr
+  %xh = sdiv i64 %x, 100
+  %xf = add i64 %xh, 116444736000000000
+  %yh = sdiv i64 %y, 100
+  %yf = add i64 %yh, 116444736000000000
+  store i64 %xf, ptr %info
+  %yp = getelementptr i8, ptr %info, i64 8
+  store i64 %yf, ptr %yp
+  %ok8 = call i32 @SetFileTime(ptr %h8p, ptr null, ptr %info, ptr %yp)
+  br label %setdone
+setdone:
+  %okp = phi i32 [ %ok7, %setmode ], [ %ok8, %settimes ]
+  %hset = phi ptr [ %h7p, %setmode ], [ %h8p, %settimes ]
+  %eset = call i64 @honk_sys_winerr()
+  %cset = call i32 @CloseHandle(ptr %hset)
+  %setbad = icmp eq i32 %okp, 0
+  %rset = select i1 %setbad, i64 %eset, i64 0
+  ret i64 %rset
 remove:
   %h2 = call i64 @honk_sys_ntopen(i64 %dir, %str %a, i32 65536, i32 1, i32 0)
   %b2 = icmp slt i64 %h2, 0
@@ -1098,6 +1176,60 @@ counted:
   call void @honk_sys_free(ptr %wb)
   %c3 = call i32 @CloseHandle(ptr %h3p)
   ret i64 %r3
+}
+
+; REPARSE_DATA_BUFFER of a symbolic link to the relative path w (n units):
+; tag, length, 0, where the path is and its length, twice, then it twice
+define private i64 @honk_sys_ntlink(ptr %h, ptr %w, i64 %n) {
+entry:
+  %got = alloca i32
+  %bytes = mul i64 %n, 2
+  %b16 = trunc i64 %bytes to i16
+  %both = mul i64 %n, 4
+  %size = add i64 %both, 20
+  %data = add i64 %both, 12
+  %d16 = trunc i64 %data to i16
+  %p = call ptr @honk_alloc(i64 %size)
+  store i32 -1610612724, ptr %p
+  %p4 = getelementptr i8, ptr %p, i64 4
+  store i16 %d16, ptr %p4
+  %p6 = getelementptr i8, ptr %p, i64 6
+  store i16 0, ptr %p6
+  %p8 = getelementptr i8, ptr %p, i64 8
+  store i16 0, ptr %p8
+  %p10 = getelementptr i8, ptr %p, i64 10
+  store i16 %b16, ptr %p10
+  %p12 = getelementptr i8, ptr %p, i64 12
+  store i16 %b16, ptr %p12
+  %p14 = getelementptr i8, ptr %p, i64 14
+  store i16 %b16, ptr %p14
+  %p16 = getelementptr i8, ptr %p, i64 16
+  store i32 1, ptr %p16 ; SYMLINK_FLAG_RELATIVE
+  %p20 = getelementptr i8, ptr %p, i64 20
+  call void @llvm.memcpy.p0.p0.i64(ptr %p20, ptr %w, i64 %bytes, i1 false)
+  %q = getelementptr i8, ptr %p20, i64 %bytes
+  call void @llvm.memcpy.p0.p0.i64(ptr %q, ptr %w, i64 %bytes, i1 false)
+  %s32 = trunc i64 %size to i32
+  %ok = call i32 @DeviceIoControl(ptr %h, i32 589988, ptr %p, i32 %s32, ptr null, i32 0, ptr %got, ptr null)
+  %e = call i64 @honk_sys_winerr()
+  call void @honk_sys_free(ptr %p)
+  %bad = icmp eq i32 %ok, 0
+  %r = select i1 %bad, i64 %e, i64 0
+  ret i64 %r
+}
+
+define private i64 @honk_sys_wlen(ptr %w) {
+entry:
+  br label %count
+count:
+  %n = phi i64 [ 0, %entry ], [ %n1, %count ]
+  %cp = getelementptr i16, ptr %w, i64 %n
+  %c = load i16, ptr %cp
+  %n1 = add i64 %n, 1
+  %end = icmp eq i16 %c, 0
+  br i1 %end, label %done, label %count
+done:
+  ret i64 %n
 }
 
 define private { i64, i64, i64, i64, i64 } @honk_sys_relstat(i64 %dir, %str %name) {

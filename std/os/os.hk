@@ -490,9 +490,6 @@ func MkdirAll(path string) error {
 // does not exist); the first error stops it. A symbolic link is removed
 // itself, never what it leads to.
 func RemoveAll(path string) error {
-    if GOARCH() == "wasm64" { // no other program there to change it meanwhile
-        return removeAllByName(path)
-    }
     // from the directory it is in, never by a longer path, which another
     // program could turn elsewhere with a link while this one removes
     let windows = GOOS() == "windows"
@@ -528,23 +525,6 @@ func RemoveAll(path string) error {
         return error.No
     }
     return sysErr("remove", path[:end] + inside, got)
-}
-
-func removeAllByName(path string) error {
-    let info, serr = Lstat(path)
-    if serr != error.No {
-        if errors.Is(serr, ErrNotExist) {
-            return error.No
-        }
-        return serr
-    }
-    if info.IsDir() {
-        let entries, ?rerr = ReadDir(path)
-        for e in entries {
-            let ?cerr = removeAllByName(path + "/" + e.Name())
-        }
-    }
-    return Remove(path)
 }
 
 // A Signal is a signal number (os/signal delivers them): os.Interrupt
