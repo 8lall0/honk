@@ -283,17 +283,14 @@ func ToLower(s []u8) []u8 {
     return Map(unicode.ToLower, s)
 }
 
-// Map is s with each rune replaced by f's (a negative result drops it);
-// an invalid byte is mapped as U+FFFD, as Go's.
+// Map is s with each rune replaced by f's; an invalid byte is mapped as
+// U+FFFD, as Go's.
 func Map(f func(rune) rune, s []u8) []u8 {
     let mut out = make([]u8, 0)
     let mut i = 0
     for i < len(s) {
         let r, w = utf8.DecodeRune(s[i:])
-        let m = f(r)
-        if i64(m) >= 0 {
-            utf8.AppendRune(mut out, m)
-        }
+        utf8.AppendRune(mut out, f(r))
         i += w
     }
     return out

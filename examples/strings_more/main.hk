@@ -1,0 +1,78 @@
+// strings, compared with Go: expected.out is what the same program in Go prints
+// (with <nil> for error.No).
+module main
+
+import "fmt"
+import "strings"
+import "unicode"
+
+func main() {
+    let up = func(r rune) rune {
+        return unicode.ToUpper(r)
+    }
+    let sep = func(r rune) bool { return r == ',' || r == ' ' }
+    for s in []string{"", "a", "a,b,c", ",a,,b,", "héllo, wörld,", "  sp  ace ", "日本,語,", "x,,", "ÀÉa1b2", "1,2"} {
+        fmt.Printf("%q\n", strings.DeleteFunc(strings.Map(up, s), func(r rune) bool { return r == ',' }))
+        fmt.Printf("%q\n", fmt.Sprintf("%v", strings.LastIndexAny(s, "a,é")))
+        fmt.Printf("%q\n", fmt.Sprintf("%v", strings.LastIndexFunc(s, sep)))
+        fmt.Printf("%q\n", strings.TrimLeftFunc(s, sep))
+        fmt.Printf("%q\n", strings.TrimRightFunc(s, sep))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, ",", -1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, ",", 0))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, ",", 1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, ",", 2))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, "", -1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, "", 0))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, "", 1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, "", 2))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, "é", -1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, "é", 0))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, "é", 1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, "é", 2))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, " ", -1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, " ", 0))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, " ", 1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, " ", 2))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, ",b", -1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, ",b", 0))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, ",b", 1))
+        fmt.Printf("%q\n", strings.SplitAfterN(s, ",b", 2))
+        let a, b, ok = strings.CutLast(s, ",")
+        fmt.Println(a, b, ok)
+        for p in strings.SplitAfterSeq(s, ",") {
+            fmt.Printf("%q|", p)
+        }
+        fmt.Println()
+        for p in strings.SplitAfterSeq(s, "") {
+            fmt.Printf("%q|", p)
+        }
+        fmt.Println()
+        for p in strings.FieldsFuncSeq(s, clone(sep)) {
+            fmt.Printf("%q|", p)
+        }
+        fmt.Println()
+    }
+    let mut r = strings.NewReader("aé日b")
+    for _ in 0..6 {
+        let c, n, e = r.ReadRune()
+        fmt.Println(i64(c), n, e, r.Len(), r.Size())
+    }
+    fmt.Println(r.UnreadByte())
+    for _ in 0..2 {
+        let b, e = r.ReadByte()
+        fmt.Println(b, e)
+    }
+    for x in [][2]i64{{2, 0}, { 1, 1 }, { -1, 2 }, { -9, 1 }, { 0, 7 }, { 20, 0 }} {
+        let n, e = r.Seek(x[0], x[1])
+        fmt.Println(n, e)
+        let c, m, e2 = r.ReadRune()
+        fmt.Println(i64(c), m, e2)
+    }
+    let mut buf = make([]u8, 4)
+    for o in []i64{0, 3, 5, 7, -1} {
+        let n, e = r.ReadAt(mut buf, o)
+        fmt.Println(n, e, buf)
+    }
+    r.Reset("")
+    fmt.Println(r.UnreadByte(), r.Len())
+}
