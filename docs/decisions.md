@@ -757,6 +757,13 @@ a Pico): std/board/<name>, chosen by `platform <name>` (load.boardArch lists
 them), importable only by a program for that board. `honk init -board pico`
 starts a project; `honk run` puts it on the Pico and shows its output (pico.hk).
 
+**machine** (2026-12-28, user's call: under each board, not in the common
+library): in a program with a `platform` line, `import "machine"` is that
+board's module, so one program can serve several boards; without one it is an
+error, and there is no std/machine. A board gives the same names for the same
+things (Output, Set, Input, Get, Analog, LED); what it lacks is a compile
+error, never a function that does nothing.
+
 ## WebAssembly
 
 **WebAssembly** (2026-12-26, user's call: 64-bit first, goroutines later,

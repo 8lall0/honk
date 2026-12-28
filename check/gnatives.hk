@@ -466,6 +466,13 @@ func (g mut Gen) runtime() string {
     append(mut sb, g.sigRuntime())
     append(mut sb, g.fuzzRuntime())
     append(mut sb, g.panicRuntime())
+    if g.goos == "darwin" && g.arch != "arm64" {
+        // an Intel Mac's plain readdir is the old one, whose names are at
+        // another offset (as stat's, osInfoIR); arm64 has only the new
+        for name in []string{"opendir", "readdir"} {
+            sb = strings.ReplaceAll(sb, "@" + name + "(", "@\"" + name + "$INODE64\"(")
+        }
+    }
     return dedupeDecls(sb)
 }
 

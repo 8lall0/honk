@@ -10,7 +10,9 @@ func main() error {
     let mut a, ?err = net.ListenUDP("udp", "127.0.0.1:0")
     let addr = a.LocalAddr()
     let _b, berr = net.ListenUDP("udp", addr)
-    fmt.Println(strings.ReplaceAll(str(berr), addr, "ADDR"))
+    // (the reason in the system's words, which differ)
+    let start = "listen udp " + addr + ": bind: "
+    fmt.Println(strings.HasPrefix(str(berr), start), len(str(berr)) > len(start))
     let ?err = a.Close()
     let _c, ?err = net.ListenUDP("udp", addr)
     fmt.Println("free once closed")

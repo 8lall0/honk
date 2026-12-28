@@ -86,6 +86,7 @@ struct loader {
     root      string
     arch      string
     tests     bool   // keep the main module's _test.hk files
+    platform  string // the program's board (honk.mod's platform line), or ""
     stdTest   string // honk test of a std module (std/x): its import path
     trusted   map[string]bool
     byPath    map[string]i64 // import path → index in mods
@@ -291,6 +292,7 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
         platform = "std/internal/wasm" // -os wasm: no board to name
         platDir = platform
     }
+    l.platform = clone(platform)
     if platform != "" {
         l.trusted.set(platform, true)
         l.load(platform, platDir, syntax.Pos{ File: mainFile })
@@ -1012,6 +1014,19 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
             }
             if isStd(p) {
                 l.errorf(ipos, fmt.Sprintf("standard library modules are imported without std/: import %v", strconv.Quote(strings.TrimPrefix(p, "std/"))))
+                continue
+            }
+            // machine is the program's board, whichever honk.mod names: one
+            // program for several boards
+            if p == "machine" && !std && !IsDepPath(importPath) && !l.hasProjectModule(p) {
+                if l.platform == "" {
+                    l.errorf(ipos, "machine is the board of a program without an operating system: honk.mod needs a line like `platform pico`")
+                    continue
+                }
+                l.mods[idx].Files[i].Imports[j].Path = clone(l.platform)
+                if l.mods[idx].Files[i].Imports[j].Alias == "" {
+                    l.mods[idx].Files[i].Imports[j].Alias = "machine"
+                }
                 continue
             }
             // the standard library is imported like Go's: import "strings"

@@ -77,7 +77,10 @@ jobs:
       - name: system
         run: sw_vers; uname -m; clang --version
       - name: stage0 from the seed
-        run: clang -arch x86_64 -O2 -Wno-override-module -pthread -lm seed/honk-darwin.ll -o honk0
+        run: |
+          # (its functions keep their names, for sample below)
+          sed 's/^define private /define internal /' seed/honk-darwin.ll > named.ll
+          clang -arch x86_64 -O2 -Wno-override-module -pthread -lm named.ll -o honk0
       - name: build honk with itself
         run: |
           # a program under Rosetta starts clang as amd64 too, for amd64

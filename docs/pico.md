@@ -31,19 +31,19 @@ Its `main.hk` blinks the light on the board and prints over the USB cable:
 ```go
 module main
 
-import "board/pico"
+import "machine"
 import "fmt"
 import "time"
 
 func main() {
-    pico.Output(pico.LED)
+    machine.Output(machine.LED)
     let mut n = 0
     for {
         n++
         fmt.Println("blink", n)
-        pico.Set(pico.LED, true)
+        machine.Set(machine.LED, true)
         time.Sleep(200 * time.Millisecond)
-        pico.Set(pico.LED, false)
+        machine.Set(machine.LED, false)
         time.Sleep(800 * time.Millisecond)
     }
 }
@@ -70,17 +70,19 @@ What was printed before a terminal opened is kept, up to 1023 bytes.
 
 ## The board's functions
 
-The package is `board/pico` (`honk doc board/pico`); it comes with `honk`.
+`machine` is the board `honk.mod` names, so one program can serve several
+boards. This one is `board/pico` (`honk doc board/pico`), which comes with
+`honk`; a program can import it by that name too, to use only this board.
 
 | Function | What it does |
 | --- | --- |
-| `pico.Output(pin)` | makes a pin an output, low |
-| `pico.Set(pin, high)` | sets an output |
-| `pico.Input(pin, pull)` | makes a pin an input; `pico.PullUp`, `PullDown` or `PullNone`: what it reads with nothing connected |
-| `pico.Get(pin)` | reads a pin |
-| `pico.Analog(pin)` | the voltage on pin 26, 27 or 28, in millivolts |
-| `pico.Temperature()` | the chip's temperature, in thousandths of a degree Celsius (some degrees off) |
-| `pico.LED` | the pin of the light on the board |
+| `machine.Output(pin)` | makes a pin an output, low |
+| `machine.Set(pin, high)` | sets an output |
+| `machine.Input(pin, pull)` | makes a pin an input; `machine.PullUp`, `PullDown` or `PullNone`: what it reads with nothing connected |
+| `machine.Get(pin)` | reads a pin |
+| `machine.Analog(pin)` | the voltage on pin 26, 27 or 28, in millivolts |
+| `machine.Temperature()` | the chip's temperature, in thousandths of a degree Celsius (some degrees off) |
+| `machine.LED` | the pin of the light on the board |
 
 Pins have the numbers of the chip (GP0 to GP28), not of the connector.
 
@@ -92,28 +94,28 @@ watches the button:
 ```go
 module main
 
-import "board/pico"
+import "machine"
 import "fmt"
 import "thread"
 import "time"
 
 func blink() {
     for {
-        pico.Set(pico.LED, true)
+        machine.Set(machine.LED, true)
         time.Sleep(100 * time.Millisecond)
-        pico.Set(pico.LED, false)
+        machine.Set(machine.LED, false)
         time.Sleep(900 * time.Millisecond)
     }
 }
 
 func main() {
-    pico.Output(pico.LED)
-    pico.Input(15, pico.PullUp)
+    machine.Output(machine.LED)
+    machine.Input(15, machine.PullUp)
     let p = thread.NewPool(1)
     p.Go(blink())
     let mut was = false
     for {
-        let pressed = !pico.Get(15)
+        let pressed = !machine.Get(15)
         if pressed && !was {
             fmt.Println("pressed")
         }

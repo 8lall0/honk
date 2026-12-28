@@ -5,7 +5,8 @@
 // from the repository root. It checks that the sources are formatted; runs
 // every examples/<name>/ and compares stdout, stderr and the
 // exit code with its expected.out (an args file gives the program's
-// arguments, one per line; a stdin file its input; a check-only file makes
+// arguments, one per line; a stdin file its input; a unix file keeps it off
+// Windows, and says why; a check-only file makes
 // it a type-check for each target instead; a test file runs honk test on
 // it, the args file giving honk test's flags, with durations shown as
 // 0.00s; a flags file holds flags for honk run, like -g; an lsp file is a
@@ -228,6 +229,8 @@ func listJobs(filter string) ([]Job, error) {
             kind = 4
         } else if exists(dir + "/check-only") {
             kind = 2
+        } else if exists(dir + "/unix") && os.GOOS() == "windows" {
+            continue // (the file says why)
         } else if name == "pico" {
             continue // needs the board: checkPanics builds it
         }
@@ -438,7 +441,7 @@ func runExample(dir string, honk string, update bool, san string) string {
 // unframed one per line with $DIR again, against expected.out.
 func runLSP(dir string, honk string, update bool) string {
     let wd, _ = os.Getwd()
-    let abs = wd + "/" + dir
+    let abs = strings.ReplaceAll(wd, `\`, `\\`) + "/" + dir // (as it is in JSON)
     let mut in = ""
     for l in strings.Split(readText(dir + "/lsp"), "\n") {
         if strings.TrimSpace(l) == "" {
@@ -477,7 +480,7 @@ func runLSP(dir string, honk string, update bool) string {
 // are lines already.
 func runMCP(dir string, honk string, update bool) string {
     let wd, _ = os.Getwd()
-    let abs = wd + "/" + dir
+    let abs = strings.ReplaceAll(wd, `\`, `\\`) + "/" + dir // (as it is in JSON)
     let name = fmt.Sprintf("%v/honk-mcp-session-%v-%v", os.TempDir(), os.Getpid(), strings.ReplaceAll(dir, "/", "_"))
     let werr = os.WriteFile(name, []u8(strings.ReplaceAll(readText(dir + "/mcp"), "$DIR", abs)))
     if werr != error.No {

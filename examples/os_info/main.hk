@@ -17,7 +17,9 @@ func main() error {
     let ?cerr = os.Chmod(dir + "/f.txt", 0o640)
     let before = time.Now().Add(-time.Minute)
     let fi, ?serr = os.Stat(dir + "/f.txt")
-    fmt.Println(fi.Name(), fi.Size(), fi.Mode(), fi.Mode().IsRegular(), fi.IsDir(), fi.ModTime().After(before))
+    // Windows has no such permissions: a file is writable or not
+    let kept = os.GOOS() == "windows" || fi.Mode().Perm() == 0o640
+    fmt.Println(fi.Name(), fi.Size(), kept, fi.Mode().IsRegular(), fi.IsDir(), fi.ModTime().After(before))
     let di, ?derr = os.Stat(dir)
     fmt.Println(di.IsDir(), di.Mode().IsDir(), di.Mode().Type() == os.ModeDir)
     let _, mErr = os.Stat(dir + "/missing")
@@ -28,7 +30,8 @@ func main() error {
     let ?m2 = os.Mkdir("sub")
     let mut f, ?oErr = os.Open("f.txt")
     let ffi, ?fsErr = f.Stat()
-    fmt.Println(ffi.Size(), ffi.Mode().Perm())
+    fmt.Println(ffi.Size(), ffi.Mode() == fi.Mode())
+    let ?clErr = f.Close()
     let es, ?rdErr = os.ReadDir(".")
     for e in es {
         let info, ?iErr = e.Info()
@@ -38,6 +41,7 @@ func main() error {
     fmt.Println(os.Getpid() > 0)
     let h, hErr = os.Hostname()
     fmt.Println(h != "", hErr)
+    let ?upErr = os.Chdir(os.TempDir()) // (Windows keeps the directory a program is in)
     let ?rmErr = os.RemoveAll(dir)
 
     // time's channels
