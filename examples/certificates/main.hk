@@ -1,0 +1,103 @@
+// Keys and certificates made here: an authority, a certificate it signs on
+// request, and a server that uses one.
+module main
+
+import "bytes"
+import "crypto"
+import "crypto/ecdsa"
+import "crypto/ed25519"
+import "crypto/rsa"
+import "crypto/x509"
+import "encoding/hex"
+import "encoding/pem"
+import "fmt"
+import "io"
+import "net/http"
+import "net/http/httptest"
+import "strings"
+import "time"
+
+func made(kind string, key any, pub any) {
+    // to files and back
+    let k8, err = x509.MarshalPKCS8PrivateKey(key)
+    let text = pem.EncodeToMemory(pem.Block{ Type: "PRIVATE KEY", Bytes: k8 })
+    let block, _, _ = pem.Decode(text)
+    let back, err2 = x509.ParsePKCS8PrivateKey(block.Bytes)
+    let again, _ = x509.MarshalPKCS8PrivateKey(back)
+    fmt.Println(kind, err, err2, bytes.Equal(again, block.Bytes))
+
+    let name = x509.Name{ CommonName: "Authority, " + kind, Organization: []string{"Honk"}, Country: []string{"IT"} }
+    let t = x509.Certificate{ Subject: name, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign, PermittedDNSDomains: []string{"example.com"} }
+    let der, cerr = x509.CreateCertificate(t, t, pub, key)
+    let ca, perr = x509.ParseCertificate(der)
+    fmt.Println(" ", cerr, perr, ca.Subject, ca.CheckSignatureFrom(ca))
+
+    // someone asks for a certificate, and gets it
+    let theirs, _ = ed25519.GenerateKey()
+    let request, rerr = x509.CreateCertificateRequest(x509.Certificate{ DNSNames: []string{"www.example.com"}, IPAddresses: []string{"::1"} }, theirs)
+    let mut asked, aerr = x509.ParseCertificateRequest(request)
+    fmt.Println(" ", rerr, aerr, asked.DNSNames, asked.IPAddresses)
+    asked.NotBefore = time.Now().Add(-time.Hour)
+    asked.NotAfter = time.Now().Add(time.Hour)
+    asked.ExtKeyUsage = []i64{x509.ExtKeyUsageServerAuth}
+    let itsKey, _ = asked.PublicKey()
+    let leafDER, lerr = x509.CreateCertificate(asked, ca, itsKey, key)
+    let leaf, _ = x509.ParseCertificate(leafDER)
+    let mut roots = x509.NewCertPool()
+    roots.AddCert(ca)
+    for host in []string{"www.example.com", "other.example.com"} {
+        let _, verr = leaf.Verify(x509.VerifyOptions{ Roots: clone(roots), DNSName: host })
+        fmt.Println(" ", lerr, verr)
+    }
+    let mut wrong = clone(request)
+    wrong[len(wrong) - 1] ^= 1
+    let _, werr = x509.ParseCertificateRequest(wrong)
+    fmt.Println(" ", werr != error.No)
+}
+
+func main() {
+    let seed, _ = hex.DecodeString("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let ed, err = ed25519.NewKeyFromSeed(seed)
+    fmt.Printf("%v %x\n%x\n", err, ed.Public().Bytes(), ed25519.Sign(ed, []u8{}))
+    let sig = ed25519.Sign(ed, []u8("hello"))
+    fmt.Println(ed25519.Verify(ed.Public(), []u8("hello"), sig), ed25519.Verify(ed.Public(), []u8("hallo"), sig))
+    made("ed25519", ed, ed.Public())
+    let ec, _ = ecdsa.GenerateKey("P-384")
+    made("ecdsa", ec, ec.Public())
+    let r, rerr = rsa.GenerateKey(2048)
+    fmt.Println(rerr)
+    made("rsa", r, r.Public())
+    let secret, eerr = rsa.EncryptOAEP(r.Public(), crypto.SHA256, []u8("a key"), []u8{})
+    let open, derr = rsa.DecryptOAEP(r, crypto.SHA256, secret, []u8{})
+    let _, other = rsa.DecryptOAEP(r, crypto.SHA256, secret, []u8("another label"))
+    fmt.Printf("%v %s %v %v\n", eerr, open, derr, other)
+    let _, small = rsa.GenerateKey(1024)
+    fmt.Println(small)
+
+    // refused
+    let now = time.Now()
+    let good = x509.Certificate{ NotBefore: now, NotAfter: now.Add(time.Hour) }
+    let mut late = clone(good)
+    late.NotAfter = now.Add(-time.Hour)
+    let _, e1 = x509.CreateCertificate(late, late, ed.Public(), ed)
+    fmt.Println(e1)
+    let _, e2 = x509.CreateCertificate(good, good, ed, ed)
+    fmt.Println(e2)
+    let mut names = clone(good)
+    names.DNSNames = []string{"caffè.example.com"}
+    let _, e3 = x509.CreateCertificate(names, names, ed.Public(), ed)
+    fmt.Println(e3)
+
+    // a server over TLS, for a test
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/", func(w mut http.ResponseWriter, req mut http.Request) {
+        let _, _ = fmt.Fprintln(mut w, "hello over", req.Proto, req.TLS.Version == 0x0304)
+    })
+    let mut ts = httptest.NewTLSServer(mux)
+    let mut resp, gerr = ts.Client().Get(ts.URL + "/")
+    let body, _ = io.ReadAll(mut resp.Body)
+    fmt.Printf("%v %v %v %s", strings.HasPrefix(ts.URL, "https://"), gerr, resp.StatusCode, body)
+    let _, terr = http.Get(ts.URL + "/")
+    fmt.Println(strings.Contains(str(terr), "x509"))
+    ts.Close()
+}

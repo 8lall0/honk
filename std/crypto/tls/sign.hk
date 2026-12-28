@@ -5,12 +5,13 @@ module tls
 
 import "crypto"
 import "crypto/ecdsa"
+import "crypto/ed25519"
 import "crypto/rsa"
 import "crypto/sha256"
 import "crypto/sha512"
 import "crypto/x509"
 
-// isRSA reports whether cert's key is RSA (else ECDSA).
+// isRSA reports whether cert's key is RSA (else ECDSA or Ed25519).
 func (cert Certificate) isRSA() bool {
     return len(cert.RSAKey.PublicKey.N) > 0
 }
@@ -23,6 +24,9 @@ func schemesFor(cert Certificate, tls13 bool) []i64 {
             return []i64{PSSWithSHA256, PSSWithSHA384, PSSWithSHA512}
         }
         return []i64{PSSWithSHA256, PSSWithSHA384, PSSWithSHA512, PKCS1WithSHA256, PKCS1WithSHA384, PKCS1WithSHA512}
+    }
+    if cert.KeyCurve == "Ed25519" {
+        return []i64{Ed25519}
     }
     if cert.KeyCurve == "P-384" {
         if tls13 {
@@ -81,6 +85,10 @@ func digestOf(h i64, data []u8) []u8 {
 
 // signWith signs data with cert's key and scheme.
 func signWith(cert Certificate, scheme i64, data []u8) ([]u8, error) {
+    if scheme == Ed25519 {
+        let key, ?err = ed25519.NewKeyFromSeed(cert.KeyScalar)
+        return ed25519.Sign(key, data), error.No
+    }
     let h = schemeHash(scheme)
     let digest = digestOf(h, data)
     if cert.isRSA() {
@@ -223,6 +231,16 @@ func verifyPeerSignature(scheme i64, cert x509.Certificate, signed []u8, sig []u
         }
         if !ecdsa.VerifyASN1(pub, d, sig) {
             return error(format("tls: invalid signature by the %v certificate: ECDSA verification failure", who))
+        }
+        return error.No
+    }
+    if scheme == Ed25519 {
+        if cert.PublicKeyAlgorithm != x509.Ed25519 {
+            return error(format("tls: invalid signature by the %v certificate: wrong key type", who))
+        }
+        let pub, ?perr = ed25519.NewPublicKey(cert.Ed25519Key)
+        if !ed25519.Verify(pub, signed, sig) {
+            return error(format("tls: invalid signature by the %v certificate: Ed25519 verification failure", who))
         }
         return error.No
     }

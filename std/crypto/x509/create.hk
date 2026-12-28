@@ -1,0 +1,463 @@
+// Making certificates and requests for one.
+module x509
+
+import "bytes"
+import "crypto"
+import "crypto/ecdsa"
+import "crypto/ed25519"
+import "crypto/rand"
+import "crypto/rsa"
+import "crypto/sha256"
+import "net"
+import "slices"
+import "strconv"
+import "strings"
+import "time"
+
+// ---------- DER ----------
+
+// der is a value of a tag, whose content is the parts, one after the other.
+func der(tag u8, parts ...[]u8) []u8 {
+    let mut n = 0
+    for p in parts {
+        n += len(p)
+    }
+    let mut out = []u8{tag}
+    if n < 128 {
+        append(mut out, u8(n))
+    } else {
+        let size = uintBytes(n)
+        append(mut out, u8(0x80 | len(size)))
+        append(mut out, size...)
+    }
+    for p in parts {
+        append(mut out, p...)
+    }
+    return out
+}
+
+// uintBytes is v, not negative, in as few big-endian bytes as it takes.
+func uintBytes(v i64) []u8 {
+    let mut out []u8
+    let mut shift = 56
+    for shift >= 0 {
+        let b = u8(v >> u64(shift) & 255)
+        if b != 0 || len(out) > 0 || shift == 0 {
+            append(mut out, b)
+        }
+        shift -= 8
+    }
+    return out
+}
+
+// integer is the INTEGER of big-endian bytes, not negative.
+func integer(b []u8) []u8 {
+    let mut i = 0
+    for i < len(b) - 1 && b[i] == 0 {
+        i++
+    }
+    if len(b) == 0 {
+        return []u8{2, 1, 0}
+    }
+    if b[i] >= 128 {
+        return der(2, []u8{0}, b[i:])
+    }
+    return der(2, b[i:])
+}
+
+func oidDER(s string) []u8 {
+    let mut out []u8
+    let parts = strings.Split(s, ".")
+    let mut first = 0
+    for i, p in parts {
+        let mut v, _ = strconv.ParseInt(p, 10)
+        if i == 0 {
+            first = v
+            continue
+        }
+        if i == 1 {
+            v += first * 40
+        }
+        let mut shift = 56
+        for shift >= 0 {
+            let b = v >> u64(shift)
+            if b != 0 || shift == 0 {
+                let mut c = u8(b & 127)
+                if shift > 0 {
+                    c |= 128
+                }
+                append(mut out, c)
+            }
+            shift -= 7
+        }
+    }
+    return der(6, out)
+}
+
+// textDER is a string: a PrintableString if it can, as Go's.
+func textDER(s string) []u8 {
+    for i in 0..len(s) {
+        let c = s[i]
+        let plain = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+        if !plain && !strings.Contains(" '()+,-./:=?", str(rune(c))) {
+            return der(12, []u8(s))
+        }
+    }
+    return der(19, []u8(s))
+}
+
+func timeDER(t time.Time) []u8 {
+    let u = t.UTC()
+    let year, _, _ = u.Date()
+    if year >= 1950 && year < 2050 {
+        return der(0x17, []u8(u.Format("060102150405Z")))
+    }
+    return der(0x18, []u8(u.Format("20060102150405Z")))
+}
+
+func nameDER(n Name) []u8 {
+    let mut out []u8
+    let ids = []string{"2.5.4.6", "2.5.4.8", "2.5.4.7", "2.5.4.9", "2.5.4.17", "2.5.4.10", "2.5.4.11"}
+    let values = []&[]string{n.Country, n.Province, n.Locality, n.StreetAddress, n.PostalCode, n.Organization, n.OrganizationalUnit}
+    for i, vs in values {
+        if len(vs) == 0 {
+            continue
+        }
+        // a SET: in the order of the bytes
+        let mut all [][]u8
+        for v in vs {
+            append(mut all, der(0x30, oidDER(ids[i]), textDER(v)))
+        }
+        slices.SortFunc(mut all, func(a []u8, b []u8) i64 { return bytes.Compare(a, b) })
+        let mut set []u8
+        for v in all {
+            append(mut set, v...)
+        }
+        append(mut out, der(0x31, set)...)
+    }
+    if n.CommonName != "" {
+        append(mut out, der(0x31, der(0x30, oidDER("2.5.4.3"), textDER(n.CommonName)))...)
+    }
+    if n.SerialNumber != "" {
+        append(mut out, der(0x31, der(0x30, oidDER("2.5.4.5"), textDER(n.SerialNumber)))...)
+    }
+    return der(0x30, out)
+}
+
+func extension(id string, critical bool, value []u8) []u8 {
+    let mut c []u8
+    if critical {
+        c = []u8{1, 1, 0xff}
+    }
+    return der(0x30, oidDER(id), c, der(4, value))
+}
+
+// altNames is the subject alternative names; nothing if there are none.
+func altNames(t Certificate) ([]u8, error) {
+    let mut names []u8
+    for s in t.DNSNames {
+        let ?err = ascii(s)
+        append(mut names, der(0x82, []u8(s))...)
+    }
+    for s in t.EmailAddresses {
+        let ?err = ascii(s)
+        append(mut names, der(0x81, []u8(s))...)
+    }
+    for s in t.IPAddresses {
+        let b, ?err = addressDER(s)
+        append(mut names, der(0x87, b)...)
+    }
+    if len(names) == 0 {
+        return names, error.No
+    }
+    let empty = len(nameDER(t.Subject)) == 2
+    return extension("2.5.29.17", empty, der(0x30, names)), error.No
+}
+
+func ascii(s string) error {
+    for i in 0..len(s) {
+        if s[i] >= 128 || s[i] == 0 {
+            return error(format("x509: %v cannot be put in a certificate: a name outside ASCII is written in punycode", s))
+        }
+    }
+    return error.No
+}
+
+func addressDER(s string) ([]u8, error) {
+    let ip, ok = net.ParseIP(s)
+    if !ok {
+        return []u8{}, error("x509: not an IP address: " + s)
+    }
+    return ipBytes(ip), error.No
+}
+
+// subtree is what name constraints say of DNS names and ranges.
+func subtree(tag u8, names []string, ranges []string) ([]u8, error) {
+    let mut out []u8
+    for s in names {
+        let ?err = ascii(s)
+        append(mut out, der(0x30, der(0x82, []u8(s)))...)
+    }
+    for s in ranges {
+        let addr, size, found = strings.Cut(s, "/")
+        let mut b, ?err = addressDER(addr)
+        let n, perr = strconv.ParseInt(size, 10)
+        if !found || perr != error.No || n < 0 || n > 8 * len(b) {
+            return out, error("x509: not a range of addresses: " + s)
+        }
+        let count = len(b)
+        for i in 0..count {
+            let ones = max(0, min(8, n - 8 * i)) // (a shift by 8 gives 0)
+            append(mut b, ^(u8(255) >> u8(ones)))
+        }
+        append(mut out, der(0x30, der(0x87, b))...)
+    }
+    if len(out) == 0 {
+        return out, error.No
+    }
+    return der(tag, out), error.No
+}
+
+func usageBits(v i64) []u8 {
+    let mut b = [2]u8{}
+    let mut last = 0
+    for i in 0..9 {
+        if v >> u64(i) & 1 == 1 {
+            b[i / 8] |= 0x80 >> u8(i % 8)
+            last = i
+        }
+    }
+    return der(3, []u8{u8(7 - last % 8)}, b[:last / 8 + 1])
+}
+
+func extUsageOID(u i64) string {
+    if u == ExtKeyUsageAny {
+        return "2.5.29.37.0"
+    }
+    return format("1.3.6.1.5.5.7.3.%v", u)
+}
+
+// publicDER is a private key's public one, in PKIX form.
+func publicDER(key any) ([]u8, error) {
+    match key {
+        rsa.PrivateKey(k) {
+            return MarshalPKIXPublicKey(k.Public())
+        }
+        ecdsa.PrivateKey(k) {
+            return MarshalPKIXPublicKey(k.Public())
+        }
+        ed25519.PrivateKey(k) {
+            return MarshalPKIXPublicKey(k.Public())
+        }
+    }
+    return []u8{}, notKey()
+}
+
+// algorithm is the AlgorithmIdentifier of what sign makes with key.
+func algorithm(key any) []u8 {
+    match key {
+        rsa.PrivateKey(_k) {
+            return der(0x30, oidDER("1.2.840.113549.1.1.11"), []u8{5, 0})
+        }
+        ecdsa.PrivateKey(k) {
+            if k.Public().Curve() == "P-384" {
+                return der(0x30, oidDER("1.2.840.10045.4.3.3"))
+            }
+            return der(0x30, oidDER("1.2.840.10045.4.3.2"))
+        }
+    }
+    return der(0x30, oidDER("1.3.101.112"))
+}
+
+func sign(key any, data []u8) ([]u8, error) {
+    match key {
+        rsa.PrivateKey(k) {
+            return rsa.SignPKCS1v15(k, crypto.SHA256, digest(crypto.SHA256, data))
+        }
+        ecdsa.PrivateKey(k) {
+            if k.Public().Curve() == "P-384" {
+                return ecdsa.SignASN1(k, digest(crypto.SHA384, data))
+            }
+            return ecdsa.SignASN1(k, digest(crypto.SHA256, data))
+        }
+        ed25519.PrivateKey(k) {
+            return ed25519.Sign(k, data), error.No
+        }
+    }
+    return []u8{}, notKey()
+}
+
+// keyId is what a certificate calls its key: the hash of its bits, cut to
+// 20 bytes (RFC 7093).
+func keyId(spki []u8) []u8 {
+    let e = read(spki, 0, len(spki))
+    let alg = read(spki, e.start, e.end)
+    let k = read(spki, alg.next, e.end)
+    let sum = sha256.Sum256(spki[k.start + 1:k.end])
+    return clone(sum[:20])
+}
+
+// CreateCertificate makes a certificate for the public key pub, signed by
+// the private key of parent, and gives its DER. For one that signs itself
+// parent is the template, and key pub's.
+//
+// Of the template it takes SerialNumber (random if empty), Subject,
+// NotBefore, NotAfter, KeyUsage, ExtKeyUsage, UnknownExtKeyUsage,
+// BasicConstraintsValid with IsCA and MaxPathLen (how many authorities may
+// follow: 0 is none, -1 any number),
+// SubjectKeyId, DNSNames, EmailAddresses, IPAddresses and the name
+// constraints. The key says how it is signed: SHA-256 (SHA-384 for P-384),
+// or Ed25519.
+//
+//     let key, ?err = ed25519.GenerateKey()
+//     let t = x509.Certificate{
+//         Subject: x509.Name{ CommonName: "localhost" },
+//         DNSNames: []string{"localhost"},
+//         NotBefore: time.Now(),
+//         NotAfter: time.Now().Add(24 * time.Hour),
+//     }
+//     let der, ?err2 = x509.CreateCertificate(t, t, key.Public(), key)
+func CreateCertificate(template Certificate, parent Certificate, pub any, key any) ([]u8, error) {
+    let spki, ?perr = MarshalPKIXPublicKey(pub)
+    let signer, ?serr = publicDER(key)
+    let parentKey, kerr = parent.PublicKey()
+    if kerr == error.No {
+        let its, ?ierr = MarshalPKIXPublicKey(parentKey)
+        if !bytes.Equal(its, signer) {
+            return []u8{}, error("x509: the private key is not that of the parent certificate")
+        }
+    }
+    if !template.NotAfter.After(template.NotBefore) {
+        return []u8{}, error("x509: a certificate that ends (NotAfter) before it starts (NotBefore)")
+    }
+    let year, _, _ = template.NotAfter.UTC().Date()
+    let year0, _, _ = template.NotBefore.UTC().Date()
+    if year > 9999 || year0 < 1 {
+        return []u8{}, error("x509: a certificate's years go from 1 to 9999")
+    }
+    if template.IsCA && !template.BasicConstraintsValid {
+        return []u8{}, error("x509: IsCA without BasicConstraintsValid")
+    }
+    let mut serial = clone(template.SerialNumber)
+    if len(serial) == 0 {
+        serial = rand.Bytes(16)
+        serial[0] = serial[0] & 0x7f | 0x40
+    }
+    if len(serial) > 20 {
+        return []u8{}, error("x509: a serial number has at most 20 bytes")
+    }
+    let subject = nameDER(template.Subject)
+    let mut issuer = clone(parent.RawSubject)
+    if len(issuer) == 0 {
+        issuer = nameDER(parent.Subject)
+    }
+
+    let mut x []u8
+    if template.KeyUsage != 0 {
+        append(mut x, extension("2.5.29.15", true, usageBits(template.KeyUsage))...)
+    }
+    if len(template.ExtKeyUsage) + len(template.UnknownExtKeyUsage) > 0 {
+        let mut ids []u8
+        for u in template.ExtKeyUsage {
+            append(mut ids, oidDER(extUsageOID(u))...)
+        }
+        for u in template.UnknownExtKeyUsage {
+            append(mut ids, oidDER(u)...)
+        }
+        append(mut x, extension("2.5.29.37", false, der(0x30, ids))...)
+    }
+    if template.BasicConstraintsValid {
+        let mut v []u8
+        if template.IsCA {
+            v = []u8{1, 1, 0xff}
+            if template.MaxPathLen >= 0 {
+                append(mut v, integer(uintBytes(template.MaxPathLen))...)
+            }
+        }
+        append(mut x, extension("2.5.29.19", true, der(0x30, v))...)
+    }
+    let mut id = clone(template.SubjectKeyId)
+    if len(id) == 0 && template.IsCA {
+        id = keyId(spki)
+    }
+    if len(id) > 0 {
+        append(mut x, extension("2.5.29.14", false, der(4, id))...)
+    }
+    if len(parent.SubjectKeyId) > 0 && !bytes.Equal(signer, spki) {
+        append(mut x, extension("2.5.29.35", false, der(0x30, der(0x80, parent.SubjectKeyId)))...)
+    }
+    let names, ?nerr = altNames(template)
+    append(mut x, names...)
+    let allowed, ?aerr = subtree(0xa0, template.PermittedDNSDomains, template.PermittedIPRanges)
+    let refused, ?rerr = subtree(0xa1, template.ExcludedDNSDomains, template.ExcludedIPRanges)
+    if len(allowed) + len(refused) > 0 {
+        append(mut x, extension("2.5.29.30", true, der(0x30, allowed, refused))...)
+    }
+    if len(x) > 0 {
+        x = der(0xa3, der(0x30, x))
+    }
+
+    let alg = algorithm(key)
+    let validity = der(0x30, timeDER(template.NotBefore), timeDER(template.NotAfter))
+    let tbs = der(0x30, []u8{0xa0, 3, 2, 1, 2}, integer(serial), alg, issuer, validity, subject, spki, x)
+    let sig, ?gerr = sign(key, tbs)
+    return der(0x30, tbs, alg, bitString(sig)), error.No
+}
+
+// CreateCertificateRequest makes a request (PKCS #10) for a certificate for
+// key, as an authority such as Let's Encrypt takes, and gives its DER. Of
+// the template it takes Subject, DNSNames, EmailAddresses and IPAddresses.
+func CreateCertificateRequest(template Certificate, key any) ([]u8, error) {
+    let spki, ?perr = publicDER(key)
+    let names, ?nerr = altNames(template)
+    let mut attributes = der(0xa0)
+    if len(names) > 0 {
+        attributes = der(0xa0, der(0x30, oidDER("1.2.840.113549.1.9.14"), der(0x31, der(0x30, names))))
+    }
+    let info = der(0x30, []u8{2, 1, 0}, nameDER(template.Subject), spki, attributes)
+    let sig, ?serr = sign(key, info)
+    return der(0x30, info, algorithm(key), bitString(sig)), error.No
+}
+
+// ParseCertificateRequest reads a request, and checks that who made it has
+// the key. What it asks for is given as a template for CreateCertificate:
+// Subject, the alternative names, KeyUsage and the like, and the key
+// (PublicKey()). An authority decides which of them it grants.
+func ParseCertificateRequest(b []u8) (Certificate, error) {
+    let mut c Certificate
+    let top = read(b, 0, len(b))
+    let info = read(b, top.start, top.end)
+    let sigAlg = read(b, info.next, top.end)
+    let sig = read(b, sigAlg.next, top.end)
+    if !top.ok || top.tag != 0x30 || top.next != len(b) || !info.ok || info.tag != 0x30 || !sigAlg.ok || !sig.ok || sig.tag != 3 || sig.end == sig.start {
+        return c, malformed("certificate request")
+    }
+    let version = read(b, info.start, info.end)
+    let subject = read(b, version.next, info.end)
+    let spki = read(b, subject.next, info.end)
+    if !version.ok || version.tag != 2 || !subject.ok || subject.tag != 0x30 || !spki.ok || spki.tag != 0x30 {
+        return c, malformed("certificate request")
+    }
+    c.Subject = parseName(b, subject)
+    c.RawSubject = clone(b[elemStart(b, subject):subject.end])
+    let ?kerr = parsePublicKey(b, spki, mut c)
+    let algo, pss = signatureAlgorithm(b, sigAlg)
+    let ?serr = checkSignature(algo, pss, b[elemStart(b, info):info.end], b[sig.start + 1:sig.end], c)
+    let list = read(b, spki.next, info.end)
+    if list.ok && list.tag == 0xa0 {
+        let mut at = list.start
+        for at < list.end {
+            let attr = read(b, at, list.end)
+            let id = read(b, attr.start, attr.end)
+            let set = read(b, id.next, attr.end)
+            if !attr.ok || !id.ok || !set.ok {
+                return c, malformed("attribute")
+            }
+            if oid(b, id.start, id.end) == "1.2.840.113549.1.9.14" {
+                let ?xerr = parseExtensions(b, set, mut c)
+            }
+            at = attr.next
+        }
+    }
+    return c, error.No
+}

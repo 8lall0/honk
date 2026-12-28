@@ -19,7 +19,7 @@ let helloRetryRandom = [32]u8{0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0x
 let downgradeTLS12 = [8]u8{0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01}
 
 func supportedSchemes() []i64 {
-    return []i64{ECDSAWithP256AndSHA256, ECDSAWithP384AndSHA384, PSSWithSHA256, PSSWithSHA384, PSSWithSHA512, PKCS1WithSHA256,
+    return []i64{ECDSAWithP256AndSHA256, ECDSAWithP384AndSHA384, Ed25519, PSSWithSHA256, PSSWithSHA384, PSSWithSHA512, PKCS1WithSHA256,
         PKCS1WithSHA384, PKCS1WithSHA512}
 }
 
@@ -720,7 +720,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
     if len(c.peer) > 0 {
         leaf = clone(c.peer[0])
     }
-    if (s.ecdsa && leaf.PublicKeyAlgorithm != x509.ECDSA) || (!s.ecdsa && leaf.PublicKeyAlgorithm != x509.RSA) {
+    if (s.ecdsa && leaf.PublicKeyAlgorithm != x509.ECDSA && leaf.PublicKeyAlgorithm != x509.Ed25519) || (!s.ecdsa && leaf.PublicKeyAlgorithm != x509.RSA) {
         return c.sendAlert(alertUnsupportedCertificate, error("tls: server's certificate contains an unsupported type of public key"))
     }
     let ske, ?skerr = c.readMessage()

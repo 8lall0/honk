@@ -1,7 +1,9 @@
-// Private keys in DER: PKCS #1 (RSA), SEC 1 (EC) and PKCS #8 (either).
+// Keys in DER: PKCS #1 (RSA), SEC 1 (EC) and PKCS #8 (any), and public
+// ones, PKIX.
 module x509
 
 import "crypto/ecdsa"
+import "crypto/ed25519"
 import "crypto/rsa"
 
 // ParsePKCS1PrivateKey parses an RSA key in PKCS #1 form ("RSA PRIVATE
@@ -110,7 +112,7 @@ func ParseECPrivateKey(der []u8) (ecdsa.PrivateKey, error) {
 }
 
 // ParsePKCS8PrivateKey parses a PKCS #8 key ("PRIVATE KEY"): an
-// rsa.PrivateKey or an ecdsa.PrivateKey.
+// rsa.PrivateKey, an ecdsa.PrivateKey or an ed25519.PrivateKey.
 func ParsePKCS8PrivateKey(der []u8) (any, error) {
     let seq = read(der, 0, len(der))
     let ver = read(der, seq.start, seq.end)
@@ -144,6 +146,120 @@ func ParsePKCS8PrivateKey(der []u8) (any, error) {
             return out, error.No
         }
     }
+    if o == "1.3.101.112" {
+        // (an OCTET STRING in it)
+        if len(inner) != 34 || inner[0] != 4 || inner[1] != 32 {
+            let none any
+            return none, error("x509: invalid Ed25519 private key")
+        }
+        let k, ?err = ed25519.NewKeyFromSeed(inner[2:])
+        let out any = k
+        return out, error.No
+    }
     let none any
     return none, error(format("x509: PKCS#8 wrapping contained private key with unknown algorithm: %v", o))
+}
+
+func notKey() error {
+    return error("x509: not a key: rsa, ecdsa and ed25519 have the kinds of key taken here")
+}
+
+// MarshalPKCS1PrivateKey is an RSA key in PKCS #1 form ("RSA PRIVATE KEY").
+func MarshalPKCS1PrivateKey(k rsa.PrivateKey) []u8 {
+    return der(0x30, []u8{2, 1, 0}, integer(k.PublicKey.N), integer(uintBytes(k.PublicKey.E)), integer(k.D), integer(k.P), integer(k.Q), integer(k.Dp), integer(k.Dq), integer(k.Qinv))
+}
+
+func bitString(b []u8) []u8 {
+    return der(3, []u8{0}, b)
+}
+
+func curveOID(curve string) []u8 {
+    if curve == "P-384" {
+        return oidDER("1.3.132.0.34")
+    }
+    return oidDER("1.2.840.10045.3.1.7")
+}
+
+func ecKey(k ecdsa.PrivateKey, named bool) []u8 {
+    let mut params []u8
+    if named {
+        params = der(0xa0, curveOID(k.Public().Curve()))
+    }
+    return der(0x30, []u8{2, 1, 1}, der(4, k.Bytes()), params, der(0xa1, bitString(k.Public().Bytes())))
+}
+
+// MarshalECPrivateKey is an EC key in SEC 1 form ("EC PRIVATE KEY").
+func MarshalECPrivateKey(k ecdsa.PrivateKey) []u8 {
+    return ecKey(k, true)
+}
+
+// MarshalPKCS8PrivateKey is a key in PKCS #8 form ("PRIVATE KEY"): an
+// rsa.PrivateKey, an ecdsa.PrivateKey or an ed25519.PrivateKey.
+func MarshalPKCS8PrivateKey(key any) ([]u8, error) {
+    match key {
+        rsa.PrivateKey(k) {
+            return der(0x30, []u8{2, 1, 0}, der(0x30, oidDER("1.2.840.113549.1.1.1"), []u8{5, 0}), der(4, MarshalPKCS1PrivateKey(k))), error.No
+        }
+        ecdsa.PrivateKey(k) {
+            return der(0x30, []u8{2, 1, 0}, der(0x30, oidDER("1.2.840.10045.2.1"), curveOID(k.Public().Curve())), der(4, ecKey(k, false))), error.No
+        }
+        ed25519.PrivateKey(k) {
+            return der(0x30, []u8{2, 1, 0}, der(0x30, oidDER("1.3.101.112")), der(4, der(4, k.Seed()))), error.No
+        }
+    }
+    return []u8{}, notKey()
+}
+
+// MarshalPKIXPublicKey is a public key in PKIX form ("PUBLIC KEY"): an
+// rsa.PublicKey, an ecdsa.PublicKey or an ed25519.PublicKey.
+func MarshalPKIXPublicKey(key any) ([]u8, error) {
+    match key {
+        rsa.PublicKey(k) {
+            return der(0x30, der(0x30, oidDER("1.2.840.113549.1.1.1"), []u8{5, 0}), bitString(MarshalPKCS1PublicKey(k))), error.No
+        }
+        ecdsa.PublicKey(k) {
+            return der(0x30, der(0x30, oidDER("1.2.840.10045.2.1"), curveOID(k.Curve())), bitString(k.Bytes())), error.No
+        }
+        ed25519.PublicKey(k) {
+            return der(0x30, der(0x30, oidDER("1.3.101.112")), bitString(k.Bytes())), error.No
+        }
+    }
+    return []u8{}, notKey()
+}
+
+// MarshalPKCS1PublicKey is an RSA key in PKCS #1 form ("RSA PUBLIC KEY").
+func MarshalPKCS1PublicKey(k rsa.PublicKey) []u8 {
+    return der(0x30, integer(k.N), integer(uintBytes(k.E)))
+}
+
+// ParsePKIXPublicKey parses a public key in PKIX form ("PUBLIC KEY"): an
+// rsa.PublicKey, an ecdsa.PublicKey or an ed25519.PublicKey.
+func ParsePKIXPublicKey(b []u8) (any, error) {
+    let mut c Certificate
+    let e = read(b, 0, len(b))
+    if !e.ok || e.tag != 0x30 || e.next != len(b) {
+        let none any
+        return none, malformed("public key")
+    }
+    let ?err = parsePublicKey(b, e, mut c)
+    return c.PublicKey()
+}
+
+// PublicKey is the certificate's key: an rsa.PublicKey, an ecdsa.PublicKey
+// or an ed25519.PublicKey.
+func (c Certificate) PublicKey() (any, error) {
+    let mut out any
+    if c.PublicKeyAlgorithm == RSA {
+        out = rsa.PublicKey{ N: clone(c.RSAModulus), E: c.RSAExponent }
+        return out, error.No
+    } else if c.PublicKeyAlgorithm == ECDSA {
+        let k, ?err = ecdsa.ParseUncompressedPublicKey(c.ECDSACurve, c.ECDSAPoint)
+        out = k
+        return out, error.No
+    } else if c.PublicKeyAlgorithm == Ed25519 {
+        let k, ?err = ed25519.NewPublicKey(c.Ed25519Key)
+        out = k
+        return out, error.No
+    }
+    return out, error("x509: unknown public key algorithm")
 }

@@ -128,6 +128,14 @@ func (c mut Checker) convert(e syntax.Expr, to i64) {
         if c.ts.u(to) == TRune && (v.Sign() < 0 || v.Cmp(big.NewInt(1114111)) > 0) {
             c.errorf(exprPos(e), fmt.Sprintf("constant %v is not a valid rune", v.String()))
         }
+    } else if e is syntax.EUnary(u) {
+        c.convert(u.X, to)
+    } else if e is syntax.EBinary(b) {
+        // (0xff00 >> n: its constants must fit on their own)
+        c.convert(b.L, to)
+        if b.Op != "<<" && b.Op != ">>" {
+            c.convert(b.R, to)
+        }
     }
     c.setTypes(e, to)
 }

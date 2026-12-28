@@ -2,6 +2,7 @@
 module tls
 
 import "crypto/ecdsa"
+import "crypto/ed25519"
 import "crypto/rsa"
 import "crypto/x509"
 import "encoding/pem"
@@ -9,7 +10,7 @@ import "os"
 
 // X509KeyPair is the Certificate of a PEM chain and a PEM private key:
 // RSA ("RSA PRIVATE KEY", PKCS #1), ECDSA on P-256 or P-384 ("EC PRIVATE
-// KEY", SEC 1), or either as "PRIVATE KEY" (PKCS #8).
+// KEY", SEC 1), or either or Ed25519 as "PRIVATE KEY" (PKCS #8).
 func X509KeyPair(certPEMBlock []u8, keyPEMBlock []u8) (Certificate, error) {
     let mut out Certificate
     let mut rest = clone(certPEMBlock)
@@ -44,24 +45,52 @@ func X509KeyPair(certPEMBlock []u8, keyPEMBlock []u8) (Certificate, error) {
     if !foundKey {
         return out, error("tls: failed to find any PEM data in key input")
     }
-    let leaf, ?lerr = x509.ParseCertificate(out.Certificate[0])
+    let mut key any
     match kb.Type {
         "RSA PRIVATE KEY" {
             let k, ?kerr = x509.ParsePKCS1PrivateKey(kb.Bytes)
-            return setRSA(out, leaf, k)
+            key = k
         }
         "EC PRIVATE KEY" {
             let k, ?kerr = x509.ParseECPrivateKey(kb.Bytes)
-            return setECDSA(out, leaf, k)
+            key = k
+        }
+        else {
+            let k, ?kerr = x509.ParsePKCS8PrivateKey(kb.Bytes)
+            key = k
         }
     }
-    let anyKey, ?kerr = x509.ParsePKCS8PrivateKey(kb.Bytes)
-    match anyKey {
+    return NewCertificate(out.Certificate, key)
+}
+
+// NewCertificate is the Certificate of a chain in DER, the first the
+// server's own, and its private key: an rsa.PrivateKey, an
+// ecdsa.PrivateKey or an ed25519.PrivateKey (x509.CreateCertificate makes
+// one from the other).
+func NewCertificate(chain [][]u8, key any) (Certificate, error) {
+    let out = Certificate{ Certificate: clone(chain) }
+    if len(chain) == 0 {
+        return out, error("tls: no certificate")
+    }
+    let leaf, ?lerr = x509.ParseCertificate(chain[0])
+    match key {
         rsa.PrivateKey(rk) {
             return setRSA(out, leaf, rk)
         }
         ecdsa.PrivateKey(ek) {
             return setECDSA(out, leaf, ek)
+        }
+        ed25519.PrivateKey(k) {
+            let mut c = out
+            if leaf.PublicKeyAlgorithm != x509.Ed25519 {
+                return c, error("tls: private key type does not match public key type")
+            }
+            if !sameBytes(k.Public().Bytes(), leaf.Ed25519Key) {
+                return c, error("tls: private key does not match public key")
+            }
+            c.KeyCurve = "Ed25519"
+            c.KeyScalar = k.Seed()
+            return c, error.No
         }
     }
     return out, error("tls: failed to parse private key")

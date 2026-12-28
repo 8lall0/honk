@@ -3,6 +3,7 @@ module x509
 
 import "crypto"
 import "crypto/ecdsa"
+import "crypto/ed25519"
 import "crypto/rsa"
 import "crypto/sha256"
 import "crypto/sha512"
@@ -160,6 +161,16 @@ func digest(h i64, data []u8) []u8 {
 }
 
 func checkSignature(algo i64, pssHash i64, signed []u8, signature []u8, key Certificate) error {
+    if algo == PureEd25519 {
+        if key.PublicKeyAlgorithm != Ed25519 {
+            return error("x509: signature algorithm specifies an Ed25519 public key, but have public key of another type")
+        }
+        let pub, ?err = ed25519.NewPublicKey(key.Ed25519Key)
+        if !ed25519.Verify(pub, signed, signature) {
+            return error("x509: Ed25519 verification failure")
+        }
+        return error.No
+    }
     let mut h = crypto.SHA256
     let mut rsaKey = false
     let mut pss = false

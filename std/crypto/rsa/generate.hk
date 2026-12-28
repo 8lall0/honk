@@ -1,0 +1,244 @@
+// Making keys, and encryption with OAEP (RFC 8017 7.1).
+module rsa
+
+import "crypto"
+import "crypto/rand"
+import "math/bits"
+
+// the exponent of the keys made here: a prime
+let exponent = 65537
+
+// ErrDecryption is the error of a text that cannot be decrypted; it does not
+// say why, which would help who is guessing.
+let ErrDecryption = error("crypto/rsa: decryption error")
+
+// GenerateKey makes a random key of 2048 to 8192 bits, a multiple of 128: it
+// takes a tenth of a second or some for 2048. For new uses ed25519 is
+// smaller and faster.
+func GenerateKey(bits i64) (PrivateKey, error) {
+    if bits < 2048 || bits > 8192 || bits % 128 != 0 {
+        return PrivateKey{}, error("crypto/rsa: a key has 2048 to 8192 bits, a multiple of 128")
+    }
+    let p = prime(bits / 2)
+    let q = prime(bits / 2)
+    let pl = limbs(p, bits / 128)
+    let ql = limbs(q, bits / 128)
+    let n = mulPlain(pl, ql)
+    let mut p1 = clone(pl)
+    let mut q1 = clone(ql)
+    p1[0] -= 1
+    q1[0] -= 1
+    let phi = mulPlain(p1, q1)
+    let mp = newMont(p)
+    // q^-1 = q^(p-2) mod p
+    let mut p2 = clone(p)
+    p2[len(p2) - 1] -= 2 // (the lowest byte is 3 modulo 4: no borrow)
+    let qinv = mp.expCT(mp.reduce(ql), p2)
+    let key = PrivateKey{
+        PublicKey: PublicKey{ N: toBytes(n, bits / 8), E: exponent },
+        D: toBytes(inverseOfE(phi), bits / 8),
+        P: p,
+        Q: q,
+        Dp: toBytes(inverseOfE(p1), bits / 16),
+        Dq: toBytes(inverseOfE(q1), bits / 16),
+        Qinv: toBytes(qinv, bits / 16),
+    }
+    // one use, to be sure
+    let sig, ?err = SignPKCS1v15(key, crypto.SHA256, make([]u8, 32))
+    let ?verr = VerifyPKCS1v15(key.PublicKey, crypto.SHA256, make([]u8, 32), sig)
+    return key, error.No
+}
+
+// modSmall is x modulo m, below 2^32.
+func modSmall(x []u64, m u64) u64 {
+    let mut r = u64(0)
+    for let mut i = len(x) - 1; i >= 0; i-- {
+        r = (r << 32 | x[i] >> 32) % m
+        r = (r << 32 | x[i] & 0xffffffff) % m
+    }
+    return r
+}
+
+// inverseOfE is e^-1 modulo m: (1 + k*m)/e, for the k that makes it whole.
+func inverseOfE(m []u64) []u64 {
+    let e = u64(exponent)
+    // k = -(m^-1) modulo e, and m^-1 = m^(e-2)
+    let mut inv = u64(1)
+    let mut b = modSmall(m, e)
+    let mut n = exponent - 2
+    for n > 0 {
+        if n & 1 == 1 {
+            inv = inv * b % e
+        }
+        b = b * b % e
+        n >>= 1
+    }
+    let k = e - inv
+    let mut t = make([]u64, len(m) + 1)
+    let mut c = u64(1)
+    for i in 0..len(m) {
+        let hi, lo = bits.Mul64(m[i], k)
+        let s, c1 = bits.Add64(lo, c, 0)
+        t[i] = s
+        c = hi + c1
+    }
+    t[len(m)] = c
+    let mut r = u64(0)
+    for let mut i = len(t) - 1; i >= 0; i-- {
+        let h = r << 32 | t[i] >> 32
+        r = h % e
+        let l = r << 32 | t[i] & 0xffffffff
+        r = l % e
+        t[i] = h / e << 32 | l / e
+    }
+    truncate(mut t, len(m))
+    return t
+}
+
+// prime is a random prime of so many bits, the two highest 1 (so that two
+// make a product of twice as many), its big-endian bytes; not 1 modulo the
+// exponent.
+func prime(size i64) []u8 {
+    let mut small = []u64{}
+    for let mut n = u64(3); n < 2000; n += 2 {
+        let mut ok = true
+        for s in small {
+            ok = ok && n % s != 0
+        }
+        if ok {
+            append(mut small, n)
+        }
+    }
+    for {
+        let mut b = rand.Bytes(size / 8)
+        b[0] |= 0xc0
+        b[len(b) - 1] |= 3
+        let x = limbs(b, size / 64)
+        let mut ok = modSmall(x, u64(exponent)) != 1
+        for s in small {
+            if modSmall(x, s) == 0 {
+                ok = false
+                break
+            }
+        }
+        if ok && probablyPrime(b) {
+            return b
+        }
+    }
+}
+
+// probablyPrime is the Miller-Rabin test with random bases, for a random
+// number that is 3 modulo 4 (x-1 is then 2 times an odd number): a composite
+// one passes 32 rounds less than once in 2^64, whatever it is.
+func probablyPrime(b []u8) bool {
+    let m = newMont(b)
+    // (x-1)/2
+    let mut half = make([]u8, len(b))
+    let mut low = u8(0)
+    for i in 0..len(b) {
+        half[i] = low << 7 | b[i] >> 1
+        low = b[i] & 1
+    }
+    let one = m.one()
+    let last = m.subMod(make([]u64, len(m.n)), one)
+    for _ in 0..32 {
+        let a = m.reduce(limbs(rand.Bytes(len(b)), len(m.n)))
+        let y = m.expCT(a, half)
+        if !same(y, one) && !same(y, last) {
+            return false
+        }
+    }
+    return true
+}
+
+func same(a []u64, b []u64) bool {
+    let mut d = u64(0)
+    for i in 0..len(a) {
+        d |= a[i] ^ b[i]
+    }
+    return d == 0
+}
+
+// EncryptOAEP encrypts a short message (a key: at most the key's size less
+// twice the hash's and 2) for who has pub's private key. h is
+// crypto.SHA256 or another; label, often empty, must be the same to decrypt.
+func EncryptOAEP(pub PublicKey, h i64, message []u8, label []u8) ([]u8, error) {
+    let hLen = crypto.HashSize(h)
+    let k = pub.Size()
+    if hLen == 0 {
+        return []u8{}, error("crypto/rsa: unknown hash")
+    }
+    if len(message) > k - 2 * hLen - 2 {
+        return []u8{}, error("crypto/rsa: message too long for RSA key size")
+    }
+    // 0 | seed | hash of the label, zeros, 1, message: each half masked
+    let mut d = crypto.NewHash(h)
+    let _, _ = d.Write(label)
+    let mut db = d.Sum([]u8{})
+    append(mut db, make([]u8, k - 2 * hLen - 2 - len(message))...)
+    append(mut db, 1)
+    append(mut db, message...)
+    let mut seed = rand.Bytes(hLen)
+    let dbMask = mgf1(h, seed, len(db))
+    for i in 0..len(db) {
+        db[i] ^= dbMask[i]
+    }
+    let seedMask = mgf1(h, db, hLen)
+    for i in 0..hLen {
+        seed[i] ^= seedMask[i]
+    }
+    let mut em = []u8{0}
+    append(mut em, seed...)
+    append(mut em, db...)
+    let out, ok = encrypt(pub, em)
+    if !ok {
+        return []u8{}, error("crypto/rsa: invalid public key")
+    }
+    return out, error.No
+}
+
+// DecryptOAEP is the message that EncryptOAEP encrypted, with the same hash
+// and label; else ErrDecryption, in a time that does not tell why.
+func DecryptOAEP(priv PrivateKey, h i64, text []u8, label []u8) ([]u8, error) {
+    let hLen = crypto.HashSize(h)
+    let k = priv.Size()
+    if hLen == 0 || len(text) != k || k < 2 * hLen + 2 {
+        return []u8{}, ErrDecryption
+    }
+    let em, err = decrypt(priv, text)
+    if err != error.No {
+        return []u8{}, ErrDecryption
+    }
+    let mut seed = clone(em[1:1 + hLen])
+    let mut db = clone(em[1 + hLen:])
+    let seedMask = mgf1(h, db, hLen)
+    for i in 0..hLen {
+        seed[i] ^= seedMask[i]
+    }
+    let dbMask = mgf1(h, seed, len(db))
+    for i in 0..len(db) {
+        db[i] ^= dbMask[i]
+    }
+    let mut d = crypto.NewHash(h)
+    let _, _ = d.Write(label)
+    let want = d.Sum([]u8{})
+    // everything is looked at, and one answer given
+    let mut bad = i64(em[0])
+    for i in 0..hLen {
+        bad |= i64(db[i] ^ want[i])
+    }
+    let mut looking = 1 // 0 once the 1 before the message was seen
+    let mut start = 0
+    for i in hLen..len(db) {
+        let v = i64(db[i])
+        let is0 = (v - 1) >> 63 & 1
+        let is1 = ((v ^ 1) - 1) >> 63 & 1
+        start |= (i + 1) * (looking & is1)
+        bad |= looking & (is0 ^ 1) & (is1 ^ 1)
+        looking &= is1 ^ 1
+    }
+    if bad | looking != 0 {
+        return []u8{}, ErrDecryption
+    }
+    return clone(db[start:]), error.No
+}

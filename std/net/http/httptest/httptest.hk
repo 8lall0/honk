@@ -12,9 +12,13 @@
 module httptest
 
 import "context"
+import "crypto/ed25519"
+import "crypto/tls"
+import "crypto/x509"
 import "net"
 import "net/http"
 import "thread"
+import "time"
 
 // NewRecorder is a ResponseWriter that keeps the response (Result, Code,
 // BodyBytes, Flushed: http.NewRecorder).
@@ -43,32 +47,86 @@ func NewRequest(method string, target string, body []u8) http.Request {
 struct Server {
     URL    string
     cancel func()
+    roots  x509.CertPool // NewTLSServer: its certificate
+    tls    bool
     done   chan bool
     closed bool
 }
 
 // NewServer serves handler on 127.0.0.1 (a free port) until Close.
 func NewServer(handler own http.ServeMux) Server {
+    return start(handler, false)
+}
+
+// NewTLSServer is NewServer over TLS, with a certificate made for it (for
+// 127.0.0.1, ::1 and example.com), that only Client's clients trust.
+func NewTLSServer(handler own http.ServeMux) Server {
+    return start(handler, true)
+}
+
+// certificate makes one that lasts a day, and what trusts it.
+func certificate() (tls.Certificate, x509.CertPool, error) {
+    let mut roots = x509.NewCertPool()
+    let key, ?err = ed25519.GenerateKey()
+    let t = x509.Certificate{
+        Subject: x509.Name{ Organization: []string{"httptest"} },
+        NotBefore: time.Now().Add(-time.Hour),
+        NotAfter: time.Now().Add(24 * time.Hour),
+        DNSNames: []string{"example.com"},
+        IPAddresses: []string{"127.0.0.1", "::1"},
+        KeyUsage: x509.KeyUsageDigitalSignature,
+        ExtKeyUsage: []i64{x509.ExtKeyUsageServerAuth},
+        BasicConstraintsValid: true,
+        IsCA: true,
+    }
+    let der, ?cerr = x509.CreateCertificate(t, t, key.Public(), key)
+    let ca, ?perr = x509.ParseCertificate(der)
+    roots.AddCert(ca)
+    let cert, ?terr = tls.NewCertificate([][]u8{der}, key)
+    return cert, roots, error.No
+}
+
+func start(handler own http.ServeMux, secure bool) Server {
     let l, err = net.Listen("tcp", "127.0.0.1:0")
     if err != error.No {
         panic("httptest: cannot listen: " + str(err))
     }
-    let url = "http://" + l.Addr()
+    let mut url = "http://" + l.Addr()
+    let mut cert tls.Certificate
+    let mut roots x509.CertPool
+    if secure {
+        url = "https://" + l.Addr()
+        let c, r, cerr = certificate()
+        if cerr != error.No {
+            panic("httptest: cannot make a certificate: " + str(cerr))
+        }
+        cert = c
+        roots = r
+    }
     let ctx, cancel = context.WithCancel(context.Background())
     let done = make(chan bool, 1)
     let srv = http.Server{ Handler: handler, Pool: thread.NewPool(4), Context: ctx }
-    thread.Spawn(serve(srv, l, done))
-    return Server{ URL: url, cancel: cancel, done: done }
+    thread.Spawn(serve(srv, l, secure, cert, done))
+    return Server{ URL: url, cancel: cancel, roots: roots, tls: secure, done: done }
 }
 
-func serve(s own http.Server, l own net.Listener, done chan bool) {
-    let _ = s.Serve(l)
+func serve(s own http.Server, l own net.Listener, secure bool, cert own tls.Certificate, done chan bool) {
+    if secure {
+        let _ = s.ServeTLSWith(l, cert)
+    } else {
+        let _ = s.Serve(l)
+    }
     send(done, true)
 }
 
-// Client is a client for the server (keeping connections alive).
+// Client is a client for the server (keeping connections alive), which
+// trusts its certificate.
 func (s Server) Client() http.Client {
-    return http.NewClient()
+    let mut c = http.NewClient()
+    if s.tls {
+        c.TLSClientConfig.RootCAs = clone(s.roots)
+    }
+    return c
 }
 
 // Close shuts the server down and waits for it (its requests finish).
