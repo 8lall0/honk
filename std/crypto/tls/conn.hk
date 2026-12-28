@@ -530,18 +530,22 @@ func (c mut Conn) SetDeadline(t time.Time) error {
     return c.conn.SetDeadline(t)
 }
 
+// SetReadDeadline ends reads at t (the zero Time: never).
 func (c mut Conn) SetReadDeadline(t time.Time) error {
     return c.conn.SetReadDeadline(t)
 }
 
+// SetWriteDeadline ends writes at t (the zero Time: never).
 func (c mut Conn) SetWriteDeadline(t time.Time) error {
     return c.conn.SetWriteDeadline(t)
 }
 
+// LocalAddr is this side's "ip:port".
 func (c Conn) LocalAddr() string {
     return c.conn.LocalAddr()
 }
 
+// RemoteAddr is the other side's "ip:port".
 func (c Conn) RemoteAddr() string {
     return c.conn.RemoteAddr()
 }
@@ -585,11 +589,14 @@ func withTicketKey(config Config) Config {
     return c
 }
 
+// Accept waits for a client; the handshake is done at its first Read or
+// Write.
 func (l mut Listener) Accept() (Conn, error) {
     let c, ?err = l.l.Accept()
     return Server(c, l.config), error.No
 }
 
+// Addr is the address listened on.
 func (l Listener) Addr() string {
     return l.l.Addr()
 }

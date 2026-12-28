@@ -142,6 +142,7 @@ func Query(target string, contentType string, body []u8) (Response, error) {
     return Client{}.Query(target, contentType, body)
 }
 
+// Get asks for target.
 func (c Client) Get(target string) (Response, error) {
     let req, ?err = NewRequest("GET", target, []u8{})
     return c.Do(req)
@@ -240,12 +241,15 @@ func (c Client) tunnel(addr string, timeout time.Duration, dl time.Time) (net.Co
     return cn, error.No
 }
 
+// Post sends body to target.
 func (c Client) Post(target string, contentType string, body []u8) (Response, error) {
     let mut req, ?err = NewRequest("POST", target, body)
     req.Header.Set("Content-Type", contentType)
     return c.Do(req)
 }
 
+// Query sends body to target as a QUERY: a question with a body, that
+// changes nothing.
 func (c Client) Query(target string, contentType string, body []u8) (Response, error) {
     let mut req, ?err = NewRequest("QUERY", target, body)
     req.Header.Set("Content-Type", contentType)

@@ -385,6 +385,7 @@ func fmtFrac(v0 u64, prec i64) (string, u64) {
     return "", v
 }
 
+// Now is the time now, in the local zone.
 func Now() Time {
     let w = wall_ns()
     return Time{ sec: floorDiv(w, nsPerSec), nsec: w - floorDiv(w, nsPerSec) * nsPerSec, mono: mono_ns() }
@@ -401,6 +402,7 @@ func UnixMicro(usec i64) Time {
     return Unix(floorDiv(usec, 1000000), (usec - floorDiv(usec, 1000000) * 1000000) * 1000)
 }
 
+// UnixMilli is the time msec milliseconds after the start of 1970, UTC.
 func UnixMilli(msec i64) Time {
     return Unix(floorDiv(msec, 1000), (msec - floorDiv(msec, 1000) * 1000) * nsPerMs)
 }
@@ -744,22 +746,27 @@ func (t Time) cmp(u Time) i64 {
     return 0
 }
 
+// Before says whether t is earlier than u.
 func (t Time) Before(u Time) bool {
     return t.cmp(u) < 0
 }
 
+// After says whether t is later than u.
 func (t Time) After(u Time) bool {
     return t.cmp(u) > 0
 }
 
+// Equal says whether both are the same instant, whatever their zones.
 func (t Time) Equal(u Time) bool {
     return t.cmp(u) == 0
 }
 
+// Unix is the seconds since the start of 1970, UTC.
 func (t Time) Unix() i64 {
     return t.sec
 }
 
+// UnixMilli is the milliseconds since the start of 1970, UTC.
 func (t Time) UnixMilli() i64 {
     return t.sec * 1000 + t.nsec / nsPerMs
 }
@@ -769,6 +776,7 @@ func (t Time) UnixMicro() i64 {
     return t.sec * 1000000 + t.nsec / 1000
 }
 
+// UnixNano is the nanoseconds since the start of 1970, UTC.
 func (t Time) UnixNano() i64 {
     return t.sec * nsPerSec + t.nsec
 }

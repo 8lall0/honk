@@ -93,11 +93,13 @@ struct Writer {
     closed      bool
 }
 
+// NewWriter compresses what it is given to w.
 func NewWriter(w own io.Writer) Writer {
     let z, _ = NewWriterLevel(w, DefaultCompression)
     return z
 }
 
+// NewWriterLevel is NewWriter with a level (compress/flate's).
 func NewWriterLevel(w own io.Writer, level i64) (Writer, error) {
     let z, ?err = flate.NewWriter(w, level)
     return Writer{ z: z, level: level, sum: adler32.New() }, error.No
@@ -147,6 +149,7 @@ func (z mut Writer) Close() error {
     return z.z.WriteRaw([]u8{u8(s >> 24), u8((s >> 16) & 255), u8((s >> 8) & 255), u8(s & 255)})
 }
 
+// Finish closes the stream and gives its writer back.
 func (z own Writer) Finish() (io.Writer, error) {
     let mut zz = z
     let err = zz.Close()

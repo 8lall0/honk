@@ -12,14 +12,17 @@ struct Curve {
     kind i64 // 0 X25519, 1 P-256, 2 P-384
 }
 
+// X25519 is the curve of RFC 7748.
 func X25519() Curve {
     return Curve{ kind: 0 }
 }
 
+// P256 is NIST's P-256.
 func P256() Curve {
     return Curve{ kind: 1 }
 }
 
+// P384 is NIST's P-384.
 func P384() Curve {
     return Curve{ kind: 2 }
 }
@@ -115,10 +118,12 @@ func (k PrivateKey) Curve() Curve {
     return k.curve
 }
 
+// Bytes is the key's bytes: keep them secret.
 func (k PrivateKey) Bytes() []u8 {
     return clone(k.key)
 }
 
+// PublicKey is the key to give to the other side.
 func (k PrivateKey) PublicKey() PublicKey {
     return PublicKey{ curve: k.curve, key: clone(k.pub) }
 }
@@ -127,6 +132,7 @@ func (k PublicKey) Curve() Curve {
     return k.curve
 }
 
+// Bytes is the key as it is sent.
 func (k PublicKey) Bytes() []u8 {
     return clone(k.key)
 }

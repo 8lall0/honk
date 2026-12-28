@@ -8,11 +8,13 @@ module ecdsa
 import "crypto/internal/nist"
 import "crypto/rand"
 
+// PublicKey verifies signatures.
 struct PublicKey {
     curve string
     point []u8 // 04 || X || Y
 }
 
+// PrivateKey makes signatures.
 struct PrivateKey {
     pub PublicKey
     d   []u8
@@ -30,6 +32,7 @@ func curveOf(name string) (nist.Curve, bool) {
     return nist.P256(), false
 }
 
+// Curve is the curve's name ("P-256").
 func (k PublicKey) Curve() string {
     return k.curve
 }
@@ -82,6 +85,7 @@ func GenerateKey(curve string) (PrivateKey, error) {
     }
 }
 
+// Public is the key that verifies this one's signatures.
 func (k PrivateKey) Public() PublicKey {
     return clone(k.pub)
 }
