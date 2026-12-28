@@ -1,0 +1,152 @@
+// Package tabwriter aligns columns of text (Go's text/tabwriter): cells end
+// with a tab, and a column is as wide as its widest cell.
+//
+//     let mut w = tabwriter.NewWriter(os.Stdout(), 0, 8, 2, ' ', 0)
+//     let _, _ = fmt.Fprintln(mut w, "name\tsize")
+//     let _, _ = fmt.Fprintln(mut w, "honk\t12")
+//     let ?err = w.Flush()
+//
+// A column is made of the lines, one after the other, that have a cell
+// there: the text after a line's last tab is not part of one. Widths count
+// runes.
+module tabwriter
+
+import "io"
+import "strings"
+import "unicode/utf8"
+
+// flags of NewWriter
+let AlignRight = 4          // cells to the right of their column
+let DiscardEmptyColumns = 8 // columns with nothing in them take no room (in Go only if made with \v)
+let TabIndent = 16          // empty cells at a line's start are tabs
+let Debug = 32              // a | between columns
+
+// Writer aligns what is written to it. Nothing reaches the writer below
+// before Flush.
+struct Writer {
+    w       io.Writer
+    min     i64
+    tab     i64
+    padding i64
+    pad     u8
+    flags   i64
+    text    []u8
+}
+
+// NewWriter aligns for w: cells of at least minwidth, with padding more,
+// filled with padchar; with '\t' cells are filled with tabs, tabwidth wide,
+// and to the left.
+func NewWriter(w own io.Writer, minwidth i64, tabwidth i64, padding i64, padchar u8, flags i64) Writer {
+    if minwidth < 0 || tabwidth < 0 || padding < 0 {
+        panic("tabwriter: negative minwidth, tabwidth, or padding")
+    }
+    let mut f = flags
+    if padchar == '\t' {
+        f &= ^AlignRight
+    }
+    return Writer{ w: w, min: minwidth, tab: tabwidth, padding: padding, pad: padchar, flags: f }
+}
+
+func (t mut Writer) Write(p []u8) (i64, error) {
+    append(mut t.text, p...)
+    return len(p), error.No
+}
+
+// Flush writes everything, aligned, to the writer below. What comes after
+// starts new columns.
+func (t mut Writer) Flush() error {
+    let text, err = string(take(mut t.text))
+    if err != error.No {
+        return error("tabwriter: text that is not UTF-8")
+    }
+    if text == "" {
+        return error.No
+    }
+    let mut lines [][]string
+    for line in strings.Split(text, "\n") {
+        append(mut lines, strings.Split(line, "\t"))
+    }
+    let mut out = ""
+    let mut widths []i64
+    t.format(lines, 0, len(lines), mut widths, mut out)
+    let _, werr = io.WriteString(mut t.w, out)
+    return werr
+}
+
+// format writes lines from..to, whose columns before len(widths) have those
+// widths.
+func (t Writer) format(lines [][]string, from i64, to i64, widths mut []i64, out mut string) {
+    let col = len(widths)
+    let mut done = from
+    let mut i = from
+    for i < to {
+        if col >= len(lines[i]) - 1 {
+            i++
+            continue
+        }
+        // the block of lines with a cell in this column
+        t.lines(lines, done, i, widths, mut out)
+        let start = i
+        let mut width = t.min
+        let mut empty = true
+        for i < to && col < len(lines[i]) - 1 {
+            let n = utf8.RuneCountInString(lines[i][col])
+            width = max(width, n + t.padding)
+            empty = empty && n == 0
+            i++
+        }
+        if empty && t.flags & DiscardEmptyColumns != 0 {
+            width = 0
+        }
+        append(mut widths, width)
+        t.format(lines, start, i, mut widths, mut out)
+        truncate(mut widths, col)
+        done = i
+    }
+    t.lines(lines, done, to, widths, mut out)
+}
+
+func (t Writer) fill(n i64, width i64, tabs bool, out mut string) {
+    if t.pad == '\t' || tabs {
+        if t.tab == 0 {
+            return
+        }
+        // up to the next stop
+        let cell = (width + t.tab - 1) / t.tab * t.tab
+        out += strings.Repeat("\t", (cell - n + t.tab - 1) / t.tab)
+        return
+    }
+    out += strings.Repeat(str(rune(t.pad)), width - n)
+}
+
+func (t Writer) lines(lines [][]string, from i64, to i64, widths []i64, out mut string) {
+    for i in from..to {
+        let mut indent = t.flags & TabIndent != 0
+        let last = len(lines[i]) - 1
+        for j, cell in lines[i] {
+            if j > 0 && t.flags & Debug != 0 {
+                out += "|"
+            }
+            let n = utf8.RuneCountInString(cell)
+            if j == last || j >= len(widths) {
+                out += cell
+                continue
+            }
+            if n == 0 {
+                t.fill(0, widths[j], indent, mut out)
+                continue
+            }
+            indent = false
+            if t.flags & AlignRight != 0 {
+                t.fill(n, widths[j], false, mut out)
+                out += cell
+            } else {
+                out += cell
+                t.fill(n, widths[j], false, mut out)
+            }
+        }
+        if i + 1 < len(lines) {
+            out += "\n"
+        }
+    }
+}

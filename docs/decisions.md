@@ -3957,3 +3957,11 @@ own. Templates wait for a design of Honk's.
   everyone to write, and most get wrong once: never outside the directory,
   not through links either (Into in internal/unpack). Refused: sparse files
   (an error), xattrs, owners set, choosing the format, RegisterCompressor.
+- **crypto/ed25519, rsa.GenerateKey, OAEP, x509.CreateCertificate and
+  CreateCertificateRequest, tls.NewCertificate**: a request is read as a
+  template for the certificate; MaxPathLen 0 is none and -1 any, as when
+  parsed; keys of the authority that are not its certificate's are refused.
+  Refused: PKCS #1 v1.5 encryption, RSA keys under 2048 bits, Ed25519ph and
+  ctx, revocation lists.
+- **text/tabwriter**: as Go's, on whole texts at Flush. Refused: \v and \f
+  as separators, FilterHTML and StripEscape.

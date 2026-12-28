@@ -1,0 +1,23 @@
+// Columns of text, aligned.
+module main
+
+import "fmt"
+import "os"
+import "text/tabwriter"
+
+func table(min i64, tab i64, padding i64, pad u8, flags i64) {
+    let mut w = tabwriter.NewWriter(os.Stdout(), min, tab, padding, pad, flags)
+    let _, _ = fmt.Fprintln(mut w, "name\t\tsize\tnote")
+    let _, _ = fmt.Fprintln(mut w, "caffè\t\t12\tan accent is one letter")
+    let _, _ = fmt.Fprintln(mut w, "a longer name\t\t1024\t")
+    let _, _ = fmt.Fprintln(mut w, "alone on its line")
+    let _, _ = fmt.Fprintln(mut w, "\tb\tnew columns")
+    fmt.Println("==", w.Flush())
+}
+
+func main() {
+    table(0, 8, 2, ' ', 0)
+    table(6, 8, 1, '.', tabwriter.AlignRight | tabwriter.Debug)
+    table(0, 8, 1, '\t', 0)
+    table(0, 4, 1, ' ', tabwriter.DiscardEmptyColumns | tabwriter.TabIndent)
+}
