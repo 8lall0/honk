@@ -186,7 +186,9 @@ func fetch(modPath string, version string, sums mut map[string]string) (string, 
         let _ = os.RemoveAll(tmp)
         let url = gitBase() + modPath
         eprintln(fmt.Sprintf("honk: downloading %v %v", modPath, version))
-        let mut cmd = exec.Command("git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", version, url, tmp)
+        // a link in a module could lead anywhere on this computer: git
+        // writes it as a file holding its target
+        let mut cmd = exec.Command("git", "-c", "advice.detachedHead=false", "-c", "core.symlinks=false", "clone", "--quiet", "--depth", "1", "--branch", version, url, tmp)
         let out, cerr = cmd.CombinedOutput()
         if cerr != error.No {
             let _ = os.RemoveAll(tmp)
@@ -457,6 +459,8 @@ func vendor(root string, m load.ModFile, sums mut map[string]string) error {
     return load.WriteSum(root, sums)
 }
 
+// copyTree copies a directory, leaving out symbolic links (they could lead
+// anywhere).
 func copyTree(from string, to string) error {
     let ?merr = os.MkdirAll(to)
     let entries, ?err = os.ReadDir(from)
@@ -464,7 +468,7 @@ func copyTree(from string, to string) error {
         let name = e.Name()
         if e.IsDir() {
             let ?cerr = copyTree(from + "/" + name, to + "/" + name)
-        } else {
+        } else if e.Type() & os.ModeSymlink == 0 {
             let data, ?rerr = os.ReadFile(from + "/" + name)
             let ?werr = os.WriteFile(to + "/" + name, data)
         }

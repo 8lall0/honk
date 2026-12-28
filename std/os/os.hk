@@ -375,7 +375,7 @@ func (e DirEntry) Info() (FileInfo, error) {
 // DirEntry is one entry of a directory (a subset of Go's fs.DirEntry).
 struct DirEntry {
     name string
-    dir  bool
+    kind FileMode // the type bits
     path string
 }
 
@@ -383,14 +383,22 @@ func (e DirEntry) Name() string {
     return e.name
 }
 
+// IsDir reports whether the entry is a directory; a symbolic link to one is
+// not.
 func (e DirEntry) IsDir() bool {
-    return e.dir
+    return e.kind.IsDir()
+}
+
+// Type is the type bits of the entry's mode (as Lstat: ModeSymlink for a
+// symbolic link).
+func (e DirEntry) Type() FileMode {
+    return e.kind
 }
 
 // FileInfoToDirEntry is a DirEntry describing info's file (Go's
 // fs.FileInfoToDirEntry).
 func FileInfoToDirEntry(info FileInfo) DirEntry {
-    return DirEntry{ name: info.name, dir: info.IsDir(), path: info.path }
+    return DirEntry{ name: info.name, kind: info.mode.Type(), path: info.path }
 }
 
 // ReadDir returns the entries of a directory, sorted by name.
@@ -400,12 +408,12 @@ func ReadDir(name string) ([]DirEntry, error) {
     let mut entries []DirEntry
     for i in 0..len(names) {
         let full = name + "/" + names[i]
-        let mut dir = false
-        let fi, err = statFile(full, true)
+        let mut kind FileMode
+        let fi, err = Lstat(full)
         if err == error.No {
-            dir = fi.IsDir()
+            kind = fi.mode.Type()
         }
-        append(mut entries, DirEntry{ name: names[i], dir: dir, path: full })
+        append(mut entries, DirEntry{ name: names[i], kind: kind, path: full })
     }
     return entries, error.No
 }
@@ -465,9 +473,10 @@ func MkdirAll(path string) error {
 }
 
 // RemoveAll removes path and everything under it (nothing to do if it
-// does not exist); the first error stops it.
+// does not exist); the first error stops it. A symbolic link is removed
+// itself, never what it leads to.
 func RemoveAll(path string) error {
-    let info, serr = Stat(path)
+    let info, serr = Lstat(path)
     if serr != error.No {
         if errors.Is(serr, ErrNotExist) {
             return error.No

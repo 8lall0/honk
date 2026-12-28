@@ -1406,7 +1406,7 @@ opened:
 // windowsStatIR is honk_os_stat_info on Windows, Go's mode rules: Stat
 // opens the file (following links) and reads its attributes by handle, a
 // device as ModeCharDevice, a pipe as ModeNamedPipe; Lstat reads the
-// attributes of the name, a symbolic-link reparse point as ModeSymlink.
+// attributes of the name, a symbolic link or a junction as ModeSymlink.
 // Directories are 0777 (0555 read-only), files 0666 (0444).
 func windowsStatIR(fail string, pack string) string {
     return `declare i32 @GetFileAttributesExW(ptr, i32, ptr)
@@ -1469,7 +1469,10 @@ tagread:
   %tp = getelementptr i8, ptr %fd, i64 36
   %tg = load i32, ptr %tp
   %fc = call i32 @FindClose(ptr %fh)
-  %islink = icmp eq i32 %tg, 2684354572
+  ; a symbolic link, or a junction (which also leads elsewhere)
+  %issym = icmp eq i32 %tg, 2684354572
+  %isjun = icmp eq i32 %tg, 2684354563
+  %islink = or i1 %issym, %isjun
   br label %good
 ` + fail + `good:
   %attrsv = phi i32 [ %hattrs, %opened ], [ %aattrs, %named ], [ %aattrs, %tag ], [ %aattrs, %tagread ]

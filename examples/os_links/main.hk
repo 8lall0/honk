@@ -1,0 +1,41 @@
+// RemoveAll and WalkDir with symbolic links: what a link leads to, outside
+// the directory, is neither removed nor walked.
+module main
+
+import "errors"
+import "fmt"
+import "os"
+import "os/exec"
+import "path/filepath"
+
+func main() {
+    let err = run()
+    fmt.Println(err)
+}
+
+func link(to string, name string) error {
+    let mut c = exec.Command("ln", "-s", to, name)
+    return c.Run()
+}
+
+func run() error {
+    let top = os.TempDir() + "/honk-os-links-" + fmt.Sprint(os.Getpid())
+    let ?merr = os.MkdirAll(top + "/keep")
+    let ?werr = os.WriteFile(top + "/keep/file", []u8("precious"))
+    let ?berr = os.MkdirAll(top + "/box/sub")
+    let ?l1 = link(top + "/keep", top + "/box/sub/out")
+    let ?l2 = link("/nowhere/at/all", top + "/box/dangling")
+    let ?l3 = link(".", top + "/box/loop")
+    let ?l4 = link(top + "/keep", top + "/alone")
+    let ?walkErr = filepath.WalkDir(top + "/box", func(p string, d os.DirEntry, err error) error {
+        fmt.Println(d.Name(), d.IsDir(), d.Type() == os.ModeSymlink)
+        return clone(err)
+    })
+    let ?r1 = os.RemoveAll(top + "/alone")
+    let ?r2 = os.RemoveAll(top + "/box")
+    let _, gone = os.Lstat(top + "/box")
+    let data, ?rerr = os.ReadFile(top + "/keep/file")
+    let text, _ = string(data)
+    fmt.Println(errors.Is(gone, os.ErrNotExist), text)
+    return os.RemoveAll(top)
+}

@@ -219,5 +219,22 @@ check "get repairs it" "example.org/units v1.1.0" "$HONK" get example.org/units@
 (cd "$G" && echo "// moved" >> geo.hk && git commit -qam moved && git tag -f v1.0.0 > /dev/null)
 rm -rf "$HONK_MODCACHE/example.org/geo@v1.0.0"
 check "moved tag" "checksum mismatch" "$HONK" mod download
+# links in a module, leading outside it: neither followed nor copied
+E=$T/repos/example.org/evil
+mkdir -p "$E" "$T/prey" "$T/app4"
+echo "private" > "$T/prey/secret"
+printf 'module evil\n' > "$E/honk.mod"
+printf 'module evil\n\nfunc Hi() string {\n    return "hi"\n}\n' > "$E/evil.hk"
+ln -s "$T/prey" "$E/dir"
+ln -s "$T/prey/secret" "$E/file"
+(cd "$E" && git init -q)
+commit "$E" v1.0.0
+printf 'module app4\n' > "$T/app4/honk.mod"
+printf 'module main\n\nimport "example.org/evil"\nimport "fmt"\n\nfunc main() {\n    fmt.Println(evil.Hi())\n}\n' > "$T/app4/main.hk"
+cd "$T/app4"
+check "module with links" "example.org/evil v1.0.0" "$HONK" get example.org/evil@v1.0.0
+succeeds "vendor a module with links" "$HONK" mod vendor
+check "links are not followed" "^0$" sh -c "grep -rlx private '$HONK_MODCACHE' vendor | wc -l"
+check "no links in the cache" "^0$" sh -c "find '$HONK_MODCACHE' vendor -type l | wc -l"
 echo "$fails failed"
 [ "$fails" -eq 0 ]
