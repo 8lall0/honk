@@ -386,7 +386,7 @@ func (g mut Gen) runtime() string {
         write = "  %n32 = trunc i64 %n to i32\n  call i32 @_write(i32 %fd, ptr %p, i32 %n32)\n"
         decl = "declare i32 @_write(i32, ptr, i32)\ndeclare i32 @_setmode(i32, i32)\n"
     }
-    let mut rt = runtimeIR()
+    let mut rt = strings.Replace(runtimeIR(), "{{FOLD}}", foldIR(g.arch), 1)
     if g.goos == "none" {
         // freestanding: the board's write, alloc, realloc, free and exit
         let bw, _ = g.platformFns.getClone("write")
@@ -2110,10 +2110,53 @@ none:
 }
 
 // randNative is crypto/rand.fill: the system's secure generator fills a
-// []u8 (getrandom, retried on EINTR and for short reads; arc4random_buf;
-// BCryptGenRandom with the system's preferred generator). The function
-// is declared here, once per program (only crypto/rand uses it).
+// []u8.
 func (g mut Gen) randNative() string {
+    g.sysRandom()
+    return `
+  %s = load %slice, ptr %p0
+  %p = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  %r = call i64 @honk_sys_random(ptr %p, i64 %n)
+  ret i64 %r`
+}
+
+// hashSeed is @main's call that chooses the keys of the maps' hash
+// (honk_hash_k0, _k1), in a program that adds to a map, with a function of
+// its own; none where the board has no random.
+func (g mut Gen) hashSeed(funcs string) string {
+    if !strings.Contains(funcs, "@honk_map_insert(") && !strings.Contains(g.helperDefs, "@honk_map_insert(") {
+        return ""
+    }
+    if g.goos == "none" && !g.platformFns.has("random") {
+        return ""
+    }
+    g.sysRandom()
+    append(mut g.globals, `define private void @honk_hash_seed() {
+entry:
+  %b = alloca [2 x i64], align 16
+  %r = call i64 @honk_sys_random(ptr %b, i64 16)
+  %bad = icmp ne i64 %r, 0
+  br i1 %bad, label %done, label %set
+set:
+  %k0 = load i64, ptr %b
+  %q = getelementptr i64, ptr %b, i64 1
+  %k1 = load i64, ptr %q
+  store i64 %k0, ptr @honk_hash_k0
+  store i64 %k1, ptr @honk_hash_k1
+  br label %done
+done:
+  ret void
+}
+
+`)
+    return "  call void @honk_hash_seed()\n"
+}
+
+// sysRandom declares honk_sys_random, once per program: the system's secure
+// generator (getrandom, retried on EINTR and for short reads; arc4random_buf;
+// BCryptGenRandom with the system's preferred generator).
+func (g mut Gen) sysRandom() {
     // the platform's randomness (sys): fills n bytes at p, 0 or an error code
     let mut sys = `declare i64 @getrandom(ptr, i64, i32)
 
@@ -2179,12 +2222,6 @@ define private i64 @honk_sys_random(ptr %p, i64 %n) {
         g.helpers.set("honk_sys_random", true)
         append(mut g.globals, sys + "\n")
     }
-    return `
-  %s = load %slice, ptr %p0
-  %p = extractvalue %slice %s, 0
-  %n = extractvalue %slice %s, 1
-  %r = call i64 @honk_sys_random(ptr %p, i64 %n)
-  ret i64 %r`
 }
 
 // freestandingSys is the sys section of -os none: the board's alloc (the

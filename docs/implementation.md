@@ -842,6 +842,28 @@ depended on the rest of the program (the same loop took from 147 to 200 ms).
 gsplit.hk copies those of the runtime into each unit that calls them
 (`copiedIn`).
 
+A map's hash has two secret keys, random for each run of a program
+(`honk_hash_seed`, called by @main when the program adds to a map; 2026-12-28):
+a server's maps cannot be filled with keys chosen to share slots. It is one
+128-bit product folded in half, as foldhash and wyhash do, 16 bytes at a time
+for strings: like Go's and unlike SipHash it is not of cryptographic strength.
+On WebAssembly, without a wide product, it is two products of halves folded
+once more (foldhash's fold alone left the low bits, which choose the slot,
+the same for multiples of 4096: 2400 ns a lookup). Maps loop in insertion
+order, so programs print the same. Before, the one fixed product took
+38 us an operation on 200,000 keys that are multiples of 2^45, now 10 ns.
+
+The index is searched four slots at a time (`honk_map_find_int`, `_str`):
+a slot holds the entry's number and, in the bits the number never needs, the
+hash's (`honk_map_slot`). Most lookups of a missing key read one group and no
+entry, and the processor does not have to guess whether a slot is free (18
+million wrong guesses in a bench, Rust 1.5). An entry goes to the first group
+from its own with a free slot; a delete that opens a full group moves back an
+entry that had passed it. Setting a million numbers and looking up two:
+160 -> 110 ms (Rust with a fast hash 89, with its standard one 200);
+WebAssembly about 10% slower than with the fixed product. Checked with the
+hash cut down to 1, 8 and 255 values under ASan, and examples/map_hash.
+
 ## encoding/xml performance
 
 **encoding/xml performance** (2026-12-13, user's call: Go's is slow,
