@@ -1,0 +1,1 @@
+module hashes_and_text

@@ -683,6 +683,23 @@ func (re Regexp) FindAllStringSubmatch(s string, n i64) [][]string {
     return out
 }
 
+// FindAllSubmatch is FindAllStringSubmatch for []u8.
+func (re Regexp) FindAllSubmatch(b []u8, n i64) [][][]u8 {
+    let mut out [][][]u8
+    for a in re.allBytes(b, n, re.p.ncap) {
+        let mut one [][]u8
+        for i in 0..len(a) / 2 {
+            if a[2 * i] >= 0 {
+                append(mut one, clone(b[a[2 * i]:a[2 * i + 1]]))
+            } else {
+                append(mut one, []u8{})
+            }
+        }
+        append(mut out, one)
+    }
+    return out
+}
+
 // replace is Go's replaceAll: each match replaced by repl's text (an
 // empty match right after a match is left alone): repl appends it.
 func (re Regexp) replace(src string, ncap i64, repl func(mut string, []i64)) string {
@@ -754,6 +771,19 @@ func (re Regexp) ReplaceAllStringFunc(src string, f func(string) string) string 
     return re.replace(src, 2, func(out mut string, a []i64) {
         out += f(src[a[0]:a[1]])
     })
+}
+
+// ReplaceAllFunc is ReplaceAllStringFunc for []u8.
+func (re Regexp) ReplaceAllFunc(src []u8, f func([]u8) []u8) []u8 {
+    let mut out []u8
+    let mut last = 0
+    for a in re.allBytes(src, -1, 2) {
+        append(mut out, src[last:a[0]]...)
+        append(mut out, f(src[a[0]:a[1]])...)
+        last = a[1]
+    }
+    append(mut out, src[last:]...)
+    return out
 }
 
 // ReplaceAll is ReplaceAllString for []u8.

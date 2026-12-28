@@ -63,3 +63,49 @@ func TestAsm(t mut testing.T) {
         }
     }
 }
+
+// CBC against the same chaining made of single blocks.
+func TestCBC(t mut testing.T) {
+    for size in []i64{16, 24, 32} {
+        let mut key = make([]u8, size)
+        for i in 0..size {
+            key[i] = u8((i * 7 + 3) % 256)
+        }
+        let b, _ = NewCipher(key)
+        for blocks in 0..20 {
+            let mut data = make([]u8, blocks * 16)
+            for i in 0..len(data) {
+                data[i] = u8((i * 13 + size) % 256)
+            }
+            let mut iv = make([]u8, 16)
+            for i in 0..16 {
+                iv[i] = u8(i * 5)
+            }
+            let plain = clone(data)
+            let first = clone(iv)
+            let mut want []u8
+            let mut last = clone(iv)
+            for k in 0..blocks {
+                let mut x = clone(data[k * 16:k * 16 + 16])
+                for i in 0..16 {
+                    x[i] ^= last[i]
+                }
+                b.Encrypt(mut last, x)
+                append(mut want, last...)
+            }
+            // in two parts: the chain goes on from iv
+            let cut = blocks / 3 * 16
+            b.CBC(mut data[:cut], mut iv, true)
+            b.CBC(mut data[cut:], mut iv, true)
+            if !bytes.Equal(data, want) || !bytes.Equal(iv, last) {
+                t.Fatal("encrypt", size, blocks)
+            }
+            iv = clone(first)
+            b.CBC(mut data[:cut], mut iv, false)
+            b.CBC(mut data[cut:], mut iv, false)
+            if !bytes.Equal(data, plain) || !bytes.Equal(iv, last) {
+                t.Fatal("decrypt", size, blocks)
+            }
+        }
+    }
+}

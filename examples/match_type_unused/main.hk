@@ -1,0 +1,29 @@
+// A local that only some arms of match type use is not unused when the
+// program calls the function with the other types alone.
+module main
+
+import "encoding/xml"
+import "fmt"
+
+struct Note {
+    To   string
+    Body string
+}
+
+func size[T any](v T) i64 {
+    let word = 8
+    match type T {
+        i64 {
+            return word
+        }
+        else {
+            return -1
+        }
+    }
+}
+
+func main() {
+    let mut n Note
+    let err = xml.Unmarshal([]u8("<note><To>Tove</To><Body>Hello</Body></note>"), mut n)
+    fmt.Println(n.To, n.Body, err, size("x"))
+}

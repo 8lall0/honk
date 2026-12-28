@@ -88,3 +88,71 @@ func ctrHW(keys []u8, rounds i64, out mut []u8, at i64, src []u8, n i64, ctr mut
         str w8, [x7, #12]
     }
 }
+
+// cbcEncHW encrypts the n bytes of data, whole blocks, each XORed with the
+// one before (iv before the first).
+func cbcEncHW(keys []u8, rounds i64, data mut []u8, n i64, iv mut []u8) {
+    let last = (rounds - 1) * 16
+    asm(in keys: "x0", in last: "x1", mut data: "x2", in n: "x6", mut iv: "x7", clobber "x4", clobber "x9", clobber "v0", clobber "v1") {
+        ldr q0, [x7]
+        mov x9, #0
+    block:
+        cmp x9, x6
+        b.hs done
+        ldr q1, [x2, x9]
+        eor v0.16b, v0.16b, v1.16b
+        mov x4, #0
+    round:
+        ldr q1, [x0, x4]
+        aese v0.16b, v1.16b
+        aesmc v0.16b, v0.16b
+        add x4, x4, #16
+        cmp x4, x1
+        b.lo round
+        ldr q1, [x0, x4]
+        aese v0.16b, v1.16b
+        add x4, x4, #16
+        ldr q1, [x0, x4]
+        eor v0.16b, v0.16b, v1.16b
+        str q0, [x2, x9]
+        add x9, x9, #16
+        b block
+    done:
+        str q0, [x7]
+    }
+}
+
+// cbcDecHW undoes cbcEncHW.
+func cbcDecHW(keys []u8, rounds i64, data mut []u8, n i64, iv mut []u8) {
+    let last = (rounds - 1) * 16
+    asm(in keys: "x0", in last: "x1", mut data: "x2", in n: "x6", mut iv: "x7", clobber "x4", clobber "x9", clobber "v0", clobber "v1",
+        clobber "v2", clobber "v3") {
+        ldr q2, [x7]
+        mov x9, #0
+    block:
+        cmp x9, x6
+        b.hs done
+        ldr q3, [x2, x9]
+        mov v0.16b, v3.16b
+        mov x4, #0
+    round:
+        ldr q1, [x0, x4]
+        aesd v0.16b, v1.16b
+        aesimc v0.16b, v0.16b
+        add x4, x4, #16
+        cmp x4, x1
+        b.lo round
+        ldr q1, [x0, x4]
+        aesd v0.16b, v1.16b
+        add x4, x4, #16
+        ldr q1, [x0, x4]
+        eor v0.16b, v0.16b, v1.16b
+        eor v0.16b, v0.16b, v2.16b
+        mov v2.16b, v3.16b
+        str q0, [x2, x9]
+        add x9, x9, #16
+        b block
+    done:
+        str q2, [x7]
+    }
+}

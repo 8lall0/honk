@@ -3979,3 +3979,19 @@ own. Templates wait for a design of Honk's.
   each). Refused: the MTU, InterfaceAddrs and ByName (a loop).
 - **net.ListenMulticastUDP** takes an interface's number. Zones of IPv6
   addresses (fe80::1%eth0) are not there yet: docs/limits.md.
+- **crypto**: cipher's NewCTR and NewCBC (a CBC does both ways, whole blocks
+  in place; Pad and Unpad beside it), pbkdf2, sha3 with SHAKE, SHA-512/256.
+  Refused: CFB and OFB (Go deprecates them), DES, RC4, MD4 and the other
+  broken ones, cipher.StreamReader. PBKDF2 of SHA-1, SHA-256 and SHA-512
+  copies the two states of the key instead of making them again: a hash whose
+  type is known has SumInto, which takes no memory.
+- **uuid**: New (random), NewV7 (in order of time), Parse. Refused: versions
+  1, 3 and 5.
+- **html** follows the browsers' standard where Go does not (`&#9` at the end,
+  `&#x;`). No parser and no templates.
+- **compress/bzip2** reads only, as Go's. **hash/crc64** as Go's. Refused:
+  compress/lzw.
+- **json, xml**: SyntaxError has the offset or the line, found with errors.As.
+- **log, slog**: refused: the file and line of the caller (Llongfile,
+  Lshortfile, AddSource): a function does not know who called it.
+- **math**: refused: the Bessel functions.

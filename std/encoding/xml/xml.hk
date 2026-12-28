@@ -183,7 +183,17 @@ func HTMLEntity() map[string]string {
 }
 
 func (d mut Decoder) syntaxError(msg string) error {
-    return error("XML syntax error on line " + strconv.Itoa(d.line) + ": " + msg)
+    return errors.From(SyntaxError{ Msg: msg, Line: d.line })
+}
+
+// SyntaxError is the error of a text that is not XML (errors.As finds it).
+struct SyntaxError {
+    Msg  string
+    Line i64
+}
+
+func (e SyntaxError) Error() string {
+    return "XML syntax error on line " + strconv.Itoa(e.Line) + ": " + e.Msg
 }
 
 // Token is the next token, with namespaces translated (a name's prefix

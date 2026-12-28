@@ -87,12 +87,14 @@ func (e Encoding) EncodeToString(src []u8) string {
     let mut out = make([]u8, e.EncodedLen(len(src)))
     let mut at = 0
     let mut i = 0
+    let mut abc [64]u8 // indexes below 64 need no check
+    let _ = copy(mut abc[:], e.alphabet)
     for i + 3 <= len(src) {
         let v = i64(src[i]) << 16 | i64(src[i + 1]) << 8 | i64(src[i + 2])
-        out[at] = e.alphabet[v >> 18]
-        out[at + 1] = e.alphabet[v >> 12 & 63]
-        out[at + 2] = e.alphabet[v >> 6 & 63]
-        out[at + 3] = e.alphabet[v & 63]
+        out[at] = abc[v >> 18]
+        out[at + 1] = abc[v >> 12 & 63]
+        out[at + 2] = abc[v >> 6 & 63]
+        out[at + 3] = abc[v & 63]
         at += 4
         i += 3
     }

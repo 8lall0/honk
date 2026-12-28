@@ -1,0 +1,146 @@
+// Small packages: SHA-3, PBKDF2, CRC-64, cipher modes, HTML escapes, UUIDs and
+// bzip2, with values from their standards.
+module main
+
+import "bytes"
+import "compress/bzip2"
+import "crypto/aes"
+import "crypto/cipher"
+import "crypto/pbkdf2"
+import "crypto/sha1"
+import "crypto/sha256"
+import "crypto/sha3"
+import "crypto/sha512"
+import "encoding/hex"
+import "encoding/json"
+import "encoding/xml"
+import "errors"
+import "fmt"
+import "hash/crc64"
+import "html"
+import "io"
+import "regexp"
+import "uuid"
+
+func hx(b []u8) string {
+    return hex.EncodeToString(b)
+}
+
+func un(s string) []u8 {
+    let b, _ = hex.DecodeString(s)
+    return b
+}
+
+let packed = "425a68393141592653590a09208400002e7fffd10100104400042048806702264980019000844040000081148040000801400820005457aa000d00068001fa508d440340680d0f50d0d00a464d430801570bed74d1d1dd89b523e2bd240ddb3e080728800cb77200316a002689ca7484f84dd5128c57e2ee48a70a120141241080425a6839314159265359268a023400000281800e0188002000221868300702985dc914e142409a2808d0"
+
+struct Row {
+    ID uuid.UUID
+}
+
+func main() {
+    let abc = []u8("abc")
+    let s2 = sha3.Sum224(abc)
+    let s3 = sha3.Sum256(abc)
+    let s5 = sha3.Sum512(abc)
+    let s6 = sha512.Sum512_256(abc)
+    fmt.Println(hx(s2[:]))
+    fmt.Println(hx(s3[:]))
+    fmt.Println(hx(s5[:]))
+    fmt.Println(hx(s6[:]))
+    fmt.Println(hx(sha3.SumSHAKE128([]u8{}, 32)))
+    let mut sh = sha3.NewSHAKE256()
+    let _, _ = sh.Write([]u8("ab"))
+    let _, _ = sh.Write([]u8("c"))
+    let mut two = make([]u8, 200)
+    let _, _ = sh.Read(mut two[:7])
+    let _, _ = sh.Read(mut two[7:])
+    let _, werr = sh.Write(abc)
+    fmt.Println(hx(two) == hx(sha3.SumSHAKE256(abc, 200)), werr)
+
+    // RFC 6070, RFC 7914
+    let k1, _ = pbkdf2.Key(sha1.New, "password", []u8("salt"), 4096, 20)
+    let k2, _ = pbkdf2.Key(sha256.New, "passwd", []u8("salt"), 1, 64)
+    let _, e0 = pbkdf2.Key(sha256.New, "passwd", []u8("salt"), 0, 64)
+    fmt.Println(hx(k1), hx(k2), e0)
+    fmt.Printf("%x\n", crc64.Checksum([]u8("123456789"), crc64.MakeTable(crc64.ECMA)))
+
+    // SP 800-38A, F.2.1 and F.5.1
+    let key = un("2b7e151628aed2a6abf7158809cf4f3c")
+    let text = un("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")
+    let b1, _ = aes.NewCipher(key)
+    let mut cbc, _ = cipher.NewCBC(b1, un("000102030405060708090a0b0c0d0e0f"))
+    let mut data = clone(text)
+    fmt.Println(cbc.Encrypt(mut data), hx(data))
+    let b2, _ = aes.NewCipher(key)
+    let mut ctr, _ = cipher.NewCTR(b2, un("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"))
+    let mut out = make([]u8, 32)
+    ctr.XORKeyStream(mut out[:5], text[:5])
+    ctr.XORKeyStream(mut out[5:], text[5:])
+    fmt.Println(hx(out))
+    for n in []i64{0, 15, 16, 17} {
+        let p = cipher.Pad(make([]u8, n), 16)
+        let u, err = cipher.Unpad(clone(p), 16)
+        fmt.Print(len(p), " ", len(u), " ", err, "; ")
+    }
+    fmt.Println()
+    for bad in []string{"", "00", "00000000000000000000000000000000", "00000000000000000000000000000011", "00000000000000000000000000000302"} {
+        let _, err = cipher.Unpad(un(bad), 16)
+        fmt.Print(err, "; ")
+    }
+    fmt.Println()
+
+    fmt.Println(html.EscapeString("<a href=\"x\">Tom & 'Jerry'</a>"), html.EscapeString("plain"))
+    fmt.Println(html.UnescapeString("&lt;&amp;&eacute;&#233;&#xE9;&notit;&notin; &hearts;&nothing; &#128; &#0; &#xFFFFFFFFFFFFFFFF; & &#; &NotEqualTilde;") == "<&ééé¬it;∉ ♥¬hing; € \u{fffd} \u{fffd} & &#; ≂\u{338}")
+
+    let id, _ = uuid.Parse("F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6")
+    let j, _ = json.Marshal(Row{ ID: id })
+    let mut row Row
+    let jerr = json.Unmarshal(j, mut row)
+    let jt, _ = string(clone(j))
+    fmt.Println(id, id.Version(), jt, jerr, row.ID == id)
+    for s in []string{"urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6", "{f81d4fae-7dec-11d0-a765-00a0c91e6bf6}", "f81d4fae7dec11d0a76500a0c91e6bf6", "", "f81d4fae-7dec-11d0-a765-00a0c91e6bfg", "f81d4fae-7dec-11d0-a765000a0c91e6bf6", "f81d4fae-7dec-11d0-a765-00a0c91e6bé"} {
+        let x, err = uuid.Parse(s)
+        fmt.Print(x == id, " ", err, "; ")
+    }
+    fmt.Println()
+    let a = uuid.New()
+    let b = uuid.NewV7()
+    fmt.Println(a.Version(), b.Version(), a == b, a.Bytes()[8] >> 6, uuid.UUID{}.IsZero(), b.Compare(uuid.UUID{}), id.Compare(id))
+
+    let mut z = bzip2.NewReader(bytes.NewReader(un(packed)))
+    let got, zerr = io.ReadAll(mut z)
+    fmt.Println(len(got), zerr, hx(got[len(got) - 6:]))
+    // damaged: an error, or (a byte nobody looks at) the same data
+    let mut wrong = 0
+    let good = un(packed)
+    for i in 0..len(good) {
+        let mut d = clone(good)
+        d[i] ^= 0x41
+        for part in [][]u8{d, clone(good[:i])} {
+            let mut r = bzip2.NewReader(bytes.NewReader(clone(part)))
+            let x, err = io.ReadAll(mut r)
+            if err == error.No && len(x) != len(got) && len(x) != len(got) - 6 {
+                wrong++
+            }
+        }
+    }
+    fmt.Println(wrong)
+
+    // where a text is wrong
+    let _, perr = json.Parse("{\"a\": [1, 2,, 3]}")
+    let at, found = errors.As[json.SyntaxError](perr)
+    fmt.Println(perr, found, at.Offset)
+    let mut any Doc
+    let xerr = xml.Unmarshal([]u8("<a>\n<b></c></a>"), mut any)
+    let line, xfound = errors.As[xml.SyntaxError](xerr)
+    fmt.Println(xerr, xfound, line.Line)
+
+    let re = regexp.MustCompile("(a)|(b+)")
+    fmt.Println(re.FindAllSubmatch([]u8("xabbay"), -1))
+    let r = re.ReplaceAllFunc([]u8("xabbay"), func(m []u8) []u8 { return []u8("<" + str(len(m)) + ">") })
+    fmt.Println(hx(r))
+}
+
+struct Doc {
+    B string
+}

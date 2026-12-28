@@ -1,0 +1,330 @@
+// Package sha3 is SHA-3 and SHAKE (FIPS 202), Go's crypto/sha3.
+//
+//     let sum = sha3.Sum256(data)
+//     let any = sha3.SumSHAKE128(data, 100) // as many bytes as asked for
+module sha3
+
+import "hash"
+import "math/bits"
+
+let rounds = [24]u64{
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000, 0x000000000000808b, 0x0000000080000001,
+    0x8000000080008081, 0x8000000000008009, 0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+    0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003, 0x8000000000008002, 0x8000000000000080,
+    0x000000000000800a, 0x800000008000000a, 0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008}
+
+// permute is Keccak-f: 24 rounds, the lanes in variables (theta, rho and pi
+// at once, then chi and iota).
+func permute(a mut [25]u64) {
+    let mut a0 = a[0]
+    let mut a1 = a[1]
+    let mut a2 = a[2]
+    let mut a3 = a[3]
+    let mut a4 = a[4]
+    let mut a5 = a[5]
+    let mut a6 = a[6]
+    let mut a7 = a[7]
+    let mut a8 = a[8]
+    let mut a9 = a[9]
+    let mut a10 = a[10]
+    let mut a11 = a[11]
+    let mut a12 = a[12]
+    let mut a13 = a[13]
+    let mut a14 = a[14]
+    let mut a15 = a[15]
+    let mut a16 = a[16]
+    let mut a17 = a[17]
+    let mut a18 = a[18]
+    let mut a19 = a[19]
+    let mut a20 = a[20]
+    let mut a21 = a[21]
+    let mut a22 = a[22]
+    let mut a23 = a[23]
+    let mut a24 = a[24]
+    for r in 0..24 {
+        let c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20
+        let c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21
+        let c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22
+        let c3 = a3 ^ a8 ^ a13 ^ a18 ^ a23
+        let c4 = a4 ^ a9 ^ a14 ^ a19 ^ a24
+        let d0 = c4 ^ bits.RotateLeft64(c1, 1)
+        let d1 = c0 ^ bits.RotateLeft64(c2, 1)
+        let d2 = c1 ^ bits.RotateLeft64(c3, 1)
+        let d3 = c2 ^ bits.RotateLeft64(c4, 1)
+        let d4 = c3 ^ bits.RotateLeft64(c0, 1)
+        let b0 = a0 ^ d0
+        let b1 = bits.RotateLeft64(a6 ^ d1, 44)
+        let b2 = bits.RotateLeft64(a12 ^ d2, 43)
+        let b3 = bits.RotateLeft64(a18 ^ d3, 21)
+        let b4 = bits.RotateLeft64(a24 ^ d4, 14)
+        let b5 = bits.RotateLeft64(a3 ^ d3, 28)
+        let b6 = bits.RotateLeft64(a9 ^ d4, 20)
+        let b7 = bits.RotateLeft64(a10 ^ d0, 3)
+        let b8 = bits.RotateLeft64(a16 ^ d1, 45)
+        let b9 = bits.RotateLeft64(a22 ^ d2, 61)
+        let b10 = bits.RotateLeft64(a1 ^ d1, 1)
+        let b11 = bits.RotateLeft64(a7 ^ d2, 6)
+        let b12 = bits.RotateLeft64(a13 ^ d3, 25)
+        let b13 = bits.RotateLeft64(a19 ^ d4, 8)
+        let b14 = bits.RotateLeft64(a20 ^ d0, 18)
+        let b15 = bits.RotateLeft64(a4 ^ d4, 27)
+        let b16 = bits.RotateLeft64(a5 ^ d0, 36)
+        let b17 = bits.RotateLeft64(a11 ^ d1, 10)
+        let b18 = bits.RotateLeft64(a17 ^ d2, 15)
+        let b19 = bits.RotateLeft64(a23 ^ d3, 56)
+        let b20 = bits.RotateLeft64(a2 ^ d2, 62)
+        let b21 = bits.RotateLeft64(a8 ^ d3, 55)
+        let b22 = bits.RotateLeft64(a14 ^ d4, 39)
+        let b23 = bits.RotateLeft64(a15 ^ d0, 41)
+        let b24 = bits.RotateLeft64(a21 ^ d1, 2)
+        a0 = b0 ^ ^b1 & b2 ^ rounds[r]
+        a1 = b1 ^ ^b2 & b3
+        a2 = b2 ^ ^b3 & b4
+        a3 = b3 ^ ^b4 & b0
+        a4 = b4 ^ ^b0 & b1
+        a5 = b5 ^ ^b6 & b7
+        a6 = b6 ^ ^b7 & b8
+        a7 = b7 ^ ^b8 & b9
+        a8 = b8 ^ ^b9 & b5
+        a9 = b9 ^ ^b5 & b6
+        a10 = b10 ^ ^b11 & b12
+        a11 = b11 ^ ^b12 & b13
+        a12 = b12 ^ ^b13 & b14
+        a13 = b13 ^ ^b14 & b10
+        a14 = b14 ^ ^b10 & b11
+        a15 = b15 ^ ^b16 & b17
+        a16 = b16 ^ ^b17 & b18
+        a17 = b17 ^ ^b18 & b19
+        a18 = b18 ^ ^b19 & b15
+        a19 = b19 ^ ^b15 & b16
+        a20 = b20 ^ ^b21 & b22
+        a21 = b21 ^ ^b22 & b23
+        a22 = b22 ^ ^b23 & b24
+        a23 = b23 ^ ^b24 & b20
+        a24 = b24 ^ ^b20 & b21
+    }
+    a[0] = a0
+    a[1] = a1
+    a[2] = a2
+    a[3] = a3
+    a[4] = a4
+    a[5] = a5
+    a[6] = a6
+    a[7] = a7
+    a[8] = a8
+    a[9] = a9
+    a[10] = a10
+    a[11] = a11
+    a[12] = a12
+    a[13] = a13
+    a[14] = a14
+    a[15] = a15
+    a[16] = a16
+    a[17] = a17
+    a[18] = a18
+    a[19] = a19
+    a[20] = a20
+    a[21] = a21
+    a[22] = a22
+    a[23] = a23
+    a[24] = a24
+}
+
+// sponge is the state: rate bytes of it take input and give output.
+struct sponge {
+    a       [25]u64
+    rate    i64
+    at      i64 // in the rate
+    end     u8  // what follows the input
+    reading bool
+}
+
+func (s mut sponge) absorb(p []u8) {
+    let mut i = 0
+    for i < len(p) {
+        if s.at & 7 == 0 && len(p) - i >= 8 {
+            let w = u64(p[i]) | u64(p[i + 1]) << 8 | u64(p[i + 2]) << 16 | u64(p[i + 3]) << 24 | u64(p[i + 4]) << 32 | u64(p[i + 5]) << 40 | u64(p[i + 6]) << 48 | u64(p[i + 7]) << 56
+            s.a[s.at >> 3] ^= w
+            s.at += 8
+            i += 8
+        } else {
+            s.a[s.at >> 3] ^= u64(p[i]) << ((s.at & 7) * 8)
+            s.at++
+            i++
+        }
+        if s.at == s.rate {
+            permute(mut s.a)
+            s.at = 0
+        }
+    }
+}
+
+func (s mut sponge) squeeze(p mut []u8) {
+    if !s.reading {
+        s.a[s.at >> 3] ^= u64(s.end) << ((s.at & 7) * 8)
+        s.a[(s.rate - 1) >> 3] ^= 0x8000000000000000
+        permute(mut s.a)
+        s.at = 0
+        s.reading = true
+    }
+    for i in 0..len(p) {
+        if s.at == s.rate {
+            permute(mut s.a)
+            s.at = 0
+        }
+        p[i] = u8(s.a[s.at >> 3] >> ((s.at & 7) * 8) & 255)
+        s.at++
+    }
+}
+
+// Digest is a running SHA-3.
+struct Digest {
+    s    sponge
+    size i64
+}
+
+func newDigest(size i64) Digest {
+    return Digest{ s: sponge{ rate: 200 - 2 * size, end: 6 }, size: size }
+}
+
+// New224 is a SHA3-224 hash.
+func New224() hash.Hash {
+    return newDigest(28)
+}
+
+// New256 is a SHA3-256 hash.
+func New256() hash.Hash {
+    return newDigest(32)
+}
+
+// New384 is a SHA3-384 hash.
+func New384() hash.Hash {
+    return newDigest(48)
+}
+
+// New512 is a SHA3-512 hash.
+func New512() hash.Hash {
+    return newDigest(64)
+}
+
+func (d mut Digest) Write(p []u8) (i64, error) {
+    d.s.absorb(p)
+    return len(p), error.No
+}
+
+// Sum appends the hash of what was written to b.
+func (d Digest) Sum(b []u8) []u8 {
+    let mut s = clone(d.s)
+    let mut h = make([]u8, d.size)
+    s.squeeze(mut h)
+    let mut out = clone(b)
+    append(mut out, h...)
+    return out
+}
+
+// Clone is another hash that goes on from here (hash.Cloner).
+func (d Digest) Clone() hash.Hash {
+    return clone(d)
+}
+
+func (d mut Digest) Reset() {
+    d.s = sponge{ rate: d.s.rate, end: 6 }
+}
+
+func (d Digest) Size() i64 {
+    return d.size
+}
+
+func (d Digest) BlockSize() i64 {
+    return d.s.rate
+}
+
+// Sum224 is the SHA3-224 of data.
+func Sum224(data []u8) [28]u8 {
+    let mut out [28]u8
+    sum(data, 28, mut out[:])
+    return out
+}
+
+// Sum256 is the SHA3-256 of data.
+func Sum256(data []u8) [32]u8 {
+    let mut out [32]u8
+    sum(data, 32, mut out[:])
+    return out
+}
+
+// Sum384 is the SHA3-384 of data.
+func Sum384(data []u8) [48]u8 {
+    let mut out [48]u8
+    sum(data, 48, mut out[:])
+    return out
+}
+
+// Sum512 is the SHA3-512 of data.
+func Sum512(data []u8) [64]u8 {
+    let mut out [64]u8
+    sum(data, 64, mut out[:])
+    return out
+}
+
+func sum(data []u8, size i64, out mut []u8) {
+    let mut d = newDigest(size)
+    d.s.absorb(data)
+    d.s.squeeze(mut out)
+}
+
+// SHAKE is a hash with as much output as wanted: Write, then Read.
+struct SHAKE {
+    s sponge
+}
+
+// NewSHAKE128 is a SHAKE128.
+func NewSHAKE128() SHAKE {
+    return SHAKE{ s: sponge{ rate: 168, end: 0x1f } }
+}
+
+// NewSHAKE256 is a SHAKE256.
+func NewSHAKE256() SHAKE {
+    return SHAKE{ s: sponge{ rate: 136, end: 0x1f } }
+}
+
+// Write adds input; after a Read it is an error.
+func (h mut SHAKE) Write(p []u8) (i64, error) {
+    if h.s.reading {
+        return 0, error("sha3: Write after Read")
+    }
+    h.s.absorb(p)
+    return len(p), error.No
+}
+
+// Read gives the next bytes of output: it never ends.
+func (h mut SHAKE) Read(p mut []u8) (i64, error) {
+    h.s.squeeze(mut p)
+    return len(p), error.No
+}
+
+func (h SHAKE) BlockSize() i64 {
+    return h.s.rate
+}
+
+func (h mut SHAKE) Reset() {
+    h.s = sponge{ rate: h.s.rate, end: 0x1f }
+}
+
+// SumSHAKE128 is length bytes of the SHAKE128 of data.
+func SumSHAKE128(data []u8, length i64) []u8 {
+    let mut h = NewSHAKE128()
+    h.s.absorb(data)
+    let mut out = make([]u8, length)
+    h.s.squeeze(mut out)
+    return out
+}
+
+// SumSHAKE256 is length bytes of the SHAKE256 of data.
+func SumSHAKE256(data []u8, length i64) []u8 {
+    let mut h = NewSHAKE256()
+    h.s.absorb(data)
+    let mut out = make([]u8, length)
+    h.s.squeeze(mut out)
+    return out
+}

@@ -7,6 +7,7 @@
 // in order; numbers keep their text, so big integers are exact.
 module json
 
+import "errors"
 import "math"
 import "math/bits"
 import "simd"
@@ -229,6 +230,17 @@ func skimString(s string, at i64) i64 {
     return -1
 }
 
+// SyntaxError is the error of a text that is not JSON (errors.As finds it):
+// what is wrong, and at which byte.
+struct SyntaxError {
+    Msg    string
+    Offset i64
+}
+
+func (e SyntaxError) Error() string {
+    return e.Msg
+}
+
 // finish checks that only whitespace follows the top-level value.
 func (p mut parser) finish(data string) error {
     if p.err == "" {
@@ -238,7 +250,7 @@ func (p mut parser) finish(data string) error {
         }
     }
     if p.err != "" {
-        return error(p.err)
+        return errors.From(SyntaxError{ Msg: p.err, Offset: min(p.i, len(data)) })
     }
     return error.No
 }

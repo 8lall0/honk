@@ -214,3 +214,51 @@ func (b Block) CTR32(out mut []u8, at i64, src []u8, ctr mut [16]u8) {
         }
     }
 }
+
+// CBC encrypts (seal) or decrypts whole blocks where they are, in cipher
+// block chaining: cipher.CBC's, without a call through an interface for each.
+func (b Block) CBC(data mut []u8, iv mut []u8, seal bool) {
+    if len(data) % 16 != 0 || len(iv) < 16 {
+        panic("crypto/aes: input not full blocks")
+    }
+    if b.hw {
+        let n = len(data)
+        if seal {
+            cbcEncHW(b.ekeys[:], b.rounds, mut data, n, mut iv)
+        } else {
+            cbcDecHW(b.dkeys[:], b.rounds, mut data, n, mut iv)
+        }
+        return
+    }
+    let mut last [16]u8
+    for i in 0..16 {
+        last[i] = iv[i]
+    }
+    let mut x [16]u8
+    let mut y [16]u8
+    for k in 0..len(data) / 16 {
+        let at = k * 16
+        for i in 0..16 {
+            x[i] = data[at + i]
+        }
+        if seal {
+            for i in 0..16 {
+                x[i] ^= last[i]
+            }
+            b.Encrypt(mut y[:], x[:])
+            last = y
+        } else {
+            b.Decrypt(mut y[:], x[:])
+            for i in 0..16 {
+                y[i] ^= last[i]
+            }
+            last = x
+        }
+        for i in 0..16 {
+            data[at + i] = y[i]
+        }
+    }
+    for i in 0..16 {
+        iv[i] = last[i]
+    }
+}

@@ -47,6 +47,11 @@ func NewDigest() Digest {
     return d
 }
 
+// Clone is another hash that goes on from here (hash.Cloner).
+func (d Digest) Clone() hash.Hash {
+    return clone(d)
+}
+
 func (d mut Digest) Reset() {
     if d.is224 {
         d.h = init224
@@ -149,10 +154,8 @@ func (d mut Digest) Write(p []u8) (i64, error) {
         d.blocks(p, at, full)
         at = full
     }
-    for at < len(p) {
-        d.x[d.nx] = p[at]
-        d.nx++
-        at++
+    if at < len(p) {
+        d.nx += copy(mut d.x[d.nx:], p[at:])
     }
     return len(p), error.No
 }
@@ -172,19 +175,35 @@ func (d Digest) Sum(b []u8) []u8 {
     return out
 }
 
+// SumInto writes the hash of what was written into out, as long as it: no
+// memory is taken, for loops of many hashes.
+func (d Digest) SumInto(out mut []u8) {
+    let mut c = d
+    let sum = c.finish()
+    for i in 0..d.Size() {
+        out[i] = sum[i]
+    }
+}
+
 // finish pads and returns the 32 bytes of the final state.
 func (d mut Digest) finish() [32]u8 {
     let bits = d.len << 3
-    let mut pad [72]u8
-    pad[0] = 128
-    let mut n = 56 - i64(d.len % 64)
-    if n <= 0 {
-        n += 64
+    d.x[d.nx] = 128
+    for i in d.nx + 1..64 {
+        d.x[i] = 0
+    }
+    if d.nx >= 56 { // no room for the length
+        let y = d.x
+        d.blocks(y[:], 0, 64)
+        for i in 0..64 {
+            d.x[i] = 0
+        }
     }
     for i in 0..8 {
-        pad[n + i] = u8((bits >> u64(56 - 8 * i)) & 255)
+        d.x[56 + i] = u8((bits >> u64(56 - 8 * i)) & 255)
     }
-    let _, _ = d.Write(pad[0:n + 8])
+    let y = d.x
+    d.blocks(y[:], 0, 64)
     let mut out [32]u8
     for i in 0..8 {
         out[i * 4] = u8(d.h[i] >> 24)

@@ -10,12 +10,13 @@ struct HMAC {
     outer hash.Hash
     ipad  []u8
     opad  []u8
+    start []hash.Hash // inner and outer after their pads, if they can be copied
 }
 
 // New is an HMAC over the hash h makes, keyed with key.
 func New(h func() hash.Hash, key []u8) hash.Hash {
     let mut inner = h()
-    let outer = h()
+    let mut outer = h()
     let bs = inner.BlockSize()
     let mut k = clone(key)
     if len(k) > bs {
@@ -34,7 +35,15 @@ func New(h func() hash.Hash, key []u8) hash.Hash {
         append(mut opad, b ^ 0x5c)
     }
     let _, _ = inner.Write(ipad)
-    return HMAC{ inner: inner, outer: outer, ipad: ipad, opad: opad }
+    let _, _ = outer.Write(opad)
+    let mut start []hash.Hash
+    if inner is hash.Cloner(a) {
+        append(mut start, a.Clone())
+    }
+    if outer is hash.Cloner(b) {
+        append(mut start, b.Clone())
+    }
+    return HMAC{ inner: inner, outer: outer, ipad: ipad, opad: opad, start: start }
 }
 
 func (m mut HMAC) Write(p []u8) (i64, error) {
@@ -44,15 +53,23 @@ func (m mut HMAC) Write(p []u8) (i64, error) {
 // Sum appends the MAC of what was written to b.
 func (m mut HMAC) Sum(b []u8) []u8 {
     let s = m.inner.Sum([]u8{})
-    m.outer.Reset()
-    let _, _ = m.outer.Write(m.opad)
+    if len(m.start) == 2 && m.start[1] is hash.Cloner(c) {
+        m.outer = c.Clone()
+    } else {
+        m.outer.Reset()
+        let _, _ = m.outer.Write(m.opad)
+    }
     let _, _ = m.outer.Write(s)
     return m.outer.Sum(b)
 }
 
 func (m mut HMAC) Reset() {
-    m.inner.Reset()
-    let _, _ = m.inner.Write(m.ipad)
+    if len(m.start) == 2 && m.start[0] is hash.Cloner(c) {
+        m.inner = c.Clone()
+    } else {
+        m.inner.Reset()
+        let _, _ = m.inner.Write(m.ipad)
+    }
 }
 
 func (m HMAC) Size() i64 {

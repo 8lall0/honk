@@ -1,0 +1,175 @@
+// Package html escapes text for a web page, and reads escaped text, Go's
+// html:
+//
+//     page += "<p>" + html.EscapeString(comment) + "</p>"
+module html
+
+import "strings"
+
+// EscapeString is s with <, >, &, ' and " written so that a page shows them:
+// for a text, or an attribute's value in quotes. It does not make a link's
+// address, a script or a style safe.
+func EscapeString(s string) string {
+    let mut out = ""
+    let mut from = 0
+    for i in 0..len(s) {
+        let mut to = ""
+        match s[i] {
+            '&' {
+                to = "&amp;"
+            }
+            '\'' {
+                to = "&#39;"
+            }
+            '<' {
+                to = "&lt;"
+            }
+            '>' {
+                to = "&gt;"
+            }
+            '"' {
+                to = "&#34;"
+            }
+            else {
+                continue
+            }
+        }
+        out += s[from:i]
+        out += to
+        from = i + 1
+    }
+    if from == 0 {
+        return s
+    }
+    return out + s[from:]
+}
+
+// UnescapeString is s with "&lt;", "&aacute;", "&#225;" and "&#xE1;" as the
+// characters they stand for, as a browser reads them in a page's text.
+func UnescapeString(s string) string {
+    let mut out = ""
+    let mut at = 0
+    for {
+        let amp = strings.IndexByte(s[at:], '&')
+        if amp < 0 {
+            break
+        }
+        out += s[at:at + amp]
+        at += amp
+        let text, size = entity(s[at:])
+        if size == 0 {
+            out += "&"
+            at++
+        } else {
+            out += text
+            at += size
+        }
+    }
+    if at == 0 {
+        return s
+    }
+    return out + s[at:]
+}
+
+// what a page from Windows means with the numbers 128 to 159
+let windows = [32]rune{
+    '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}',
+    '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}'}
+
+// entity reads the one s starts with: its text and how long it is (0: it is
+// none).
+func entity(s string) (string, i64) {
+    let mut i = 1
+    if len(s) > 1 && s[1] == '#' {
+        i = 2
+        let hex = len(s) > 2 && s[2] | 0x20 == 'x'
+        if hex {
+            i = 3
+        }
+        let start = i
+        let mut n = 0
+        for i < len(s) {
+            let c = i64(s[i])
+            let low = c | 0x20
+            if c >= '0' && c <= '9' {
+                if hex {
+                    n = n * 16 + c - '0'
+                } else {
+                    n = n * 10 + c - '0'
+                }
+            } else if hex && low >= 'a' && low <= 'f' {
+                n = n * 16 + low - 'a' + 10
+            } else {
+                break
+            }
+            n = min(n, 0x110000)
+            i++
+        }
+        if i == start {
+            return "", 0
+        }
+        if i < len(s) && s[i] == ';' {
+            i++
+        }
+        if n >= 128 && n < 160 {
+            return str(windows[n - 128]), i
+        }
+        if n == 0 || n > 0x10ffff || n >= 0xd800 && n < 0xe000 {
+            return "\u{fffd}", i
+        }
+        return str(rune(n)), i
+    }
+    for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] | 0x20 >= 'a' && s[i] | 0x20 <= 'z') {
+        i++
+    }
+    if i < len(s) && s[i] == ';' {
+        let t = named(s[1:i + 1])
+        if t != "" {
+            return t, i + 1
+        }
+    }
+    // some names need no ";": the longest one there
+    i = min(i, 7)
+    for i > 2 {
+        let t = named(s[1:i])
+        if t != "" {
+            return t, i
+        }
+        i--
+    }
+    return "", 0
+}
+
+func named(name string) string {
+    match name { // the usual ones
+        "lt;" {
+            return "<"
+        }
+        "gt;" {
+            return ">"
+        }
+        "amp;" {
+            return "&"
+        }
+        "quot;" {
+            return "\""
+        }
+        else {}
+    }
+    let mut lo = 0
+    let mut hi = len(names)
+    for lo < hi {
+        let mid = (lo + hi) / 2
+        if names[mid] < name {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo < len(names) && names[lo] == name {
+        return texts[lo]
+    }
+    return ""
+}

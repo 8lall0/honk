@@ -1,0 +1,113 @@
+// Package pbkdf2 makes a key from a password (RFC 8018, Go's crypto/pbkdf2),
+// slowly on purpose, for whoever has to guess it:
+//
+//     let salt = rand.Bytes(16) // kept beside the key, another for each user
+//     let key, ?err = pbkdf2.Key(sha256.New, password, salt, 600000, 32)
+//     // later, with the same salt:
+//     subtle.ConstantTimeCompare(key, again) == 1
+module pbkdf2
+
+import "crypto/hmac"
+import "crypto/sha1"
+import "crypto/sha256"
+import "crypto/sha512"
+import "hash"
+
+// Key is keyLength bytes from password and salt, with iter rounds of the HMAC
+// of h.
+func Key(h func() hash.Hash, password string, salt []u8, iter i64, keyLength i64) ([]u8, error) {
+    if iter < 1 {
+        return []u8{}, error("pbkdf2: less than one iteration")
+    }
+    if keyLength < 1 {
+        return []u8{}, error("pbkdf2: a key without bytes")
+    }
+    let mut m = hmac.New(h, []u8(password))
+    let mut out []u8
+    let mut block = 1
+    for len(out) < keyLength {
+        if block > 0xffffffff {
+            return []u8{}, error("pbkdf2: the key is too long")
+        }
+        m.Reset()
+        let _, _ = m.Write(salt)
+        let _, _ = m.Write([]u8{u8(block >> 24), u8(block >> 16 & 255), u8(block >> 8 & 255), u8(block & 255)})
+        let mut u = m.Sum([]u8{})
+        let mut t = clone(u)
+        let probe = h()
+        if probe is sha256.Digest(d) {
+            rounds(d, []u8(password), mut u, mut t, iter - 1)
+            append(mut out, t...)
+            block++
+            continue
+        }
+        if probe is sha512.Digest(d) {
+            rounds(d, []u8(password), mut u, mut t, iter - 1)
+            append(mut out, t...)
+            block++
+            continue
+        }
+        if probe is sha1.Digest(d) {
+            rounds(d, []u8(password), mut u, mut t, iter - 1)
+            append(mut out, t...)
+            block++
+            continue
+        }
+        for _ in 1..iter {
+            m.Reset()
+            let _, _ = m.Write(u)
+            truncate(mut u, 0)
+            u = m.Sum(u)
+            for i in 0..len(t) {
+                t[i] ^= u[i]
+            }
+        }
+        append(mut out, t...)
+        block++
+    }
+    truncate(mut out, keyLength)
+    return out, error.No
+}
+
+// digest is a hash whose type is known: its state is copied, not made again.
+interface digest {
+    mut Write(p []u8) (i64, error)
+    SumInto(out mut []u8)
+    Size() i64
+    BlockSize() i64
+}
+
+// rounds does n more rounds of the HMAC of u, adding each to t.
+func rounds[D digest](empty D, password []u8, u mut []u8, t mut []u8, n i64) {
+    let size = empty.BlockSize()
+    let mut key = make([]u8, size)
+    if len(password) > size {
+        let mut k = clone(empty)
+        let _, _ = k.Write(password)
+        let mut sum = make([]u8, k.Size())
+        k.SumInto(mut sum)
+        let _ = copy(mut key, sum)
+    } else {
+        let _ = copy(mut key, password)
+    }
+    let mut pad = clone(key)
+    for i in 0..size {
+        pad[i] ^= 0x36
+        key[i] ^= 0x5c
+    }
+    let mut inner = clone(empty)
+    let mut outer = clone(empty)
+    let _, _ = inner.Write(pad)
+    let _, _ = outer.Write(key)
+    for _ in 0..n {
+        let mut a = clone(inner)
+        let _, _ = a.Write(u)
+        a.SumInto(mut u)
+        let mut b = clone(outer)
+        let _, _ = b.Write(u)
+        b.SumInto(mut u)
+        for i in 0..len(t) {
+            t[i] ^= u[i]
+        }
+    }
+}

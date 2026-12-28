@@ -1,0 +1,182 @@
+// Modes without authentication: whoever can change the message changes the
+// text, and nothing tells. They are for formats that ask for them; for the
+// rest there is GCM.
+module cipher
+
+import "crypto/subtle"
+
+// CTR is counter mode: a stream of bytes to XOR with a text, the same to
+// encrypt and to decrypt. Two texts must never have the same key and iv.
+struct CTR {
+    b   Block
+    ctr []u8 // the next block's
+    pad []u8
+    at  i64 // in pad
+}
+
+// NewCTR starts at the counter iv, as long as a block.
+func NewCTR(b own Block, iv []u8) (CTR, error) {
+    let n = b.BlockSize()
+    if len(iv) != n {
+        return CTR{}, error("cipher: an IV that is not as long as a block")
+    }
+    return CTR{ b: b, ctr: clone(iv), pad: make([]u8, n), at: n }, error.No
+}
+
+// XORKeyStream encrypts or decrypts src into dst, at least as long, going on
+// from the last call.
+func (c mut CTR) XORKeyStream(dst mut []u8, src []u8) {
+    if len(dst) < len(src) {
+        panic("cipher: dst is shorter than src")
+    }
+    let mut i = 0
+    // whole blocks, all at once if the cipher can
+    if c.b is ctrAble(cb) && len(c.ctr) == 16 {
+        for i < len(src) && c.at < len(c.pad) {
+            dst[i] = src[i] ^ c.pad[c.at]
+            c.at++
+            i++
+        }
+        for len(src) - i >= 16 {
+            // (its counter is the last 32 bits: stop where they go round)
+            let low = i64(c.ctr[12]) << 24 | i64(c.ctr[13]) << 16 | i64(c.ctr[14]) << 8 | i64(c.ctr[15])
+            let blocks = min((len(src) - i) / 16, 0x100000000 - low)
+            let mut ctr [16]u8
+            for k in 0..16 {
+                ctr[k] = c.ctr[k]
+            }
+            cb.CTR32(mut dst, i, src[i:i + blocks * 16], mut ctr)
+            for k in 12..16 {
+                c.ctr[k] = u8((low + blocks) >> (8 * (15 - k)) & 255)
+            }
+            if low + blocks == 0x100000000 {
+                carry(mut c.ctr, 11)
+            }
+            i += blocks * 16
+        }
+    }
+    for i < len(src) {
+        if c.at == len(c.pad) {
+            c.b.Encrypt(mut c.pad, c.ctr)
+            carry(mut c.ctr, len(c.ctr) - 1)
+            c.at = 0
+        }
+        dst[i] = src[i] ^ c.pad[c.at]
+        c.at++
+        i++
+    }
+}
+
+// carry adds 1 to the number whose last byte is at from.
+func carry(b mut []u8, from i64) {
+    let mut k = from
+    for k >= 0 {
+        if b[k] < 255 {
+            b[k]++
+            return
+        }
+        b[k] = 0
+        k--
+    }
+}
+
+// CBC is cipher block chaining. Its texts are whole blocks: Pad and Unpad
+// make them so.
+struct CBC {
+    b  Block
+    iv []u8 // the last block sent
+}
+
+// cbcAble is a Block that does CBC itself (aes.Block).
+interface cbcAble {
+    CBC(data mut []u8, iv mut []u8, seal bool)
+}
+
+// NewCBC starts with iv, as long as a block, and at random for each text.
+func NewCBC(b own Block, iv []u8) (CBC, error) {
+    if len(iv) != b.BlockSize() {
+        return CBC{}, error("cipher: an IV that is not as long as a block")
+    }
+    return CBC{ b: b, iv: clone(iv) }, error.No
+}
+
+// Encrypt encrypts data, whole blocks, where it is, going on from the last
+// call.
+func (c mut CBC) Encrypt(data mut []u8) error {
+    let n = len(c.iv)
+    if len(data) % n != 0 {
+        return error("cipher: data that is not whole blocks")
+    }
+    if c.b is cbcAble(b) {
+        b.CBC(mut data, mut c.iv, true)
+        return error.No
+    }
+    for k in 0..len(data) / n {
+        for i in 0..n {
+            c.iv[i] ^= data[k * n + i]
+        }
+        c.b.Encrypt(mut data[k * n:k * n + n], c.iv)
+        for i in 0..n {
+            c.iv[i] = data[k * n + i]
+        }
+    }
+    return error.No
+}
+
+// Decrypt decrypts data, whole blocks, where it is, going on from the last
+// call. A CBC either encrypts or decrypts.
+func (c mut CBC) Decrypt(data mut []u8) error {
+    let n = len(c.iv)
+    if len(data) % n != 0 {
+        return error("cipher: data that is not whole blocks")
+    }
+    if c.b is cbcAble(b) {
+        b.CBC(mut data, mut c.iv, false)
+        return error.No
+    }
+    let mut sent = make([]u8, n)
+    for k in 0..len(data) / n {
+        for i in 0..n {
+            sent[i] = data[k * n + i]
+        }
+        c.b.Decrypt(mut data[k * n:k * n + n], sent)
+        for i in 0..n {
+            data[k * n + i] ^= c.iv[i]
+            c.iv[i] = sent[i]
+        }
+    }
+    return error.No
+}
+
+// Pad adds 1 to size bytes, each the number of them, to make data whole
+// blocks (PKCS #7).
+func Pad(data own []u8, size i64) []u8 {
+    let mut out = data
+    let n = size - len(out) % size
+    for _ in 0..n {
+        append(mut out, u8(n))
+    }
+    return out
+}
+
+// Unpad takes away what Pad added. Never tell who sent a text whether this
+// or something later failed: they could read it with that.
+func Unpad(data own []u8, size i64) ([]u8, error) {
+    let mut out = data
+    if len(out) == 0 || len(out) % size != 0 {
+        return []u8{}, error("cipher: not padded")
+    }
+    // (every byte is looked at, whatever the last says)
+    let n = i64(out[len(out) - 1])
+    let mut good = subtle.ConstantTimeLessOrEq(1, n) & subtle.ConstantTimeLessOrEq(n, size)
+    for i in 0..size {
+        let inside = subtle.ConstantTimeLessOrEq(i + 1, n)
+        let same = subtle.ConstantTimeByteEq(out[len(out) - 1 - i], u8(n))
+        good &= same | (1 - inside)
+    }
+    if good != 1 {
+        return []u8{}, error("cipher: not padded")
+    }
+    truncate(mut out, len(out) - n)
+    return out, error.No
+}

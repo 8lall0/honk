@@ -1,0 +1,181 @@
+// Package uuid makes and reads UUIDs (RFC 9562), numbers of 128 bits that
+// nobody else will make:
+//
+//     let id = uuid.New()             // 6b1f...: at random
+//     let row = uuid.NewV7()          // starts with the time: sorts by age
+//     let x, ?err = uuid.Parse(text)
+module uuid
+
+import "crypto/rand"
+import "time"
+
+// UUID is one: comparable, a map's key, and text in JSON.
+struct UUID {
+    b [16]u8
+}
+
+// New is a UUID at random (version 4).
+func New() UUID {
+    return made(rand.Bytes(16), 0x40)
+}
+
+// NewV7 is a UUID of the time in milliseconds, then at random (version 7):
+// good for a database's keys, but it tells when it was made. Those of the
+// same millisecond are in no order.
+func NewV7() UUID {
+    let mut r = rand.Bytes(16)
+    let ms = time.Now().UnixMilli()
+    for i in 0..6 {
+        r[i] = u8(ms >> (40 - 8 * i) & 255)
+    }
+    return made(r, 0x70)
+}
+
+func made(r []u8, version u8) UUID {
+    let mut u UUID
+    for i in 0..16 {
+        u.b[i] = r[i]
+    }
+    u.b[6] = u.b[6] & 15 | version
+    u.b[8] = u.b[8] & 63 | 128
+    return u
+}
+
+// FromBytes is the UUID of 16 bytes.
+func FromBytes(b []u8) (UUID, error) {
+    let mut u UUID
+    if len(b) != 16 {
+        return u, error("uuid: not 16 bytes")
+    }
+    for i in 0..16 {
+        u.b[i] = b[i]
+    }
+    return u, error.No
+}
+
+// Parse reads "f81d4fae-7dec-11d0-a765-00a0c91e6bf6", in capitals too, and
+// also without the hyphens, in braces, or after "urn:uuid:".
+func Parse(s string) (UUID, error) {
+    let mut u UUID
+    let mut at = 0
+    let mut end = len(s)
+    if len(s) == 45 && prefixed(s) {
+        at = 9
+    } else if len(s) == 38 && s[0] == '{' && s[37] == '}' {
+        at = 1
+        end = 37
+    }
+    let hyphens = end - at == 36
+    if !hyphens && (end - at != 32 || at > 0) {
+        return u, bad()
+    }
+    for i in 0..16 {
+        if hyphens && (i == 4 || i == 6 || i == 8 || i == 10) {
+            if s[at] != '-' {
+                return UUID{}, bad()
+            }
+            at++
+        }
+        let hi = digit(s[at])
+        let lo = digit(s[at + 1])
+        if hi > 15 || lo > 15 {
+            return UUID{}, bad()
+        }
+        u.b[i] = hi << 4 | lo
+        at += 2
+    }
+    return u, error.No
+}
+
+func bad() error {
+    return error("uuid: not a UUID")
+}
+
+func prefixed(s string) bool {
+    let want = "urn:uuid:"
+    for i in 0..9 {
+        if s[i] | 0x20 != want[i] | 0x20 {
+            return false
+        }
+    }
+    return true
+}
+
+func digit(c u8) u8 {
+    return digits[i64(c)]
+}
+
+// digits has the value of each hexadecimal digit, 255 for the other bytes.
+let digits = [256]u8{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255, 255, 255, 255, 255, 255,
+    255, 10, 11, 12, 13, 14, 15, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 10, 11, 12, 13, 14, 15, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}
+
+// String is the text with hyphens, in small letters.
+func (u UUID) String() string {
+    let mut out = ""
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 {
+            out += "-"
+        }
+        for n in []u8{u.b[i] >> 4, u.b[i] & 15} {
+            if n < 10 {
+                append_rune(mut out, rune('0' + n))
+            } else {
+                append_rune(mut out, rune('a' + n - 10))
+            }
+        }
+    }
+    return out
+}
+
+// Bytes is the 16 bytes.
+func (u UUID) Bytes() []u8 {
+    return clone(u.b[:])
+}
+
+// IsZero reports whether u is the one of zeros, as is one never set.
+func (u UUID) IsZero() bool {
+    return u == UUID{}
+}
+
+// Version is 4 at random, 7 with the time...
+func (u UUID) Version() i64 {
+    return i64(u.b[6] >> 4)
+}
+
+// Compare is -1, 0 or 1: a is less, equal or more, by their bytes.
+func (u UUID) Compare(x UUID) i64 {
+    for i in 0..16 {
+        if u.b[i] != x.b[i] {
+            if u.b[i] < x.b[i] {
+                return -1
+            }
+            return 1
+        }
+    }
+    return 0
+}
+
+func (u UUID) MarshalText() ([]u8, error) {
+    return []u8(u.String()), error.No
+}
+
+func (u mut UUID) UnmarshalText(text []u8) error {
+    let s, ?serr = string(clone(text))
+    let x, ?err = Parse(s)
+    u.b = x.b
+    return error.No
+}

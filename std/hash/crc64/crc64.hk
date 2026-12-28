@@ -1,0 +1,97 @@
+// Package crc64 is the 64-bit cyclic redundancy check, Go's hash/crc64: ISO
+// and ECMA (xz), each a reversed polynomial with its table.
+//
+//     let c = crc64.Checksum(data, crc64.MakeTable(crc64.ECMA))
+module crc64
+
+let Size = 8
+let ISO u64 = 0xd800000000000000
+let ECMA u64 = 0xc96c5795d7870f42
+
+// Table is a polynomial's, from MakeTable.
+struct Table {
+    t [2048]u64 // of a byte, then of one with 1 to 7 zeros after it
+}
+
+// MakeTable is the table of a polynomial.
+func MakeTable(poly u64) Table {
+    let mut out Table
+    for i in 0..256 {
+        let mut c = u64(i)
+        for _ in 0..8 {
+            if c & 1 == 1 {
+                c = c >> 1 ^ poly
+            } else {
+                c >>= 1
+            }
+        }
+        out.t[i] = c
+    }
+    for i in 256..2048 {
+        let c = out.t[i - 256]
+        out.t[i] = out.t[i64(c & 255)] ^ c >> 8
+    }
+    return out
+}
+
+// Update goes on from the checksum crc with p.
+func Update(crc u64, tab Table, p []u8) u64 {
+    let mut c = ^crc
+    let mut at = 0
+    for len(p) - at >= 8 { // eight bytes at once
+        c ^= u64(p[at]) | u64(p[at + 1]) << 8 | u64(p[at + 2]) << 16 | u64(p[at + 3]) << 24 | u64(p[at + 4]) << 32 | u64(p[at + 5]) << 40 | u64(p[at + 6]) << 48 | u64(p[at + 7]) << 56
+        c = tab.t[1792 + i64(c & 255)] ^ tab.t[1536 + i64(c >> 8 & 255)] ^ tab.t[1280 + i64(c >> 16 & 255)] ^ tab.t[1024 + i64(c >> 24 & 255)] ^
+            tab.t[768 + i64(c >> 32 & 255)] ^ tab.t[512 + i64(c >> 40 & 255)] ^ tab.t[256 + i64(c >> 48 & 255)] ^ tab.t[i64(c >> 56)]
+        at += 8
+    }
+    for i in at..len(p) {
+        c = tab.t[i64((c ^ u64(p[i])) & 255)] ^ c >> 8
+    }
+    return ^c
+}
+
+// Checksum is the CRC-64 of data.
+func Checksum(data []u8, tab Table) u64 {
+    return Update(0, tab, data)
+}
+
+// Digest is a running checksum (a hash.Hash64).
+struct Digest {
+    crc u64
+    tab Table
+}
+
+// New is a running CRC-64 with tab.
+func New(tab Table) Digest {
+    return Digest{ tab: clone(tab) }
+}
+
+func (d mut Digest) Write(p []u8) (i64, error) {
+    d.crc = Update(d.crc, d.tab, p)
+    return len(p), error.No
+}
+
+func (d Digest) Sum64() u64 {
+    return d.crc
+}
+
+// Sum appends the checksum to b, its high byte first.
+func (d Digest) Sum(b []u8) []u8 {
+    let mut out = clone(b)
+    for i in 0..8 {
+        append(mut out, u8(d.crc >> (56 - 8 * i) & 255))
+    }
+    return out
+}
+
+func (d mut Digest) Reset() {
+    d.crc = 0
+}
+
+func (d Digest) Size() i64 {
+    return 8
+}
+
+func (d Digest) BlockSize() i64 {
+    return 1
+}

@@ -1,0 +1,432 @@
+// Package bzip2 reads bzip2 files, Go's compress/bzip2 (there is no writer:
+// gzip and brotli are what to write).
+//
+//     let f, ?err = os.Open("data.tar.bz2")
+//     let mut r = tar.NewReader(bzip2.NewReader(f))
+module bzip2
+
+import "errors"
+import "io"
+
+let errData = error("bzip2 data is not right")
+
+// Reader gives the data of a file.
+struct Reader {
+    r     io.Reader
+    in    []u8
+    from  i64 // in[from:to] is not looked at yet
+    to    i64
+    bits  u64 // the last count bits are next, the highest first
+    count i64
+    err   error
+
+    size  i64 // the most in a block, 0 before the header
+    tt    []u32
+    left  i64 // of the block, before the runs are undone
+    next  u32
+    open  bool // a block is being given
+    files i64  // read to their ends
+    last  i64  // the byte before, or -1
+    run   i64  // how many times it came
+    again i64  // how many more there are to give
+    want  u32  // the block's checksum
+    crc   u32
+    all   u32 // the file's
+    table [256]u32
+}
+
+// NewReader decompresses r: one file, or several one after the other.
+func NewReader(r own io.Reader) Reader {
+    let mut z = Reader{ r: r, in: make([]u8, 16384) }
+    for i in 0..256 {
+        let mut c = u32(i) << 24
+        for _ in 0..8 {
+            if c >> 31 == 1 {
+                c = c << 1 ^ 0x04c11db7
+            } else {
+                c <<= 1
+            }
+        }
+        z.table[i] = c
+    }
+    return z
+}
+
+// need puts at least n bits (up to 32) in bits; false at the end.
+func (z mut Reader) need(n i64) bool {
+    for z.count < n {
+        if z.from == z.to {
+            let mut empty = 0
+            for z.from == z.to {
+                let got, err = z.r.Read(mut z.in)
+                z.from = 0
+                z.to = got
+                if got == 0 && err != error.No {
+                    if z.err == error.No {
+                        z.err = err
+                    }
+                    return false
+                }
+                empty++
+                if empty > 100 {
+                    z.err = io.ErrNoProgress
+                    return false
+                }
+            }
+        }
+        z.bits = z.bits << 8 | u64(z.in[z.from])
+        z.from++
+        z.count += 8
+    }
+    return true
+}
+
+// take gives n bits, 0 to 32 (0 at the end, and err tells).
+func (z mut Reader) take(n i64) u32 {
+    if !z.need(n) {
+        return 0
+    }
+    z.count -= n
+    return u32(z.bits >> z.count & (1 << n - 1))
+}
+
+struct tree {
+    fast  [1024]u16 // by the next 10 bits: the symbol << 5 | its length, 0: longer
+    limit [22]i64   // the last code of a length, moved to 20 bits, plus 1
+    base  [22]i64   // what to take away from a code to get its place in perm
+    perm  []u16
+}
+
+func newTree(lens []u8) (tree, bool) {
+    let mut t tree
+    let mut code = 0
+    for n in 1..21 {
+        t.base[n] = code - len(t.perm)
+        for s in 0..len(lens) {
+            if i64(lens[s]) == n {
+                if n <= 10 && code < 1 << n {
+                    for k in code << (10 - n)..(code + 1) << (10 - n) {
+                        t.fast[k] = u16(s << 5 | n)
+                    }
+                }
+                append(mut t.perm, u16(s))
+                code++
+            }
+        }
+        if code > 1 << n {
+            return t, false
+        }
+        t.limit[n] = code << (20 - n)
+        code <<= 1
+    }
+    return t, true
+}
+
+func (z mut Reader) symbol(t tree) i64 {
+    // (near the end there may be fewer than 20 bits, and enough)
+    let mut have = z.count
+    if have < 20 {
+        let was = clone(z.err)
+        if !z.need(20) {
+            z.err = was
+        }
+        have = z.count
+    }
+    let mut v = 0
+    if have >= 20 {
+        v = i64(z.bits >> (have - 20) & 0xfffff)
+    } else {
+        v = i64(z.bits & (1 << have - 1)) << (20 - have)
+    }
+    let f = i64(t.fast[v >> 10])
+    let mut n = f & 31
+    let mut s = f >> 5
+    if n == 0 {
+        n = 11
+        for n <= 20 && v >= t.limit[n] {
+            n++
+        }
+        if n > 20 {
+            return -1
+        }
+        let at = v >> (20 - n) - t.base[n]
+        if at < 0 || at >= len(t.perm) {
+            return -1
+        }
+        s = i64(t.perm[at])
+    }
+    if n > have {
+        if z.err == error.No {
+            z.err = io.ErrUnexpectedEOF
+        }
+        return -1
+    }
+    z.count -= n
+    return s
+}
+
+// block reads the next block; false at the end of the data, or if err says.
+func (z mut Reader) block() bool {
+    for {
+        if z.size == 0 {
+            // a file's start: after the first, there may be none
+            z.count -= z.count & 7
+            if !z.need(8) {
+                if errors.Is(z.err, io.EOF) && z.files == 0 {
+                    z.err = io.ErrUnexpectedEOF
+                }
+                return false
+            }
+            if z.take(16) != 0x425a || z.take(8) != 0x68 {
+                return z.bad()
+            }
+            let level = z.take(8)
+            if level < '1' || level > '9' {
+                return z.bad()
+            }
+            z.size = i64(level - '0') * 100000
+            z.all = 0
+        }
+        let hi = z.take(24)
+        let lo = z.take(24)
+        if hi == 0x314159 && lo == 0x265359 {
+            return z.data()
+        }
+        if hi != 0x177245 || lo != 0x385090 || z.take(32) != z.all {
+            return z.bad()
+        }
+        z.size = 0
+        z.files++
+    }
+    return false
+}
+
+func (z mut Reader) bad() bool {
+    if z.err == error.No {
+        z.err = errData
+    } else if errors.Is(z.err, io.EOF) {
+        z.err = io.ErrUnexpectedEOF
+    }
+    return false
+}
+
+func (z mut Reader) data() bool {
+    z.want = z.take(32)
+    if z.take(1) != 0 { // the randomized ones of before 1997
+        return z.bad()
+    }
+    let start = i64(z.take(24))
+    let mut order []u8 // the bytes there are, the last used first
+    let used = z.take(16)
+    for i in 0..16 {
+        if used >> (15 - i) & 1 == 1 {
+            let some = z.take(16)
+            for k in 0..16 {
+                if some >> (15 - k) & 1 == 1 {
+                    append(mut order, u8(i * 16 + k))
+                }
+            }
+        }
+    }
+    let end = len(order) + 1
+    let groups = i64(z.take(3))
+    let count = i64(z.take(15))
+    if len(order) == 0 || groups < 2 || groups > 6 || count == 0 {
+        return z.bad()
+    }
+    let mut front = []i64{0, 1, 2, 3, 4, 5}
+    let mut chosen []u8
+    for _ in 0..count {
+        let mut k = 0
+        for z.take(1) == 1 {
+            k++
+            if k >= groups {
+                return z.bad()
+            }
+        }
+        let g = front[k]
+        for k > 0 {
+            front[k] = front[k - 1]
+            k--
+        }
+        front[0] = g
+        append(mut chosen, u8(g))
+    }
+    let mut trees []tree
+    for _ in 0..groups {
+        let mut lens = make([]u8, end + 1)
+        let mut n = i64(z.take(5))
+        for i in 0..end + 1 {
+            for {
+                if n < 1 || n > 20 || z.err != error.No {
+                    return z.bad()
+                }
+                if z.take(1) == 0 {
+                    break
+                }
+                if z.take(1) == 0 {
+                    n++
+                } else {
+                    n--
+                }
+            }
+            lens[i] = u8(n)
+        }
+        let t, ok = newTree(lens)
+        if !ok {
+            return z.bad()
+        }
+        append(mut trees, t)
+    }
+    // the symbols: runs of the byte used last, or one used before
+    if len(z.tt) < z.size {
+        z.tt = make([]u32, z.size)
+    }
+    let mut starts [256]i64
+    let mut n = 0
+    let mut group = 0
+    let mut of = 0
+    let mut rep = 0
+    let mut power = 1
+    for {
+        if of == 50 {
+            of = 0
+            group++
+            if group >= count {
+                return z.bad()
+            }
+        }
+        of++
+        let s = z.symbol(trees[i64(chosen[group])])
+        if s < 0 {
+            return z.bad()
+        }
+        if s < 2 {
+            rep += power << s
+            power <<= 1
+            if rep > z.size {
+                return z.bad()
+            }
+            continue
+        }
+        if rep > 0 {
+            if n + rep > z.size {
+                return z.bad()
+            }
+            let b = order[0]
+            starts[i64(b)] += rep
+            for i in n..n + rep {
+                z.tt[i] = u32(b)
+            }
+            n += rep
+            rep = 0
+            power = 1
+        }
+        if s == end {
+            break
+        }
+        if n >= z.size {
+            return z.bad()
+        }
+        let mut k = s - 1
+        let b = order[k]
+        for k > 0 {
+            order[k] = order[k - 1]
+            k--
+        }
+        order[0] = b
+        starts[i64(b)]++
+        z.tt[n] = u32(b)
+        n++
+    }
+    if start >= n {
+        return z.bad()
+    }
+    // the sort undone: each place's high bits say which one follows it
+    let mut sum = 0
+    for i in 0..256 {
+        let c = starts[i]
+        starts[i] = sum
+        sum += c
+    }
+    for i in 0..n {
+        let b = i64(z.tt[i] & 255)
+        z.tt[starts[b]] |= u32(i) << 8
+        starts[b]++
+    }
+    z.next = z.tt[start] >> 8
+    z.left = n
+    z.last = -1
+    z.run = 0
+    z.open = true
+    z.crc = 0xffffffff
+    return true
+}
+
+// Read gives decompressed bytes; damaged data is an error, at the latest at
+// the end of its block.
+func (z mut Reader) Read(p mut []u8) (i64, error) {
+    if len(p) == 0 {
+        return 0, error.No
+    }
+    if z.err != error.No {
+        return 0, clone(z.err)
+    }
+    let mut n = 0
+    for n < len(p) {
+        if z.again > 0 {
+            let k = min(z.again, len(p) - n)
+            let b = u8(z.last)
+            for i in n..n + k {
+                p[i] = b
+            }
+            n += k
+            z.again -= k
+            continue
+        }
+        if z.left == 0 {
+            if z.open {
+                z.open = false
+                let sum = ^z.sum(p[:n])
+                if sum != z.want {
+                    z.err = errData
+                    return 0, clone(z.err)
+                }
+                z.all = (z.all << 1 | z.all >> 31) ^ sum
+                if n > 0 {
+                    return n, error.No
+                }
+            }
+            if !z.block() {
+                return 0, clone(z.err)
+            }
+        }
+        let e = z.tt[i64(z.next)]
+        z.next = e >> 8
+        z.left--
+        let b = i64(e & 255)
+        if z.run == 4 { // four times the same: this says how many more
+            z.run = 0
+            z.again = b
+            continue
+        }
+        if b == z.last {
+            z.run++
+        } else {
+            z.run = 1
+            z.last = b
+        }
+        p[n] = u8(b)
+        n++
+    }
+    z.crc = z.sum(p[:n])
+    return n, error.No
+}
+
+func (z Reader) sum(p []u8) u32 {
+    let mut c = z.crc
+    for i in 0..len(p) {
+        c = c << 8 ^ z.table[i64(c >> 24) ^ i64(p[i])]
+    }
+    return c
+}

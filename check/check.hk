@@ -569,6 +569,9 @@ func (c mut Checker) reportUnused(p load.Program) {
             continue
         }
         seen.set(clone(at), true)
+        if inOtherArm(p, c.syms[s].Pos, c.syms[s].Name) {
+            continue
+        }
         c.errorf(c.syms[s].Pos, fmt.Sprintf("declared and not used: %v (use it, write _ to drop it, or _%v to keep it alive unused)", c.syms[s].Name, c.syms[s].Name))
     }
     for m in 0..len(c.fileImports) {
@@ -596,6 +599,26 @@ func (c mut Checker) reportUnused(p load.Program) {
             }
         }
     }
+}
+
+// inOtherArm: name, declared at pos, is written in a function with match
+// type. Only the arms of the types it was called with are checked: another
+// one may use it.
+func inOtherArm(p load.Program, pos syntax.Pos, name string) bool {
+    for m in p.Modules {
+        for f in m.Files {
+            let mut at = -1 // the last function that starts before pos
+            for i, fd in f.Funcs {
+                if fd.Pos.File == pos.File && fd.Pos.Line <= pos.Line && (at < 0 || f.Funcs[at].Pos.Line <= fd.Pos.Line) {
+                    at = i
+                }
+            }
+            if at >= 0 {
+                return f.Funcs[at].TypeMatch && syntax.NamesIn(f.Funcs[at].Body).has(name)
+            }
+        }
+    }
+    return false
 }
 
 // Errors returns the errors found, sorted.

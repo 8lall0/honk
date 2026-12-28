@@ -143,3 +143,109 @@ func ctrHW(keys []u8, rounds i64, out mut []u8, at i64, src []u8, n i64, ctr mut
         mov dword ptr [r11 + 12], eax
     }
 }
+
+// cbcEncHW encrypts the n bytes of data, whole blocks, each XORed with the
+// one before (iv before the first).
+func cbcEncHW(keys []u8, rounds i64, data mut []u8, n i64, iv mut []u8) {
+    let last = rounds * 16
+    asm(in keys: "rsi", in last: "rcx", mut data: "rdi", in n: "r9", mut iv: "r11", clobber "r10", clobber "r12", clobber "xmm0",
+        clobber "xmm1", clobber "xmm2") {
+        movdqu xmm0, xmmword ptr [r11]
+        movdqu xmm2, xmmword ptr [rsi]
+        xor r12d, r12d
+    block:
+        cmp r12, r9
+        jae done
+        movdqu xmm1, xmmword ptr [rdi + r12]
+        pxor xmm0, xmm1
+        pxor xmm0, xmm2
+        mov r10d, 16
+    round:
+        movdqu xmm1, xmmword ptr [rsi + r10]
+        aesenc xmm0, xmm1
+        add r10, 16
+        cmp r10, rcx
+        jb round
+        movdqu xmm1, xmmword ptr [rsi + rcx]
+        aesenclast xmm0, xmm1
+        movdqu xmmword ptr [rdi + r12], xmm0
+        add r12, 16
+        jmp block
+    done:
+        movdqu xmmword ptr [r11], xmm0
+    }
+}
+
+// cbcDecHW undoes cbcEncHW, four blocks at a time.
+func cbcDecHW(keys []u8, rounds i64, data mut []u8, n i64, iv mut []u8) {
+    let last = rounds * 16
+    asm(in keys: "rsi", in last: "rcx", mut data: "rdi", in n: "r9", mut iv: "r11", clobber "r10", clobber "r12", clobber "r13",
+        clobber "xmm0", clobber "xmm1", clobber "xmm2", clobber "xmm3", clobber "xmm4", clobber "xmm5") {
+        movdqu xmm2, xmmword ptr [r11]
+        xor r12d, r12d
+    four:
+        lea r13, [r12 + 64]
+        cmp r13, r9
+        ja one
+        movdqu xmm1, xmmword ptr [rsi]
+        movdqu xmm0, xmmword ptr [rdi + r12]
+        movdqu xmm3, xmmword ptr [rdi + r12 + 16]
+        movdqu xmm4, xmmword ptr [rdi + r12 + 32]
+        movdqu xmm5, xmmword ptr [rdi + r12 + 48]
+        pxor xmm0, xmm1
+        pxor xmm3, xmm1
+        pxor xmm4, xmm1
+        pxor xmm5, xmm1
+        mov r10d, 16
+    round4:
+        movdqu xmm1, xmmword ptr [rsi + r10]
+        aesdec xmm0, xmm1
+        aesdec xmm3, xmm1
+        aesdec xmm4, xmm1
+        aesdec xmm5, xmm1
+        add r10, 16
+        cmp r10, rcx
+        jb round4
+        movdqu xmm1, xmmword ptr [rsi + rcx]
+        aesdeclast xmm0, xmm1
+        aesdeclast xmm3, xmm1
+        aesdeclast xmm4, xmm1
+        aesdeclast xmm5, xmm1
+        pxor xmm0, xmm2
+        movdqu xmm1, xmmword ptr [rdi + r12]
+        pxor xmm3, xmm1
+        movdqu xmm1, xmmword ptr [rdi + r12 + 16]
+        pxor xmm4, xmm1
+        movdqu xmm1, xmmword ptr [rdi + r12 + 32]
+        pxor xmm5, xmm1
+        movdqu xmm2, xmmword ptr [rdi + r12 + 48]
+        movdqu xmmword ptr [rdi + r12], xmm0
+        movdqu xmmword ptr [rdi + r12 + 16], xmm3
+        movdqu xmmword ptr [rdi + r12 + 32], xmm4
+        movdqu xmmword ptr [rdi + r12 + 48], xmm5
+        add r12, 64
+        jmp four
+    one:
+        cmp r12, r9
+        jae done
+        movdqu xmm3, xmmword ptr [rdi + r12]
+        movdqu xmm0, xmmword ptr [rsi]
+        pxor xmm0, xmm3
+        mov r10d, 16
+    round:
+        movdqu xmm1, xmmword ptr [rsi + r10]
+        aesdec xmm0, xmm1
+        add r10, 16
+        cmp r10, rcx
+        jb round
+        movdqu xmm1, xmmword ptr [rsi + rcx]
+        aesdeclast xmm0, xmm1
+        pxor xmm0, xmm2
+        movdqa xmm2, xmm3
+        movdqu xmmword ptr [rdi + r12], xmm0
+        add r12, 16
+        jmp one
+    done:
+        movdqu xmmword ptr [r11], xmm2
+    }
+}

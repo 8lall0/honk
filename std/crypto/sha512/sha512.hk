@@ -72,6 +72,11 @@ func New512_256() hash.Hash {
     return newDigest(Size256)
 }
 
+// Clone is another hash that goes on from here (hash.Cloner).
+func (d Digest) Clone() hash.Hash {
+    return clone(d)
+}
+
 func (d mut Digest) Reset() {
     if d.size == Size384 {
         d.h = init384
@@ -185,10 +190,8 @@ func (d mut Digest) Write(p []u8) (i64, error) {
         blocks(d.vec, mut d.h, p, at, full)
         at = full
     }
-    for at < len(p) {
-        d.x[d.nx] = p[at]
-        d.nx++
-        at++
+    if at < len(p) {
+        d.nx += copy(mut d.x[d.nx:], p[at:])
     }
     return len(p), error.No
 }
@@ -204,20 +207,33 @@ func (d Digest) Sum(b []u8) []u8 {
     return out
 }
 
+// SumInto writes the hash of what was written into out, as long as it: no
+// memory is taken, for loops of many hashes.
+func (d Digest) SumInto(out mut []u8) {
+    let mut c = d
+    let sum = c.finish()
+    for i in 0..d.size {
+        out[i] = sum[i]
+    }
+}
+
 // finish pads and returns the 64 bytes of the final state.
 func (d mut Digest) finish() [64]u8 {
     let bits = d.len << 3
-    let mut pad [144]u8
-    pad[0] = 128
-    let mut n = 112 - i64(d.len % 128)
-    if n <= 0 {
-        n += 128
+    d.x[d.nx] = 128
+    for i in d.nx + 1..128 {
+        d.x[i] = 0
     }
-    // a 128-bit length: the upper 64 bits are 0 (pad is zeroed)
+    if d.nx >= 112 { // no room for the length
+        blocks(d.vec, mut d.h, d.x[:], 0, 128)
+        for i in 0..128 {
+            d.x[i] = 0
+        }
+    }
     for i in 0..8 {
-        pad[n + 8 + i] = u8((bits >> u64(56 - 8 * i)) & 255)
+        d.x[120 + i] = u8((bits >> u64(56 - 8 * i)) & 255)
     }
-    let _, _ = d.Write(pad[0:n + 16])
+    blocks(d.vec, mut d.h, d.x[:], 0, 128)
     let mut out [64]u8
     for i in 0..8 {
         for b in 0..8 {
@@ -241,6 +257,18 @@ func Sum384(data []u8) [48]u8 {
     let full = d.finish()
     let mut out [48]u8
     for i in 0..48 {
+        out[i] = full[i]
+    }
+    return out
+}
+
+// Sum512_256 is the SHA-512/256 of data.
+func Sum512_256(data []u8) [32]u8 {
+    let mut d = newDigest(Size256)
+    let _, _ = d.Write(data)
+    let full = d.finish()
+    let mut out [32]u8
+    for i in 0..32 {
         out[i] = full[i]
     }
     return out
