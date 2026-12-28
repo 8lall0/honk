@@ -83,7 +83,17 @@ jobs:
           # a program under Rosetta starts clang as amd64 too, for amd64
           printf '#!/bin/sh\nexec arch -arm64 clang "$@"\n' > cc-arm64
           chmod +x cc-arm64
-          ./honk0 build -arch arm64 -cc ./cc-arm64 -o honk .
+          ./honk0 version
+          ./honk0 build -arch arm64 -cc ./cc-arm64 -o honk . &
+          pid=$!
+          for i in $(seq 60); do sleep 5; kill -0 $pid 2>/dev/null || break; done
+          if kill -0 $pid 2>/dev/null; then # stuck: where
+            ps -axo pid,ppid,etime,time,command | grep -E 'honk|clang' | cut -c1-200
+            sample $pid 3 -mayDie | head -150
+            kill -9 $pid
+            exit 1
+          fi
+          wait $pid
           file honk
           ./honk version
       - name: tests
@@ -114,4 +124,10 @@ jobs:
       - name: tests
         env:
           HONK_CC: clang
-        run: ./honk.exe run tests -bootstrap -seed
+        run: |
+          for t in hello map errors/ asm; do
+            echo "== $t"; date +%T
+            timeout 240 ./honk.exe run tests -run $t 2>&1 | tail -40 || true
+            date +%T; ps -W | grep -iE 'honk|kept|clang' | head -20 || true
+          done
+          timeout 2400 ./honk.exe run tests -bootstrap -seed
