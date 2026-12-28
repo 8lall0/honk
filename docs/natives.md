@@ -268,6 +268,14 @@ Tests: `examples/aead_port`, `examples/bare_refused`, `examples/bare_virt`
 | `std/os.getpid` | `func getpid() i64` | S |  |
 | `std/os.write_fd` | `func write_fd(fd i64, data []u8) (i64, error)` | HRA |  |
 | `std/os.write_str` | `func write_str(fd i64, s string) (i64, error)` | HRA |  |
+| `std/os.sys_path` | `func sys_path(op i64, a string, b string, x i64, y i64) i64` | RA | open, link, symlink, utimensat, chown, lchown: a and b copied as C strings and freed after the call; an unknown op does nothing |
+| `std/os.sys_fd` | `func sys_fd(op i64, fd i64, x i64) i64` | H | ftruncate, fsync, fchmod |
+| `std/os.sys_pread` | `func sys_pread(fd i64, buf mut []u8, off i64) i64` | HW | writes at most len(buf) |
+| `std/os.sys_pwrite` | `func sys_pwrite(fd i64, data []u8, off i64) i64` | HR | reads len(data) |
+| `std/os.sys_readlink` | `func sys_readlink(name string) (string, i64)` | RA | at most 4096 bytes into a buffer of 4097 (Windows: 16 KB, what the system gives at most) |
+| `std/os.sys_fstat` | `func sys_fstat(fd i64) (i64, i64, i64, i64, i64)` | H | |
+| `std/os.sys_error` | `func sys_error(e i64) string` | A | strerror's text, copied |
+| `std/os.sys_id` | `func sys_id(which i64) i64` | S | |
 
 ## std/routine
 

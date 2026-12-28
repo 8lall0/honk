@@ -159,7 +159,7 @@ function memoryFiles(files) {
     const lastPart = name => name.replace(/\/+$/, "").split("/").pop()
     const fd = n => open.get(n) ?? (() => { throw failed("EBADF") })()
     return {
-        openSync(name, flags) {
+        openSync(name, flags, mode) {
             let at
             if (flags & 64) { // O_CREAT
                 at = full(name)
@@ -167,8 +167,11 @@ function memoryFiles(files) {
                 if (isDir(at) || name.endsWith("/")) {
                     throw failed("EISDIR")
                 }
+                if (all.has(at) && flags & 128) { // O_EXCL
+                    throw failed("EEXIST")
+                }
                 if (!all.has(at)) {
-                    info.delete(at)
+                    info.set(at, { mode: mode & ~0o22, ms: Date.now() })
                 }
                 if (!all.has(at) || flags & 512) {
                     all.set(at, new Uint8Array(0))
@@ -227,6 +230,34 @@ function memoryFiles(files) {
         },
         place(n, to) {
             return to === undefined ? fd(n).pos : fd(n).pos = to
+        },
+        // the size of an open file, and its data that long
+        ftruncateSync(n, size) {
+            const f = fd(n)
+            if (!(f.flags & 3)) {
+                throw failed("EINVAL")
+            }
+            const now = new Uint8Array(size)
+            now.set((f.gone?.data ?? all.get(f.at)).subarray(0, size))
+            if (f.gone) {
+                f.gone.data = now
+            } else {
+                all.set(f.at, now)
+                about(f.at).ms = Date.now()
+            }
+        },
+        fsyncSync: n => { fd(n) },
+        fchmodSync(n, mode) {
+            if (fd(n).at !== "") {
+                about(fd(n).at).mode = mode
+            }
+        },
+        fstatSync(n) {
+            const f = fd(n)
+            return f.at === "" ? { size: BigInt(f.gone.data.length), mode: 0o100644n, mtimeNs: 0n } : this.statSync(f.at)
+        },
+        utimesSync(name, _, mtime) {
+            about(find(name)).ms = mtime * 1000
         },
         size: n => (fd(n).gone?.data ?? all.get(fd(n).at) ?? "").length,
         unlinkSync(name) {
@@ -363,6 +394,11 @@ function fileCalls(fs, options, bytes) {
     const env = options.env ?? (real ? process.env : {})
     const args = [options.name ?? "main", ...(options.args ?? [])]
     const size = fd => real ? fs.fstatSync(fd).size : fs.size(fd)
+    const putStat = (st, out) => {
+        const o = bytes(out, 32)
+        const ns = (st.mtimeNs % 1000000000n + 1000000000n) % 1000000000n // (before 1970 too)
+        new BigInt64Array(o.buffer, o.byteOffset, 4).set([st.size, st.mode, (st.mtimeNs - ns) / 1000000000n, ns])
+    }
     const text = (what, i, key) => {
         switch (what) {
         case 0:
@@ -377,6 +413,12 @@ function fileCalls(fs, options, bytes) {
             return real ? process.cwd() : fs.cwd()
         case 5:
             return options.path
+        case 6:
+            try {
+                return real ? fs.readlinkSync(string(key)) : fs.statSync(string(key)) && undefined
+            } catch (e) {
+                return e.code === "ENOENT" ? null : undefined
+            }
         default:
             return Object.values(errors).find(e => e[0] === i)?.[1] ?? "Input/output error"
         }
@@ -439,10 +481,58 @@ function fileCalls(fs, options, bytes) {
         js_chmod: call((name, mode) => fs.chmodSync(string(name), mode)),
         js_chdir: call(name => real ? process.chdir(string(name)) : fs.chdir(string(name))),
         js_access: call((name, mode) => fs.accessSync(string(name), mode)),
+        js_link: call((from, to, symbolic) => {
+            if (!real) {
+                throw failed("ENOSYS") // (a page's files have one name each)
+            }
+            symbolic ? fs.symlinkSync(string(from), string(to)) : fs.linkSync(string(from), string(to))
+        }),
+        js_times: call((name, atime, mtime) => {
+            // (Node takes a number below 0 as now, not a date)
+            const when = ns => ns < 0n && real ? new Date(Number(ns) / 1e6) : Number(ns) / 1e9
+            fs.utimesSync(string(name), when(atime), when(mtime))
+        }),
+        js_chown: call((name, uid, gid, follow) => {
+            if (!real) {
+                throw failed("ENOSYS")
+            }
+            follow ? fs.chownSync(string(name), uid, gid) : fs.lchownSync(string(name), uid, gid)
+        }),
+        js_truncate: call((fd, n) => fs.ftruncateSync(fd, Number(n))),
+        js_sync: call(fd => fs.fsyncSync(fd)),
+        js_fchmod: call((fd, mode) => fs.fchmodSync(fd, mode)),
+        js_pread: call((fd, p, n, off) => {
+            if (real) {
+                return fs.readSync(fd, bytes(p, n), 0, Number(n), Number(off))
+            }
+            const was = fs.place(fd)
+            fs.place(fd, Number(off))
+            try {
+                return fs.readSync(fd, bytes(p, n))
+            } finally {
+                fs.place(fd, was)
+            }
+        }),
+        js_pwrite: call((fd, p, n, off) => {
+            if (real) {
+                return fs.writeSync(fd, bytes(p, n), 0, Number(n), Number(off))
+            }
+            const was = fs.place(fd)
+            fs.place(fd, Number(off))
+            try {
+                return fs.writeSync(fd, bytes(p, n))
+            } finally {
+                fs.place(fd, was)
+            }
+        }),
+        js_fstat: call((fd, out) => {
+            const st = fs.fstatSync(fd, { bigint: true })
+            putStat(st, out)
+        }),
+        js_id: which => BigInt(real ? [process.getuid, process.geteuid, process.getgid, process.getegid][which]?.call(process) ?? -1 : 0),
         js_stat: call((name, follow, out) => {
             const st = (follow || !real ? fs.statSync : fs.lstatSync)(string(name), { bigint: true })
-            const o = bytes(out, 32)
-            new BigInt64Array(o.buffer, o.byteOffset, 4).set([st.size, st.mode, st.mtimeNs / 1000000000n, st.mtimeNs % 1000000000n])
+            putStat(st, out)
         }),
         js_opendir: call(name => {
             dirs.set(++lastDir, fs.readdirSync(string(name)))
@@ -460,6 +550,9 @@ function fileCalls(fs, options, bytes) {
             const t = text(what, Number(i), key)
             if (t === undefined) {
                 return -1n
+            }
+            if (t === null) { // a link that is not there
+                return -2n
             }
             const b = new TextEncoder().encode(t)
             if (b.length < n) {

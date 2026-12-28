@@ -14,6 +14,16 @@ i64 js_rename(const char *from, const char *to);
 i64 js_mkdir(const char *name, int mode);
 i64 js_chmod(const char *name, int mode);
 i64 js_chdir(const char *name);
+i64 js_link(const char *from, const char *to, int symbolic);
+i64 js_times(const char *name, i64 atime, i64 mtime);          // ns
+i64 js_chown(const char *name, int uid, int gid, int follow);
+i64 js_truncate(int fd, i64 n);
+i64 js_sync(int fd);
+i64 js_fchmod(int fd, int mode);
+i64 js_pread(int fd, void *p, size n, i64 off);
+i64 js_pwrite(int fd, const void *p, size n, i64 off);
+i64 js_fstat(int fd, i64 *out);                               // as js_stat
+i64 js_id(int which);
 i64 js_access(const char *name, int mode);
 i64 js_stat(const char *name, int follow, i64 *out);            // size, mode, seconds, nanoseconds
 i64 js_opendir(const char *name);
@@ -37,7 +47,7 @@ i64 js_sock_close(int fd);
 i64 js_lookup(const char *host, void *out, size cap);          // 17-byte records (4 or 6, 16 bytes of ip): how many, or -EAI_...
 
 // js_text's texts
-enum { ARG, ENV, GETENV, CWD, ERROR, SELF };
+enum { ARG, ENV, GETENV, CWD, ERROR, SELF, LINK };
 
 void *honk_c_alloc(size n);
 
@@ -49,7 +59,12 @@ static i64 check(i64 r) {
   return r;
 }
 
-int open(const char *name, int flags, ...) { return (int)check(js_open(name, flags, 0644)); }
+int open(const char *name, int flags, ...) {
+  __builtin_va_list a; __builtin_va_start(a, flags);
+  int mode = __builtin_va_arg(a, int);
+  __builtin_va_end(a);
+  return (int)check(js_open(name, flags, mode));
+}
 i64 read(int fd, void *p, size n) { return fd == 0 ? js_read(p, n) : check(js_fread(fd, p, n)); }
 i64 write(int fd, const void *p, size n) {
   if (fd == 1 || fd == 2) { js_write(fd, p, (i64)n); return (i64)n; }
@@ -65,6 +80,22 @@ int mkdir(const char *name, int mode) { return (int)check(js_mkdir(name, mode));
 int chmod(const char *name, int mode) { return (int)check(js_chmod(name, mode)); }
 int chdir(const char *name) { return (int)check(js_chdir(name)); }
 int access(const char *name, int mode) { return (int)check(js_access(name, mode)); }
+int link(const char *from, const char *to) { return (int)check(js_link(from, to, 0)); }
+int symlink(const char *to, const char *name) { return (int)check(js_link(to, name, 1)); }
+int utimensat(int at, const char *name, const i64 *t, int flags) {
+  return (int)check(js_times(name, t[0] * 1000000000 + t[1], t[2] * 1000000000 + t[3]));
+}
+int chown(const char *name, int uid, int gid) { return (int)check(js_chown(name, uid, gid, 1)); }
+int lchown(const char *name, int uid, int gid) { return (int)check(js_chown(name, uid, gid, 0)); }
+int ftruncate(int fd, i64 n) { return (int)check(js_truncate(fd, n)); }
+int fsync(int fd) { return (int)check(js_sync(fd)); }
+int fchmod(int fd, int mode) { return (int)check(js_fchmod(fd, mode)); }
+i64 pread(int fd, void *p, size n, i64 off) { return check(js_pread(fd, p, n, off)); }
+i64 pwrite(int fd, const void *p, size n, i64 off) { return check(js_pwrite(fd, p, n, off)); }
+int getuid(void) { return (int)js_id(0); }
+int geteuid(void) { return (int)js_id(1); }
+int getgid(void) { return (int)js_id(2); }
+int getegid(void) { return (int)js_id(3); }
 int getpid(void) { return (int)js_getpid(); }
 
 // a text of honk.js as a C string, kept until the next one
@@ -117,7 +148,7 @@ int closedir(void *dir) { js_readdir((i64)dir, 0, 0); return 0; }
 // struct statx: the mode at 28, the size at 40, the time at 112 and 120
 int statx(int at, const char *name, int flags, int mask, char *out) {
   i64 v[4];
-  if (check(js_stat(name, !(flags & 256), v)) < 0) return -1;
+  if (check(flags & 4096 ? js_fstat(at, v) : js_stat(name, !(flags & 256), v)) < 0) return -1;
   *(unsigned short *)(out + 28) = (unsigned short)v[1];
   *(i64 *)(out + 40) = v[0];
   *(i64 *)(out + 112) = v[2];
@@ -126,10 +157,14 @@ int statx(int at, const char *name, int flags, int mask, char *out) {
 }
 
 int gethostname(char *buf, size cap) { const char *h = "localhost"; size i = 0; do buf[i] = h[i]; while (h[i++]); return 0; }
-// only for /proc/self/exe
 i64 readlink(const char *name, char *buf, size cap) {
-  i64 n = js_text(SELF, 0, 0, buf, cap);
-  return n > 0 && (size)n < cap ? n : -1;
+  const char *self = "/proc/self/exe";
+  size i = 0; while (name[i] && name[i] == self[i]) i++;
+  int own = !name[i] && !self[i];
+  i64 n = js_text(own ? SELF : LINK, 0, name, buf, cap);
+  if (n > 0 && (size)n < cap) return n;
+  err = n == -2 ? 2 : 22;
+  return -1;
 }
 
 // sockets (check/gnet.hk), with Linux's numbers and layouts

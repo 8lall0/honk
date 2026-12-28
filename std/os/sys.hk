@@ -1,0 +1,352 @@
+module os
+
+import "errors"
+import "io"
+import "math/rand"
+import "strings"
+import "time"
+
+// native primitives, one system call each: the result, or -errno
+func sys_path(op i64, a string, b string, x i64, y i64) i64
+func sys_fd(op i64, fd i64, x i64) i64
+func sys_pread(fd i64, buf mut []u8, off i64) i64
+func sys_pwrite(fd i64, data []u8, off i64) i64
+func sys_readlink(name string) (string, i64)
+func sys_fstat(fd i64) (i64, i64, i64, i64, i64)
+func sys_error(e i64) string
+func sys_id(which i64) i64
+
+// sysErr is the error of a system call that gave r: "op name: reason", or
+// error.No if r is not negative.
+func sysErr(op string, name string, r i64) error {
+    let what = op + " " + name
+    match -r {
+        2 {
+            return wrap(ErrNotExist, what)
+        }
+        17 {
+            return wrap(ErrExist, what)
+        }
+        1, 13 {
+            return wrap(ErrPermission, what)
+        }
+        else {
+            if r >= 0 {
+                return error.No
+            }
+            return error(what + ": " + sys_error(-r))
+        }
+    }
+}
+
+// How OpenFile opens a file, joined with |: one of the first three, and any
+// of the others.
+let (
+    O_RDONLY = 0 // read only
+    O_WRONLY = 1 // write only
+    O_RDWR = 2   // read and write
+    O_APPEND = 4 // each Write goes to the end
+    O_CREATE = 8 // make the file if there is none
+    O_EXCL = 16  // with O_CREATE: fail if there is one
+    O_SYNC = 32  // each Write waits until the disk has it (not on Windows)
+    O_TRUNC = 64 // empty the file first
+)
+
+// OpenFile opens a file as flag says (O_RDWR | O_CREATE, ...); perm is the
+// permission bits of a file it makes (0o644, ...; the process's umask takes
+// some away). Open, Create and OpenAppend are the usual cases.
+func OpenFile(name string, flag i64, perm FileMode) (File, error) {
+    // the systems' own numbers for APPEND, CREATE, EXCL, SYNC, TRUNC
+    let mut bits = [5]i64{1024, 64, 128, 1052672, 512}
+    let mut sys = flag & 3
+    let mut mode = i64(perm.Perm())
+    match GOOS() {
+        "darwin" {
+            bits = [5]i64{8, 512, 2048, 128, 1024}
+        }
+        "windows" {
+            bits = [5]i64{8, 256, 1024, 0, 512}
+            sys |= 32768 // bytes as they are
+            mode = 256 | mode & 128
+        }
+        else {
+        }
+    }
+    for i in 0..5 {
+        if flag & (4 << i) != 0 {
+            sys |= bits[i]
+        }
+    }
+    let fd = sys_path(0, name, "", sys, mode)
+    let ?err = sysErr("open", name, fd)
+    return File{ fd: fd, name: name, open: true, appends: flag & O_APPEND != 0 }, error.No
+}
+
+// tempName is pattern with a random number in the place of its last *, or
+// at its end, in dir (TempDir() if "").
+func tempName(r mut rand.Rand, dir string, pattern string) string {
+    let mut d = dir
+    if d == "" {
+        d = TempDir()
+    }
+    let n = str(r.Uint32())
+    let at = strings.LastIndex(pattern, "*")
+    if at < 0 {
+        return d + "/" + pattern + n
+    }
+    return d + "/" + pattern[:at] + n + pattern[at + 1:]
+}
+
+// CreateTemp makes a new file in dir (TempDir() if ""), readable and
+// writable by this user only, and opens it for both. Its name is pattern
+// with a random number in the place of its last * (or at its end):
+// "report-*.csv". Name tells it; removing the file is up to the program.
+func CreateTemp(dir string, pattern string) (File, error) {
+    let ?perr = plainPattern("createtemp", pattern)
+    let mut r = rand.Seeded()
+    for try in 0..10000 {
+        let f, err = OpenFile(tempName(mut r, dir, pattern), O_RDWR | O_CREATE | O_EXCL, 0o600)
+        if !errors.Is(err, ErrExist) || try == 9999 {
+            return f, err
+        }
+    }
+    return File{}, ErrExist
+}
+
+// MkdirTemp makes a new directory in dir (TempDir() if ""), for this user
+// only, named as CreateTemp does, and returns its name.
+func MkdirTemp(dir string, pattern string) (string, error) {
+    let ?perr = plainPattern("mkdirtemp", pattern)
+    let mut r = rand.Seeded()
+    for try in 0..10000 {
+        let name = tempName(mut r, dir, pattern)
+        let err = mkdir(name)
+        if err == error.No {
+            let ?merr = Chmod(name, 0o700)
+            return name, error.No
+        }
+        if !errors.Is(err, ErrExist) || try == 9999 {
+            return "", err
+        }
+    }
+    return "", ErrExist
+}
+
+func plainPattern(op string, pattern string) error {
+    if strings.ContainsAny(pattern, "/\\") {
+        return error(op + " " + pattern + ": pattern contains path separator")
+    }
+    return error.No
+}
+
+// Link makes newname another name of the file oldname (a hard link).
+func Link(oldname string, newname string) error {
+    return sysErr("link", oldname + " " + newname, sys_path(1, oldname, newname, 0, 0))
+}
+
+// Symlink makes newname a symbolic link to oldname, which need not exist
+// and, unless it is absolute, is found from newname's directory. On Windows
+// it needs developer mode or an administrator.
+func Symlink(oldname string, newname string) error {
+    let mut dir = 0
+    if GOOS() == "windows" { // which tells links to directories apart
+        let mut target = oldname
+        if !strings.HasPrefix(oldname, "/") && !strings.HasPrefix(oldname, "\\") && !strings.Contains(oldname, ":") {
+            target = clone(newname[:len(newname) - len(baseName(newname))]) + oldname
+        }
+        let info, err = Stat(target)
+        if err == error.No && info.IsDir() {
+            dir = 1
+        }
+    }
+    return sysErr("symlink", oldname + " " + newname, sys_path(2, oldname, newname, dir, 0))
+}
+
+// Readlink is what the symbolic link name leads to, as it was written.
+func Readlink(name string) (string, error) {
+    let to, r = sys_readlink(name)
+    let ?err = sysErr("readlink", name, r)
+    if GOOS() == "windows" && strings.HasPrefix(to, "\\??\\") {
+        return clone(to[4:]), error.No
+    }
+    return to, error.No
+}
+
+// Truncate makes the file size bytes long, cutting it or adding zeros.
+func Truncate(name string, size i64) error {
+    let f, err = OpenFile(name, O_WRONLY, 0)
+    if err != error.No {
+        return err
+    }
+    return f.Truncate(size)
+}
+
+// Chtimes sets when the file was last read and last changed.
+func Chtimes(name string, atime time.Time, mtime time.Time) error {
+    return sysErr("chtimes", name, sys_path(3, name, "", atime.UnixNano(), mtime.UnixNano()))
+}
+
+// Chown gives the file to a user and a group, by number (-1: unchanged),
+// following symbolic links. Windows has no such numbers: always an error.
+func Chown(name string, uid i64, gid i64) error {
+    return sysErr("chown", name, sys_path(4, name, "", uid, gid))
+}
+
+// Lchown is Chown of a symbolic link itself.
+func Lchown(name string, uid i64, gid i64) error {
+    return sysErr("lchown", name, sys_path(5, name, "", uid, gid))
+}
+
+// Getuid is the number of the user running the program (-1 on Windows).
+func Getuid() i64 {
+    return sys_id(0)
+}
+
+// Geteuid is the number of the user whose rights the program has: another
+// one than Getuid's in a set-user-ID program (-1 on Windows).
+func Geteuid() i64 {
+    return sys_id(1)
+}
+
+// Getgid is the number of the group running the program (-1 on Windows).
+func Getgid() i64 {
+    return sys_id(2)
+}
+
+// Getegid is the number of the group whose rights the program has (-1 on
+// Windows).
+func Getegid() i64 {
+    return sys_id(3)
+}
+
+// UserHomeDir is the user's own directory: $HOME, or %USERPROFILE% on
+// Windows.
+func UserHomeDir() (string, error) {
+    let mut key = "HOME"
+    if GOOS() == "windows" {
+        key = "USERPROFILE"
+    }
+    let dir = Getenv(key)
+    if dir == "" {
+        return "", error("os: $" + key + " is not defined")
+    }
+    return dir, error.No
+}
+
+// UserConfigDir is where programs keep the user's settings, each in a
+// directory of its own: $XDG_CONFIG_HOME or ~/.config, ~/Library/Application
+// Support on a Mac, %AppData% on Windows.
+func UserConfigDir() (string, error) {
+    return userDir("APPDATA", "/Library/Application Support", "XDG_CONFIG_HOME", "/.config")
+}
+
+// UserCacheDir is where programs keep what they can make again:
+// $XDG_CACHE_HOME or ~/.cache, ~/Library/Caches on a Mac, %LocalAppData% on
+// Windows.
+func UserCacheDir() (string, error) {
+    return userDir("LOCALAPPDATA", "/Library/Caches", "XDG_CACHE_HOME", "/.cache")
+}
+
+func userDir(windows string, mac string, xdg string, rest string) (string, error) {
+    match GOOS() {
+        "windows" {
+            let dir = Getenv(windows)
+            if dir == "" {
+                return "", error("os: %" + windows + "% is not defined")
+            }
+            return dir, error.No
+        }
+        "darwin" {
+            let home, ?err = UserHomeDir()
+            return home + mac, error.No
+        }
+        else {
+            let dir = Getenv(xdg)
+            if dir == "" {
+                let home, ?err = UserHomeDir()
+                return home + rest, error.No
+            }
+            if !strings.HasPrefix(dir, "/") {
+                return "", error("os: path in $" + xdg + " is relative")
+            }
+            return dir, error.No
+        }
+    }
+}
+
+func (f File) closed(op string) error {
+    if !f.open {
+        return wrap(ErrClosed, op + " " + f.name)
+    }
+    return error.No
+}
+
+// Stat describes the open file.
+func (f File) Stat() (FileInfo, error) {
+    let ?cerr = f.closed("stat")
+    let size, mode, sec, nsec, r = sys_fstat(f.fd)
+    let ?err = sysErr("stat", f.name, r)
+    return FileInfo{ name: baseName(f.name), size: size, mode: modeOf(mode), mtime: time.Unix(sec, nsec), path: f.name }, error.No
+}
+
+// Truncate makes the file size bytes long, cutting it or adding zeros; where
+// the next Read or Write goes does not change.
+func (f File) Truncate(size i64) error {
+    let ?cerr = f.closed("truncate")
+    return sysErr("truncate", f.name, sys_fd(0, f.fd, size))
+}
+
+// Sync waits until the disk has all that was written to the file.
+func (f File) Sync() error {
+    let ?cerr = f.closed("sync")
+    return sysErr("sync", f.name, sys_fd(1, f.fd, 0))
+}
+
+// Chmod sets the permission bits of the open file (not on Windows).
+func (f File) Chmod(perm FileMode) error {
+    let ?cerr = f.closed("chmod")
+    return sysErr("chmod", f.name, sys_fd(2, f.fd, i64(perm.Perm())))
+}
+
+// ReadAt fills buf from offset off of the file, without moving where the
+// next Read goes; io.EOF when the file ends before buf is full.
+func (f File) ReadAt(buf mut []u8, off i64) (i64, error) {
+    let ?cerr = f.closed("read")
+    if off < 0 {
+        return 0, error("readat " + f.name + ": negative offset")
+    }
+    let mut n = 0
+    for n < len(buf) {
+        let got = sys_pread(f.fd, mut buf[n:], off + n)
+        if got == 0 {
+            return n, io.EOF
+        }
+        if got < 0 {
+            return n, sysErr("read", f.name, got)
+        }
+        n += got
+    }
+    return n, error.No
+}
+
+// WriteAt writes data at offset off of the file, without moving where the
+// next Write goes. A file opened to append cannot do it: Linux would write
+// at the end all the same.
+func (f File) WriteAt(data []u8, off i64) (i64, error) {
+    let ?cerr = f.closed("write")
+    if off < 0 {
+        return 0, error("writeat " + f.name + ": negative offset")
+    }
+    if f.appends {
+        return 0, error("writeat " + f.name + ": the file is open for appending")
+    }
+    let mut n = 0
+    for n < len(data) {
+        let put = sys_pwrite(f.fd, data[n:], off + n)
+        if put <= 0 {
+            return n, sysErr("write", f.name, min(put, -5))
+        }
+        n += put
+    }
+    return n, error.No
+}

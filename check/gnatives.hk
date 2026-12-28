@@ -64,7 +64,7 @@ func (g Gen) osFlag() string {
 // none) does not have, or "" when it works there (through the board's
 // functions or without any).
 func (g Gen) hostedNeed(key string) string {
-    let files = []string{"open_fd", "read_dir", "stat", "stat_info", "Remove", "mkdir", "rename", "chmod", "seek_fd", "chdir", "Getwd"}
+    let files = []string{"open_fd", "read_dir", "stat", "stat_info", "Remove", "mkdir", "rename", "chmod", "seek_fd", "chdir", "Getwd", "sys_path", "sys_fd", "sys_pread", "sys_pwrite", "sys_readlink", "sys_fstat", "sys_error"}
     if strings.HasPrefix(key, "std/os.") {
         if g.arch == "wasm64" {
             return "" // honk.js
@@ -73,7 +73,7 @@ func (g Gen) hostedNeed(key string) string {
         if slices.Contains(files, name) {
             return "files"
         }
-        if name == "hostname" || name == "getpid" || name == "executable" {
+        if name == "hostname" || name == "getpid" || name == "sys_id" || name == "executable" {
             return "an operating system"
         }
         return ""
@@ -127,6 +127,9 @@ func isDynamicNative(key string) bool {
         return true
     }
     if key == "std/os.stat_info" || key == "std/os.chdir" || key == "std/os.hostname" || key == "std/os.getpid" {
+        return true
+    }
+    if osSysNative(key) != "" {
         return true
     }
     if strings.HasPrefix(key, "std/net.") {
@@ -301,6 +304,13 @@ func (g mut Gen) nativeBody(key string) string {
         let b = str(g.sentinelBits("std/os", "ErrExist"))
         let c = str(g.sentinelBits("std/os", "ErrPermission"))
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_remove(%%str %%n, i64 %d, i64 %d, i64 %d)\n  ret %%err %%r", a, b, c)
+    }
+    if strings.HasPrefix(key, "std/os.sys_") {
+        let body = osSysNative(key)
+        if g.goos == "none" { // no threads to hand over
+            return strings.ReplaceAll(strings.ReplaceAll(body, "  call void @honk_enter_native()\n", ""), "  call void @honk_leave_native()\n", "")
+        }
+        return body
     }
     if key == "std/os.executable" {
         return "\n  %r = call %str @honk_os_executable()\n  ret %str %r"
@@ -1389,7 +1399,7 @@ opened:
         // honk_os_getenv reads the UTF-16 environment (osDirWindowsIR)
         s = strings.Replace(s, "define private { %str, i1 } @honk_os_getenv(", "define private { %str, i1 } @honk_os_getenv_ansi(", 1)
     }
-    s += g.mkdirIR() + g.executableIR() + g.osDirIR() + g.fileOpsIR() + g.osInfoIR()
+    s += g.mkdirIR() + g.executableIR() + g.osDirIR() + g.fileOpsIR() + g.osInfoIR() + g.osSysIR()
     if windows { // file names are UTF-16 there, whatever the system's language
         for name in []string{"name", "old", "new"} {
             s = strings.ReplaceAll(s, "@honk_cstr(%str %" + name + ")", "@honk_wide_str(%str %" + name + ")")

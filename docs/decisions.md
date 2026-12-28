@@ -3831,3 +3831,30 @@ is hashed, compiled or copied; `honk mod vendor` leaves links out.
 RemoveAll goes by path names: a directory swapped for a link by another
 program while it runs can still mislead it (Go's openat walk is not done).
 examples/os_links, scripts/deps-test.sh.
+
+## The library, settled
+
+**The library, settled** (2026-12-28, user's call: "I would like to fix the
+library, so we can declare it settled"): every gap against Go's library is
+filled or refused here, in steps; where Go's shape is awkward Honk has its
+own. Templates wait for a design of Honk's.
+
+- **slices** change the list they are given (`slices.Insert(mut xs, i, v)`,
+  Delete, DeleteFunc, Replace, Compact, Rotate), where Go returns one to
+  assign; `Sorted` takes the list, not an iterator. Refused: Clone
+  (`clone(xs)`), Clip and Grow (`make([]T, 0, n)`), All/Values/Backward
+  (`for i, x in xs`, `for i in 0..n`).
+- **maps**: Merge (Go's Copy), Equal, EqualFunc, DeleteFunc, Values. Refused:
+  Clone (`clone(m)`), Keys (`m.keys()`), Collect/Insert/All.
+- **strings, bytes**: `Map` maps, `DeleteFunc` drops (Go: Map's negative
+  result, which a rune cannot be). Refused: Title (Go calls it wrong itself).
+- **os**: OpenFile, CreateTemp, MkdirTemp, Link, Symlink, Readlink, Truncate,
+  Chtimes, Chown, Lchown, Getuid..., UserCacheDir, UserConfigDir;
+  File.ReadAt, WriteAt, Sync, Truncate, Chmod, Stat (of the open file).
+  The system calls are eight small natives giving a result or -errno
+  (check/gos.hk); messages and kinds of errors are made in Honk
+  (std/os/sys.hk). Refused: **Setenv, Unsetenv, Clearenv**: C's environment
+  cannot be changed while another thread reads it (Rust 2024 makes set_var
+  unsafe), and Honk has no global mutable state; a child's is
+  `exec.Cmd.Env`. File.Fd stays, NewFile does not exist: a number is not
+  a file one owns.

@@ -1,0 +1,581 @@
+// std/os's small system functions (std/os/sys.hk): each is one call of the
+// operating system, giving its result or -errno; the messages and the kinds
+// of errors are made in Honk.
+module check
+
+import "strings"
+
+// osSysNative is the body of std/os's sys_ functions, "" for the others.
+func osSysNative(key string) string {
+    match key {
+        "std/os.sys_path" {
+            return "\n  %a = load %str, ptr %p1\n  %b = load %str, ptr %p2\n  %r = call i64 @honk_sys_path(i64 %p0, %str %a, %str %b, i64 %p3, i64 %p4)\n  ret i64 %r"
+        }
+        "std/os.sys_fd" {
+            return "\n  call void @honk_enter_native()\n  %r = call i64 @honk_sys_fd(i64 %p0, i64 %p1, i64 %p2)\n  call void @honk_leave_native()\n  ret i64 %r"
+        }
+        "std/os.sys_pread" {
+            return "\n  %s = load %slice, ptr %p1\n  %b = extractvalue %slice %s, 0\n  %n = extractvalue %slice %s, 1\n  call void @honk_enter_native()\n  %r = call i64 @honk_sys_pread(i64 %p0, ptr %b, i64 %n, i64 %p2)\n  call void @honk_leave_native()\n  ret i64 %r"
+        }
+        "std/os.sys_pwrite" {
+            return "\n  %s = load %slice, ptr %p1\n  %b = extractvalue %slice %s, 0\n  %n = extractvalue %slice %s, 1\n  call void @honk_enter_native()\n  %r = call i64 @honk_sys_pwrite(i64 %p0, ptr %b, i64 %n, i64 %p2)\n  call void @honk_leave_native()\n  ret i64 %r"
+        }
+        "std/os.sys_readlink" {
+            return "\n  %n = load %str, ptr %p0\n  %r = call { %str, i64 } @honk_sys_readlink(%str %n)\n  ret { %str, i64 } %r"
+        }
+        "std/os.sys_fstat" {
+            return "\n  %r = call { i64, i64, i64, i64, i64 } @honk_sys_fstat(i64 %p0)\n  ret { i64, i64, i64, i64, i64 } %r"
+        }
+        "std/os.sys_error" {
+            return "\n  %e = trunc i64 %p0 to i32\n  %c = call ptr @strerror(i32 %e)\n  %s = call %str @honk_from_cstr(ptr %c)\n  ret %str %s"
+        }
+        "std/os.sys_id" {
+            return "\n  %r = call i64 @honk_sys_id(i64 %p0)\n  ret i64 %r"
+        }
+        else {
+            return ""
+        }
+    }
+}
+
+// osSysIR is the runtime under them.
+func (g Gen) osSysIR() string {
+    if g.goos == "windows" {
+        return osSysWindowsIR()
+    }
+    let mut s = osSysPosixIR()
+    if g.goos == "darwin" {
+        s = "\ndeclare i64 @readlink(ptr, ptr, i64)" + s // (Linux: executableIR)
+        let mut fstat = "@fstat"
+        if g.arch == "amd64" {
+            fstat = "@\"fstat$INODE64\""
+        }
+        s = strings.ReplaceAll(s, "{{cwd}}", "-2")
+        s += strings.ReplaceAll(osFstatDarwinIR(), "{{fstat}}", fstat)
+    } else {
+        s = strings.ReplaceAll(s, "{{cwd}}", "-100")
+        s += osFstatLinuxIR()
+    }
+    return s
+}
+
+func osSysPosixIR() string {
+    return `
+declare i32 @link(ptr, ptr)
+declare i32 @symlink(ptr, ptr)
+declare i32 @utimensat(i32, ptr, ptr, i32)
+declare i32 @chown(ptr, i32, i32)
+declare i32 @lchown(ptr, i32, i32)
+declare i32 @ftruncate(i32, i64)
+declare i32 @fsync(i32)
+declare i32 @fchmod(i32, i32)
+declare i64 @pread(i32, ptr, i64, i64)
+declare i64 @pwrite(i32, ptr, i64, i64)
+declare i32 @getuid()
+declare i32 @geteuid()
+declare i32 @getgid()
+declare i32 @getegid()
+
+; a C call's result, or -errno
+define private i64 @honk_sys_result(i64 %r) {
+  %bad = icmp slt i64 %r, 0
+  br i1 %bad, label %fail, label %ok
+ok:
+  ret i64 %r
+fail:
+  %e = call i32 @honk_errno()
+  %w = sext i32 %e to i64
+  %n = sub i64 0, %w
+  ret i64 %n
+}
+
+define private i64 @honk_sys_path(i64 %op, %str %a, %str %b, i64 %x, i64 %y) {
+entry:
+  %ts = alloca [4 x i64], align 8
+  %ca = call ptr @honk_cstr(%str %a)
+  %cb = call ptr @honk_cstr(%str %b)
+  %x32 = trunc i64 %x to i32
+  %y32 = trunc i64 %y to i32
+  switch i64 %op, label %none [ i64 0, label %open  i64 1, label %link  i64 2, label %symlink  i64 3, label %times  i64 4, label %chown  i64 5, label %lchown ]
+none:
+  br label %done
+open:
+  %r0 = call i32 (ptr, i32, ...) @open(ptr %ca, i32 %x32, i32 %y32)
+  br label %done
+link:
+  %r1 = call i32 @link(ptr %ca, ptr %cb)
+  br label %done
+symlink:
+  %r2 = call i32 @symlink(ptr %ca, ptr %cb)
+  br label %done
+times:
+  ; x and y are nanoseconds since 1970; a part of a second counts forward
+  %xs = sdiv i64 %x, 1000000000
+  %xn = srem i64 %x, 1000000000
+  %xneg = icmp slt i64 %xn, 0
+  %xs1 = sub i64 %xs, 1
+  %xn1 = add i64 %xn, 1000000000
+  %xs2 = select i1 %xneg, i64 %xs1, i64 %xs
+  %xn2 = select i1 %xneg, i64 %xn1, i64 %xn
+  %ys = sdiv i64 %y, 1000000000
+  %yn = srem i64 %y, 1000000000
+  %yneg = icmp slt i64 %yn, 0
+  %ys1 = sub i64 %ys, 1
+  %yn1 = add i64 %yn, 1000000000
+  %ys2 = select i1 %yneg, i64 %ys1, i64 %ys
+  %yn2 = select i1 %yneg, i64 %yn1, i64 %yn
+  %t1 = getelementptr i64, ptr %ts, i64 1
+  %t2 = getelementptr i64, ptr %ts, i64 2
+  %t3 = getelementptr i64, ptr %ts, i64 3
+  store i64 %xs2, ptr %ts
+  store i64 %xn2, ptr %t1
+  store i64 %ys2, ptr %t2
+  store i64 %yn2, ptr %t3
+  %r3 = call i32 @utimensat(i32 {{cwd}}, ptr %ca, ptr %ts, i32 0)
+  br label %done
+chown:
+  %r4 = call i32 @chown(ptr %ca, i32 %x32, i32 %y32)
+  br label %done
+lchown:
+  %r5 = call i32 @lchown(ptr %ca, i32 %x32, i32 %y32)
+  br label %done
+done:
+  %r = phi i32 [ 0, %none ], [ %r0, %open ], [ %r1, %link ], [ %r2, %symlink ], [ %r3, %times ], [ %r4, %chown ], [ %r5, %lchown ]
+  %r64 = sext i32 %r to i64
+  %v = call i64 @honk_sys_result(i64 %r64)
+  call void @honk_sys_free(ptr %ca)
+  call void @honk_sys_free(ptr %cb)
+  ret i64 %v
+}
+
+define private i64 @honk_sys_fd(i64 %op, i64 %fd, i64 %x) {
+entry:
+  %f = trunc i64 %fd to i32
+  switch i64 %op, label %sync [ i64 0, label %trunc  i64 2, label %chmod ]
+trunc:
+  %r0 = call i32 @ftruncate(i32 %f, i64 %x)
+  br label %done
+sync:
+  %r1 = call i32 @fsync(i32 %f)
+  br label %done
+chmod:
+  %m = trunc i64 %x to i32
+  %r2 = call i32 @fchmod(i32 %f, i32 %m)
+  br label %done
+done:
+  %r = phi i32 [ %r0, %trunc ], [ %r1, %sync ], [ %r2, %chmod ]
+  %r64 = sext i32 %r to i64
+  %v = call i64 @honk_sys_result(i64 %r64)
+  ret i64 %v
+}
+
+define private i64 @honk_sys_pread(i64 %fd, ptr %p, i64 %n, i64 %off) {
+  %f = trunc i64 %fd to i32
+  %r = call i64 @pread(i32 %f, ptr %p, i64 %n, i64 %off)
+  %v = call i64 @honk_sys_result(i64 %r)
+  ret i64 %v
+}
+
+define private i64 @honk_sys_pwrite(i64 %fd, ptr %p, i64 %n, i64 %off) {
+  %f = trunc i64 %fd to i32
+  %r = call i64 @pwrite(i32 %f, ptr %p, i64 %n, i64 %off)
+  %v = call i64 @honk_sys_result(i64 %r)
+  ret i64 %v
+}
+
+define private { %str, i64 } @honk_sys_readlink(%str %name) {
+entry:
+  %buf = alloca [4097 x i8]
+  %c = call ptr @honk_cstr(%str %name)
+  %r = call i64 @readlink(ptr %c, ptr %buf, i64 4096)
+  %v = call i64 @honk_sys_result(i64 %r)
+  call void @honk_sys_free(ptr %c)
+  %bad = icmp slt i64 %v, 0
+  br i1 %bad, label %fail, label %ok
+fail:
+  %f = insertvalue { %str, i64 } zeroinitializer, i64 %v, 1
+  ret { %str, i64 } %f
+ok:
+  %end = getelementptr i8, ptr %buf, i64 %v
+  store i8 0, ptr %end
+  %s = call %str @honk_from_cstr(ptr %buf)
+  %g = insertvalue { %str, i64 } zeroinitializer, %str %s, 0
+  ret { %str, i64 } %g
+}
+
+define private i64 @honk_sys_id(i64 %which) {
+entry:
+  switch i64 %which, label %egid [ i64 0, label %uid  i64 1, label %euid  i64 2, label %gid ]
+uid:
+  %a = call i32 @getuid()
+  br label %done
+euid:
+  %b = call i32 @geteuid()
+  br label %done
+gid:
+  %c = call i32 @getgid()
+  br label %done
+egid:
+  %d = call i32 @getegid()
+  br label %done
+done:
+  %r = phi i32 [ %a, %uid ], [ %b, %euid ], [ %c, %gid ], [ %d, %egid ]
+  %v = zext i32 %r to i64
+  ret i64 %v
+}
+`
+}
+
+// what fstat gives: size, POSIX st_mode, seconds, nanoseconds, 0 or -errno
+func osFstatLinuxIR() string {
+    return `
+@.sys.nopath = private unnamed_addr constant [1 x i8] zeroinitializer
+
+define private { i64, i64, i64, i64, i64 } @honk_sys_fstat(i64 %fd) {
+entry:
+  %buf = alloca [256 x i8], align 8
+  %f = trunc i64 %fd to i32
+  %rc = call i32 @statx(i32 %f, ptr @.sys.nopath, i32 4096, i32 2047, ptr %buf)
+  %rc64 = sext i32 %rc to i64
+  %v = call i64 @honk_sys_result(i64 %rc64)
+  %bad = icmp slt i64 %v, 0
+  br i1 %bad, label %fail, label %ok
+fail:
+  %e = insertvalue { i64, i64, i64, i64, i64 } zeroinitializer, i64 %v, 4
+  ret { i64, i64, i64, i64, i64 } %e
+ok:
+  %mp = getelementptr i8, ptr %buf, i64 28
+  %m16 = load i16, ptr %mp
+  %mode = zext i16 %m16 to i64
+  %szp = getelementptr i8, ptr %buf, i64 40
+  %size = load i64, ptr %szp
+  %secp = getelementptr i8, ptr %buf, i64 112
+  %sec = load i64, ptr %secp
+  %nsp = getelementptr i8, ptr %buf, i64 120
+  %ns32 = load i32, ptr %nsp
+  %nsec = zext i32 %ns32 to i64
+  %r1 = insertvalue { i64, i64, i64, i64, i64 } zeroinitializer, i64 %size, 0
+  %r2 = insertvalue { i64, i64, i64, i64, i64 } %r1, i64 %mode, 1
+  %r3 = insertvalue { i64, i64, i64, i64, i64 } %r2, i64 %sec, 2
+  %r4 = insertvalue { i64, i64, i64, i64, i64 } %r3, i64 %nsec, 3
+  ret { i64, i64, i64, i64, i64 } %r4
+}
+`
+}
+
+func osFstatDarwinIR() string {
+    return `
+declare i32 {{fstat}}(i32, ptr)
+
+define private { i64, i64, i64, i64, i64 } @honk_sys_fstat(i64 %fd) {
+entry:
+  %buf = alloca [144 x i8], align 8
+  %f = trunc i64 %fd to i32
+  %rc = call i32 {{fstat}}(i32 %f, ptr %buf)
+  %rc64 = sext i32 %rc to i64
+  %v = call i64 @honk_sys_result(i64 %rc64)
+  %bad = icmp slt i64 %v, 0
+  br i1 %bad, label %fail, label %ok
+fail:
+  %e = insertvalue { i64, i64, i64, i64, i64 } zeroinitializer, i64 %v, 4
+  ret { i64, i64, i64, i64, i64 } %e
+ok:
+  %mp = getelementptr i8, ptr %buf, i64 4
+  %m16 = load i16, ptr %mp
+  %mode = zext i16 %m16 to i64
+  %szp = getelementptr i8, ptr %buf, i64 96
+  %size = load i64, ptr %szp
+  %secp = getelementptr i8, ptr %buf, i64 48
+  %sec = load i64, ptr %secp
+  %nsp = getelementptr i8, ptr %buf, i64 56
+  %nsec = load i64, ptr %nsp
+  %r1 = insertvalue { i64, i64, i64, i64, i64 } zeroinitializer, i64 %size, 0
+  %r2 = insertvalue { i64, i64, i64, i64, i64 } %r1, i64 %mode, 1
+  %r3 = insertvalue { i64, i64, i64, i64, i64 } %r2, i64 %sec, 2
+  %r4 = insertvalue { i64, i64, i64, i64, i64 } %r3, i64 %nsec, 3
+  ret { i64, i64, i64, i64, i64 } %r4
+}
+`
+}
+
+func osSysWindowsIR() string {
+    return `
+declare i8 @CreateHardLinkW(ptr, ptr, ptr)
+declare i8 @CreateSymbolicLinkW(ptr, ptr, i32)
+declare i32 @SetFileTime(ptr, ptr, ptr, ptr)
+declare i32 @_chsize_s(i32, i64)
+declare i32 @_commit(i32)
+declare i32 @DeviceIoControl(ptr, i32, ptr, i32, ptr, i32, ptr, ptr)
+
+; GetLastError as -errno, with the codes honk_win_errno does not tell apart
+define private i64 @honk_sys_winerr() {
+entry:
+  %w = call i32 @GetLastError()
+  switch i32 %w, label %rest [ i32 80, label %exist  i32 183, label %exist  i32 1314, label %perm  i32 1, label %nosys  i32 50, label %nosys ]
+exist:
+  ret i64 -17
+perm:
+  ret i64 -13
+nosys:
+  ret i64 -40
+rest:
+  %e = call i32 @honk_win_errno()
+  %e64 = sext i32 %e to i64
+  %n = sub i64 0, %e64
+  ret i64 %n
+}
+
+define private i64 @honk_sys_path(i64 %op, %str %a, %str %b, i64 %x, i64 %y) {
+entry:
+  %ta = alloca i64, align 8
+  %tm = alloca i64, align 8
+  %ca = call ptr @honk_wide_str(%str %a)
+  %cb = call ptr @honk_wide_str(%str %b)
+  %x32 = trunc i64 %x to i32
+  %y32 = trunc i64 %y to i32
+  switch i64 %op, label %nosys [ i64 0, label %open  i64 1, label %link  i64 2, label %symlink  i64 3, label %times ]
+nosys:
+  br label %done
+open:
+  %fd = call i32 (ptr, i32, ...) @_wopen(ptr %ca, i32 %x32, i32 %y32)
+  %nofd = icmp slt i32 %fd, 0
+  br i1 %nofd, label %openfail, label %opened
+opened:
+  %fd64 = sext i32 %fd to i64
+  br label %done
+openfail:
+  %en = call i32 @honk_errno()
+  %en64 = sext i32 %en to i64
+  %enn = sub i64 0, %en64
+  br label %done
+link:
+  %l8 = call i8 @CreateHardLinkW(ptr %cb, ptr %ca, ptr null)
+  %lok = icmp ne i8 %l8, 0
+  br i1 %lok, label %good, label %fail
+symlink:
+  ; x: 1 for a directory; 2 allows it without administrator rights
+  %sf = or i32 %x32, 2
+  %s8 = call i8 @CreateSymbolicLinkW(ptr %cb, ptr %ca, i32 %sf)
+  %sok = icmp ne i8 %s8, 0
+  br i1 %sok, label %good, label %fail
+times:
+  %h = call ptr @CreateFileW(ptr %ca, i32 256, i32 7, ptr null, i32 3, i32 33554432, ptr null)
+  %hi = ptrtoint ptr %h to i64
+  %hbad = icmp eq i64 %hi, -1
+  br i1 %hbad, label %fail, label %settimes
+settimes:
+  %xh = sdiv i64 %x, 100
+  %xf = add i64 %xh, 116444736000000000
+  %yh = sdiv i64 %y, 100
+  %yf = add i64 %yh, 116444736000000000
+  store i64 %xf, ptr %ta
+  store i64 %yf, ptr %tm
+  %st = call i32 @SetFileTime(ptr %h, ptr null, ptr %ta, ptr %tm)
+  %stok = icmp ne i32 %st, 0
+  br i1 %stok, label %timesok, label %timesfail
+timesok:
+  %c1 = call i32 @CloseHandle(ptr %h)
+  br label %good
+timesfail:
+  %te = call i64 @honk_sys_winerr()
+  %c2 = call i32 @CloseHandle(ptr %h)
+  br label %done
+good:
+  br label %done
+fail:
+  %fe = call i64 @honk_sys_winerr()
+  br label %done
+done:
+  %v = phi i64 [ -40, %nosys ], [ %fd64, %opened ], [ %enn, %openfail ], [ %te, %timesfail ], [ 0, %good ], [ %fe, %fail ]
+  call void @honk_sys_free(ptr %ca)
+  call void @honk_sys_free(ptr %cb)
+  ret i64 %v
+}
+
+define private i64 @honk_sys_fd(i64 %op, i64 %fd, i64 %x) {
+entry:
+  %f = trunc i64 %fd to i32
+  switch i64 %op, label %nosys [ i64 0, label %trunc  i64 1, label %sync ]
+nosys:
+  ret i64 -40
+trunc:
+  %e = call i32 @_chsize_s(i32 %f, i64 %x)
+  %e64 = sext i32 %e to i64
+  %n = sub i64 0, %e64
+  ret i64 %n
+sync:
+  %r = call i32 @_commit(i32 %f)
+  %bad = icmp slt i32 %r, 0
+  br i1 %bad, label %fail, label %ok
+ok:
+  ret i64 0
+fail:
+  %en = call i32 @honk_errno()
+  %en64 = sext i32 %en to i64
+  %enn = sub i64 0, %en64
+  ret i64 %enn
+}
+
+; one read or write at a place: the file's own place is put back after it
+define private i64 @honk_sys_at(i64 %fd, ptr %p, i64 %n, i64 %off, i1 %write) {
+entry:
+  %ov = alloca [32 x i8], align 8
+  %got = alloca i32
+  %f = trunc i64 %fd to i32
+  %hi = call i64 @_get_osfhandle(i32 %f)
+  %h = inttoptr i64 %hi to ptr
+  call void @llvm.memset.p0.i64(ptr %ov, i8 0, i64 32, i1 false)
+  %op = getelementptr i8, ptr %ov, i64 16
+  store i64 %off, ptr %op
+  store i32 0, ptr %got
+  %cap = call i64 @llvm.umin.i64(i64 %n, i64 1073741824)
+  %n32 = trunc i64 %cap to i32
+  %was = call i64 @_lseeki64(i32 %f, i64 0, i32 1)
+  br i1 %write, label %wr, label %rd
+wr:
+  %w = call i32 @WriteFile(ptr %h, ptr %p, i32 %n32, ptr %got, ptr %ov)
+  br label %after
+rd:
+  %r = call i32 @ReadFile(ptr %h, ptr %p, i32 %n32, ptr %got, ptr %ov)
+  br label %after
+after:
+  %ok = phi i32 [ %w, %wr ], [ %r, %rd ]
+  %bad = icmp eq i32 %ok, 0
+  br i1 %bad, label %failed, label %back
+failed:
+  %le = call i32 @GetLastError()
+  %eof = icmp eq i32 %le, 38
+  br i1 %eof, label %back, label %real
+real:
+  %e = call i64 @honk_sys_winerr()
+  %b1 = call i64 @_lseeki64(i32 %f, i64 %was, i32 0)
+  ret i64 %e
+back:
+  %b2 = call i64 @_lseeki64(i32 %f, i64 %was, i32 0)
+  %g = load i32, ptr %got
+  %g64 = zext i32 %g to i64
+  ret i64 %g64
+}
+
+define private i64 @honk_sys_pread(i64 %fd, ptr %p, i64 %n, i64 %off) {
+  %r = call i64 @honk_sys_at(i64 %fd, ptr %p, i64 %n, i64 %off, i1 false)
+  ret i64 %r
+}
+
+define private i64 @honk_sys_pwrite(i64 %fd, ptr %p, i64 %n, i64 %off) {
+  %r = call i64 @honk_sys_at(i64 %fd, ptr %p, i64 %n, i64 %off, i1 true)
+  ret i64 %r
+}
+
+; the target in a symbolic link's (or a junction's) reparse data
+define private { %str, i64 } @honk_sys_readlink(%str %name) {
+entry:
+  %buf = alloca [16384 x i8], align 8
+  %got = alloca i32
+  %c = call ptr @honk_wide_str(%str %name)
+  ; OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+  %h = call ptr @CreateFileW(ptr %c, i32 0, i32 7, ptr null, i32 3, i32 35651584, ptr null)
+  %hi = ptrtoint ptr %h to i64
+  %hbad = icmp eq i64 %hi, -1
+  br i1 %hbad, label %nofile, label %opened
+nofile:
+  %e1 = call i64 @honk_sys_winerr()
+  br label %fail
+opened:
+  %ok = call i32 @DeviceIoControl(ptr %h, i32 589992, ptr null, i32 0, ptr %buf, i32 16384, ptr %got, ptr null)
+  %cl = call i32 @CloseHandle(ptr %h)
+  %bad = icmp eq i32 %ok, 0
+  br i1 %bad, label %notlink, label %tagged
+tagged:
+  %tag = load i32, ptr %buf
+  %sym = icmp eq i32 %tag, -1610612724
+  %jun = icmp eq i32 %tag, -1610612733
+  %either = or i1 %sym, %jun
+  br i1 %either, label %have, label %notlink
+notlink:
+  br label %fail
+fail:
+  %e = phi i64 [ %e1, %nofile ], [ -22, %notlink ]
+  call void @honk_sys_free(ptr %c)
+  %f = insertvalue { %str, i64 } zeroinitializer, i64 %e, 1
+  ret { %str, i64 } %f
+have:
+  call void @honk_sys_free(ptr %c)
+  %base = select i1 %sym, i64 20, i64 16
+  %opp = getelementptr i8, ptr %buf, i64 8
+  %o16 = load i16, ptr %opp
+  %lpp = getelementptr i8, ptr %buf, i64 10
+  %l16 = load i16, ptr %lpp
+  %o = zext i16 %o16 to i64
+  %l = zext i16 %l16 to i64
+  %at = add i64 %base, %o
+  %p = getelementptr i8, ptr %buf, i64 %at
+  %units = lshr i64 %l, 1
+  %u32 = trunc i64 %units to i32
+  %need = call i32 @WideCharToMultiByte(i32 65001, i32 0, ptr %p, i32 %u32, ptr null, i32 0, ptr null, ptr null)
+  %need64 = zext i32 %need to i64
+  %room = add i64 %need64, 1
+  %u = call ptr @honk_alloc(i64 %room)
+  %put = call i32 @WideCharToMultiByte(i32 65001, i32 0, ptr %p, i32 %u32, ptr %u, i32 %need, ptr null, ptr null)
+  %s = call %str @honk_from_cstr(ptr %u)
+  call void @honk_sys_free(ptr %u)
+  %g = insertvalue { %str, i64 } zeroinitializer, %str %s, 0
+  ret { %str, i64 } %g
+}
+
+define private { i64, i64, i64, i64, i64 } @honk_sys_fstat(i64 %fd) {
+entry:
+  %buf = alloca [52 x i8], align 8
+  call void @llvm.memset.p0.i64(ptr %buf, i8 0, i64 52, i1 false)
+  %f = trunc i64 %fd to i32
+  %hi = call i64 @_get_osfhandle(i32 %f)
+  %hbad = icmp slt i64 %hi, 0
+  br i1 %hbad, label %fail, label %have
+fail:
+  %e = insertvalue { i64, i64, i64, i64, i64 } zeroinitializer, i64 -9, 4
+  ret { i64, i64, i64, i64, i64 } %e
+have:
+  %h = inttoptr i64 %hi to ptr
+  %ty = call i32 @GetFileType(ptr %h)
+  %gi = call i32 @GetFileInformationByHandle(ptr %h, ptr %buf)
+  %attrs = load i32, ptr %buf
+  %lwp = getelementptr i8, ptr %buf, i64 20
+  %ft0 = load i64, ptr %lwp, align 4
+  %shp = getelementptr i8, ptr %buf, i64 32
+  %sh = load i32, ptr %shp
+  %slp = getelementptr i8, ptr %buf, i64 36
+  %sl = load i32, ptr %slp
+  %sh64 = zext i32 %sh to i64
+  %sl64 = zext i32 %sl to i64
+  %shs = shl i64 %sh64, 32
+  %size = or i64 %shs, %sl64
+  %ft1 = sub i64 %ft0, 116444736000000000
+  %known = icmp ne i64 %ft0, 0
+  %ft = select i1 %known, i64 %ft1, i64 0
+  %sec = sdiv i64 %ft, 10000000
+  %rem = srem i64 %ft, 10000000
+  %nsec = mul i64 %rem, 100
+  %rob = and i32 %attrs, 1
+  %ro = icmp ne i32 %rob, 0
+  %perm = select i1 %ro, i64 292, i64 438
+  %dirb = and i32 %attrs, 16
+  %dir = icmp ne i32 %dirb, 0
+  %isch = icmp eq i32 %ty, 2
+  %ispipe = icmp eq i32 %ty, 3
+  %k1 = select i1 %dir, i64 16384, i64 32768
+  %k2 = select i1 %isch, i64 8192, i64 %k1
+  %k3 = select i1 %ispipe, i64 4096, i64 %k2
+  %mode = or i64 %perm, %k3
+  %r1 = insertvalue { i64, i64, i64, i64, i64 } zeroinitializer, i64 %size, 0
+  %r2 = insertvalue { i64, i64, i64, i64, i64 } %r1, i64 %mode, 1
+  %r3 = insertvalue { i64, i64, i64, i64, i64 } %r2, i64 %sec, 2
+  %r4 = insertvalue { i64, i64, i64, i64, i64 } %r3, i64 %nsec, 3
+  ret { i64, i64, i64, i64, i64 } %r4
+}
+
+; there are no numbers for users there
+define private i64 @honk_sys_id(i64 %which) {
+  ret i64 -1
+}
+`
+}

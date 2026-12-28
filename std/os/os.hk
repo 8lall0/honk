@@ -21,9 +21,10 @@ let ErrDeadlineExceeded = error("i/o timeout")
 // File is an open file. Dropping it closes it, ignoring errors; call Close
 // to see them. Stdin, Stdout and Stderr are never closed.
 struct File {
-    fd   i64
-    name string
-    open bool
+    fd      i64
+    name    string
+    open    bool
+    appends bool // opened to append
 }
 
 func (f mut File) drop() {
@@ -121,7 +122,7 @@ func OpenAppend(name string) (File, error) {
 
 func openMode(name string, mode i64) (File, error) {
     let fd, ?err = open_fd(name, mode)
-    return File{ fd: fd, name: name, open: true }, error.No
+    return File{ fd: fd, name: name, open: true, appends: mode == 2 }, error.No
 }
 
 func (f File) Name() string {
@@ -562,26 +563,6 @@ func Hostname() (string, error) {
 // Getpid is the process id.
 func Getpid() i64 {
     return getpid()
-}
-
-// UserHomeDir is the current user's home directory: $HOME, or
-// %USERPROFILE% on Windows.
-func UserHomeDir() (string, error) {
-    let mut key = "HOME"
-    if GOOS() == "windows" {
-        key = "USERPROFILE"
-    }
-    let v = Getenv(key)
-    if v == "" {
-        return "", error("os: $" + key + " is not defined")
-    }
-    return v, error.No
-}
-
-// Stat describes the open file (by its name: a file renamed since it was
-// opened is looked up by its new name only if opened that way).
-func (f File) Stat() (FileInfo, error) {
-    return Stat(f.name)
 }
 
 func executable() string

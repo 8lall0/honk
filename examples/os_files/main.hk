@@ -1,0 +1,129 @@
+// Files beyond reading and writing whole ones: how they are opened, places
+// in them, temporary ones, links, times and sizes.
+module main
+
+import "errors"
+import "fmt"
+import "io"
+import "os"
+import "strings"
+import "time"
+
+func main() {
+    let dir, err = os.MkdirTemp("", "honk-files-*-x")
+    if err != error.No {
+        fmt.Println(err)
+        return
+    }
+    let info, _ = os.Stat(dir)
+    fmt.Println(info.IsDir(), strings.HasSuffix(dir, "-x"), info.Mode().Perm() == 0o700 || os.GOOS() == "windows")
+    let ran = run(dir)
+    // (the directory's name changes from run to run)
+    fmt.Println(strings.ReplaceAll(fmt.Sprint(ran), dir, "DIR"))
+    fmt.Println(os.RemoveAll(dir))
+}
+
+func show(dir string, what string, err error) {
+    let mut said = strings.ReplaceAll(fmt.Sprint(err), dir, "DIR")
+    if os.GOOS() == "windows" && errors.Is(err, os.ErrPermission) {
+        said = "(" + said + ")"
+    }
+    fmt.Println(what, said, errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrExist))
+}
+
+func text(b []u8) string {
+    let s, _ = string(b)
+    return s
+}
+
+func run(dir string) error {
+    // opening
+    let name = dir + "/a.txt"
+    let _, e1 = os.OpenFile(name, os.O_RDWR, 0)
+    show(dir, "missing:", e1)
+    let mut f, ?e2 = os.OpenFile(name, os.O_RDWR | os.O_CREATE | os.O_EXCL, 0o600)
+    let _, e3 = os.OpenFile(name, os.O_RDWR | os.O_CREATE | os.O_EXCL, 0o600)
+    show(dir, "there already:", e3)
+
+    // places
+    let _, ?w1 = f.WriteString("0123456789")
+    let mut buf = make([]u8, 4)
+    let n1, ?r1 = f.ReadAt(mut buf, 3)
+    fmt.Println(n1, text(buf))
+    let n2, r2 = f.ReadAt(mut buf, 8)
+    fmt.Println(n2, text(buf[:n2]), r2)
+    let n3, r3 = f.ReadAt(mut buf, 100)
+    fmt.Println(n3, r3)
+    let _, r4 = f.ReadAt(mut buf, -1)
+    show(dir, "before the start:", r4)
+    let _, ?w2 = f.WriteAt([]u8("AB"), 4)
+    let _, ?w3 = f.WriteAt([]u8("end"), 12) // leaves two zeros between
+    let _, ?w4 = f.WriteString("+")         // still after the 9
+    let ?s1 = f.Sync()
+    let info, ?s2 = f.Stat()
+    fmt.Println(info.Name(), info.Size(), info.Mode().IsRegular())
+    let ?t1 = f.Truncate(11)
+    let at, ?k1 = f.Seek(0, io.SeekCurrent)
+    let ?c1 = f.Close()
+    let all, ?a1 = os.ReadFile(name)
+    fmt.Println(at, text(all))
+    show(dir, "closed:", f.Sync())
+
+    // truncating, appending
+    let ?t2 = os.Truncate(name, 3)
+    let ?t3 = os.Truncate(name, 5)
+    let cut, ?a2 = os.ReadFile(name)
+    fmt.Println(cut)
+    show(dir, "truncate nothing:", os.Truncate(dir + "/none", 1))
+    let mut g, ?e4 = os.OpenFile(name, os.O_WRONLY | os.O_APPEND | os.O_TRUNC, 0)
+    let _, ?w5 = g.WriteString("ab")
+    let _, w6 = g.WriteAt([]u8("x"), 0)
+    show(dir, "append:", w6)
+
+    // times: before 1970 too
+    for t in []i64{1_700_000_000_500_000_000, -1_500_000_000} {
+        let ?ct = os.Chtimes(name, time.Unix(1, 0), time.Unix(0, t))
+        let st, ?se = os.Stat(name)
+        fmt.Println(st.ModTime().UnixNano())
+    }
+
+    // temporary files
+    let mut t1, ?te1 = os.CreateTemp(dir, "part-*.bin")
+    let mut t2, ?te2 = os.CreateTemp(dir, "part-*.bin")
+    let _, ?tw = t1.WriteString("temporary")
+    let mut back = make([]u8, 9)
+    let _, ?tr = t1.ReadAt(mut back, 0)
+    let ti, ?ts = os.Stat(t1.Name())
+    fmt.Println(text(back), t1.Name() != t2.Name(), strings.HasPrefix(t1.Name(), dir + "/part-"), strings.HasSuffix(t1.Name(), ".bin"),
+        ti.Mode().Perm() == 0o600 || os.GOOS() == "windows")
+    let _, te3 = os.CreateTemp(dir, "a/b")
+    show(dir, "pattern:", te3)
+    let ?tc = t1.Close()
+
+    // names and links
+    let ?l1 = os.Link(name, dir + "/b.txt")
+    let ?w7 = os.WriteFile(dir + "/b.txt", []u8("same file"))
+    let same, ?a3 = os.ReadFile(name)
+    fmt.Println(text(same))
+    show(dir, "link over:", os.Link(name, dir + "/b.txt"))
+    show(dir, "link from nothing:", os.Link(dir + "/none", dir + "/c"))
+    let ?m1 = os.Mkdir(dir + "/sub")
+    show(dir, "mkdir again:", os.Mkdir(dir + "/sub"))
+    let _, rl = os.Readlink(name)
+    fmt.Println("not a link:", rl != error.No)
+    if os.GOOS() != "windows" { // (it asks for rights there)
+        let ?y1 = os.Symlink("../a.txt", dir + "/sub/up")
+        let to, ?y2 = os.Readlink(dir + "/sub/up")
+        let through, ?y3 = os.ReadFile(dir + "/sub/up")
+        fmt.Println(to, text(through))
+        show(dir, "symlink over:", os.Symlink("x", dir + "/sub/up"))
+        let ?y4 = os.Lchown(dir + "/sub/up", os.Getuid(), -1)
+        let ?y5 = os.Chown(name, -1, os.Getgid())
+        fmt.Println(os.Getuid() == os.Geteuid(), os.Getgid() == os.Getegid())
+    }
+    let home, he = os.UserHomeDir()
+    let cache, ce = os.UserCacheDir()
+    let config, fe = os.UserConfigDir()
+    fmt.Println(home != "" || he != error.No, cache != config || ce != error.No, fe == error.No || config == "")
+    return error.No
+}
