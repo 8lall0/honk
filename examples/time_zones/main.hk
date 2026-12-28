@@ -1,0 +1,80 @@
+// Time zones by the name of a place, compared with Go: expected.out is what
+// the same program in Go prints. Random instants, both ways, as a sum.
+module main
+
+import "fmt"
+import "time"
+import "time/zones"
+
+func next(x mut u64) i64 {
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    return i64(x >> 1)
+}
+
+// word is v as Go's uint64(v)
+func word(v i64) u64 {
+    if v < 0 {
+        return wrapSub(0, u64(-v))
+    }
+    return u64(v)
+}
+
+func main() {
+    let mut x = u64(88172645463325252)
+    let names = []string{"Europe/Rome", "Europe/Dublin", "America/New_York", "America/Sao_Paulo", "Australia/Lord_Howe", "Asia/Kolkata", "Africa/Casablanca", "Pacific/Auckland", "Asia/Tehran", "America/Nuuk", "Antarctica/Troll", "Africa/Monrovia", "Etc/GMT-3", "Asia/Gaza"}
+    for name in names {
+        let loc, err = zones.Builtin(name)
+        if err != error.No {
+            panic(str(err))
+        }
+        fmt.Println(loc)
+        for s in []i64{-5000000000, -1, 0, 1700000000, 1774746000, 1782000000, 1798675200, 4000000000} {
+            let t = time.Unix(s, 0).In(loc)
+            fmt.Println(t.Format("2006-01-02 15:04:05 -07:00:00 MST"), t.IsDST())
+        }
+        let mut h = u64(0)
+        for _ in 0..20000 {
+            let t = time.Unix(next(mut x) % 7000000000 - 2500000000, 0).In(loc)
+            let n, o = t.Zone()
+            h = wrapAdd(wrapAdd(wrapMul(h, 31), word(o)), u64(len(n)))
+            if t.IsDST() {
+                h = wrapAdd(h, 1)
+            }
+            let year = 1900 + next(mut x) % 200
+            let month = time.Month(1 + next(mut x) % 12)
+            let day = 1 + next(mut x) % 28
+            let hour = next(mut x) % 24
+            let d = time.Date(year, month, day, hour, next(mut x) % 60, 0, 0, loc)
+            h = wrapAdd(wrapMul(h, 31), word(d.Unix()))
+        }
+        fmt.Printf("%x\n", h)
+        // where one kind of time ends the other starts
+        let a, hasA, b, hasB = time.Date(2026, 6, 15, 12, 0, 0, 0, loc).ZoneBounds()
+        fmt.Println(hasA, hasB)
+        if hasA {
+            fmt.Println(a)
+        }
+        if hasB {
+            fmt.Println(b)
+        }
+    }
+
+    // the same zone twice is the same Location, also from many goroutines
+    let rome, _ = zones.Builtin("Europe/Rome")
+    let again, _ = zones.Builtin("Europe/Rome")
+    if rome != again {
+        fmt.Println("two Romes")
+    }
+    for bad in []string{"", "Europe/Atlantis", "../etc/passwd", "/etc/passwd", "Europe//Rome", "europe/rome x"} {
+        let _, err = zones.Load(bad)
+        if err == error.No {
+            fmt.Println("found", bad)
+        }
+    }
+    let _, broken = time.LoadLocationFromTZData("x", []u8("TZif2 and then nothing"))
+    if broken == error.No {
+        fmt.Println("read nonsense")
+    }
+}

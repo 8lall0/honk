@@ -1,0 +1,81 @@
+module bits
+
+// Div64 divides the 128 bits hi, lo by y: the quotient and the rest. It
+// panics if y is 0 or the quotient does not fit (y <= hi).
+func Div64(hi u64, lo u64, y u64) (u64, u64) {
+    if y == 0 {
+        panic("division by zero")
+    }
+    if y <= hi {
+        panic("bits.Div64: the quotient does not fit in 64 bits")
+    }
+    if hi == 0 {
+        return lo / y, lo % y
+    }
+    // Knuth's algorithm D, 32 bits of the quotient at a time
+    let s = LeadingZeros64(y)
+    let v = y << u64(s)
+    let v1 = v >> 32
+    let v0 = v & 0xffffffff
+    let mut un32 = hi << u64(s)
+    if s > 0 {
+        un32 |= lo >> u64(64 - s)
+    }
+    let un10 = lo << u64(s)
+    let q1, rest = digit(un32, un10 >> 32, v, v1, v0)
+    let q0, last = digit(rest, un10 & 0xffffffff, v, v1, v0)
+    return q1 << 32 | q0, last >> u64(s)
+}
+
+// digit is the next 32 bits of a quotient by v (v1, v0 its halves): of
+// un * 2^32 + next, and what is left
+func digit(un u64, next u64, v u64, v1 u64, v0 u64) (u64, u64) {
+    let mut q = un / v1
+    let mut r = un % v1
+    for q >> 32 != 0 || q * v0 > r << 32 | next {
+        q--
+        r += v1
+        if r >> 32 != 0 {
+            break
+        }
+    }
+    return q, wrapSub(wrapAdd(wrapMul(un, 1 << 32), next), wrapMul(q, v))
+}
+
+// Rem64 is the rest of the 128 bits hi, lo divided by y; a quotient that
+// does not fit is no matter. It panics if y is 0.
+func Rem64(hi u64, lo u64, y u64) u64 {
+    if y == 0 {
+        panic("division by zero")
+    }
+    let _, r = Div64(hi % y, lo, y)
+    return r
+}
+
+// Reverse64 is x with its bits in reverse order.
+func Reverse64(x u64) u64 {
+    let a = x >> 1 & 0x5555555555555555 | (x & 0x5555555555555555) << 1
+    let b = a >> 2 & 0x3333333333333333 | (a & 0x3333333333333333) << 2
+    let c = b >> 4 & 0x0f0f0f0f0f0f0f0f | (b & 0x0f0f0f0f0f0f0f0f) << 4
+    return ReverseBytes64(c)
+}
+
+// Reverse32 is x with its bits in reverse order.
+func Reverse32(x u32) u32 {
+    return u32(Reverse64(u64(x)) >> 32)
+}
+
+// Reverse16 is x with its bits in reverse order.
+func Reverse16(x u16) u16 {
+    return u16(Reverse64(u64(x)) >> 48)
+}
+
+// Reverse8 is x with its bits in reverse order.
+func Reverse8(x u8) u8 {
+    return u8(Reverse64(u64(x)) >> 56)
+}
+
+// ReverseBytes16 is x with its two bytes swapped.
+func ReverseBytes16(x u16) u16 {
+    return x >> 8 | x << 8
+}

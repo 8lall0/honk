@@ -1,0 +1,56 @@
+// What a context carries and why it ended: WithValue, WithCancelCause,
+// Cause, WithoutCancel.
+module main
+
+import "context"
+import "errors"
+import "fmt"
+import "time"
+
+let diskFull = error("the disk is full")
+
+func main() {
+    let bg = context.Background()
+    fmt.Println(context.Cause(bg) == error.No)
+
+    // values: the nearest one wins, the parent keeps its own
+    let a = context.WithValue(bg, "request", "17")
+    let b = context.WithValue(a, "user", "ada")
+    let c = context.WithValue(b, "request", "18")
+    for ctx in []context.Context{bg, a, b, c} {
+        let r, hasR = ctx.Value("request")
+        let u, hasU = ctx.Value("user")
+        fmt.Printf("%q %v %q %v\n", r, hasR, u, hasU)
+    }
+
+    // a cancel passes through a context with values, both ways of asking
+    let p, cancel = context.WithCancelCause(b)
+    let q = context.WithValue(p, "step", "2")
+    let kid, stop = context.WithCancel(q)
+    let kept = context.WithoutCancel(kid)
+    fmt.Println(context.Cause(kid) == error.No, kid.Err() == error.No)
+    cancel(clone(diskFull))
+    cancel(errors.New("too late"))
+    let _, _ = recv(kid.Done())
+    fmt.Println(kid.Err(), "|", context.Cause(kid), "|", errors.Is(context.Cause(kid), diskFull))
+    fmt.Println(q.Err(), "|", context.Cause(q))
+    let step, _ = kid.Value("step")
+    let user, _ = kept.Value("user")
+    fmt.Println(step, user, kept.Err() == error.No, context.Cause(kept) == error.No)
+    stop()
+
+    // born of a parent that is over: its cause
+    let late, stopLate = context.WithCancel(p)
+    fmt.Println(late.Err(), "|", context.Cause(late))
+    stopLate()
+
+    // no reason given, and a deadline: the cause is Err
+    let e, cancelE = context.WithCancelCause(bg)
+    cancelE(error.No)
+    fmt.Println(e.Err(), "|", context.Cause(e))
+    let t, stopT = context.WithTimeout(a, 5 * time.Millisecond)
+    let _, _ = recv(t.Done())
+    let r, _ = t.Value("request")
+    fmt.Println(t.Err(), "|", context.Cause(t), "|", r)
+    stopT()
+}

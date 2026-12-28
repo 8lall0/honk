@@ -117,7 +117,7 @@ func isDynamicNative(key string) bool {
     if key == "std/os.rename" || key == "std/os.chmod" || key == "std/os.seek_fd" || key == "std/crypto/rand.fill" {
         return true
     }
-    if key == "std/time.zone_offset" || key == "std/time.zone_name" || key == "std/interrupt.listen" || key == "std/interrupt.raise" {
+    if key == "std/time.zone_offset" || key == "std/time.zone_name" || key == "std/time.zone_dst" || key == "std/time.zone_put" || key == "std/time.zone_word" || key == "std/interrupt.listen" || key == "std/interrupt.raise" {
         return true
     }
     if key == "std/testing.fuzz_drive" || key == "std/testing.fuzz_input" {
@@ -252,8 +252,11 @@ func (g mut Gen) nativeBody(key string) string {
     if key == "std/fmt.error_from" || key == "std/errors.from_args" {
         return sp("\n  %%m = load %%str, ptr %%p0\n  %%c = call %%str @honk_str_new_from(%%str %%m)\n  %%e = call %%err @honk_error_new(%%str %%c)\n  %%s = load %%slice, ptr %%p1\n  %%buf = extractvalue %%slice %%s, 0\n  %%n = extractvalue %%slice %%s, 1\n  br label %%loop\nloop:\n  %%i = phi i64 [ 0, %%entry ], [ %%i1, %%next ]\n  %%k = phi i64 [ 0, %%entry ], [ %%k1, %%next ]\n  %%more = icmp slt i64 %%i, %%n\n  br i1 %%more, label %%body, label %%done\nbody:\n  %%ip = getelementptr %%iface, ptr %%buf, i64 %%i\n  %%iv = load %%iface, ptr %%ip\n  %%d = extractvalue %%iface %%iv, 1\n  %%iserr = icmp eq ptr %%d, %s\n  br i1 %%iserr, label %%iserror, label %%other\niserror:\n  %%data = extractvalue %%iface %%iv, 0\n  %%ev = load %%err, ptr %%data\n  %%ek = extractvalue %%err %%ev, 1\n  br label %%next\nother:\n  br label %%next\nnext:\n  %%add = phi i64 [ %%ek, %%iserror ], [ 0, %%other ]\n  %%k1 = or i64 %%k, %%add\n  %%i1 = add i64 %%i, 1\n  br label %%loop\ndone:\n  %%r = insertvalue %%err %%e, i64 %%k, 1\n  %%wsl = load %%slice, ptr %%p2\n  %%wbuf = extractvalue %%slice %%wsl, 0\n  %%wn = extractvalue %%slice %%wsl, 1\n  br label %%wloop\nwloop:\n  %%j = phi i64 [ %%wn, %%done ], [ %%j1, %%wnext ]\n  %%prev = phi ptr [ null, %%done ], [ %%prev1, %%wnext ]\n  %%wmore = icmp sgt i64 %%j, 0\n  br i1 %%wmore, label %%wbody, label %%wend\nwbody:\n  %%j1 = sub i64 %%j, 1\n  %%ixp = getelementptr i64, ptr %%wbuf, i64 %%j1\n  %%ix = load i64, ptr %%ixp\n  %%wpos = icmp sge i64 %%ix, 0\n  %%win = icmp slt i64 %%ix, %%n\n  %%wok = and i1 %%wpos, %%win\n  br i1 %%wok, label %%wcheck, label %%wskip\nwcheck:\n  %%wp = getelementptr %%iface, ptr %%buf, i64 %%ix\n  %%wv = load %%iface, ptr %%wp\n  %%wd = extractvalue %%iface %%wv, 1\n  %%wiserr = icmp eq ptr %%wd, %s\n  br i1 %%wiserr, label %%wmake, label %%wskip\nwmake:\n  %%wdata = extractvalue %%iface %%wv, 0\n  %%inner = call %%err @honk_err_clone_at(ptr %%wdata)\n  %%node = call ptr @honk_err_node(%%iface zeroinitializer, %%err %%inner)\n  %%nmp = getelementptr %%errnode, ptr %%node, i32 0, i32 3\n  store ptr %%prev, ptr %%nmp\n  br label %%wnext\nwskip:\n  br label %%wnext\nwnext:\n  %%prev1 = phi ptr [ %%node, %%wmake ], [ %%prev, %%wskip ]\n  br label %%wloop\nwend:\n  %%rw = insertvalue %%err %%r, ptr %%prev, 2\n  ret %%err %%rw", g.typeDesc(TError, syntax.Pos{}), g.typeDesc(TError, syntax.Pos{}))
     }
-    if key == "std/time.zone_offset" || key == "std/time.zone_name" {
-        return g.zoneNative(key == "std/time.zone_name")
+    if key == "std/time.zone_offset" || key == "std/time.zone_name" || key == "std/time.zone_dst" {
+        return g.zoneNative(key[14:])
+    }
+    if key == "std/time.zone_put" || key == "std/time.zone_word" {
+        return g.zoneTableNative(key == "std/time.zone_put")
     }
     if key == "std/interrupt.listen" || key == "std/interrupt.raise" {
         g.irqTable = true
@@ -2130,8 +2133,17 @@ done:
 
 // zoneNative is time.zone_offset(sec) (the local zone's offset from UTC,
 // in seconds, at Unix time sec) or time.zone_name(sec) (its abbreviation:
-// tm_zone; "" on Windows, which has none, so formatting shows the offset).
-func (g mut Gen) zoneNative(name bool) string {
+// tm_zone; "" on Windows, which has none, so formatting shows the offset)
+// or time.zone_dst(sec) (whether summer time is on: tm_isdst).
+func (g mut Gen) zoneNative(what string) string {
+    let name = what == "name"
+    let dst = `
+  %dp = getelementptr i8, ptr %tm, i64 32
+  %d = load i32, ptr %dp
+  %yes = icmp sgt i32 %d, 0
+  ret i1 %yes
+none:
+  ret i1 false`
     let mut b = `
   %t = alloca i64
   store i64 %p0, ptr %t
@@ -2157,7 +2169,11 @@ func (g mut Gen) zoneNative(name bool) string {
   %e = call i32 @_localtime64_s(ptr %tm, ptr %t)
   %bad = icmp ne i32 %e, 0
   br i1 %bad, label %none, label %ok
-ok:
+ok:`)
+        if what == "dst" {
+            return b + dst
+        }
+        append(mut b, `
   %g = call i64 @_mkgmtime64(ptr %tm)
   %off = sub i64 %g, %q
   ret i64 %off
@@ -2174,6 +2190,9 @@ none:
   %lt = call ptr @localtime_r(ptr %t, ptr %tm)
   %bad = icmp eq ptr %lt, null
   br i1 %bad, label %none, label %ok`)
+    if what == "dst" {
+        return b + "\nok:" + dst
+    }
     if name {
         append(mut b, `
 ok:
@@ -2198,6 +2217,56 @@ none:
   ret i64 0`)
     }
     return b
+}
+
+// zoneTableNative is time.zone_put(id, words) (keeps a copy of words in slot
+// id of the program's zone table, if it is empty) or time.zone_word(id, k)
+// (word k of slot id, 0 if there is none). A slot is filled once, by a
+// compare-and-swap, and never freed: a Time may show any zone at any time.
+func (g mut Gen) zoneTableNative(put bool) string {
+    g.useIntrinsic("@honk_zones = private global [1024 x ptr] zeroinitializer")
+    let slot = `
+  %in = icmp ult i64 %p0, 1024
+  br i1 %in, label %at, label %none
+at:
+  %sp = getelementptr [1024 x ptr], ptr @honk_zones, i64 0, i64 %p0`
+    if put {
+        return slot + `
+  %s = load %slice, ptr %p1
+  %buf = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  %size = shl i64 %n, 3
+  %all = add i64 %size, 8
+  %m = call ptr @honk_alloc(i64 %all)
+  store i64 %n, ptr %m
+  %d = getelementptr i64, ptr %m, i64 1
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %buf, i64 %size, i1 false)
+  %r = cmpxchg ptr %sp, ptr null, ptr %m release monotonic
+  %ok = extractvalue { ptr, i1 } %r, 1
+  br i1 %ok, label %done, label %lost
+lost:
+  call void @honk_sys_free(ptr %m)
+  br label %none
+done:
+  ret i1 true
+none:
+  ret i1 false`
+    }
+    return slot + `
+  %m = load atomic ptr, ptr %sp acquire, align 8
+  %empty = icmp eq ptr %m, null
+  br i1 %empty, label %none, label %have
+have:
+  %n = load i64, ptr %m
+  %kin = icmp ult i64 %p1, %n
+  br i1 %kin, label %word, label %none
+word:
+  %k1 = add nuw i64 %p1, 1
+  %wp = getelementptr i64, ptr %m, i64 %k1
+  %w = load i64, ptr %wp
+  ret i64 %w
+none:
+  ret i64 0`
 }
 
 // randNative is crypto/rand.fill: the system's secure generator fills a
@@ -2487,6 +2556,9 @@ func (g mut Gen) freestandingNative(key string) string {
         }
         "std/time.zone_offset" {
             return "\n  ret i64 0"
+        }
+        "std/time.zone_dst" {
+            return "\n  ret i1 false"
         }
         "std/time.zone_name" {
             return sp("\n  ret %%str %s", g.strConst("UTC"))

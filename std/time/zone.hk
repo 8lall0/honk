@@ -1,0 +1,490 @@
+module time
+
+// A loaded zone is a list of words in the program's zone table (zone_put,
+// zone_word), so that a Time stays a few numbers to copy:
+//   how many letters its name has, how many changes and how many kinds of
+//   time it has, the kind before the first change, how many words of rule
+//   the name, one letter a word
+//   when each change is (Unix seconds), then the kind each one starts
+//   three words a kind: offset, abbreviation (packName), 1 in summer time
+//   the rule for after the last change: 3 (one kind of time for good) or
+//   14: a kind, another, and when that one starts and ends
+struct zoneKind {
+    off  i64
+    abbr i64
+    dst  bool
+}
+
+func zone_put(id i64, words []i64) bool // keeps words as zone id, if it is free
+func zone_word(id i64, k i64) i64       // word k of zone id, 0 if there is none
+
+let zoneHead = 5
+let forever = 9223372036854775807
+
+func loadedName(id i64) string {
+    let mut b []u8
+    for i in 0..zone_word(id, 0) {
+        append(mut b, u8(zone_word(id, zoneHead + i)))
+    }
+    let s, _ = string(b)
+    return s
+}
+
+func kindAt(id i64, at i64) zoneKind {
+    return zoneKind{ off: zone_word(id, at), abbr: zone_word(id, at + 1), dst: zone_word(id, at + 2) == 1 }
+}
+
+// loadedAt is the kind of time zone id has at Unix time sec
+func loadedAt(id i64, sec i64) zoneKind {
+    let k, _, _ = loadedSpan(id, sec)
+    return k
+}
+
+// loadedSpan is loadedAt, from when, and until when (-forever, forever)
+func loadedSpan(id i64, sec i64) (zoneKind, i64, i64) {
+    let n = zone_word(id, 1)
+    let times = zoneHead + zone_word(id, 0)
+    let kinds = times + 2 * n
+    let rule = kinds + 3 * zone_word(id, 2)
+    // the last change not after sec
+    let mut lo = 0
+    let mut hi = n
+    for lo < hi {
+        let mid = (lo + hi) / 2
+        if zone_word(id, times + mid) <= sec {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    let mut from = -forever
+    let mut kind = zone_word(id, 3)
+    if lo > 0 {
+        from = zone_word(id, times + lo - 1)
+        kind = zone_word(id, times + n + lo - 1)
+    }
+    if lo < n || zone_word(id, 4) == 0 {
+        let mut until = forever
+        if lo < n {
+            until = zone_word(id, times + lo)
+        }
+        return kindAt(id, kinds + 3 * kind), from, until
+    }
+    let a = kindAt(id, rule)
+    if zone_word(id, 4) == 3 {
+        return a, from, forever
+    }
+    // the changes of the year before, this one and the next
+    let b = kindAt(id, rule + 3)
+    let year = yearOf(sec + a.off)
+    let mut here = a
+    let mut until = forever
+    for y in year - 1..year + 2 {
+        let starts = ruleTime(id, rule + 6, y) - a.off
+        let ends = ruleTime(id, rule + 10, y) - b.off
+        for first in 0..2 {
+            // in the order they come in the year: the south has its summer
+            // over the new year
+            let start = (first == 0) == (starts < ends)
+            let mut at = ends
+            if start {
+                at = starts
+            }
+            if at > sec {
+                until = min(until, at)
+            } else if at >= from {
+                from = at
+                here = a
+                if start {
+                    here = b
+                }
+            }
+        }
+    }
+    return here, from, until
+}
+
+func yearOf(sec i64) i64 {
+    return Time{ sec: sec, loc: UTC }.Year()
+}
+
+// ruleTime is when the rule at word at (its form, day, week or month, and
+// second of the day) falls in year, in that place's time
+func ruleTime(id i64, at i64, year i64) i64 {
+    let form = zone_word(id, at)
+    let day = zone_word(id, at + 1)
+    let jan1 = daysFrom(year, 1, 1)
+    let mut d = jan1
+    if form == 'J' { // 1 to 365, February 29 never counted
+        d += day - 1
+        if day >= 60 && daysFrom(year, 3, 1) - jan1 == 60 {
+            d++
+        }
+    } else if form == 'D' { // 0 to 365
+        d += day
+    } else { // weekday day of the week-th week of month form, 5 the last
+        let first = daysFrom(year, form, 1)
+        let next = daysFrom(year + form / 12, form % 12 + 1, 1)
+        d = first + (day - (first + 4) % 7 + 14) % 7 + (zone_word(id, at + 2) - 1) * 7
+        if d >= next {
+            d -= 7
+        }
+    }
+    return d * 86400 + zone_word(id, at + 3)
+}
+
+// IsDST reports whether t is in its zone's summer time.
+func (t Time) IsDST() bool {
+    match t.loc.kind {
+        0 {
+            return zone_dst(t.sec)
+        }
+        3 {
+            return loadedAt(t.loc.off, t.sec).dst
+        }
+    }
+    return false
+}
+
+// ZoneBounds is when the kind of time t's zone has at t started and when it
+// ends; false for one that has no start or no end.
+func (t Time) ZoneBounds() (Time, bool, Time, bool) {
+    let mut from = -forever
+    let mut until = forever
+    if t.loc.kind == 3 {
+        let _, a, b = loadedSpan(t.loc.off, t.sec)
+        from = a
+        until = b
+    } else if t.loc.kind == 0 {
+        from = localChange(t.sec, -1)
+        until = localChange(t.sec, 1)
+    }
+    let start = Time{ sec: from, loc: t.loc }
+    let end = Time{ sec: until, loc: t.loc }
+    return start, from != -forever, end, until != forever
+}
+
+// localChange looks for the local zone's change nearest to sec, a week at a
+// time and then by halves: the system tells what holds, not when it changes
+func localChange(sec i64, dir i64) i64 {
+    let week = 7 * 86400 * dir
+    let off = zone_offset(sec)
+    let dst = zone_dst(sec)
+    let name = zone_name(sec)
+    let mut same = sec
+    for same > -4000000000 && same < 5000000000 {
+        let mut other = same + week
+        if zone_offset(other) == off && zone_dst(other) == dst && zone_name(other) == name {
+            same = other
+            continue
+        }
+        for (other - same) * dir > 1 {
+            let mid = same + (other - same) / 2
+            if zone_offset(mid) == off && zone_dst(mid) == dst && zone_name(mid) == name {
+                same = mid
+            } else {
+                other = mid
+            }
+        }
+        if dir > 0 {
+            return other
+        }
+        return same
+    }
+    return dir * forever
+}
+
+// LoadLocationFromTZData is the zone called name, from the contents of a
+// time zone file (as /usr/share/zoneinfo has them: RFC 9636). A program
+// that wants a place's time by its name uses zones.Load, which finds the
+// data.
+func LoadLocationFromTZData(name string, data []u8) (Location, error) {
+    let words, ?err = zoneWords(name, data)
+    // the same zone again is the same Location; a slot taken meanwhile by
+    // another goroutine is looked at once more
+    let mut id = 0
+    for id < 1024 {
+        if zone_word(id, 4) == 0 && zone_word(id, 2) == 0 {
+            if zone_put(id, words) {
+                break
+            }
+            continue
+        }
+        let mut same = true
+        for i in 0..len(words) {
+            if zone_word(id, i) != words[i] {
+                same = false
+                break
+            }
+        }
+        if same {
+            break
+        }
+        id++
+    }
+    if id == 1024 {
+        return UTC, error("time: more than 1024 zones loaded")
+    }
+    return Location{ kind: 3, off: id }, error.No
+}
+
+let badZone = error("time: malformed time zone data")
+
+func be(data []u8, at i64, n i64) i64 {
+    let mut v = u64(0)
+    for i in at..at + n {
+        v = v << 8 | u64(data[i])
+    }
+    if n == 4 {
+        return i64(v ^ 0x80000000) - 0x80000000
+    }
+    if v >> 63 == 1 {
+        return -i64(^v) - 1
+    }
+    return i64(v)
+}
+
+func zoneWords(name string, data []u8) ([]i64, error) {
+    // two parts, the first with 4-byte times; version 1 has only that one
+    let mut at = 0
+    let mut size = 4
+    let mut counts [6]i64
+    for part in 0..2 {
+        if len(data) - at < 44 || data[at] != 'T' || data[at + 1] != 'Z' || data[at + 2] != 'i' || data[at + 3] != 'f' {
+            return []i64{}, clone(badZone)
+        }
+        for i in 0..6 { // in UTC, standard, leap, changes, kinds, letters
+            counts[i] = be(data, at + 20 + 4 * i, 4)
+            if counts[i] < 0 || counts[i] > len(data) {
+                return []i64{}, clone(badZone)
+            }
+        }
+        let version = data[at + 4]
+        at += 44
+        let all = counts[3] * (size + 1) + counts[4] * 6 + counts[5] + counts[2] * (size + 4) + counts[1] + counts[0]
+        if all > len(data) - at {
+            return []i64{}, clone(badZone)
+        }
+        if part == 1 || version == 0 {
+            break
+        }
+        at += all
+        size = 8
+    }
+    let n = counts[3]
+    let kinds = counts[4]
+    if kinds == 0 {
+        return []i64{}, clone(badZone)
+    }
+    let kindsAt = at + n * (size + 1)
+    let letters = kindsAt + kinds * 6
+    let mut w = []i64{len(name), n, kinds, 0, 0}
+    for i in 0..len(name) {
+        append(mut w, i64(name[i]))
+    }
+    for i in 0..n {
+        append(mut w, be(data, at + i * size, size))
+        if i > 0 && w[len(w) - 1] <= w[len(w) - 2] {
+            return []i64{}, clone(badZone)
+        }
+    }
+    let mut firstUsed = false
+    for i in 0..n {
+        let k = i64(data[at + n * size + i])
+        if k >= kinds {
+            return []i64{}, clone(badZone)
+        }
+        firstUsed = firstUsed || k == 0
+        append(mut w, k)
+    }
+    let mut standard = -1 // the first kind that is not summer time
+    for k in 0..kinds {
+        let p = kindsAt + 6 * k
+        let mut end = letters + i64(data[p + 5])
+        let start = end
+        for end < letters + counts[5] && data[end] != 0 {
+            end++
+        }
+        if start >= letters + counts[5] {
+            return []i64{}, clone(badZone)
+        }
+        let abbr, bad = string(data[start:end])
+        if bad != error.No {
+            return []i64{}, clone(badZone)
+        }
+        append(mut w, be(data, p, 4))
+        append(mut w, packName(abbr))
+        if data[p + 4] == 0 {
+            append(mut w, 0)
+            if standard < 0 {
+                standard = k
+            }
+        } else {
+            append(mut w, 1)
+        }
+    }
+    // before the first change: kind 0, if no change starts it
+    if firstUsed && standard > 0 {
+        w[3] = standard
+    }
+    // after the last: the rule between two line ends at the end
+    if size == 8 {
+        let from = letters + counts[5] + counts[2] * 12 + counts[1] + counts[0]
+        if from < len(data) && data[from] == '\n' {
+            let mut end = from + 1
+            for end < len(data) && data[end] != '\n' {
+                end++
+            }
+            let text, bad = string(data[from + 1:end])
+            let rule = ruleWords(text)
+            if bad != error.No || len(text) > 0 && len(rule) == 0 {
+                return []i64{}, clone(badZone)
+            }
+            w[4] = len(rule)
+            for r in rule {
+                append(mut w, r)
+            }
+        }
+    }
+    return w, error.No
+}
+
+// ruleWords reads a rule: CET-1CEST,M3.5.0,M10.5.0/3 (empty if it is not)
+func ruleWords(s string) []i64 {
+    let mut at = 0
+    let std = ruleName(s, mut at)
+    let off, ok = ruleOffset(s, mut at)
+    if std == 0 || !ok {
+        return []i64{}
+    }
+    let mut w = []i64{-off, std, 0}
+    if at == len(s) {
+        return w
+    }
+    let dst = ruleName(s, mut at)
+    if dst == 0 {
+        return []i64{}
+    }
+    let mut dstOff = 3600 - off
+    if at < len(s) && s[at] != ',' {
+        let o, good = ruleOffset(s, mut at)
+        if !good {
+            return []i64{}
+        }
+        dstOff = -o
+    }
+    append(mut w, dstOff)
+    append(mut w, dst)
+    append(mut w, 1)
+    for _ in 0..2 {
+        if at >= len(s) || s[at] != ',' {
+            return []i64{}
+        }
+        at++
+        if !ruleDay(s, mut at, mut w) {
+            return []i64{}
+        }
+    }
+    if at != len(s) {
+        return []i64{}
+    }
+    return w
+}
+
+func ruleName(s string, at mut i64) i64 {
+    let start = at
+    if at < len(s) && s[at] == '<' {
+        for at < len(s) && s[at] != '>' {
+            at++
+        }
+        if at == len(s) {
+            return 0
+        }
+        at++
+        return packName(s[start + 1:at - 1])
+    }
+    for at < len(s) && (s[at] >= 'A' && s[at] <= 'Z' || s[at] >= 'a' && s[at] <= 'z') {
+        at++
+    }
+    if at - start < 3 {
+        return 0
+    }
+    return packName(s[start:at])
+}
+
+func ruleNumber(s string, at mut i64, low i64, high i64) (i64, bool) {
+    let mut v = 0
+    let start = at
+    for at < len(s) && s[at] >= '0' && s[at] <= '9' && v <= high {
+        v = v * 10 + i64(s[at] - '0')
+        at++
+    }
+    return v, at > start && v >= low && v <= high
+}
+
+// ruleOffset reads [+-]h[:m[:s]], in seconds
+func ruleOffset(s string, at mut i64) (i64, bool) {
+    let mut sign = 1
+    if at < len(s) && (s[at] == '+' || s[at] == '-') {
+        if s[at] == '-' {
+            sign = -1
+        }
+        at++
+    }
+    let h, ok = ruleNumber(s, mut at, 0, 24 * 7)
+    if !ok {
+        return 0, false
+    }
+    let mut v = h * 3600
+    for unit in []i64{60, 1} {
+        if at == len(s) || s[at] != ':' {
+            break
+        }
+        at++
+        let n, good = ruleNumber(s, mut at, 0, 59)
+        if !good {
+            return 0, false
+        }
+        v += n * unit
+    }
+    return sign * v, true
+}
+
+// ruleDay reads Mm.w.d, Jn or n, and /time if there: four words
+func ruleDay(s string, at mut i64, w mut []i64) bool {
+    let mut form = i64('D')
+    let mut day = 0
+    let mut week = 0
+    let mut ok = false
+    if at < len(s) && s[at] == 'M' {
+        at++
+        form, ok = ruleNumber(s, mut at, 1, 12)
+        for k in 0..2 {
+            if !ok || at == len(s) || s[at] != '.' {
+                return false
+            }
+            at++
+            if k == 0 {
+                week, ok = ruleNumber(s, mut at, 1, 5)
+            } else {
+                day, ok = ruleNumber(s, mut at, 0, 6)
+            }
+        }
+    } else if at < len(s) && s[at] == 'J' {
+        at++
+        form = i64('J')
+        day, ok = ruleNumber(s, mut at, 1, 365)
+    } else {
+        day, ok = ruleNumber(s, mut at, 0, 365)
+    }
+    let mut time = 7200
+    if ok && at < len(s) && s[at] == '/' {
+        at++
+        time, ok = ruleOffset(s, mut at)
+    }
+    append(mut w, form)
+    append(mut w, day)
+    append(mut w, week)
+    append(mut w, time)
+    return ok
+}

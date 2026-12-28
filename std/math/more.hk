@@ -1,0 +1,345 @@
+module math
+
+import "math/bits"
+
+// Dim is x - y, or 0 if y is the larger.
+func Dim(x f64, y f64) f64 {
+    let v = x - y
+    if v <= 0.0 {
+        return 0.0
+    }
+    return v
+}
+
+// Exp2 is 2 to the x.
+func Exp2(x f64) f64 {
+    if IsNaN(x) {
+        return x
+    }
+    if x > 1.0239999999999999e+03 {
+        return Inf(1)
+    }
+    if x < -1.0740e+03 {
+        return 0.0
+    }
+    // x = r*lg(e) + k with |r| <= ln(2)/2, r = hi - lo for more precision
+    let mut k = 0
+    if x > 0.0 {
+        k = i64(x + 0.5)
+    } else if x < 0.0 {
+        k = i64(x - 0.5)
+    }
+    let t = x - f64(k)
+    return expmulti(t * ln2Hi, -t * ln2Lo, k)
+}
+
+// Pow10 is 10 to the n: 0 below -323, +Inf above 308.
+func Pow10(n i64) f64 {
+    if n < -323 {
+        return 0.0
+    }
+    if n > 308 {
+        return Inf(1)
+    }
+    if n < 0 {
+        return pow10neg[-n / 32] / pow10low[-n % 32]
+    }
+    return pow10high[n / 32] * pow10low[n % 32]
+}
+
+// 1e0 to 1e31, and the multiples of 32: every power of ten is one product or
+// quotient of two of them, rightly rounded
+let pow10low = [32]f64{1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22, 1e23, 1e24, 1e25, 1e26, 1e27, 1e28, 1e29, 1e30, 1e31}
+let pow10high = [10]f64{1.0, 1e32, 1e64, 1e96, 1e128, 1e160, 1e192, 1e224, 1e256, 1e288}
+let pow10neg = [11]f64{1.0, 1e-32, 1e-64, 1e-96, 1e-128, 1e-160, 1e-192, 1e-224, 1e-256, 1e-288, 1e-320}
+
+// Sincos is Sin(x) and Cos(x).
+func Sincos(x f64) (f64, f64) {
+    return Sin(x), Cos(x)
+}
+
+// RoundToEven is the integer nearest to x, the even one of two as near.
+func RoundToEven(x f64) f64 {
+    let t = Trunc(x)
+    let d = Abs(x - t)
+    if d > 0.5 || d == 0.5 && Mod(t, 2.0) != 0.0 {
+        return t + Copysign(1.0, x)
+    }
+    return Copysign(t, x)
+}
+
+// Remainder is x - y*n with n the integer nearest to x/y (the even one of
+// two as near), as IEEE 754 has it; Mod rounds n toward 0.
+func Remainder(x0 f64, y0 f64) f64 {
+    if IsNaN(x0) || IsNaN(y0) || IsInf(x0, 0) || y0 == 0.0 {
+        return NaN()
+    }
+    if IsInf(y0, 0) {
+        return x0
+    }
+    let mut x = x0 // (-0 stays so)
+    if x0 < 0.0 {
+        x = -x0
+    }
+    let y = Abs(y0)
+    if x == y {
+        return Copysign(0.0, x0)
+    }
+    if y <= MaxFloat64 / 2.0 {
+        x = Mod(x, y + y) // now x < 2y
+    }
+    if y < 4.45014771701440276618e-308 {
+        if x + x > y {
+            x -= y
+            if x + x >= y {
+                x -= y
+            }
+        }
+    } else if x > 0.5 * y {
+        x -= y
+        if x >= 0.5 * y {
+            x -= y
+        }
+    }
+    if x0 < 0.0 {
+        return -x
+    }
+    return x
+}
+
+// Logb is the binary exponent of x: the k of 2^k <= |x| < 2^(k+1).
+func Logb(x f64) f64 {
+    if x == 0.0 {
+        return Inf(-1)
+    }
+    if IsInf(x, 0) {
+        return Inf(1)
+    }
+    if IsNaN(x) {
+        return x
+    }
+    return f64(Ilogb(x))
+}
+
+// Ilogb is Logb as an integer: MinInt32 for 0, MaxInt32 for an infinity or
+// NaN.
+func Ilogb(x f64) i64 {
+    if x == 0.0 {
+        return -2147483648
+    }
+    if IsNaN(x) || IsInf(x, 0) {
+        return 2147483647
+    }
+    let m, exp = normalize(x)
+    return i64(Float64bits(m) >> 52 & fmask) - fbias + exp
+}
+
+// Nextafter is the f64 next to x on the way to y.
+func Nextafter(x f64, y f64) f64 {
+    if IsNaN(x) || IsNaN(y) {
+        return NaN()
+    }
+    if x == y {
+        return x
+    }
+    if x == 0.0 {
+        return Copysign(Float64frombits(1), y)
+    }
+    if (y > x) == (x > 0.0) {
+        return Float64frombits(Float64bits(x) + 1)
+    }
+    return Float64frombits(Float64bits(x) - 1)
+}
+
+// Nextafter32 is the f32 next to x on the way to y.
+func Nextafter32(x f32, y f32) f32 {
+    if x != x || y != y {
+        return f32(NaN())
+    }
+    if x == y {
+        return x
+    }
+    if x == 0.0 {
+        return f32(Copysign(f64(Float32frombits(1)), f64(y)))
+    }
+    if (y > x) == (x > 0.0) {
+        return Float32frombits(Float32bits(x) + 1)
+    }
+    return Float32frombits(Float32bits(x) - 1)
+}
+
+// the coefficients of Erfinv's three ranges (x <= 0.85, then two of the
+// tail), numerators and denominators
+let erfInvA = [8]f64{1.1975323115670912564578e0, 4.7072688112383978012285e1, 6.9706266534389598238465e2, 4.8548868893843886794648e3, 1.6235862515167575384252e4, 2.3782041382114385731252e4, 1.1819493347062294404278e4, 8.8709406962545514830200e2}
+let erfInvB = [8]f64{1.0000000000000000000e0, 4.2313330701600911252e1, 6.8718700749205790830e2, 5.3941960214247511077e3, 2.1213794301586595867e4, 3.9307895800092710610e4, 2.8729085735721942674e4, 5.2264952788528545610e3}
+let erfInvC = [8]f64{1.42343711074968357734e0, 4.63033784615654529590e0, 5.76949722146069140550e0, 3.64784832476320460504e0, 1.27045825245236838258e0, 2.41780725177450611770e-1, 2.27238449892691845833e-2, 7.74545014278341407640e-4}
+let erfInvD = [8]f64{1.4142135623730950488016887e0, 2.9036514445419946173133295e0, 2.3707661626024532365971225e0, 9.7547832001787427186894837e-1, 2.0945065210512749128288442e-1, 2.1494160384252876777097297e-2, 7.7441459065157709165577218e-4, 1.4859850019840355905497876e-9}
+let erfInvE = [8]f64{6.65790464350110377720e0, 5.46378491116411436990e0, 1.78482653991729133580e0, 2.96560571828504891230e-1, 2.65321895265761230930e-2, 1.24266094738807843860e-3, 2.71155556874348757815e-5, 2.01033439929228813265e-7}
+let erfInvF = [8]f64{1.414213562373095048801689e0, 8.482908416595164588112026e-1, 1.936480946950659106176712e-1, 2.103693768272068968719679e-2, 1.112800997078859844711555e-3, 2.611088405080593625138020e-5, 2.010321207683943062279931e-7, 2.891024605872965461538222e-15}
+
+func poly7(c [8]f64, r f64) f64 {
+    let mut v = c[7]
+    for let mut i = 6; i >= 0; i-- {
+        v = v * r + c[i]
+    }
+    return v
+}
+
+// Erfinv is the inverse of Erf: infinite at -1 and 1, NaN beyond them.
+func Erfinv(x0 f64) f64 {
+    if IsNaN(x0) || x0 <= -1.0 || x0 >= 1.0 {
+        if x0 == -1.0 || x0 == 1.0 {
+            return Inf(i64(x0))
+        }
+        return NaN()
+    }
+    let mut x = x0 // (-0 stays so)
+    if x0 < 0.0 {
+        x = -x0
+    }
+    let mut ans = 0.0
+    if x <= 0.85 {
+        let r = 0.180625 - 0.25 * x * x
+        ans = (x * poly7(erfInvA, r)) / poly7(erfInvB, r)
+    } else {
+        let r = Sqrt(Ln2 - Log(1.0 - x))
+        if r <= 5.0 {
+            ans = poly7(erfInvC, r - 1.6) / poly7(erfInvD, r - 1.6)
+        } else {
+            ans = poly7(erfInvE, r - 5.0) / poly7(erfInvF, r - 5.0)
+        }
+    }
+    if x0 < 0.0 {
+        return -ans
+    }
+    return ans
+}
+
+// Erfcinv is the inverse of Erfc: Erfinv(1 - x).
+func Erfcinv(x f64) f64 {
+    return Erfinv(1.0 - x)
+}
+
+// ---------- FMA: 128 bits as two u64 ----------
+
+func bit(yes bool) u64 {
+    if yes {
+        return 1
+    }
+    return 0
+}
+
+func shl128(hi u64, lo u64, n i64) (u64, u64) {
+    if n == 0 {
+        return hi, lo
+    }
+    if n >= 64 {
+        return lo << u64(n - 64), 0
+    }
+    return hi << u64(n) | lo >> u64(64 - n), lo << u64(n)
+}
+
+// shrSticky shifts right, a 1 lost on the way kept in the last bit
+func shrSticky(hi u64, lo u64, n i64) (u64, u64) {
+    if n == 0 {
+        return hi, lo
+    }
+    if n >= 128 {
+        return 0, bit(hi | lo != 0)
+    }
+    if n >= 64 {
+        let k = u64(n - 64)
+        return 0, hi >> k | bit(hi & (u64(1) << k - 1) | lo != 0)
+    }
+    let k = u64(n)
+    return hi >> k, lo >> k | hi << (64 - k) | bit(lo & (u64(1) << k - 1) != 0)
+}
+
+// parts is the sign, exponent and 53-bit mantissa of a finite x != 0
+func parts(x f64) (u64, i64, u64) {
+    let b = Float64bits(x)
+    let exp = i64(b >> 52 & fmask)
+    let m = b & (u64(1) << 52 - 1)
+    if exp == 0 {
+        let shift = bits.LeadingZeros64(m) - 11
+        return b >> 63, 1 - shift, m << u64(shift)
+    }
+    return b >> 63, exp, m | u64(1) << 52
+}
+
+// FMA is x*y + z rounded once.
+func FMA(x f64, y f64, z f64) f64 {
+    if x == 0.0 || y == 0.0 || IsNaN(x) || IsInf(x, 0) || IsNaN(y) || IsInf(y, 0) {
+        return x * y + z
+    }
+    if z == 0.0 {
+        return x * y
+    }
+    if IsNaN(z) || IsInf(z, 0) {
+        return z
+    }
+    let xs, xe, xm = parts(x)
+    let ys, ye, ym = parts(y)
+    let mut zs, ze, zm = parts(z)
+    // the product, its top bit at 62
+    let mut ps = xs ^ ys
+    let mut pe = xe + ye - fbias + 1
+    let mut p1, p2 = bits.Mul64(xm << 10, ym << 11)
+    let mut z1 = zm << 10
+    let mut z2 = u64(0)
+    if p1 >> 62 & 1 == 0 {
+        p1, p2 = shl128(p1, p2, 1)
+        pe--
+    }
+    if pe < ze || pe == ze && p1 < z1 { // the larger one first
+        ps, zs = zs, ps
+        pe, ze = ze, pe
+        p1, z1 = z1, p1
+        p2, z2 = z2, p2
+    }
+    if ps != zs && pe == ze && p1 == z1 && p2 == z2 {
+        return 0.0
+    }
+    z1, z2 = shrSticky(z1, z2, pe - ze)
+    let mut m = u64(0)
+    if ps == zs {
+        let lo, c = bits.Add64(p2, z2, 0)
+        let hi, _ = bits.Add64(p1, z1, c)
+        if hi >> 63 == 0 {
+            pe--
+        }
+        let _, r = shrSticky(hi, lo, 64 + i64(hi >> 63))
+        m = r
+    } else {
+        let lo, c = bits.Sub64(p2, z2, 0)
+        let hi, _ = bits.Sub64(p1, z1, c)
+        let mut nz = bits.LeadingZeros64(hi)
+        if nz == 64 {
+            nz += bits.LeadingZeros64(lo)
+        }
+        pe -= nz
+        let mut a, b = shrSticky(hi, lo, 1)
+        if nz > 0 {
+            a, b = shl128(hi, lo, nz - 1)
+        }
+        m = a | bit(b != 0)
+    }
+    if pe > 1022 + fbias || pe == 1022 + fbias && (m + 512) >> 63 == 1 {
+        return Copysign(Inf(1), Float64frombits(ps << 63))
+    }
+    if pe < 0 {
+        let _, r = shrSticky(0, m, -pe)
+        m = r
+        pe = 0
+    }
+    // to the nearest, the even one of two as near
+    let half = m & 1023 == 512
+    m = (m + 512) >> 10
+    if half {
+        m = m >> 1 << 1
+    }
+    if m == 0 {
+        pe = 0
+    }
+    return Float64frombits(ps << 63 + u64(pe) << 52 + m)
+}

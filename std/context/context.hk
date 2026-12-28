@@ -1,5 +1,5 @@
 // Package context carries cancellation across goroutines, like Go's
-// context (without values): a Context is done when its cancel function
+// context: a Context is done when its cancel function
 // is called, when its deadline passes, or when its parent is done; then
 // its Done channel is closed and Err says why. A Context is a handle:
 // copying it (or passing it to a goroutine) shares the same state.
@@ -28,6 +28,7 @@ struct kid {
 // node is the state of a cancelable context.
 struct node {
     err    error
+    cause  error
     kids   []kid
     nextId i64
     timer  time.Timer // WithDeadline's, stopped when the context is done
@@ -43,6 +44,17 @@ struct Context {
     id          i64 // this context among its parent's children
     deadline    time.Time
     hasDeadline bool
+    values      chan value // WithValue's last one, if hasValues
+    hasValues   bool
+}
+
+// value is one of a context's values, in a one-slot channel; up is the one
+// given before it.
+struct value {
+    key   string
+    text  string
+    up    chan value
+    hasUp bool
 }
 
 // Background returns the context that is never done: the root of others.
@@ -81,8 +93,80 @@ func WithCancel(parent Context) (Context, func()) {
     let ctx = child(parent)
     let c = ctx
     return ctx, func() {
-        cancel(c, Canceled, true)
+        cancel(c, Canceled, Canceled, true)
     }
+}
+
+// WithCancelCause is WithCancel whose cancel function takes the reason,
+// which Cause gives (Err stays Canceled).
+func WithCancelCause(parent Context) (Context, func(error)) {
+    let ctx = child(parent)
+    let c = ctx
+    return ctx, func(cause error) {
+        if cause == error.No {
+            cancel(c, Canceled, Canceled, true)
+        } else {
+            cancel(c, Canceled, cause, true)
+        }
+    }
+}
+
+// Cause is why ctx is done: the reason given to WithCancelCause's function
+// (of ctx, or of the parent that ended it), else the same as Err.
+func Cause(ctx Context) error {
+    if !ctx.live {
+        return error.No
+    }
+    let s, ok = recv(ctx.st)
+    if !ok {
+        return error.No
+    }
+    let cause = clone(s.cause)
+    send(ctx.st, s)
+    return cause
+}
+
+// WithoutCancel is a context with parent's values that is never done, for
+// work that must finish although parent is over.
+func WithoutCancel(parent Context) Context {
+    return Context{ values: parent.values, hasValues: parent.hasValues }
+}
+
+// WithValue is a child of parent that also carries text under key, for what
+// goes along with a request through many functions: its number, who asked.
+// What a function needs to do its work is better a parameter.
+func WithValue(parent Context, key string, text string) Context {
+    let mut ctx = parent
+    let v = make(chan value, 1)
+    send(v, value{ key: key, text: text, up: parent.values, hasUp: parent.hasValues })
+    ctx.values = v
+    ctx.hasValues = true
+    return ctx
+}
+
+// Value is the text ctx carries under key, and whether there is one.
+func (ctx Context) Value(key string) (string, bool) {
+    let mut at = ctx.values
+    let mut more = ctx.hasValues
+    for more {
+        let v, ok = recv(at)
+        if !ok {
+            break
+        }
+        let up = v.up
+        more = v.hasUp
+        let mut found = ""
+        let here = v.key == key
+        if here {
+            found = v.text
+        }
+        send(at, v)
+        if here {
+            return found, true
+        }
+        at = up
+    }
+    return "", false
 }
 
 // WithTimeout returns a child of parent that is done after d (or sooner,
@@ -101,11 +185,11 @@ func WithDeadline(parent Context, t time.Time) (Context, func()) {
     }
     let c = ctx
     let timer = time.AfterFunc(time.Until(ctx.deadline), func() {
-        cancel(c, DeadlineExceeded, true)
+        cancel(c, DeadlineExceeded, DeadlineExceeded, true)
     })
     keepTimer(ctx.st, timer)
     return ctx, func() {
-        cancel(c, Canceled, true)
+        cancel(c, Canceled, Canceled, true)
     }
 }
 
@@ -131,7 +215,7 @@ func keepTimer(st chan node, t time.Timer) {
 func child(parent Context) Context {
     let st = make(chan node, 1)
     send(st, node{})
-    let mut ctx = Context{ live: true, done: make(chan bool, 0), st: st, deadline: parent.deadline, hasDeadline: parent.hasDeadline }
+    let mut ctx = Context{ live: true, done: make(chan bool, 0), st: st, deadline: parent.deadline, hasDeadline: parent.hasDeadline, values: parent.values, hasValues: parent.hasValues }
     if !parent.live {
         return ctx
     }
@@ -141,8 +225,9 @@ func child(parent Context) Context {
     }
     if ps.err != error.No {
         let err = clone(ps.err)
+        let cause = clone(ps.cause)
         send(parent.st, ps)
-        cancel(ctx, err, false)
+        cancel(ctx, err, cause, false)
         return ctx
     }
     ctx.hasParent = true
@@ -154,10 +239,10 @@ func child(parent Context) Context {
     return ctx
 }
 
-// cancel makes ctx done with err, then its children; detach removes it
+// cancel makes ctx done with err because of cause, then its children; detach removes it
 // from its parent (not needed when the parent is canceling it).
-func cancel(ctx Context, err error, detach bool) {
-    cancelState(ctx.done, ctx.st, err)
+func cancel(ctx Context, err error, cause error, detach bool) {
+    cancelState(ctx.done, ctx.st, err, cause)
     if detach && ctx.hasParent {
         let mut ps, ok = recv(ctx.parent)
         if !ok {
@@ -175,7 +260,7 @@ func cancel(ctx Context, err error, detach bool) {
 }
 
 // cancelState closes done and cancels the children, the first time.
-func cancelState(done chan bool, st chan node, err error) {
+func cancelState(done chan bool, st chan node, err error, cause error) {
     let mut s, ok = recv(st)
     if !ok {
         return
@@ -185,12 +270,13 @@ func cancelState(done chan bool, st chan node, err error) {
         return
     }
     s.err = clone(err)
+    s.cause = clone(cause)
     close(done)
     let kids = take(mut s.kids)
     let t = s.timer
     send(st, s)
     let _ = t.Stop()
     for k in kids {
-        cancelState(k.done, k.st, err)
+        cancelState(k.done, k.st, err, cause)
     }
 }

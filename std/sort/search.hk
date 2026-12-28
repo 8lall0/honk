@@ -1,0 +1,25 @@
+module sort
+
+// Search is the smallest i in 0..n for which f is true, or n if there is
+// none; f must be false up to some place and true from there on. For a
+// slice there is slices.BinarySearch.
+func Search(n i64, f func(i64) bool) i64 {
+    let mut lo = 0
+    let mut hi = n
+    for lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if f(mid) {
+            hi = mid
+        } else {
+            lo = mid + 1
+        }
+    }
+    return lo
+}
+
+// Find is the smallest i in 0..n for which cmp(i) <= 0, and whether it is 0
+// there; cmp must be positive, then 0, then negative.
+func Find(n i64, cmp func(i64) i64) (i64, bool) {
+    let i = Search(n, func(k i64) bool { return cmp(k) <= 0 })
+    return i, i < n && cmp(i) == 0
+}

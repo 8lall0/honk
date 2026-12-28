@@ -1,0 +1,75 @@
+// Package zones finds time zones by the name of a place: Go's
+// time.LoadLocation, in a package of its own because it brings the world's
+// zones along (70 KB) for the systems that have none (Windows, the
+// browser). Where the system has them, its own are used: they are newer.
+module zones
+
+import "compress/flate"
+import "encoding/base64"
+import "os"
+import "strconv"
+import "strings"
+import "time"
+
+// Load is the zone called name ("Europe/Rome"), to show a Time in (In) or
+// to make one from (time.Date, time.ParseInLocation). "UTC" and "Local"
+// are time.UTC and time.Local.
+func Load(name string) (time.Location, error) {
+    if name == "UTC" {
+        return time.UTC, error.No
+    }
+    if name == "Local" {
+        return time.Local, error.No
+    }
+    // never a path that leaves the directory
+    for part in strings.Split(name, "/") {
+        if part == "" || part[0] == '.' || strings.ContainsAny(part, "\\:\u{0}") {
+            return time.UTC, error("zones: no zone is called " + strconv.Quote(name))
+        }
+    }
+    if os.GOOS() != "windows" {
+        for dir in []string{"/usr/share/zoneinfo/", "/usr/share/lib/zoneinfo/", "/etc/zoneinfo/"} {
+            let data, err = os.ReadFile(dir + name)
+            if err == error.No {
+                let loc, bad = time.LoadLocationFromTZData(name, data)
+                if bad == error.No {
+                    return loc, error.No
+                }
+            }
+        }
+    }
+    return Builtin(name)
+}
+
+// Builtin is Load without looking at the system: the same zones on every
+// computer.
+func Builtin(name string) (time.Location, error) {
+    let data, ?err = unpack()
+    let mut start = 0
+    let mut end = 0
+    for i in 0..len(data) {
+        if data[i] != '\n' {
+            continue
+        }
+        if i == start { // the empty line: the files follow
+            end = i + 1
+            break
+        }
+        start = i + 1
+    }
+    let index, _ = string(data[:end])
+    for line in strings.SplitSeq(index, "\n") {
+        if len(line) > len(name) && strings.HasPrefix(line, name) && line[len(name)] == ' ' {
+            let f = strings.Fields(line)
+            let at, ?e1 = strconv.Atoi(f[1])
+            let size, ?e2 = strconv.Atoi(f[2])
+            return time.LoadLocationFromTZData(name, data[end + at:end + at + size])
+        }
+    }
+    return time.UTC, error("zones: no zone is called " + strconv.Quote(name))
+}
+
+func unpack() ([]u8, error) {
+    let raw, ?err = base64.StdEncoding.DecodeString(packed)
+    return flate.Decompress(raw)
+}

@@ -331,8 +331,11 @@ Tests: `examples/asn1_port`, `examples/bare_virt`, `examples/context`
 | `std/time.mono_ns` | `func mono_ns() i64` | S |  |
 | `std/time.sleep_ns` | `func sleep_ns(d i64)` | C |  |
 | `std/time.wall_ns` | `func wall_ns() i64` | S |  |
+| `std/time.zone_dst` | `func zone_dst(sec i64) bool` | S |  |
 | `std/time.zone_name` | `func zone_name(sec i64) string` | A |  |
 | `std/time.zone_offset` | `func zone_offset(sec i64) i64` | S |  |
+| `std/time.zone_put` | `func zone_put(id i64, words []i64) bool` | RA | copies the words, their count first, into a new block, and puts it in slot id of a table of 1024 by one compare-and-swap from empty, so a slot is filled once and never changed or freed; an id outside the table is refused |
+| `std/time.zone_word` | `func zone_word(id i64, k i64) i64` | S | reads word k of slot id, an acquire load; 0 for an id outside the table, an empty slot, or a k outside the block's count |
 
 ## std/unicode
 

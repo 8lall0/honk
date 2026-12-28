@@ -54,10 +54,11 @@ struct Time {
 }
 
 // Location is a time zone as a Time shows it: Local (the system's), UTC,
-// or a fixed offset from UTC with a name (FixedZone).
+// a fixed offset from UTC with a name (FixedZone), or a place's, with its
+// summer time and its past (zones.Load).
 struct Location {
-    kind i64 // 0 Local, 1 UTC, 2 fixed
-    off  i64 // seconds east of UTC (fixed)
+    kind i64 // 0 Local, 1 UTC, 2 fixed, 3 loaded
+    off  i64 // seconds east of UTC (fixed); its number (loaded)
     abbr i64 // the name, packed (up to 8 ASCII bytes)
 }
 
@@ -103,6 +104,9 @@ func (l Location) String() string {
         1 {
             return "UTC"
         }
+        3 {
+            return loadedName(l.off)
+        }
     }
     return unpackName(l.abbr)
 }
@@ -111,6 +115,7 @@ func wall_ns() i64
 func mono_ns() i64
 func sleep_ns(d i64)
 func zone_offset(sec i64) i64  // the local zone's offset from UTC at Unix time sec, in seconds
+func zone_dst(sec i64) bool    // whether summer time is on in it
 func zone_name(sec i64) string // its abbreviation ("CET"), or "" if unknown
 
 // Nanoseconds is d as an i64 count of nanoseconds.
@@ -780,15 +785,7 @@ func (t Time) Location() Location {
 
 // Zone is the name and offset (seconds east of UTC) of t's zone at t.
 func (t Time) Zone() (string, i64) {
-    match t.loc.kind {
-        1 {
-            return "UTC", 0
-        }
-        2 {
-            return unpackName(t.loc.abbr), t.loc.off
-        }
-    }
-    return zone_name(t.sec), zone_offset(t.sec)
+    return zoneAt(t.loc, t.sec)
 }
 
 // abs is t's seconds in its zone (Unix seconds plus the offset).
@@ -924,11 +921,11 @@ func Date(year i64, month Month, day i64, hour i64, min i64, sec i64, nsec i64, 
         2 {
             unix = local - loc.off
         }
-        0 {
+        0, 3 {
             // the offset in effect then: guess, then check with the guess
-            let off1 = zone_offset(local)
+            let _, off1 = zoneAt(loc, local)
             unix = local - off1
-            let off2 = zone_offset(unix)
+            let _, off2 = zoneAt(loc, unix)
             if off2 != off1 {
                 unix = local - off2
             }
