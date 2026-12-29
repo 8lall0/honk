@@ -56,6 +56,9 @@ from_seed() {
 bare() {
     if ! command -v qemu-system-aarch64 >/dev/null; then echo "skipped: no qemu"; return 0; fi
     python3 scripts/bare.py ./honk | grep -v '^  new'
+    [ "${PIPESTATUS[0]}" = 0 ] || return 1
+    command -v qemu-system-riscv32 >/dev/null || return 0
+    scripts/soft.sh 2 >/dev/null && HONK_ARCH=riscv32 python3 scripts/bare.py ./honk | grep -v '^  new'
     return "${PIPESTATUS[0]}"
 }
 

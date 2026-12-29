@@ -26,7 +26,7 @@ Programs run in the page skip the Lean verifier (honk build asks it); no input, 
 
 ## Freestanding (-os none)
 
-maps' hash keys are fixed numbers, not random, on a board without `random`; arm64 and armv6m (Cortex-M0) only; no OS threads (thread.Spawn, time.AfterFunc refused); goroutines: fixed 256 KB stacks (armv6m: 8 KB), main's stack unchecked on arm64, preemption only with a board timer interrupt, a real deadlock hangs (waits for an interrupt) when the board has an irq handler, std/interrupt events are u64 only and Raise drops them when the buffer is full; errors from platformSetup have no position; panics have no stack traces; on arm64 no .data copy from flash (images run from RAM); _start stays the compiler's (a board may add a boot.S); exception handlers only for the current EL (lower ELs' slots panic), not nested; export funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first through a method table and only later directly may be judged before the direct reference is seen (then it panics instead of an error); os.Executable/Getpid/Hostname refused rather than given a value; the QEMU board has no randomness (no virtio-rng driver).
+maps' hash keys are fixed numbers, not random, on a board without `random`; arm64, armv6m (Cortex-M0) and riscv32 only; no OS threads (thread.Spawn, time.AfterFunc refused); goroutines: fixed 256 KB stacks (armv6m: 8 KB), main's stack unchecked on arm64, preemption only with a board timer interrupt, a real deadlock hangs (waits for an interrupt) when the board has an irq handler, std/interrupt events are u64 only and Raise drops them when the buffer is full; errors from platformSetup have no position; panics have no stack traces; on arm64 no .data copy from flash (images run from RAM); _start stays the compiler's (a board may add a boot.S); exception handlers only for the current EL (lower ELs' slots panic), not nested; export funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first through a method table and only later directly may be judged before the direct reference is seen (then it panics instead of an error); os.Executable/Getpid/Hostname refused rather than given a value; the QEMU board has no randomness (no virtio-rng driver).
 
 ## RISC-V (-arch riscv64)
 
@@ -35,6 +35,10 @@ Linux only, tested under QEMU, never on a real board; no `asm` and none in the l
 ## 32-bit x86 (-arch 386)
 
 Linux only; a program has at most 4 GB of memory, one allocation 2 GB, a goroutine 256 KB of stack (deeper recursion stops it with "stack overflow"); C functions declared in a program's own trusted modules must use the C types' 32-bit sizes there (`size_t`, `long` and addresses are `u32`/`i32`: put them in an `_386.hk` file); no `asm` and none in the library (slower cryptography); an atomic 64-bit value crossing a cache line is slow; `-sanitize` was not tried.
+
+## RISC-V microcontrollers (-os none, riscv32)
+
+Experimental: run on QEMU's virt board only, no chip's board comes with honk yet (ESP32-C3 and the like: a board of your own, as examples/bare_riscv/board); floating point in software; one core; no `asm` (code in the board's boot.S); the limits of freestanding programs apply.
 
 ## Raspberry Pi Pico (armv6m, std/board/pico)
 

@@ -442,8 +442,8 @@ func (g mut Gen) runtime() string {
             append(mut sb, irDefine(osRuntimeTemplate(), "@honk_cstr(")) // C strings for C functions (FFI)
         }
         let chans = freestandingChanIR(g.vectorKinds.has("irq") || g.vectorKinds.has("fiq"))
-        if g.arch == "armv6m" {
-            append(mut sb, cortexMaskIR(chans))
+        if g.onChip() {
+            append(mut sb, chipIR(chans, g.arch))
             if !g.helpers.has("symbol.__heap_end") {
                 append(mut sb, "@__heap_end = external global i8\n")
             }
@@ -1693,7 +1693,7 @@ func (g Gen) timeRuntime() string {
             wall = "  %t = call i64 " + f + "()\n  ret i64 %t"
         }
         let mut mem = freestandingMemIR()
-        if g.arch == "armv6m" {
+        if g.onChip() {
             // C's (std/internal/arm/rt.c): their sizes are 32 bits
             mem = "\ndeclare i32 @memcmp(ptr, ptr, i64)\ndeclare ptr @memchr(ptr, i32, i64)\ndeclare i64 @strlen(ptr)\n"
         }
@@ -1870,6 +1870,31 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
   store ptr %g, ptr %ebx
   %ret = getelementptr i8, ptr %sp, i64 16
   store ptr @honk_ctx_entry, ptr %ret
+  ret ptr %sp
+}
+`
+    } else if g.arch == "riscv32" {
+        lines = []string{
+            ".text", ".p2align 2", ".globl honk_ctx_switch", "honk_ctx_switch:", "  addi sp, sp, -64",
+            "  sw ra, 0(sp)", "  sw s0, 4(sp)", "  sw s1, 8(sp)", "  sw s2, 12(sp)", "  sw s3, 16(sp)", "  sw s4, 20(sp)", "  sw s5, 24(sp)", "  sw s6, 28(sp)", "  sw s7, 32(sp)", "  sw s8, 36(sp)", "  sw s9, 40(sp)", "  sw s10, 44(sp)", "  sw s11, 48(sp)",
+            "  sw sp, 0(a0)", "  mv sp, a1",
+            "  lw ra, 0(sp)", "  lw s0, 4(sp)", "  lw s1, 8(sp)", "  lw s2, 12(sp)", "  lw s3, 16(sp)", "  lw s4, 20(sp)", "  lw s5, 24(sp)", "  lw s6, 28(sp)", "  lw s7, 32(sp)", "  lw s8, 36(sp)", "  lw s9, 40(sp)", "  lw s10, 44(sp)", "  lw s11, 48(sp)",
+            "  addi sp, sp, 64", "  ret",
+            ".p2align 2", ".globl honk_ctx_entry", "honk_ctx_entry:", "  mv a0, s1", "  jalr s2", "  ebreak",
+        }
+        // 64 bytes: ra = ctx_entry, s0, s1 = g, s2 = g_start, the rest 0
+        init = `
+define private ptr @honk_ctx_init(ptr %top, ptr %g) {
+  %t = ptrtoint ptr %top to i64
+  %a = and i64 %t, -16
+  %si = sub i64 %a, 64
+  %sp = inttoptr i64 %si to ptr
+  call void @llvm.memset.p0.i64(ptr %sp, i8 0, i64 64, i1 false)
+  store ptr @honk_ctx_entry, ptr %sp
+  %s1 = getelementptr i8, ptr %sp, i64 8
+  store ptr %g, ptr %s1
+  %s2 = getelementptr i8, ptr %sp, i64 12
+  store ptr @honk_g_start, ptr %s2
   ret ptr %sp
 }
 `
@@ -2474,7 +2499,7 @@ func (g Gen) freestandingSys() string {
     // under the lock (interrupts masked): a handler may allocate too
     // 32-bit addresses: a size they cannot reach would be cut to a small one
     let mut most = "9223372036854775807"
-    if g.arch == "armv6m" {
+    if g.onChip() {
         most = "2147483647"
     }
     return "define private ptr @honk_sys_calloc(i64 %n, i64 %size) {\n  %b = mul i64 %n, %size\n  %big = icmp ugt i64 %b, " + most + "\n  br i1 %big, label %none, label %fits\nnone:\n  ret ptr null\nfits:\n  call void @honk_lock()\n  %a = call i64 " + al + "(i64 %b)\n  call void @honk_unlock()\n  %p = inttoptr i64 %a to ptr\n  %null = icmp eq i64 %a, 0\n  br i1 %null, label %done, label %zero\nzero:\n  call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %b, i1 false)\n  br label %done\ndone:\n  ret ptr %p\n}\n\n" +
@@ -2484,22 +2509,35 @@ func (g Gen) freestandingSys() string {
         "define private void @honk_sys_exit_now(i32 %code) noreturn {\n  call void @honk_sys_exit(i32 %code)\n  unreachable\n}\n"
 }
 
-// cortexMaskIR is text (freestandingChanIR) with the interrupt mask of a
-// Cortex-M, PRIMASK, for arm64's DAIF.
-func cortexMaskIR(text string) string {
+// chipIR is text (freestandingChanIR) for a microcontroller: its interrupt
+// mask (a Cortex-M's PRIMASK, RISC-V's mstatus.MIE) for arm64's DAIF, and
+// small stacks.
+func chipIR(text string, arch string) string {
+    let mut mask = `%f4 = call i32 asm sideeffect "mrs $0, primask\0Acpsid i", "=l,~{memory}"()`
+    let mut unmask = `call void asm sideeffect "msr primask, $0", "l,~{memory}"(i32 %f4)`
+    let mut idle = `wfi\0Acpsie i\0Aisb\0Acpsid i`
+    if arch == "riscv32" {
+        mask = `%f4 = call i32 asm sideeffect "csrrci $0, mstatus, 8", "=r,~{memory}"()`
+        unmask = `%on = and i32 %f4, 8
+  call void asm sideeffect "csrs mstatus, $0", "r,~{memory}"(i32 %on)`
+        idle = `wfi\0Acsrsi mstatus, 8\0Anop\0Acsrci mstatus, 8`
+    }
     let mut s = strings.Replace(text, `%f = call i64 asm sideeffect "mrs $0, daif\0Amsr daifset, #3", "=r,~{memory}"()`,
-        `%f4 = call i32 asm sideeffect "mrs $0, primask\0Acpsid i", "=l,~{memory}"()
-  %f = zext i32 %f4 to i64`, 1)
-    s = strings.Replace(s, `call void asm sideeffect "msr daif, $0", "r,~{memory}"(i64 %f)`, `%f4 = trunc i64 %f to i32
-  call void asm sideeffect "msr primask, $0", "l,~{memory}"(i32 %f4)`, 1)
-    // stacks: 8 KB, 3 of them left for what does not check (the runtime,
-    // interrupts); main's (__stack_top) must stay above the heap
+        mask + "\n  %f = zext i32 %f4 to i64", 1)
+    s = strings.Replace(s, `call void asm sideeffect "msr daif, $0", "r,~{memory}"(i64 %f)`, "%f4 = trunc i64 %f to i32\n  " + unmask, 1)
+    // stacks: 8 KB (RISC-V: the board's __goroutine_stack), 3 of them left
+    // for what does not check (the runtime, interrupts); main's
+    // (__stack_top) must stay above the heap
+    if arch == "riscv32" {
+        s = strings.Replace(s, "@honk_stack_size = internal global i64 262144", "@__goroutine_stack = external global i8", 1)
+        s = strings.Replace(s, "%ss = load i64, ptr @honk_stack_size", "%ss = ptrtoint ptr @__goroutine_stack to i64", 1)
+    }
     s = strings.Replace(s, "@honk_stack_size = internal global i64 262144", "@honk_stack_size = internal global i64 8192", 1)
     let main = "ptr getelementptr (i8, ptr @__heap_end, i64 3072)"
     s = strings.Replace(s, "@honk_stack_lo = internal global ptr null", "@honk_stack_lo = internal global " + main, 1)
     s = strings.Replace(s, "ptr %sk, i64 16384", "ptr %sk, i64 3072", 1)
     s = strings.Replace(s, "select i1 %isk, ptr null, ptr %lo", "select i1 %isk, " + main + ", ptr %lo", 1)
-    return strings.Replace(s, `wfi\0Amsr daifclr, #3\0Aisb\0Amsr daifset, #3`, `wfi\0Acpsie i\0Aisb\0Acpsid i`, 1)
+    return strings.Replace(s, `wfi\0Amsr daifclr, #3\0Aisb\0Amsr daifset, #3`, idle, 1)
 }
 
 // freestandingOSIR is what the core reaches without an OS: the goroutine

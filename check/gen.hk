@@ -371,6 +371,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         if g.arch == "arm64" {
             append(mut out, g.vectorAsm())
             append(mut out, vectorUnhandledIR(g.arch))
+        } else if g.arch == "riscv32" {
+            append(mut out, g.vectorAsmR())
+            append(mut out, vectorUnhandledIR(g.arch))
         } else if g.arch == "armv6m" {
             append(mut out, g.vectorAsmM())
             append(mut out, vectorUnhandledIR(g.arch))
@@ -383,7 +386,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             sort.Strings(mut errs)
             return "", errs, false, Checker{}, noLeafs, false
         }
-        if g.arch == "armv6m" {
+        if g.onChip() {
             out = forSize(out)
         }
         return out, none, false, take(mut g.c), take(mut g.leafs), false
@@ -607,6 +610,15 @@ func (g mut Gen) platformSetup(p load.Program) {
 // stack at the linker's __stack_top, the FP/SIMD unit on, .bss
 // (__bss_start..__bss_end) zeroed, then honk_start.
 func startAsm(arch string) string {
+    if arch == "riscv32" {
+        // the interrupts' address told to the processor, .data copied from
+        // where it is kept (flash; nothing when it is in place)
+        return moduleAsm([]string{".section .text.boot,\"ax\",@progbits", ".globl _start", "_start:", "  csrci mstatus, 8", ".option push", ".option norelax", "  la gp, __global_pointer$", ".option pop",
+            "  la sp, __stack_top", "  la t0, honk_vectors", "  csrw mtvec, t0",
+            "  la t0, __data_load", "  la t1, __data_start", "  la t2, __data_end", "  beq t0, t1, 2f", "1:", "  bgeu t1, t2, 2f", "  lw t3, 0(t0)", "  sw t3, 0(t1)", "  addi t0, t0, 4", "  addi t1, t1, 4", "  j 1b", "2:",
+            "  la t1, __bss_start", "  la t2, __bss_end", "3:", "  bgeu t1, t2, 4f", "  sw zero, 0(t1)", "  addi t1, t1, 4", "  j 3b", "4:",
+            "  csrsi mstatus, 8", "  call honk_start", "5:", "  wfi", "  j 5b", ".text"})
+    }
     if arch == "wasm64" {
         return "" // honk.js calls honk_start
     }
@@ -1424,7 +1436,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         g.leafs.set(g.fnName(p, fd.Id), isShort(g.body))
         // unless its frame may be larger than what the check leaves
         // below the bound (16 KB, a Cortex-M 3): arrays, structs, very long bodies
-        if g.goos != "none" || (!strings.Contains(g.allocas, "alloca [") && !strings.Contains(g.allocas, "alloca {") && (len(g.body) < 2000 || (g.arch != "armv6m" && len(g.body) < 16000))) {
+        if g.goos != "none" || (!strings.Contains(g.allocas, "alloca [") && !strings.Contains(g.allocas, "alloca {") && (len(g.body) < 2000 || (!g.onChip() && len(g.body) < 16000))) {
             return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, bigAggregates(g.body))
         }
     }
@@ -1533,21 +1545,31 @@ func isLeaf(body string, pure map[string]bool) bool {
     }
 }
 
+// onChip reports a microcontroller's program: small code, small stacks.
+func (g Gen) onChip() bool {
+    return g.arch == "armv6m" || g.arch == "riscv32"
+}
+
 // stackCheck ends a function's entry block: no check (a guard area
 // catches overflows: faultIR).
 func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
-    if g.goos != "none" || (!g.usesGo && g.arch != "armv6m") {
+    if g.goos != "none" || (!g.usesGo && !g.onChip()) {
         // hosted: guard pages catch an overflow (faultIR)
         return "  br label %start\n"
     }
     // -os none: goroutines' stacks are heap blocks with no guard below;
     // the scheduler keeps the running one's bound + 16 KB in @honk_stack_lo
     // (a Cortex-M: 3 KB, and main's own too: its stack ends where the heap does)
-    // (compared as signed: a frame larger than the address wraps below 0)
     g.useIntrinsic("declare ptr @llvm.stacksave.p0()")
     let msg = g.strConst("stack overflow in " + fname)
     let pos = g.strConst(g.c.posText(at))
-    return sp("  %%sk.sp = call ptr @llvm.stacksave.p0()\n  %%sk.lo = load ptr, ptr @honk_stack_lo\n  %%sk.low = icmp slt ptr %%sk.sp, %%sk.lo\n  br i1 %%sk.low, label %%sk.over, label %%start, !prof !0\nsk.over:\n  store ptr null, ptr @honk_stack_lo\n  call void @honk_panic(%%str %s, %%str %s)\n  unreachable\n", msg, pos)
+    // (compared as signed: a frame larger than the address wraps below 0;
+    // on RISC-V, whose RAM may be in the upper half, as unsigned)
+    let mut less = "slt"
+    if g.arch == "riscv32" {
+        less = "ult"
+    }
+    return sp("  %%sk.sp = call ptr @llvm.stacksave.p0()\n  %%sk.lo = load ptr, ptr @honk_stack_lo\n  %%sk.low = icmp %s ptr %%sk.sp, %%sk.lo\n  br i1 %%sk.low, label %%sk.over, label %%start, !prof !0\nsk.over:\n  store ptr null, ptr @honk_stack_lo\n  call void @honk_panic(%%str %s, %%str %s)\n  unreachable\n", less, msg, pos)
 }
 
 // traceName is a function's name in stack traces (and DWARF), from its

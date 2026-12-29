@@ -1,0 +1,82 @@
+// A freestanding program for QEMU's 32-bit RISC-V virt machine (honk.mod's
+// platform line names the board): strings, maps, generics, floats and
+// errors with no operating system; math without libm (Go's own
+// algorithms), channels and sync.Mutex with one goroutine, the board's
+// clock, os.Args, and the board's ticker (a timer interrupt, its handler an
+// export(vector: "irq") func) while floats are in use, its interrupts
+// received as channel events (std/interrupt).
+module main
+
+import "board"
+import "fmt"
+import "interrupt"
+import "math"
+import "os"
+import "strings"
+import "sync"
+import "time"
+
+struct Point {
+    x f64
+    y f64
+}
+
+func sum[T number](xs []T) T {
+    let mut s T
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+func main() {
+    fmt.Println("hello from bare metal")
+    let mut counts = map[string]i64{}
+    for w in strings.Fields("the quick brown fox jumps over the lazy dog the end") {
+        let c, _ = counts.get(w)
+        counts.set(w, c + 1)
+    }
+    let the, _ = counts.getClone("the")
+    fmt.Println("the:", the, "words:", len(counts))
+    fmt.Println(sum([]i64{1, 2, 3, 4}), sum([]f64{0.1, 0.2}))
+    fmt.Println(Point{ x: 1.5, y: -2.0 })
+    fmt.Printf("%08.3f %x %q\n", 3.14159, 255, "bare")
+    fmt.Println(math.Sin(1.0), math.Exp(1.0), math.Pow(2.0, 0.5), math.Atan2(1.0, 1.0), math.Mod(7.5, 2.0), math.Log10(1000.0))
+    let ch = make(chan i64, 3)
+    for i in 1..4 {
+        send(ch, i * 10)
+    }
+    close(ch)
+    let mut total = 0
+    for v in ch {
+        total += v
+    }
+    let m = sync.NewMutex(0)
+    for _ in 0..5 {
+        m.Lock(func(n mut i64) {
+            n += total
+        })
+    }
+    m.Lock(func(n mut i64) {
+        fmt.Println("chan total:", total, "mutex:", n)
+    })
+    board.StartTicker(1000)
+    let mut wave = 0.0
+    for board.Ticks() < 10 {
+        wave += math.Sin(f64(board.Ticks()))
+        board.Wait()
+    }
+    fmt.Println("ticks:", board.Ticks() >= 10, "wave:", wave > -10.0 && wave < 10.0)
+    // the timer's interrupts as events on a channel (the board raises line
+    // 27): main waits in recv, the core idles until each comes
+    let events = interrupt.Listen(27, 4)
+    let mut last u64 = 0
+    let mut rising = true
+    for _ in 0..5 {
+        let n, _ = recv(events)
+        rising = rising && n > last
+        last = n
+    }
+    fmt.Println("timer events: 5, counts rising:", rising)
+    fmt.Println("args:", os.Args(), "clock set:", time.Now().Year() >= 2026, "local zone:", time.Now().Location())
+}

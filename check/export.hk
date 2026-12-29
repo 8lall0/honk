@@ -278,6 +278,33 @@ func vectorRestore() []string {
     return l
 }
 
+// vectorAsmR is where a RISC-V processor goes on an interrupt or an
+// exception (honk_vectors, mtvec's direct mode). An interrupt saves what a C
+// function may change, and mepc and mstatus: the handler may let another
+// goroutine go on, which takes interrupts of its own. An exception, or an
+// interrupt without an export(vector: "irq") handler, calls
+// honk_vec_unhandled(slot, mcause, mepc, mtval).
+func (g Gen) vectorAsmR() string {
+    let mut lines = []string{".section .text.vectors,\"ax\",@progbits", ".balign 256", ".globl honk_vectors", "honk_vectors:"}
+    if g.vectorKinds.has("irq") {
+        let regs = []string{"ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"}
+        append(mut lines, "  addi sp, sp, -80")
+        for i in 0..len(regs) {
+            append(mut lines, sp("  sw %s, %d(sp)", regs[i], str(4 * i)))
+        }
+        append(mut lines, []string{"  csrr t0, mcause", "  bgez t0, 1f", "  csrr t0, mepc", "  sw t0, 64(sp)", "  csrr t0, mstatus", "  sw t0, 68(sp)",
+            "  call honk_irq_enter", "  call honk_vec_irq", "  li a0, 1", "  li a1, 0", "  call honk_irq_exit",
+            "  lw t0, 64(sp)", "  csrw mepc, t0", "  lw t0, 68(sp)", "  csrw mstatus, t0"}...)
+        for i in 0..len(regs) {
+            append(mut lines, sp("  lw %s, %d(sp)", regs[i], str(4 * i)))
+        }
+        append(mut lines, []string{"  addi sp, sp, 80", "  mret", "1:"}...)
+    }
+    append(mut lines, []string{"  csrr a2, mcause", "  li a0, 10", "  bltz a2, 2f", "  andi a0, a2, 15", "2:", "  li a1, 0", "  li a3, 0", "  csrr a4, mepc", "  li a5, 0", "  csrr a6, mtval", "  li a7, 0",
+        "  call honk_vec_unhandled", "3:", "  j 3b", ".text"}...)
+    return moduleAsm(lines)
+}
+
 // vectorUnhandledIR is honk_vec_unhandled(slot, esr, elr, far): the panic
 // of an exception without a handler, "unexpected exception: sync at
 // current EL (ESR 0x96000045, ELR 0x400812a4, FAR 0x0)".
@@ -289,6 +316,11 @@ func vectorUnhandledIR(arch string) string {
     if arch == "armv6m" {
         names = []string{"an interrupt without a handler", "reset", "NMI", "hard fault", "exception 4", "exception 5", "exception 6", "exception 7", "exception 8",
             "exception 9", "exception 10", "SVCall", "exception 12", "exception 13", "PendSV", "SysTick without a handler"}
+    }
+    if arch == "riscv32" {
+        names = []string{"instruction address misaligned", "instruction access fault", "illegal instruction", "breakpoint", "load address misaligned", "load access fault",
+            "store address misaligned", "store access fault", "call from user mode", "call from supervisor mode", "an interrupt without a handler", "call from machine mode",
+            "instruction page fault", "load page fault", "exception 14", "store page fault"}
     }
     let mut sb = ""
     let mut table []string

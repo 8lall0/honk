@@ -3038,6 +3038,21 @@ later). Lengths and `i64` stay 64 bits: a program means the same there.
   whole address space is 4 GB.
 - No asm: refused, and the library runs its portable code, as on RISC-V.
 
+## RISC-V microcontrollers
+
+2026-12-29 (user asked; experimental): `-os none` for riscv32 (rv32imac: no
+floating point unit), tested on QEMU's virt board (examples/bare_riscv), not
+on a chip yet. As on a Cortex-M: small code, checked stacks, one core,
+interrupts masked for the runtime's locks.
+
+- A goroutine's stack size is the board's, `__goroutine_stack` in its link.ld.
+- An interrupt's frame keeps mepc and mstatus too: the handler may let
+  another goroutine go on, which takes interrupts of its own.
+- Floating point and 64-bit division are ours, std/internal/riscv/soft.c,
+  compared with a PC's processor by scripts/soft.sh: GCC's libgcc often comes
+  without the variant for these chips, and no GCC is needed so.
+- No asm (as on riscv64): a board puts such code in its boot.S.
+
 ## A test's clock and smaller failing inputs
 
 2026-12-29 (user approved, after Blood's): `t.FakeTime()` gives the rest of a

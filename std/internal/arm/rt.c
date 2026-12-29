@@ -1,4 +1,4 @@
-// What the C compiler calls on a Cortex-M chip without a C library: memory
+// What the C compiler calls on a Cortex-M or RISC-V chip without a C library: memory
 // (byte loops; sizes are 32 bits here, honk's IR passes 64: the low half is
 // where a 32-bit one is) and atomic operations, which the smallest cores
 // have no instructions for: interrupts masked, on one core. Division and
@@ -68,6 +68,17 @@ u64 strlen(const char *s) {
     return n;
 }
 
+#ifdef __riscv
+static u32 mask(void) {
+    u32 f;
+    __asm__ volatile("csrrci %0, mstatus, 8" : "=r"(f)::"memory");
+    return f & 8;
+}
+
+static void unmask(u32 f) {
+    __asm__ volatile("csrs mstatus, %0" ::"r"(f) : "memory");
+}
+#else
 // the ARM ABI's names (memset's arguments in its own order)
 #define COPY(name) void name(void *d, const void *s, u32 n) { memcpy(d, s, n); }
 #define MOVE(name) void name(void *d, const void *s, u32 n) { memmove(d, s, n); }
@@ -89,6 +100,7 @@ static u32 mask(void) {
 static void unmask(u32 f) {
     __asm__ volatile("msr primask, %0" ::"r"(f) : "memory");
 }
+#endif
 
 #define FETCH(name, type, change) \
     type name(volatile type *p, type v, int order) { \

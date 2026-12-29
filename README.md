@@ -80,7 +80,7 @@ main.hk:37:33: l borrows inv, which was changed at 35:5 (the change may have dro
 - **Low level when you need it.** Inline `asm` and C functions are
   allowed in modules marked trusted. Portable SIMD lives in `std/simd`.
   `-os none` builds freestanding programs: for a Raspberry Pi Pico
-  (docs/boards/pico.md) and for arm64 (tested on QEMU).
+  (docs/boards/pico.md), for arm64 and for 32-bit RISC-V chips (tested on QEMU).
 - **WebAssembly.** `honk build -os wasm` makes a program for a web page or
   Node (Chrome and Firefox; 64-bit memory, or 32-bit with `-arch wasm32`), goroutines included, on
   one thread. In Node they use the real files, network and processes; in

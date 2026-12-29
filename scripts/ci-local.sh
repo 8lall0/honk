@@ -1,5 +1,5 @@
 #!/bin/sh
-# ci-local.sh [linux] [arm64] [windows] [bare] [riscv64] [x86]: the jobs of
+# ci-local.sh [linux] [arm64] [windows] [bare] [riscv64] [x86] [riscv32]: the jobs of
 # .github/workflows/test.yml on one Linux amd64 machine (default: the
 # first four).
 #
@@ -14,6 +14,8 @@
 #            riscv64-unknown-linux-gnu-gcc and run under qemu-riscv64
 #   x86      as arm64, for 32-bit x86 Linux; an amd64 kernel runs them
 #            itself
+#   riscv32  scripts/soft.sh (its floating point in software), then as bare,
+#            on the 32-bit RISC-V virt board (scripts/riscv-ok.txt)
 #   windows  every test built for Windows (MinGW: clang plus the
 #            mingw-w64 libraries) and run under wine
 #   bare     every example built freestanding (-os none) for the QEMU virt
@@ -131,6 +133,16 @@ x86() {
     HONK_ARCH=386 "$W/runner" -honk "$HONK" -skip examples/asm,examples/lsp_trust,examples/ffi,fuzz/compiler
 }
 
+riscv32() {
+    step "riscv32: freestanding examples under qemu-system-riscv32"
+    if ! command -v qemu-system-riscv32 >/dev/null; then
+        echo "riscv32: needs qemu-system-riscv32 (Arch: qemu-system-riscv)"
+        return 1
+    fi
+    scripts/soft.sh 5 >/dev/null || return 1
+    HONK_ARCH=riscv32 python3 scripts/bare.py "$HONK"
+}
+
 windows() {
     step "windows: tests under wine"
     if ! command -v wine >/dev/null; then
@@ -169,8 +181,8 @@ bare() {
 rm -f "$W/runner"
 for job in $JOBS; do
     case $job in
-    linux | arm64 | riscv64 | x86 | windows | bare) $job || failed="$failed $job" ;;
-    *) echo "unknown job $job (linux, arm64, riscv64, x86, windows, bare)"; exit 2 ;;
+    linux | arm64 | riscv64 | x86 | riscv32 | windows | bare) $job || failed="$failed $job" ;;
+    *) echo "unknown job $job (linux, arm64, riscv64, x86, riscv32, windows, bare)"; exit 2 ;;
     esac
 done
 if [ -n "$failed" ]; then

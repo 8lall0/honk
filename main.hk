@@ -539,8 +539,8 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if arch == "wasm64" || arch == "wasm32" {
         return clangWasm(ir, out, arch, cc, opt)
     }
-    if arch != "arm64" && arch != "armv6m" {
-        eprintln("honk build: -os none supports arm64 and armv6m for now")
+    if arch != "arm64" && arch != "armv6m" && arch != "riscv32" {
+        eprintln("honk build: -os none supports arm64, armv6m and riscv32 for now")
         return 2
     }
     let mut script = path.Join(platDir, "link.ld")
@@ -576,26 +576,37 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     let mut args = []string{"--target=aarch64-none-elf", "-mstrict-align", opt}
     let mut rtPath = ""
     let mut extra []string
-    if arch == "armv6m" {
-        // smallest code; division and decimals are libgcc's (this core has
-        // no instructions for them), memory and atomics rt.c's
-        let lib, lerr = exec.Command("arm-none-eabi-gcc", "-mcpu=cortex-m0plus", "-mthumb", "-print-libgcc-file-name").Output()
-        if lerr != error.No {
-            eprintln("honk build: armv6m needs arm-none-eabi-gcc's libgcc (install the arm-none-eabi-gcc package)")
-            return 1
-        }
+    if arch != "arm64" {
+        // smallest code; division and decimals, which these cores have no
+        // instructions for, are libgcc's (RISC-V: soft.c's), memory and
+        // atomics rt.c's
         rtPath = out + ".honk.c"
-        let rerr = os.WriteFile(rtPath, []u8(embed.File("std/internal/arm/rt.c")))
+        append(mut extra, clone(rtPath)) // before libgcc: its memcpy and the like come first
+        if arch == "riscv32" {
+            args = []string{"--target=riscv32-unknown-elf", "-march=rv32imac_zicsr", "-mabi=ilp32", "-mcmodel=medany"}
+        } else {
+            let lib, lerr = exec.Command("arm-none-eabi-gcc", "-mcpu=cortex-m0plus", "-mthumb", "-print-libgcc-file-name").Output()
+            if lerr != error.No {
+                eprintln("honk build: armv6m needs arm-none-eabi-gcc's libgcc (install the arm-none-eabi-gcc package)")
+                return 1
+            }
+            let libText, _ = string(lib)
+            append(mut extra, strings.TrimSpace(libText))
+            args = []string{"--target=thumbv6m-none-eabi"}
+            if cpu == "" {
+                append(mut args, "-mcpu=cortex-m0plus")
+            }
+        }
+        append(mut args, []string{"-Oz", "-fno-builtin", "-ffunction-sections", "-fdata-sections"}...)
+        let mut rt = embed.File("std/internal/arm/rt.c")
+        if arch == "riscv32" {
+            rt += embed.File("std/internal/riscv/soft.c")
+        }
+        let rerr = os.WriteFile(rtPath, []u8(rt))
         if rerr != error.No {
             eprintErr(rerr)
             return 1
         }
-        args = []string{"--target=thumbv6m-none-eabi", "-Oz", "-fno-builtin", "-ffunction-sections", "-fdata-sections"}
-        if cpu == "" {
-            append(mut args, "-mcpu=cortex-m0plus")
-        }
-        let libText, _ = string(lib)
-        extra = []string{rtPath, strings.TrimSpace(libText)}
         if strings.HasSuffix(out, ".uf2") || strings.HasSuffix(out, ".bin") {
             append(mut elf, ".elf")
         }

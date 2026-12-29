@@ -7,6 +7,8 @@ Exit status 1 when a program that builds gives a different result, or (a
 run without a filter) when a program of scripts/bare-ok.txt does not run
 identically any more; programs that newly do are listed, to add there.
 
+HONK_ARCH=riscv32 bare.py ...: the same on the 32-bit RISC-V one
+(examples/bare_riscv/board, scripts/riscv-ok.txt).
 HONK_OS=wasm bare.py ...: the same in Node, with -os wasm (scripts/wasm-ok.txt);
 HONK_ARCH=wasm32 too: with 32-bit memory. scripts/browsers.mjs takes it as well."""
 import os, subprocess, sys, concurrent.futures as cf
@@ -15,8 +17,11 @@ root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 honk = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(root, "honk")
 filt = sys.argv[2] if len(sys.argv) > 2 else ""
 wasm = os.environ.get("HONK_OS") == "wasm"
+riscv = not wasm and os.environ.pop("HONK_ARCH", "") == "riscv32"
 env = dict(os.environ, HONKROOT=root) if wasm else dict(os.environ, HONK_PLATFORM=os.path.join(root, "examples/bare_virt/board"),
            HONK_EXEC=os.path.join(root, "scripts/qemu-virt.sh"), HONKROOT=root)
+if riscv:
+    env.update(HONK_PLATFORM=os.path.join(root, "examples/bare_riscv/board"), HONK_PLATFORM_ARCH="riscv32", HONK_EXEC=os.path.join(root, "scripts/qemu-riscv.sh"))
 
 # what docs/limits.md says is not there, and what takes too long
 NOT_WASM = {"time_format": "time zones: only UTC", "dns_lookup": "no interfaces, no multicast", "exec_pipes": "no pipes"}
@@ -76,7 +81,7 @@ for kind in ("ok", "differ", "timeout", "hosted", "skip"):
         for n, why in items:
             print(f"  {n}: {why}")
 bad = bool(res.get("differ") or res.get("timeout"))
-okfile = os.path.join(root, "scripts", "wasm-ok.txt" if wasm else "bare-ok.txt")
+okfile = os.path.join(root, "scripts", "wasm-ok.txt" if wasm else "riscv-ok.txt" if riscv else "bare-ok.txt")
 if not filt and os.path.exists(okfile):
     want = {l.strip() for l in open(okfile) if l.strip() and not l.startswith("#")}
     got = {n for n, _ in res.get("ok", [])}

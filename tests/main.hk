@@ -369,7 +369,14 @@ func runExample(dir string, honk string, update bool, san string) string {
     // a qemu file: a freestanding program (honk.mod's platform line), run on
     // QEMU's aarch64 virt machine when it is installed
     let mut env []string
-    if exists(dir + "/qemu") {
+    if exists(dir + "/qemu") && strings.TrimSpace(readText(dir + "/qemu")) == "riscv" {
+        let _q, qerr = exec.LookPath("qemu-system-riscv32")
+        if qerr != error.No || san != "" {
+            return "SKIP " + dir + ": needs QEMU for its board (and no sanitizer)"
+        }
+        let wd, _ = os.Getwd()
+        append(mut env, "HONK_EXEC=" + wd + "/scripts/qemu-riscv.sh")
+    } else if exists(dir + "/qemu") {
         // ("arm" in it: the microbit, a Cortex-M0)
         let small = strings.TrimSpace(readText(dir + "/qemu")) == "arm"
         let _q, qerr = exec.LookPath("qemu-system-aarch64")
