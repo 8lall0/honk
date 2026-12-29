@@ -26,15 +26,16 @@ pool: a program sizes its own (routine.NumCPU() threads is usual).</p><pre><code
 <span class="k">for</span> i <span class="k">in</span> <span class="n">0..100</span> {
     workers.Go(work(i, results))
 }
-<span class="k">let</span> done = workers.Go(fetch(<span class="k">own</span> url))    <span class="c">// f returns error: a chan error</span></code></pre><p>A Pool is a handle: copying it shares the pool. Goroutines are detached:
+<span class="k">let</span> done = workers.Go(fetch(<span class="k">own</span> url))    <span class="c">// f returns error: a chan error</span></code></pre><p>A Pool is a handle: copying it shares the pool. Its threads end
+after a second with nothing to do, and start again when there is. Goroutines are detached:
 they keep running when the handle is dropped, and the pool lives as long
 as they do.</p><div class="decl" id="NewPool"><pre><code><span class="k">func</span> NewPool(threads i64) Pool</code></pre><p>NewPool creates a pool of threads (1 to 4096).</p></div><div class="decl" id="Pool"><pre><code><span class="k">struct</span> Pool {
     <span class="c">// has unexported fields</span>
-}</code></pre><div class="decl" id="Pool.IsZero"><pre><code><span class="k">func</span> (p Pool) IsZero() bool</code></pre><p>IsZero reports whether p is the zero Pool, which holds no threads.</p></div><div class="decl" id="Pool.Size"><pre><code><span class="k">func</span> (p Pool) Size() i64</code></pre><p>Size returns how many threads the pool has.</p></div><div class="decl" id="Pool.Resize"><pre><code><span class="k">func</span> (p Pool) Resize(threads i64)</code></pre><p>Resize changes the number of threads (1 to 4096). Goroutines already
+}</code></pre><p>Pool runs goroutines on its own threads (NewPool).</p><div class="decl" id="Pool.IsZero"><pre><code><span class="k">func</span> (p Pool) IsZero() bool</code></pre><p>IsZero reports whether p is the zero Pool, which holds no threads.</p></div><div class="decl" id="Pool.Size"><pre><code><span class="k">func</span> (p Pool) Size() i64</code></pre><p>Size returns how many threads the pool has.</p></div><div class="decl" id="Pool.Resize"><pre><code><span class="k">func</span> (p Pool) Resize(threads i64)</code></pre><p>Resize changes the number of threads (1 to 4096). Goroutines already
 running keep running; the new limit applies as they wait and resume.</p></div></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.1, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>

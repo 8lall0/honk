@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>log/slog - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>log/slog</h1><pre><code><span class="k">import</span> <span class="s">&quot;log/slog&quot;</span></code></pre><p>Package slog writes log lines that programs can read: a message, a level
+and named values, as text or as JSON, in the forms of Go&#x27;s log/slog.</p><pre><code><span class="k">let</span> l = slog.New(os.Stderr(), slog.Options{})
+l.Info(<span class="s">&quot;served&quot;</span>, slog.KV(<span class="s">&quot;path&quot;</span>, p), slog.KV(<span class="s">&quot;took&quot;</span>, d))
+    <span class="c">// time=2026-12-28T20:30:00.000+01:00 level=INFO msg=served path=/a took=1.5ms</span></code></pre><pre><code><span class="k">let</span> mine = l.With(slog.KV(<span class="s">&quot;request&quot;</span>, id)) <span class="c">// on each of its lines</span>
+mine.Error(<span class="s">&quot;no such file&quot;</span>, slog.KV(<span class="s">&quot;err&quot;</span>, err))</code></pre><p>A value keeps its kind: numbers and booleans are JSON&#x27;s own, a time and
+a duration are written as text, anything else as fmt prints it.</p><div class="decl" id="LevelDebug"><pre><code><span class="k">let</span> LevelDebug = Level(-<span class="n">4</span>)</code></pre></div><div class="decl" id="LevelInfo"><pre><code><span class="k">let</span> LevelInfo = Level(<span class="n">0</span>)</code></pre></div><div class="decl" id="LevelWarn"><pre><code><span class="k">let</span> LevelWarn = Level(<span class="n">4</span>)</code></pre></div><div class="decl" id="LevelError"><pre><code><span class="k">let</span> LevelError = Level(<span class="n">8</span>)</code></pre></div><div class="decl" id="Level"><pre><code>type Level i64</code></pre><p>Level is how much a line matters; others than these four are allowed,
+and written like &quot;INFO+2&quot;.</p><div class="decl" id="Level.String"><pre><code><span class="k">func</span> (l Level) String() string</code></pre></div></div><div class="decl" id="KV"><pre><code><span class="k">func</span> KV[T any](key string, v T) Attr</code></pre><p>KV is a value and its name.</p></div><div class="decl" id="Group"><pre><code><span class="k">func</span> Group(name string, attrs ...Attr) Attr</code></pre><p>Group is values under one name: &quot;name.key=value&quot; in text, an object in
+JSON.</p></div><div class="decl" id="New"><pre><code><span class="k">func</span> New(out <span class="k">own</span> io.Writer, opt Options) Logger</code></pre><p>New is a Logger writing to out.</p></div><div class="decl" id="Attr"><pre><code><span class="k">struct</span> Attr {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Attr is a named value of a line: KV makes one, Group one that holds
+others.</p></div><div class="decl" id="Options"><pre><code><span class="k">struct</span> Options {
+    JSON   bool
+    Level  Level <span class="c">// lines below it are not written</span>
+    NoTime bool  <span class="c">// for output that is compared, or stamped by what reads it</span>
+}</code></pre><p>Options are a Logger&#x27;s: the zero value writes text, from LevelInfo up.</p></div><div class="decl" id="Logger"><pre><code><span class="k">struct</span> Logger {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Logger writes lines to a writer it shares with its copies, whole lines
+at a time, from any goroutine.</p><div class="decl" id="Logger.With"><pre><code><span class="k">func</span> (l Logger) With(attrs ...Attr) Logger</code></pre><p>With is l with attrs on each of its lines.</p></div><div class="decl" id="Logger.Enabled"><pre><code><span class="k">func</span> (l Logger) Enabled(level Level) bool</code></pre><p>Enabled reports whether l writes lines of this level: for values that
+cost much to compute.</p></div><div class="decl" id="Logger.Debug"><pre><code><span class="k">func</span> (l Logger) Debug(msg string, attrs ...Attr)</code></pre><p>Debug writes msg at level Debug.</p></div><div class="decl" id="Logger.Info"><pre><code><span class="k">func</span> (l Logger) Info(msg string, attrs ...Attr)</code></pre><p>Info writes msg at level Info.</p></div><div class="decl" id="Logger.Warn"><pre><code><span class="k">func</span> (l Logger) Warn(msg string, attrs ...Attr)</code></pre><p>Warn writes msg at level Warn.</p></div><div class="decl" id="Logger.Error"><pre><code><span class="k">func</span> (l Logger) Error(msg string, attrs ...Attr)</code></pre></div><div class="decl" id="Logger.Log"><pre><code><span class="k">func</span> (l Logger) Log(level Level, msg string, attrs ...Attr)</code></pre><p>Log writes a line of any level. An error of the writer is not reported:
+there is nowhere to.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.6.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

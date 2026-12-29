@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>encoding/base32 - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>encoding/base32</h1><pre><code><span class="k">import</span> <span class="s">&quot;encoding/base32&quot;</span></code></pre><p>Package base32 is RFC 4648&#x27;s base32 (Go&#x27;s encoding/base32): letters that
+survive being read aloud or put in upper case.</p><pre><code>base32.StdEncoding.EncodeToString([]u8(<span class="s">&quot;hi&quot;</span>))   <span class="c">// &quot;NBUQ====&quot;</span></code></pre><div class="decl" id="StdEncoding"><pre><code><span class="k">let</span> StdEncoding = Encoding{ alphabet: std, pad: true, values: stdValues }</code></pre><p>StdEncoding is the standard alphabet, padded.</p></div><div class="decl" id="HexEncoding"><pre><code><span class="k">let</span> HexEncoding = Encoding{ alphabet: hex, pad: true, values: hexValues }</code></pre><p>HexEncoding is the &quot;extended hex&quot; alphabet, which keeps the order of
+what it encodes, padded.</p></div><div class="decl" id="RawStdEncoding"><pre><code><span class="k">let</span> RawStdEncoding = Encoding{ alphabet: std, values: stdValues }</code></pre><p>RawStdEncoding is StdEncoding without padding.</p></div><div class="decl" id="RawHexEncoding"><pre><code><span class="k">let</span> RawHexEncoding = Encoding{ alphabet: hex, values: hexValues }</code></pre><p>RawHexEncoding is HexEncoding without padding.</p></div><div class="decl" id="NewEncoding"><pre><code><span class="k">func</span> NewEncoding(alphabet string, pad bool) Encoding</code></pre><p>NewEncoding is an encoding with another alphabet, 32 different ASCII
+letters (else it panics), padded with = or not.</p></div><div class="decl" id="NewEncoder"><pre><code><span class="k">func</span> NewEncoder(e Encoding, w <span class="k">own</span> io.Writer) textcode.Encoder</code></pre><p>NewEncoder encodes what is written to it, for w. Close it at the end, or
+Finish it to have w back.</p></div><div class="decl" id="NewDecoder"><pre><code><span class="k">func</span> NewDecoder(e Encoding, r <span class="k">own</span> io.Reader) textcode.Decoder</code></pre><p>NewDecoder reads what the text that r gives encodes; line ends in it are
+skipped.</p></div><div class="decl" id="Encoding"><pre><code><span class="k">struct</span> Encoding {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Encoding is an alphabet, padded or not.</p><div class="decl" id="Encoding.EncodedLen"><pre><code><span class="k">func</span> (e Encoding) EncodedLen(n i64) i64</code></pre><p>EncodedLen is the length of n bytes encoded.</p></div><div class="decl" id="Encoding.EncodeToString"><pre><code><span class="k">func</span> (e Encoding) EncodeToString(src []u8) string</code></pre><p>EncodeToString is src in base32.</p></div><div class="decl" id="Encoding.DecodeString"><pre><code><span class="k">func</span> (e Encoding) DecodeString(s string) ([]u8, error)</code></pre><p>DecodeString is the bytes s encodes. \r and \n are skipped; on an error
+the bytes decoded before it are returned.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.6.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

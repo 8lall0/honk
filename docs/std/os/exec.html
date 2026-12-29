@@ -22,13 +22,19 @@
 cmd.Stdout = os.Stdout()
 cmd.Stderr = os.Stderr()
 <span class="k">let</span> ?err = cmd.Run()            <span class="c">// &quot;exit status 1&quot; if clang fails</span></code></pre><pre><code><span class="k">let</span> <span class="k">mut</span> v = exec.Command(<span class="s">&quot;go&quot;</span>, <span class="s">&quot;version&quot;</span>)
-<span class="k">let</span> out, ?err = v.Output()</code></pre><p>A stream that is an os.File is passed to the command as it is, so its
+<span class="k">let</span> out, ?err = v.Output()</code></pre><pre><code><span class="c">// a program&#x27;s lines as it writes them, until ctx is done</span>
+<span class="k">let</span> <span class="k">mut</span> t = exec.CommandContext(ctx, <span class="s">&quot;tail&quot;</span>, <span class="s">&quot;-f&quot;</span>, <span class="s">&quot;log&quot;</span>)
+<span class="k">let</span> <span class="k">mut</span> lines, ?err = t.StdoutPipe()
+<span class="k">let</span> ?err2 = t.Start()
+... read lines ...
+<span class="k">let</span> ?err3 = t.Wait()</code></pre><p>A stream that is an os.File is passed to the command as it is, so its
 output appears as it is written. Any other Writer receives the command&#x27;s
 output when it has exited (Go copies it while the command runs), and any
 other Reader is read whole before the command starts. A stream left zero
 is the null device. An empty Env inherits this process&#x27;s environment.</p><div class="decl" id="ErrNotFound"><pre><code><span class="k">let</span> ErrNotFound = error(<span class="s">&quot;executable file not found in $PATH&quot;</span>)</code></pre><p>ErrNotFound is the error of a command that LookPath cannot find.</p></div><div class="decl" id="ErrProcessDone"><pre><code><span class="k">let</span> ErrProcessDone = error(<span class="s">&quot;os: process already finished&quot;</span>)</code></pre><p>ErrProcessDone is Kill&#x27;s or Signal&#x27;s error once the process has exited
 and been waited for.</p></div><div class="decl" id="Command"><pre><code><span class="k">func</span> Command(name string, args ...string) Cmd</code></pre><p>Command returns a Cmd that runs name with the given arguments. A name
-without a path separator is looked up in PATH.</p></div><div class="decl" id="LookPath"><pre><code><span class="k">func</span> LookPath(file string) (string, error)</code></pre><p>LookPath finds an executable named file in the directories of PATH (on
+without a path separator is looked up in PATH.</p></div><div class="decl" id="CommandContext"><pre><code><span class="k">func</span> CommandContext(ctx context.Context, name string, args ...string) Cmd</code></pre><p>CommandContext is Command whose command is killed when ctx is done; Run,
+Wait and the others then give ctx&#x27;s error.</p></div><div class="decl" id="LookPath"><pre><code><span class="k">func</span> LookPath(file string) (string, error)</code></pre><p>LookPath finds an executable named file in the directories of PATH (on
 Windows also trying the extensions of PATHEXT). A file with a path
 separator is only checked, not searched.</p></div><div class="decl" id="Cmd"><pre><code><span class="k">struct</span> Cmd {
     Path   string   <span class="c">// the program to run (resolved by Command)</span>
@@ -41,7 +47,10 @@ separator is only checked, not searched.</p></div><div class="decl" id="Cmd"><pr
     <span class="c">// Process is the running command, after Start (Pid, Kill, Signal).</span>
     Process Process
     <span class="c">// has unexported fields</span>
-}</code></pre><div class="decl" id="Cmd.Run"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Cmd) Run() error</code></pre><p>Run starts the command and waits for it. A command that exits with a
+}</code></pre><p>Cmd is a program to run: set its fields, then Run, Output or Start it.</p><div class="decl" id="Cmd.StdinPipe"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Cmd) StdinPipe() (os.File, error)</code></pre><p>StdinPipe, before Start, is a file whose writes the command reads; Close
+it to end the command&#x27;s input.</p></div><div class="decl" id="Cmd.StdoutPipe"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Cmd) StdoutPipe() (os.File, error)</code></pre><p>StdoutPipe, before Start, is a file to read what the command writes while
+it runs. Read it to the end, then call Wait: a pipe nobody reads fills up
+and the command waits.</p></div><div class="decl" id="Cmd.StderrPipe"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Cmd) StderrPipe() (os.File, error)</code></pre><p>StderrPipe is StdoutPipe for the command&#x27;s error output.</p></div><div class="decl" id="Cmd.Run"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Cmd) Run() error</code></pre><p>Run starts the command and waits for it. A command that exits with a
 non-zero status gives the error &quot;exit status N&quot;.</p></div><div class="decl" id="Cmd.Output"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Cmd) Output() ([]u8, error)</code></pre><p>Output runs the command and returns its standard output.</p></div><div class="decl" id="Cmd.CombinedOutput"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Cmd) CombinedOutput() ([]u8, error)</code></pre><p>CombinedOutput runs the command and returns its standard output and
 standard error together.</p></div><div class="decl" id="Cmd.ExitCode"><pre><code><span class="k">func</span> (c Cmd) ExitCode() i64</code></pre><p>ExitCode returns the exit status of the command, or -1 if it has not
 exited (not run, failed to start, or killed by a signal).</p></div><div class="decl" id="Cmd.String"><pre><code><span class="k">func</span> (c Cmd) String() string</code></pre><p>String describes the command: its path and arguments.</p></div><div class="decl" id="Cmd.Start"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Cmd) Start() error</code></pre><p>Start starts the command and returns at once (c.Process names it);
@@ -54,7 +63,7 @@ Run would (&quot;exit status N&quot;, ...).</p></div></div><div class="decl" id=
 to stop it. Copies share it.</p><div class="decl" id="Process.Kill"><pre><code><span class="k">func</span> (p Process) Kill() error</code></pre><p>Kill stops the process at once (SIGKILL; TerminateProcess on Windows).</p></div><div class="decl" id="Process.Signal"><pre><code><span class="k">func</span> (p Process) Signal(sig os.Signal) error</code></pre><p>Signal sends sig to the process. Windows can only Kill.</p></div></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.1, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../../search.js"></script>
 </body>

@@ -175,7 +175,7 @@ Flags:
     -verify-ir f  write the ownership IR -verify judges to file f (also
                 for a program the ownership checker refused)
     -func name  print the ownership IR of the functions named name (or
-                Type.name: any suffix after a dot) to stdout</pre><h2 id="test"><a href="#test">honk test</a></h2><pre>Usage: honk test [-run text] [-v] [-bench text [-benchtime d] [-count n]] [-sanitize address|thread] [-timeout d] [-cpuprofile file] [-cc clang] [dir... | dir/...]
+                Type.name: any suffix after a dot) to stdout</pre><h2 id="test"><a href="#test">honk test</a></h2><pre>Usage: honk test [-run names] [-v] [-short] [-bench names [-benchtime d] [-count n] [-benchmem]] [-sanitize address|thread] [-timeout d] [-cpuprofile file] [-cc clang] [dir... | dir/...]
        honk test -fuzz FuzzXxx [-fuzztime d] [dir]
 
 Test builds the module in each dir (default: the current directory) with
@@ -242,13 +242,17 @@ from then on. Its corpus is kept in $XDG_CACHE_HOME/honk/fuzz (or
 
 Flags:
 
-    -run text      run only the tests whose names contain text
+    -run names     run only the tests whose names contain this text; A|B:
+                   either, ^A: that start with it, A$: that end with it,
+                   A/B: of the tests A, the parts B (t.Run, t.Go)
     -v             report every test, and what passing tests logged
-    -bench text    also run the benchmarks whose names contain text (. for
-                   all), after the tests
+    -bench names   also run these benchmarks (as -run; . for all), after the
+                   tests
     -benchtime d   how long each benchmark runs (default 1s), or Nx: exactly
                    N iterations
     -count n       run each benchmark n times
+    -benchmem      count each benchmark&#x27;s allocations (allocs/op)
+    -short         make t.Short() true, for long tests to do less
     -timeout d     stop a module&#x27;s tests after this long, and fail (a
                    duration: 30s, 5m; default: no limit)
     -sanitize m    address or thread: build with AddressSanitizer or ThreadSanitizer (Linux)
@@ -287,7 +291,7 @@ declarations, or one declaration with its doc comment and, for a type, its
 methods. The module is a standard library module (net/http), a path from
 the project&#x27;s root (util/text), a required module&#x27;s path, or the module in
 the current directory (none given, or &quot;.&quot;). &quot;honk doc std&quot; lists the
-standard library.
+standard library, &quot;honk doc boards&quot; the boards that come with honk.
 
 A doc comment that starts with &quot;Experimental&quot; marks what it documents (the
 whole module when it is the module&#x27;s doc comment): such an API may still
@@ -414,7 +418,7 @@ lldb reads it with command script import, from a file named honk_lldb.py:
     lldb app -o &quot;command script import honk_lldb.py&quot;</pre>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.1, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>

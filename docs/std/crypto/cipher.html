@@ -20,13 +20,24 @@
 <main id="main"><article>
 <h1>crypto/cipher</h1><pre><code><span class="k">import</span> <span class="s">&quot;crypto/cipher&quot;</span></code></pre><p>Package cipher is the interfaces of block ciphers and authenticated
 encryption, and GCM (Go&#x27;s crypto/cipher).</p><div class="decl" id="ErrOpen"><pre><code><span class="k">let</span> ErrOpen = error(<span class="s">&quot;cipher: message authentication failed&quot;</span>)</code></pre><p>ErrOpen is the error of a message that fails authentication.</p></div><div class="decl" id="NewGCM"><pre><code><span class="k">func</span> NewGCM(b <span class="k">own</span> Block) (GCM, error)</code></pre><p>NewGCM is GCM with the standard 12-byte nonce and 16-byte tag.</p></div><div class="decl" id="NewGCMWithSize"><pre><code><span class="k">func</span> NewGCMWithSize(b <span class="k">own</span> Block, nonceSize i64, tagSize i64) (GCM, error)</code></pre><p>NewGCMWithSize is GCM with another nonce or tag size (tags of 12 to 16
-bytes).</p></div><div class="decl" id="GCM"><pre><code><span class="k">struct</span> GCM {
+bytes).</p></div><div class="decl" id="NewCTR"><pre><code><span class="k">func</span> NewCTR(b <span class="k">own</span> Block, iv []u8) (CTR, error)</code></pre><p>NewCTR starts at the counter iv, as long as a block.</p></div><div class="decl" id="NewCBC"><pre><code><span class="k">func</span> NewCBC(b <span class="k">own</span> Block, iv []u8) (CBC, error)</code></pre><p>NewCBC starts with iv, as long as a block, and at random for each text.</p></div><div class="decl" id="Pad"><pre><code><span class="k">func</span> Pad(data <span class="k">own</span> []u8, size i64) []u8</code></pre><p>Pad adds 1 to size bytes, each the number of them, to make data whole
+blocks (PKCS #7).</p></div><div class="decl" id="Unpad"><pre><code><span class="k">func</span> Unpad(data <span class="k">own</span> []u8, size i64) ([]u8, error)</code></pre><p>Unpad takes away what Pad added. Never tell who sent a text whether this
+or something later failed: they could read it with that.</p></div><div class="decl" id="GCM"><pre><code><span class="k">struct</span> GCM {
     <span class="c">// has unexported fields</span>
 }</code></pre><p>GCM is Galois/Counter Mode over a 16-byte block cipher (NIST SP
 800-38D); its GHASH is the processor&#x27;s carry-less multiplication
 (ghash_amd64.hk, ghash_arm64.hk) or Go&#x27;s constant-time code, its
 counter mode the Block&#x27;s CTR32 if it has one (aes.Block).</p><div class="decl" id="GCM.NonceSize"><pre><code><span class="k">func</span> (g GCM) NonceSize() i64</code></pre></div><div class="decl" id="GCM.Overhead"><pre><code><span class="k">func</span> (g GCM) Overhead() i64</code></pre></div><div class="decl" id="GCM.Seal"><pre><code><span class="k">func</span> (g GCM) Seal(dst []u8, nonce []u8, plaintext []u8, additionalData []u8) []u8</code></pre><p>Seal appends the encryption of plaintext and its tag to dst.</p></div><div class="decl" id="GCM.Open"><pre><code><span class="k">func</span> (g GCM) Open(dst []u8, nonce []u8, ciphertext []u8, additionalData []u8) ([]u8, error)</code></pre><p>Open checks and decrypts ciphertext (with its tag), appending the
-plaintext to dst; ErrOpen if it is not authentic.</p></div></div><div class="decl" id="Block"><pre><code><span class="k">interface</span> Block {
+plaintext to dst; ErrOpen if it is not authentic.</p></div></div><div class="decl" id="CTR"><pre><code><span class="k">struct</span> CTR {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>CTR is counter mode: a stream of bytes to XOR with a text, the same to
+encrypt and to decrypt. Two texts must never have the same key and iv.</p><div class="decl" id="CTR.XORKeyStream"><pre><code><span class="k">func</span> (c <span class="k">mut</span> CTR) XORKeyStream(dst <span class="k">mut</span> []u8, src []u8)</code></pre><p>XORKeyStream encrypts or decrypts src into dst, at least as long, going on
+from the last call.</p></div></div><div class="decl" id="CBC"><pre><code><span class="k">struct</span> CBC {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>CBC is cipher block chaining. Its texts are whole blocks: Pad and Unpad
+make them so.</p><div class="decl" id="CBC.Encrypt"><pre><code><span class="k">func</span> (c <span class="k">mut</span> CBC) Encrypt(data <span class="k">mut</span> []u8) error</code></pre><p>Encrypt encrypts data, whole blocks, where it is, going on from the last
+call.</p></div><div class="decl" id="CBC.Decrypt"><pre><code><span class="k">func</span> (c <span class="k">mut</span> CBC) Decrypt(data <span class="k">mut</span> []u8) error</code></pre><p>Decrypt decrypts data, whole blocks, where it is, going on from the last
+call. A CBC either encrypts or decrypts.</p></div></div><div class="decl" id="Block"><pre><code><span class="k">interface</span> Block {
     BlockSize() i64
     Encrypt(dst <span class="k">mut</span> []u8, src []u8)
     Decrypt(dst <span class="k">mut</span> []u8, src []u8)
@@ -39,7 +50,7 @@ plaintext to dst; ErrOpen if it is not authentic.</p></div></div><div class="dec
 encrypted and authenticated plaintext to dst; Open checks and decrypts.</p></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.1, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../../search.js"></script>
 </body>
