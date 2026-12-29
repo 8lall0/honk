@@ -716,7 +716,7 @@ func fuzzReplay(dir string, honk string) string {
 }
 
 func checkOnly(dir string, honk string) string {
-    let archs = []string{"amd64", "arm64"}
+    let archs = []string{"amd64", "arm64", "riscv64"}
     for i in 0..len(archs) {
         let args = []string{"check", "-arch", archs[i], dir}
         let _, eout, code = honkRun(honk, args, "")
@@ -724,10 +724,10 @@ func checkOnly(dir string, honk string) string {
             return fmt.Sprintf("  check -arch %v: exit %v\n%v", archs[i], code, eout)
         }
     }
-    let args = []string{"check", "-arch", "riscv64", dir}
+    let args = []string{"check", "-arch", "mips64", dir}
     let _, eout, code = honkRun(honk, args, "")
-    if code == 0 || !strings.Contains(eout, "unsupported target architecture \"riscv64\"") {
-        return fmt.Sprintf("  check -arch riscv64: exit %v\n%v", code, eout)
+    if code == 0 || !strings.Contains(eout, "unsupported target architecture \"mips64\"") {
+        return fmt.Sprintf("  check -arch mips64: exit %v\n%v", code, eout)
     }
     return ""
 }

@@ -60,7 +60,8 @@ memory that is only `in`, the stack, and jumps out of the block. It does
 ## One file for each processor
 
 Registers differ, so assembly goes in files that are used on one kind of
-processor only: `fast_amd64.hk`, `fast_arm64.hk`, `fast_wasm64.hk`. Each
+processor only: `fast_amd64.hk`, `fast_arm64.hk`,
+`fast_riscv64.hk`, `fast_wasm64.hk`. Each
 needs the same functions; where you have no assembly, write the function in
 plain Honk.
 

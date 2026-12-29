@@ -430,9 +430,26 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         out = g.dbgAttach(out)
         append(mut out, g.dbgModule())
     }
+    if g.arch == "riscv64" {
+        out = signExtended(out)
+    }
     let mut none []string
     let used = g.usesGo
     return out, none, false, take(mut g.c), take(mut g.leafs), used
+}
+
+// signExtended is ir with the i32 parameters and results of the C functions it
+// declares marked as RISC-V wants them, signed or not: sign-extended to the
+// register's 64 bits. LLVM takes a call's from its function's declaration.
+func signExtended(ir string) string {
+    let mut lines = strings.Split(ir, "\n")
+    for i in 0..len(lines) {
+        if strings.HasPrefix(lines[i], "declare ") && strings.Contains(lines[i], "i32") && !strings.Contains(lines[i], "@llvm.") && !strings.Contains(lines[i], "signext") {
+            let mut l = strings.ReplaceAll(strings.ReplaceAll(lines[i], "i32,", "i32 signext,"), "i32)", "i32 signext)")
+            lines[i] = strings.Replace(l, "declare i32 ", "declare signext i32 ", 1)
+        }
+    }
+    return strings.Join(lines, "\n")
 }
 
 // forSize marks every function of ir to be compiled as small as it can be

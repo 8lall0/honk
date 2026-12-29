@@ -871,6 +871,8 @@ define private i32 @honk_ovf_thread(ptr %unused) {
     let mut ctx = "  %spp = getelementptr i8, ptr %ctx, i64 160 ; gregs[REG_RSP]\n  %pcp = getelementptr i8, ptr %ctx, i64 168\n"
     if g.arch == "arm64" {
         ctx = "  %spp = getelementptr i8, ptr %ctx, i64 432 ; uc_mcontext.sp\n  %pcp = getelementptr i8, ptr %ctx, i64 440\n"
+    } else if g.arch == "riscv64" {
+        ctx = "  %spp = getelementptr i8, ptr %ctx, i64 192 ; uc_mcontext.gregs[2]\n  %pcp = getelementptr i8, ptr %ctx, i64 176\n"
     }
     if g.goos == "darwin" {
         sa = "16"
@@ -1730,6 +1732,8 @@ func (g Gen) schedRuntime() string {
     let mut relax = "pause"
     if g.arch == "arm64" {
         relax = "yield"
+    } else if g.arch == "riscv64" {
+        relax = ".4byte 0x0100000f" // pause, which older ones take as a fence
     }
     append(mut sb, "define private void @honk_cpu_relax() alwaysinline {\n  call void asm sideeffect \"" + relax + "\", \"~{memory}\"()\n  ret void\n}\n")
     if g.goos == "windows" {
@@ -1799,6 +1803,42 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
   store ptr @honk_g_start, ptr %x20
   %x30 = getelementptr i8, ptr %sp, i64 88
   store ptr @honk_ctx_entry, ptr %x30
+  ret ptr %sp
+}
+`
+    } else if g.arch == "riscv64" {
+        // ra, s0-s11, fs0-fs11
+        let mut saves []string
+        let mut loads []string
+        append(mut saves, "  sd ra, 0(sp)")
+        append(mut loads, "  ld ra, 0(sp)")
+        for i in 0..12 {
+            append(mut saves, sp("  sd s%d, %d(sp)", str(i), str(8 + 8 * i)))
+            append(mut loads, sp("  ld s%d, %d(sp)", str(i), str(8 + 8 * i)))
+        }
+        for i in 0..12 {
+            append(mut saves, sp("  fsd fs%d, %d(sp)", str(i), str(104 + 8 * i)))
+            append(mut loads, sp("  fld fs%d, %d(sp)", str(i), str(104 + 8 * i)))
+        }
+        lines = []string{".option push", ".option arch, +d", ".text", ".p2align 2", ".globl honk_ctx_switch", "honk_ctx_switch:", "  addi sp, sp, -208"}
+        append(mut lines, saves...)
+        append(mut lines, "  sd sp, 0(a0)")
+        append(mut lines, "  mv sp, a1")
+        append(mut lines, loads...)
+        append(mut lines, []string{"  addi sp, sp, 208", "  ret", ".p2align 2", ".globl honk_ctx_entry", "honk_ctx_entry:", "  mv a0, s1", "  jalr s2", "  ebreak", ".option pop"}...)
+        // 208 bytes: ra = ctx_entry, s1 = g, s2 = g_start, the rest 0
+        init = `
+define private ptr @honk_ctx_init(ptr %top, ptr %g) {
+  %t = ptrtoint ptr %top to i64
+  %a = and i64 %t, -16
+  %si = sub i64 %a, 208
+  %sp = inttoptr i64 %si to ptr
+  call void @llvm.memset.p0.i64(ptr %sp, i8 0, i64 208, i1 false)
+  store ptr @honk_ctx_entry, ptr %sp
+  %s1 = getelementptr i8, ptr %sp, i64 16
+  store ptr %g, ptr %s1
+  %s2 = getelementptr i8, ptr %sp, i64 24
+  store ptr @honk_g_start, ptr %s2
   ret ptr %sp
 }
 `

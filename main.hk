@@ -143,7 +143,7 @@ func hostArch() string {
         return env
     }
     let a = os.GOARCH()
-    if a == "arm64" {
+    if a == "arm64" || a == "riscv64" {
         return a
     }
     return "amd64"
@@ -268,7 +268,7 @@ func programCommand(exe string, args []string, argv0 string) exec.Cmd {
 // checkCmd is honk check: errors on stderr, exit 1 if there are any.
 func checkCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("check")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64, or wasm32 with -os wasm")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, or wasm32 with -os wasm")
     fs.Bool("verify", false, "judge each function's ownership again with the checker written in Lean (honkverify)")
     fs.String("verify-ir", "", "write the ownership IR -verify judges to this file")
     fs.String("func", "", "print the ownership IR of the functions of this name (Name, Type.Name or a suffix after a dot)")
@@ -417,7 +417,7 @@ func printFuncs(text string, name string, ll bool) i64 {
 // with clang and returns the exit code.
 func build(args []string) i64 {
     let mut fs = flag.NewFlagSet("build")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64, or wasm32 with -os wasm")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, or wasm32 with -os wasm")
     fs.String("o", "", "the executable to write (default: the directory's name)")
     fs.String("os", targetOS(), "target operating system: windows, linux, darwin or wasm (a page or Node)")
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
@@ -767,6 +767,13 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
             append(mut linkFlags, "-Wl,-U,_LLVMFuzzerRunDriver")
         } else {
             append(mut linkFlags, "-lm")
+        }
+        if arch == "riscv64" {
+            // ThinLTO's code generator is not told the target's by clang
+            for f in []string{"-mllvm", "-target-abi=lp64d", "-mllvm", "-mattr=+m,+a,+f,+d,+c"} {
+                append(mut linkFlags, "-Xlinker")
+                append(mut linkFlags, f)
+            }
         }
     }
     append(mut target, opt)
@@ -1185,7 +1192,7 @@ func keepUnit(obj string, dst string, out string) {
 // returns the program's exit code.
 func run(args []string) i64 {
     let mut fs = flag.NewFlagSet("run")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64, or wasm32 with -os wasm")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, or wasm32 with -os wasm")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (no line tables: a smaller executable, a faster build)")
     fs.Int("units", 0, "1: compile one module (no parallel units: slower to build, sometimes faster to run)")
@@ -1450,7 +1457,7 @@ func initCmd(args []string) i64 {
 // editors (see check/symbols.hk); type errors do not stop it.
 func symbolsCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("symbols")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64, or wasm32 with -os wasm")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, or wasm32 with -os wasm")
     let pe = parseFlags("symbols", mut fs, args)
     if pe >= 0 {
         return pe

@@ -831,7 +831,7 @@ Until 2026-12-26 (0.3.0 and before) builds with -os none and -os wasm left
 out the validator of the generated IR (S6); they run it now, and verify.sh
 checks that they do.
 int128.c holds the 128-bit arithmetic LLVM calls, normally compiler-rt's.
-The `_wasm64.hk` files of crypto and regexp point at the portable code.
+The `_portable.hk` files of crypto and regexp point at the portable code.
 The playground (2026-12-27, user's call: LLVM built by us) compiles in the
 page: `playground/main.hk` is the compiler as WebAssembly, writing the same IR
 as the native one, and `playground/honkcc` LLVM's optimizer, WebAssembly half
@@ -3007,6 +3007,18 @@ names no size of a pointer, and lengths stay i64); only clang's target
 differs, so modules still see the architecture wasm64. The memory never has
 its last 8 MB: main's stack is at the bottom, and an overflow wraps around to
 there and traps. honk.js serves both: an address is a BigInt or a number.
+
+## RISC-V
+
+2026-12-29 (user asked): `-arch riscv64`, Linux only (rv64gc, lp64d), tested
+under QEMU, not on a real board. What is its own: the context switch, the
+fault handler's places, sign-extended i32 in C calls (`signExtended`, `cType`),
+structs by value (`cPass`), and ThinLTO's flags (clang does not pass the ABI
+and the extensions to the linker). No asm: `asm` is refused there, since
+nothing would check its registers, and the library runs its portable code.
+
+A file `x_portable.hk` of the standard library is used on a processor that
+has no `x_<arch>.hk`; in other modules the name means nothing.
 
 ## A test's clock and smaller failing inputs
 

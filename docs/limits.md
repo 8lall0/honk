@@ -28,6 +28,10 @@ Programs run in the page skip the Lean verifier (honk build asks it); no input, 
 
 maps' hash keys are fixed numbers, not random, on a board without `random`; arm64 and armv6m (Cortex-M0) only; no OS threads (thread.Spawn, time.AfterFunc refused); goroutines: fixed 256 KB stacks (armv6m: 8 KB), main's stack unchecked on arm64, preemption only with a board timer interrupt, a real deadlock hangs (waits for an interrupt) when the board has an irq handler, std/interrupt events are u64 only and Raise drops them when the buffer is full; errors from platformSetup have no position; panics have no stack traces; on arm64 no .data copy from flash (images run from RAM); _start stays the compiler's (a board may add a boot.S); exception handlers only for the current EL (lower ELs' slots panic), not nested; export funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first through a method table and only later directly may be judged before the direct reference is seen (then it panics instead of an error); os.Executable/Getpid/Hostname refused rather than given a value; the QEMU board has no randomness (no virtio-rng driver).
 
+## RISC-V (-arch riscv64)
+
+Linux only, tested under QEMU, never on a real board; no `asm` and none in the library (the portable code runs: cryptography is slower); `-sanitize` was not tried.
+
 ## Raspberry Pi Pico (armv6m, std/board/pico)
 
 one core; no I2C, SPI, PWM or PIO drivers; the Pico W's radio and the Pico 2 (another chip) not supported; interrupts reach the board's one irq handler only; memory natives with a size over 2 GB are refused; needs arm-none-eabi-gcc's libgcc; flash is read one bit at a time (the way every chip knows: slow code outside the 16 KB cache); no backend validation beyond the common one: libgcc, rt.c and boot.S are trusted; flash.sh and `honk run` on a Pico are for Linux; the USB identity is Raspberry Pi's for a Pico's serial port; `-panic=short` keeps the texts the program or the runtime makes itself (slice bounds, panic(msg) with a message built when running).

@@ -9,6 +9,7 @@ import "fmt"
 import "os"
 import "path"
 import "routine"
+import "slices"
 import "sort"
 import "strconv"
 import "strings"
@@ -79,7 +80,7 @@ func ShowDiag(root string, fileNames []string, d syntax.Diag) string {
 }
 
 func isArch(a string) bool {
-    return a == "amd64" || a == "arm64" || a == "wasm64" || a == "armv6m"
+    return a == "amd64" || a == "arm64" || a == "wasm64" || a == "armv6m" || a == "riscv64"
 }
 
 struct loader {
@@ -253,7 +254,7 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
         return l.failed()
     }
     if !isArch(arch) {
-        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64, arm64, armv6m or wasm64)", strconv.Quote(arch)))
+        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64, arm64, riscv64, armv6m or wasm64)", strconv.Quote(arch)))
         return l.failed()
     }
     l.root = root
@@ -937,6 +938,12 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
         let mine = importPath == "" || l.stdTest != "" && importPath == l.stdTest
         if strings.HasSuffix(names[i], "_test.hk") && (!mine || !l.tests) {
             continue
+        }
+        if std && a == "" && strings.HasSuffix(names[i], "_portable.hk") {
+            // std only: for the processors its asm has no file for
+            if slices.Contains(names, strings.TrimSuffix(names[i], "portable.hk") + l.arch + ".hk") {
+                continue
+            }
         }
         if a == "" || a == l.arch {
             append(mut kept, names[i])

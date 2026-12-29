@@ -1,7 +1,7 @@
 #!/bin/sh
-# ci-local.sh [linux] [arm64] [windows] [bare]: the jobs of
-# .github/workflows/test.yml on one Linux amd64 machine (default: all
-# four).
+# ci-local.sh [linux] [arm64] [windows] [bare] [riscv64]: the jobs of
+# .github/workflows/test.yml on one Linux amd64 machine (default: the
+# first four).
 #
 #   linux    honk from the seed (clang only), then every test, the
 #            bootstrap and the seed check, the Lean proof and
@@ -10,6 +10,8 @@
 #   arm64    every test built for arm64 Linux, linked statically against
 #            an aarch64 glibc ($SYSROOT, default /usr/aarch64-linux-gnu),
 #            and run under qemu-aarch64
+#   riscv64  as arm64, for RISC-V Linux, linked with the shared glibc of
+#            riscv64-unknown-linux-gnu-gcc and run under qemu-riscv64
 #   windows  every test built for Windows (MinGW: clang plus the
 #            mingw-w64 libraries) and run under wine
 #   bare     every example built freestanding (-os none) for the QEMU virt
@@ -90,6 +92,30 @@ EOF
     HONK_ARCH=arm64 HONK_CC=$W/cc-arm64 HONK_EXEC=$W/exec-arm64 "$W/runner" -honk "$HONK"
 }
 
+riscv64() {
+    step "riscv64: tests under qemu-riscv64"
+    if ! command -v riscv64-unknown-linux-gnu-gcc >/dev/null || ! command -v qemu-riscv64 >/dev/null; then
+        echo "riscv64: needs riscv64-unknown-linux-gnu-gcc and qemu-riscv64 (Arch: riscv64-gnu-toolchain-glibc-bin, qemu-user)"
+        return 1
+    fi
+    rvroot=$(riscv64-unknown-linux-gnu-gcc -print-sysroot)
+    rvgcc=$(riscv64-unknown-linux-gnu-gcc -print-libgcc-file-name) # <toolchain>/lib/gcc/<target>/<version>/libgcc.a
+    rvlibs=${RISCV_LIBS:-/usr/riscv64-unknown-linux-gnu} # where lib/ld-linux-riscv64-lp64d.so.1 is
+    cat > "$W/cc-riscv64" <<EOF
+#!/bin/sh
+exec $CC --target=riscv64-linux-gnu --sysroot=$rvroot --gcc-toolchain=${rvgcc%/lib/gcc/*} -Wl,--no-warnings "\$@"
+EOF
+    cat > "$W/exec-riscv64" <<EOF
+#!/bin/sh
+export QEMU_LD_PREFIX=$rvlibs
+exec timeout 1200 qemu-riscv64 -0 "\${HONK_ARGV0:-\$1}" "\$@"
+EOF
+    chmod +x "$W/cc-riscv64" "$W/exec-riscv64"
+    runner || return 1
+    # (the two examples are about asm, which RISC-V has not)
+    HONK_ARCH=riscv64 HONK_CC=$W/cc-riscv64 HONK_EXEC=$W/exec-riscv64 "$W/runner" -honk "$HONK" -skip examples/asm,examples/lsp_trust
+}
+
 windows() {
     step "windows: tests under wine"
     if ! command -v wine >/dev/null; then
@@ -128,8 +154,8 @@ bare() {
 rm -f "$W/runner"
 for job in $JOBS; do
     case $job in
-    linux | arm64 | windows | bare) $job || failed="$failed $job" ;;
-    *) echo "unknown job $job (linux, arm64, windows, bare)"; exit 2 ;;
+    linux | arm64 | riscv64 | windows | bare) $job || failed="$failed $job" ;;
+    *) echo "unknown job $job (linux, arm64, riscv64, windows, bare)"; exit 2 ;;
     esac
 done
 if [ -n "$failed" ]; then

@@ -343,6 +343,9 @@ func (g mut Gen) cType(t i64) string {
         }
         return lt + " zeroext"
     }
+    if lt == "i32" && g.arch == "riscv64" {
+        return "i32 signext" // unsigned ones too
+    }
     return lt
 }
 
@@ -417,6 +420,28 @@ func (g mut Gen) cPass(t i64) CPass {
     }
     if size > 16 {
         p.Kind = cMemory
+        return p
+    }
+    if g.arch == "riscv64" {
+        // one or two fields with a float among them: a register each
+        p.Kind = cDirect
+        if len(fs) == 1 && fs[0].Float || len(fs) == 2 && (fs[0].Float || fs[1].Float) {
+            let mut each []string
+            for f in fs {
+                if !f.Float {
+                    append(mut each, sp("i%d", str(f.Size * 8)))
+                } else if f.Size == 4 {
+                    append(mut each, "float")
+                } else {
+                    append(mut each, "double")
+                }
+            }
+            append(mut p.Types, "{ " + strings.Join(each, ", ") + " }")
+        } else if size > 8 {
+            append(mut p.Types, "[2 x i64]")
+        } else {
+            append(mut p.Types, "i64")
+        }
         return p
     }
     p.Kind = cSplit

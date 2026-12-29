@@ -26,6 +26,10 @@ struct asmLine {
 // asmText checks the text of asm block s against its operands.
 func (c mut Checker) asmText(s syntax.AsmStmt, ptrs map[string]bool) {
     let arch = c.arch
+    if arch != "amd64" && arch != "arm64" {
+        c.errorf(s.Pos, "asm is checked for amd64 and arm64 only, not for " + arch)
+        return
+    }
     let mut declared map[string]string // canonical register → in, out or clobber (out wins)
     for i in 0..len(s.Operands) {
         let r = asmCanon(arch, strings.ToLower(s.Operands[i].Reg))
