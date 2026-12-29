@@ -1482,7 +1482,10 @@ the Android NDK's static bionic under qemu-aarch64 (a
 radix-2⁵¹ field (5 limbs, bits.Mul64, its square and inversion
 chain): 900 → 63 µs (Go 46 asm / 53 generic); on amd64 mul and square
 are asm (x25519_amd64.hk, Go's fe_amd64.s scheme: MULQ into five
-128-bit sums, SHLD carry chains; checked limb for limb against the
+128-bit sums, carries by shifts: Go's SHLD is six micro-operations on
+AMD, and leaving it took 7% off a signature; the operands are read where
+they are, as structs by address, since a copy made in 16-byte moves
+waits for the 8-byte stores before it; checked limb for limb against the
 Honk code, mulGeneric/squareGeneric, which arm64 keeps): 52 → 42.5 µs
 (2026-12-19, after the literal-types fix); P-256 and P-384 have
 straight-line Montgomery multiplications with their primes as
@@ -1649,8 +1652,8 @@ Against Rust (2026-12-29, bench/archive, bench/json and the library table,
 best of 3, the same machine) most rows are level or ahead. Behind:
 json.Unmarshal 0.81x (the text is checked whole first, so that a syntax
 error changes nothing), slices.DeleteFunc 0.88x (the check of each write's
-index), ed25519 signing 0.89x (copies of the field elements around the
-asm), bytes.Buffer.ReadFrom and FieldsFunc 0.86-0.95x.
+index), bytes.Buffer.ReadFrom and FieldsFunc 0.86-0.95x, inflating one large stream 0.84x. Ed25519
+signing is level (17.1 -> 15.3 us, Rust 15.2).
 
 ## Build cache
 

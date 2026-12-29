@@ -11,6 +11,7 @@ module ed25519
 import "crypto/internal/x25519"
 import "crypto/rand"
 import "crypto/sha512"
+import "hash"
 
 let PublicKeySize = 32
 let SeedSize = 32
@@ -85,8 +86,9 @@ func (k PublicKey) Equal(o PublicKey) bool {
     return k.b == o.b
 }
 
-func hash(a []u8, b []u8, c []u8) x25519.Scalar {
-    let mut h = sha512.New()
+// hashed is the hash of the three modulo the order; h is used from its start.
+func hashed(h mut hash.Hash, a []u8, b []u8, c []u8) x25519.Scalar {
+    h.Reset()
     let _, _ = h.Write(a)
     let _, _ = h.Write(b)
     let _, _ = h.Write(c)
@@ -95,10 +97,11 @@ func hash(a []u8, b []u8, c []u8) x25519.Scalar {
 
 // Sign is k's signature of a message, 64 bytes; always the same one.
 func Sign(k PrivateKey, message []u8) []u8 {
-    let r = hash(k.prefix[:], message, []u8{})
+    let mut h = sha512.New()
+    let r = hashed(mut h, k.prefix[:], message, []u8{})
     let point = x25519.BaseMult(r).Encode()
     let mut sig = clone(point[:])
-    let s = x25519.MulAdd(hash(sig, k.pub.b[:], message), k.scalar, r).Bytes()
+    let s = x25519.MulAdd(hashed(mut h, sig, k.pub.b[:], message), k.scalar, r).Bytes()
     append(mut sig, s[:]...)
     return sig
 }
@@ -114,7 +117,8 @@ func Verify(k PublicKey, message []u8, sig []u8) bool {
         return false
     }
     // s*B - h*A is the signature's first half
-    let r = x25519.MultSub(s, hash(sig[:32], k.b[:], message), a).Encode()
+    let mut h = sha512.New()
+    let r = x25519.MultSub(s, hashed(mut h, sig[:32], k.b[:], message), a).Encode()
     for i in 0..32 {
         if r[i] != sig[i] {
             return false

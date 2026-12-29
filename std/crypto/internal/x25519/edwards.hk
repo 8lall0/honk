@@ -39,7 +39,9 @@ func plus(a fe, b fe) fe {
         l4: wrapAdd(a.l4, b.l4) }
 }
 
-func double(p Point) Point {
+// double makes p twice itself. It, addNear and addBase write p in place: a
+// point returned and copied is 160 bytes read back before they are stored.
+func double(p mut Point) {
     let a = square(p.x)
     let b = square(p.y)
     let zz = square(p.z)
@@ -48,30 +50,38 @@ func double(p Point) Point {
     let e = sub(h, square(plus(p.x, p.y)))
     let g = sub(a, b)
     let f = plus(c, g)
-    return Point{ x: mul(e, f), y: mul(g, h), t: mul(e, h), z: mul(f, g) }
+    p.x = mul(e, f)
+    p.y = mul(g, h)
+    p.t = mul(e, h)
+    p.z = mul(f, g)
 }
 
-func addNear(p Point, q near) Point {
+func addNear(p mut Point, q near) {
     let a = mul(sub(p.y, p.x), q.diff)
     let b = mul(plus(p.y, p.x), q.sum)
     let c = mul(p.t, q.t2d)
-    return addTail(a, b, c, mul(p.z, q.z2))
+    let d = mul(p.z, q.z2)
+    addTail(mut p, a, b, c, d)
 }
 
 // addBase is addNear for a q whose z is 1.
-func addBase(p Point, q near) Point {
+func addBase(p mut Point, q near) {
     let a = mul(sub(p.y, p.x), q.diff)
     let b = mul(plus(p.y, p.x), q.sum)
     let c = mul(p.t, q.t2d)
-    return addTail(a, b, c, plus(p.z, p.z))
+    let d = plus(p.z, p.z)
+    addTail(mut p, a, b, c, d)
 }
 
-func addTail(a fe, b fe, c fe, d fe) Point {
+func addTail(p mut Point, a fe, b fe, c fe, d fe) {
     let e = sub(b, a)
     let f = sub(d, c)
     let g = plus(d, c)
     let h = plus(b, a)
-    return Point{ x: mul(e, f), y: mul(g, h), t: mul(e, h), z: mul(f, g) }
+    p.x = mul(e, f)
+    p.y = mul(g, h)
+    p.t = mul(e, h)
+    p.z = mul(f, g)
 }
 
 func toNear(p Point) near {
@@ -244,9 +254,9 @@ func (s Scalar) Bytes() [32]u8 {
     return out
 }
 
-// pickBase is digit*256^i*B, for a digit from -8 to 8: it looks at every
-// entry.
-func pickBase(i i64, digit i64) near {
+// pickBase makes q digit*256^i*B, for a digit from -8 to 8: it looks at
+// every entry.
+func pickBase(q mut near, i i64, digit i64) {
     let sign = digit >> 63 // 0 or -1
     let size = (digit ^ sign) - sign
     let none = u64((size - 1) >> 63 & 1) // the point of digit 0
@@ -270,14 +280,13 @@ func pickBase(i i64, digit i64) near {
     }
     v[0] |= none
     v[5] |= none
-    let mut sum = fe{ l0: v[0], l1: v[1], l2: v[2], l3: v[3], l4: v[4] }
-    let mut diff = fe{ l0: v[5], l1: v[6], l2: v[7], l3: v[8], l4: v[9] }
-    let mut t2d = fe{ l0: v[10], l1: v[11], l2: v[12], l3: v[13], l4: v[14] }
+    q.sum = fe{ l0: v[0], l1: v[1], l2: v[2], l3: v[3], l4: v[4] }
+    q.diff = fe{ l0: v[5], l1: v[6], l2: v[7], l3: v[8], l4: v[9] }
+    q.t2d = fe{ l0: v[10], l1: v[11], l2: v[12], l3: v[13], l4: v[14] }
     let neg = u64(-sign)
-    cswap(mut sum, mut diff, neg)
-    let mut minus = sub(fe{}, t2d)
-    cswap(mut t2d, mut minus, neg)
-    return near{ sum: sum, diff: diff, z2: fe{ l0: 2 }, t2d: t2d }
+    cswap(mut q.sum, mut q.diff, neg)
+    let mut minus = sub(fe{}, q.t2d)
+    cswap(mut q.t2d, mut minus, neg)
 }
 
 // BaseMult is s*B.
@@ -297,14 +306,17 @@ func BaseMult(s Scalar) Point {
     }
     e[63] += c
     let mut p = zero()
+    let mut q = near{ z2: fe{ l0: 2 } }
     for i in 0..32 {
-        p = addBase(p, pickBase(i, e[2 * i + 1]))
+        pickBase(mut q, i, e[2 * i + 1])
+        addBase(mut p, q)
     }
     for _ in 0..4 {
-        p = double(p)
+        double(mut p)
     }
     for i in 0..32 {
-        p = addBase(p, pickBase(i, e[2 * i]))
+        pickBase(mut q, i, e[2 * i])
+        addBase(mut p, q)
     }
     return p
 }
@@ -344,10 +356,12 @@ func MultSub(s Scalar, k Scalar, a Point) Point {
     }
     let first = negNear(toNear(a))
     let mut odd = [8]near{first, first, first, first, first, first, first, first} // -a, -3a, ... -15a
-    let twice = toNear(double(a))
     let mut at = a
+    double(mut at)
+    let twice = toNear(at)
+    at = a
     for i in 1..8 {
-        at = addNear(at, twice)
+        addNear(mut at, twice)
         odd[i] = negNear(toNear(at))
     }
     let mut p = zero()
@@ -356,13 +370,14 @@ func MultSub(s Scalar, k Scalar, a Point) Point {
         i--
     }
     for i >= 0 {
-        p = double(p)
+        double(mut p)
         if d[i] > 0 {
-            p = addNear(p, odd[d[i] / 2])
+            addNear(mut p, odd[d[i] / 2])
         } else if d[i] < 0 {
-            p = addNear(p, negNear(odd[-d[i] / 2]))
+            addNear(mut p, negNear(odd[-d[i] / 2]))
         }
         i--
     }
-    return addNear(p, toNear(BaseMult(s)))
+    addNear(mut p, toNear(BaseMult(s)))
+    return p
 }

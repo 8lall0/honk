@@ -120,3 +120,22 @@ func XorBlock(dst mut [16]u8, src [16]u8) {
         st1 {v0.16b}, [x0]
     }
 }
+
+// Turn exchanges a pair's numbers where they are: asm gets a struct of
+// plain values by its address.
+func Turn(p mut Pair) {
+    asm(mut p: "x0", clobber "x1", clobber "x2") {
+        ldp x1, x2, [x0]
+        stp x2, x1, [x0]
+    }
+}
+
+// Total reads a pair's numbers where they are.
+func Total(p Pair) i64 {
+    let mut r i64
+    asm(in p: "x0", out r: "x1", clobber "x2") {
+        ldp x1, x2, [x0]
+        add x1, x1, x2
+    }
+    return r
+}

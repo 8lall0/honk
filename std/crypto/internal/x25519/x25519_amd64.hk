@@ -4,35 +4,29 @@ module x25519
 
 // mul is a·b (Go's feMul).
 func mul(a fe, b fe) fe {
-    let av = [5]u64{a.l0, a.l1, a.l2, a.l3, a.l4}
-    let bv = [5]u64{b.l0, b.l1, b.l2, b.l3, b.l4}
     let mut o0 u64
     let mut o1 u64
     let mut o2 u64
     let mut o3 u64
     let mut o4 u64
-    asm(in av: "rcx", in bv: "rbx", out o0: "rdi", out o1: "r8", out o2: "r10", out o3: "r12", out o4: "r14", clobber "rax", clobber "rdx", clobber "rsi", clobber "r9", clobber "r11", clobber "r13", clobber "r15") {
+    asm(in a: "rcx", in b: "rbx", out o0: "rdi", out o1: "r8", out o2: "r10", out o3: "r12", out o4: "r14", clobber "rax", clobber "rdx", clobber "rsi", clobber "r9", clobber "r11", clobber "r13", clobber "r15") {
         mov rax, qword ptr [rcx + 0]
         mul qword ptr [rbx + 0]
         mov rdi, rax
         mov rsi, rdx
-        mov rax, qword ptr [rcx + 8]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 8], 19
         mul qword ptr [rbx + 32]
         add rdi, rax
         adc rsi, rdx
-        mov rax, qword ptr [rcx + 16]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 16], 19
         mul qword ptr [rbx + 24]
         add rdi, rax
         adc rsi, rdx
-        mov rax, qword ptr [rcx + 24]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 24], 19
         mul qword ptr [rbx + 16]
         add rdi, rax
         adc rsi, rdx
-        mov rax, qword ptr [rcx + 32]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 32], 19
         mul qword ptr [rbx + 8]
         add rdi, rax
         adc rsi, rdx
@@ -44,18 +38,15 @@ func mul(a fe, b fe) fe {
         mul qword ptr [rbx + 0]
         add r8, rax
         adc r9, rdx
-        mov rax, qword ptr [rcx + 16]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 16], 19
         mul qword ptr [rbx + 32]
         add r8, rax
         adc r9, rdx
-        mov rax, qword ptr [rcx + 24]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 24], 19
         mul qword ptr [rbx + 24]
         add r8, rax
         adc r9, rdx
-        mov rax, qword ptr [rcx + 32]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 32], 19
         mul qword ptr [rbx + 16]
         add r8, rax
         adc r9, rdx
@@ -71,13 +62,11 @@ func mul(a fe, b fe) fe {
         mul qword ptr [rbx + 0]
         add r10, rax
         adc r11, rdx
-        mov rax, qword ptr [rcx + 24]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 24], 19
         mul qword ptr [rbx + 32]
         add r10, rax
         adc r11, rdx
-        mov rax, qword ptr [rcx + 32]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 32], 19
         mul qword ptr [rbx + 24]
         add r10, rax
         adc r11, rdx
@@ -97,8 +86,7 @@ func mul(a fe, b fe) fe {
         mul qword ptr [rbx + 0]
         add r12, rax
         adc r13, rdx
-        mov rax, qword ptr [rcx + 32]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 32], 19
         mul qword ptr [rbx + 32]
         add r12, rax
         adc r13, rdx
@@ -123,11 +111,26 @@ func mul(a fe, b fe) fe {
         add r14, rax
         adc r15, rdx
         mov rax, 0x7ffffffffffff
-        shld rsi, rdi, 13
-        shld r9, r8, 13
-        shld r11, r10, 13
-        shld r13, r12, 13
-        shld r15, r14, 13
+        mov rdx, rdi
+        shr rdx, 51
+        shl rsi, 13
+        or rsi, rdx
+        mov rdx, r8
+        shr rdx, 51
+        shl r9, 13
+        or r9, rdx
+        mov rdx, r10
+        shr rdx, 51
+        shl r11, 13
+        or r11, rdx
+        mov rdx, r12
+        shr rdx, 51
+        shl r13, 13
+        or r13, rdx
+        mov rdx, r14
+        shr rdx, 51
+        shl r15, 13
+        or r15, rdx
         and rdi, rax
         imul r15, r15, 19
         add rdi, r15
@@ -166,24 +169,21 @@ func mul(a fe, b fe) fe {
 
 // square is a² (Go's feSquare).
 func square(a fe) fe {
-    let av = [5]u64{a.l0, a.l1, a.l2, a.l3, a.l4}
     let mut o0 u64
     let mut o1 u64
     let mut o2 u64
     let mut o3 u64
     let mut o4 u64
-    asm(in av: "rcx", out o0: "rdi", out o1: "r8", out o2: "r10", out o3: "r12", out o4: "r14", clobber "rax", clobber "rdx", clobber "rsi", clobber "r9", clobber "r11", clobber "r13", clobber "r15") {
+    asm(in a: "rcx", out o0: "rdi", out o1: "r8", out o2: "r10", out o3: "r12", out o4: "r14", clobber "rax", clobber "rdx", clobber "rsi", clobber "r9", clobber "r11", clobber "r13", clobber "r15") {
         mov rax, qword ptr [rcx + 0]
         mul qword ptr [rcx + 0]
         mov rdi, rax
         mov rsi, rdx
-        mov rax, qword ptr [rcx + 8]
-        imul rax, rax, 38
+        imul rax, qword ptr [rcx + 8], 38
         mul qword ptr [rcx + 32]
         add rdi, rax
         adc rsi, rdx
-        mov rax, qword ptr [rcx + 16]
-        imul rax, rax, 38
+        imul rax, qword ptr [rcx + 16], 38
         mul qword ptr [rcx + 24]
         add rdi, rax
         adc rsi, rdx
@@ -192,13 +192,11 @@ func square(a fe) fe {
         mul qword ptr [rcx + 8]
         mov r8, rax
         mov r9, rdx
-        mov rax, qword ptr [rcx + 16]
-        imul rax, rax, 38
+        imul rax, qword ptr [rcx + 16], 38
         mul qword ptr [rcx + 32]
         add r8, rax
         adc r9, rdx
-        mov rax, qword ptr [rcx + 24]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 24], 19
         mul qword ptr [rcx + 24]
         add r8, rax
         adc r9, rdx
@@ -211,8 +209,7 @@ func square(a fe) fe {
         mul qword ptr [rcx + 8]
         add r10, rax
         adc r11, rdx
-        mov rax, qword ptr [rcx + 24]
-        imul rax, rax, 38
+        imul rax, qword ptr [rcx + 24], 38
         mul qword ptr [rcx + 32]
         add r10, rax
         adc r11, rdx
@@ -226,8 +223,7 @@ func square(a fe) fe {
         mul qword ptr [rcx + 16]
         add r12, rax
         adc r13, rdx
-        mov rax, qword ptr [rcx + 32]
-        imul rax, rax, 19
+        imul rax, qword ptr [rcx + 32], 19
         mul qword ptr [rcx + 32]
         add r12, rax
         adc r13, rdx
@@ -246,11 +242,26 @@ func square(a fe) fe {
         add r14, rax
         adc r15, rdx
         mov rax, 0x7ffffffffffff
-        shld rsi, rdi, 13
-        shld r9, r8, 13
-        shld r11, r10, 13
-        shld r13, r12, 13
-        shld r15, r14, 13
+        mov rdx, rdi
+        shr rdx, 51
+        shl rsi, 13
+        or rsi, rdx
+        mov rdx, r8
+        shr rdx, 51
+        shl r9, 13
+        or r9, rdx
+        mov rdx, r10
+        shr rdx, 51
+        shl r11, 13
+        or r11, rdx
+        mov rdx, r12
+        shr rdx, 51
+        shl r13, 13
+        or r13, rdx
+        mov rdx, r14
+        shr rdx, 51
+        shl r15, 13
+        or r15, rdx
         and rdi, rax
         imul r15, r15, 19
         add rdi, r15

@@ -3150,7 +3150,7 @@ registers written (first operand by rule, implicit ones by table) must
 be out/clobber, rsp/rbp/rip and sp/x29/x30/x18 are reserved, no
 stack/calls/syscalls/directives, jumps only to labels of the block;
 arm64 adds `~{cc}`. **Memory** (2026-11-05, user's call: for
-AES-NI/SHA-NI-class code): `in x` of a string/[]T/[N]T of plain
+AES-NI/SHA-NI-class code): `in x` of a string/[]T/[N]T (or, since 2026-12-29, a struct) of plain
 values (`asmMemType`: ffiPlain elements) passes its data address (a
 `ptr` input: an array's own address, a slice's/string's field 0), `mut
 x: "reg"` (parser: keyword `mut` as an operand kind) the same, writable

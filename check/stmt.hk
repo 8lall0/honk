@@ -1195,7 +1195,7 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
     if !c.trusted[c.mod] {
         c.errorf(s.Pos, fmt.Sprintf("asm is only allowed in trusted modules: add %v to the trusted file at the project root", c.trustName(c.mod)))
     }
-    // the registers holding a slice, array or string's address: whether
+    // the registers holding a slice, array, struct or string's address: whether
     // the text may write through them (mut operands)
     let mut ptrs map[string]bool
     for i in 0..len(s.Operands) {
@@ -1217,7 +1217,7 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
             c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand %v must be a local variable", name))
         } else if kind == "mut" || (kind == "in" && c.asmMemType(t)) {
             if !c.asmMemType(t) {
-                c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand mut %v has type %v: mut passes the memory of a slice or array of plain values (integers, floats, bools, runes, arrays and structs of them)", name, c.ts.str(t)))
+                c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand mut %v has type %v: mut passes the memory of a slice, array or struct of plain values (integers, floats, bools, runes, arrays and structs of them)", name, c.ts.str(t)))
             } else if kind == "mut" && c.ts.u(t) == TString {
                 c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm cannot write the string %v: strings are immutable (pass it in)", name))
             } else if kind == "mut" && !c.syms[sym].Mut {
@@ -1228,7 +1228,7 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
                 ptrs.set(r, kind == "mut")
             }
         } else if !(c.ts.isTypedInt(t) || c.ts.u(t) == TFloat || c.ts.u(t) == TF32 || c.ts.u(t) == TRune || c.ts.u(t) == TBool) {
-            c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand %v has type %v: only integers, float, f32, rune and bool can be passed to asm (and, by their address, slices, arrays and strings of plain values: in or mut)", name, c.ts.str(t)))
+            c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand %v has type %v: only integers, float, f32, rune and bool can be passed to asm (and, by their address, strings and slices, arrays and structs of plain values: in or mut)", name, c.ts.str(t)))
         } else if s.Operands[i].Kind == "out" && !c.syms[sym].Mut {
             c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm writes %v, so it must be declared with let mut", name))
         }
@@ -1237,13 +1237,16 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
 }
 
 // asmMemType reports whether asm can be given t's memory (its address in
-// a register): a string, or a slice or array of plain values.
+// a register): a string, a slice of plain values, or an array or struct
+// of them.
 func (c Checker) asmMemType(t i64) bool {
     if c.ts.u(t) == TString {
         return true
     }
-    let k = c.ts.kind(t)
-    return (k == KSlice || k == KArray) && c.ffiPlain(c.ts.elem(t))
+    if c.ts.kind(t) == KSlice {
+        return c.ffiPlain(c.ts.elem(t))
+    }
+    return !c.ffiScalar(t) && c.ffiPlain(t)
 }
 
 // trustName is how module m is written in the trusted file.

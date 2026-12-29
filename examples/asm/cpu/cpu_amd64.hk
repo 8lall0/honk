@@ -125,3 +125,24 @@ func XorBlock(dst mut [16]u8, src [16]u8) {
         movdqu xmmword ptr [rdi], xmm0
     }
 }
+
+// Turn exchanges a pair's numbers where they are: asm gets a struct of
+// plain values by its address.
+func Turn(p mut Pair) {
+    asm(mut p: "rdi", clobber "rax", clobber "rcx") {
+        mov rax, qword ptr [rdi]
+        mov rcx, qword ptr [rdi + 8]
+        mov qword ptr [rdi], rcx
+        mov qword ptr [rdi + 8], rax
+    }
+}
+
+// Total reads a pair's numbers where they are.
+func Total(p Pair) i64 {
+    let mut r i64
+    asm(in p: "rdi", out r: "rax") {
+        mov rax, qword ptr [rdi]
+        add rax, qword ptr [rdi + 8]
+    }
+    return r
+}

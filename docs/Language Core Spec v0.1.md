@@ -1582,7 +1582,7 @@ func Add(a i64, b i64) i64 {
 
 | Operand | Meaning |
 | --- | --- |
-| `in x: "reg"` | load local `x` into `reg` before the block; for a slice, array or string, its address (memory readable) |
+| `in x: "reg"` | load local `x` into `reg` before the block; for a slice, array, struct (of plain values) or string, its address (memory readable) |
 | `mut x: "reg"` | the address of slice or array `x` (memory readable and writable); `x` must be mutable |
 | `out x: "reg"` | store `reg` into local `x` after the block; `x` must be `let mut` |
 | `clobber "reg"` | the block overwrites `reg`; the compiler saves what it needs |

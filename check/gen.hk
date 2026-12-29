@@ -1702,10 +1702,10 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
             lt = "i8"
         }
         if g.c.asmMemType(t) {
-            // the address of the elements: an array's own, a slice's or
-            // string's data pointer
+            // the address of the elements: an array's or struct's own, a
+            // slice's or string's data pointer
             let mut addr = c.addr
-            if g.c.ts.kind(t) != KArray {
+            if g.c.ts.kind(t) == KSlice || g.c.ts.u(t) == TString {
                 let h = g.newTmp()
                 addr = g.newTmp()
                 g.emit(sp("%s = load %s, ptr %s", h, g.typeOf(t, op.Pos), c.addr))

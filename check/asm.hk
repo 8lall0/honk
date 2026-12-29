@@ -4,8 +4,8 @@
 // an operand; every register it writes, explicitly or implicitly (rdtsc
 // writes rax and rdx), must be declared out or clobber; the stack and
 // frame registers are the compiler's; memory is reached only through
-// the register of an in or mut operand that is a slice, array or string
-// (its address; one such base per memory operand, plus declared index
+// the register of an in or mut operand that is a slice, array, struct or
+// string (its address; one such base per memory operand, plus declared index
 // registers), and written only through a mut one; no instructions that
 // use the stack or memory implicitly or leave the block, and jumps go to
 // labels of the block only. Staying within the value's length is the
@@ -543,7 +543,7 @@ func (c mut Checker) asmMemory(l asmLine, a string, store bool, ptrs map[string]
         }
     }
     if bases != 1 {
-        c.errorf(l.pos, fmt.Sprintf("asm: memory operand %v must be based on exactly one register of an in or mut operand (a slice, array or string: the register holds its address)", a))
+        c.errorf(l.pos, fmt.Sprintf("asm: memory operand %v must be based on exactly one register of an in or mut operand (a slice, array, struct or string: the register holds its address)", a))
         return false
     }
     let writable, _ = ptrs.get(asmCanon(c.arch, base))
