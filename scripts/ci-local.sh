@@ -1,5 +1,5 @@
 #!/bin/sh
-# ci-local.sh [linux] [arm64] [windows] [bare] [riscv64] [x86] [riscv32]: the jobs of
+# ci-local.sh [linux] [arm64] [windows] [bare] [riscv64] [x86] [riscv32] [wasm64]: the jobs of
 # .github/workflows/test.yml on one Linux amd64 machine (default: the
 # first four).
 #
@@ -16,6 +16,8 @@
 #            itself
 #   riscv32  scripts/soft.sh (its floating point in software), then as bare,
 #            on the 32-bit RISC-V virt board (scripts/riscv-ok.txt)
+#   wasm64   as bare, in Node with 64-bit memory (honkdev.sh full runs the
+#            32-bit default)
 #   windows  every test built for Windows (MinGW: clang plus the
 #            mingw-w64 libraries) and run under wine
 #   bare     every example built freestanding (-os none) for the QEMU virt
@@ -143,6 +145,11 @@ riscv32() {
     HONK_ARCH=riscv32 python3 scripts/bare.py "$HONK"
 }
 
+wasm64() {
+    step "wasm64: examples in Node, 64-bit memory"
+    HONK_OS=wasm HONK_ARCH=wasm64 python3 scripts/bare.py "$HONK"
+}
+
 windows() {
     step "windows: tests under wine"
     if ! command -v wine >/dev/null; then
@@ -181,8 +188,8 @@ bare() {
 rm -f "$W/runner"
 for job in $JOBS; do
     case $job in
-    linux | arm64 | riscv64 | x86 | riscv32 | windows | bare) $job || failed="$failed $job" ;;
-    *) echo "unknown job $job (linux, arm64, riscv64, x86, riscv32, windows, bare)"; exit 2 ;;
+    linux | arm64 | riscv64 | x86 | riscv32 | wasm64 | windows | bare) $job || failed="$failed $job" ;;
+    *) echo "unknown job $job (linux, arm64, riscv64, x86, riscv32, wasm64, windows, bare)"; exit 2 ;;
     esac
 done
 if [ -n "$failed" ]; then

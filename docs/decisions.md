@@ -2999,7 +2999,8 @@ bools), field by field, enums by variant index then payload
 
 ## WebAssembly with 32-bit memory
 
-2026-12-29 (user asked): `-os wasm -arch wasm32`, 4 GB at most. The browser
+2026-12-29 (user asked): the default of `-os wasm` since the release after
+0.6.4 (user's call), 4 GB at most; `-arch wasm64` for more. The browser
 then guards the memory with unmapped pages in place of a comparison at each
 access: sort 7%, map 11%, text 6%, trees 10%, matmul 19% less time than
 wasm64 in Node, calls and plain arithmetic the same. The IR is wasm64's (it

@@ -235,7 +235,7 @@ BENCH = [
     ]),
     ("JSON", "json", "100,000 records, 19 MB. Rust with <code>serde_json</code>, Go with its standard library.", [
         ("marshal100k", "Write JSON", "", ""),
-        ("unmarshal100k", "Read JSON", "", "The records are read into an empty list. Into a value that already holds something, Honk first checks the whole text, as Go does, and takes longer."),
+        ("unmarshal100k", "Read JSON", "", "The records are read into an empty list. Into a value that already holds something, Honk first checks the whole text, as Go does, and takes about 30% longer."),
     ]),
     ("Compression", "flate", "Deflate, the method inside gzip and zip, on JSON. Rust with the <code>flate2</code> crate and its default engine; it has faster ones to choose. Stronger settings give smaller files, and the three do not give the same size.", [
         ("deflate1", "Compress, fastest setting", "", ""),
@@ -244,7 +244,7 @@ BENCH = [
         ("deflate6size", "Size at the usual setting", "", ""),
         ("inflate", "Decompress", "", ""),
     ]),
-    ("WebAssembly", "wasm", "The same programs run in Node, against Rust. Honk uses 64-bit memory there and Rust 32-bit, which needs fewer checks. Both may use its vector instructions.", [
+    ("WebAssembly", "wasm", "The same programs run in Node, against Rust. Both use 32-bit memory and may use vector instructions.", [
         ("wasm_sort", "Sort a million numbers", "honk rust", ""),
         ("wasm_map", "Map: 2 million updates", "honk rust", "The fast hash here is a simpler one, with no guard against keys that collide."),
         ("wasm_text", "Build a text and count its words", "honk rust", "Rust with its standard, slower hash."),

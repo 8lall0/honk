@@ -26,7 +26,7 @@ fi
 
 (cd "$root" && ./honk build -os wasm -o "$out/check.wasm" playground)
 cat "$root/std/internal/wasm/int128.c" "$root/std/internal/wasm/os.c" > "$work/runtime.c"
-clang --target=wasm64-unknown-unknown -ffreestanding -O2 -ffunction-sections -mbulk-memory -msimd128 -c "$work/runtime.c" -o "$out/runtime.o"
+clang --target=wasm32-unknown-unknown -ffreestanding -O2 -ffunction-sections -mbulk-memory -msimd128 -c "$work/runtime.c" -o "$out/runtime.o"
 
 common=(-G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DLLVM_TARGETS_TO_BUILD=WebAssembly -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF
     -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF

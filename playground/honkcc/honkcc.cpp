@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
     if (verifyModule(*m, &errs())) {
         return 1;
     }
-    Triple triple("wasm64-unknown-unknown");
+    Triple triple("wasm32-unknown-unknown");
     std::string err;
     const Target *t = TargetRegistry::lookupTarget(triple, err);
     if (!t) {
@@ -94,8 +94,8 @@ int main(int argc, char **argv) {
         }
         pm.run(*m);
     }
-    const char *args[] = {"wasm-ld", "-mwasm64", obj.c_str(), argv[2], "-o", argv[3], "--no-entry", "--export=honk_start", "--export-if-defined=honk_g_enter",
-        "--export=__stack_pointer", "--allow-undefined", "--stack-first", "--max-memory=17179869184", "-z", "stack-size=8388608", "--gc-sections", "--strip-debug"};
+    const char *args[] = {"wasm-ld", "-mwasm32", obj.c_str(), argv[2], "-o", argv[3], "--no-entry", "--export=honk_start", "--export-if-defined=honk_g_enter",
+        "--export=__stack_pointer", "--allow-undefined", "--stack-first", "--max-memory=4286578688", "-z", "stack-size=8388608", "--gc-sections", "--strip-debug"};
     lld::Result r = lld::lldMain(args, outs(), errs(), {{lld::Wasm, &lld::wasm::link}});
     return r.retCode;
 }

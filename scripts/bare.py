@@ -10,7 +10,7 @@ identically any more; programs that newly do are listed, to add there.
 HONK_ARCH=riscv32 bare.py ...: the same on the 32-bit RISC-V one
 (examples/bare_riscv/board, scripts/riscv-ok.txt).
 HONK_OS=wasm bare.py ...: the same in Node, with -os wasm (scripts/wasm-ok.txt);
-HONK_ARCH=wasm32 too: with 32-bit memory. scripts/browsers.mjs takes it as well."""
+HONK_ARCH=wasm64 too: with 64-bit memory. scripts/browsers.mjs takes it as well."""
 import os, subprocess, sys, concurrent.futures as cf
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
