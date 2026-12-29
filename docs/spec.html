@@ -15,7 +15,7 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html" aria-current=page>The language</a><ul><li><a href="#goals">Goals</a></li><li><a href="#lexical-structure">Lexical structure</a></li><li><a href="#types">Types</a></li><li><a href="#constants">Constants</a></li><li><a href="#creating-values-and-allocation">Creating values and allocation</a></li><li><a href="#statements-and-control-flow">Statements and control flow</a></li><li><a href="#functions-and-methods">Functions and methods</a></li><li><a href="#memory-model">Memory model</a></li><li><a href="#errors">Errors</a></li><li><a href="#concurrency">Concurrency</a></li><li><a href="#whole-program-compilation">Whole-program compilation</a></li><li><a href="#modules">Modules</a></li><li><a href="#inline-assembly">Inline assembly</a></li><li><a href="#freestanding-programs">Freestanding programs</a></li><li><a href="#standard-library">Standard library</a></li><li><a href="#grammar-sketch">Grammar sketch</a></li><li><a href="#example-program">Example program</a></li><li><a href="#proof-of-concept-scope">Proof-of-concept scope</a></li><li><a href="#open-questions">Open questions</a></li></ul></li><li><a href="std/">Standard library</a></li><li><a href="commands.html">Commands</a></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html" aria-current=page>The language</a><ul><li><a href="#goals">Goals</a></li><li><a href="#lexical-structure">Lexical structure</a></li><li><a href="#types">Types</a></li><li><a href="#constants">Constants</a></li><li><a href="#creating-values-and-allocation">Creating values and allocation</a></li><li><a href="#statements-and-control-flow">Statements and control flow</a></li><li><a href="#functions-and-methods">Functions and methods</a></li><li><a href="#memory-model">Memory model</a></li><li><a href="#errors">Errors</a></li><li><a href="#concurrency">Concurrency</a></li><li><a href="#whole-program-compilation">Whole-program compilation</a></li><li><a href="#modules">Modules</a></li><li><a href="#inline-assembly">Inline assembly</a></li><li><a href="#freestanding-programs">Freestanding programs</a></li><li><a href="#standard-library">Standard library</a></li><li><a href="#grammar-sketch">Grammar sketch</a></li><li><a href="#example-program">Example program</a></li><li><a href="#proof-of-concept-scope">Proof-of-concept scope</a></li><li><a href="#open-questions">Open questions</a></li></ul></li><li><a href="asm.html">Assembly and C</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html">Commands</a></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>Honk Core Spec v0.1</h1>
@@ -1762,7 +1762,7 @@ func main() {
 <li><strong>Root:</strong> <code>honk.mod</code> (<code>module &lt;project name&gt;</code>, then optional <code>require &lt;path&gt; &lt;version&gt;</code> lines for modules from elsewhere, <code>replace &lt;path&gt; =&gt; &lt;dir&gt;</code> lines, and <code>link &lt;lib&gt;</code> lines for C libraries, see C functions) marks the root. Honk looks for it in the run directory and its parents.</li>
 <li><strong>One directory, one module.</strong> All <code>.hk</code> files in a directory form one module and must declare the same name; a file declaring a different name is an error. An imported module's name must match its directory's last segment.</li>
 <li><strong>Imports</strong> are paths relative to the root: <code>import &quot;geometry&quot;</code>, <code>import &quot;util/text&quot;</code>. A module is referred to by its last segment (<code>text.Banner</code>), or by an alias: <code>import t &quot;util/text&quot;</code>. Imports are per file.</li>
-<li><strong>Modules from elsewhere</strong> are git repositories at a path whose first segment is a host (<code>github.com/user/geo</code>), at a semantic version tag. <code>honk get github.com/user/geo@v1.2.0</code> adds them: <code>honk.mod</code> lists every module of the build (<code>require github.com/user/geo v1.2.0</code>; those only needed by others marked <code>// indirect</code>), each at the highest version anything requires (minimal version selection, as Go's), and <code>honk.sum</code> holds each module's tree hash. An import path starting with a host is a module's directory (<code>import &quot;github.com/user/geo/shapes&quot;</code>); inside such a module, plain paths are its own directories. Building never downloads: modules come from the module cache (where <code>honk get</code> and <code>honk mod download</code> put them, checked against <code>honk.sum</code>) or from <code>vendor/</code> (<code>honk mod vendor</code>); <code>honk mod tidy</code> drops the requirements no import needs. A module from elsewhere is trusted (asm, C functions) only if the project's <code>trusted</code> file names it, and only the project's <code>honk.mod</code> links C libraries. A required module imports only modules its own <code>honk.mod</code> requires. <code>replace github.com/user/geo =&gt; ../geo</code> in the project's <code>honk.mod</code> reads a required module from a local directory with its own <code>honk.mod</code> (to work on it locally), with no <code>honk.sum</code> entry; a dependency's replace lines are ignored.</li>
+<li><strong>Modules from elsewhere</strong> are git repositories at a path whose first segment is a host (<code>github.com/user/geo</code>), at a semantic version tag. <code>honk get github.com/user/geo@v1.2.0</code> adds them: <code>honk.mod</code> lists every module of the build (<code>require github.com/user/geo v1.2.0</code>; those only needed by others marked <code>// indirect</code>), each at the highest version anything requires (minimal version selection, as Go's), and <code>honk.sum</code> holds each module's tree hash. An import path starting with a host is a module's directory (<code>import &quot;github.com/user/geo/shapes&quot;</code>); inside such a module, plain paths are its own directories. Building never downloads: modules come from the module cache (where <code>honk get</code> and <code>honk mod download</code> put them, checked against <code>honk.sum</code>) or from <code>vendor/</code> (<code>honk mod vendor</code>); <code>honk mod tidy</code> drops the requirements no import needs. A module from elsewhere is trusted (asm, C functions) only if the project's <code>honk.mod</code> names it (<code>trusted github.com/user/geo</code>), and only the project's <code>honk.mod</code> links C libraries. A required module imports only modules its own <code>honk.mod</code> requires. <code>replace github.com/user/geo =&gt; ../geo</code> in the project's <code>honk.mod</code> reads a required module from a local directory with its own <code>honk.mod</code> (to work on it locally), with no <code>honk.sum</code> entry; a dependency's replace lines are ignored.</li>
 <li>Export by capitalization applies to functions, methods, types, struct fields and constants. Enum variants share their enum's visibility, so <code>is</code> chains work across modules: <code>if s is geometry.Circle(r)</code>.</li>
 <li>Outside its module, a struct literal can set only exported fields; private ones start at zero. This is how a module guards its invariants.</li>
 <li>Methods can be declared only in the module that defines the type.</li>
@@ -1874,13 +1874,15 @@ func Add(a i64, b i64) i64 {
 </ul>
 <h3 id="trusted-modules"><a href="#trusted-modules">Trusted modules</a></h3>
 <p><code>asm</code> is allowed only in modules the project marks as trusted. Everywhere else it is a compile error, so a dependency cannot slip assembly in unnoticed.</p>
-<p>Trust is declared outside the language, in a plain-text <code>trusted</code> file at the project root, one module path per line:</p>
-<pre><code>// trusted
-cpu
-platform/simd
+<p>Trust is declared outside the code it is about, in the project's <code>honk.mod</code>, one line per module:</p>
+<pre><code>module myprogram
+
+trusted cpu
+trusted platform/simd
 </code></pre>
 <ul>
-<li>Paths are relative to the root, as in imports; a module in the root directory itself is <code>.</code>. Blank lines and <code>//</code> comments are ignored. A missing file trusts nothing.</li>
+<li>Paths are relative to the root, as in imports; a module in the root directory itself is <code>.</code>, one from elsewhere its import path. Only the project's own <code>honk.mod</code> counts: a module from elsewhere cannot trust itself.</li>
+<li>A <code>trusted</code> file at the root, one path per line (the only way until 0.6.2), still counts too.</li>
 <li>The standard library modules that need <code>asm</code> (runtime, syscalls) are trusted by default.</li>
 <li>Trust is not inherited: importing a trusted module is always allowed, but the importer gains no right to use <code>asm</code> itself.</li>
 <li>Trust is per module, not per function. Keep trusted modules small and expose safe, exported functions (like <code>cpu.Cycles()</code>) to the rest of the program.</li>
@@ -1897,7 +1899,7 @@ platform/simd
 module app
 link sqlite3                     // passed to clang as -lsqlite3
 
-// clib/clib.hk (clib is listed in trusted)
+// clib/clib.hk (honk.mod: trusted clib)
 module clib
 
 func strlen(s string) u64
@@ -2546,7 +2548,7 @@ func main() error {
 
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>

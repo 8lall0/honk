@@ -15,7 +15,7 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html">The language</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#explain">honk explain</a></li><li><a href="#mcp">honk mcp</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html">The language</a></li><li><a href="asm.html">Assembly and C</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#explain">honk explain</a></li><li><a href="#mcp">honk mcp</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>Commands</h1><p>What <code>honk help</code> says of each command.</p><h2 id="init"><a href="#init">honk init</a></h2><pre>Usage: honk init [-name n] [-board b] [dir]
@@ -195,7 +195,8 @@ the module&#x27;s private names:
 or func TestX(t mut testing.T) error, failing when it returns an error.
 t.Error, t.Errorf and t.Fail fail the test and let it go on; t.Log and
 t.Logf record lines shown when it fails (or with -v); t.Skip marks it
-skipped. A panic ends the module&#x27;s run (the test that was running is
+skipped. After t.FakeTime() a test&#x27;s sleeps and timeouts take no time (honk
+doc testing T.FakeTime). A panic ends the module&#x27;s run (the test that was running is
 named). Tests run in their module&#x27;s directory. Other commands leave
 _test.hk files out, except check.
 
@@ -237,7 +238,7 @@ module with AddressSanitizer and libFuzzer&#x27;s coverage and runs the target
 on generated inputs, for -fuzztime (default: until stopped) or until an
 input makes it fail, panic, leak or touch memory it must not: libFuzzer
 then saves the input in testdata/fuzz/FuzzXxx, where honk test finds it
-from then on. Its corpus is kept in $XDG_CACHE_HOME/honk/fuzz (or
+from then on, after some seconds spent making it smaller while it fails. Its corpus is kept in $XDG_CACHE_HOME/honk/fuzz (or
 ~/.cache/honk/fuzz). Linux only.
 
 Flags:
@@ -351,7 +352,7 @@ Examples:
     vendor     copy every required module into vendor/&lt;path&gt;, listed in
                vendor/modules.txt: builds then use vendor/ and need no cache
 
-A module is trusted (asm, C functions) only if the project&#x27;s trusted file
+A module is trusted (asm, C functions) only if the project&#x27;s honk.mod
 names it (its import path), and only the project&#x27;s honk.mod links C
 libraries.</pre><h2 id="explain"><a href="#explain">honk explain</a></h2><pre>Usage: honk explain file [code values...]
 
@@ -418,7 +419,7 @@ lldb reads it with command script import, from a file named honk_lldb.py:
     lldb app -o &quot;command script import honk_lldb.py&quot;</pre>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>
