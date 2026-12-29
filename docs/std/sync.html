@@ -26,7 +26,8 @@ with the last copy.</p><p>A Mutex is a channel with room for its one value: Lock
 (waiting while another goroutine has it), lends it, and sends it back.</p><div class="decl" id="NewMutex"><pre><code><span class="k">func</span> NewMutex[T any](v <span class="k">own</span> T) Mutex[T]</code></pre><p>NewMutex makes a Mutex holding v.</p></div><div class="decl" id="NewOnce"><pre><code><span class="k">func</span> NewOnce[T clonable](f <span class="k">own</span> <span class="k">func</span>() T) Once[T]</code></pre><p>NewOnce is a Once whose value f makes.</p></div><div class="decl" id="NewMap"><pre><code><span class="k">func</span> NewMap[K comparable, V clonable]() Map[K, V]</code></pre><p>NewMap makes an empty Map.</p></div><div class="decl" id="NewWaitGroup"><pre><code><span class="k">func</span> NewWaitGroup() WaitGroup</code></pre><p>NewWaitGroup makes a WaitGroup with a count of zero.</p></div><div class="decl" id="Mutex"><pre><code><span class="k">struct</span> Mutex[T any] {
     <span class="c">// has unexported fields</span>
 }</code></pre><p>Mutex holds a T shared by goroutines; Lock lends it to one at a time.</p><div class="decl" id="Mutex.Lock"><pre><code><span class="k">func</span> (m Mutex[T]) Lock(f <span class="k">func</span>(<span class="k">mut</span> T))</code></pre><p>Lock runs f with the value, while no other goroutine can use it. The
-value cannot escape f: f borrows it.</p></div><div class="decl" id="Mutex.TryLock"><pre><code><span class="k">func</span> (m Mutex[T]) TryLock(f <span class="k">func</span>(<span class="k">mut</span> T)) bool</code></pre><p>TryLock is Lock if no other goroutine has the value now; if one has, it
+value cannot escape f: f borrows it. If f panics the Mutex is free again,
+and the value is as f left it.</p></div><div class="decl" id="Mutex.TryLock"><pre><code><span class="k">func</span> (m Mutex[T]) TryLock(f <span class="k">func</span>(<span class="k">mut</span> T)) bool</code></pre><p>TryLock is Lock if no other goroutine has the value now; if one has, it
 returns false at once and f does not run.</p></div></div><div class="decl" id="Once"><pre><code><span class="k">struct</span> Once[T clonable] {
     <span class="c">// has unexported fields</span>
 }</code></pre><p>Once makes a value the first time it is asked for, whichever goroutine
@@ -40,7 +41,7 @@ step that no other goroutine can interleave with.</p></div></div><div class="dec
 Done, and Wait returns once the count is back to zero.</p><div class="decl" id="WaitGroup.Add"><pre><code><span class="k">func</span> (w WaitGroup) Add(n i64)</code></pre><p>Add adds n to the count.</p></div><div class="decl" id="WaitGroup.Done"><pre><code><span class="k">func</span> (w WaitGroup) Done()</code></pre><p>Done subtracts one from the count.</p></div><div class="decl" id="WaitGroup.Wait"><pre><code><span class="k">func</span> (w WaitGroup) Wait()</code></pre><p>Wait waits until the count is zero.</p></div></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.5, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.6, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>
