@@ -93,7 +93,7 @@ func checkText(data string) error {
 // skim is where the value at s[at] ends, or -1 when it is not valid (or
 // nested too deep): what the parser accepts, with nothing built.
 func skim(s string, at i64, depth i64) i64 {
-    if at >= len(s) || depth >= 10000 {
+    if at >= len(s) {
         return -1
     }
     let mut i = at
@@ -102,6 +102,9 @@ func skim(s string, at i64, depth i64) i64 {
         return skimString(s, i)
     }
     if c == '{' || c == '[' {
+        if depth >= 10000 {
+            return -1
+        }
         let close = c + 2
         i = skimSpace(s, i + 1)
         if i < len(s) && s[i] == close {

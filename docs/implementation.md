@@ -777,6 +777,18 @@ parseTag per field) -> 223 -> 155 ms, Go 213-225; Marshal 710 -> 85
 (Go 97, with the inlined string append). The runtime's `string(b)`
 checks 8 ASCII bytes at a time.
 
+**One pass** (2026-12-29): reading 102 -> 58 ms (serde_json 84). The text is
+no longer checked first when v is zero (`reflect.IsZero`), the usual case:
+`decodeText` checks what it passes, and a bad text makes v zero again; which
+error it is, `checkText` finds afterwards. A v that holds something is still
+checked for first. A struct's fields are tried in their order against the
+text (`parser.key`: the quoted name and the colon, compared in place) before
+keys are looked up one by one. The path for error texts is no longer kept:
+`pathAt` finds it by reading the text again. Elements are decoded in the
+list. Fields in the reverse order: 114 -> 98 ms; indented 146 -> 80.
+Decoder.Decode reads the same way. examples/json_damaged compares with the
+decoder before.
+
 Speed (2026-12-27; bench/json, 19 MB): Marshal 93 -> 45 ms, Unmarshal 150 ->
 114 (Rust's serde_json 28 and 81). A tag that is only a name (`plainTag`) is
 recognized when compiling, since LLVM runs the small loop over a constant;

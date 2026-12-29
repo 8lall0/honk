@@ -256,9 +256,8 @@ func (d mut Decoder) nextValue() ([]u8, error) {
 func (d mut Decoder) Decode[T any](v mut T) error {
     let ?terr = d.beforeValue()
     let text, ?err = d.nextValue()
-    let tree, ?perr = Parse(validUTF8(text))
-    let mut st = decState{ useNumber: d.useNumber, disallow: d.disallow }
-    let ?ferr = decodeValue(tree, mut v, mut st, false)
+    let mut st = decState{ text: validUTF8(text), useNumber: d.useNumber, disallow: d.disallow }
+    let ?ferr = decodeAll(mut v, mut st)
     d.afterValue()
     return clone(st.err)
 }

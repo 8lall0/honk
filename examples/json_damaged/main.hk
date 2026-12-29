@@ -1,0 +1,98 @@
+// json.Unmarshal on 6,000 texts, most of them damaged, into ten kinds of
+// target, empty and not: a hash of every value and error, as the decoder
+// that checked the whole text first gave them.
+module main
+
+import "encoding/json"
+import "fmt"
+import "math/rand"
+import "strings"
+
+struct In {
+    A i64            `json:"a"`
+    B []string       `json:"b"`
+    M map[string]i64 `json:"m"`
+}
+
+struct All {
+    I   i32             `json:"i"`
+    U   u8              `json:"u"`
+    F   f64             `json:"f"`
+    G   f32             `json:"g"`
+    S   string          `json:"s"`
+    T   bool            `json:"t"`
+    Q   i64             `json:"q,string"`
+    L   []In            `json:"l"`
+    P   *In             `json:"p"`
+    X   In              `json:"x"`
+    Y   any             `json:"y"`
+    R   json.RawMessage `json:"r"`
+    Arr [3]i64          `json:"arr"`
+    Raw []u8            `json:"raw"`
+    MM  map[i64]In      `json:"mm"`
+    LL  [][]i64         `json:"ll"`
+}
+
+func show[T any](data string, start own T, h mut u64, n mut i64) {
+    let mut v = start
+    let err = json.Unmarshal([]u8(data), mut v)
+    let back, _ = json.Marshal(v)
+    let text, _ = string(back)
+    let line = str(err) + "|" + text
+    for c in []u8(line) {
+        h = wrapMul(h ^ u64(c), 1099511628211)
+    }
+    if err == error.No {
+        n++
+    }
+}
+
+func main() {
+    let base = []string{`{"i":-12,"u":200,"f":1.5e3,"g":0.25,"s":"he\u00e9\nllo","t":true,"q":"42","l":[{"a":1,"b":["x","y\\"],"m":{"k":7,"\u006b2":8}},{"a":2},null],"p":{"a":9},"x":{"A":5,"zz":[1,{"q":[]}]},"y":[1,"two",{"three":null}],"r":{"any":[true]},"arr":[1,2,3,4],"raw":"aGk=","mm":{"1":{"a":1},"-2":{}},"ll":[[1,2],[],[3]]}`,
+        ` { "i" : 1 , "l" : [ { "a" : 3 , "b" : [ ] , "m" : { } } , { } ] , "unknown" : { "a" : [ 1.5 , -0 , 1e9 ] , "b" : "\ud83d\ude00" } , "t" : false , "x" : null , "p" : null } `,
+        `[{"a":1,"b":["p","q"],"m":{"z":1}},{"a":2,"b":null,"m":null},{"a":-3}]`,
+        `[[1,2,3],[4,5],[],[6]]`, `{"a":{"a":1},"b":{"b":["s"]},"c":null}`, `"text \" with \\ escapes"`, `12345`, `null`, ` [ 1 , 2 , 3 ] `}
+    let bits = []string{"", "\"", "\\", "{", "}", "[", "]", ",", ":", "null", "true", "fals", "0", "01", "-", "1e", "1.", " ", "\n", "\u{1}", "\\u12", "\\q", "{}", "[]", "\"a\":", "99999999999999999999", "é", "\u{0}", "1e999", "300"}
+    let mut r = rand.New(7, 9)
+    let mut h = u64(14695981039346656037)
+    let mut good = 0
+    let mut parts []u64
+    for round in 0..6000 {
+        let b = []u8(base[r.IntN(len(base))])
+        let mut t = clone(b)
+        for _ in 0..r.IntN(3) {
+            let at = r.IntN(len(t) + 1)
+            let cut = min(r.IntN(4), len(t) - at)
+            let mut n = clone(t[:at])
+            append(mut n, []u8(bits[r.IntN(len(bits))])...)
+            if r.IntN(8) != 0 {
+                append(mut n, t[at + cut:]...)
+            }
+            t = n
+        }
+        let s, _ = string(t)
+        show(s, All{}, mut h, mut good)
+        show(s, All{ I: 5, S: "old", X: In{ A: 3 }, Arr: [3]i64{7, 7, 7} }, mut h, mut good)
+        let nl []In
+        show(s, nl, mut h, mut good)
+        show(s, []In{In{ A: 4 }}, mut h, mut good)
+        let mut mp map[string]In
+        show(s, clone(mp), mut h, mut good)
+        mp.set("a", In{ A: 77 })
+        show(s, clone(mp), mut h, mut good)
+        let nn [][]i64
+        show(s, nn, mut h, mut good)
+        show(s, "", mut h, mut good)
+        show(s, 0, mut h, mut good)
+        if round % 500 == 499 {
+            append(mut parts, h)
+        }
+    }
+    for d in []i64{9999, 10000, 10001} {
+        let deep = strings.Repeat("[", d) + "1" + strings.Repeat("]", d)
+        show("{\"zz\":" + deep + "}", All{}, mut h, mut good)
+        show("{\"y\":" + deep[1:len(deep) - 1] + "}", In{}, mut h, mut good)
+        append(mut parts, h)
+    }
+    fmt.Println(good, parts)
+}
