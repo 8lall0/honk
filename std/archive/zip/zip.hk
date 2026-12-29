@@ -472,11 +472,12 @@ func (z Reader) Extract(dir string) error {
 // Writer writes an archive: WriteHeader for each file, then its contents;
 // Close at the end.
 struct Writer {
-    out     io.Writer // not here while z has it
-    at      i64       // bytes written to it
-    z       flate.Writer
-    packing bool // z has out
-    open    bool // a file is being written
+    out     io.Writer     // not here while z has it
+    at      i64           // bytes written to it
+    z       *flate.Writer // (a box: it is 3 KB, much to pass by value)
+    packing bool          // z has out
+    made    bool          // z was made: Reset for the next file
+    open    bool          // a file is being written
     files   []Header
     from    i64 // where the file's data start
     crc     crc32.Digest
@@ -552,6 +553,9 @@ func (z mut Writer) WriteHeader(h Header) error {
 }
 
 func dosTime(t time.Time) (i64, i64) {
+    if t.IsZero() {
+        return 0, 1 << 5 | 1 // (no look at the time zone)
+    }
     let year, month, day = t.Date()
     let hour, minute, sec = t.Clock()
     if year < 1980 || year > 2107 {
@@ -603,8 +607,13 @@ func (z mut Writer) start(x own Header) error {
     z.size = 0
     z.crc.Reset()
     if h.Method == Deflate {
-        let fz, ?zerr = flate.NewWriter(take(mut z.out), 6)
-        z.z = fz
+        if z.made {
+            let _none = z.z.Reset(take(mut z.out))
+        } else {
+            let fz, ?zerr = flate.NewWriter(take(mut z.out), 6)
+            z.z = new(fz)
+            z.made = true
+        }
         z.packing = true
     }
     z.open = true
@@ -620,11 +629,9 @@ func (z mut Writer) finish() error {
     z.open = false
     if z.packing {
         z.packing = false
-        let mut fz = take(mut z.z)
-        let err = fz.Close()
-        z.at += fz.Written()
-        let out, _ = fz.Finish()
-        z.out = out
+        let err = z.z.Close()
+        z.at += z.z.Written()
+        z.out = z.z.Reset(io.Discard{})
         let ?zerr = err
     }
     let packed = z.at - z.from

@@ -269,10 +269,21 @@ func unitWorker(todo chan i64, done chan unitOut, in rc splitIn) {
 
 // copiedIn reports whether each unit that calls f has a copy of its own: the
 // runtime's always inlined functions, which ThinLTO inlines or not by its
-// estimates (honk_map_find was called or not as the program grew).
+// estimates (honk_map_find was called or not as the program grew), and a
+// function given a function, up to copyMost bytes: beside its caller, the
+// calls of what it was given become direct ones (ThinLTO takes in only
+// small functions).
 func copiedIn(lines []string, f irFunc) bool {
-    return strings.HasPrefix(f.name, "@honk_") && strings.HasPrefix(lines[f.first], "define private ") && strings.Contains(lines[f.first], " alwaysinline")
+    if !strings.HasPrefix(lines[f.first], "define private ") {
+        return false
+    }
+    if strings.HasPrefix(f.name, "@honk_") {
+        return strings.Contains(lines[f.first], " alwaysinline")
+    }
+    return strings.Contains(lines[f.first], ") inlinehint ") && funcBytes(lines, f) <= copyMost
 }
+
+let copyMost = 30000
 
 // funcBytes is the size of a function's text.
 func funcBytes(lines []string, f irFunc) i64 {
@@ -329,6 +340,9 @@ func unitText(lines []string, u i64, types []string, decls []string, named []str
             }
             copied.set(name, true)
             more = true
+            if funcs[j].mark != "" {
+                append(mut rbody, funcs[j].mark + "\n")
+            }
             for k in funcs[j].first..funcs[j].last + 1 {
                 append(mut rbody, rn.line(lines[k], globals, mut refs), "\n")
             }
@@ -734,4 +748,57 @@ func sortStrings(xs mut []string) {
             xs[j - 1] = t
         }
     }
+}
+
+// LiteralTypes is a unit's text with the runtime's value types (%str,
+// %slice, %err...) written out. ThinLTO gives an imported function its own
+// %err, and a call whose type differs from its callee's is never inlined:
+// a string's ReadRune stayed a call per letter (18 ms -> 4). No local has
+// one of these names.
+func LiteralTypes(ir string) string {
+    let mut out = ""
+    let mut from = 0
+    let mut inStr = false
+    let mut k = 0
+    for k < len(ir) {
+        let c = ir[k]
+        if c == '"' {
+            inStr = !inStr
+        } else if c == '\n' {
+            inStr = false
+            if k + 1 < len(ir) && ir[k + 1] == '%' { // a type's own line
+                k += 2
+                continue
+            }
+        } else if c == '%' && !inStr {
+            let mut e = k + 1
+            for e < len(ir) && isSymChar(ir[e]) {
+                e++
+            }
+            let mut lit = ""
+            match ir[k + 1:e] {
+                "str", "slice" {
+                    lit = "{ ptr, i64, i64 }"
+                }
+                "iface", "fn" {
+                    lit = "{ ptr, ptr }"
+                }
+                "err" {
+                    lit = "{ { ptr, i64, i64 }, i64, ptr }"
+                }
+                else {
+                }
+            }
+            if lit != "" {
+                append(mut out, ir[from:k])
+                append(mut out, lit)
+                from = e
+            }
+            k = e
+            continue
+        }
+        k++
+    }
+    append(mut out, ir[from:])
+    return out
 }

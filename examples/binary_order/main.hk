@@ -1,0 +1,42 @@
+// The byte orders read and write at every place of a slice, one access each,
+// and never past its end.
+module main
+
+import "encoding/binary"
+import "fmt"
+
+func main() {
+    let mut b = make([]u8, 40)
+    for i in 0..len(b) {
+        b[i] = u8(i * 37 % 256)
+    }
+    let mut wrong = 0
+    for at in 0..33 {
+        let mut le = u64(0)
+        let mut be = u64(0)
+        for k in 0..8 {
+            le |= u64(b[at + k]) << u64(8 * k)
+            be = be << 8 | u64(b[at + k])
+        }
+        let p = b[at:at + 8]
+        if binary.LittleEndian.Uint64(p) != le || binary.BigEndian.Uint64(p) != be || u64(binary.LittleEndian.Uint32(p)) != le & 0xffffffff ||
+            u64(binary.BigEndian.Uint32(p)) != be >> 32 {
+            wrong++
+        }
+        let mut c = make([]u8, 10)
+        binary.LittleEndian.PutUint64(mut c[1:9], be)
+        if binary.BigEndian.Uint64(c[1:9]) != le || c[0] != 0 || c[9] != 0 {
+            wrong++
+        }
+        binary.BigEndian.PutUint32(mut c[3:7], 0x01020304)
+        if fmt.Sprint(c[3:7]) != "[1 2 3 4]" || c[2] != b[at + 6] || c[7] != b[at + 1] {
+            wrong++
+        }
+        binary.LittleEndian.PutUint32(mut c[3:7], 0x01020304)
+        if fmt.Sprint(c[3:7]) != "[4 3 2 1]" {
+            wrong++
+        }
+    }
+    fmt.Println("wrong:", wrong)
+    binary.LittleEndian.PutUint64(mut b[33:], 1) // 7 bytes: a panic
+}

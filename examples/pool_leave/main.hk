@@ -1,0 +1,50 @@
+// The threads of pools nobody uses any more end; a pool that waited for long
+// runs work again.
+module main
+
+import "fmt"
+import "os"
+import "thread"
+import "time"
+
+func work(c chan i64, n i64) {
+    send(c, n)
+}
+
+func round(p thread.Pool) i64 {
+    let c = make(chan i64, 4)
+    for i in 0..4 {
+        p.Go(work(c, i))
+    }
+    let mut sum = 0
+    for _ in 0..4 {
+        let n, _ = recv(c)
+        sum += n
+    }
+    return sum
+}
+
+func threads() i64 {
+    let d, _ = os.ReadDir("/proc/self/task")
+    return len(d)
+}
+
+func main() {
+    let kept = thread.NewPool(4)
+    let mut sum = round(kept)
+    for _ in 0..100 {
+        sum += round(thread.NewPool(4))
+    }
+    fmt.Println(sum)
+    // they leave after a second; a busy computer gets more time
+    for _ in 0..100 {
+        time.Sleep(100 * time.Millisecond)
+        if threads() < 20 {
+            break
+        }
+    }
+    fmt.Println("left:", threads() < 20)
+    fmt.Println(round(kept))
+    let sums, more = kept.All(round(kept), round(thread.NewPool(1)))
+    fmt.Println(sums, more)
+}

@@ -1,8 +1,84 @@
 // Package textcode is what base64, base32 and hex share: their streams.
 module textcode
 
+import "encoding/binary"
 import "errors"
 import "io"
+
+// Text is the text of b after its first 16 bytes, which are room for what a
+// string keeps before its own: string(b[16:]) without the copy. An error if
+// it is not UTF-8.
+func Text(b own []u8) (string, error)
+
+// Known is Text for bytes that cannot be anything but UTF-8.
+func Known(b own []u8) string
+
+// Letters decodes groups of 8 letters of bits bits each from the start of s,
+// up to the first with something else in it, or near the end: the bytes, and
+// how many letters gave them. values has each letter's value, 255 for what
+// is none.
+func Letters(s string, values [256]u8, bits i64) ([]u8, i64) {
+    // a letter's bits where they go in half a group, by its place there; the
+    // top bit: not a letter
+    let mut place [1024]u32
+    for i in 0..256 {
+        for k in 0..4 {
+            place[k << 8 | i] = u32(0x80000000)
+            if values[i] != 255 {
+                place[k << 8 | i] = u32(values[i]) << u32((3 - k) * bits)
+            }
+        }
+    }
+    let mut out = make([]u8, len(s) / 8 * bits + 8)
+    let mut n = 0
+    let mut at = 0
+    let half = u64(4 * bits)
+    let top = u64(64 - 8 * bits)
+    for at + 32 <= len(s) { // four groups with one look at the lengths, and one for what is no letter
+        let g0 = group(s, at, place, half)
+        let g1 = group(s, at + 8, place, half)
+        let g2 = group(s, at + 16, place, half)
+        let g3 = group(s, at + 24, place, half)
+        if (g0 | g1 | g2 | g3) >> 63 != 0 {
+            break
+        }
+        put4(mut out[n:n + 3 * bits + 8], bits, g0 << top, g1 << top, g2 << top, g3 << top)
+        n += 4 * bits
+        at += 32
+    }
+    for at + 8 <= len(s) {
+        let g = group(s, at, place, half)
+        if g >> 63 != 0 {
+            break
+        }
+        binary.BigEndian.PutUint64(mut out[n:n + 8], g << top)
+        n += bits
+        at += 8
+    }
+    truncate(mut out, n)
+    return out, at
+}
+
+func put4(out mut []u8, step i64, a u64, b u64, c u64, d u64) {
+    binary.BigEndian.PutUint64(mut out, a)
+    binary.BigEndian.PutUint64(mut out[step:], b)
+    binary.BigEndian.PutUint64(mut out[2 * step:], c)
+    binary.BigEndian.PutUint64(mut out[3 * step:], d)
+}
+
+// group is the bits of the 8 letters of s from at, the last of them lowest;
+// the top bit if one is no letter.
+func group(s string, at i64, place [1024]u32, half u64) u64 {
+    let x = load32(s, at)
+    let y = load32(s, at + 4)
+    let a = place[x & 255] | place[256 | x >> 8 & 255] | place[512 | x >> 16 & 255] | place[768 | x >> 24]
+    let b = place[y & 255] | place[256 | y >> 8 & 255] | place[512 | y >> 16 & 255] | place[768 | y >> 24]
+    return u64((a | b) & 0x80000000) << 32 | u64(a) << half | u64(b)
+}
+
+// load32 is the 4 bytes of s from at, the least significant first: the
+// caller has checked that s has them.
+func load32(s string, at i64) u32
 
 // Encoder encodes what is written to it, for w. Close writes the end.
 struct Encoder {

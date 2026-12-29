@@ -1,0 +1,114 @@
+// archive/tar, archive/zip and compress/brotli: 2,000 files (7.8 MB of text)
+// written and read in memory, best of 5. Lines "name value unit better".
+module main
+
+import "archive/tar"
+import "archive/zip"
+import "bytes"
+import "compress/brotli"
+import "errors"
+import "fmt"
+import "io"
+import "strconv"
+import "strings"
+import "time"
+
+func bench(name string, f func()) {
+    let mut best = 1 << 60
+    for _ in 0..5 {
+        let t = time.Now()
+        f()
+        best = min(best, time.Since(t).Microseconds())
+    }
+    fmt.Println(name, strconv.FormatFloat(f64(best) / 1000.0, 'f', 1), "ms", "less")
+}
+
+func written(kept []io.Writer) []u8 {
+    match kept[0] {
+        bytes.Buffer(b) {
+            return clone(b.Bytes())
+        }
+        else {
+            panic("not a buffer")
+        }
+    }
+}
+
+func main() error {
+    let mut names []string
+    let mut files [][]u8
+    let mut total = 0
+    for i in 0..2000 {
+        let mut b strings.Builder
+        for j in 0..100 {
+            b.WriteString("line " + str(j * 7919 % 1009) + " of file " + str(i * 31 % 977) + ", some words\n")
+        }
+        append(mut names, "dir" + str(i % 20) + "/file" + str(i) + ".txt")
+        append(mut files, []u8(b.String()))
+        total += len(files[i])
+    }
+    let mut out []u8
+    let mut kept []io.Writer // (what a benchmark wrote: a slice, to be moved out of its closure)
+    bench("tar_write", func() {
+        let mut w = tar.NewWriter(bytes.Buffer{})
+        for i, f in files {
+            let _ = w.WriteHeader(tar.Header{ Name: names[i], Mode: 0o644, Size: len(f) })
+            let _, _ = w.Write(f)
+        }
+        let b, _ = w.Finish()
+        truncate(mut kept, 0)
+        append(mut kept, b)
+    })
+    out = written(kept)
+    let mut got = 0
+    bench("tar_read", func() {
+        got = 0
+        let mut r = tar.NewReader(bytes.NewReader(clone(out)))
+        for {
+            let _, err = r.Next()
+            if errors.Is(err, io.EOF) {
+                break
+            }
+            let d, _ = io.ReadAll(mut r)
+            got += len(d)
+        }
+    })
+    fmt.Println("#", got == total)
+    bench("zip_write", func() {
+        let mut w = zip.NewWriter(bytes.Buffer{})
+        for i, f in files {
+            let _ = w.WriteHeader(zip.Header{ Name: names[i], Method: zip.Deflate })
+            let _, _ = w.Write(f)
+        }
+        let b, _ = w.Finish()
+        truncate(mut kept, 0)
+        append(mut kept, b)
+    })
+    out = written(kept)
+    fmt.Println("# zip bytes", len(out))
+    bench("zip_read", func() {
+        got = 0
+        let z, _ = zip.NewReader(bytes.NewReader(clone(out)), len(out))
+        for h in z.Files {
+            let mut f, _ = z.OpenFile(h)
+            let d, _ = io.ReadAll(mut f)
+            got += len(d)
+        }
+    })
+    fmt.Println("#", got == total)
+    let mut all []u8
+    for f in files {
+        append(mut all, f...)
+    }
+    bench("brotli_enc5", func() {
+        let b, _ = brotli.Compress(all, 5)
+        out = b
+    })
+    fmt.Println("# brotli bytes", len(out))
+    bench("brotli_dec", func() {
+        let b, _ = brotli.Decompress(out)
+        got = len(b)
+    })
+    fmt.Println("#", got == total)
+    return error.No
+}

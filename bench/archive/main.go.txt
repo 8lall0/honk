@@ -1,0 +1,81 @@
+package main
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+)
+
+func bench(name string, f func()) {
+	best := int64(1 << 60)
+	for i := 0; i < 5; i++ {
+		t := time.Now()
+		f()
+		best = min(best, time.Since(t).Microseconds())
+	}
+	fmt.Printf("%s %.1f ms less\n", name, float64(best)/1000)
+}
+
+func main() {
+	var names []string
+	var files [][]byte
+	total := 0
+	for i := 0; i < 2000; i++ {
+		var b strings.Builder
+		for j := 0; j < 100; j++ {
+			fmt.Fprintf(&b, "line %d of file %d, some words\n", j*7919%1009, i*31%977)
+		}
+		names = append(names, fmt.Sprintf("dir%d/file%d.txt", i%20, i))
+		files = append(files, []byte(b.String()))
+		total += b.Len()
+	}
+	var out []byte
+	got := 0
+	bench("tar_write", func() {
+		var b bytes.Buffer
+		w := tar.NewWriter(&b)
+		for i, f := range files {
+			w.WriteHeader(&tar.Header{Name: names[i], Mode: 0o644, Size: int64(len(f))})
+			w.Write(f)
+		}
+		w.Close()
+		out = bytes.Clone(b.Bytes())
+	})
+	bench("tar_read", func() {
+		got = 0
+		r := tar.NewReader(bytes.NewReader(bytes.Clone(out)))
+		for {
+			if _, err := r.Next(); err == io.EOF {
+				break
+			}
+			d, _ := io.ReadAll(r)
+			got += len(d)
+		}
+	})
+	fmt.Println("#", got == total)
+	bench("zip_write", func() {
+		var b bytes.Buffer
+		w := zip.NewWriter(&b)
+		for i, f := range files {
+			e, _ := w.Create(names[i])
+			e.Write(f)
+		}
+		w.Close()
+		out = bytes.Clone(b.Bytes())
+	})
+	fmt.Println("# zip bytes", len(out))
+	bench("zip_read", func() {
+		got = 0
+		z, _ := zip.NewReader(bytes.NewReader(bytes.Clone(out)), int64(len(out)))
+		for _, h := range z.File {
+			f, _ := h.Open()
+			d, _ := io.ReadAll(f)
+			got += len(d)
+		}
+	})
+	fmt.Println("#", got == total)
+}

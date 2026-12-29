@@ -1629,6 +1629,29 @@ shr51: u128 by value) were 25 calls per field multiplication: 90 -> 54
 us (Go 46); the rest level. Pointers are opaque, so no type needs a
 name; the compiler's IR text grows 19%, its build ~2%.
 
+The same held for the runtime's own named types until 2026-12-29: every
+function of another unit that returns a string, a slice or an error
+(`%str`, `%slice`, `%err`) stayed a call. main.hk now writes them out in
+each unit's text after the validator has judged it (`check.LiteralTypes`;
+no local value may have one of their names): strings.Reader.ReadRune 18 ->
+4.5 ms for 5.8 M letters. And a function given a function has LLVM's
+`inlinehint` (gen.hk `hint`, its literals too), is copied into each unit
+that calls it (`copiedIn`, up to 30 KB of text) and has a higher inlining
+threshold at the link, so what it was given is called directly, as Rust's
+generics are: strings.FieldsFuncSeq 28 -> 6 ms, bytes.DeleteFunc 24 -> 10;
+the compiler grows 2%.
+
+A clone of a slice whose elements own nothing is one memcpy into memory
+that was not zeroed first (`honk_slice_copy`): 32 MB 4.5 -> 2.3 ms, Rust's
+time.
+
+Against Rust (2026-12-29, bench/archive, bench/json and the library table,
+best of 3, the same machine) most rows are level or ahead. Behind:
+json.Unmarshal 0.81x (the text is checked whole first, so that a syntax
+error changes nothing), slices.DeleteFunc 0.88x (the check of each write's
+index), ed25519 signing 0.89x (copies of the field elements around the
+asm), bytes.Buffer.ReadFrom and FieldsFunc 0.86-0.95x.
+
 ## Build cache
 
 **Build cache** (2026-12-22, user's request: "preventing honk to rebuild

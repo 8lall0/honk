@@ -1,0 +1,88 @@
+// flate.Writer.Reset: each stream is the same as a new Writer's, whatever was
+// written before; and the CRC-32 of every length against one byte at a time.
+module main
+
+import "bytes"
+import "compress/flate"
+import "fmt"
+import "hash/crc32"
+import "io"
+
+func written(w own io.Writer) []u8 {
+    match w {
+        bytes.Buffer(b) {
+            return clone(b.Bytes())
+        }
+        else {
+            panic("not a buffer")
+        }
+    }
+}
+
+func input(n i64, seed i64) []u8 {
+    let mut b = make([]u8, n)
+    for i in 0..n {
+        b[i] = u8((i * i / 7 + seed * (i % 13)) % 61 + 32)
+    }
+    return b
+}
+
+func main() error {
+    let sizes = []i64{0, 1, 100, 127, 128, 5000, 65535, 65536, 200000, 300, 40000}
+    for level in -2..10 {
+        let mut one, ?err = flate.NewWriter(bytes.Buffer{}, level)
+        let mut same = 0
+        for k, n in sizes {
+            let data = input(n, k)
+            let _, ?werr = one.Write(data)
+            let ?cerr = one.Close()
+            let size = one.Written()
+            let got = written(one.Reset(bytes.Buffer{}))
+            let mut fresh, ?ferr = flate.NewWriter(bytes.Buffer{}, level)
+            let _, ?w2err = fresh.Write(data)
+            let w, ?f2err = fresh.Finish()
+            let mut r = flate.NewReader(bytes.NewReader(clone(got)))
+            let back, ?rerr = io.ReadAll(mut r)
+            if bytes.Equal(got, written(w)) && size == len(got) && bytes.Equal(back, data) {
+                same++
+            }
+            // what is not closed is lost
+            let _, ?w3err = one.Write(data)
+            let _old = one.Reset(bytes.Buffer{})
+        }
+        fmt.Println(level, same == len(sizes))
+    }
+
+    let data = input(300, 3)
+    let mut wrong = 0
+    for poly in []u32{crc32.IEEE, crc32.Castagnoli, crc32.Koopman} {
+        let tab = crc32.MakeTable(poly)
+        for n in 0..len(data) {
+            let mut c = u32(0)
+            for b in data[:n] {
+                c = crc32.Update(c, tab, []u8{b})
+            }
+            if c != crc32.Checksum(data[:n], tab) {
+                wrong++
+            }
+        }
+        fmt.Printf("%08x\n", crc32.Checksum([]u8("123456789"), tab))
+    }
+    // long ones, at once and in parts (some processors take 64 bytes a step)
+    let long = input(5000, 5)
+    let mut slow = u32(0)
+    for i, b in long {
+        slow = crc32.Update(slow, crc32.IEEETable, []u8{b})
+        let n = i + 1
+        if n % 37 == 0 {
+            let mut d = crc32.NewIEEE()
+            let _, _ = d.Write(long[:n / 3])
+            let _, _ = d.Write(long[n / 3:n])
+            if crc32.ChecksumIEEE(long[:n]) != slow || d.Sum32() != slow {
+                wrong++
+            }
+        }
+    }
+    fmt.Println("wrong:", wrong)
+    return error.No
+}

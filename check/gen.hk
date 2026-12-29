@@ -150,6 +150,7 @@ struct Gen {
     dbgDesc       i64   // an interface's descriptor
     dbgKept       []i64 // typedefs naming the types interfaces hold (retainedTypes)
     dbgKeptId     i64
+    hint          string     // " inlinehint" in a function given a function (and its literals)
     dbgSP         i64        // the subprogram of the function being emitted (0: none)
     dbgArg        i64        // the parameter being declared (1-based), or 0
     sawGo         bool       // a go was compiled with usesGo off (see generate)
@@ -179,6 +180,7 @@ struct Gen {
     tmp     i64
     label   i64
     locals  map[i64]cvar
+    nearKey map[i64]i64 // a map loop's key -> the loop's index (its entry)
     scopes  [][]cvar
     temps   []cvar
     loops   []genLoop
@@ -395,10 +397,11 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     if goos == "linux" {
         // glibc keeps freed memory for reuse instead of handing it back
         // and faulting it in again: blocks below 32 MB from the heap (not a
-        // mapping each, unmapped on free), up to 16 MB kept free at its top
+        // mapping each, unmapped on free), up to 64 MB kept free at its top
         // (M_MMAP_THRESHOLD -3, M_TRIM_THRESHOLD -1; Go's runtime keeps
-        // freed memory too): strings1M 60 -> 52 ms, peak memory level
-        append(mut setup, "  call i32 @mallopt(i32 -3, i32 33554432)\n  call i32 @mallopt(i32 -1, i32 16777216)\n")
+        // freed memory too, and glibc goes up to 64 MB by itself when neither
+        // is set): strings1M 60 -> 52 ms, a list of 32 MB cloned 5 -> 2.5
+        append(mut setup, "  call i32 @mallopt(i32 -3, i32 33554432)\n  call i32 @mallopt(i32 -1, i32 67108864)\n")
         append(mut out, "declare i32 @mallopt(i32, i32)\n")
     }
     let mut end = ""
@@ -1223,8 +1226,14 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     let mut params []string
     let mut syms, _ = g.c.info.Params.getClone(fd.Id)
     let np = len(g.c.ts.list[sig].Params)
+    // a function given a function: inlined sooner (LLVM's hint), since the
+    // calls through it are then direct ones
+    g.hint = ""
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
+        if g.c.ts.kind(pt.T) == KFunc {
+            g.hint = " inlinehint"
+        }
         if g.srcParam(fd.Id, i) {
             append(mut params, sp("ptr %%p%d", str(i))) // a borrowed result points into it
             continue
@@ -1257,8 +1266,8 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     }
     // no tail calls: recursion stays recursion, so runaway recursion
     // overflows the stack instead of looping forever
-    let mut header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fd.Pos), g.fnName(p, fd.Id),
-        strings.Join(params, ", "), g.probeAttr(), dbgRef)
+    let mut header = sp("define private %s %s(%s)%s \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fd.Pos), g.fnName(p, fd.Id),
+        strings.Join(params, ", "), g.hint, g.probeAttr(), dbgRef)
     header = g.borrowsMark(fd.Id, np) + header
     // the parameters that are borrows of the caller's places (as the loop
     // below binds them; a small struct read is passed by value):
@@ -2028,6 +2037,13 @@ func zeroScalar(lt string) string {
 }
 
 func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
+    if s.Value is syntax.ECall(kc) {
+        if kc.Fun is syntax.EIdent(kf) {
+            if kf.Name == ".key" && len(kc.Args) == 2 {
+                g.nearKey.set(g.c.defOf(s.Names[0].Id), g.c.useOf(exprId(kc.Args[1].X)))
+            }
+        }
+    }
     if g.c.info.LetBorrows.has(s.Id) && isFuncLit(s.Value) {
         // a closure that borrows: a value that owns nothing (its env is here)
         let v, t, _ = g.expr(p, s.Value)

@@ -1,0 +1,48 @@
+// slices.Compact and DeleteFunc keep the same elements of numbers (no jumps),
+// strings and a defined type.
+module main
+
+import "fmt"
+import "slices"
+
+type Id i64
+
+func main() {
+    let mut bad = 0
+    for seed in 0..3000 {
+        let mut a []i64
+        let mut b []string
+        let mut c []Id
+        let mut x = seed * 7919 + 3
+        for _ in 0..seed % 23 {
+            x = (x * 1103515245 + 12345) & 0x7fffffff
+            append(mut a, x >> 16 & 3)
+            append(mut b, str(x >> 16 & 3))
+            append(mut c, Id(x >> 16 & 3))
+        }
+        let mut a2 = clone(a)
+        let mut b2 = clone(b)
+        slices.Compact(mut a)
+        slices.Compact(mut b)
+        slices.Compact(mut c)
+        slices.DeleteFunc(mut a2, func(v i64) bool { return v == seed & 3 })
+        slices.DeleteFunc(mut b2, func(v string) bool { return v == str(seed & 3) })
+        if !same(a, b) || !same(a2, b2) || len(a) != len(c) {
+            bad++
+            fmt.Println(a, b, a2, b2)
+        }
+    }
+    fmt.Println("bad:", bad)
+}
+
+func same(a []i64, b []string) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for i, x in a {
+        if str(x) != b[i] {
+            return false
+        }
+    }
+    return true
+}

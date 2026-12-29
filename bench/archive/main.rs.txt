@@ -1,0 +1,85 @@
+// The Rust twin of main.hk (scripts/vsgo.sh with VS=rust).
+// cargo: tar = "0.4"
+// cargo: zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+// cargo: flate2 = "1"
+// cargo: brotli = "8"
+use std::io::{Cursor, Read, Write};
+use std::time::Instant;
+
+fn bench(name: &str, mut f: impl FnMut()) {
+    let mut best = u128::MAX;
+    for _ in 0..5 {
+        let t = Instant::now();
+        f();
+        best = best.min(t.elapsed().as_micros());
+    }
+    println!("{name} {:.1} ms less", best as f64 / 1000.0);
+}
+
+fn main() {
+    let (mut names, mut files, mut total) = (vec![], vec![], 0);
+    for i in 0..2000 {
+        let mut s = String::new();
+        for j in 0..100 {
+            s += &format!("line {} of file {}, some words\n", j * 7919 % 1009, i * 31 % 977);
+        }
+        names.push(format!("dir{}/file{}.txt", i % 20, i));
+        total += s.len();
+        files.push(s.into_bytes());
+    }
+    let mut out = vec![];
+    let mut got = 0;
+    bench("tar_write", || {
+        let mut w = tar::Builder::new(Vec::new());
+        for (n, f) in names.iter().zip(&files) {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(f.len() as u64);
+            h.set_mode(0o644);
+            w.append_data(&mut h, n, &f[..]).unwrap();
+        }
+        out = w.into_inner().unwrap();
+    });
+    bench("tar_read", || {
+        got = 0;
+        let mut r = tar::Archive::new(Cursor::new(out.clone()));
+        for e in r.entries().unwrap() {
+            let mut d = vec![];
+            e.unwrap().read_to_end(&mut d).unwrap();
+            got += d.len();
+        }
+    });
+    println!("# {}", got == total);
+    bench("zip_write", || {
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (n, f) in names.iter().zip(&files) {
+            w.start_file(n.as_str(), o).unwrap();
+            w.write_all(f).unwrap();
+        }
+        out = w.finish().unwrap().into_inner();
+    });
+    println!("# zip bytes {}", out.len());
+    bench("zip_read", || {
+        got = 0;
+        let mut z = zip::ZipArchive::new(Cursor::new(out.clone())).unwrap();
+        for i in 0..z.len() {
+            let mut d = vec![];
+            z.by_index(i).unwrap().read_to_end(&mut d).unwrap();
+            got += d.len();
+        }
+    });
+    println!("# {}", got == total);
+    let all: Vec<u8> = files.concat();
+    bench("brotli_enc5", || {
+        out = vec![];
+        let p = brotli::enc::BrotliEncoderParams { quality: 5, ..Default::default() };
+        brotli::BrotliCompress(&mut &all[..], &mut out, &p).unwrap();
+    });
+    println!("# brotli bytes {}", out.len());
+    bench("brotli_dec", || {
+        let mut d = vec![];
+        brotli::BrotliDecompress(&mut &out[..], &mut d).unwrap();
+        got = d.len();
+    });
+    println!("# {}", got == total);
+}

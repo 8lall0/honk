@@ -5,6 +5,7 @@
 module x25519
 
 import "math/bits"
+import "simd"
 
 let dee = fe{ l0: 0x34dca135978a3, l1: 0x1a8283b156ebd, l2: 0x5e7a26001c029, l3: 0x739c663a03cbb, l4: 0x52036cee2b6ff }
 let dee2 = fe{ l0: 0x69b9426b2f159, l1: 0x35050762add7a, l2: 0x3cf44c0038052, l3: 0x6738cc7407977, l4: 0x2406d9dc56dff }
@@ -30,27 +31,46 @@ func zero() Point {
     return Point{ y: fe{ l0: 1 }, z: fe{ l0: 1 } }
 }
 
+// plus is a + b without carrying: of two products or differences (limbs under
+// 2^52) under 2^53, of one and such a sum under 2^54, which is what mul and
+// square take. Never the b of a sub, whose limbs stay under 2^52.
+func plus(a fe, b fe) fe {
+    return fe{ l0: wrapAdd(a.l0, b.l0), l1: wrapAdd(a.l1, b.l1), l2: wrapAdd(a.l2, b.l2), l3: wrapAdd(a.l3, b.l3),
+        l4: wrapAdd(a.l4, b.l4) }
+}
+
 func double(p Point) Point {
     let a = square(p.x)
     let b = square(p.y)
     let zz = square(p.z)
-    let c = add(zz, zz)
-    let h = add(a, b)
-    let e = sub(h, square(add(p.x, p.y)))
+    let c = plus(zz, zz)
+    let h = plus(a, b)
+    let e = sub(h, square(plus(p.x, p.y)))
     let g = sub(a, b)
-    let f = add(c, g)
+    let f = plus(c, g)
     return Point{ x: mul(e, f), y: mul(g, h), t: mul(e, h), z: mul(f, g) }
 }
 
 func addNear(p Point, q near) Point {
     let a = mul(sub(p.y, p.x), q.diff)
-    let b = mul(add(p.y, p.x), q.sum)
+    let b = mul(plus(p.y, p.x), q.sum)
     let c = mul(p.t, q.t2d)
-    let d = mul(p.z, q.z2)
+    return addTail(a, b, c, mul(p.z, q.z2))
+}
+
+// addBase is addNear for a q whose z is 1.
+func addBase(p Point, q near) Point {
+    let a = mul(sub(p.y, p.x), q.diff)
+    let b = mul(plus(p.y, p.x), q.sum)
+    let c = mul(p.t, q.t2d)
+    return addTail(a, b, c, plus(p.z, p.z))
+}
+
+func addTail(a fe, b fe, c fe, d fe) Point {
     let e = sub(b, a)
     let f = sub(d, c)
-    let g = add(d, c)
-    let h = add(b, a)
+    let g = plus(d, c)
+    let h = plus(b, a)
     return Point{ x: mul(e, f), y: mul(g, h), t: mul(e, h), z: mul(f, g) }
 }
 
@@ -229,17 +249,27 @@ func (s Scalar) Bytes() [32]u8 {
 func pickBase(i i64, digit i64) near {
     let sign = digit >> 63 // 0 or -1
     let size = (digit ^ sign) - sign
+    let none = u64((size - 1) >> 63 & 1) // the point of digit 0
     let mut v [15]u64
-    v[0] = 1
-    v[5] = 1
-    for j in 1..9 {
-        let same = u64(((size ^ j) - 1) >> 63 & 1)
-        let m = wrapSub(u64(0), same)
-        let from = (i * 8 + j - 1) * 15
-        for k in 0..15 {
-            v[k] = v[k] & ^m | baseTable[from + k] & m
-        }
+    let rows = baseTable[i * 120:i * 120 + 120]
+    let mut masks [8]u64 // all ones for the digit's point
+    for j in 0..8 {
+        masks[j] = wrapSub(u64(0), u64(((size ^ (j + 1)) - 1) >> 63 & 1))
     }
+    for let mut k = 0; k < 14; k += 2 { // two of a point's 15 numbers at once
+        let mut sum = simd.SplatU64x2(0)
+        for j in 0..8 {
+            sum = sum.Or(simd.LoadU64x2(rows, j * 15 + k).And(simd.SplatU64x2(masks[j])))
+        }
+        let two = sum.Array()
+        v[k] = two[0]
+        v[k + 1] = two[1]
+    }
+    for j in 0..8 {
+        v[14] |= rows[j * 15 + 14] & masks[j]
+    }
+    v[0] |= none
+    v[5] |= none
     let mut sum = fe{ l0: v[0], l1: v[1], l2: v[2], l3: v[3], l4: v[4] }
     let mut diff = fe{ l0: v[5], l1: v[6], l2: v[7], l3: v[8], l4: v[9] }
     let mut t2d = fe{ l0: v[10], l1: v[11], l2: v[12], l3: v[13], l4: v[14] }
@@ -268,13 +298,13 @@ func BaseMult(s Scalar) Point {
     e[63] += c
     let mut p = zero()
     for i in 0..32 {
-        p = addNear(p, pickBase(i, e[2 * i + 1]))
+        p = addBase(p, pickBase(i, e[2 * i + 1]))
     }
     for _ in 0..4 {
         p = double(p)
     }
     for i in 0..32 {
-        p = addNear(p, pickBase(i, e[2 * i]))
+        p = addBase(p, pickBase(i, e[2 * i]))
     }
     return p
 }

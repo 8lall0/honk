@@ -2546,11 +2546,41 @@ func (g mut Gen) encodeKey(addr string, key i64) string {
     return enc
 }
 
+// nearIndex is, for the key of a loop over a map, the index of its entry
+// there ("" for any other x): a map with the same keys, a clone above all,
+// often has it at the same place, and looking there first reads both maps in
+// order.
+func (g mut Gen) nearIndex(x syntax.Expr) string {
+    if x is syntax.EIdent(id) {
+        let i, ok = g.nearKey.get(g.c.useOf(id.Id))
+        if ok && g.locals.has(i) { // (not in a closure of the loop)
+            let v, _ = g.locals.getClone(i)
+            let r = g.newTmp()
+            g.emit(sp("%s = load i64, ptr %s", r, v.addr))
+            return r
+        }
+    }
+    return ""
+}
+
 // lookupKey evaluates a key for a lookup (has, get, del) and finds it; an
 // encoded key's string is freed once found.
 func (g mut Gen) lookupKey(p load.Program, x syntax.Expr, mt i64, addr string, isStr string, es string) (string, string, string) {
     let ik, sk = g.mapKey(p, x, mt, false)
-    let m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
+    let near = g.nearIndex(x)
+    let mut m = ""
+    let mut idx = ""
+    let mut found = ""
+    if near == "" {
+        m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
+    } else {
+        m = g.newTmp()
+        idx = g.newTmp()
+        found = g.newTmp()
+        g.emit(sp("%s = load ptr, ptr %s", m, addr))
+        g.emit(sp("%s = call i64 @honk_map_find_near(ptr %s, i64 %s, i64 %s, %%str %s, i1 %s, i64 %s)", idx, m, near, ik, sk, isStr, es))
+        g.emit(sp("%s = icmp sge i64 %s, 0", found, idx))
+    }
     if g.encodedKey(mt) {
         g.emit(sp("call void @honk_str_free_val(%%str %s)", sk))
     }

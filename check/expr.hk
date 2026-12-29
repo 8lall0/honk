@@ -1255,6 +1255,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) i64 {
     }
     c.info.Params.set(fl.Id, syms)
     append(mut c.lits, fl.Id)
+    let made = c.nextId
     c.blockIn(p, fl.Body)
     truncate(mut c.lits, len(c.lits) - 1)
     if nr > 0 && !c.alwaysReturns(fl.Body) {
@@ -1266,13 +1267,16 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) i64 {
     c.inHandler = savedHandler
     c.loops = savedLoops
     c.handlers = savedHandlers
-    // captures: uses inside the literal of variables declared before it
+    // captures: uses inside the literal of variables declared before it. A
+    // loop over a function in it is rewritten with new ids (rangeFunc), made
+    // while its body was checked
+    let madeEnd = c.nextId
     let mut ids = c.info.Uses.keys()
     sort.Ints(mut ids)
     let mut caps []i64
     let mut seen map[i64]bool
     for let mut i = 0; i < len(ids); i++ {
-        if ids[i] <= fl.Id || ids[i] > fl.End {
+        if (ids[i] <= fl.Id || ids[i] > fl.End) && (ids[i] < made || ids[i] >= madeEnd) {
             continue
         }
         let s, _ = c.info.Uses.get(ids[i])

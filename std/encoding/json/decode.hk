@@ -893,12 +893,9 @@ func (p mut parser) skip(s string) {
 
 // skipStr passes over the string literal at p.i.
 func (p mut parser) skipStr(s string) {
-    p.i++
-    for s[p.i] != '"' {
-        if s[p.i] == '\\' {
-            p.i++
-        }
-        p.i++
+    p.i = plainEnd(s, p.i + 1)
+    for s[p.i] == '\\' {
+        p.i = plainEnd(s, p.i + 2)
     }
     p.i++
 }

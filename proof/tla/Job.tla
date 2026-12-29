@@ -22,7 +22,10 @@
    Waking: a post is a store to the slot, a fence, then a look at the
    number of idle workers, no lock if there is none. A worker counts
    itself idle, then looks at the board and the queue once more, then
-   sleeps, all with the pool's lock.
+   sleeps, all with the pool's lock. Asleep for long it leaves: with the
+   lock it gives its places back (idle, thread), then looks at the board
+   once more. A post sees a thread missing as it sees an idle one (it reads
+   threads less idle ones), and starts one.
 
    Scenarios:
      1  main calls: it has a thread of its own
@@ -41,7 +44,12 @@
      "nowait"    the caller does not wait for a claimed call
      "late"      a call's end touches the frame after its exchange
      "lookfirst" a worker looks at the board, then counts itself idle
-     "nowake"    a post wakes nobody *)
+                 (and none leaves: its last look would hide this, late)
+     "nowake"    a post wakes nobody
+     "nostart"   a post wakes idle workers only, and starts none for those
+                 that left
+     "goinglate" a leaving worker looks at the board, then gives its place
+                 back *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Scenario, Workers, Slots, Rounds, Bug
@@ -66,7 +74,7 @@ VARIABLES
     left,   \* the calls it has yet to post, or to settle
     round,
     queue,  \* goroutines ready to run (under the lock)
-    wpc,    \* a worker: "look", "claim", "read", "run", "idle", "sleep"
+    wpc,    \* a worker: "look", "claim", "read", "run", "idle", "sleep", "going", "gone"
     wg,     \* the goroutine, or the call, it has
     wk,     \* the slots it has yet to look at
     ws,     \* the slot it is at
@@ -95,8 +103,16 @@ Init ==
 Asleep == {w \in W : wpc[w] = "sleep"}
 \* signal: one sleeping worker looks again (the lock is held: not while
 \* another is on its way to sleep)
+Gone == IF Bug = "nostart" THEN {} ELSE {w \in W : wpc[w] = "gone"}
+\* the threads a post sees missing: one that is going gave its place back
+\* before its last look at the board
+Missing == Gone \cup (IF Bug \in {"nostart", "goinglate"} THEN {} ELSE {w \in W : wpc[w] = "going"})
 Signal(wpc0, wk0) ==
-    IF Asleep = {} THEN wpc' = wpc0 /\ wk' = wk0 /\ UNCHANGED idle
+    IF Asleep = {} /\ Gone = {} THEN wpc' = wpc0 /\ wk' = wk0 /\ UNCHANGED idle
+    ELSE IF Asleep = {}
+    THEN \E w \in Gone : /\ wpc' = [wpc0 EXCEPT ![w] = "look"]
+                         /\ wk' = [wk0 EXCEPT ![w] = S]
+                         /\ UNCHANGED idle
     ELSE \E w \in Asleep : /\ wpc' = [wpc0 EXCEPT ![w] = "look"]
                            /\ wk' = [wk0 EXCEPT ![w] = S]
                            /\ idle' = idle - 1
@@ -129,7 +145,7 @@ Post ==
 Wake ==
     /\ C("wake")
     /\ pc' = "post"
-    /\ IF idle = 0 \/ Bug = "nowake" THEN UNCHANGED wv
+    /\ IF (idle = 0 /\ Missing = {}) \/ Bug = "nowake" THEN UNCHANGED wv
        ELSE lock = 0 /\ Signal(wpc, wk) /\ UNCHANGED <<wg, ws, lock>>
     /\ UNCHANGED <<slot, done, msg, ran, jpc, at, cst, cur, left, round, queue>>
 
@@ -197,13 +213,15 @@ Pick(w) ==  \* from the queue, under the lock
     /\ UNCHANGED <<slot, done, msg, ran, jpc, at, pc, cur, left, round, wk, ws>>
 
 Read(w) ==  \* reads a slot
-    /\ wpc[w] \in {"look", "idle"} /\ wk[w] # {}
+    /\ wpc[w] \in {"look", "idle", "going"} /\ wk[w] # {}
     /\ \E s \in wk[w] :
         /\ wk' = [wk EXCEPT ![w] = @ \ {s}]
         /\ IF slot[s] \in {None, "taken"} THEN UNCHANGED <<wpc, wg, ws, lock, idle>>
            ELSE /\ ws' = [ws EXCEPT ![w] = s] /\ wg' = [wg EXCEPT ![w] = slot[s]]
                 /\ wpc' = [wpc EXCEPT ![w] = "claim"]
-                /\ IF wpc[w] = "idle" THEN lock' = 0 /\ idle' = idle - 1 ELSE UNCHANGED <<lock, idle>>
+                /\ IF wpc[w] = "idle" THEN lock' = 0 /\ idle' = idle - 1
+                   ELSE IF wpc[w] = "going" THEN lock' = 0 /\ UNCHANGED idle \* (a new thread, in the runtime)
+                   ELSE UNCHANGED <<lock, idle>>
     /\ UNCHANGED <<slot, done, msg, ran, jpc, at, pc, cst, cur, left, round, queue>>
 
 Claim(w) ==
@@ -229,6 +247,17 @@ Idle(w) ==  \* found nothing: counts itself idle, looks once more, sleeps
 Sleep(w) ==
     /\ wpc[w] = "idle" /\ wk[w] = {} /\ queue = <<>>
     /\ wpc' = [wpc EXCEPT ![w] = "sleep"] /\ lock' = 0
+    /\ UNCHANGED <<slot, done, msg, ran, jpc, at, pc, cst, cur, left, round, queue, wg, wk, ws, idle>>
+
+Go(w) ==     \* asleep for long: gives its places back, looks once more
+    /\ Bug # "lookfirst"
+    /\ wpc[w] = "sleep" /\ lock = 0 /\ queue = <<>>
+    /\ wpc' = [wpc EXCEPT ![w] = "going"] /\ lock' = w /\ idle' = idle - 1
+    /\ wk' = [wk EXCEPT ![w] = S]
+    /\ UNCHANGED <<slot, done, msg, ran, jpc, at, pc, cst, cur, left, round, queue, wg, ws>>
+Went(w) ==
+    /\ wpc[w] = "going" /\ wk[w] = {}
+    /\ wpc' = [wpc EXCEPT ![w] = "gone"] /\ lock' = 0
     /\ UNCHANGED <<slot, done, msg, ran, jpc, at, pc, cst, cur, left, round, queue, wg, wk, ws, idle>>
 
 On(w, p) == wpc[w] = "run" /\ wg[w] \in J /\ jpc[wg[w]] = p
@@ -267,7 +296,7 @@ Unblock ==
     /\ UNCHANGED <<slot, done, msg, ran, at, pc, cur, left, round, wg, ws, lock>>
 
 Caller == Post \/ Wake \/ Own \/ Take \/ Take2 \/ Inline \/ Wait \/ Recv \/ Leave
-Worker(w) == Pick(w) \/ Read(w) \/ Claim(w) \/ Begin(w) \/ Idle(w) \/ Sleep(w) \/ Work(w) \/ Fin(w) \/ After(w) \/ Send(w)
+Worker(w) == Pick(w) \/ Read(w) \/ Claim(w) \/ Begin(w) \/ Idle(w) \/ Sleep(w) \/ Go(w) \/ Went(w) \/ Work(w) \/ Fin(w) \/ After(w) \/ Send(w)
 Finished == pc = "end" /\ UNCHANGED vars
 Next == Caller \/ Unblock \/ Finished \/ \E w \in W : Worker(w)
 Spec == Init /\ [][Next]_vars /\ WF_vars(Caller) /\ WF_vars(Unblock) /\ \A w \in W : WF_vars(Worker(w))

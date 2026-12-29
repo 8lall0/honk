@@ -3994,6 +3994,27 @@ own. Templates wait for a design of Honk's.
   taking it back to close it, and forgetting that left a cut file. Unpack tells
   the compression from the contents, and reads on after tar's end mark: a cut
   .tar.gz used to unpack without an error, as it does with Go's packages.
+- **A pool's idle threads leave** (2026-12-29): one with nothing to do for a
+  second ends, and work that comes later starts one again. Nothing counts who
+  still holds a Pool (it is a number), so until then the threads of a pool
+  nobody used any more stayed for ever: 300 pools of 4 were 1,200 threads
+  (proof/tla/Pool.tla Leave, Job.tla Go).
+- **The byte orders' 4 and 8 byte reads and writes** are one access each
+  (natives of std/encoding/binary, after the index that checks the range):
+  written as bytes, LLVM split them again where the caller took them apart.
+- **CRC-32 (IEEE)** (its 8 KB table is a constant, never in a Digest) takes 64 bytes a step with PCLMULQDQ on x86-64
+  (crc32_amd64.hk), 8 by tables elsewhere and for the other polynomials.
+- **flate.Writer.Reset** gives the last stream's io.Writer back (Go's gives
+  nothing: there the caller still has it).
+- **A map loop's key looked up in another map** is looked for at the loop's
+  own place there first (`honk_map_find_near`; check/gexpr.hk nearIndex): two
+  maps filled alike are read in order, not by hash. maps.Equal of 500,000
+  entries 9.5 -> 0.95 ms.
+- **A text made in its own buffer** (textcode.Text, Known): an encoder leaves
+  16 bytes free before what it writes, where a string's count goes, and
+  nothing is copied at the end.
+- **io.ReadAll and bytes.Buffer.ReadFrom** read into the result, sized by the
+  reader's Len() when it has one.
 - **crypto/ed25519, rsa.GenerateKey, OAEP, x509.CreateCertificate and
   CreateCertificateRequest, tls.NewCertificate**: a request is read as a
   template for the certificate; MaxPathLen 0 is none and -1 any, as when

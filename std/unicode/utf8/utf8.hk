@@ -219,16 +219,33 @@ func FullRune(b []u8) bool {
 // room: up to UTFMax bytes) and returns its length; an invalid r writes
 // RuneError.
 func EncodeRune(b mut []u8, r rune) i64 {
-    let mut s = ""
-    if ValidRune(r) {
-        append_rune(mut s, r)
-    } else {
-        append_rune(mut s, RuneError)
+    let mut v = i64(r)
+    if v < 0x80 && v >= 0 {
+        b[0] = u8(v)
+        return 1
     }
-    for k in 0..len(s) {
-        b[k] = s[k]
+    if !ValidRune(r) {
+        v = i64(RuneError)
     }
-    return len(s)
+    if v < 0x800 {
+        let _ = b[1]
+        b[0] = u8(0xC0 | v >> 6)
+        b[1] = u8(0x80 | v & 0x3F)
+        return 2
+    }
+    if v < 0x10000 {
+        let _ = b[2]
+        b[0] = u8(0xE0 | v >> 12)
+        b[1] = u8(0x80 | v >> 6 & 0x3F)
+        b[2] = u8(0x80 | v & 0x3F)
+        return 3
+    }
+    let _ = b[3]
+    b[0] = u8(0xF0 | v >> 18)
+    b[1] = u8(0x80 | v >> 12 & 0x3F)
+    b[2] = u8(0x80 | v >> 6 & 0x3F)
+    b[3] = u8(0x80 | v & 0x3F)
+    return 4
 }
 
 // FullRuneInString is FullRune of a string: false only for "", since a

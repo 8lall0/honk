@@ -1,0 +1,105 @@
+// A loop over a map that looks its key up in another looks at the same place
+// first: maps in the same order, in another, with entries deleted before and
+// during the loop, changed meanwhile, and shorter.
+module main
+
+import "fmt"
+import "maps"
+
+struct Point {
+    x i64
+    y string
+}
+
+func count(a map[i64]string, b map[i64]string) string {
+    let mut same = 0
+    let mut none = 0
+    for k, v in a {
+        let w, has = b.getClone(k)
+        if !has {
+            none++
+        } else if v == w {
+            same++
+        }
+    }
+    return str(same) + "+" + str(none)
+}
+
+func main() {
+    let mut a map[i64]string
+    for i in 0..1000 {
+        a.set(i * 7919 % 10007, str(i))
+    }
+    let mut b = clone(a)
+    fmt.Println(count(a, b), maps.Equal(a, b))
+
+    // another order
+    let mut keys = a.keys()
+    let mut c map[i64]string
+    for i in 0..len(keys) {
+        let k = keys[len(keys) - 1 - i]
+        let v, _ = a.getClone(k)
+        c.set(k, v)
+    }
+    fmt.Println(count(a, c), maps.Equal(a, c), maps.Equal(c, a))
+
+    // deleted there: not found, though the entry is at the same place
+    for i in 0..100 {
+        b.del(keys[i * 3])
+    }
+    fmt.Println(count(a, b), count(b, a), maps.Equal(a, b))
+    b.set(keys[0], "0")
+    fmt.Println(count(a, b), count(c, b))
+
+    // deleted and changed while the loop runs
+    let mut d = clone(a)
+    let mut left = 0
+    for k, v in a {
+        if k % 2 == 0 {
+            d.del(k)
+        } else {
+            d.set(k, v + "!")
+        }
+        if d.has(k) {
+            left++
+        }
+    }
+    fmt.Println(left, len(d), count(a, d))
+
+    // strings, bools and structs as keys; a loop in a loop; a closure
+    let mut s map[string]i64
+    let mut p map[Point]i64
+    for i in 0..300 {
+        s.set("key " + str(i * 31 % 300), i)
+        p.set(Point{ x: i % 17, y: str(i) }, i)
+    }
+    let s2 = clone(s)
+    let p2 = clone(p)
+    let mut hits = 0
+    for k, v in s {
+        for k2 in p {
+            if k2.x == 3 && s2.has(k) && p2.has(k2) {
+                hits++
+            }
+        }
+        let f = func() i64 {
+            let w, _ = s2.get(k)
+            return w - v
+        }
+        hits += f()
+    }
+    fmt.Println(hits, maps.Equal(s, s2), maps.Equal(p, p2))
+    let mut few map[string]i64
+    few.set("key 0", 5)
+    let empty map[string]i64
+    let mut n = 0
+    for k in s {
+        if few.has(k) {
+            n++
+        }
+        if empty.has(k) {
+            n += 1000
+        }
+    }
+    fmt.Println(n)
+}

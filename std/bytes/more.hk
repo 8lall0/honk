@@ -58,17 +58,24 @@ func ContainsFunc(s []u8, f func(rune) bool) bool {
 
 // DeleteFunc is s without the runes for which f is true.
 func DeleteFunc(s []u8, f func(rune) bool) []u8 {
-    let mut out []u8
-    let mut kept = 0 // s[kept:i] is to keep and not in out yet
-    for let mut i = 0; i < len(s); {
-        let r, w = utf8.DecodeRune(s[i:])
-        if f(r) {
-            append(mut out, s[kept:i]...)
-            kept = i + w
+    let mut out = clone(s)
+    let mut n = 0
+    let mut i = 0
+    for i < len(s) {
+        let mut r = rune(s[i])
+        let mut w = 1
+        if s[i] >= 0x80 {
+            r, w = utf8.DecodeRune(s[i:])
+        }
+        if !f(r) {
+            for k in i..i + w {
+                out[n] = s[k]
+                n++
+            }
         }
         i += w
     }
-    append(mut out, s[kept:]...)
+    truncate(mut out, n)
     return out
 }
 
@@ -119,15 +126,29 @@ func Runes(s []u8) []rune {
     return out
 }
 
+// counted is a reader that knows how much it still has.
+interface counted {
+    Len() i64
+}
+
 // ReadFrom appends all that r gives until io.EOF, and returns how many bytes
 // that was.
 func (b mut Buffer) ReadFrom(r mut io.Reader) (i64, error) {
-    let mut chunk = make([]u8, 32768)
+    let start = len(b.data)
+    if start == 0 && r is counted(c) {
+        b.data = make([]u8, max(min(c.Len(), 1 << 26), 0) + 4096) // the end is seen with room left
+    }
     let mut total = 0
     for {
-        let n, err = r.Read(mut chunk)
-        append(mut b.data, chunk[:n]...)
+        let at = start + total
+        if len(b.data) - at < 4096 {
+            append(mut b.data, make([]u8, max(len(b.data), 32768))...)
+        }
+        let n, err = r.Read(mut b.data[at:])
         total += n
+        if err != error.No {
+            truncate(mut b.data, start + total)
+        }
         if errors.Is(err, io.EOF) {
             return total, error.No
         }

@@ -10,6 +10,7 @@ module brotli
 
 import "bytes"
 import "encoding/base64"
+import "encoding/binary"
 import "errors"
 import "io"
 
@@ -33,7 +34,7 @@ let clOrder = [18]i64{1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 
 let clPrefLen = [16]i64{2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4}
 let clPrefVal = [16]i64{0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5}
 
-let fastBits = 8
+let fastBits = 9
 
 // dict is the static dictionary, decoded once (a dictionary reference
 // needs it).
@@ -48,6 +49,19 @@ struct code {
     syms  []i64
     fast  []i64 // next fastBits bits → symbol << 4 | length; 0: longer
     one   i64   // the symbol of a one-symbol code (no bits), else -1
+}
+
+// codes are a meta-block's: of the literals, the commands and the distances,
+// and which one goes with a context.
+struct codes {
+    modes    []i64
+    cmapl    []i64
+    cmapd    []i64
+    lit      []code
+    ic       []code
+    dc       []code
+    ndirect  i64
+    npostfix i64
 }
 
 func buildCode(lens []i64) code {
@@ -118,8 +132,9 @@ struct Reader {
     err     error
     started bool
     window  i64  // (1 << WBITS) - 16
-    win     []u8 // history (window bytes at least) and output not read
-    total   i64  // bytes produced so far
+    win     []u8 // win[:end]: history (window bytes at least) and output not read
+    end     i64
+    total   i64 // bytes produced so far
     rd      i64
     done    bool
     dist    [4]i64 // the last distances, dist[3] the last
@@ -163,6 +178,15 @@ func (b mut Reader) need(n i64) bool {
                 b.err = io.ErrUnexpectedEOF
             }
             return false
+        }
+        if b.inPos + 8 <= len(b.in) {
+            // as many whole bytes as fit
+            b.bits |= binary.LittleEndian.Uint64(b.in[b.inPos:b.inPos + 8]) << u64(b.nbits)
+            let k = (63 - b.nbits) >> 3
+            b.inPos += k
+            b.nbits += k * 8
+            b.bits &= (u64(1) << u64(b.nbits)) - 1
+            return true
         }
         b.bits |= u64(b.in[b.inPos]) << u64(b.nbits)
         b.inPos++
@@ -237,6 +261,205 @@ func (b mut Reader) sym(h code) i64 {
 }
 
 // varLen8 reads RFC 7932's VarLenUint8 (0-255).
+// room makes room for n bytes after win[:end], and for the few more that a
+// copy eight bytes at a time writes past them.
+func (b mut Reader) room(n i64) {
+    if b.end + n + 8 > len(b.win) {
+        let mut w = make([]u8, max(2 * len(b.win), b.end + n + 8, 4096))
+        copy(mut w, b.win[:b.end])
+        b.win = w
+    }
+}
+
+// literals reads symbols into win[at:end], until one with a code longer
+// than fastBits or with little input left (sym goes on), and gives where it
+// stopped. The two bytes before each choose its code: trees are those of the
+// block's type, mode where its part of ctxLut starts.
+func (b mut Reader) literals(lit []code, trees []i64, mode i64, at0 i64, end i64) i64 {
+    let mut at = at0
+    let mut p1 = 0
+    let mut p2 = 0
+    if at >= 1 {
+        p1 = i64(b.win[at - 1])
+    }
+    if at >= 2 {
+        p2 = i64(b.win[at - 2])
+    }
+    let mut bits = b.bits
+    let mut nb = b.nbits
+    let mut pos = b.inPos
+    let mask = u64((1 << fastBits) - 1)
+    for at < end {
+        if nb < fastBits {
+            if pos + 8 > len(b.in) {
+                break
+            }
+            bits |= binary.LittleEndian.Uint64(b.in[pos:pos + 8]) << u64(nb)
+            let k = (63 - nb) >> 3
+            pos += k
+            nb += k * 8
+        }
+        let ctx = i64(ctxLut[mode + p1] | ctxLut[mode + 256 + p2])
+        let e = lit[trees[ctx]].fast[i64(bits & mask)]
+        if e == 0 {
+            break
+        }
+        bits = bits >> u64(e & 15)
+        nb -= e & 15
+        b.win[at] = u8(e >> 4)
+        at++
+        p2 = p1
+        p1 = e >> 4 & 255
+    }
+    b.bits = bits & ((u64(1) << u64(nb)) - 1)
+    b.nbits = nb
+    b.inPos = pos
+    return at
+}
+
+// commands runs up to left bytes' worth of commands of the block types they
+// start in, before bytes into the stream, and gives how many bytes they made. It stops before the first one
+// that is not plain: a code longer than fastBits, a block or the input about
+// to end, a dictionary word, no room in win. That one is compressed's, which
+// checks for all of it: nothing of it is kept here.
+func (b mut Reader) commands(h codes, cl mut category, ci mut category, cd mut category, before i64, left i64) i64 {
+    let mask = u64((1 << fastBits) - 1)
+    let mode = h.modes[cl.btype] * 512
+    let trees = h.cmapl[cl.btype * 64:cl.btype * 64 + 64]
+    let mut made = 0
+    let mut bits = b.bits
+    let mut nb = b.nbits
+    let mut pos = b.inPos
+    for ci.left > 0 && pos + 8 <= len(b.in) {
+        bits |= binary.LittleEndian.Uint64(b.in[pos:pos + 8]) << u64(nb)
+        pos += (63 - nb) >> 3
+        nb |= 56
+        let ce = h.ic[ci.btype].fast[i64(bits & mask)]
+        if ce == 0 {
+            break
+        }
+        let cmd = ce >> 4
+        bits = bits >> u64(ce & 15)
+        nb -= ce & 15
+        let cell = cmd >> 6
+        let ins = cellIns[cell] + ((cmd >> 3) & 7)
+        let cpy = cellCopy[cell] + (cmd & 7)
+        let n = insBase[ins] + i64(bits & ((u64(1) << u64(insExtra[ins])) - 1)) // 48 bits at most, with the next
+        bits = bits >> u64(insExtra[ins])
+        let copyLen = copyBase[cpy] + i64(bits & ((u64(1) << u64(copyExtra[cpy])) - 1))
+        bits = bits >> u64(copyExtra[cpy])
+        nb -= insExtra[ins] + copyExtra[cpy]
+        let mut at = b.end
+        let start = at + n
+        if n > cl.left || made + n + copyLen > left || start + copyLen + 8 > len(b.win) {
+            break
+        }
+        if n > 0 {
+            let mut p1 = 0
+            let mut p2 = 0
+            if at >= 2 {
+                p1 = i64(b.win[at - 1])
+                p2 = i64(b.win[at - 2])
+            } else {
+                break
+            }
+            for at < start {
+                if nb < fastBits {
+                    if pos + 8 > len(b.in) {
+                        break
+                    }
+                    bits |= binary.LittleEndian.Uint64(b.in[pos:pos + 8]) << u64(nb)
+                    pos += (63 - nb) >> 3
+                    nb |= 56
+                }
+                let e = h.lit[trees[i64(ctxLut[mode + p1] | ctxLut[mode + 256 + p2])]].fast[i64(bits & mask)]
+                if e == 0 {
+                    break
+                }
+                bits = bits >> u64(e & 15)
+                nb -= e & 15
+                b.win[at] = u8(e >> 4)
+                at++
+                p2 = p1
+                p1 = e >> 4 & 255
+            }
+            if at < start {
+                break
+            }
+        }
+        let mut d = b.dist[3]
+        let mut dcode = 0
+        if cmd >= 128 {
+            if cd.left == 0 || pos + 8 > len(b.in) {
+                break
+            }
+            bits |= binary.LittleEndian.Uint64(b.in[pos:pos + 8]) << u64(nb)
+            pos += (63 - nb) >> 3
+            nb |= 56
+            let e = h.dc[h.cmapd[cd.btype * 4 + min(copyLen - 2, 3)]].fast[i64(bits & mask)]
+            if e == 0 {
+                break
+            }
+            bits = bits >> u64(e & 15)
+            nb -= e & 15
+            dcode = e >> 4
+            if dcode >= 16 + h.ndirect {
+                let x = dcode - h.ndirect - 16
+                let more = 1 + (x >> (h.npostfix + 1)) // 24 at most
+                let far = ((2 + (x >> h.npostfix & 1)) << more) - 4 + i64(bits & ((u64(1) << u64(more)) - 1))
+                d = (far << h.npostfix) + (x & ((1 << h.npostfix) - 1)) + h.ndirect + 1
+                bits = bits >> u64(more)
+                nb -= more
+            } else if dcode >= 16 {
+                d = dcode - 15
+            } else if dcode > 0 {
+                d = special(b.dist, dcode)
+            }
+        }
+        if d <= 0 || d > min(before + made + n, b.window) {
+            break
+        }
+        if dcode != 0 {
+            b.dist[0] = b.dist[1]
+            b.dist[1] = b.dist[2]
+            b.dist[2] = b.dist[3]
+            b.dist[3] = d
+        }
+        b.end = start
+        b.repeat(d, copyLen)
+        made += n + copyLen
+        ci.left--
+        cl.left -= n
+        if cmd >= 128 {
+            cd.left--
+        }
+        b.bits = bits & ((u64(1) << u64(nb)) - 1)
+        b.nbits = nb
+        b.inPos = pos
+    }
+    return made
+}
+
+// repeat writes the n bytes d back again; the caller made room for them.
+func (b mut Reader) repeat(d i64, n i64) {
+    let mut at = b.end
+    b.end += n
+    let mut far = d
+    if d < 8 { // a multiple of d that eight bytes at a time can use
+        far = (7 + d) / d * d
+        let near = min(b.end, at + far - d)
+        for at < near {
+            b.win[at] = b.win[at - d]
+            at++
+        }
+    }
+    for at < b.end {
+        let v = binary.LittleEndian.Uint64(b.win[at - far:at - far + 8])
+        binary.LittleEndian.PutUint64(mut b.win[at:at + 8], v)
+        at += 8
+    }
+}
+
 func (b mut Reader) varLen8() i64 {
     if b.get(1) == 0 {
         return 0
@@ -613,12 +836,24 @@ func (b mut Reader) metaBlock() {
                 b.corrupt()
                 return
             }
-            for _ in 0..mlen {
+            let mut left = mlen
+            for left > 0 {
+                if b.nbits == 0 && b.inPos < len(b.in) {
+                    let n = min(left, len(b.in) - b.inPos)
+                    b.room(n)
+                    b.end += copy(mut b.win[b.end:b.end + n], b.in[b.inPos:b.inPos + n])
+                    b.inPos += n
+                    left -= n
+                    continue
+                }
                 let v = b.get(8)
                 if b.err != error.No {
                     return
                 }
-                append(mut b.win, u8(v))
+                b.room(1)
+                b.win[b.end] = u8(v)
+                b.end++
+                left--
             }
             b.total += mlen
             return
@@ -670,13 +905,18 @@ func (b mut Reader) compressed(mlen i64) {
         return
     }
     let pmask = (1 << npostfix) - 1
+    let h = codes{ modes: modes, cmapl: cmapl, cmapd: cmapd, lit: lit, ic: ic, dc: dc, ndirect: ndirect, npostfix: npostfix }
     let mut produced = 0
     for produced < mlen && b.err == error.No {
+        produced += b.commands(h, mut cl, mut ci, mut cd, b.total + produced, mlen - produced)
+        if produced >= mlen {
+            break
+        }
         if ci.left == 0 {
             b.switchBlock(mut ci)
         }
         ci.left--
-        let cmd = b.sym(ic[ci.btype])
+        let cmd = b.sym(h.ic[ci.btype])
         if cmd < 0 {
             return
         }
@@ -690,34 +930,44 @@ func (b mut Reader) compressed(mlen i64) {
         }
         let insLen = insBase[insCode] + ie
         let copyLen = copyBase[copyCode] + ce
-        for _ in 0..insLen {
+        if insLen > mlen - produced {
+            b.corrupt()
+            return
+        }
+        b.room(insLen)
+        let end = b.end + insLen
+        for b.end < end {
             if cl.left == 0 {
                 b.switchBlock(mut cl)
+                if b.err != error.No {
+                    return
+                }
             }
-            cl.left--
-            let n = len(b.win)
-            let mut p1 = 0
-            let mut p2 = 0
-            if b.total + produced >= 1 {
-                p1 = i64(b.win[n - 1])
+            let mode = h.modes[cl.btype] * 512
+            let trees = cl.btype * 64
+            let from = b.end
+            let stop = min(end, from + cl.left)
+            b.end = b.literals(h.lit, h.cmapl[trees:trees + 64], mode, from, stop)
+            if b.end < stop {
+                let mut p1 = 0
+                let mut p2 = 0
+                if b.end >= 1 {
+                    p1 = i64(b.win[b.end - 1])
+                }
+                if b.end >= 2 {
+                    p2 = i64(b.win[b.end - 2])
+                }
+                let v = b.sym(h.lit[h.cmapl[trees + i64(ctxLut[mode + p1] | ctxLut[mode + 256 + p2])]])
+                if v < 0 {
+                    return
+                }
+                b.win[b.end] = u8(v)
+                b.end++
             }
-            if b.total + produced >= 2 {
-                p2 = i64(b.win[n - 2])
-            }
-            let mode = modes[cl.btype]
-            let ctx = i64(ctxLut[mode * 512 + p1] | ctxLut[mode * 512 + 256 + p2])
-            let tree = cmapl[cl.btype * 64 + ctx]
-            let v = b.sym(lit[tree])
-            if v < 0 {
-                return
-            }
-            append(mut b.win, u8(v))
-            produced++
+            cl.left -= b.end - from
         }
+        produced += insLen
         if produced >= mlen {
-            if produced > mlen {
-                b.corrupt()
-            }
             break
         }
         // the distance
@@ -734,8 +984,8 @@ func (b mut Reader) compressed(mlen i64) {
             if copyLen <= 4 {
                 dctx = copyLen - 2
             }
-            let tree = cmapd[cd.btype * 4 + dctx]
-            dcode = b.sym(dc[tree])
+            let tree = h.cmapd[cd.btype * 4 + dctx]
+            dcode = b.sym(h.dc[tree])
             if dcode < 0 {
                 return
             }
@@ -787,7 +1037,8 @@ func (b mut Reader) compressed(mlen i64) {
                 b.corrupt()
                 return
             }
-            append(mut b.win, w...)
+            b.room(len(w))
+            b.end += copy(mut b.win[b.end:b.end + len(w)], w)
             produced += len(w)
             continue
         }
@@ -801,10 +1052,8 @@ func (b mut Reader) compressed(mlen i64) {
             b.dist[2] = b.dist[3]
             b.dist[3] = d
         }
-        let from = len(b.win) - d
-        for k in 0..copyLen {
-            append(mut b.win, b.win[from + k])
-        }
+        b.room(copyLen)
+        b.repeat(d, copyLen)
         produced += copyLen
     }
     b.total += produced
@@ -895,7 +1144,7 @@ func (b mut Reader) fill(want i64) {
             return
         }
     }
-    for len(b.win) - b.rd < want && !b.done && b.err == error.No {
+    for b.end - b.rd < want && !b.done && b.err == error.No {
         b.metaBlock()
     }
 }
@@ -906,19 +1155,17 @@ func (b mut Reader) Read(p mut []u8) (i64, error) {
         return 0, error.No
     }
     b.fill(len(p))
-    let n = copy(mut p, b.win[b.rd:])
+    let n = copy(mut p, b.win[b.rd:b.end])
     b.rd += n
     // keep the window's worth of history once twice as much piles up
     let keep = b.window + 16
-    if b.rd > 2 * keep && len(b.win) > 2 * keep {
-        let mut cut = len(b.win) - keep
-        if cut > b.rd {
-            cut = b.rd
-        }
-        let mut rest = make([]u8, 0)
-        append(mut rest, b.win[cut:]...)
+    if b.rd > 2 * keep {
+        let cut = min(b.end - keep, b.rd)
+        let mut rest = make([]u8, len(b.win))
+        copy(mut rest, b.win[cut:b.end])
         b.win = rest
         b.rd -= cut
+        b.end -= cut
     }
     if n > 0 {
         return n, error.No
@@ -937,5 +1184,8 @@ func (b mut Reader) Close() error {
 // Decompress is the data of a whole Brotli stream.
 func Decompress(data []u8) ([]u8, error) {
     let mut r = NewReader(bytes.NewBuffer(clone(data)))
-    return io.ReadAll(mut r)
+    r.fill(9223372036854775807)
+    truncate(mut r.win, r.end)
+    let err = clone(r.err)
+    return r.win, err
 }

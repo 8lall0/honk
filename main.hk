@@ -801,6 +801,9 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
             if san == "" {
                 parts = check.SplitIR(ir)
                 append(mut flags, "-flto=thin")
+                // a function given a function (its inlinehint) goes into
+                // its caller, whose function it then calls directly
+                append(mut linkFlags, "-Wl,-mllvm,-inlinehint-threshold=1000")
             } else {
                 parts = check.SplitIR(sanIR) // plain objects: speed is not the point, the cache is
             }
@@ -854,16 +857,22 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
 func compileUnits(todo chan i64, results chan bool, cc own string, target own []string, lls own []string, objs own []string) {
     let judge = validating()
     for i in todo {
-        if judge {
-            // translation validation of the unit, before clang: the
-            // workers judge the units in parallel; a hit was judged by
-            // this compiler (its .v marker), or is judged again first
-            let data, rerr = os.ReadFile(lls[i])
-            let text, _ = string(data)
-            if rerr != error.No || !validated(text) {
-                send(results, false)
-                continue
-            }
+        let mut data, ferr = os.ReadFile(lls[i])
+        let text, _ = string(data)
+        // translation validation of the unit, before clang: the
+        // workers judge the units in parallel; a hit was judged by
+        // this compiler (its .v marker), or is judged again first
+        if ferr == error.No && judge && !validated(text) {
+            send(results, false)
+            continue
+        }
+        if ferr == error.No {
+            ferr = os.WriteFile(lls[i], []u8(check.LiteralTypes(text)))
+        }
+        if ferr != error.No {
+            eprintErr(ferr)
+            send(results, false)
+            continue
         }
         let mut args = clone(target)
         // a wrapper's linker flags are no use here (not a warning)
@@ -1072,7 +1081,7 @@ func ccStamp(cc string, target []string) string {
     for t in target {
         stamp += "\0" + t
     }
-    return stamp + "\0-c" + unswitch
+    return stamp + "\0-c literal types" + unswitch
 }
 
 // unitHash is the cache key of a unit's text compiled under stamp.

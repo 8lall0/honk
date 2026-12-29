@@ -275,6 +275,22 @@ func ParseInLocation(layout string, value string, loc Location) (Time, error) {
     return parse(layout, value, loc, loc)
 }
 
+// offsetAt is zoneAt's offset alone, without a string for the name.
+func offsetAt(loc Location, unix i64) i64 {
+    match loc.kind {
+        1 {
+            return 0
+        }
+        2 {
+            return loc.off
+        }
+        3 {
+            return loadedAt(loc.off, unix).off
+        }
+    }
+    return zone_offset(unix)
+}
+
 // zoneAt is loc's zone name and offset at Unix time unix.
 func zoneAt(loc Location, unix i64) (string, i64) {
     match loc.kind {

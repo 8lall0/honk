@@ -339,8 +339,8 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         runParams = clone(params[1:len(params)]) // the env last: %pN is argument N, as in a named function
         append(mut runParams, "ptr %env")
     }
-    let mut header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fl.Pos), code, strings.Join(runParams, ", "),
-        g.probeAttr(), dbgRef)
+    let mut header = sp("define private %s %s(%s)%s \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fl.Pos), code, strings.Join(runParams, ", "),
+        g.hint, g.probeAttr(), dbgRef)
     for i in 0..len(caps) {
         let t = g.c.syms[caps[i]].Type
         let fp = g.newTmp()

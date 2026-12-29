@@ -222,6 +222,36 @@ func (z mut Writer) align() {
     z.flushBits()
 }
 
+// Reset starts a new stream into w at the same level, as NewWriter does but
+// with the memory this one has, and gives the last stream's io.Writer back
+// (what was not closed is lost). Small streams are much cheaper this way.
+func (z mut Writer) Reset(w own io.Writer) io.Writer {
+    let old = take(mut z.w)
+    z.w = w
+    truncate(mut z.win, 0)
+    z.toks.reset()
+    truncate(mut z.out, 0)
+    z.pos = 0
+    z.blockStart = 0
+    z.bits = 0
+    z.nbits = 0
+    z.err = error.No
+    z.closed = false
+    z.total = 0
+    z.pend = false
+    z.lzOff = 0
+    z.lits = 0
+    z.maxIns = 0
+    if z.level >= 7 {
+        z.head = make([]i32, 1 << hashBits)
+        z.prev = make([]i32, wsize)
+        z.lazyInit()
+    } else if z.level >= 1 {
+        z.fast.reset()
+    }
+    return old
+}
+
 // send writes the whole bytes made so far.
 func (z mut Writer) send() {
     if len(z.out) == 0 || z.err != error.No {
@@ -451,6 +481,11 @@ func treeLengths(freq []i64) []i64 {
         lens[leaves[i]] = depth[i]
     }
     return lens
+}
+
+// reverse is code's n (1 to 15) bits the other way round.
+func reverse(code i64, n i64) i64 {
+    return i64(bits.Reverse16(u16(code & 0xffff)) >> u16(16 - n))
 }
 
 // codes: the canonical codes of the lengths, bit-reversed for writing.

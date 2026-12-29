@@ -1883,8 +1883,8 @@ out:
   ret void
 }
 
-define private void @honk_spawn(ptr %fn, ptr %env, %str %name) {
-  call void @honk_go(ptr %fn, ptr %env, i64 0, %str %name)
+define private void @honk_spawn(ptr %fnp, ptr %env, %str %name) {
+  call void @honk_go(ptr %fnp, ptr %env, i64 0, %str %name)
   %gs = load %slice, ptr @honk_gs
   %buf = extractvalue %slice %gs, 0
   %n = extractvalue %slice %gs, 1
@@ -1898,8 +1898,8 @@ define private void @honk_spawn(ptr %fn, ptr %env, %str %name) {
   ret void
 }
 
-define private void @honk_spawn_locked(ptr %fn, ptr %env, %str %name) {
-  call void @honk_spawn(ptr %fn, ptr %env, %str %name)
+define private void @honk_spawn_locked(ptr %fnp, ptr %env, %str %name) {
+  call void @honk_spawn(ptr %fnp, ptr %env, %str %name)
   ret void
 }
 
@@ -2824,7 +2824,7 @@ define private void @honk_sched_init() {
 
 ; go: a goroutine record (zeroed: runnable), its stack, its first context
 ; (honk_ctx_init: it starts in honk_g_start), at the end of the run queue
-define private void @honk_go(ptr %fn, ptr %env, i64 %pool, %str %name) {
+define private void @honk_go(ptr %fnp, ptr %env, i64 %pool, %str %name) {
 entry:
   %sz = ptrtoint ptr getelementptr (%gr, ptr null, i64 1) to i64
   %g = call ptr @honk_alloc(i64 %sz)
@@ -2835,7 +2835,7 @@ entry:
   %np = getelementptr %gr, ptr %g, i32 0, i32 1
   store %str %name, ptr %np
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
-  store ptr %fn, ptr %fp
+  store ptr %fnp, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   store ptr %env, ptr %ep
   %ss = load i64, ptr @honk_stack_size
@@ -2915,10 +2915,10 @@ entry:
   call void @honk_reap()
   call void @honk_unlock()
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
-  %fn = load ptr, ptr %fp
+  %fnp = load ptr, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   %env = load ptr, ptr %ep
-  call void %fn(ptr %env)
+  call void %fnp(ptr %env)
   %pnp = getelementptr %gr, ptr %g, i32 0, i32 26
   %pn = load i64, ptr %pnp
   %panicked = icmp ne i64 %pn, 0

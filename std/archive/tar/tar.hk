@@ -21,9 +21,11 @@ module tar
 
 import "compress/bzip2"
 import "compress/gzip"
+import "encoding/binary"
 import "errors"
 import "internal/unpack"
 import "io"
+import "math/bits"
 import "os"
 import "path"
 import "path/filepath"
@@ -193,6 +195,20 @@ func padding(n i64) i64 {
     return (512 - n % 512) % 512
 }
 
+// sums adds up the bytes of b (a multiple of 8, 512 at most), and counts
+// those over 127.
+func sums(b []u8) (i64, i64) {
+    let mut lanes = u64(0) // four sums of 16 bits
+    let mut high = 0
+    for let mut i = 0; i < len(b); i += 8 {
+        let x = binary.LittleEndian.Uint64(b[i:i + 8])
+        lanes = wrapAdd(lanes, x & 0x00ff00ff00ff00ff)
+        lanes = wrapAdd(lanes, x >> 8 & 0x00ff00ff00ff00ff)
+        high += bits.OnesCount64(x & 0x8080808080808080)
+    }
+    return i64(lanes & 0xffff) + i64(lanes >> 16 & 0xffff) + i64(lanes >> 32 & 0xffff) + i64(lanes >> 48), high
+}
+
 func zeros(b []u8) bool {
     for i in 0..len(b) {
         if b[i] != 0 {
@@ -208,7 +224,7 @@ func text(b []u8) string {
     for n < len(b) && b[n] != 0 {
         n++
     }
-    let s, err = string(clone(b[:n]))
+    let s, err = string(b[:n])
     if err == error.No {
         return s
     }
@@ -264,19 +280,11 @@ func number(b []u8) (i64, error) {
 // parse reads a header block and checks its sum.
 func parse(b []u8) (Header, error) {
     let sum, ?serr = number(b[148:156])
-    let mut unsigned = 0
-    let mut signed = 0
-    for i in 0..512 {
-        let mut c = b[i]
-        if i >= 148 && i < 156 {
-            c = ' '
-        }
-        unsigned += i64(c)
-        signed += i64(c)
-        if c >= 128 {
-            signed -= 256
-        }
-    }
+    // (the sum's own field counts as spaces)
+    let all, high = sums(b)
+    let own1, ownHigh = sums(b[148:156])
+    let unsigned = all - own1 + 8 * i64(' ')
+    let signed = unsigned - 256 * (high - ownHigh)
     if sum != unsigned && sum != signed {
         return Header{}, ErrHeader
     }
@@ -608,7 +616,7 @@ func (t mut Writer) header(h Header) error {
     if kind != TypeFile {
         size = 0
     }
-    if name == "" || size < 0 || strings.Contains(name + h.Link + h.Uname + h.Gname, "\u{0}") {
+    if name == "" || size < 0 || hasNul(name) || hasNul(h.Link) || hasNul(h.Uname) || hasNul(h.Gname) {
         return ErrHeader
     }
     let mut records = ""
@@ -678,6 +686,10 @@ func (t mut Writer) header(h Header) error {
     return error.No
 }
 
+func hasNul(s string) bool {
+    return strings.Contains(s, "\u{0}")
+}
+
 func shortName(name string) string {
     let base = path.Base(name)
     let mut out = ""
@@ -703,11 +715,8 @@ func (t mut Writer) block(b mut []u8) error {
     let _ = putText(mut b, 257, 6, "ustar")
     b[263] = '0'
     b[264] = '0'
-    let mut sum = 8 * i64(' ')
-    for i in 0..512 {
-        sum += i64(b[i])
-    }
-    let _ = put(mut b, 148, 7, sum)
+    let sum, _ = sums(b) // (the sum's own field is empty yet: it counts as spaces)
+    let _ = put(mut b, 148, 7, sum + 8 * i64(' '))
     b[155] = ' '
     let _, err = t.w.Write(b)
     return err

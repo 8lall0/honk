@@ -1089,7 +1089,14 @@ func (g mut Gen) cloneFn(t i64) string {
     let mut h = Helper{}
     h.put(sp("define private %s %s(ptr %%p) {\nentry:\n", lt, name))
     let k = g.c.ts.kind(t)
-    if k == KSlice {
+    if k == KSlice && !g.needsDrop(g.c.ts.elem(t)) {
+        // elements that own nothing: their bits in one piece
+        let s = h.t()
+        let r = h.t()
+        h.line(sp("%s = load %%slice, ptr %%p", s))
+        h.line(sp("%s = call %%slice @honk_slice_copy(%%slice %s, i64 %s)", r, s, sizeText(g.llType(g.c.ts.elem(t)))))
+        h.line(sp("ret %%slice %s", r))
+    } else if k == KSlice {
         let elem = g.c.ts.elem(t)
         let et = g.llType(elem)
         let s = h.t()

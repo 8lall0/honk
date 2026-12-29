@@ -1,0 +1,54 @@
+// A loop over a function inside a closure, that changes a variable of
+// neither: both closures borrow it.
+module main
+
+import "fmt"
+import "strings"
+
+func call(f func()) {
+    f()
+}
+
+func twice(s string) string {
+    let mut out = ""
+    call(func() {
+        for w in strings.SplitSeq(s, " ") {
+            for c in strings.SplitSeq(w, "-") {
+                call(func() { out += c + c + ";" })
+            }
+        }
+    })
+    return out
+}
+
+func first(s string, want string) i64 {
+    let mut at = -1
+    let mut n = 0
+    call(func() {
+        for w in strings.SplitSeq(s, " ") {
+            if w == want {
+                at = n
+                return
+            }
+            n++
+        }
+    })
+    return at
+}
+
+func kept(base own []string) func() i64 {
+    let mut total = 0
+    return func() i64 {
+        for w in strings.SplitSeq(base[0], " ") {
+            total += len(w)
+        }
+        return total
+    }
+}
+
+func main() {
+    fmt.Println(twice("ab c-d ef"))
+    fmt.Println(first("ab c-d ef", "c-d"), first("ab", "x"))
+    let mut f = kept([]string{"ab cd efg"})
+    fmt.Println(f(), f())
+}

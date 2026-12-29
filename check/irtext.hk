@@ -173,6 +173,20 @@ ok:
   ret ptr %p
 }
 
+; honk_slice_copy is a new slice with the elements of s, of size bytes each,
+; which own nothing.
+define private %slice @honk_slice_copy(%slice %s, i64 %size) {
+  %p = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  %total = mul i64 %n, %size
+  %d = call ptr @honk_alloc_raw(i64 %total)
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %p, i64 %total, i1 false)
+  %a = insertvalue %slice undef, ptr %d, 0
+  %b = insertvalue %slice %a, i64 %n, 1
+  %c = insertvalue %slice %b, i64 %n, 2
+  ret %slice %c
+}
+
 ; ---------- strings ----------
 
 ; String buffers are shared and counted: 16 bytes before the data hold
@@ -1340,21 +1354,36 @@ ok:
 @.decode_oob = private unnamed_addr constant [31 x i8] c"decode_rune: index out of range"
 @.bad_utf8 = private unnamed_addr constant [21 x i8] c"string: invalid UTF-8"
 
-; honk_bytes_str is string(bs): a copy of the bytes, or an error if they
-; are not valid UTF-8.
-define private { %str, %err } @honk_bytes_str(%slice %b) {
+; honk_utf8_ok reports whether the n bytes at p are valid UTF-8.
+define private i1 @honk_utf8_ok(ptr %p, i64 %n) {
 entry:
-  %p = extractvalue %slice %b, 0
-  %n = extractvalue %slice %b, 1
   br label %loop
 loop:
-  %i = phi i64 [ 0, %entry ], [ %i1, %valid ], [ %i8, %ascii8 ]
-  %more = icmp slt i64 %i, %n
+  %i = phi i64 [ 0, %entry ], [ %i1, %valid ], [ %i32, %ascii32 ], [ %i8, %ascii8 ]
+  %left = sub i64 %n, %i
+  %wide = icmp sge i64 %left, 32
+  br i1 %wide, label %load32, label %some
+load32:
+  ; 32 ASCII bytes at a time (no rune decoding)
+  %vp = getelementptr i8, ptr %p, i64 %i
+  %va = load <2 x i64>, ptr %vp, align 1
+  %vq = getelementptr i8, ptr %vp, i64 16
+  %vb = load <2 x i64>, ptr %vq, align 1
+  %vo = or <2 x i64> %va, %vb
+  %v0 = extractelement <2 x i64> %vo, i64 0
+  %v1 = extractelement <2 x i64> %vo, i64 1
+  %v = or i64 %v0, %v1
+  %vh = and i64 %v, -9187201950435737472
+  %vascii = icmp eq i64 %vh, 0
+  br i1 %vascii, label %ascii32, label %word
+ascii32:
+  %i32 = add i64 %i, 32
+  br label %loop
+some:
+  %more = icmp sgt i64 %left, 0
   br i1 %more, label %word, label %done
 word:
-  ; 8 ASCII bytes at a time (no rune decoding)
-  %i8 = add i64 %i, 8
-  %room = icmp sle i64 %i8, %n
+  %room = icmp sge i64 %left, 8
   br i1 %room, label %load8, label %check
 load8:
   %wp = getelementptr i8, ptr %p, i64 %i
@@ -1363,10 +1392,10 @@ load8:
   %isascii = icmp eq i64 %hib, 0
   br i1 %isascii, label %ascii8, label %check
 ascii8:
+  %i8 = add i64 %i, 8
   br label %loop
 check:
   %at = getelementptr i8, ptr %p, i64 %i
-  %left = sub i64 %n, %i
   %d = call { i32, i64 } @honk_decode(ptr %at, i64 %left)
   %r = extractvalue { i32, i64 } %d, 0
   %sz = extractvalue { i32, i64 } %d, 1
@@ -1378,12 +1407,82 @@ check:
 valid:
   br label %loop
 fail:
+  ret i1 false
+done:
+  ret i1 true
+}
+
+; honk_bytes_str is string(bs): a copy of the bytes, or an error if they
+; are not valid UTF-8.
+define private { %str, %err } @honk_bytes_str(%slice %b) {
+entry:
+  %p = extractvalue %slice %b, 0
+  %n = extractvalue %slice %b, 1
+  %good = call i1 @honk_utf8_ok(ptr %p, i64 %n)
+  br i1 %good, label %done, label %fail
+fail:
   %msg = call %str @honk_static(ptr @.bad_utf8, i64 21)
   %e = call %err @honk_error_new(%str %msg)
   %f = insertvalue { %str, %err } zeroinitializer, %err %e, 1
   ret { %str, %err } %f
 done:
   %s = call %str @honk_str_new(ptr %p, i64 %n)
+  %o = insertvalue { %str, %err } zeroinitializer, %str %s, 0
+  ret { %str, %err } %o
+}
+
+; honk_bytes_known is honk_bytes_text for bytes known to be UTF-8.
+define private %str @honk_bytes_known(%slice %b) {
+entry:
+  %p = extractvalue %slice %b, 0
+  %n = extractvalue %slice %b, 1
+  %cap = extractvalue %slice %b, 2
+  %some = icmp sgt i64 %n, 16
+  %own = icmp sge i64 %cap, %n
+  %fits = and i1 %some, %own
+  br i1 %fits, label %text, label %empty
+text:
+  store i64 1, ptr %p
+  %d = getelementptr i8, ptr %p, i64 16
+  %m = sub i64 %n, 16
+  %c = sub i64 %cap, 16
+  %s0 = insertvalue %str undef, ptr %d, 0
+  %s1 = insertvalue %str %s0, i64 %m, 1
+  %s2 = insertvalue %str %s1, i64 %c, 2
+  ret %str %s2
+empty:
+  call void @honk_sys_free(ptr %p)
+  ret %str zeroinitializer
+}
+
+; honk_bytes_text is the text of b after its first 16 bytes, in b's own
+; buffer: the count of a string goes before the data, and both kinds of
+; buffer are honk_sys_free's.
+define private { %str, %err } @honk_bytes_text(%slice %b) {
+entry:
+  %p = extractvalue %slice %b, 0
+  %n = extractvalue %slice %b, 1
+  %cap = extractvalue %slice %b, 2
+  %some = icmp sgt i64 %n, 16
+  %own = icmp sge i64 %cap, %n
+  %fits = and i1 %some, %own
+  br i1 %fits, label %text, label %empty
+text:
+  %d = getelementptr i8, ptr %p, i64 16
+  %m = sub i64 %n, 16
+  %good = call i1 @honk_utf8_ok(ptr %d, i64 %m)
+  br i1 %good, label %done, label %fail
+empty:
+  call void @honk_sys_free(ptr %p)
+  ret { %str, %err } zeroinitializer
+fail:
+  call void @honk_sys_free(ptr %p)
+  %msg = call %str @honk_static(ptr @.bad_utf8, i64 21)
+  %e = call %err @honk_error_new(%str %msg)
+  %f = insertvalue { %str, %err } zeroinitializer, %err %e, 1
+  ret { %str, %err } %f
+done:
+  %s = call %str @honk_bytes_known(%slice %b)
   %o = insertvalue { %str, %err } zeroinitializer, %str %s, 0
   ret { %str, %err } %o
 }
@@ -2110,6 +2209,34 @@ s:
 i:
   %ri = call i64 @honk_map_find_int(ptr %m, i64 %ik, i64 %es)
   ret i64 %ri
+}
+
+; honk_map_find_near is honk_map_find, looking at the entry number i first
+; (any i: it is a guess), if no entry is dead.
+define private i64 @honk_map_find_near(ptr %m, i64 %i, i64 %ik, %str %sk, i1 %isstr, i64 %es) alwaysinline {
+entry:
+  %null = icmp eq ptr %m, null
+  br i1 %null, label %miss, label %have
+have:
+  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
+  %n = load i64, ptr %lp
+  %dp = getelementptr %maphdr, ptr %m, i32 0, i32 3
+  %dead = load i64, ptr %dp
+  %in = icmp ult i64 %i, %n
+  %dense = icmp eq i64 %dead, 0
+  %look = and i1 %in, %dense
+  br i1 %look, label %there, label %find
+there:
+  %e = call ptr @honk_map_entry(ptr %m, i64 %i, i64 %es)
+  %eq = call i1 @honk_map_keyeq(ptr %e, i64 %ik, %str %sk, i1 %isstr)
+  br i1 %eq, label %hit, label %find
+hit:
+  ret i64 %i
+find:
+  %r = call i64 @honk_map_find(ptr %m, i64 %ik, %str %sk, i1 %isstr, i64 %es)
+  ret i64 %r
+miss:
+  ret i64 -1
 }
 
 define private i64 @honk_map_find_int(ptr %m, i64 %ik, i64 %es) alwaysinline {
@@ -3857,6 +3984,7 @@ define private ptr @honk_pool(i64 %id) {
 }
 
 define private i64 @honk_pool_add(i64 %n) {
+entry:
   %sz = ptrtoint ptr getelementptr (%pool, ptr null, i64 1) to i64
   %p = call ptr @honk_alloc(i64 %sz)
   store i64 %n, ptr %p
@@ -3874,25 +4002,32 @@ define private i64 @honk_pool_add(i64 %n) {
   %id = load i64, ptr %lp
   %idp = getelementptr %pool, ptr %p, i32 0, i32 10
   store i64 %id, ptr %idp
-  ; a new buffer, one longer, published before the length; the old kept
+  ; full: a buffer twice as long, the old kept (a thread may read it)
   %n1 = add i64 %id, 1
-  %bytes = mul i64 %n1, 8
-  %nb = call ptr @honk_alloc(i64 %bytes)
+  %cpp = getelementptr %slice, ptr @honk_pools, i32 0, i32 2
+  %cap = load i64, ptr %cpp
   %ob = load ptr, ptr @honk_pools
+  %full = icmp sge i64 %id, %cap
+  br i1 %full, label %grow, label %put
+grow:
+  %cap2 = mul i64 %cap, 2
+  %ncap = call i64 @llvm.smax.i64(i64 %cap2, i64 8)
+  %bytes = mul i64 %ncap, 8
+  %nb = call ptr @honk_alloc(i64 %bytes)
   %obytes = mul i64 %id, 8
   call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %ob, i64 %obytes, i1 false)
-  %slot = getelementptr ptr, ptr %nb, i64 %id
-  store ptr %p, ptr %slot
-  store atomic ptr %nb, ptr @honk_pools release, align 8
-  store i64 %n1, ptr %lp
-  %cpp = getelementptr %slice, ptr @honk_pools, i32 0, i32 2
-  store i64 %n1, ptr %cpp
+  store i64 %ncap, ptr %cpp
   %hadold = icmp ne ptr %ob, null
-  br i1 %hadold, label %keep, label %done
+  br i1 %hadold, label %keep, label %put
 keep:
   call void @honk_ptrs_push(ptr @honk_pools_old, ptr %ob)
-  br label %done
-done:
+  br label %put
+put:
+  %buf = phi ptr [ %ob, %entry ], [ %nb, %grow ], [ %nb, %keep ]
+  %slot = getelementptr ptr, ptr %buf, i64 %id
+  store atomic ptr %p, ptr %slot release, align 8
+  store atomic ptr %buf, ptr @honk_pools release, align 8
+  store atomic i64 %n1, ptr %lp release, align 8
   ret i64 %id
 }
 
@@ -4750,8 +4885,13 @@ drain1:
   call void @honk_ring_push(ptr %qp, ptr %dg)
   br label %drain
 retire2:
-  %th1 = sub i64 %th, 1
-  store i64 %th1, ptr %thp
+  ; (not %th: the lock may have been away since)
+  %thn = load i64, ptr %thp
+  %th1 = sub i64 %thn, 1
+  store atomic i64 %th1, ptr %thp seq_cst, align 8
+  ; before punlock_fill's look at the board: a post after it sees the
+  ; thread missing (honk_post_wake)
+  fence seq_cst
   %wl = getelementptr %pool, ptr %p, i32 0, i32 9
   call void @honk_ptrs_remove(ptr %wl, ptr %w)
   ; this worker may have been the one woken for queued work: pass it on
@@ -4916,16 +5056,33 @@ waitshort:
   call void @honk_cond_wait_ns_mx(ptr %cp, ptr %mx, i64 20000)
   br label %waited
 waitlong:
-  call void @honk_cond_wait_mx(ptr %cp, ptr %mx)
+  %t0 = call i64 @honk_sys_mono_ns()
+  call void @honk_cond_wait_ns_mx(ptr %cp, ptr %mx, i64 1000000000)
+  %t1 = call i64 @honk_sys_mono_ns()
+  %slept = sub i64 %t1, %t0
   br label %waited
 waited:
+  %long = phi i64 [ 0, %waitshort ], [ %slept, %waitlong ]
   %i2 = load i64, ptr %idp
   %i3 = sub i64 %i2, 1
-  store i64 %i3, ptr %idp
+  store atomic i64 %i3, ptr %idp seq_cst, align 8
   %wnp = getelementptr %pool, ptr %p, i32 0, i32 11
   %wn = load i64, ptr %wnp
   %signalled = icmp sgt i64 %wn, 0
-  br i1 %signalled, label %awake, label %loop
+  br i1 %signalled, label %awake, label %unused
+unused:
+  ; a second with nothing to do: this thread leaves, and work that comes
+  ; later starts one again (the threads of a pool nobody uses any more
+  ; would stay for ever: proof/tla/Pool.tla Leave, Job.tla Go)
+  %tired = icmp sge i64 %long, 1000000000
+  br i1 %tired, label %anywork, label %loop
+anywork:
+  %pw = call i64 @honk_pool_work(ptr %p)
+  %ms2 = load atomic ptr, ptr %mslp monotonic, align 8
+  %nowork = icmp eq i64 %pw, 0
+  %noslot = icmp eq ptr %ms2, null
+  %leave = and i1 %nowork, %noslot
+  br i1 %leave, label %retire, label %loop
 awake:
   ; the spinner its wake-up stood for (the count stays up until it finds
   ; work or stops spinning)
@@ -5539,21 +5696,21 @@ define private i1 @honk_bound(ptr %g) {
 ; outside the live count and the goroutine list: no deadlock is found
 ; while it runs, it never stops at the program's end (it ends with the
 ; process, its drops not run), and it belongs to no pool.
-define private void @honk_spawn(ptr %fn, ptr %env, %str %name) {
+define private void @honk_spawn(ptr %fnp, ptr %env, %str %name) {
   call void @honk_lock()
-  call void @honk_spawn_locked(ptr %fn, ptr %env, %str %name)
+  call void @honk_spawn_locked(ptr %fnp, ptr %env, %str %name)
   call void @honk_unlock()
   ret void
 }
 
 ; spawn_locked is spawn with the lock held
-define private void @honk_spawn_locked(ptr %fn, ptr %env, %str %name) {
+define private void @honk_spawn_locked(ptr %fnp, ptr %env, %str %name) {
   %g = call ptr @honk_g_alloc(%str %name, i64 -1)
   %id = atomicrmw add ptr @honk_next_id, i64 1 monotonic, align 8
   %id1 = add i64 %id, 1
   store i64 %id1, ptr %g
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
-  store ptr %fn, ptr %fp
+  store ptr %fnp, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   store ptr %env, ptr %ep
   %kp = getelementptr %gr, ptr %g, i32 0, i32 24
@@ -5685,10 +5842,10 @@ define private void @honk_spawn_entry(ptr %g) {
 entry:
   store ptr %g, ptr @honk_cur
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
-  %fn = load ptr, ptr %fp
+  %fnp = load ptr, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   %env = load ptr, ptr %ep
-  call void %fn(ptr %env)
+  call void %fnp(ptr %env)
   call void @honk_lock()
   %t = load i64, ptr @honk_threads
   %t1 = sub i64 %t, 1
@@ -5720,16 +5877,16 @@ free:
 }
 
 ; go starts fn(env) as a new goroutine on a pool
-define private void @honk_go(ptr %fn, ptr %env, i64 %pool, %str %name) {
+define private void @honk_go(ptr %fnp, ptr %env, i64 %pool, %str %name) {
 entry:
   %thr = icmp eq i64 %pool, -1
   br i1 %thr, label %thread, label %co
 thread:
-  call void @honk_spawn(ptr %fn, ptr %env, %str %name)
+  call void @honk_spawn(ptr %fnp, ptr %env, %str %name)
   ret void
 co:
   %g = call ptr @honk_g_alloc(%str %name, i64 %pool)
-  call void @honk_go_g(ptr %g, ptr %fn, ptr %env, i64 %pool, %str %name)
+  call void @honk_go_g(ptr %g, ptr %fnp, ptr %env, i64 %pool, %str %name)
   ret void
 }
 
@@ -5780,16 +5937,16 @@ done:
 }
 
 ; go_g starts goroutine g (from go_rec; null: a thread) running fn(env)
-define private void @honk_go_g(ptr %g, ptr %fn, ptr %env, i64 %pool, %str %name) {
+define private void @honk_go_g(ptr %g, ptr %fnp, ptr %env, i64 %pool, %str %name) {
 entry:
   %thr = icmp eq ptr %g, null
   br i1 %thr, label %thread, label %co
 thread:
-  call void @honk_spawn(ptr %fn, ptr %env, %str %name)
+  call void @honk_spawn(ptr %fnp, ptr %env, %str %name)
   ret void
 co:
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
-  store ptr %fn, ptr %fp
+  store ptr %fnp, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   store ptr %env, ptr %ep
   ; no global lock: the registry and the pool have their own
@@ -5859,10 +6016,10 @@ freefin:
 begin:
   call void @honk_coro_enter(ptr %g)
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
-  %fn = load ptr, ptr %fp
+  %fnp = load ptr, ptr %fp
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   %env = load ptr, ptr %ep
-  call void %fn(ptr %env)
+  call void %fnp(ptr %env)
   %pnp = getelementptr %gr, ptr %g, i32 0, i32 26
   %pn = load i64, ptr %pnp
   %panicked = icmp ne i64 %pn, 0
@@ -6602,8 +6759,8 @@ busy:
   %sincep = getelementptr %wk, ptr %w, i32 0, i32 3
   %since = load atomic i64, ptr %sincep monotonic, align 8
   %ran = sub i64 %now, %since
-  %slice = load i64, ptr @honk_slice_ns
-  %long = icmp sgt i64 %ran, %slice
+  %span = load i64, ptr @honk_slice_ns
+  %long = icmp sgt i64 %ran, %span
   br i1 %long, label %preempt, label %wloop
 preempt:
   %pp = getelementptr %gr, ptr %cur, i32 0, i32 11
@@ -8313,21 +8470,21 @@ define private void @honk_coro_drain(ptr %w) {
 }
 
 define private i32 @honk_thread_entry(ptr %rec) {
-  %fn = load ptr, ptr %rec
+  %fnp = load ptr, ptr %rec
   %ap = getelementptr ptr, ptr %rec, i64 1
   %arg = load ptr, ptr %ap
   call void @honk_sys_free(ptr %rec)
   %st = call ptr @honk_thread_stack()
-  call void %fn(ptr %arg)
+  call void %fnp(ptr %arg)
   call void @honk_thread_unstack(ptr %st)
   ret i32 0
 }
 
 ; thread_go runs fn(arg) on a new thread
-define private void @honk_thread_go(ptr %fn, ptr %arg) {
+define private void @honk_thread_go(ptr %fnp, ptr %arg) {
 entry:
   %rec = call ptr @honk_alloc(i64 16)
-  store ptr %fn, ptr %rec
+  store ptr %fnp, ptr %rec
   %ap = getelementptr ptr, ptr %rec, i64 1
   store ptr %arg, ptr %ap
   %h = call ptr @CreateThread(ptr null, i64 0, ptr @honk_thread_entry, ptr %rec, i32 0, ptr null)
@@ -8605,23 +8762,23 @@ done:
 }
 
 define private ptr @honk_thread_entry(ptr %rec) {
-  %fn = load ptr, ptr %rec
+  %fnp = load ptr, ptr %rec
   %ap = getelementptr ptr, ptr %rec, i64 1
   %arg = load ptr, ptr %ap
   call void @honk_sys_free(ptr %rec)
   %st = call ptr @honk_thread_stack()
-  call void %fn(ptr %arg)
+  call void %fnp(ptr %arg)
   call void @honk_thread_unstack(ptr %st)
   ret ptr null
 }
 
 ; thread_go runs fn(arg) on a new detached thread
-define private void @honk_thread_go(ptr %fn, ptr %arg) {
+define private void @honk_thread_go(ptr %fnp, ptr %arg) {
 entry:
   %attr = alloca [16 x i64]
   %tid = alloca i64
   %rec = call ptr @honk_alloc(i64 16)
-  store ptr %fn, ptr %rec
+  store ptr %fnp, ptr %rec
   %ap = getelementptr ptr, ptr %rec, i64 1
   store ptr %arg, ptr %ap
   %a = call i32 @pthread_attr_init(ptr %attr)
@@ -8680,9 +8837,9 @@ func execCommonIR() string {
 
 @.op_exec = private unnamed_addr constant [4 x i8] c"exec"
 
-define private void @honk_job_start(ptr %job, ptr %fn) {
+define private void @honk_job_start(ptr %job, ptr %fnp) {
   %fp = getelementptr %pjob, ptr %job, i32 0, i32 3
-  store ptr %fn, ptr %fp
+  store ptr %fnp, ptr %fp
   %t = call ptr @honk_thread_run(ptr %job)
   %tp = getelementptr %pjob, ptr %job, i32 0, i32 2
   store ptr %t, ptr %tp
@@ -8691,8 +8848,8 @@ define private void @honk_job_start(ptr %job, ptr %fn) {
 
 define private void @honk_job_main(ptr %job) {
   %fp = getelementptr %pjob, ptr %job, i32 0, i32 3
-  %fn = load ptr, ptr %fp
-  call void %fn(ptr %job)
+  %fnp = load ptr, ptr %fp
+  call void %fnp(ptr %job)
   ret void
 }
 
@@ -9221,10 +9378,10 @@ entry:
   %hp = inttoptr i64 %h to ptr
   %r = call i32 @TerminateProcess(ptr %hp, i32 1)
   %bad = icmp eq i32 %r, 0
-  br i1 %bad, label %err, label %ok
+  br i1 %bad, label %errl, label %ok
 ok:
   ret i64 0
-err:
+errl:
   %e = call i32 @GetLastError()
   %e64 = zext i32 %e to i64
   ret i64 %e64
@@ -9667,10 +9824,10 @@ entry:
   %g = trunc i64 %sig to i32
   %r = call i32 @kill(i32 %p, i32 %g)
   %bad = icmp slt i32 %r, 0
-  br i1 %bad, label %err, label %ok
+  br i1 %bad, label %errl, label %ok
 ok:
   ret i64 0
-err:
+errl:
   %e = call i32 @honk_errno()
   %e64 = sext i32 %e to i64
   ret i64 %e64
@@ -9747,6 +9904,49 @@ func unicodeTableText(name string) (string, i64) {
 
 // fixedNativeBody is the IR body of a native function that is fixed text.
 func fixedNativeBody(key string) (string, bool) {
+    // one access of 4 or 8 bytes (the bytes' own tag: other bytes may be them)
+    if key == "std/encoding/binary.load32" {
+        return `
+  %d = load ptr, ptr %p0, !tbaa !902
+  %v = load i32, ptr %d, align 1, !tbaa !906
+  ret i32 %v`, true
+    }
+    if key == "std/encoding/binary.load64" {
+        return `
+  %d = load ptr, ptr %p0, !tbaa !902
+  %v = load i64, ptr %d, align 1, !tbaa !906
+  ret i64 %v`, true
+    }
+    if key == "std/encoding/binary.store32" {
+        return `
+  %d = load ptr, ptr %p0, !tbaa !902
+  store i32 %p1, ptr %d, align 1, !tbaa !906
+  ret void`, true
+    }
+    if key == "std/internal/textcode.load32" {
+        return `
+  %s = load %str, ptr %p0
+  %d = extractvalue %str %s, 0
+  %q = getelementptr i8, ptr %d, i64 %p1
+  %v = load i32, ptr %q, align 1, !tbaa !906
+  ret i32 %v`, true
+    }
+    if key == "std/internal/textcode.Known" {
+        return `
+  %r = call %str @honk_bytes_known(%slice %p0)
+  ret %str %r`, true
+    }
+    if key == "std/internal/textcode.Text" {
+        return `
+  %r = call { %str, %err } @honk_bytes_text(%slice %p0)
+  ret { %str, %err } %r`, true
+    }
+    if key == "std/encoding/binary.store64" {
+        return `
+  %d = load ptr, ptr %p0, !tbaa !902
+  store i64 %p1, ptr %d, align 1, !tbaa !906
+  ret void`, true
+    }
     if key == "std/volatile.Load8" {
         return `
   %a = inttoptr i64 %p0 to ptr

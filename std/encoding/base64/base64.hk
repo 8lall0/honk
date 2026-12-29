@@ -8,6 +8,7 @@
 //     let ?err = e.Close()
 module base64
 
+import "encoding/binary"
 import "internal/textcode"
 import "io"
 import "strconv"
@@ -84,11 +85,25 @@ func (e Encoding) Strict() Encoding {
 
 // EncodeToString is src in base64.
 func (e Encoding) EncodeToString(src []u8) string {
-    let mut out = make([]u8, e.EncodedLen(len(src)))
-    let mut at = 0
+    let mut out = make([]u8, 16 + e.EncodedLen(len(src)))
+    let mut at = 16 // (textcode.Text)
     let mut i = 0
     let mut abc [64]u8 // indexes below 64 need no check
     let _ = copy(mut abc[:], e.alphabet)
+    if len(src) >= 16384 {
+        // long: two letters at a time, from a table of the pairs
+        let mut pair [4096]u16
+        for k in 0..4096 {
+            pair[k] = u16(abc[k >> 6]) | u16(abc[k & 63]) << 8
+        }
+        for i + 8 <= len(src) && at + 8 <= len(out) {
+            let v = binary.BigEndian.Uint64(src[i:i + 8])
+            let w = u64(pair[v >> 52]) | u64(pair[v >> 40 & 4095]) << 16 | u64(pair[v >> 28 & 4095]) << 32 | u64(pair[v >> 16 & 4095]) << 48
+            binary.LittleEndian.PutUint64(mut out[at:at + 8], w)
+            at += 8
+            i += 6
+        }
+    }
     for i + 3 <= len(src) {
         let v = i64(src[i]) << 16 | i64(src[i + 1]) << 8 | i64(src[i + 2])
         out[at] = abc[v >> 18]
@@ -116,7 +131,7 @@ func (e Encoding) EncodeToString(src []u8) string {
             at++
         }
     }
-    let s, _ = string(out)
+    let s, _ = textcode.Text(out)
     return s
 }
 
@@ -150,7 +165,13 @@ func corrupt(at i64) error {
 // DecodeString is the bytes s encodes. As Go's, \r and \n are skipped,
 // and on an error the bytes decoded before it are returned.
 func (e Encoding) DecodeString(s string) ([]u8, error) {
-    return e.decode([]u8(s), 0, false)
+    if len(s) < 256 {
+        return e.decode([]u8(s), 0, false)
+    }
+    let mut out, n = textcode.Letters(s, e.values, 6)
+    let rest, err = e.decode([]u8(s[n:]), n, false)
+    append(mut out, rest...)
+    return out, err
 }
 
 // decode decodes s, which starts at base in the input; more: and is not all

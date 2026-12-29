@@ -18,6 +18,8 @@
      partner over that way, the partner running next on this thread),
      then the queue; nothing there: it waits (idle) until queued work
      wakes it. The tick counts every pick, the next slot's too.
+   - A thread that waited for a second with no work left leaves (Leave),
+     giving its place back: queued work starts a thread again (Fill).
    - The monitor marks a goroutine running for too long (a slice), which
      yields at its next stop point: to the back of the pool's queue.
 
@@ -33,7 +35,9 @@
      "nopreempt"    the monitor never marks: a spinner keeps its thread
      "hostnoroom"   main joins the pool without room: Lim + 1 running
      "idlenocheck"  a woken idle thread picks without the size check: with
-                    main joined on its account, Lim + 1 running *)
+                    main joined on its account, Lim + 1 running
+     "leavecount"   an idle thread leaves and keeps its place: no thread is
+                    started for the work that comes later *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Scenario, Bug, K
@@ -137,6 +141,14 @@ Fill(w) ==
     /\ th' = th + 1
     /\ UNCHANGED <<gs, wg, nxt, tick, queue, idle, pre, mst, extra>>
 
+\* a thread idle for long leaves, nothing queued (retire2)
+Leave(w) ==
+    /\ wst[w] = "idle" /\ Len(queue) = 0
+    /\ wst' = [wst EXCEPT ![w] = "gone"]
+    /\ idle' = idle - 1
+    /\ th' = IF Bug = "leavecount" THEN th ELSE th - 1
+    /\ UNCHANGED <<gs, wg, nxt, tick, queue, pre, mst, extra>>
+
 Done(w) ==
     /\ wst' = [wst EXCEPT ![w] = "top"]
     /\ wg' = [wg EXCEPT ![w] = None]
@@ -168,7 +180,7 @@ Step(w) ==
               /\ UNCHANGED <<nxt>>
     /\ UNCHANGED <<tick, th, idle, mst, extra>>
 
-Worker(w) == Retire(w) \/ Pick(w) \/ Wake(w) \/ Fill(w) \/ Step(w)
+Worker(w) == Retire(w) \/ Pick(w) \/ Wake(w) \/ Fill(w) \/ Leave(w) \/ Step(w)
 
 \* ---------- the monitor ----------
 

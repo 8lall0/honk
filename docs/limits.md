@@ -112,7 +112,7 @@ no Lshortfile/Llongfile (no caller positions at run time).
 
 ## compress/brotli
 
-the encoder makes ~10% bigger output than the reference at quality 5 and ~11% at 11 (no block splitting, context modeling, static dictionary words or optimal parsing; quality only changes the match search); windows 18/20 bits only (any decoded).
+the encoder makes about as big an output as the reference at quality 5 and up to ~10% bigger at 11 (no block splitting, context modeling, static dictionary words or optimal parsing; quality only changes the match search); windows 18/20 bits only (any decoded).
 
 ## compress/flate
 

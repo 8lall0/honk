@@ -45,12 +45,25 @@ func Rotate[T any](xs mut []T, m i64) {
 // order.
 func DeleteFunc[T any](xs mut []T, f func(T) bool) {
     let mut n = 0
-    for k in 0..len(xs) {
-        if !f(xs[k]) {
-            if n != k {
-                swap(mut xs, n, k)
+    match type T {
+        i64, i32, i16, i8, u64, u32, u16, u8, f64, f32, rune, bool {
+            for k in 0..len(xs) { // no jump on what f says
+                let x = xs[k]
+                xs[n] = x
+                if !f(x) {
+                    n++
+                }
             }
-            n++
+        }
+        else {
+            for k in 0..len(xs) {
+                if !f(xs[k]) {
+                    if n != k {
+                        swap(mut xs, n, k)
+                    }
+                    n++
+                }
+            }
         }
     }
     truncate(mut xs, n)
@@ -68,12 +81,27 @@ func CompactFunc[T any](xs mut []T, same func(T, T) bool) {
         return
     }
     let mut n = 1
-    for k in 1..len(xs) {
-        if !same(xs[n - 1], xs[k]) {
-            if n != k {
-                swap(mut xs, n, k)
+    match type T {
+        i64, i32, i16, i8, u64, u32, u16, u8, f64, f32, rune, bool {
+            let mut last = xs[0]
+            for k in 1..len(xs) {
+                let x = xs[k]
+                xs[n] = x
+                if !same(last, x) {
+                    n++
+                    last = x
+                }
             }
-            n++
+        }
+        else {
+            for k in 1..len(xs) {
+                if !same(xs[n - 1], xs[k]) {
+                    if n != k {
+                        swap(mut xs, n, k)
+                    }
+                    n++
+                }
+            }
         }
     }
     truncate(mut xs, n)
@@ -87,7 +115,12 @@ func Sorted[T ordered](xs own []T) []T {
 
 // Concat is a new slice with the elements of each of parts, in turn.
 func Concat[T any](parts ...[]T) []T {
+    let mut n = 0
+    for p in parts {
+        n += len(p)
+    }
     let mut out []T
+    Grow(mut out, n)
     for p in parts {
         for x in p {
             append(mut out, clone(x))

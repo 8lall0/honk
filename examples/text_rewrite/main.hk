@@ -1,0 +1,64 @@
+// strings.Map and bytes.DeleteFunc on ASCII, longer runes and bytes that are
+// not UTF-8, against one rune at a time.
+module main
+
+import "bytes"
+import "fmt"
+import "strings"
+import "unicode/utf8"
+
+func main() {
+    let parts = []string{"a", "o", "é", "€", "😀", " ", "zz", "\u{FFFD}", "~", "\u{7FF}", "\u{800}"}
+    let mut wrong = 0
+    for seed in 0..4000 {
+        let mut s = ""
+        let mut x = seed * 31 + 7
+        for _ in 0..seed % 40 {
+            x = (x * 1103515245 + 12345) & 0x7fffffff
+            s += parts[(x >> 16) % len(parts)]
+        }
+        let turn = func(r rune) rune {
+            match r {
+                'o' {
+                    return '😀'
+                }
+                'é' {
+                    return 'e'
+                }
+                '€' {
+                    return '\u{7FF}'
+                }
+                else {
+                    return r
+                }
+            }
+        }
+        let mut want = ""
+        let mut kept = ""
+        for _, r in s {
+            want += str(turn(r))
+            if r != 'o' && r != '€' {
+                kept += str(r)
+            }
+        }
+        if strings.Map(turn, s) != want {
+            wrong++
+        }
+        if !bytes.Equal(bytes.DeleteFunc([]u8(s), func(r rune) bool { return r == 'o' || r == '€' }), []u8(kept)) {
+            wrong++
+        }
+    }
+    fmt.Println("wrong:", wrong)
+    let bad = []u8{0xff, 'a', 0xe2, 0x82, 'o', 0xc3}
+    fmt.Println(bytes.DeleteFunc(bad, func(r rune) bool { return r == 'o' }), bytes.DeleteFunc(bad, func(r rune) bool { return r == utf8.RuneError }))
+    let mut b = make([]u8, 4)
+    for r in []rune{'a', '\u{7F}', '\u{80}', '\u{7FF}', '\u{800}', '\u{FFFF}', '\u{10000}', '\u{10FFFF}'} {
+        let n = utf8.EncodeRune(mut b, r)
+        fmt.Println(n, b[:n], str(r) == latin(b[:n]))
+    }
+}
+
+func latin(b []u8) string {
+    let s, _ = string(clone(b))
+    return s
+}

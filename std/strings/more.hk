@@ -1,6 +1,7 @@
 module strings
 
 import "errors"
+import "internal/textcode"
 import "io"
 import "unicode"
 import "unicode/utf8"
@@ -8,18 +9,36 @@ import "unicode/utf8"
 // Map is s with each rune replaced by f's result for it. To drop runes
 // instead, see DeleteFunc.
 func Map(f func(rune) rune, s string) string {
-    let mut out = ""
-    let mut kept = 0 // s[kept:i] is unchanged and not in out yet
-    for i, r in s {
-        let c = f(r)
-        if c != r {
-            append(mut out, s[kept:i])
-            append_rune(mut out, c)
-            kept = i + utf8.RuneLen(r)
+    let mut out = make([]u8, 16 + len(s) + 8)
+    let mut n = 16 // (textcode.Text)
+    let mut i = 0
+    for i < len(s) {
+        if n + 8 > len(out) {
+            append(mut out, make([]u8, len(out))...)
+        }
+        // ASCII letters, which most often stay so
+        for i < len(s) && s[i] < 0x80 && n + 4 <= len(out) {
+            let c = f(rune(s[i]))
+            i++
+            if u32(c) < 0x80 {
+                out[n] = u8(c)
+                n++
+            } else if u32(c) < 0x800 {
+                out[n] = u8(0xC0 | u32(c) >> 6)
+                out[n + 1] = u8(0x80 | u32(c) & 0x3F)
+                n += 2
+            } else {
+                n += utf8.EncodeRune(mut out[n:], c)
+            }
+        }
+        if i < len(s) && s[i] >= 0x80 && n + 4 <= len(out) {
+            let r, w = utf8.DecodeRuneInString(s[i:])
+            i += w
+            n += utf8.EncodeRune(mut out[n:], f(r))
         }
     }
-    append(mut out, s[kept:])
-    return out
+    truncate(mut out, n)
+    return textcode.Known(out)
 }
 
 // DeleteFunc is s without the runes for which f is true.
@@ -130,7 +149,13 @@ func SplitAfterSeq(s string, sep string) func(func(string) bool) {
 func FieldsFuncSeq(s string, f own func(rune) bool) func(func(string) bool) {
     return func(yield func(string) bool) {
         let mut start = -1
-        for i, r in s {
+        let mut i = 0
+        for i < len(s) {
+            let mut r = rune(s[i])
+            let mut n = 1
+            if s[i] >= 0x80 {
+                r, n = utf8.DecodeRuneInString(s[i:])
+            }
             if f(r) {
                 if start >= 0 && !yield(s[start:i]) {
                     return
@@ -139,6 +164,7 @@ func FieldsFuncSeq(s string, f own func(rune) bool) func(func(string) bool) {
             } else if start < 0 {
                 start = i
             }
+            i += n
         }
         if start >= 0 {
             let _ = yield(s[start:])

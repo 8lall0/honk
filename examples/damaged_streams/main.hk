@@ -1,0 +1,87 @@
+// Brotli and DEFLATE streams with a bit changed or their end cut off: an
+// error or other bytes, the same ones read whole or in pieces, never a panic.
+module main
+
+import "bytes"
+import "compress/brotli"
+import "compress/flate"
+import "errors"
+import "fmt"
+import "io"
+
+func pieces(r mut io.Reader, step i64) ([]u8, bool) {
+    let mut out []u8
+    let mut buf = make([]u8, step)
+    for {
+        let n, err = r.Read(mut buf)
+        append(mut out, buf[:n]...)
+        if err != error.No {
+            return out, errors.Is(err, io.EOF)
+        }
+    }
+    return out, false
+}
+
+func main() {
+    let mut plain []u8
+    for i in 0..900 {
+        append(mut plain, []u8("line " + str(i * 7919 % 1009) + ", some wörds the and of time\n")...)
+        if i % 40 == 0 {
+            for j in 0..i {
+                append(mut plain, u8(i * j % 256))
+            }
+        }
+    }
+    for kind in []string{"brotli", "flate"} {
+        for level in []i64{1, 5, 9} {
+            let mut whole []u8
+            if kind == "brotli" {
+                let b, _ = brotli.Compress(plain, level)
+                whole = b
+            } else {
+                let b, _ = flate.Compress(plain, level)
+                whole = b
+            }
+            let mut wrong = 0
+            let mut refused = 0
+            let mut right = 0
+            for i in 0..200 {
+                let mut d = clone(whole)
+                let at = i * 7919 % len(d)
+                if i == 0 {
+                    // as it is
+                } else if i % 3 == 0 {
+                    truncate(mut d, at)
+                } else {
+                    d[at] = d[at] ^ u8(1 << u64(i % 8))
+                }
+                let mut a []u8
+                let mut b []u8
+                let mut good = false
+                let mut also = false
+                if kind == "brotli" {
+                    let x, err = brotli.Decompress(d)
+                    a = x
+                    good = err == error.No
+                    let mut r = brotli.NewReader(bytes.NewBuffer(d))
+                    b, also = pieces(mut r, 1 + i * 37)
+                } else {
+                    let x, err = flate.Decompress(d)
+                    a = x
+                    good = err == error.No
+                    let mut r = flate.NewReader(bytes.NewBuffer(d))
+                    b, also = pieces(mut r, 1 + i * 37)
+                }
+                if good != also || !bytes.Equal(a, b) {
+                    wrong++
+                }
+                if !good {
+                    refused++
+                } else if bytes.Equal(a, plain) {
+                    right++
+                }
+            }
+            fmt.Println(kind, level, "differ:", wrong, "read as they were:", right > 0 && right < 60, "refused:", refused > 50)
+        }
+    }
+}

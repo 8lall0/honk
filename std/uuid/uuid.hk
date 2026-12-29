@@ -69,20 +69,30 @@ func Parse(s string) (UUID, error) {
     if !hyphens && (end - at != 32 || at > 0) {
         return u, bad()
     }
-    for i in 0..16 {
-        if hyphens && (i == 4 || i == 6 || i == 8 || i == 10) {
-            if s[at] != '-' {
-                return UUID{}, bad()
-            }
-            at++
+    let mut all = u8(0)
+    if hyphens {
+        let t = s[at:end]
+        if t[8] != '-' || t[13] != '-' || t[18] != '-' || t[23] != '-' {
+            return u, bad()
         }
-        let hi = digit(s[at])
-        let lo = digit(s[at + 1])
-        if hi > 15 || lo > 15 {
-            return UUID{}, bad()
+        for i in 0..4 {
+            u.b[i] = pair(t[2 * i], t[2 * i + 1], mut all)
         }
-        u.b[i] = hi << 4 | lo
-        at += 2
+        for i in 0..2 {
+            u.b[4 + i] = pair(t[9 + 2 * i], t[10 + 2 * i], mut all)
+            u.b[6 + i] = pair(t[14 + 2 * i], t[15 + 2 * i], mut all)
+            u.b[8 + i] = pair(t[19 + 2 * i], t[20 + 2 * i], mut all)
+        }
+        for i in 0..6 {
+            u.b[10 + i] = pair(t[24 + 2 * i], t[25 + 2 * i], mut all)
+        }
+    } else {
+        for i in 0..16 {
+            u.b[i] = pair(s[2 * i], s[2 * i + 1], mut all) // (at is 0)
+        }
+    }
+    if all > 15 {
+        return UUID{}, bad()
     }
     return u, error.No
 }
@@ -101,8 +111,13 @@ func prefixed(s string) bool {
     return true
 }
 
-func digit(c u8) u8 {
-    return digits[i64(c)]
+// pair is the byte of two hexadecimal digits; all gets the bits of both, more
+// than 15 if one is none.
+func pair(a u8, b u8, all mut u8) u8 {
+    let hi = digits[i64(a)]
+    let lo = digits[i64(b)]
+    all |= hi | lo
+    return hi << 4 | lo & 15
 }
 
 // digits has the value of each hexadecimal digit, 255 for the other bytes.

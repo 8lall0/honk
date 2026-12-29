@@ -1,0 +1,90 @@
+module crc32
+
+// folds reports whether the processor has what fold uses (PCLMULQDQ).
+func folds() bool {
+    let leaf = u32(1)
+    let sub = u32(0)
+    let mut a u32
+    let mut b u32
+    let mut c u32
+    let mut d u32
+    asm(in leaf: "rax", in sub: "rcx", out a: "rax", out b: "rbx", out c: "rcx", out d: "rdx") {
+        cpuid
+    }
+    let _ = a
+    let _ = b
+    let _ = d
+    return c & 2 != 0
+}
+
+// fold leaves in left 16 bytes with the same IEEE CRC, begun at 0, as p[:n]
+// begun at crc; n is a multiple of 64, 64 or more, and at most len(p)
+// (Intel's "Fast CRC Computation for Generic Polynomials Using
+// PCLMULQDQ"): 64 bytes at a time are carried over the next 64.
+func fold(left mut [16]u8, crc u32, p []u8, n i64) {
+    asm(mut left: "rdi", in crc: "rsi", in p: "rdx", in n: "rcx", clobber "rax", clobber "r8", clobber "xmm0", clobber "xmm1", clobber "xmm2", clobber "xmm3", clobber "xmm4", clobber "xmm5", clobber "xmm6") {
+        movd xmm0, esi
+        movdqu xmm1, xmmword ptr [rdx]
+        pxor xmm1, xmm0
+        movdqu xmm2, xmmword ptr [rdx + 16]
+        movdqu xmm3, xmmword ptr [rdx + 32]
+        movdqu xmm4, xmmword ptr [rdx + 48]
+        mov rax, 0x154442bd4
+        movq xmm0, rax
+        mov rax, 0x1c6e41596
+        movq xmm5, rax
+        punpcklqdq xmm0, xmm5
+        mov r8, 64
+    wide:
+        cmp r8, rcx
+        jae last
+        movdqa xmm5, xmm1
+        pclmulqdq xmm5, xmm0, 0x00
+        pclmulqdq xmm1, xmm0, 0x11
+        movdqu xmm6, xmmword ptr [rdx + r8 + 0]
+        pxor xmm1, xmm5
+        pxor xmm1, xmm6
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm0, 0x00
+        pclmulqdq xmm2, xmm0, 0x11
+        movdqu xmm6, xmmword ptr [rdx + r8 + 16]
+        pxor xmm2, xmm5
+        pxor xmm2, xmm6
+        movdqa xmm5, xmm3
+        pclmulqdq xmm5, xmm0, 0x00
+        pclmulqdq xmm3, xmm0, 0x11
+        movdqu xmm6, xmmword ptr [rdx + r8 + 32]
+        pxor xmm3, xmm5
+        pxor xmm3, xmm6
+        movdqa xmm5, xmm4
+        pclmulqdq xmm5, xmm0, 0x00
+        pclmulqdq xmm4, xmm0, 0x11
+        movdqu xmm6, xmmword ptr [rdx + r8 + 48]
+        pxor xmm4, xmm5
+        pxor xmm4, xmm6
+        add r8, 64
+        jmp wide
+    last:
+        mov rax, 0x1751997d0
+        movq xmm0, rax
+        mov rax, 0x0ccaa009e
+        movq xmm5, rax
+        punpcklqdq xmm0, xmm5
+        movdqa xmm5, xmm1
+        pclmulqdq xmm5, xmm0, 0x00
+        pclmulqdq xmm1, xmm0, 0x11
+        pxor xmm1, xmm5
+        pxor xmm1, xmm2
+        movdqa xmm5, xmm1
+        pclmulqdq xmm5, xmm0, 0x00
+        pclmulqdq xmm1, xmm0, 0x11
+        pxor xmm1, xmm5
+        pxor xmm1, xmm3
+        movdqa xmm5, xmm1
+        pclmulqdq xmm5, xmm0, 0x00
+        pclmulqdq xmm1, xmm0, 0x11
+        pxor xmm1, xmm5
+        pxor xmm1, xmm4
+        movdqu xmmword ptr [rdi], xmm1
+    }
+}

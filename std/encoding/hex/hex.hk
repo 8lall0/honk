@@ -13,13 +13,12 @@ let ErrLength = error("encoding/hex: odd length hex string")
 // EncodeToString is src in lower-case hex.
 func EncodeToString(src []u8) string {
     let digits = "0123456789abcdef"
-    let mut out = make([]u8, 2 * len(src))
-    for i in 0..len(src) {
-        out[2 * i] = digits[i64(src[i] >> 4)]
-        out[2 * i + 1] = digits[i64(src[i] & 15)]
+    let mut out = make([]u8, 16 + 2 * len(src)) // (textcode.Text)
+    for i, b in src {
+        out[2 * i + 16] = digits[i64(b >> 4)]
+        out[2 * i + 17] = digits[i64(b & 15)]
     }
-    let s, _ = string(out)
-    return s
+    return textcode.Known(out)
 }
 
 // NewEncoder writes what is written to it to w, in hex.

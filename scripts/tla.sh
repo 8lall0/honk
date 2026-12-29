@@ -181,6 +181,7 @@ pool 1 nextfirst fail
 pool 2 nopreempt fail
 pool 3 hostnoroom fail
 pool 4 idlenocheck fail
+pool 4 leavecount fail
 shut() { # scenario bug expect(pass|fail): proof/tla/Shutdown.tla, the program's end
     printf 'SPECIFICATION Spec\nCONSTANTS\n    Scenario = %s\n    Bug = "%s"\nINVARIANTS\n    QueuedOnce\n    DropsOnce\n    EndsAfter\nPROPERTIES\n    MainEnds\nCHECK_DEADLOCK FALSE\n' "$1" "$2" > s.cfg
     if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config s.cfg Shutdown.tla > tlc.log 2>&1; then got=pass; else got=fail; fi
@@ -223,6 +224,8 @@ for b in nocas takenocas readfirst nowait late; do
 done
 job 4 1 2 1 lookfirst fail
 job 4 1 2 1 nowake fail
+job 4 1 2 1 nostart fail
+job 4 1 2 1 goinglate fail
 every() { # scenario lim bug expect(pass|fail): proof/tla/All.tla, p.All's wait for its calls
     printf 'SPECIFICATION Spec\nCONSTANTS\n    Scenario = %s\n    Lim = %s\n    Bug = "%s"\nINVARIANTS\n    Borrowed\nPROPERTIES\n    Ends\nCHECK_DEADLOCK FALSE\n' "$1" "$2" "$3" > a.cfg
     if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config a.cfg All.tla > tlc.log 2>&1; then got=pass; else got=fail; fi

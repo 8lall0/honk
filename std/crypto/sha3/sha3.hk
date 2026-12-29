@@ -4,6 +4,7 @@
 //     let any = sha3.SumSHAKE128(data, 100) // as many bytes as asked for
 module sha3
 
+import "encoding/binary"
 import "hash"
 import "math/bits"
 
@@ -14,7 +15,7 @@ let rounds = [24]u64{
     0x000000000000800a, 0x800000008000000a, 0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008}
 
 // permute is Keccak-f: 24 rounds, the lanes in variables (theta, rho and pi
-// at once, then chi and iota).
+// at once, then chi and iota), two rounds a step.
 func permute(a mut [25]u64) {
     let mut a0 = a[0]
     let mut a1 = a[1]
@@ -41,7 +42,15 @@ func permute(a mut [25]u64) {
     let mut a22 = a[22]
     let mut a23 = a[23]
     let mut a24 = a[24]
-    for r in 0..24 {
+    // six lanes are kept complemented: chi then needs 5 complements a round,
+    // not 25
+    a1 = ^a1
+    a2 = ^a2
+    a8 = ^a8
+    a12 = ^a12
+    a17 = ^a17
+    a20 = ^a20
+    for let mut r = 0; r < 24; r += 2 {
         let c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20
         let c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21
         let c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22
@@ -77,32 +86,98 @@ func permute(a mut [25]u64) {
         let b22 = bits.RotateLeft64(a14 ^ d4, 39)
         let b23 = bits.RotateLeft64(a15 ^ d0, 41)
         let b24 = bits.RotateLeft64(a21 ^ d1, 2)
-        a0 = b0 ^ ^b1 & b2 ^ rounds[r]
-        a1 = b1 ^ ^b2 & b3
-        a2 = b2 ^ ^b3 & b4
-        a3 = b3 ^ ^b4 & b0
-        a4 = b4 ^ ^b0 & b1
-        a5 = b5 ^ ^b6 & b7
-        a6 = b6 ^ ^b7 & b8
-        a7 = b7 ^ ^b8 & b9
-        a8 = b8 ^ ^b9 & b5
-        a9 = b9 ^ ^b5 & b6
-        a10 = b10 ^ ^b11 & b12
-        a11 = b11 ^ ^b12 & b13
-        a12 = b12 ^ ^b13 & b14
-        a13 = b13 ^ ^b14 & b10
-        a14 = b14 ^ ^b10 & b11
-        a15 = b15 ^ ^b16 & b17
-        a16 = b16 ^ ^b17 & b18
-        a17 = b17 ^ ^b18 & b19
-        a18 = b18 ^ ^b19 & b15
-        a19 = b19 ^ ^b15 & b16
-        a20 = b20 ^ ^b21 & b22
-        a21 = b21 ^ ^b22 & b23
-        a22 = b22 ^ ^b23 & b24
-        a23 = b23 ^ ^b24 & b20
-        a24 = b24 ^ ^b20 & b21
+        let e0 = b0 ^ (b1 | b2) ^ rounds[r]
+        let e1 = b1 ^ (^b2 | b3)
+        let e2 = b2 ^ b3 & b4
+        let e3 = b3 ^ (b4 | b0)
+        let e4 = b4 ^ b0 & b1
+        let e5 = b5 ^ (b6 | b7)
+        let e6 = b6 ^ b7 & b8
+        let e7 = b7 ^ (b8 | ^b9)
+        let e8 = b8 ^ (b9 | b5)
+        let e9 = b9 ^ b5 & b6
+        let e10 = b10 ^ (b11 | b12)
+        let e11 = b11 ^ b12 & b13
+        let e12 = b12 ^ ^b13 & b14
+        let e13 = ^b13 ^ (b14 | b10)
+        let e14 = b14 ^ b10 & b11
+        let e15 = b15 ^ b16 & b17
+        let e16 = b16 ^ (b17 | b18)
+        let e17 = b17 ^ (^b18 | b19)
+        let e18 = ^b18 ^ b19 & b15
+        let e19 = b19 ^ (b15 | b16)
+        let e20 = b20 ^ ^b21 & b22
+        let e21 = ^b21 ^ (b22 | b23)
+        let e22 = b22 ^ b23 & b24
+        let e23 = b23 ^ (b24 | b20)
+        let e24 = b24 ^ b20 & b21
+        let c0x = e0 ^ e5 ^ e10 ^ e15 ^ e20
+        let c1x = e1 ^ e6 ^ e11 ^ e16 ^ e21
+        let c2x = e2 ^ e7 ^ e12 ^ e17 ^ e22
+        let c3x = e3 ^ e8 ^ e13 ^ e18 ^ e23
+        let c4x = e4 ^ e9 ^ e14 ^ e19 ^ e24
+        let d0x = c4x ^ bits.RotateLeft64(c1x, 1)
+        let d1x = c0x ^ bits.RotateLeft64(c2x, 1)
+        let d2x = c1x ^ bits.RotateLeft64(c3x, 1)
+        let d3x = c2x ^ bits.RotateLeft64(c4x, 1)
+        let d4x = c3x ^ bits.RotateLeft64(c0x, 1)
+        let b0x = e0 ^ d0x
+        let b1x = bits.RotateLeft64(e6 ^ d1x, 44)
+        let b2x = bits.RotateLeft64(e12 ^ d2x, 43)
+        let b3x = bits.RotateLeft64(e18 ^ d3x, 21)
+        let b4x = bits.RotateLeft64(e24 ^ d4x, 14)
+        let b5x = bits.RotateLeft64(e3 ^ d3x, 28)
+        let b6x = bits.RotateLeft64(e9 ^ d4x, 20)
+        let b7x = bits.RotateLeft64(e10 ^ d0x, 3)
+        let b8x = bits.RotateLeft64(e16 ^ d1x, 45)
+        let b9x = bits.RotateLeft64(e22 ^ d2x, 61)
+        let b10x = bits.RotateLeft64(e1 ^ d1x, 1)
+        let b11x = bits.RotateLeft64(e7 ^ d2x, 6)
+        let b12x = bits.RotateLeft64(e13 ^ d3x, 25)
+        let b13x = bits.RotateLeft64(e19 ^ d4x, 8)
+        let b14x = bits.RotateLeft64(e20 ^ d0x, 18)
+        let b15x = bits.RotateLeft64(e4 ^ d4x, 27)
+        let b16x = bits.RotateLeft64(e5 ^ d0x, 36)
+        let b17x = bits.RotateLeft64(e11 ^ d1x, 10)
+        let b18x = bits.RotateLeft64(e17 ^ d2x, 15)
+        let b19x = bits.RotateLeft64(e23 ^ d3x, 56)
+        let b20x = bits.RotateLeft64(e2 ^ d2x, 62)
+        let b21x = bits.RotateLeft64(e8 ^ d3x, 55)
+        let b22x = bits.RotateLeft64(e14 ^ d4x, 39)
+        let b23x = bits.RotateLeft64(e15 ^ d0x, 41)
+        let b24x = bits.RotateLeft64(e21 ^ d1x, 2)
+        a0 = b0x ^ (b1x | b2x) ^ rounds[r + 1]
+        a1 = b1x ^ (^b2x | b3x)
+        a2 = b2x ^ b3x & b4x
+        a3 = b3x ^ (b4x | b0x)
+        a4 = b4x ^ b0x & b1x
+        a5 = b5x ^ (b6x | b7x)
+        a6 = b6x ^ b7x & b8x
+        a7 = b7x ^ (b8x | ^b9x)
+        a8 = b8x ^ (b9x | b5x)
+        a9 = b9x ^ b5x & b6x
+        a10 = b10x ^ (b11x | b12x)
+        a11 = b11x ^ b12x & b13x
+        a12 = b12x ^ ^b13x & b14x
+        a13 = ^b13x ^ (b14x | b10x)
+        a14 = b14x ^ b10x & b11x
+        a15 = b15x ^ b16x & b17x
+        a16 = b16x ^ (b17x | b18x)
+        a17 = b17x ^ (^b18x | b19x)
+        a18 = ^b18x ^ b19x & b15x
+        a19 = b19x ^ (b15x | b16x)
+        a20 = b20x ^ ^b21x & b22x
+        a21 = ^b21x ^ (b22x | b23x)
+        a22 = b22x ^ b23x & b24x
+        a23 = b23x ^ (b24x | b20x)
+        a24 = b24x ^ b20x & b21x
     }
+    a1 = ^a1
+    a2 = ^a2
+    a8 = ^a8
+    a12 = ^a12
+    a17 = ^a17
+    a20 = ^a20
     a[0] = a0
     a[1] = a1
     a[2] = a2
@@ -142,8 +217,17 @@ struct sponge {
 func (s mut sponge) absorb(p []u8) {
     let mut i = 0
     for i < len(p) {
+        if s.at == 0 && len(p) - i >= s.rate { // a whole block
+            let block = p[i:i + s.rate]
+            for k in 0..min(s.rate >> 3, 25) {
+                s.a[k] ^= binary.LittleEndian.Uint64(block[8 * k:8 * k + 8])
+            }
+            permute(mut s.a)
+            i += s.rate
+            continue
+        }
         if s.at & 7 == 0 && len(p) - i >= 8 {
-            let w = u64(p[i]) | u64(p[i + 1]) << 8 | u64(p[i + 2]) << 16 | u64(p[i + 3]) << 24 | u64(p[i + 4]) << 32 | u64(p[i + 5]) << 40 | u64(p[i + 6]) << 48 | u64(p[i + 7]) << 56
+            let w = binary.LittleEndian.Uint64(p[i:i + 8])
             s.a[s.at >> 3] ^= w
             s.at += 8
             i += 8

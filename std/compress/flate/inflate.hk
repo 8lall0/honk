@@ -47,66 +47,66 @@ let fastBits = 9
 struct huff {
     count [16]i64
     syms  []i64
-    fast  []i64
+    fast  []u16
 }
 
-// build makes the code of the lengths; false if they oversubscribe it
-// (an incomplete code is allowed, as Go and zlib allow it for one
-// distance code).
-func build(lengths []i64) (huff, bool) {
-    let mut h = huff{ fast: make([]i64, 1 << fastBits) }
-    for l in lengths {
-        h.count[l]++
+// build makes h the code of the lengths (in what h had); false if they
+// oversubscribe it (an incomplete code is allowed, as Go and zlib allow it
+// for one distance code).
+func build(h mut huff, lengths []i64) bool {
+    h.count = [16]i64{}
+    // the symbols with a code first (most have none), without a branch
+    let mut used [320]u16
+    let mut n = 0
+    for s, l in lengths {
+        used[n] = u16(s << 4 | l & 15)
+        if l != 0 {
+            n++
+        }
     }
-    h.count[0] = 0
+    for u in used[:n] {
+        h.count[i64(u & 15)]++
+    }
     let mut left = 1
     for len in 1..16 {
         left = left * 2 - h.count[len]
         if left < 0 {
-            return h, false
+            return false
         }
     }
     let mut offs [16]i64
     for len in 1..15 {
         offs[len + 1] = offs[len] + h.count[len]
     }
-    h.syms = make([]i64, len(lengths))
-    for s in 0..len(lengths) {
-        if lengths[s] != 0 {
-            h.syms[offs[lengths[s]]] = s
-            offs[lengths[s]]++
-        }
+    if len(h.syms) < len(lengths) {
+        h.syms = make([]i64, len(lengths))
     }
-    // the fast table: canonical codes, bit-reversed
+    for u in used[:n] {
+        let l = i64(u & 15)
+        h.syms[offs[l]] = i64(u >> 4)
+        offs[l]++
+    }
+    // the fast table: canonical codes, bit-reversed. It is right for the
+    // codes of up to len bits while it has 1 << len entries, and is then
+    // doubled: one more bit, that they do not look at
+    if len(h.fast) == 0 {
+        h.fast = make([]u16, 1 << fastBits)
+    }
+    h.fast[0] = 0
     let mut code = 0
     let mut k = 0
-    for len in 1..16 {
+    let mut size = 1
+    for len in 1..fastBits + 1 {
+        copy(mut h.fast[size:2 * size], h.fast[:size])
+        size *= 2
         for _ in 0..h.count[len] {
-            if len <= fastBits {
-                let rev = reverse(code, len)
-                let entry = h.syms[k] << 4 | len
-                let mut i = rev
-                for i < (1 << fastBits) {
-                    h.fast[i] = entry
-                    i += 1 << len
-                }
-            }
+            h.fast[reverse(code, len)] = u16(h.syms[k] << 4 | len)
             code++
             k++
         }
         code = code << 1
     }
-    return h, true
-}
-
-func reverse(code i64, n i64) i64 {
-    let mut r = 0
-    let mut c = code
-    for _ in 0..n {
-        r = r << 1 | (c & 1)
-        c = c >> 1
-    }
-    return r
+    return true
 }
 
 // Reader decompresses a DEFLATE stream from an io.Reader it owns.
@@ -141,6 +141,8 @@ func (f mut Reader) moreInput() bool {
         return false
     }
     if len(f.buf) == 0 {
+        f.buf = make([]u8, 2048) // many a stream is short
+    } else if len(f.buf) < 32768 && len(f.in) == len(f.buf) {
         f.buf = make([]u8, 32768)
     }
     for tries in 0..100 {
@@ -226,11 +228,11 @@ func (f mut Reader) decode(which i64) i64 {
         let i = i64(f.bits & u64((1 << fastBits) - 1))
         let mut e = 0
         if which == 0 {
-            e = f.lit.fast[i]
+            e = i64(f.lit.fast[i])
         } else if which == 1 {
-            e = f.dist.fast[i]
+            e = i64(f.dist.fast[i])
         } else {
-            e = f.cl.fast[i]
+            e = i64(f.cl.fast[i])
         }
         if e != 0 {
             f.take(e & 15)
@@ -300,6 +302,15 @@ func (f mut Reader) header() bool {
         return true
     }
     if typ == 1 {
+        if !f.need(7) {
+            return false
+        }
+        if f.bits & 127 == 0 {
+            // its end at once, as many a stream's last block: no code to build
+            f.take(7)
+            f.kind = -1
+            return true
+        }
         let mut l = make([]i64, 288)
         for i in 0..288 {
             if i < 144 {
@@ -312,14 +323,12 @@ func (f mut Reader) header() bool {
                 l[i] = 8
             }
         }
-        let lh, _ = build(l)
+        let _ = build(mut f.lit, l)
         let mut d = make([]i64, 30)
         for i in 0..30 {
             d[i] = 5
         }
-        let dh, _ = build(d)
-        f.lit = lh
-        f.dist = dh
+        let _ = build(mut f.dist, d)
         f.kind = 1
         return true
     }
@@ -351,12 +360,10 @@ func (f mut Reader) dynamic() bool {
         }
         cl[clOrder[i]] = v
     }
-    let ch, ok = build(cl)
-    if !ok {
+    if !build(mut f.cl, cl) {
         f.err = corrupt(f.at())
         return false
     }
-    f.cl = ch
     let mut lens = make([]i64, hlit + hdist)
     let mut i = 0
     for i < hlit + hdist {
@@ -402,14 +409,10 @@ func (f mut Reader) dynamic() bool {
         f.err = corrupt(f.at())
         return false
     }
-    let lh, ok1 = build(lens[0:hlit])
-    let dh, ok2 = build(lens[hlit:])
-    if !ok1 || !ok2 {
+    if !build(mut f.lit, lens[0:hlit]) || !build(mut f.dist, lens[hlit:]) {
         f.err = corrupt(f.at())
         return false
     }
-    f.lit = lh
-    f.dist = dh
     f.kind = 1
     return true
 }
@@ -443,7 +446,7 @@ func (f mut Reader) run(want i64) {
         let k = (63 - nb) >> 3
         pos += k
         nb += k * 8
-        let mut e = f.lit.fast[i64(b & mask)]
+        let mut e = i64(f.lit.fast[i64(b & mask)])
         let mut lits = 0
         for lits < 4 && e != 0 && e >> 4 < 256 {
             f.win[w] = u8(e >> 4)
@@ -451,7 +454,7 @@ func (f mut Reader) run(want i64) {
             b >>= u64(e & 15)
             nb -= e & 15
             lits++
-            e = f.lit.fast[i64(b & mask)]
+            e = i64(f.lit.fast[i64(b & mask)])
         }
         if nb < 48 {
             continue // the bits may not do for a match
@@ -465,7 +468,7 @@ func (f mut Reader) run(want i64) {
         let lx = lengthExtra[li]
         let length = lengthBase[li] + i64(mb & ((u64(1) << u64(lx)) - 1))
         mb >>= u64(lx)
-        let de = f.dist.fast[i64(mb & mask)]
+        let de = i64(f.dist.fast[i64(mb & mask)])
         let ds = de >> 4
         if de == 0 || ds >= 30 {
             break

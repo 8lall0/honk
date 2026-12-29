@@ -67,6 +67,17 @@ Tests: `examples/brotli_port`, `examples/compress_port`, `examples/cookie_port`
 | `std/embed.Dir` | `func Dir(path string) []Entry` | RA |  |
 | `std/embed.File` | `func File(path string) string` | RA | the file's bytes are a constant of the program (read at check time) |
 
+## std/encoding/binary
+
+Tests: `examples/binary_order`, `binary_struct`
+
+| native | signature | kind | note |
+| --- | --- | --- | --- |
+| `std/encoding/binary.load32` | `func load32(b []u8) u32` | R | the callers (the byte orders' methods) index `b[3]` first |
+| `std/encoding/binary.load64` | `func load64(b []u8) u64` | R | `b[7]` first |
+| `std/encoding/binary.store32` | `func store32(b mut []u8, v u32)` | W | `b[3]` first |
+| `std/encoding/binary.store64` | `func store64(b mut []u8, v u64)` | W | `b[7]` first |
+
 ## std/errors
 
 Tests: `examples/backend_gaps`, `examples/constants`, `examples/context`
@@ -173,6 +184,16 @@ Tests: `examples/bits_port`
 | `std/math/bits.Sub64` | `func Sub64(x u64, y u64, borrow u64) (u64, u64)` | S |  |
 | `std/math/bits.TrailingZeros32` | `func TrailingZeros32(x u32) i64` | S |  |
 | `std/math/bits.TrailingZeros64` | `func TrailingZeros64(x u64) i64` | S |  |
+
+## std/internal/textcode
+
+Tests: `examples/encodings_long`, `examples/text_rewrite`
+
+| native | signature | kind | note |
+| --- | --- | --- | --- |
+| `std/internal/textcode.load32` | `func load32(s string, at i64) u32` | R | its one caller, group, reads 8 letters from at, and the loops of Letters check at + 8 (at + 32) <= len(s) before they call it |
+| `std/internal/textcode.Known` | `func Known(b own []u8) string` | A | Text for bytes that are UTF-8 by how they were made (runes encoded one by one, letters of an ASCII alphabet): the same buffer rule, no check |
+| `std/internal/textcode.Text` | `func Text(b own []u8) (string, error)` | A | takes b's buffer over: its first 16 bytes, which are b's (at most 16 bytes: an empty text), become the string's count; both kinds of buffer are freed alike; UTF-8 is checked as string(b) checks it, and on an error b is freed |
 
 ## std/math
 

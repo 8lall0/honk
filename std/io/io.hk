@@ -103,21 +103,34 @@ func Copy(dst mut Writer, src mut Reader) (i64, error) {
     }
 }
 
+// counted is a reader that knows how much it still has.
+interface counted {
+    Len() i64
+}
+
 // ReadAll reads r until EOF.
 func ReadAll(r mut Reader) ([]u8, error) {
-    let mut out = make([]u8, 0)
-    let mut buf = make([]u8, 8192)
+    let mut size = 8192
+    if r is counted(c) {
+        size = max(min(c.Len(), 1 << 26), 0) + 4096 // the end is seen with room left
+    }
+    let mut out = make([]u8, size)
+    let mut at = 0
     for {
-        let n, err = r.Read(mut buf)
-        append(mut out, buf[0:n]...)
-        if err != error.No {
+        if len(out) - at < 4096 {
+            append(mut out, make([]u8, len(out))...)
+        }
+        let n, err = r.Read(mut out[at:])
+        at += n
+        if err != error.No || n == 0 {
+            if at < 4096 {
+                out = clone(out[:at]) // most of it would stay empty
+            }
+            truncate(mut out, at)
             if errors.Is(err, EOF) {
                 return out, error.No
             }
             return out, err
-        }
-        if n == 0 {
-            return out, error.No
         }
     }
 }
