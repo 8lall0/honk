@@ -122,6 +122,8 @@ no zlib preset dictionaries; the block writer is not Go's (tokens are Go's at ev
 
 no b.Fatal (benchmarks run on main: t.FailNow there, and in fuzz inputs under libFuzzer, panics); a test's panic fails only that test (Go ends the binary); test binaries always start a pool (stop checks compiled in); no t.Setenv; -bench matches names as -run does (not a regexp), results print when the module's run ends.
 
+`t.FakeTime`: the clock stands still while a goroutine waits for a socket, a file or a process, and while a thread started with thread.Spawn waits for a channel (such a test hangs, until honk test's own time limit); it is one for the whole program; no such clock on WebAssembly (the test is skipped). An input that breaks memory or takes too long is not made smaller.
+
 ## Write sets
 
 the summary passes add ~50% to honk check of the compiler (1.04 s → 1.58 s; a worklist was slower); no HONK_REDUNDANT listing of the clones they free.

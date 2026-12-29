@@ -121,7 +121,7 @@ func isDynamicNative(key string) bool {
     if key == "std/time.zone_offset" || key == "std/time.zone_name" || key == "std/time.zone_dst" || key == "std/time.zone_put" || key == "std/time.zone_word" || key == "std/interrupt.listen" || key == "std/interrupt.raise" {
         return true
     }
-    if key == "std/testing.fuzz_drive" || key == "std/testing.fuzz_input" {
+    if key == "std/testing.fuzz_drive" || key == "std/testing.fuzz_input" || key == "std/testing.fake_clock" {
         return true
     }
     if key == "std/os.Remove" || key == "std/os.open_fd" || key == "std/os.read_dir" || key == "std/os.read_fd" || key == "std/os.stat" {
@@ -206,6 +206,13 @@ func (g mut Gen) nativeBody(key string) string {
     }
     if strings.HasPrefix(key, "std/os/signal.") {
         return g.sigNative(key)
+    }
+    if key == "std/testing.fake_clock" {
+        if g.arch == "wasm64" {
+            return "\n  ret i1 false"
+        }
+        g.schedUsed = true
+        return "\n  %r = call i1 @honk_fake_clock(i1 %p0)\n  ret i1 %r"
     }
     if key == "std/testing.fuzz_drive" || key == "std/testing.fuzz_input" {
         return g.fuzzNative(key)

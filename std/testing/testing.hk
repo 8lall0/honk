@@ -49,6 +49,7 @@ struct T {
     cleanups []func() // Cleanup's, run last first
     temps    i64      // TempDir's count
     began    time.Time
+    faked    bool // FakeTime was called
     took     time.Duration
     filter   []string // -test.run's, one for each level of names
     depth    i64      // 0: a test, 1: its parts...
@@ -74,6 +75,9 @@ func (r mut running) drop() {
     if msg != "" {
         r.t.failed = true
         r.t.log("panic: " + msg)
+    }
+    if r.t.faked {
+        let _ = fake_clock(false) // how long it took is real
     }
     r.t.took = time.Since(r.t.began)
     send(r.done, take(mut r.t))
@@ -340,6 +344,38 @@ func (t mut T) Fatalf(tmpl string, args ...any) {
     t.FailNow()
 }
 
+// FakeTime gives the rest of the test a clock of its own, which starts at
+// 2000-01-01 00:00 UTC. It stands still while anything runs; when every
+// goroutine waits, it moves at once to when the next one wakes: a sleep of
+// an hour takes no time, and time.Since then says exactly an hour. It is
+// what time.Now, time.Sleep, timers and deadlines go by.
+//
+//     func TestRetry(t mut testing.T) {
+//         t.FakeTime()
+//         let start = time.Now()
+//         retry()            // sleeps 1 s, 2 s, 4 s
+//         if time.Since(start) != 7 * time.Second { ... }
+//     }
+//
+// The clock also stands still while a goroutine waits for a socket, a file
+// or a process, or a thread (thread.Spawn) does more than sleep: use
+// channels and goroutines in their place. Not for tests that call Parallel, nor on WebAssembly.
+func (t mut T) FakeTime() {
+    if t.parallel {
+        t.Fatal("testing: FakeTime in a parallel test: the clock is everyone's")
+    }
+    if !fake_clock(true) {
+        t.Skip("no FakeTime here")
+    }
+    t.faked = true
+    t.Cleanup(func() {
+        let _ = fake_clock(false)
+    })
+}
+
+// fake_clock turns a test's clock on or off; false where there is none.
+func fake_clock(on bool) bool
+
 // SkipNow marks the test skipped (unless it failed) and stops it.
 func (t mut T) SkipNow() {
     t.skipped = true
@@ -430,6 +466,7 @@ struct M {
     ran       i64
     fuzz      string      // -test.fuzz=FuzzXxx: fuzz that test only
     fuzzCache string      // -test.fuzzcache=dir: where libFuzzer's corpus is
+    shrink    string      // -test.shrink=file: make the failing input in file smaller
     pool      thread.Pool // the tests' goroutines
     benchmem  bool        // -test.benchmem: count allocations (a build that does)
     short     bool
@@ -455,6 +492,8 @@ func NewM() M {
             i++
         } else if strings.HasPrefix(args[i], "-test.fuzz=") {
             m.fuzz = strings.TrimPrefix(args[i], "-test.fuzz=")
+        } else if strings.HasPrefix(args[i], "-test.shrink=") {
+            m.shrink = strings.TrimPrefix(args[i], "-test.shrink=")
         } else if strings.HasPrefix(args[i], "-test.fuzzcache=") {
             m.fuzzCache = strings.TrimPrefix(args[i], "-test.fuzzcache=")
         } else if strings.HasPrefix(args[i], "-test.bench=") {
@@ -547,7 +586,7 @@ func (m mut M) Fuzz(name string, f own func(mut F)) {
     }
     let mut t = m.start(name)
     t.pooled = false
-    let fz = F{ T: t, fuzzing: m.fuzz == name, cache: m.fuzzCache }
+    let fz = F{ T: t, fuzzing: m.fuzz == name, cache: m.fuzzCache, shrink: m.shrink }
     let done = make(chan F, 1)
     let begin = time.Now()
     if fz.fuzzing {
@@ -803,6 +842,7 @@ struct F {
     seeds   [][]u8
     fuzzing bool
     cache   string
+    shrink  string
 }
 
 // Add adds a seed input.
@@ -844,6 +884,10 @@ func (f mut F) Fuzz(target own func(mut T, []u8)) {
         }
         return
     }
+    if f.shrink != "" {
+        shrinkFile(target, f.shrink)
+        return
+    }
     for i in 0..len(f.seeds) {
         runInput(mut f.T, target, f.seeds[i], "seed#" + str(i))
     }
@@ -866,6 +910,67 @@ func (f mut F) Fuzz(target own func(mut T, []u8)) {
             continue
         }
         runInput(mut f.T, target, data, n)
+    }
+}
+
+// failure is how target fails on data: the first line it logs, up to a
+// number or a quote (they change with the input); "" if it does not.
+func failure(target func(mut T, []u8), data []u8) string {
+    let mut t = T{ name: "shrink" }
+    if call_stop_input(target, mut t, data) {
+        t.caught()
+    }
+    if !t.failed {
+        return ""
+    }
+    if len(t.lines) == 0 {
+        return "failed"
+    }
+    let line = t.lines[0]
+    let cut = strings.IndexAny(line, "0123456789\"'`")
+    if cut >= 0 {
+        return "failed: " + line[:cut]
+    }
+    return "failed: " + line
+}
+
+// shrinkFile makes the input in file smaller while target fails on it in
+// the same way: it cuts out a half, a quarter... a byte, wherever it can,
+// again until nothing goes (or for 10 seconds). Each step is saved, so
+// one that ends the program loses nothing.
+func shrinkFile(target func(mut T, []u8), file string) {
+    let mut data, err = os.ReadFile(file)
+    if err != error.No {
+        return
+    }
+    let want = failure(target, data)
+    if want == "" {
+        return
+    }
+    let start = time.Now()
+    let mut size = max(len(data) / 2, 1)
+    for len(data) > 0 {
+        let mut at = 0
+        let mut cut = false
+        for at < len(data) {
+            if time.Since(start) > 10 * time.Second {
+                return
+            }
+            let mut less = clone(data[:at])
+            append(mut less, data[min(at + size, len(data)):]...)
+            if failure(target, less) == want {
+                data = less
+                cut = true
+                let _ = os.WriteFile(file, data)
+            } else {
+                at += size
+            }
+        }
+        if size > 1 {
+            size = size / 2
+        } else if !cut {
+            return
+        }
     }
 }
 

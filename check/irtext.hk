@@ -3393,6 +3393,27 @@ func timeCommonIR() string {
 
 @honk_mono_start = private global i64 0
 
+; a test's clock (testing.T.FakeTime): while honk_fake is set, the time is
+; honk_fake_now, which only honk_monitor moves (proof/tla/Clock.tla). The
+; runtime's own times (slices, spinning) stay real.
+@honk_fake = internal global i64 0
+@honk_fake_now = internal global i64 0
+@honk_fake_from = internal global i64 0
+
+; now is the time sleeps, timers and time.Now go by
+define private i64 @honk_now() {
+entry:
+  %f = load atomic i64, ptr @honk_fake acquire, align 8
+  %on = icmp ne i64 %f, 0
+  br i1 %on, label %fake, label %real
+fake:
+  %t = load atomic i64, ptr @honk_fake_now acquire, align 8
+  ret i64 %t
+real:
+  %r = call i64 @honk_sys_mono_ns()
+  ret i64 %r
+}
+
 define private void @honk_mono_init() {
   %t = call i64 @honk_sys_mono_ns()
   store i64 %t, ptr @honk_mono_start
@@ -3509,7 +3530,7 @@ func schedIR() string {
 ; state lives in their record, never in thread-locals (only @honk_cur and
 ; @honk_wkp are thread-local, read in functions that are not inlined).
 
-; a goroutine: id, name, pool id, -, woken, unwinding, condition variable
+; a goroutine: id, name, pool id, in time.Sleep, woken, unwinding, condition variable
 ; (the main goroutine's), context, stack, stack size, state, preempt, its
 ; frames for stack traces, function, environment, sleep deadline, running
 ; without blocking since (0: blocked), started at, warned by the watchdog,
@@ -3587,6 +3608,8 @@ func schedIR() string {
 @honk_gs_mx = internal global [8 x i64] zeroinitializer ; guards @honk_gs (after the global lock)
 @honk_pools = internal global %slice zeroinitializer
 @honk_sleepers = internal global %slice zeroinitializer
+@honk_asleep = internal global %slice zeroinitializer ; those of them in time.Sleep, under a test's clock
+@honk_asleep_th = internal global %slice zeroinitializer ; and the threads (thread.Spawn) that are
 @honk_slice_ns = internal global i64 10000000 ; a goroutine's time slice
 @.stressenv = private unnamed_addr constant [12 x i8] c"HONK_STRESS\00"
 @honk_mon = internal global [8 x i64] zeroinitializer
@@ -5741,7 +5764,7 @@ entry:
   %id1 = add i64 %id, 1
   store i64 %id1, ptr @honk_next_timer
   store i64 %id1, ptr %t
-  %now = call i64 @honk_sys_mono_ns()
+  %now = call i64 @honk_now()
   %pos = call i64 @llvm.smax.i64(i64 %d, i64 0)
   %capd = call i64 @llvm.smin.i64(i64 %pos, i64 4611686018427387904) ; no overflow
   %dl = add i64 %now, %capd
@@ -6632,7 +6655,7 @@ out0:
   ret void
 start:
   %g = call ptr @honk_cur_g()
-  %t0 = call i64 @honk_sys_mono_ns()
+  %t0 = call i64 @honk_now()
   %end = add i64 %t0, %d
   %dlp = getelementptr %gr, ptr %g, i32 0, i32 15
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
@@ -6640,8 +6663,17 @@ start:
   %ismain = call i1 @honk_bound(ptr %g)
   %th = call i1 @honk_is_thread(ptr %g)
   %nth = xor i1 %th, true
+  ; main sleeps for real under a test's clock: it waits for main
+  %fk = load atomic i64, ptr @honk_fake acquire, align 8
+  %fake = icmp ne i64 %fk, 0
+  %real0 = and i1 %fake, %ismain
+  %real = and i1 %real0, %nth
+  br i1 %real, label %plain, label %wait0
+wait0:
   call void @honk_lock()
   store i64 %end, ptr %dlp
+  %inp = getelementptr %gr, ptr %g, i32 0, i32 3
+  store i64 1, ptr %inp
   call void @honk_busy(ptr %g, i1 false)
   br label %loop
 loop:
@@ -6649,26 +6681,174 @@ loop:
   %dead = and i1 %dz, %nth
   br i1 %dead, label %out, label %check
 check:
-  %now = call i64 @honk_sys_mono_ns()
+  %now = call i64 @honk_now()
   %left = sub i64 %end, %now
   %more = icmp sgt i64 %left, 0
   br i1 %more, label %wait, label %out
 wait:
   br i1 %ismain, label %mainwait, label %cowait
 mainwait:
+  br i1 %th, label %thwait, label %mainwait2
+thwait:
+  ; (under a test's clock the monitor takes the thread off the list and
+  ; signals it; the wait ends in any case, to see a clock set going or not)
+  call void @honk_ptrs_push(ptr @honk_asleep_th, ptr %g)
+  call void @honk_cond_wait_ns(ptr %cp, i64 %left)
+  call void @honk_ptrs_remove(ptr @honk_asleep_th, ptr %g)
+  br label %loop
+mainwait2:
   call void @honk_cond_wait_ns(ptr %cp, i64 %left)
   br label %loop
 cowait:
   store i64 4, ptr %stp
+  %fk1 = load i64, ptr @honk_fake
+  %fake1 = icmp ne i64 %fk1, 0
+  br i1 %fake1, label %listed, label %push
+listed:
+  call void @honk_ptrs_push(ptr @honk_asleep, ptr %g)
+  br label %push
+push:
   call void @honk_ptrs_push(ptr @honk_sleepers, ptr %g)
   call void @honk_monitor_on()
   call void @honk_cond_signal(ptr @honk_mon)
   call void @honk_to_sched(ptr %g)
   br label %loop
 out:
+  store i64 0, ptr %inp
   call void @honk_busy(ptr %g, i1 true)
   call void @honk_unlock()
   ret void
+}
+
+; threads_due (the monitor, lock held) wakes the threads asleep under a
+; test's clock whose time has come, and lowers *waitp to the time left to
+; the next one
+define private void @honk_threads_due(i64 %now, ptr %waitp) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i, %wake ], [ %i1, %later ]
+  %sl = load %slice, ptr @honk_asleep_th
+  %buf = extractvalue %slice %sl, 0
+  %n = extractvalue %slice %sl, 1
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %body, label %done
+body:
+  %gp = getelementptr ptr, ptr %buf, i64 %i
+  %g = load ptr, ptr %gp
+  %dlp = getelementptr %gr, ptr %g, i32 0, i32 15
+  %dl = load i64, ptr %dlp
+  %left = sub i64 %dl, %now
+  %due = icmp sle i64 %left, 0
+  br i1 %due, label %wake, label %later
+wake:
+  call void @honk_ptrs_remove(ptr @honk_asleep_th, ptr %g)
+  %cp = getelementptr %gr, ptr %g, i32 0, i32 6
+  call void @honk_cond_signal(ptr %cp)
+  br label %loop
+later:
+  %w0 = load i64, ptr %waitp
+  %w1 = call i64 @llvm.smin.i64(i64 %w0, i64 %left)
+  store i64 %w1, ptr %waitp
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
+  ret void
+}
+
+; fake_idle reports that every goroutine is blocked or in time.Sleep, no
+; thread runs and no call is posted: nothing happens before the next
+; deadline (the global lock is held; proof/tla/Clock.tla). One waiting for
+; a socket or in a native call is neither.
+define private i1 @honk_fake_idle() {
+entry:
+  %nt = load i64, ptr @honk_threads
+  %tp = getelementptr %slice, ptr @honk_asleep_th, i32 0, i32 1
+  %ta = load i64, ptr %tp
+  %none = icmp eq i64 %nt, %ta
+  br i1 %none, label %counts, label %no
+counts:
+  %id0 = load atomic i64, ptr @honk_next_id seq_cst, align 8
+  %lb0 = call i64 @honk_lb_load()
+  %live = call i64 @honk_lb_live(i64 %lb0)
+  %b = and i64 %lb0, 4294967295
+  %up = sub i64 %live, %b
+  %np0 = getelementptr %slice, ptr @honk_asleep, i32 0, i32 1
+  %asleep = load i64, ptr %np0
+  %all = icmp eq i64 %up, %asleep
+  br i1 %all, label %pools, label %no
+pools:
+  %buf = load atomic ptr, ptr @honk_pools acquire, align 8
+  %np = getelementptr %slice, ptr @honk_pools, i32 0, i32 1
+  %n = load i64, ptr %np
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %pools ], [ %i1, %next ]
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %one, label %again
+one:
+  %pp = getelementptr ptr, ptr %buf, i64 %i
+  %p = load ptr, ptr %pp
+  %posted = call i1 @honk_posted(ptr %p)
+  br i1 %posted, label %no, label %next
+next:
+  %i1 = add i64 %i, 1
+  br label %loop
+again:
+  ; (none claimed while looking, as in none_outside)
+  %lb1 = call i64 @honk_lb_load()
+  %id1 = load atomic i64, ptr @honk_next_id seq_cst, align 8
+  %samelb = icmp eq i64 %lb0, %lb1
+  %sameid = icmp eq i64 %id0, %id1
+  %same = and i1 %samelb, %sameid
+  ret i1 %same
+no:
+  ret i1 false
+}
+
+; fake_clock sets a test's clock going, or time real again
+define private i1 @honk_fake_clock(i1 %on) {
+entry:
+  call void @honk_lock()
+  br i1 %on, label %start, label %stop
+start:
+  %t = call i64 @honk_sys_mono_ns()
+  store i64 %t, ptr @honk_fake_from
+  store atomic i64 %t, ptr @honk_fake_now release, align 8
+  store atomic i64 1, ptr @honk_fake release, align 8
+  ; who is in time.Sleep already counts as asleep (the threads' list is
+  ; always kept)
+  %np = getelementptr %slice, ptr @honk_asleep, i32 0, i32 1
+  store i64 0, ptr %np
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %i1, %next ]
+  %sl = load %slice, ptr @honk_sleepers
+  %buf = extractvalue %slice %sl, 0
+  %n = extractvalue %slice %sl, 1
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %body, label %done
+body:
+  %gp = getelementptr ptr, ptr %buf, i64 %i
+  %g = load ptr, ptr %gp
+  %inp = getelementptr %gr, ptr %g, i32 0, i32 3
+  %in = load i64, ptr %inp
+  %asleep = icmp ne i64 %in, 0
+  br i1 %asleep, label %list, label %next
+list:
+  call void @honk_ptrs_push(ptr @honk_asleep, ptr %g)
+  br label %next
+next:
+  %i1 = add i64 %i, 1
+  br label %loop
+stop:
+  store atomic i64 0, ptr @honk_fake release, align 8
+  br label %done
+done:
+  call void @honk_monitor_on()
+  call void @honk_cond_signal(ptr @honk_mon)
+  call void @honk_unlock()
+  ret i1 true
 }
 
 ; the monitor thread wakes the sleepers whose time has come and marks the
@@ -6684,8 +6864,13 @@ entry:
 tick:
   %now = call i64 @honk_sys_mono_ns()
   store i64 0, ptr %ip
-  store i64 10000000, ptr %waitp
-  call void @honk_timers_due(i64 %now, ptr %waitp)
+  %fk = load i64, ptr @honk_fake
+  %fake = icmp ne i64 %fk, 0
+  %fnow = load i64, ptr @honk_fake_now
+  %tnow = select i1 %fake, i64 %fnow, i64 %now ; the time of sleeps and timers
+  %wait00 = select i1 %fake, i64 9223372036854775807, i64 10000000
+  store i64 %wait00, ptr %waitp
+  call void @honk_timers_due(i64 %tnow, ptr %waitp)
   br label %sleepers
 sleepers:
   %i = load i64, ptr %ip
@@ -6699,11 +6884,12 @@ sbody:
   %g = load ptr, ptr %sp
   %dlp = getelementptr %gr, ptr %g, i32 0, i32 15
   %dl = load i64, ptr %dlp
-  %left = sub i64 %dl, %now
+  %left = sub i64 %dl, %tnow
   %due = icmp sle i64 %left, 0
   br i1 %due, label %wake, label %later
 wake:
   call void @honk_ptrs_remove(ptr @honk_sleepers, ptr %g)
+  call void @honk_ptrs_remove(ptr @honk_asleep, ptr %g)
   call void @honk_enqueue(ptr %g)
   br label %sleepers
 later:
@@ -6714,6 +6900,23 @@ later:
   store i64 %i1, ptr %ip
   br label %sleepers
 workers:
+  br i1 %fake, label %fidle, label %pools
+fidle:
+  call void @honk_threads_due(i64 %tnow, ptr %waitp)
+  ; a test's clock: nothing runs, so on to the next deadline (the tick
+  ; after wakes who waited for it); else look again soon
+  %next = load i64, ptr %waitp
+  store i64 20000, ptr %waitp
+  %some = icmp ne i64 %next, 9223372036854775807
+  br i1 %some, label %ask, label %pools
+ask:
+  %still0 = call i1 @honk_fake_idle()
+  br i1 %still0, label %jump, label %pools
+jump:
+  %to = add i64 %fnow, %next
+  store atomic i64 %to, ptr @honk_fake_now release, align 8
+  br label %tick
+pools:
   ; each pool's workers, under the pool's lock (a worker's goroutine's
   ; record lives while it is held)
   store i64 0, ptr %kp
@@ -10338,7 +10541,7 @@ held:
     }
     if key == "std/time.mono_ns" {
         return `
-  %now = call i64 @honk_sys_mono_ns()
+  %now = call i64 @honk_now()
   %start = load i64, ptr @honk_mono_start
   %d = sub i64 %now, %start
   %r = add i64 %d, 1
@@ -10351,6 +10554,17 @@ held:
     }
     if key == "std/time.wall_ns" {
         return `
+  %f = load atomic i64, ptr @honk_fake acquire, align 8
+  %on = icmp ne i64 %f, 0
+  br i1 %on, label %fake, label %real
+fake:
+  ; since 2000-01-01 00:00 UTC
+  %t = load atomic i64, ptr @honk_fake_now acquire, align 8
+  %t0 = load i64, ptr @honk_fake_from
+  %d = sub i64 %t, %t0
+  %w = add i64 %d, 946684800000000000
+  ret i64 %w
+real:
   %r = call i64 @honk_sys_wall_ns()
   ret i64 %r`, true
     }

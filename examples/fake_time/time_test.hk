@@ -1,0 +1,102 @@
+// testing.T.FakeTime: sleeps, timers and deadlines that take no time
+module fake_time
+
+import "context"
+import "testing"
+import "thread"
+import "time"
+
+func want(t mut testing.T, what string, got time.Duration, w time.Duration) {
+    if got != w {
+        t.Errorf("%v: %v, want %v", what, got, w)
+    }
+}
+
+func TestSleep(t mut testing.T) {
+    t.FakeTime()
+    let start = time.Now()
+    if start.UTC().Format(time.RFC3339) != "2000-01-01T00:00:00Z" {
+        t.Errorf("start %v", start.UTC().Format(time.RFC3339))
+    }
+    for d in []i64{1, 2, 4} {
+        time.Sleep(time.Duration(d) * time.Second)
+    }
+    want(mut t, "sleeps", time.Since(start), 7 * time.Second)
+    time.Sleep(24 * 365 * time.Hour)
+    want(mut t, "a year", time.Since(start), 24 * 365 * time.Hour + 7 * time.Second)
+}
+
+func worker(id i64, d time.Duration, out chan string) {
+    for k in 0..3 {
+        time.Sleep(d)
+        send(out, label(id, k, time.Now()))
+    }
+}
+
+func label(id i64, k i64, at time.Time) string {
+    return str(id) + "." + str(k) + "@" + str(at.Unix() - 946684800)
+}
+
+func TestOrder(t mut testing.T) {
+    t.FakeTime()
+    let pool = thread.NewPool(4)
+    let out = make(chan string)
+    pool.Go(worker(1, 10 * time.Minute, out))
+    pool.Go(worker(2, 25 * time.Minute, out))
+    let mut got = ""
+    for _ in 0..6 {
+        let s, _ = recv(out)
+        got += s + " "
+    }
+    if got != "1.0@600 1.1@1200 2.0@1500 1.2@1800 2.1@3000 2.2@4500 " {
+        t.Errorf("order: %v", got)
+    }
+}
+
+func TestTimers(t mut testing.T) {
+    t.FakeTime()
+    let start = time.Now()
+    let never = make(chan i64)
+    select {
+        let _, _ = recv(never) {
+            t.Error("never")
+        }
+        let _, _ = recv(time.After(time.Hour)) {
+        }
+    }
+    want(mut t, "After", time.Since(start), time.Hour)
+    let fired = make(chan time.Duration, 1)
+    let from = time.Now()
+    let _tm = time.AfterFunc(3 * time.Hour, func() {
+        send(fired, time.Since(from))
+    })
+    let d, _ = recv(fired)
+    want(mut t, "AfterFunc", d, 3 * time.Hour)
+    let ctx, _cancel = context.WithTimeout(context.Background(), 5 * time.Second)
+    let t0 = time.Now()
+    let _, _ = recv(ctx.Done())
+    if time.Since(t0) < 5 * time.Second || time.Since(t0) > 5100 * time.Millisecond {
+        t.Errorf("context: %v", time.Since(t0))
+    }
+}
+
+func TestBusy(t mut testing.T) {
+    t.FakeTime()
+    let start = time.Now()
+    let mut n = u64(1)
+    for i in 0..200000000 {
+        n = wrapMul(n, 31) ^ u64(i)
+    }
+    if n == 0 {
+        t.Error("no")
+    }
+    want(mut t, "work takes no time", time.Since(start), 0 * time.Second)
+}
+
+func TestAfter(t mut testing.T) {
+    let start = time.Now()
+    time.Sleep(20 * time.Millisecond)
+    if time.Since(start) < 20 * time.Millisecond || start.Year() < 2026 {
+        t.Error("time is not real again")
+    }
+}

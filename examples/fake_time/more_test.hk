@@ -1,0 +1,84 @@
+module fake_time
+
+import "sync"
+import "testing"
+import "thread"
+import "time"
+
+func nap(d time.Duration) i64 {
+    time.Sleep(d)
+    return i64(d)
+}
+
+// many goroutines, mutexes, wait groups, p.All, over and over
+func TestMany(t mut testing.T) {
+    t.FakeTime()
+    for round in 0..20 {
+        let start = time.Now()
+        let p = thread.NewPool(3)
+        let out = make(chan i64)
+        for i in 0..50 {
+            p.Go(one(i, out))
+        }
+        let mut sum = 0
+        for _ in 0..50 {
+            let v, _ = recv(out)
+            sum += v
+        }
+        want(mut t, "round " + str(round), time.Since(start), 49 * time.Second)
+        let a, b = p.All(nap(time.Minute), nap(time.Hour))
+        if a + b != i64(time.Hour + time.Minute) {
+            t.Error("All")
+        }
+        want(mut t, "All", time.Since(start), 49 * time.Second + time.Hour)
+    }
+}
+
+func one(i i64, out chan i64) {
+    time.Sleep(time.Duration(i) * time.Second)
+    send(out, i)
+}
+
+func TestMutex(t mut testing.T) {
+    t.FakeTime()
+    let start = time.Now()
+    let p = thread.NewPool(4)
+    let m = sync.NewMutex(0)
+    let done = make(chan bool)
+    for _ in 0..5 {
+        p.Go(hold(m, done))
+    }
+    for _ in 0..5 {
+        let _, _ = recv(done)
+    }
+    want(mut t, "one at a time", time.Since(start), 5 * time.Second)
+}
+
+func hold(m sync.Mutex[i64], done chan bool) {
+    m.Lock(func(v mut i64) {
+        v++
+        time.Sleep(time.Second)
+    })
+    send(done, true)
+}
+
+func TestTicker(t mut testing.T) {
+    t.FakeTime()
+    let start = time.Now()
+    let tk = time.NewTicker(time.Minute)
+    for _ in 0..10 {
+        let _, _ = recv(tk.C)
+    }
+    want(mut t, "ticker", time.Since(start), 10 * time.Minute)
+    tk.Stop()
+}
+
+func TestSub(t mut testing.T) {
+    let _ = t.Run("faked", func(t mut testing.T) {
+        t.FakeTime()
+        time.Sleep(time.Hour)
+    })
+    if time.Now().Year() < 2026 {
+        t.Error("still faked")
+    }
+}

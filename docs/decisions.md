@@ -2997,6 +2997,24 @@ integers, runes and strings (no floats: NaN breaks sort's order; no
 bools), field by field, enums by variant index then payload
 (`ts.unordered`, `cmpFn` in gtypes.hk: -1/0/1); they satisfy `ordered`.
 
+## A test's clock and smaller failing inputs
+
+2026-12-29 (user approved, after Blood's): `t.FakeTime()` gives the rest of a
+test a clock that stands still while anything runs and jumps to the next
+deadline when every goroutine waits, as Go's testing/synctest, but without a
+bubble: the clock is the whole program's, so not in parallel tests. In the
+runtime `honk_now` is the time sleeps, timers, deadlines and time.Now go by;
+the scheduler's own times stay real. The monitor moves it when live - blocked
+goroutines = those in time.Sleep and every thread (thread.Spawn, a ticker's)
+is asleep too (`honk_fake_idle`, proof/tla/Clock.tla). It starts at
+2000-01-01 UTC. No new syntax.
+
+`honk test -fuzz` makes a failing input smaller before it ends
+(testing.shrinkFile, by `-test.shrink=file`): it cuts out halves, quarters...
+single bytes while the target fails in the same way (its first line up to a
+number or a quote). Not libFuzzer's -minimize_crash: it cuts at random, and
+was left at 21 bytes of a bug that needs 5.
+
 ## Modules
 
 **Modules**: `honk.mod` at the root; one directory = one module; all files in

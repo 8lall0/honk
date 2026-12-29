@@ -1,0 +1,44 @@
+module testing
+
+import "os"
+
+// shrinkFile keeps what the failure needs, and the failure it was.
+func TestShrink(t mut T) {
+    let file = t.TempDir() + "/in"
+    let shrunk = func(input string, target func(mut T, []u8)) string {
+        let _ = os.WriteFile(file, []u8(input))
+        shrinkFile(target, file)
+        let data, _ = os.ReadFile(file)
+        let s, _ = string(data)
+        return s
+    }
+    let brackets = shrunk("{\"a\": [1, [2, 3], [[4]]], \"b\": [[], [[1]]]}", func(t mut T, data []u8) {
+        let mut n = 0
+        for c in data {
+            if c == '[' {
+                n++
+            }
+        }
+        if n > 4 {
+            t.Errorf("%v brackets", n)
+        }
+    })
+    if brackets != "[[[[[" {
+        t.Errorf("brackets: %q", brackets)
+    }
+    // an empty input fails too, but not in this way
+    let other = shrunk("some x here", func(t mut T, data []u8) {
+        if len(data) == 0 {
+            t.Error("empty")
+        } else if data[len(data) - 1] == 'e' {
+            t.Error("ends in e")
+        }
+    })
+    if other != "e" {
+        t.Errorf("other: %q", other)
+    }
+    if shrunk("fine", func(_t mut T, _data []u8) {
+    }) != "fine" {
+        t.Error("an input that does not fail was changed")
+    }
+}

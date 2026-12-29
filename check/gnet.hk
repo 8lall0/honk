@@ -751,7 +751,7 @@ ctlfail:
   ret { i64, i64 } %f
 armed:
   %timed = icmp sge i64 %ms, 0
-  %t0 = call i64 @honk_sys_mono_ns()
+  %t0 = call i64 @honk_now()
   %msns = mul i64 %ms, 1000000
   %end = add i64 %t0, %msns
   call void @honk_busy(ptr %g, i1 false)
@@ -767,7 +767,7 @@ notyet:
   %dead = call i1 @honk_is_dead()
   br i1 %dead, label %out, label %clock
 clock:
-  %now = call i64 @honk_sys_mono_ns()
+  %now = call i64 @honk_now()
   %past = icmp sge i64 %now, %end
   %late = and i1 %timed, %past
   br i1 %late, label %out, label %park
