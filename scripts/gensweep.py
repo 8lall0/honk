@@ -93,7 +93,7 @@ def unmoved(f, i):
     # lent to a buffer of this function's own (limits.md: uses of it are not followed)
     for l in f[i:i + 8]:
         m = re.search(r', ptr (%[\w.]+)$', l) if l.startswith('  store ') else None
-        if m and any(f'{m[1]} = call ptr @honk_alloc(' in x for x in f[i:i + 8]):
+        if m and any(re.search(rf'{re.escape(m[1])} = call ptr @honk_alloc(_raw)?\(', x) for x in f[i:i + 8]):
             return None
     # not the first: a flag starts false
     if not any(l == '  store i1 true, ptr ' + flag for l in f[:i]) or not live(f, i):
