@@ -1,0 +1,130 @@
+// Maps of more than 65536 entries, whose index is filled further than a
+// small map's: against a list that knows what they must hold, while they
+// grow past every size at which the index is made again, lose entries, and
+// lose one for each they get at the size where the index is nearly full.
+module main
+
+import "fmt"
+
+struct Check {
+    m     map[i64]i64
+    names map[string]i64
+    want  []i64 // by key: when it was set, 0 if it is not there
+    n     i64
+    clock i64
+    seed  u64
+}
+
+func (c mut Check) random(n i64) i64 {
+    c.seed ^= c.seed << 13
+    c.seed ^= c.seed >> 7
+    c.seed ^= c.seed << 17
+    return i64(c.seed % u64(n))
+}
+
+func (c mut Check) add(k i64) {
+    if c.want[k] != 0 {
+        return
+    }
+    c.clock++
+    c.want[k] = c.clock
+    c.n++
+    c.m.set(k * 7919, c.clock)
+    if k % 4 == 0 {
+        c.names.set("key " + str(k), c.clock)
+    }
+}
+
+func (c mut Check) remove(k i64) {
+    if c.want[k] == 0 {
+        return
+    }
+    c.want[k] = 0
+    c.n--
+    c.m.del(k * 7919)
+    if k % 4 == 0 {
+        c.names.del("key " + str(k))
+    }
+}
+
+// verify looks every key up, there or not, and goes through the map: in the
+// order the keys were set.
+func (c Check) verify(what string) {
+    let mut wrong = 0
+    let mut names = 0
+    for k in 0..len(c.want) {
+        let v, ok = c.m.get(k * 7919)
+        if ok != (c.want[k] != 0) || v != c.want[k] {
+            wrong++
+        }
+        if k % 4 == 0 {
+            let w, named = c.names.get("key " + str(k))
+            if named != ok || w != v {
+                wrong++
+            }
+            if named {
+                names++
+            }
+        }
+    }
+    let mut last = 0
+    let mut seen = 0
+    for k, v in c.m {
+        if v <= last || c.want[k / 7919] != v {
+            wrong++
+        }
+        last = v
+        seen++
+    }
+    if seen != c.n || len(c.m) != c.n || len(c.names) != names {
+        wrong++
+    }
+    fmt.Println(what, "entries:", c.n, "wrong:", wrong)
+}
+
+func main() {
+    let keys = 300000
+    let mut c = Check{ want: make([]i64, keys), seed: 88172645463325252 }
+    for size in []i64{65536, 65537, 98304, 114687, 114688, 114689, 131072, 131073} {
+        for c.n < size {
+            let k = c.random(keys)
+            c.add(k)
+        }
+        c.verify("grown,")
+    }
+    // one out, one in, where the index is nearly full
+    for size in []i64{114680, 114687, 114688} {
+        for c.n > size {
+            let k = c.random(keys)
+            c.remove(k)
+        }
+        for _ in 0..200000 {
+            let out = c.random(keys)
+            if c.want[out] != 0 {
+                c.remove(out)
+                for c.n < size {
+                    let k = c.random(keys)
+                    c.add(k)
+                }
+            }
+        }
+        c.verify("exchanged,")
+    }
+    for c.n < 250000 {
+        let k = c.random(keys)
+        c.add(k)
+    }
+    c.verify("grown,")
+    let copy = clone(c.m)
+    for k in 0..keys {
+        if k % 10 != 0 {
+            c.remove(k)
+        }
+    }
+    c.verify("nine in ten removed,")
+    for k in 0..100000 {
+        c.add(k)
+    }
+    c.verify("some again,")
+    fmt.Println("the copy has", len(copy))
+}

@@ -1,0 +1,80 @@
+// Products of i64 and of u64 around the powers of two: each is right, or
+// panics when it does not fit. The full 128-bit product is the judge.
+module main
+
+import "errors"
+import "fmt"
+import "math/bits"
+import "strings"
+import "thread"
+
+let least = u64(9223372036854775808) // the size of the least i64
+
+// number is size, or minus size.
+func number(size u64, neg bool) i64 {
+    if neg && size > 0 {
+        return -i64(size - 1) - 1
+    }
+    return i64(size)
+}
+
+func signed(a i64, b i64, want i64) error {
+    if a * b != want {
+        return errors.New("wrong")
+    }
+    return error.No
+}
+
+func unsigned(a u64, b u64, want u64) error {
+    if a * b != want {
+        return errors.New("wrong")
+    }
+    return error.No
+}
+
+func main() {
+    let mut sizes = []u64{0, 3, 3037000499, 3037000500}
+    for k in []i64{0, 1, 15, 16, 30, 31, 32, 33, 47, 62, 63} {
+        let p = u64(1) << k
+        append(mut sizes, p - 1)
+        append(mut sizes, p)
+        append(mut sizes, p + 1)
+    }
+    append(mut sizes, u64(18446744073709551615))
+    let p = thread.NewPool(2)
+    let mut right = 0
+    let mut stopped = 0
+    let mut wrong = 0
+    let count = func(err error, fits bool) {
+        if fits && err == error.No {
+            right++
+        } else if !fits && strings.Contains(str(err), "overflow") {
+            stopped++
+        } else {
+            wrong++
+        }
+    }
+    for x in sizes {
+        for y in sizes {
+            let hi, lo = bits.Mul64(x, y)
+            let err, _ = recv(p.Go(unsigned(x, y, lo)))
+            count(err, hi == 0)
+            for signs in 0..4 {
+                let nx = signs % 2 == 1
+                let ny = signs / 2 == 1
+                if x > least || y > least || (x == least && !nx) || (y == least && !ny) {
+                    continue
+                }
+                let neg = nx != ny
+                let fits = hi == 0 && (lo < least || (neg && lo == least))
+                let mut want = 0
+                if fits {
+                    want = number(lo, neg)
+                }
+                let serr, _ = recv(p.Go(signed(number(x, nx), number(y, ny), want)))
+                count(serr, fits)
+            }
+        }
+    }
+    fmt.Println("right:", right, "stopped:", stopped, "wrong:", wrong)
+}

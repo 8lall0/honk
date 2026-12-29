@@ -2101,6 +2101,24 @@ name, so stack traces count every call; panic calls are `nomerge`, or LLVM
 made one of a check inlined twice and the trace missed a line
 (errors/panic_trace).
 
+**Map index size and WebAssembly products** (2026-12-29): the index of a
+map had always two slots for each entry there is room for, 2 MB for 200000
+entries, and a lookup missed the cache in the index and again in the
+entries. Above 65536 entries it now has one, and doubles when seven eighths
+are taken (`honk_map_slots`, `honk_map_insert`; at three quarters most of
+the gain is gone). A million updates of 200000 random keys: 55 -> 36 ms,
+WebAssembly 76 -> 56 (Rust with a fast hash about 40). The price: filling a
+large map in key order takes 15 to 30% longer. examples/map_large goes over
+every size at which the index is made again. WebAssembly has no high half of
+a product, so an i64 or u64 `*` first looks whether both factors have 32
+bits (`wasmMulIR`): a loop over a map with one product per entry 4.7 -> 1.7
+ns; examples/mul_overflow judges it with the 128-bit product.
+
+**Inflate's table** (2026-12-29): 11 bits instead of 9 (`fastBits`): a longer
+code ends the fast loop, takes `decode` and sets the loop up again. 4 MB of
+machine code 25 -> 10 ms, 570 KB of text 1.9 -> 0.94, bench/flate's JSON
+9.3 -> 8.6; a stream of 300 bytes takes 0.4 us more, for the larger table.
+
 ## Error hints
 
 An error that comes from a Go or Rust habit says what Honk writes instead.

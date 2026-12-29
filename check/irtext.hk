@@ -1933,7 +1933,7 @@ done:
 ; bool, rune, enum tags) or as a %str (isstr). slots is an open-addressing
 ; index of nslots i32 (honk_map_slot, 0 for free: at most 2^31 entries,
 ; for half the memory of i64, which the caches feel), rebuilt when the
-; entries grow. A deleted entry leaves the index and stays in place, dead,
+; entries grow or nearly fill it (honk_map_slots). A deleted entry leaves the index and stays in place, dead,
 ; so the order is kept and a loop over the map can delete: after the slots
 ; comes one bit per entry (1: dead), and the header counts the dead ones.
 ; Loops go from live entry to live entry (honk_map_next); the dead ones are
@@ -2402,9 +2402,22 @@ found:
   ret i64 %i
 }
 
-; honk_map_reindex rebuilds the index: twice as many slots as the entries'
-; capacity (a power of two, at least 4), so it is at most half full; no
-; entry is dead.
+; honk_map_slots is how many slots an index made for n entries, with room for
+; cap (a power of two, at least 4), has: 2 cap, so it is at most half full.
+; Above 65536 entries, where the caches feel its size, cap if a quarter stays
+; free (honk_map_insert makes it larger at seven eighths).
+define private i64 @honk_map_slots(i64 %n, i64 %cap) alwaysinline {
+  %two = mul i64 %cap, 2
+  %big = icmp ugt i64 %cap, 65536
+  %n4 = mul i64 %n, 4
+  %c3 = mul i64 %cap, 3
+  %fits = icmp ule i64 %n4, %c3
+  %one = and i1 %big, %fits
+  %ns = select i1 %one, i64 %cap, i64 %two
+  ret i64 %ns
+}
+
+; honk_map_reindex rebuilds the index; no entry is dead.
 define private void @honk_map_reindex(ptr %m, i64 %es, i1 %isstr) {
 entry:
   %cp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 2
@@ -2416,11 +2429,13 @@ big:
   call void @honk_panic(%str %msg, %str zeroinitializer)
   unreachable
 ok:
-  %ns = mul i64 %cap, 2
+  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
+  %n = load i64, ptr %lp
+  %ns = call i64 @honk_map_slots(i64 %n, i64 %cap)
   %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
   %old = load ptr, ptr %slp
   call void @honk_sys_free(ptr %old)
-  %up = add i64 %cap, 63
+  %up = add i64 %ns, 63 ; (a dead bit for each entry there will be room for)
   %words = lshr i64 %up, 6
   %half = lshr i64 %ns, 1 ; 4 bytes a slot, 8 a word of bits
   %both = add i64 %half, %words
@@ -2429,8 +2444,6 @@ ok:
   store ptr %slots, ptr %slp
   %nsp = getelementptr %maphdr, ptr %m, i32 0, i32 2
   store i64 %ns, ptr %nsp
-  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
-  %n = load i64, ptr %lp
   %mask = sub i64 %ns, 1
   br label %loop
 loop:
@@ -2472,17 +2485,28 @@ have:
   %full = icmp eq i64 %n0, %capb
   %dead = load i64, ptr %dp
   %some = icmp ne i64 %dead, 0
-  %squeeze = and i1 %full, %some
-  br i1 %squeeze, label %compact, label %push
+  %nsp = getelementptr %maphdr, ptr %m, i32 0, i32 2
+  %ns0 = load i64, ptr %nsp
+  %n1 = add i64 %n0, 1
+  %n8 = mul i64 %n1, 8
+  %s7 = mul i64 %ns0, 7
+  %tight = icmp ugt i64 %n8, %s7 ; the index is nearly full
+  %short = or i1 %full, %tight
+  br i1 %short, label %room, label %push
+room:
+  br i1 %some, label %compact, label %dense
+dense:
+  br i1 %full, label %push, label %index
 compact:
-  ; with less than a quarter free after it, the entries grow as well: the
+  ; with less than a quarter free after it, full entries grow as well: the
   ; next squeeze is then far enough to pay for this one
   call void @honk_map_compact(ptr %m, i64 %es)
   %nc = load i64, ptr %lp
   %n4 = mul i64 %nc, 4
   %c3 = mul i64 %capb, 3
-  %tight = icmp sgt i64 %n4, %c3
-  br i1 %tight, label %grow, label %index
+  %much = icmp sgt i64 %n4, %c3
+  %grows = and i1 %full, %much
+  br i1 %grows, label %grow, label %index
 grow:
   %gap = sub i64 %capb, %nc
   %want = add i64 %gap, 1
@@ -2493,7 +2517,6 @@ index:
   call void @honk_map_reindex(ptr %m, i64 %es, i1 %isstr)
   br label %push
 push:
-  %cap0 = load i64, ptr %cp
   %e = call ptr @honk_slice_push(ptr %m, i64 %es)
   br i1 %isstr, label %skey, label %ikey
 skey:
@@ -2504,18 +2527,20 @@ ikey:
   br label %stored
 stored:
   %cap1 = load i64, ptr %cp
-  %grew = icmp ne i64 %cap0, %cap1
-  br i1 %grew, label %rebuild, label %slot
+  %n = load i64, ptr %lp
+  %ns = load i64, ptr %nsp
+  %least = call i64 @honk_map_slots(i64 %n, i64 %cap1)
+  %grew = icmp ne i64 %capb, %cap1
+  %less = icmp ult i64 %ns, %least
+  %re = and i1 %grew, %less
+  br i1 %re, label %rebuild, label %slot
 rebuild:
   call void @honk_map_reindex(ptr %m, i64 %es, i1 %isstr)
   ret ptr %e
 slot:
   %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
   %slots = load ptr, ptr %slp
-  %nsp = getelementptr %maphdr, ptr %m, i32 0, i32 2
-  %ns = load i64, ptr %nsp
   %mask = sub i64 %ns, 1
-  %n = load i64, ptr %lp
   %h = call i64 @honk_hash(i64 %ik, %str %sk, i1 %isstr)
   %i = call i64 @honk_map_vacant(ptr %slots, i64 %h, i64 %mask)
   %sp = getelementptr i32, ptr %slots, i64 %i

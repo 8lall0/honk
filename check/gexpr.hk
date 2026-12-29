@@ -1543,7 +1543,12 @@ func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string
             pre = "s"
         }
         let agg = g.newTmp()
-        g.emit(sp("%s = call { %s, i1 } @llvm.%s%s.with.overflow.%s(%s %s, %s %s)", agg, lt, pre, kind, lt, lt, l, lt, r))
+        if g.arch == "wasm64" && op == "*" && lt == "i64" {
+            g.emit(sp("%s = call { i64, i1 } @honk_%smul(i64 %s, i64 %s)", agg, pre, l, r))
+            g.useIntrinsic(wasmMulIR(pre))
+        } else {
+            g.emit(sp("%s = call { %s, i1 } @llvm.%s%s.with.overflow.%s(%s %s, %s %s)", agg, lt, pre, kind, lt, lt, l, lt, r))
+        }
         g.useIntrinsic(sp("declare { %s, i1 } @llvm.%s%s.with.overflow.%s(%s, %s)", lt, pre, kind, lt, lt, lt))
         let of = g.newTmp()
         g.emit(sp("%s = extractvalue { %s, i1 } %s, 1", of, lt, agg))
@@ -1583,6 +1588,32 @@ func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string
     }
     g.errorf(e.Pos, sp("operator %s", op))
     return "0", t
+}
+
+// wasmMulIR is honk_smul or honk_umul, llvm.xmul.with.overflow.i64 for
+// WebAssembly, which has no high half of a product: factors of 32 bits,
+// whose product fits, skip the long way round.
+func wasmMulIR(pre string) string {
+    let mut bias = "0"
+    if pre == "s" {
+        bias = "2147483648"
+    }
+    return sp(`define private { i64, i1 } @honk_%smul(i64 %%a, i64 %%b) alwaysinline {
+entry:
+  %%a1 = add i64 %%a, %s
+  %%b1 = add i64 %%b, %s
+  %%o = or i64 %%a1, %%b1
+  %%h = lshr i64 %%o, 32
+  %%big = icmp ne i64 %%h, 0
+  br i1 %%big, label %%wide, label %%quick, !prof !0
+quick:
+  %%p = mul i64 %%a, %%b
+  %%r0 = insertvalue { i64, i1 } { i64 undef, i1 false }, i64 %%p, 0
+  ret { i64, i1 } %%r0
+wide:
+  %%r1 = call { i64, i1 } @llvm.%smul.with.overflow.i64(i64 %%a, i64 %%b)
+  ret { i64, i1 } %%r1
+}`, pre, bias, bias, pre)
 }
 
 // shift follows Honk: a negative count panics; a count of the width or
