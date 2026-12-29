@@ -539,8 +539,8 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if arch == "wasm64" || arch == "wasm32" {
         return clangWasm(ir, out, arch, cc, opt)
     }
-    if arch != "arm64" && arch != "armv6m" && arch != "riscv32" {
-        eprintln("honk build: -os none supports arm64, armv6m and riscv32 for now")
+    if arch != "arm64" && arch != "armv6m" && arch != "riscv32" && arch != "xtensa" {
+        eprintln("honk build: -os none supports arm64, armv6m, riscv32 and xtensa for now")
         return 2
     }
     let mut script = path.Join(platDir, "link.ld")
@@ -568,6 +568,13 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     } else {
         werr = os.WriteFile(llPath, []u8(ir))
     }
+    if arch == "xtensa" && werr == error.No {
+        // clang's Xtensa code names a private symbol without its mark, so
+        // that it is not found
+        let text, _ = os.ReadFile(llPath)
+        let all, _ = string(text)
+        werr = os.WriteFile(llPath, []u8(strings.ReplaceAll(strings.ReplaceAll(all, " = private ", " = internal "), "\ndefine private ", "\ndefine internal ")))
+    }
     if werr != error.No {
         eprintErr(werr)
         return 1
@@ -578,12 +585,23 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     let mut extra []string
     if arch != "arm64" {
         // smallest code; division and decimals, which these cores have no
-        // instructions for, are libgcc's (RISC-V: soft.c's), memory and
+        // instructions for, are libgcc's (RISC-V, Xtensa: soft.c's), memory and
         // atomics rt.c's
         rtPath = out + ".honk.c"
         append(mut extra, clone(rtPath)) // before libgcc: its memcpy and the like come first
         if arch == "riscv32" {
             args = []string{"--target=riscv32-unknown-elf", "-march=rv32imac_zicsr", "-mabi=ilp32", "-mcmodel=medany"}
+        } else if arch == "xtensa" {
+            if !hasXtensa(cc) {
+                eprintln("honk build: " + cc + " cannot compile for the ESP32-S3: get Espressif's clang (github.com/espressif/llvm-project, Releases) and name it with HONK_CC")
+                return 1
+            }
+            args = []string{"--target=xtensa-esp-elf", "-mcpu=esp32s3", "-Wno-missing-multilib", "-fintegrated-as"}
+            // plain calls and nothing an interrupt would have to keep (bool:
+            // clang 22 also reads those registers before it writes them)
+            for f in []string{"windowed", "fp", "loop", "s32c1i", "bool", "mac16"} {
+                append(mut args, []string{"-Xclang", "-target-feature", "-Xclang", "-" + f}...)
+            }
         } else {
             let lib, lerr = exec.Command("arm-none-eabi-gcc", "-mcpu=cortex-m0plus", "-mthumb", "-print-libgcc-file-name").Output()
             if lerr != error.No {
@@ -599,7 +617,7 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         }
         append(mut args, []string{"-Oz", "-fno-builtin", "-ffunction-sections", "-fdata-sections"}...)
         let mut rt = embed.File("std/internal/arm/rt.c")
-        if arch == "riscv32" {
+        if arch != "armv6m" {
             rt += embed.File("std/internal/riscv/soft.c")
         }
         let rerr = os.WriteFile(rtPath, []u8(rt))
@@ -628,10 +646,31 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if cpu != "" {
         append(mut args, "-mcpu=" + cpu)
     }
-    let mut cmd = exec.Command(cc, args...)
-    cmd.Stdout = os.Stdout()
-    cmd.Stderr = os.Stderr()
-    let err = cmd.Run()
+    let mut err error
+    if arch == "xtensa" {
+        // the program alone first: clang then says which function it fails on
+        let from = slices.Index(args, llPath)
+        let object = llPath + ".o"
+        let mut alone = clone(args[:from])
+        append(mut alone, []string{"-Qunused-arguments", "-fno-crash-diagnostics", "-c", "-o", object, llPath}...)
+        for {
+            let said, cerr = exec.Command(cc, alone...).CombinedOutput()
+            let text, _ = string(said)
+            if cerr == error.No || !widenFrame(llPath, text) {
+                let _, _ = os.Stderr().Write(said)
+                err = cerr
+                break
+            }
+        }
+        args[from] = object
+    }
+    if err == error.No {
+        let mut cmd = exec.Command(cc, args...)
+        cmd.Stdout = os.Stdout()
+        cmd.Stderr = os.Stderr()
+        err = cmd.Run()
+    }
+    let _ = os.Remove(llPath + ".o")
     let _ = os.Remove(llPath)
     if known {
         let _ = os.Remove(script)
@@ -646,7 +685,9 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     }
     if elf != out {
         let mut uerr error
-        if strings.HasSuffix(out, ".bin") {
+        if arch == "xtensa" {
+            uerr = writeESP(elf, out)
+        } else if strings.HasSuffix(out, ".bin") {
             uerr = writeBin(elf, out)
         } else {
             uerr = writeUF2(elf, out)
@@ -658,6 +699,44 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         }
     }
     return 0
+}
+
+// widenFrame makes room for what clang said it lacks: for a function with 256
+// bytes to 2 KB on the stack Xtensa's clang 22 can run out of registers, for
+// more it keeps a place to put one. It gives the function in the IR file llPath
+// 1 KB more, then the rest up to 2, and says whether there was one to change.
+func widenFrame(llPath string, said string) bool {
+    if !strings.Contains(said, "emergency spill slot") && !strings.Contains(said, "Incomplete scavenging") {
+        return false
+    }
+    let _, rest, found = strings.Cut(said, "on function '@")
+    let name, _, _ = strings.Cut(rest, "'")
+    let data, _ = os.ReadFile(llPath)
+    let ir, _ = string(data)
+    let step = strings.Count(ir, "; widened " + name + "\n")
+    if !found || step > 1 {
+        return false
+    }
+    let mut lines = strings.Split(ir, "\n")
+    for i in 0..len(lines) - 1 {
+        let l = clone(lines[i])
+        if strings.HasPrefix(l, "define ") && (strings.Contains(l, " @" + name + "(") || strings.Contains(l, " @\"" + name + "\"(")) {
+            let mut at = i
+            if strings.HasSuffix(lines[i + 1], ":") {
+                at++ // the first block's label
+            }
+            append(mut lines[at], fmt.Sprintf("\n; widened %v\n  %%wide%v = alloca [%v x i8]\n  call void asm sideeffect \"\", \"r\"(ptr %%wide%v)", name, step, 1032 - step * 240, step))
+            return os.WriteFile(llPath, []u8(strings.Join(lines, "\n"))) == error.No
+        }
+    }
+    return false
+}
+
+// hasXtensa says whether the clang cc compiles for Xtensa.
+func hasXtensa(cc string) bool {
+    let out, _ = exec.Command(cc, "--print-targets").Output()
+    let text, _ = string(out)
+    return strings.Contains(text, "xtensa")
 }
 
 // wasmArch is arch, or wasm32 for a program with 32-bit memory: up to clang it
@@ -1435,7 +1514,7 @@ func profileEnv(file string, goos string, notrace bool) (string, string) {
 func initCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("init")
     fs.String("name", "", "the project's name (default: the directory's name)")
-    fs.String("board", "", "a program for this board, with no operating system: pico (a Raspberry Pi Pico) or weact_h743 (WeAct's MiniSTM32H743)")
+    fs.String("board", "", "a program for this board, with no operating system: pico (a Raspberry Pi Pico), weact_h743 (WeAct's MiniSTM32H743) or esp32s3 (an ESP32-S3)")
     let pe = parseFlags("init", mut fs, args)
     if pe >= 0 {
         return pe
@@ -1457,8 +1536,8 @@ func initCmd(args []string) i64 {
         return 2
     }
     let board = fs.GetString("board")
-    if board != "" && board != "pico" && board != "weact_h743" {
-        eprintln(fmt.Sprintf("honk init: no board %v (there are pico and weact_h743)", strconv.Quote(board)))
+    if board != "" && board != "pico" && board != "weact_h743" && board != "esp32s3" {
+        eprintln(fmt.Sprintf("honk init: no board %v (there are pico, weact_h743 and esp32s3)", strconv.Quote(board)))
         return 2
     }
     let modFile = path.Join(dir, "honk.mod")

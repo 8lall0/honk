@@ -26,7 +26,7 @@ Programs run in the page skip the Lean verifier (honk build asks it); no input, 
 
 ## Freestanding (-os none)
 
-maps' hash keys are fixed numbers, not random, on a board without `random`; arm64, armv6m (Cortex-M0) and riscv32 only; no OS threads (thread.Spawn, time.AfterFunc refused); goroutines: fixed 256 KB stacks (armv6m: 8 KB), main's stack unchecked on arm64, preemption only with a board timer interrupt, a real deadlock hangs (waits for an interrupt) when the board has an irq handler, std/interrupt events are u64 only and Raise drops them when the buffer is full; errors from platformSetup have no position; panics have no stack traces; on arm64 no .data copy from flash (images run from RAM); _start stays the compiler's (a board may add a boot.S); exception handlers only for the current EL (lower ELs' slots panic), not nested; export funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first through a method table and only later directly may be judged before the direct reference is seen (then it panics instead of an error); os.Executable/Getpid/Hostname refused rather than given a value; the QEMU board has no randomness (no virtio-rng driver).
+maps' hash keys are fixed numbers, not random, on a board without `random`; arm64, armv6m (Cortex-M0), riscv32 and xtensa (ESP32-S3) only; no OS threads (thread.Spawn, time.AfterFunc refused); goroutines: fixed 256 KB stacks (armv6m: 8 KB), main's stack unchecked on arm64, preemption only with a board timer interrupt, a real deadlock hangs (waits for an interrupt) when the board has an irq handler, std/interrupt events are u64 only and Raise drops them when the buffer is full; errors from platformSetup have no position; panics have no stack traces; on arm64 no .data copy from flash (images run from RAM); _start stays the compiler's (a board may add a boot.S); exception handlers only for the current EL (lower ELs' slots panic), not nested; export funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first through a method table and only later directly may be judged before the direct reference is seen (then it panics instead of an error); os.Executable/Getpid/Hostname refused rather than given a value; the QEMU board has no randomness (no virtio-rng driver).
 
 ## RISC-V (-arch riscv64)
 
@@ -47,6 +47,10 @@ one core; no I2C, SPI, PWM or PIO drivers; the Pico W's radio and the Pico 2 (an
 ## WeAct MiniSTM32H743 (armv6m, std/board/weact_h743)
 
 experimental, tried on one board; the Cortex-M7 runs Cortex-M0+ code at 64 of its 480 MHz: no FPU, no caches; no I2C, SPI, ADC, PWM, SD card, second flash or camera; the H750 version (128 KB of flash) untried; one goroutine at a time may use the display; about 1 restart in 6 the chip's loader does not appear on USB, and a new program needs the BOOT0 button; flash.sh and `honk run` are for Linux and need dfu-util; the USB identity is ST's for a serial port.
+
+## ESP32-S3 (xtensa, std/board/esp32s3)
+
+experimental, tried on one board; needs Espressif's clang (HONK_CC) and esptool 5; the whole program in RAM (288 KB with its data); one processor at 160 of 240 MHz, no FPU, no register windows; no Wi-Fi, Bluetooth, I2C, SPI, ADC, PWM or PSRAM; the example programs have no emulator run for Xtensa, so the suite only checks that the board's program compiles to IR; the 221 examples of riscv-ok.txt were run on the board by hand (2026-12-29): 176 right, the others too large for its memory or stack, too slow for the wait, waiting for input that never ends, or (compress_port) refused by clang; clang 22 can fail on functions with 256 bytes to 2 KB of stack: main.hk widens those and tries again (widenFrame); no backend validation beyond the common one: soft.c, rt.c and boot.S are trusted; flash.sh and `honk run` are for Linux.
 
 ## math
 

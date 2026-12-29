@@ -239,7 +239,7 @@ func listJobs(filter string) ([]Job, error) {
             kind = 2
         } else if exists(dir + "/unix") && os.GOOS() == "windows" || exists(dir + "/linux") && os.GOOS() != "linux" {
             continue // (the file says why)
-        } else if name == "pico" || name == "weact_h743" {
+        } else if name == "pico" || name == "weact_h743" || name == "esp32s3" {
             continue // needs the board: checkPanics builds it
         }
         append(mut jobs, Job{ kind: kind, name: dir, dir: dir })
@@ -989,6 +989,11 @@ func checkPanics(honk string) string {
             return fmt.Sprintf("honk init -board %v:\n%v", board, e4)
         }
         let _ = os.RemoveAll(name + ".d")
+    }
+    // (only Espressif's clang goes further than the IR)
+    let _x, e5, c5 = honkRun(honk, []string{"build", "-emit-llvm", "-o", name + ".txt", "examples/esp32s3"}, "")
+    if c5 != 0 || !strings.Contains(readText(name + ".txt"), "rsil") {
+        return "examples/esp32s3:\n" + e5
     }
     for end in []string{"", ".panics", ".txt", ".uf2", ".bin"} {
         let _ = os.Remove(name + end)

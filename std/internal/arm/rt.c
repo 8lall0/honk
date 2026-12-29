@@ -1,4 +1,4 @@
-// What the C compiler calls on a Cortex-M or RISC-V chip without a C library: memory
+// What the C compiler calls on a Cortex-M, RISC-V or Xtensa chip without a C library: memory
 // (byte loops; sizes are 32 bits here, honk's IR passes 64: the low half is
 // where a 32-bit one is) and atomic operations, which the smallest cores
 // have no instructions for: interrupts masked, on one core. Division and
@@ -68,7 +68,17 @@ u64 strlen(const char *s) {
     return n;
 }
 
-#ifdef __riscv
+#ifdef __XTENSA__
+static u32 mask(void) {
+    u32 f;
+    __asm__ volatile("rsil %0, 3" : "=r"(f)::"memory");
+    return f;
+}
+
+static void unmask(u32 f) {
+    __asm__ volatile("wsr.ps %0\n rsync" ::"r"(f) : "memory");
+}
+#elif defined(__riscv)
 static u32 mask(void) {
     u32 f;
     __asm__ volatile("csrrci %0, mstatus, 8" : "=r"(f)::"memory");

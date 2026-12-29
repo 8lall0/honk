@@ -374,6 +374,10 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         } else if g.arch == "riscv32" {
             append(mut out, g.vectorAsmR())
             append(mut out, vectorUnhandledIR(g.arch))
+        } else if g.arch == "xtensa" {
+            append(mut out, g.vectorAsmX())
+            append(mut out, vectorUnhandledIR(g.arch))
+            append(mut out, divideWideIR())
         } else if g.arch == "armv6m" {
             append(mut out, g.vectorAsmM())
             append(mut out, vectorUnhandledIR(g.arch))
@@ -618,6 +622,14 @@ func startAsm(arch string) string {
             "  la t0, __data_load", "  la t1, __data_start", "  la t2, __data_end", "  beq t0, t1, 2f", "1:", "  bgeu t1, t2, 2f", "  lw t3, 0(t0)", "  sw t3, 0(t1)", "  addi t0, t0, 4", "  addi t1, t1, 4", "  j 1b", "2:",
             "  la t1, __bss_start", "  la t2, __bss_end", "3:", "  bgeu t1, t2, 4f", "  sw zero, 0(t1)", "  addi t1, t1, 4", "  j 3b", "4:",
             "  csrsi mstatus, 8", "  call honk_start", "5:", "  wfi", "  j 5b", ".text"})
+    }
+    if arch == "xtensa" {
+        // the ROM has put the whole program in RAM, .data included. PS: user
+        // mode, no register windows; interrupts let through once .bss is zero
+        return moduleAsm([]string{".section .text.reset, \"ax\", @progbits", ".literal_position", ".globl _start", ".balign 4", "_start:", "  rsil a2, 15", "  movi a2, 0",
+            "  wsr.intenable a2", "  rsync", "  movi a1, __stack_top", "  movi a2, honk_vectors", "  wsr.vecbase a2", "  rsync", "  movi a2, 0x2f", "  wsr.ps a2",
+            "  rsync", "  movi a2, __bss_start", "  movi a3, __bss_end", "  movi a4, 0", "1:  bgeu a2, a3, 2f", "  s32i a4, a2, 0", "  addi a2, a2, 4", "  j 1b",
+            "2:  movi a2, 0x20", "  wsr.ps a2", "  rsync", "  movi a0, honk_start", "  callx0 a0", "3:  j 3b", ".text"})
     }
     if arch == "wasm64" {
         return "" // honk.js calls honk_start
@@ -1547,7 +1559,7 @@ func isLeaf(body string, pure map[string]bool) bool {
 
 // onChip reports a microcontroller's program: small code, small stacks.
 func (g Gen) onChip() bool {
-    return g.arch == "armv6m" || g.arch == "riscv32"
+    return g.arch == "armv6m" || g.arch == "riscv32" || g.arch == "xtensa"
 }
 
 // stackCheck ends a function's entry block: no check (a guard area

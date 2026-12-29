@@ -771,6 +771,24 @@ waiting a second, a soft disconnect, resetting the controller, the USB voltage
 detector off, or its oscillator on beforehand; cause unknown). The display (lcd.hk) starts
 when first used. docs/boards/weact_h743.md is the guide.
 
+**ESP32-S3** (2026-12-29, user's call: they have one): esp32s3, experimental,
+tried on the real board. `xtensa` is the fourth bare-metal architecture, made
+as riscv32 is: 32-bit pointers, 64-bit lengths, soft.c's arithmetic, one level
+of interrupts (rsil 3). The functions use plain calls (call0), not the
+register windows: a goroutine switch then saves four registers and an
+interrupt needs no window spilled. The true/false registers are off too
+(main.hk): clang 22 reads them before it writes them when it packs four
+comparisons in a number, so that every map lookup missed; found by running
+the examples on the board. Its USB port says a packet is taken also when the
+connection restarts, so the board keeps each until the computer has asked for
+bytes, and sends nothing until a terminal has had the port open for 0.2 s
+(esp32s3.hk look, send). Only Espressif's clang has a finished
+Xtensa backend; its private symbols lose their mark, so the IR's are made
+internal (main.hk). The chip's ROM loads the file's segments into RAM and
+starts them (writeESP): no second loader and no flash mapping, for 288 KB of
+program and data. A board's functions without a body are boot.S's (nativeDecl).
+docs/boards/esp32s3.md is the guide.
+
 **machine** (2026-12-28, user's call: under each board, not in the common
 library): in a program with a `platform` line, `import "machine"` is that
 board's module, so one program can serve several boards; without one it is an

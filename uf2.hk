@@ -2,6 +2,7 @@ module main
 
 import "os"
 import "encoding/binary"
+import "errors"
 
 // segment is a part of a program that goes to the chip: size bytes of the
 // ELF image from from, for the address addr.
@@ -37,9 +38,40 @@ func writeBin(elf string, out string) error {
         if len(file) == 0 {
             start = g.addr
         }
+        if g.addr < start + len(file) || g.addr - start > 1 << 28 {
+            return errors.New("link.ld: the program's parts overlap or are too far apart for one file")
+        }
         append(mut file, make([]u8, g.addr - start - len(file))...)
         append(mut file, data[g.from:g.from + g.size]...)
     }
+    return os.WriteFile(out, file)
+}
+
+// writeESP writes the ELF image elf as the file an ESP32-S3's ROM reads from
+// the start of the flash: a head, each segment with its address in RAM, and
+// a sum of their bytes.
+func writeESP(elf string, out string) error {
+    let data, ?err = os.ReadFile(elf)
+    let le = binary.LittleEndian
+    let parts = segments(data)
+    // 0xE9, how many, flash read two bits at a time, 4 MB at 40 MHz, where to
+    // start; no pins of its own for the flash, chip 9 (ESP32-S3), any revision
+    let mut file = []u8{0xE9, u8(len(parts)), 2, 0x20, 0, 0, 0, 0, 0xEE, 0, 0, 0, 9, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0}
+    le.PutUint32(mut file[4:], le.Uint32(data[24:]))
+    let mut sum u8 = 0xEF
+    for g in parts {
+        let size = (g.size + 3) / 4 * 4
+        let mut bytes = make([]u8, 8 + size)
+        le.PutUint32(mut bytes, u32(g.addr))
+        le.PutUint32(mut bytes[4:], u32(size))
+        copy(mut bytes[8:], data[g.from:g.from + g.size])
+        for b in bytes[8:] {
+            sum ^= b
+        }
+        append(mut file, bytes...)
+    }
+    append(mut file, make([]u8, 15 - len(file) % 16)...)
+    append(mut file, sum) // the last byte of 16
     return os.WriteFile(out, file)
 }
 

@@ -1,0 +1,42 @@
+// The first program of an ESP32-S3: SOS on its colour light (pin 48 or 21 on
+// most small boards) while main prints.
+module main
+
+import "fmt"
+import "machine"
+import "thread"
+import "time"
+
+// show sets the colour of the light, on whichever of the two pins it is.
+func show(color u32) {
+    machine.Color(48, color)
+    machine.Color(21, color)
+}
+
+func light() {
+    machine.Output(48)
+    machine.Output(21)
+    for {
+        for mark in "...---..." {
+            if mark == '.' {
+                show(0x200000)
+                time.Sleep(200 * time.Millisecond)
+            } else {
+                show(0x000020)
+                time.Sleep(600 * time.Millisecond)
+            }
+            show(0)
+            time.Sleep(200 * time.Millisecond)
+        }
+        time.Sleep(1400 * time.Millisecond)
+    }
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    p.Go(light())
+    for let mut i = 0; true; i++ {
+        fmt.Println("hello from the ESP32-S3 at", machine.Speed() / 1000000, "MHz:", i, time.Now().UnixMilli())
+        time.Sleep(time.Second)
+    }
+}

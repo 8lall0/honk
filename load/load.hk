@@ -80,7 +80,7 @@ func ShowDiag(root string, fileNames []string, d syntax.Diag) string {
 }
 
 func isArch(a string) bool {
-    return a == "amd64" || a == "arm64" || a == "wasm64" || a == "armv6m" || a == "riscv64" || a == "386" || a == "riscv32"
+    return a == "amd64" || a == "arm64" || a == "wasm64" || a == "armv6m" || a == "riscv64" || a == "386" || a == "riscv32" || a == "xtensa"
 }
 
 struct loader {
@@ -254,7 +254,7 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
         return l.failed()
     }
     if !isArch(arch) {
-        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64, arm64, riscv64, 386, armv6m, riscv32 or wasm64)", strconv.Quote(arch)))
+        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64, arm64, riscv64, 386, armv6m, riscv32, xtensa or wasm64)", strconv.Quote(arch)))
         return l.failed()
     }
     l.root = root
@@ -407,6 +407,9 @@ func relSlash(root string, p string) string {
 func boardArch(name string) string {
     if name == "pico" || name == "weact_h743" {
         return "armv6m"
+    }
+    if name == "esp32s3" {
+        return "xtensa"
     }
     return ""
 }
@@ -677,6 +680,9 @@ func (l mut loader) depCheck(dep i64, from syntax.Pos) {
 // depDisplay is how a file of a required module is shown: path@version/rel.
 func (l loader) depDisplay(importPath string, file string) string {
     let k = ownerOf(l.mod.Requires, importPath)
+    if k < 0 {
+        return importPath + "/" + file // (platform ../board)
+    }
     let r = clone(l.mod.Requires[k])
     let mut rest = clone(importPath[len(r.Path):])
     let rdir, replaced = ReplaceDir(l.mod, l.root, r.Path)

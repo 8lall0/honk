@@ -1898,6 +1898,27 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
   ret ptr %sp
 }
 `
+    } else if g.arch == "xtensa" {
+        lines = []string{".section .text.honk_ctx, \"ax\", @progbits", ".balign 4", ".globl honk_ctx_switch", "honk_ctx_switch:", "  addi a1, a1, -64", "  s32i a0, a1, 0",
+            "  s32i a12, a1, 8", "  s32i a13, a1, 12", "  s32i a14, a1, 16", "  s32i a15, a1, 20", "  s32i a1, a2, 0", "  mov a1, a3", "  l32i a0, a1, 0",
+            "  l32i a12, a1, 8", "  l32i a13, a1, 12", "  l32i a14, a1, 16", "  l32i a15, a1, 20", "  addi a1, a1, 64", "  ret", ".balign 4",
+            ".globl honk_ctx_entry", "honk_ctx_entry:", "  mov a2, a12", "  callx0 a13", "  ill", ".text"}
+        // 64 bytes: a0 = ctx_entry, a12 = g, a13 = g_start, the rest 0
+        init = `
+define private ptr @honk_ctx_init(ptr %top, ptr %g) {
+  %t = ptrtoint ptr %top to i64
+  %a = and i64 %t, -16
+  %si = sub i64 %a, 64
+  %sp = inttoptr i64 %si to ptr
+  call void @llvm.memset.p0.i64(ptr %sp, i8 0, i64 64, i1 false)
+  store ptr @honk_ctx_entry, ptr %sp
+  %a12 = getelementptr i8, ptr %sp, i64 8
+  store ptr %g, ptr %a12
+  %a13 = getelementptr i8, ptr %sp, i64 12
+  store ptr @honk_g_start, ptr %a13
+  ret ptr %sp
+}
+`
     } else if g.arch == "armv6m" {
         lines = []string{
             ".text", ".syntax unified", ".p2align 2", ".globl honk_ctx_switch", ".thumb_func", "honk_ctx_switch:",
@@ -1951,10 +1972,7 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
 }
 `
     }
-    let mut sb = "\n; ---------- coroutine context switch ----------\n\n"
-    for i in 0..len(lines) {
-        append(mut sb, sp("module asm \"%s\"\n", lines[i]))
-    }
+    let mut sb = "\n; ---------- coroutine context switch ----------\n\n" + moduleAsm(lines)
     append(mut sb, "\ndeclare void @honk_ctx_switch(ptr, ptr)\ndeclare void @honk_ctx_entry()\n")
     append(mut sb, init)
     return sb
@@ -2522,13 +2540,18 @@ func chipIR(text string, arch string) string {
   call void asm sideeffect "csrs mstatus, $0", "r,~{memory}"(i32 %on)`
         idle = `wfi\0Acsrsi mstatus, 8\0Anop\0Acsrci mstatus, 8`
     }
+    if arch == "xtensa" {
+        mask = `%f4 = call i32 asm sideeffect "rsil $0, 3", "=r,~{memory}"()`
+        unmask = `call void asm sideeffect "wsr.ps $0\0Arsync", "r,~{memory}"(i32 %f4)`
+        idle = `waiti 0\0Arsil a8, 3`
+    }
     let mut s = strings.Replace(text, `%f = call i64 asm sideeffect "mrs $0, daif\0Amsr daifset, #3", "=r,~{memory}"()`,
         mask + "\n  %f = zext i32 %f4 to i64", 1)
     s = strings.Replace(s, `call void asm sideeffect "msr daif, $0", "r,~{memory}"(i64 %f)`, "%f4 = trunc i64 %f to i32\n  " + unmask, 1)
-    // stacks: 8 KB (RISC-V: the board's __goroutine_stack), 3 of them left
-    // for what does not check (the runtime, interrupts); main's
+    // stacks: 8 KB (RISC-V, Xtensa: the board's __goroutine_stack), 3 of them
+    // left for what does not check (the runtime, interrupts); main's
     // (__stack_top) must stay above the heap
-    if arch == "riscv32" {
+    if arch != "armv6m" {
         s = strings.Replace(s, "@honk_stack_size = internal global i64 262144", "@__goroutine_stack = external global i8", 1)
         s = strings.Replace(s, "%ss = load i64, ptr @honk_stack_size", "%ss = ptrtoint ptr @__goroutine_stack to i64", 1)
     }
@@ -2537,7 +2560,47 @@ func chipIR(text string, arch string) string {
     s = strings.Replace(s, "@honk_stack_lo = internal global ptr null", "@honk_stack_lo = internal global " + main, 1)
     s = strings.Replace(s, "ptr %sk, i64 16384", "ptr %sk, i64 3072", 1)
     s = strings.Replace(s, "select i1 %isk, ptr null, ptr %lo", "select i1 %isk, " + main + ", ptr %lo", 1)
+    if arch == "xtensa" {
+        s = strings.Replace(s, `daifset, #3", "~{memory}"`, `daifset, #3", "~{a8},~{memory}"`, 1)
+    }
     return strings.Replace(s, `wfi\0Amsr daifclr, #3\0Aisb\0Amsr daifset, #3`, idle, 1)
+}
+
+// divideWideIR is the division of 128-bit numbers (an overflow's text), which
+// the compiler only calls by name on Xtensa: a bit at a time.
+func divideWideIR() string {
+    let mut out = ""
+    for name in []string{"__udivti3", "__umodti3"} {
+        let mut result = "%a2"
+        if name == "__umodti3" {
+            result = "%r3"
+        }
+        append(mut out, "define i128 @" + name + `(i128 %a, i128 %b) {
+entry:
+  br label %bit
+bit:
+  %i = phi i32 [ 0, %entry ], [ %i1, %bit ]
+  %q = phi i128 [ %a, %entry ], [ %a2, %bit ]
+  %r = phi i128 [ 0, %entry ], [ %r3, %bit ]
+  %top = lshr i128 %q, 127
+  %r1 = shl i128 %r, 1
+  %r2 = or i128 %r1, %top
+  %a1 = shl i128 %q, 1
+  %in = icmp uge i128 %r2, %b
+  %less = sub i128 %r2, %b
+  %r3 = select i1 %in, i128 %less, i128 %r2
+  %one = zext i1 %in to i128
+  %a2 = or i128 %a1, %one
+  %i1 = add i32 %i, 1
+  %more = icmp ult i32 %i1, 128
+  br i1 %more, label %bit, label %done
+done:
+  ret i128 ` + result + `
+}
+
+`)
+    }
+    return out
 }
 
 // freestandingOSIR is what the core reaches without an OS: the goroutine
