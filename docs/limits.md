@@ -32,6 +32,10 @@ maps' hash keys are fixed numbers, not random, on a board without `random`; arm6
 
 Linux only, tested under QEMU, never on a real board; no `asm` and none in the library (the portable code runs: cryptography is slower); `-sanitize` was not tried.
 
+## 32-bit x86 (-arch 386)
+
+Linux only; a program has at most 4 GB of memory, one allocation 2 GB, a goroutine 256 KB of stack (deeper recursion stops it with "stack overflow"); C functions declared in a program's own trusted modules must use the C types' 32-bit sizes there (`size_t`, `long` and addresses are `u32`/`i32`: put them in an `_386.hk` file); no `asm` and none in the library (slower cryptography); an atomic 64-bit value crossing a cache line is slow; `-sanitize` was not tried.
+
 ## Raspberry Pi Pico (armv6m, std/board/pico)
 
 one core; no I2C, SPI, PWM or PIO drivers; the Pico W's radio and the Pico 2 (another chip) not supported; interrupts reach the board's one irq handler only; memory natives with a size over 2 GB are refused; needs arm-none-eabi-gcc's libgcc; flash is read one bit at a time (the way every chip knows: slow code outside the 16 KB cache); no backend validation beyond the common one: libgcc, rt.c and boot.S are trusted; flash.sh and `honk run` on a Pico are for Linux; the USB identity is Raspberry Pi's for a Pico's serial port; `-panic=short` keeps the texts the program or the runtime makes itself (slice bounds, panic(msg) with a message built when running).

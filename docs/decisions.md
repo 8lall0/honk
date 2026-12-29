@@ -3020,6 +3020,24 @@ nothing would check its registers, and the library runs its portable code.
 A file `x_portable.hk` of the standard library is used on a processor that
 has no `x_<arch>.hk`; in other modules the name means nothing.
 
+## 32-bit x86
+
+2026-12-29 (user asked): `-arch 386`, Linux only (SSE2: Pentium 4 and
+later). Lengths and `i64` stay 64 bits: a program means the same there.
+
+- The runtime's IR calls the C library with 64-bit sizes, offsets and times,
+  and gives it memory laid out as on a 64-bit system.
+  `std/internal/c32/c32.c`, compiled into each program, translates 53
+  functions; `narrowC` (check/gen.hk) renames the calls. The runtime itself
+  is the same text everywhere.
+- x86 aligns an i64 to 4 bytes, so a string is 20 bytes, not 24: runtime IR
+  must take sizes and fields from the type, never write them as numbers.
+- An atomic i64 load that crosses a cache line is not atomic. Globals are
+  aligned to 8; any other atomic i64 load or store is a locked instruction.
+- A goroutine's stack is 256 KB and a thread's 8 MB (64 MB elsewhere): the
+  whole address space is 4 GB.
+- No asm: refused, and the library runs its portable code, as on RISC-V.
+
 ## A test's clock and smaller failing inputs
 
 2026-12-29 (user approved, after Blood's): `t.FakeTime()` gives the rest of a

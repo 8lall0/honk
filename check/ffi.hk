@@ -389,7 +389,7 @@ func (g mut Gen) cPass(t i64) CPass {
         }
         return p
     }
-    if size > 32 {
+    if size > 32 || g.arch == "386" {
         p.Kind = cMemory
         return p
     }
@@ -607,6 +607,9 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
                 append(mut body, sp("  %%c%d = load %s, ptr %%a%d\n", str(i), pass.Types[0], str(i)))
                 append(mut cparams, pass.Types[0])
                 append(mut args, sp("%s %%c%d", pass.Types[0], str(i)))
+            } else if g.arch == "386" {
+                append(mut cparams, sp("ptr byval(%s) align 4", lt))
+                append(mut args, sp("ptr byval(%s) align 4 %%a%d", lt, str(i)))
             } else if sysv {
                 // in memory, on the stack (also an eightbyte struct that
                 // no longer fits the registers left)

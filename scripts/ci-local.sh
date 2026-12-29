@@ -1,5 +1,5 @@
 #!/bin/sh
-# ci-local.sh [linux] [arm64] [windows] [bare] [riscv64]: the jobs of
+# ci-local.sh [linux] [arm64] [windows] [bare] [riscv64] [x86]: the jobs of
 # .github/workflows/test.yml on one Linux amd64 machine (default: the
 # first four).
 #
@@ -12,6 +12,8 @@
 #            and run under qemu-aarch64
 #   riscv64  as arm64, for RISC-V Linux, linked with the shared glibc of
 #            riscv64-unknown-linux-gnu-gcc and run under qemu-riscv64
+#   x86      as arm64, for 32-bit x86 Linux; an amd64 kernel runs them
+#            itself
 #   windows  every test built for Windows (MinGW: clang plus the
 #            mingw-w64 libraries) and run under wine
 #   bare     every example built freestanding (-os none) for the QEMU virt
@@ -116,6 +118,19 @@ EOF
     HONK_ARCH=riscv64 HONK_CC=$W/cc-riscv64 HONK_EXEC=$W/exec-riscv64 "$W/runner" -honk "$HONK" -skip examples/asm,examples/lsp_trust
 }
 
+x86() {
+    step "x86: tests for 32-bit x86"
+    printf '#include <stdio.h>\nint main(void) { return sizeof(long) != 4; }\n' > "$W/long.c"
+    if ! $CC -m32 "$W/long.c" -o "$W/long" 2>/dev/null || ! "$W/long"; then
+        echo "x86: needs the 32-bit C library (Arch: lib32-glibc, lib32-gcc-libs)"
+        return 1
+    fi
+    runner || return 1
+    # (two examples are about asm, which it has not; ffi declares C's sizes
+    # as 64 bits; the fuzzed parser nests deeper than a 256 KB stack)
+    HONK_ARCH=386 "$W/runner" -honk "$HONK" -skip examples/asm,examples/lsp_trust,examples/ffi,fuzz/compiler
+}
+
 windows() {
     step "windows: tests under wine"
     if ! command -v wine >/dev/null; then
@@ -154,8 +169,8 @@ bare() {
 rm -f "$W/runner"
 for job in $JOBS; do
     case $job in
-    linux | arm64 | riscv64 | windows | bare) $job || failed="$failed $job" ;;
-    *) echo "unknown job $job (linux, arm64, riscv64, windows, bare)"; exit 2 ;;
+    linux | arm64 | riscv64 | x86 | windows | bare) $job || failed="$failed $job" ;;
+    *) echo "unknown job $job (linux, arm64, riscv64, x86, windows, bare)"; exit 2 ;;
     esac
 done
 if [ -n "$failed" ]; then

@@ -591,7 +591,7 @@ empty:
 
 define private void @honk_trace() {
 entry:
-  %buf = alloca [1024 x ptr], align 8
+  %buf = alloca [1024 x i64], align 8 ; return addresses
   %slp = alloca %slice
   %exe = alloca %slice
   %was = atomicrmw xchg ptr @honk_tracing, i32 1 seq_cst
@@ -670,7 +670,7 @@ declare i64 @fwrite(ptr, i64, i64, ptr)
 
 define private void @honk_prof_init() {
 entry:
-  %pr = alloca [4 x ptr], align 8
+  %pr = alloca [4 x i64], align 8
   %sa = alloca [152 x i8], align 8
   %it = alloca [4 x i64], align 8
   %p = call ptr @secure_getenv(ptr @.pf.env)
@@ -701,7 +701,7 @@ done:
 ; a record: [n, the interrupted pc, n-1 return addresses]
 define private void @honk_on_prof(i32 %sig, ptr %info, ptr %ctx) {
 entry:
-  %buf = alloca [66 x ptr], align 8
+  %buf = alloca [66 x i64], align 8
   %n32 = call i32 @backtrace(ptr %buf, i32 66)
   %n = sext i32 %n32 to i64
   %few = icmp sle i64 %n, 2
@@ -716,7 +716,7 @@ rec:
   br i1 %fits, label %copy, label %drop
 copy:
   %base = load ptr, ptr @honk_prof_buf
-  %src = getelementptr ptr, ptr %buf, i64 2
+  %src = getelementptr i64, ptr %buf, i64 2
   %hd = getelementptr i64, ptr %base, i64 %at
   %dst = getelementptr i64, ptr %hd, i64 1
   %bytes = mul i64 %m, 8
@@ -949,7 +949,7 @@ define private void @honk_thread_unstack(ptr %mem) {
 
 define private void @honk_on_fault(i32 %sig, ptr %info, ptr %ctx) {
 entry:
-  %buf = alloca [1024 x ptr], align 8
+  %buf = alloca [1024 x i64], align 8 ; return addresses
   %ap = getelementptr i8, ptr %info, i64 {{ADDRAT}}
   %fault = load i64, ptr %ap
 {{CTX}}  %sp = load i64, ptr %spp
@@ -1750,6 +1750,11 @@ func (g Gen) schedRuntime() string {
             mapFlags = "4098" // MAP_PRIVATE | MAP_ANON
         }
         let mut px = strings.ReplaceAll(strings.ReplaceAll(schedPosixIR(), "{{DETACHED}}", detached), "{{NPROC}}", nproc)
+        if g.arch == "386" {
+            // 4 GB of addresses in all: 256 KB a goroutine, 8 MB a thread
+            px = strings.ReplaceAll(px, "@pthread_attr_setstacksize(ptr %attr, i64 67108864)", "@pthread_attr_setstacksize(ptr %attr, i64 8388608)")
+            px = strings.ReplaceAll(px, "i64 67108864", "i64 262144")
+        }
         px = strings.ReplaceAll(px, "{{MAPFLAGS}}", mapFlags)
         // MADV_NOHUGEPAGE on Linux; macOS has no transparent huge pages (0: MADV_NORMAL)
         let mut noHuge = "15"
@@ -1839,6 +1844,32 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
   store ptr %g, ptr %s1
   %s2 = getelementptr i8, ptr %sp, i64 24
   store ptr @honk_g_start, ptr %s2
+  ret ptr %sp
+}
+`
+    } else if g.arch == "386" {
+        lines = []string{
+            ".text", ".p2align 4", ".globl honk_ctx_switch", "honk_ctx_switch:",
+            "  pushl %ebp", "  pushl %ebx", "  pushl %esi", "  pushl %edi",
+            "  movl 20(%esp), %eax", "  movl 24(%esp), %ecx", "  movl %esp, (%eax)", "  movl %ecx, %esp",
+            "  popl %edi", "  popl %esi", "  popl %ebx", "  popl %ebp", "  retl",
+            ".p2align 4", ".globl honk_ctx_entry", "honk_ctx_entry:",
+            "  andl $-16, %esp", "  subl $12, %esp", "  pushl %ebx", "  calll *%esi", "  ud2",
+        }
+        // edi, esi = g_start, ebx = g, ebp, then the return address
+        init = `
+define private ptr @honk_ctx_init(ptr %top, ptr %g) {
+  %t = ptrtoint ptr %top to i64
+  %a = and i64 %t, -16
+  %si = sub i64 %a, 32
+  %sp = inttoptr i64 %si to ptr
+  call void @llvm.memset.p0.i64(ptr %sp, i8 0, i64 32, i1 false)
+  %esi = getelementptr i8, ptr %sp, i64 4
+  store ptr @honk_g_start, ptr %esi
+  %ebx = getelementptr i8, ptr %sp, i64 8
+  store ptr %g, ptr %ebx
+  %ret = getelementptr i8, ptr %sp, i64 16
+  store ptr @honk_ctx_entry, ptr %ret
   ret ptr %sp
 }
 `

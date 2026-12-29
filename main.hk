@@ -143,7 +143,7 @@ func hostArch() string {
         return env
     }
     let a = os.GOARCH()
-    if a == "arm64" || a == "riscv64" {
+    if a == "arm64" || a == "riscv64" || a == "386" {
         return a
     }
     return "amd64"
@@ -268,7 +268,7 @@ func programCommand(exe string, args []string, argv0 string) exec.Cmd {
 // checkCmd is honk check: errors on stderr, exit 1 if there are any.
 func checkCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("check")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, or wasm32 with -os wasm")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, 386, or wasm32 with -os wasm")
     fs.Bool("verify", false, "judge each function's ownership again with the checker written in Lean (honkverify)")
     fs.String("verify-ir", "", "write the ownership IR -verify judges to this file")
     fs.String("func", "", "print the ownership IR of the functions of this name (Name, Type.Name or a suffix after a dot)")
@@ -417,7 +417,7 @@ func printFuncs(text string, name string, ll bool) i64 {
 // with clang and returns the exit code.
 func build(args []string) i64 {
     let mut fs = flag.NewFlagSet("build")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, or wasm32 with -os wasm")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, 386, or wasm32 with -os wasm")
     fs.String("o", "", "the executable to write (default: the directory's name)")
     fs.String("os", targetOS(), "target operating system: windows, linux, darwin or wasm (a page or Node)")
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
@@ -732,6 +732,40 @@ func optLevel(debug bool, noopt bool) string {
 // (ASan and libFuzzer's coverage, for honk test -fuzz; one module: its
 // driver is a weak reference), on Linux.
 func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units i64, san string) i64 {
+    if arch != "386" {
+        return clangTo(ir, out, goos, arch, explicit, links, opt, cpu, units, san, "")
+    }
+    // the C library as the runtime calls it (check/gen.hk, narrowC)
+    let c = out + ".honk.c32.c"
+    let werr = os.WriteFile(c, []u8(embed.File("std/internal/c32/c32.c")))
+    if werr != error.No {
+        eprintErr(werr)
+        return 1
+    }
+    let mut cc = clone(explicit)
+    if cc == "" {
+        cc = os.Getenv("HONK_CC")
+    }
+    if cc == "" {
+        cc = defaultClang()
+    }
+    let o = out + ".honk.c32.o"
+    let mut cmd = exec.Command(cc, "--target=i686-linux-gnu", "-march=pentium4", "-O2", "-Wno-unused-command-line-argument", "-c", c, "-o", o)
+    cmd.Stderr = os.Stderr()
+    let err = cmd.Run()
+    let mut code = 1
+    if err == error.No {
+        code = clangTo(ir, out, goos, arch, explicit, links, opt, cpu, units, san, o)
+        let _ = os.Remove(o)
+    } else {
+        eprintErr(error(fmt.Sprintf("honk build: %v cannot compile for 32-bit x86 (it needs the 32-bit C library's files): %v", cc, err)))
+    }
+    let _ = os.Remove(c)
+    return code
+}
+
+// clangTo is clang's work, with one more object to link ("": none).
+func clangTo(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units i64, san string, object string) i64 {
     let mut cc = explicit
     if cc == "" {
         cc = os.Getenv("HONK_CC")
@@ -750,6 +784,9 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     // the target's flags, for compiling and for linking
     let mut target []string
     let mut linkFlags []string
+    if object != "" {
+        append(mut linkFlags, clone(object))
+    }
     if goos == "windows" {
         let mut cpuName = "x86_64"
         if arch == "arm64" {
@@ -761,6 +798,12 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         append(mut linkFlags, "-Wl,--stack,67108864")
     } else {
         append(mut target, "-pthread")
+        if arch == "386" {
+            // the processors of the last 20 years: 64-bit atomics, and
+            // floats in SSE2 registers, which round as everywhere
+            append(mut target, "--target=i686-linux-gnu")
+            append(mut target, "-march=pentium4")
+        }
         if goos == "darwin" {
             // (its libm is part of the system library; Apple's clang has no
             // libFuzzer: gsan.hk's reference to it stays weak)
@@ -1192,7 +1235,7 @@ func keepUnit(obj string, dst string, out string) {
 // returns the program's exit code.
 func run(args []string) i64 {
     let mut fs = flag.NewFlagSet("run")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, or wasm32 with -os wasm")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, 386, or wasm32 with -os wasm")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (no line tables: a smaller executable, a faster build)")
     fs.Int("units", 0, "1: compile one module (no parallel units: slower to build, sometimes faster to run)")
@@ -1457,7 +1500,7 @@ func initCmd(args []string) i64 {
 // editors (see check/symbols.hk); type errors do not stop it.
 func symbolsCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("symbols")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, or wasm32 with -os wasm")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, riscv64, 386, or wasm32 with -os wasm")
     let pe = parseFlags("symbols", mut fs, args)
     if pe >= 0 {
         return pe

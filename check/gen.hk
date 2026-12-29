@@ -432,6 +432,8 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     }
     if g.arch == "riscv64" {
         out = signExtended(out)
+    } else if g.arch == "386" {
+        out = narrowC(out)
     }
     let mut none []string
     let used = g.usesGo
@@ -450,6 +452,91 @@ func signExtended(ir string) string {
         }
     }
     return strings.Join(lines, "\n")
+}
+
+// c32 names the C functions that std/internal/c32/c32.c wraps as h_<name>.
+let c32 = [53]string{
+    "backtrace", "calloc", "clock_gettime", "fopen", "fread", "freeaddrinfo", "freeifaddrs", "ftruncate", "fwrite",
+    "getaddrinfo", "getcwd", "gethostname", "getifaddrs", "getrandom", "getrlimit", "localtime_r", "lseek",
+    "madvise", "memchr", "memcmp", "mmap", "mprotect", "munmap", "nanosleep", "open", "openat", "poll",
+    "pread", "pthread_attr_setstacksize", "pthread_cond_timedwait", "pthread_create", "pthread_join",
+    "pwrite", "read", "readdir", "readlink", "readlinkat", "realloc", "recv", "recvfrom", "send", "sendto",
+    "setitimer", "setrlimit", "setsockopt", "sigaction", "sigaltstack", "strlen", "strnlen", "sysconf",
+    "utimensat", "waitid", "write",
+}
+
+// narrowC is ir for a 32-bit Linux. The C functions whose sizes, offsets or
+// structs differ there are called through c32.c. An atomic i64 load or store
+// is one instruction only where it cannot cross a cache line, and x86 aligns
+// an i64 to 4 bytes: but for globals (LLVM aligns them to 8) it becomes a
+// locked one, which is atomic anywhere.
+// shortcut: a locked instruction crossing a line is slow, pad the records if
+// a profile shows it.
+func narrowC(ir string) string {
+    let mut wrapped map[string]bool
+    for n in c32 {
+        wrapped.set(n, true)
+    }
+    let mut lines = strings.Split(ir, "\n")
+    for i in 0..len(lines) {
+        if strings.Contains(lines[i], " c\"") {
+            continue // a string constant
+        }
+        let load = strings.Index(lines[i], " = load atomic i64, ptr %")
+        let store = strings.Index(lines[i], "  store atomic i64 ")
+        if load > 0 || store == 0 {
+            lines[i] = lockedI64(lines[i], load, i)
+            continue
+        }
+        let at = strings.IndexByte(lines[i], '@')
+        if at < 0 {
+            continue
+        }
+        let mut out = ""
+        let mut rest = clone(lines[i])
+        for {
+            let a = strings.IndexByte(rest, '@')
+            if a < 0 {
+                break
+            }
+            let mut e = a + 1
+            for e < len(rest) && (rest[e] == '_' || rest[e] >= 'a' && rest[e] <= 'z' || rest[e] >= '0' && rest[e] <= '9') {
+                e++
+            }
+            append(mut out, rest[:a + 1])
+            if e < len(rest) && rest[e] == '(' && wrapped.has(rest[a + 1:e]) {
+                append(mut out, "h_")
+            }
+            append(mut out, rest[a + 1:e])
+            rest = clone(rest[e:])
+        }
+        lines[i] = out + rest
+    }
+    return strings.Join(lines, "\n")
+}
+
+// lockedI64 is an atomic i64 load (load: where its " = " is) or store, line n
+// of the IR, as a locked instruction, unless it is of a global.
+func lockedI64(line string, load i64, n i64) string {
+    let ptr = strings.Index(line, ", ptr %")
+    if ptr < 0 {
+        return clone(line)
+    }
+    let mut end = ptr + 6
+    for end < len(line) && line[end] != ' ' && line[end] != ',' {
+        end++
+    }
+    let mut dbg = ""
+    let d = strings.Index(line, ", !dbg ")
+    if d >= 0 {
+        dbg = clone(line[d:])
+    }
+    let addr = line[ptr + 6:end]
+    if load < 0 {
+        return sp("  %%lk.%d = atomicrmw xchg ptr %s, i64 %s seq_cst, align 8%s", str(n), addr, line[len("  store atomic i64 "):ptr], dbg)
+    }
+    let to = line[:load]
+    return sp("%s.lk = cmpxchg ptr %s, i64 0, i64 0 seq_cst seq_cst, align 8%s\n%s = extractvalue { i64, i1 } %s.lk, 0%s", to, addr, dbg, to, strings.TrimSpace(to), dbg)
 }
 
 // forSize marks every function of ir to be compiled as small as it can be

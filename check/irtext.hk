@@ -392,7 +392,7 @@ define private void @honk_str_close(ptr %sp, ptr %end, %str %old) alwaysinline {
   %pi = ptrtoint ptr %p to i64
   %ei = ptrtoint ptr %end to i64
   %n = sub i64 %ei, %pi
-  %lenp = getelementptr i8, ptr %sp, i64 8
+  %lenp = getelementptr %str, ptr %sp, i32 0, i32 1
   store i64 %n, ptr %lenp
   call void @honk_str_free_val(%str %old)
   ret void
@@ -446,7 +446,7 @@ uniq:
 copy:
   %dst = getelementptr i8, ptr %p, i64 %n
   call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %tp, i64 %tn, i1 false)
-  %lenp = getelementptr i8, ptr %sp, i64 8
+  %lenp = getelementptr %str, ptr %sp, i32 0, i32 1
   store i64 %need, ptr %lenp
   ret void
 slow:
@@ -3305,7 +3305,7 @@ drop:
   call void @honk_str_free_val(%str %s)
   br label %next
 keep:
-  %slot = call ptr @honk_slice_push(ptr %out, i64 24)
+  %slot = call ptr @honk_slice_push(ptr %out, i64 ptrtoint (ptr getelementptr (%str, ptr null, i64 1) to i64))
   store %str %s, ptr %slot
   br label %next
 next:
@@ -3375,7 +3375,7 @@ drop:
   call void @honk_str_free_val(%str %s)
   br label %loop
 keep:
-  %slot = call ptr @honk_slice_push(ptr %out, i64 24)
+  %slot = call ptr @honk_slice_push(ptr %out, i64 ptrtoint (ptr getelementptr (%str, ptr null, i64 1) to i64))
   store %str %s, ptr %slot
   br label %loop
 done:
@@ -8897,8 +8897,7 @@ entry:
   br i1 %reuse, label %ok, label %map
 map:
   %mapped = call ptr @mmap(ptr null, i64 67108864, i32 3, i32 {{MAPFLAGS}}, i32 -1, i64 0)
-  %mi = ptrtoint ptr %mapped to i64
-  %bad = icmp eq i64 %mi, -1
+  %bad = icmp eq ptr %mapped, inttoptr (i64 -1 to ptr)
   br i1 %bad, label %fail, label %guard
 guard:
   %r = call i32 @mprotect(ptr %mapped, i64 16384, i32 0)
@@ -9095,7 +9094,7 @@ loop:
   br i1 %end, label %done, label %body
 body:
   %s = call %str @honk_from_cstr(ptr %e)
-  %slot = call ptr @honk_slice_push(ptr %out, i64 24)
+  %slot = call ptr @honk_slice_push(ptr %out, i64 ptrtoint (ptr getelementptr (%str, ptr null, i64 1) to i64))
   store %str %s, ptr %slot
   %i1 = add i64 %i, 1
   store i64 %i1, ptr %ip
@@ -9149,7 +9148,7 @@ body:
   br i1 %hidden, label %step, label %keep
 keep:
   %s = call %str @honk_narrow(ptr %p)
-  %slot = call ptr @honk_slice_push(ptr %out, i64 24)
+  %slot = call ptr @honk_slice_push(ptr %out, i64 ptrtoint (ptr getelementptr (%str, ptr null, i64 1) to i64))
   store %str %s, ptr %slot
   br label %step
 step:

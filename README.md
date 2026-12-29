@@ -143,7 +143,7 @@ myapp/
     util/text/text.hk      module text      (import "util/text")
 ```
 
-- `name_amd64.hk`, `name_arm64.hk` and `name_riscv64.hk` are built only for that target.
+- `name_amd64.hk`, `name_arm64.hk`, `name_riscv64.hk` and `name_386.hk` are built only for that target.
 - Modules named in a `trusted` line of `honk.mod` may use `asm`, whose text is checked
   against the registers and memory it declares.
 - A trusted module may also declare bodyless functions, which are C
@@ -222,7 +222,7 @@ formatting. See each editor's README to install it.
 
 ## Status
 
-Tests run locally, on Linux; arm64 and RISC-V (Linux) through QEMU; Windows and macOS
+Tests run locally, on Linux (32-bit x86 too); arm64 and RISC-V (Linux) through QEMU; Windows and macOS
 on real machines before a release. Freestanding builds are for arm64 and
 Cortex-M0 (the Raspberry Pi Pico). Known gaps are
 listed in `docs/limits.md`.

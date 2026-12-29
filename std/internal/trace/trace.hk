@@ -481,22 +481,31 @@ func posText(file string, line i64, col i64) string {
 // sections finds the sections of an ELF or PE file by name.
 func sections(b []u8, secs mut map[string]section) bool {
     if len(b) > 64 && b[0] == 0x7f && b[1] == 'E' && b[2] == 'L' && b[3] == 'F' {
-        if b[4] != 2 {
-            return false // 32-bit
+        let wide = b[4] == 2 // else a 32-bit file, whose addresses and offsets take four bytes
+        let mut shoff = rd32(b, 0x20)
+        let mut counts = 0x2e
+        let mut entry = 0x28 // a section header's size, and where its offset and size are
+        let mut offAt = 0x10
+        let mut sizeAt = 0x14
+        if wide {
+            shoff = i64(rd64(b, 0x28))
+            counts = 0x3a
+            entry = 0x40
+            offAt = 0x18
+            sizeAt = 0x20
         }
-        let shoff = i64(rd64(b, 0x28))
-        let shentsize = rd16(b, 0x3a)
-        let shnum = rd16(b, 0x3c)
-        let shstrndx = rd16(b, 0x3e)
-        if shoff <= 0 || shentsize < 0x40 || shoff + shnum * shentsize > len(b) || shstrndx >= shnum {
+        let shentsize = rd16(b, counts)
+        let shnum = rd16(b, counts + 2)
+        let shstrndx = rd16(b, counts + 4)
+        if shoff <= 0 || shentsize < entry || shoff + shnum * shentsize > len(b) || shstrndx >= shnum {
             return false
         }
-        let strOff = i64(rd64(b, shoff + shstrndx * shentsize + 0x18))
+        let strOff = rdWord(b, shoff + shstrndx * shentsize + offAt, wide)
         for i in 0..shnum {
             let h = shoff + i * shentsize
             let name = cstr(b, strOff + rd32(b, h))
-            let off = i64(rd64(b, h + 0x18))
-            let size = i64(rd64(b, h + 0x20))
+            let off = rdWord(b, h + offAt, wide)
+            let size = rdWord(b, h + sizeAt, wide)
             if off >= 0 && size >= 0 && off + size <= len(b) {
                 secs.set(name, section{ off: off, size: size })
             }
@@ -559,6 +568,14 @@ func rd32(b []u8, at i64) i64 {
         return 0
     }
     return i64(b[at]) | i64(b[at + 1]) << 8 | i64(b[at + 2]) << 16 | i64(b[at + 3]) << 24
+}
+
+// rdWord is an offset or size of an ELF file: 8 bytes, or 4 in a 32-bit one.
+func rdWord(b []u8, at i64, wide bool) i64 {
+    if wide {
+        return i64(rd64(b, at))
+    }
+    return rd32(b, at)
 }
 
 func rd64(b []u8, at i64) u64 {
@@ -955,7 +972,7 @@ func unit(b []u8, secs map[string]section, infoOff i64, start i64, abbrOff i64, 
                 }
                 append(mut spans, span{ lo: lo, hi: h })
             } else if ranges >= 0 {
-                rangeList(b, secs, ranges, base, mut spans)
+                rangeList(b, secs, addrSize, ranges, base, mut spans)
             }
             if len(spans) > 0 {
                 let mut cf = -1
@@ -978,20 +995,20 @@ func unit(b []u8, secs map[string]section, infoOff i64, start i64, abbrOff i64, 
 }
 
 // rangeList reads a .debug_ranges list (DWARF 4).
-func rangeList(b []u8, secs map[string]section, off i64, base u64, spans mut []span) {
+func rangeList(b []u8, secs map[string]section, addrSize i64, off i64, base u64, spans mut []span) {
     if !secs.has(".debug_ranges") {
         return
     }
     let sec, _ = secs.get(".debug_ranges")
     let mut c = cur{ at: sec.off + off, end: sec.off + sec.size }
     let mut bs = base
-    for c.at + 16 <= c.end {
-        let lo = fixed(b, mut c, 8)
-        let hi = fixed(b, mut c, 8)
+    for c.at + 2 * addrSize <= c.end {
+        let lo = fixed(b, mut c, addrSize)
+        let hi = fixed(b, mut c, addrSize)
         if lo == 0 && hi == 0 {
             return
         }
-        if lo == 0xffffffffffffffff {
+        if lo == 0xffffffffffffffff || addrSize == 4 && lo == 0xffffffff {
             bs = hi
             continue
         }
