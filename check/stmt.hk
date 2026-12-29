@@ -1193,7 +1193,7 @@ func numbered(r string, prefix string, lo i64, hi i64, suffix string) bool {
 // on the target.
 func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
     if !c.trusted[c.mod] {
-        c.errorf(s.Pos, fmt.Sprintf("asm is only allowed in trusted modules: add %v to the trusted file at the project root", c.trustName(c.mod)))
+        c.errorf(s.Pos, "asm is only allowed in trusted modules: " + c.trustHint(c.mod))
     }
     // the registers holding a slice, array, struct or string's address: whether
     // the text may write through them (mut operands)
@@ -1249,7 +1249,12 @@ func (c Checker) asmMemType(t i64) bool {
     return !c.ffiScalar(t) && c.ffiPlain(t)
 }
 
-// trustName is how module m is written in the trusted file.
+// trustHint says how module m becomes trusted (lsp.hk finds the line in it).
+func (c Checker) trustHint(m i64) string {
+    return fmt.Sprintf("add the line `trusted %v` to honk.mod", c.trustName(m))
+}
+
+// trustName is how module m is written in honk.mod's trusted lines.
 func (c Checker) trustName(m i64) string {
     if c.modPaths[m] != "" {
         return c.modPaths[m]

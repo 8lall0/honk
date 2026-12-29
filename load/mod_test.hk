@@ -1,0 +1,38 @@
+module load
+
+import "os"
+import "path"
+import "testing"
+
+func TestAddTrusted(t mut testing.T) {
+    let dir = t.TempDir()
+    let file = path.Join(dir, "honk.mod")
+    let _ = os.WriteFile(file, []u8("module p\n\nlink m\n"))
+    for name in []string{"cpu", ".", "cpu", "example.com/x/y"} {
+        if AddTrusted(dir, name) != error.No {
+            t.Errorf("AddTrusted %v failed", name)
+        }
+    }
+    if AddTrusted(dir, "../out") == error.No {
+        t.Errorf("a path out of the project was taken")
+    }
+    if AddTrusted(dir, "a\nlink evil") == error.No {
+        t.Errorf("a name of two lines was taken")
+    }
+    let b, _ = os.ReadFile(file)
+    let s, _ = string(b)
+    if s != "module p\ntrusted cpu\ntrusted .\ntrusted example.com/x/y\n\nlink m\n" {
+        t.Errorf("honk.mod is %q", s)
+    }
+    let m, line, _ = ParseMod(s)
+    if line != 0 {
+        t.Errorf("line %v does not parse", line)
+    }
+    if len(m.Trusted) != 3 {
+        t.Errorf("trusted: %v", m.Trusted)
+    }
+    // honk get and honk mod keep the lines
+    if FormatMod(m, m.Requires) != s {
+        t.Errorf("FormatMod: %q", FormatMod(m, m.Requires))
+    }
+}

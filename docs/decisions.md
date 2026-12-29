@@ -3033,7 +3033,7 @@ selection. mod.hk (main): `honk get path[@version|@latest]` (git clone
 --depth 1 --branch over $HONK_GITBASE, default https://; minimal
 version selection over the graph; rewrites honk.mod, direct first,
 then // indirect), `honk mod download|verify|vendor`. Trust: a module
-from elsewhere only via the trusted file; only the root's link lines.
+from elsewhere only via the root's trusted lines; only the root's link lines.
 `os.RemoveAll` added. examples/deps (vendored), scripts/deps-test.sh
 (local git repos: selection, @latest, vendor, verify, moved tags...;
 nightly).
@@ -3162,7 +3162,12 @@ mut base; arm64 allows plain ldr*/ldur*/ldp/ld1-4 and stores, no
 writeback, no literal loads, lists without ranges. Bounds are the
 text's business. Named labels get `${:uid}` (asmText in gen.hk:
 inlining copies blocks; Intel syntax reads `1b` as binary). Trusted modules are listed in a
-`trusted` file at the root (root-relative paths, `.` for the root dir).
+`trusted` file at the root (root-relative paths, `.` for the root dir);
+since 2026-12-29 (user's call) in `trusted <module>` lines of honk.mod,
+the file still counting. Not a `//trusted` comment in the code: a module
+from elsewhere would trust itself; only the root's honk.mod is read for
+it. `honk lsp` asks once for each module that uses asm untrusted, and has
+a quick fix (`honk.trust`, load.AddTrusted writes honk.mod on disk).
 `_amd64.hk` / `_arm64.hk` files are loaded only for that target
 (`-arch`, default host). No pluggable allocators (decided).
 

@@ -144,7 +144,7 @@ myapp/
 ```
 
 - `name_amd64.hk` and `name_arm64.hk` are built only for that target.
-- Modules listed in a `trusted` file may use `asm`, whose text is checked
+- Modules named in a `trusted` line of `honk.mod` may use `asm`, whose text is checked
   against the registers and memory it declares.
 - A trusted module may also declare bodyless functions, which are C
   functions. `link` lines in `honk.mod` add libraries.

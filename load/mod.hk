@@ -12,6 +12,7 @@ import "encoding/hex"
 import "fmt"
 import "os"
 import "path"
+import "slices"
 import "sort"
 import "strconv"
 import "strings"
@@ -40,6 +41,7 @@ struct ModFile {
     Requires []Require
     Replaces []Replace
     Links    []string
+    Trusted  []string // modules that may use asm and C functions; only the root's count
     Lines    []string // the text, for rewriting it
 }
 
@@ -59,7 +61,7 @@ func ReplaceDir(m ModFile, root string, modPath string) (string, bool) {
 
 // ParseMod reads honk.mod's text: 'module <name>' first, then 'require
 // <path> <version>' (optionally '// indirect'), 'replace <path> => <dir>',
-// 'link <library>', blank lines and // comments. An error comes with its
+// 'link <library>', 'trusted <directory or module>', blank lines and // comments. An error comes with its
 // line (0: none).
 func ParseMod(src string) (ModFile, i64, string) {
     let mut m ModFile
@@ -129,6 +131,15 @@ func ParseMod(src string) (ModFile, i64, string) {
                 }
                 append(mut m.Links, fields[1])
             }
+            "trusted" {
+                if len(fields) != 2 {
+                    return m, i + 1, "expected 'trusted <directory or module>'"
+                }
+                if !validTrust(fields[1]) {
+                    return m, i + 1, fmt.Sprintf("invalid module path %v: relative to honk.mod, like cpu or util/text (. is honk.mod's own directory)", strconv.Quote(fields[1]))
+                }
+                append(mut m.Trusted, strings.TrimSuffix(fields[1], "/"))
+            }
             "platform" {
                 // platform <dir> [arch]: a freestanding program's board module
                 if len(fields) != 2 && len(fields) != 3 {
@@ -136,7 +147,7 @@ func ParseMod(src string) (ModFile, i64, string) {
                 }
             }
             else {
-                return m, i + 1, fmt.Sprintf("unknown directive %v (module, require, replace, link, platform)", strconv.Quote(fields[0]))
+                return m, i + 1, fmt.Sprintf("unknown directive %v (module, require, replace, link, trusted, platform)", strconv.Quote(fields[0]))
             }
         }
     }
@@ -144,6 +155,42 @@ func ParseMod(src string) (ModFile, i64, string) {
         return m, 1, "honk.mod must contain 'module <name>'"
     }
     return m, 0, ""
+}
+
+// validTrust reports whether name can be a trusted module's: a path
+// relative to the root, or a required module's.
+func validTrust(name string) bool {
+    return name != "" && !strings.ContainsAny(name, " \t\r\n\\") && !strings.HasPrefix(name, "/") && !strings.Contains(name, "..")
+}
+
+// AddTrusted writes the line `trusted name` into the honk.mod of root (for
+// the editors), after the trusted lines there, else after the module line.
+func AddTrusted(root string, name string) error {
+    let file = path.Join(root, "honk.mod")
+    let data, ?err = os.ReadFile(file)
+    let src, ?serr = string(data)
+    let m, line, msg = ParseMod(src)
+    if line != 0 {
+        return error(fmt.Sprintf("honk.mod:%v: %v", line, msg))
+    }
+    if !validTrust(name) {
+        return error(fmt.Sprintf("invalid module path %v", strconv.Quote(name)))
+    }
+    if slices.Contains(m.Trusted, name) {
+        return error.No
+    }
+    let mut out []string
+    let mut at = 0
+    for i, l in m.Lines {
+        let f = strings.Fields(l)
+        if len(f) > 0 && (f[0] == "module" || f[0] == "trusted") {
+            at = i + 1
+        }
+    }
+    append(mut out, m.Lines[:at]...)
+    append(mut out, "trusted " + name)
+    append(mut out, m.Lines[at:]...)
+    return os.WriteFile(file, []u8(strings.Join(out, "\n")))
 }
 
 // FormatMod is m's text with requires set to reqs: the lines that are not

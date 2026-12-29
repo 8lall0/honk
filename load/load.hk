@@ -21,7 +21,7 @@ struct Module {
     Path    string // import path relative to the root ("" for the main module)
     Dir     string
     Files   []syntax.File
-    Trusted bool // may use asm: listed in the root's trusted file, or std
+    Trusted bool // may use asm: named by the root's honk.mod (or its trusted file), or std
 }
 
 // Program is a loaded set of modules, dependencies first.
@@ -518,9 +518,9 @@ func (l mut loader) findRoot(dir string) (string, string, bool) {
     }
 }
 
-// readTrusted reads the root's trusted file: one module path per line,
+// readTrusted reads the root's trusted file, which came before honk.mod's
+// trusted lines (readMod) and still counts: one module path per line,
 // relative to the root ("." for a module in the root directory itself).
-// A missing file trusts nothing.
 func (l mut loader) readTrusted() bool {
     let data, err = os.ReadFile(path.Join(l.root, "trusted"))
     if err != error.No {
@@ -567,6 +567,9 @@ func (l mut loader) readMod() bool {
         return false
     }
     l.mod = m
+    for t in l.mod.Trusted {
+        l.trusted.set(t, true)
+    }
     if len(l.mod.Requires) == 0 {
         return true
     }
@@ -704,7 +707,7 @@ func (l mut loader) checkLinks() bool {
         if len(fields) == 2 && fields[0] == "link" {
             let f = l.fileIndex("honk.mod")
             l.errorf(syntax.Pos{ File: f, Line: i + 1, Col: 1 },
-                fmt.Sprintf("link %v: linking a C library needs a trusted module in the program (list the module that declares its C functions in the trusted file at the project root)", fields[1]))
+                fmt.Sprintf("link %v: linking a C library needs a trusted module in the program (name the module that declares its C functions in a line `trusted <directory>` of honk.mod)", fields[1]))
             return false
         }
     }
@@ -869,7 +872,7 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) i64 {
     let listed, _ = l.trusted.get(trustPath)
     // std (imported as std/x) is trusted; a main module never counts as
     // std, though its directory be named std/x (it got asm and C
-    // functions without a trusted file)
+    // functions without being trusted)
     let isStd = importPath != "" && strings.HasPrefix(trustPath, "std/")
     if strings.HasPrefix(importPath, "std/board/") && !l.trusted.has(importPath) {
         let name = importPath[len("std/board/"):]
@@ -1122,7 +1125,8 @@ struct parsed {
 // files finish in. nextId moves past them all.
 func parseAll(jobs own []parseJob, nextId mut i64) []parsed {
     let mut out []parsed
-    if len(jobs) < 4 {
+    // (with one processor too: main's stack is the larger one on WebAssembly)
+    if len(jobs) < 4 || routine.NumCPU() == 1 {
         for j in jobs {
             let f, next, diag, ok = syntax.Parse(j.file, j.path, j.src, nextId)
             nextId = next

@@ -45,7 +45,7 @@ def link(href, up="", folder="docs"):
         return href
     path, _, part = href.partition("#")
     name = os.path.normpath(os.path.join(folder, path.replace("%20", " ")))
-    pages = {"docs/" + SPEC: "spec.html", "docs/card.md": "card.html"} | {"docs/boards/" + f: "boards/" + p for f, p, _ in BOARDS}
+    pages = {"docs/" + SPEC: "spec.html", "docs/card.md": "card.html", "docs/asm.md": "asm.html"} | {"docs/boards/" + f: "boards/" + p for f, p, _ in BOARDS}
     if name in pages:
         return up + pages[name] + ("#" + part if part else "")
     return f"{GITHUB}/blob/main/{name.replace(' ', '%20')}"
@@ -81,7 +81,7 @@ def top(up, now):
 
 FOOT = f'<footer class="foot"><p>Honk {re.search(r"[0-9.]+", honk("version"))[0]}, MIT license. <a href="{GITHUB}">Source on GitHub</a></p></footer>'
 
-PAGES = [("", "Getting started"), ("card.html", "Honk on one page"), ("spec.html", "The language"), ("std/", "Standard library"), ("commands.html", "Commands"), ("boards/", "Boards")]
+PAGES = [("", "Getting started"), ("card.html", "Honk on one page"), ("spec.html", "The language"), ("asm.html", "Assembly and C"), ("std/", "Standard library"), ("commands.html", "Commands"), ("boards/", "Boards")]
 MORE = [("docs/decisions.md", "Design decisions"), ("docs/implementation.md", "How it works inside"), ("docs/limits.md", "Known limits"), ("proof/README.md", "The proof")]
 
 def page(name, title, body, sections=(), extra="", now=None):
@@ -176,7 +176,7 @@ write(".nojekyll", "")
 home = read(here, "index.html").replace("<!--top-->", top("", "")).replace("<!--foot-->", FOOT)
 write("index.html", re.sub(r"<!--code\n(.*?)\n-->", lambda m: f"<pre><code>{color(m[1])}</code></pre>", home, flags=re.S))
 
-for src, name, where in [(read(here, "start.md"), "index.html", "Getting started"), (read(root, "docs/card.md"), "card.html", "One page"), (re.sub(r"\n[^\n]* · @\w+\n", "\n", read(root, "docs", SPEC), count=1), "spec.html", "Language")]:
+for src, name, where in [(read(here, "start.md"), "index.html", "Getting started"), (read(root, "docs/card.md"), "card.html", "One page"), (read(root, "docs/asm.md"), "asm.html", "Assembly and C"), (re.sub(r"\n[^\n]* · @\w+\n", "\n", read(root, "docs", SPEC), count=1), "spec.html", "Language")]:
     h, title, sections = markdown(src, "docs/" + name, where)
     page(name, title, h, sections)
 

@@ -18,7 +18,7 @@ let vectorKinds = [4]string{"sync", "irq", "fiq", "serror"}
 func (c mut Checker) exportDecl(fd syntax.FuncDecl, m i64, sig i64) {
     let name = exportSymbol(fd)
     if !c.trusted[m] {
-        c.errorf(fd.ExportPos, fmt.Sprintf("export func %v: only trusted modules can export functions", fd.Name))
+        c.errorf(fd.ExportPos, fmt.Sprintf("export func %v: only trusted modules can export functions: %v", fd.Name, c.trustHint(m)))
         return
     }
     if fd.HasRecv || len(fd.TypeParams) > 0 || !fd.HasBody {
