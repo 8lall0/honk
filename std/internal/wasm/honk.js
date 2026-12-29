@@ -376,6 +376,12 @@ function memoryFiles(files) {
     }
 }
 
+// place is the address p: a BigInt, or with 32-bit memory a number, which is
+// negative above 2 GB.
+function place(p) {
+    return typeof p === "number" ? p >>> 0 : Number(p)
+}
+
 // cString is the C string at p.
 function cString(bytes, p) {
     const rest = bytes(p, 0)
@@ -539,7 +545,7 @@ function fileCalls(fs, options, bytes) {
             return lastDir
         }),
         js_readdir(d, p, n) {
-            const name = p === 0n ? undefined : dirs.get(Number(d))?.shift()
+            const name = !p ? undefined : dirs.get(Number(d))?.shift()
             if (name === undefined) {
                 dirs.delete(Number(d))
                 return -1n
@@ -690,7 +696,7 @@ function socketCalls(fs, bytes, sleep, node, env) {
         }
         old && process.off(name, old)
     }
-    const bigs = p => new BigInt64Array(bytes(p, 520).buffer, Number(p), 65)
+    const bigs = p => new BigInt64Array(bytes(p, 520).buffer, place(p), 65)
     const done = g => {
         const m = marks.get(g)
         m?.s.marked.delete(g)
@@ -1268,7 +1274,7 @@ function socketCalls(fs, bytes, sleep, node, env) {
                 marks.get(g).fired = true
                 return g
             }
-            return 0n
+            return false // 0, as a BigInt or as a number
         },
         // js_sock_idle waits until a socket is ready or, not below 0, for ms:
         // 0 when none can be, as nobody else is on the network in memory and no
@@ -1319,21 +1325,24 @@ function socketCalls(fs, bytes, sleep, node, env) {
             }
             const list = p => {
                 const all = []
-                for (let at = new DataView(bytes(p, 8).buffer), i = Number(p); at.getBigUint64(i, true) !== 0n; i += 8) {
-                    all.push(cString(bytes, at.getBigUint64(i, true)))
+                const wide = typeof p === "bigint"
+                const view = new DataView(bytes(p, 0).buffer)
+                const at = i => wide ? view.getBigUint64(i, true) : view.getUint32(i, true)
+                for (let i = place(p); at(i); i += wide ? 8 : 4) {
+                    all.push(cString(bytes, at(i)))
                 }
                 return all
             }
             let file = cString(bytes, path)
             let [argv0, ...rest] = list(args)
-            const from = vars === 0n ? { ...env } : Object.fromEntries(list(vars).map(v => [v.slice(0, v.indexOf("=")), v.slice(v.indexOf("=") + 1)]))
+            const from = !vars ? { ...env } : Object.fromEntries(list(vars).map(v => [v.slice(0, v.indexOf("=")), v.slice(v.indexOf("=") + 1)]))
             if (isProgram(file)) { // like this one
                 rest = [node.url.fileURLToPath(import.meta.url), file, ...rest]
                 from.HONK_ARGV0 = argv0
                 file = argv0 = process.execPath
             }
             const s = { event: true, out: [null, [], []], marked: new Set() }
-            const want = [0, 8, 16].map(i => Number(new DataView(bytes(fds + BigInt(i), 8).buffer).getBigInt64(Number(fds) + i, true)))
+            const want = [0, 8, 16].map(i => Number(new DataView(bytes(fds, 24).buffer).getBigInt64(place(fds) + i, true)))
             if (want[2] === -3) { // both to one file: the order they came in
                 const temp = `${node.os.tmpdir()}/honk-output-${process.pid}-${last}`
                 s.file = fs.openSync(temp, "ax+", 0o600)
@@ -1372,7 +1381,7 @@ function socketCalls(fs, bytes, sleep, node, env) {
         js_proc_output(h, i, p) {
             const out = sockets.get(Number(h)).out
             const size = out[i].reduce((n, d) => n + d.length, 0)
-            if (p !== 0n) {
+            if (p) {
                 let at = 0
                 const to = bytes(p, size)
                 for (const d of out[i].splice(0)) {
@@ -1462,7 +1471,7 @@ export async function run(program, options = {}) {
     let turn = performance.now() // since when the page's own work waits
     const suspended = new Map() // the goroutines waiting: their stack → how to resume it
     const gone = new Error("the goroutine ended")
-    const bytes = (p, n) => new Uint8Array(memory.buffer, Number(p), Number(n))
+    const bytes = (p, n) => new Uint8Array(memory.buffer, place(p), Number(n))
     const env = {
         js_write(fd, p, n) {
             const to = Number(fd) === 2 ? 2 : 1
@@ -1538,7 +1547,7 @@ export async function run(program, options = {}) {
         js_grow(pages) {
             try {
                 if (pages > 0n) {
-                    memory.grow(pages)
+                    memory.grow(typeof stackPointer.value === "number" ? Number(pages) : pages)
                 }
             } catch {
                 return -1n

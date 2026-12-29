@@ -268,7 +268,7 @@ func programCommand(exe string, args []string, argv0 string) exec.Cmd {
 // checkCmd is honk check: errors on stderr, exit 1 if there are any.
 func checkCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("check")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64 or wasm64")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, or wasm32 with -os wasm")
     fs.Bool("verify", false, "judge each function's ownership again with the checker written in Lean (honkverify)")
     fs.String("verify-ir", "", "write the ownership IR -verify judges to this file")
     fs.String("func", "", "print the ownership IR of the functions of this name (Name, Type.Name or a suffix after a dot)")
@@ -417,7 +417,7 @@ func printFuncs(text string, name string, ll bool) i64 {
 // with clang and returns the exit code.
 func build(args []string) i64 {
     let mut fs = flag.NewFlagSet("build")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64 or wasm64")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, or wasm32 with -os wasm")
     fs.String("o", "", "the executable to write (default: the directory's name)")
     fs.String("os", targetOS(), "target operating system: windows, linux, darwin or wasm (a page or Node)")
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
@@ -450,9 +450,13 @@ func build(args []string) i64 {
         goos = "none"
         arch = platArch
     }
+    let narrow = arch == "wasm32"
     if goos == "wasm" { // no operating system: std/internal/wasm is its platform
         goos = "none"
         arch = "wasm64"
+    } else if narrow {
+        eprintln("honk build: -arch wasm32 goes with -os wasm")
+        return usageError("build")
     }
     if goos != "windows" && goos != "linux" && goos != "darwin" && goos != "none" {
         eprintln(fmt.Sprintf("honk build: unsupported -os %v (windows, linux, darwin, wasm, or none with a platform line in honk.mod)", goos))
@@ -504,7 +508,7 @@ func build(args []string) i64 {
     }
     let mut code = 0
     if goos == "none" {
-        code = clangFreestanding(ir, out, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+        code = clangFreestanding(ir, out, wasmArch(arch, narrow), fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
             short)
     } else {
         code = clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
@@ -532,8 +536,8 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if validating() && !validated(ir) {
         return 1
     }
-    if arch == "wasm64" {
-        return clangWasm(ir, out, cc, opt)
+    if arch == "wasm64" || arch == "wasm32" {
+        return clangWasm(ir, out, arch, cc, opt)
     }
     if arch != "arm64" && arch != "armv6m" {
         eprintln("honk build: -os none supports arm64 and armv6m for now")
@@ -645,10 +649,20 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     return 0
 }
 
-// clangWasm compiles ir to the WebAssembly module out (64-bit) and writes
-// honk.js, which runs it in a page or Node, beside it. The stack is at the
-// bottom of the memory: an overflow goes below address 0, which traps.
-func clangWasm(ir string, out string, cc string, opt string) i64 {
+// wasmArch is arch, or wasm32 for a program of -arch wasm32: up to clang it
+// is wasm64's (the IR names no size of a pointer).
+func wasmArch(arch string, narrow bool) string {
+    if narrow && arch == "wasm64" {
+        return "wasm32"
+    }
+    return arch
+}
+
+// clangWasm compiles ir to the WebAssembly module out and writes honk.js,
+// which runs it in a page or Node, beside it. The stack is at the bottom of
+// the memory: an overflow goes below address 0, which traps (with 32-bit
+// addresses it wraps around, to the last 8 MB, which the memory never has).
+func clangWasm(ir string, out string, arch string, cc string, opt string) i64 {
     let llPath = out + ".honk.ll"
     let mut werr = os.WriteFile(llPath, []u8(ir))
     if werr == error.No {
@@ -668,8 +682,12 @@ func clangWasm(ir string, out string, cc string, opt string) i64 {
         eprintErr(werr)
         return 1
     }
-    let mut args = []string{"--target=wasm64-unknown-unknown", "-ffreestanding", "-nostdlib", "-fuse-ld=lld", opt, "-Wno-override-module", "-mbulk-memory",
-        "-msimd128", llPath, wide, "-o", out, "-Wl,--no-entry", "-Wl,--export=honk_start", "-Wl,--export-if-defined=honk_g_enter", "-Wl,--export=__stack_pointer", "-Wl,--allow-undefined", "-Wl,--stack-first", "-Wl,--max-memory=17179869184",
+    let mut most = "17179869184"
+    if arch == "wasm32" {
+        most = "4286578688"
+    }
+    let mut args = []string{"--target=" + arch + "-unknown-unknown", "-ffreestanding", "-nostdlib", "-fuse-ld=lld", opt, "-Wno-override-module", "-mbulk-memory",
+        "-msimd128", llPath, wide, "-o", out, "-Wl,--no-entry", "-Wl,--export=honk_start", "-Wl,--export-if-defined=honk_g_enter", "-Wl,--export=__stack_pointer", "-Wl,--allow-undefined", "-Wl,--stack-first", "-Wl,--max-memory=" + most,
         "-Wl,-z,stack-size=8388608", "-Wl,--gc-sections", "-Wl,--strip-debug"}
     if opt == "-O2" {
         append(mut args, "-mllvm")
@@ -1167,7 +1185,7 @@ func keepUnit(obj string, dst string, out string) {
 // returns the program's exit code.
 func run(args []string) i64 {
     let mut fs = flag.NewFlagSet("run")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64 or wasm64")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, or wasm32 with -os wasm")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (no line tables: a smaller executable, a faster build)")
     fs.Int("units", 0, "1: compile one module (no parallel units: slower to build, sometimes faster to run)")
@@ -1195,6 +1213,7 @@ func run(args []string) i64 {
         goos = "none"
         arch = platArch
     }
+    let narrow = arch == "wasm32"
     if goos == "wasm" {
         goos = "none"
         arch = "wasm64"
@@ -1225,7 +1244,7 @@ func run(args []string) i64 {
         exe = buildExe(stamp, fmt.Sprintf("honk-run-%v-%v", dirName(dir), time.Now().UnixNano()), goos)
         let mut code = 0
         if goos == "none" {
-            code = clangFreestanding(ir, exe, arch, fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"), false)
+            code = clangFreestanding(ir, exe, wasmArch(arch, narrow), fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"), false)
         } else {
             code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
                 fs.GetInt("units"), fs.GetString("sanitize"))
@@ -1431,7 +1450,7 @@ func initCmd(args []string) i64 {
 // editors (see check/symbols.hk); type errors do not stop it.
 func symbolsCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("symbols")
-    fs.String("arch", hostArch(), "target architecture: amd64, arm64 or wasm64")
+    fs.String("arch", hostArch(), "target architecture: amd64, arm64, or wasm32 with -os wasm")
     let pe = parseFlags("symbols", mut fs, args)
     if pe >= 0 {
         return pe

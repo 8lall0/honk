@@ -2,7 +2,7 @@
 // calls (check/irtext.hk "os", as on Linux: the same layouts and numbers),
 // over honk.js: real files in Node, files in memory in a page. Built into
 // every -os wasm program; the linker drops the unused ones.
-typedef unsigned long size; typedef long i64;
+typedef unsigned long long size; typedef long long i64;
 
 i64 js_open(const char *name, int flags, int mode);
 i64 js_fread(int fd, void *p, size n);
@@ -288,7 +288,7 @@ i64 sendto(int fd, const void *p, size n, int flags, const void *sa, int len) { 
 int dup(int fd) { return (int)check(js_sock_dup(fd)); }
 int shutdown(int fd, int how) { return (int)check(js_sock_shutdown(fd, how)); }
 
-struct addrinfo { int flags, family, type, protocol; unsigned len; void *addr; char *name; struct addrinfo *next; };
+struct addrinfo { int flags, family, type, protocol; unsigned len; _Alignas(8) void *addr; _Alignas(8) char *name; _Alignas(8) struct addrinfo *next; }; // (the runtime reads them at 24, 32 and 40)
 int getaddrinfo(const char *host, const char *service, const struct addrinfo *hints, struct addrinfo **out) {
   static struct addrinfo all[16];
   static unsigned char sa[16][28], records[16 * 17];

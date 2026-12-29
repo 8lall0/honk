@@ -7,7 +7,8 @@ Exit status 1 when a program that builds gives a different result, or (a
 run without a filter) when a program of scripts/bare-ok.txt does not run
 identically any more; programs that newly do are listed, to add there.
 
-HONK_OS=wasm bare.py ...: the same in Node, with -os wasm (scripts/wasm-ok.txt)."""
+HONK_OS=wasm bare.py ...: the same in Node, with -os wasm (scripts/wasm-ok.txt);
+HONK_ARCH=wasm32 too: with 32-bit memory. scripts/browsers.mjs takes it as well."""
 import os, subprocess, sys, concurrent.futures as cf
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

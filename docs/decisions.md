@@ -2997,6 +2997,17 @@ integers, runes and strings (no floats: NaN breaks sort's order; no
 bools), field by field, enums by variant index then payload
 (`ts.unordered`, `cmpFn` in gtypes.hk: -1/0/1); they satisfy `ordered`.
 
+## WebAssembly with 32-bit memory
+
+2026-12-29 (user asked): `-os wasm -arch wasm32`, 4 GB at most. The browser
+then guards the memory with unmapped pages in place of a comparison at each
+access: sort 7%, map 11%, text 6%, trees 10%, matmul 19% less time than
+wasm64 in Node, calls and plain arithmetic the same. The IR is wasm64's (it
+names no size of a pointer, and lengths stay i64); only clang's target
+differs, so modules still see the architecture wasm64. The memory never has
+its last 8 MB: main's stack is at the bottom, and an overflow wraps around to
+there and traps. honk.js serves both: an address is a BigInt or a number.
+
 ## A test's clock and smaller failing inputs
 
 2026-12-29 (user approved, after Blood's): `t.FakeTime()` gives the rest of a

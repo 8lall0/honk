@@ -82,7 +82,7 @@ main.hk:37:33: l borrows inv, which was changed at 35:5 (the change may have dro
   `-os none` builds freestanding programs: for a Raspberry Pi Pico
   (docs/boards/pico.md) and for arm64 (tested on QEMU).
 - **WebAssembly.** `honk build -os wasm` makes a program for a web page or
-  Node (64-bit: Chrome and Firefox, not Safari yet), goroutines included, on
+  Node (Chrome and Firefox; 64-bit memory, or 32-bit with `-arch wasm32`), goroutines included, on
   one thread. In Node they use the real files, network and processes; in
   a page the files are in memory, and the network is the program's own
   servers and HTTP requests by the browser.
