@@ -1792,7 +1792,7 @@ func (g mut Gen) checkPanic(label string, a string, b string, op string, kind st
         d, str(len(text)), str(flags), str(len(op)), str(len(kind)), str(len(at)), str(len(text)), llEscape(text)))
     if !g.usesGo || len(g.temps) == 0 {
         append(mut g.chkSites, panicSite{ label: label, a: a, b: b, desc: d })
-        g.terminate("br label %chk.panic")
+        g.terminate("br label %" + g.checksBlock(len(g.outs) - 1))
     } else {
         g.panicAt(a, b, d)
     }
@@ -1800,7 +1800,7 @@ func (g mut Gen) checkPanic(label string, a string, b string, op string, kind st
 
 // panicAt calls honk_panic_at (a check's panic, by its descriptor); in a
 // goroutine program its _g form returns with the unwinding counted, and
-// the temporaries are dropped on the way to stop.exit. nomerge: the same
+// the temporaries are dropped on the way out. nomerge: the same
 // check inlined twice in a function stays two calls, or the stack trace
 // could not say which it was, and left the inlined function out.
 func (g mut Gen) panicAt(a string, b string, d string) {
@@ -1810,8 +1810,7 @@ func (g mut Gen) panicAt(a string, b string, d string) {
     }
     g.emit(sp("call void @honk_panic_at_g(i64 %s, i64 %s, ptr %s) nomerge", a, b, d))
     g.dropTemps(0)
-    g.stopExit = true
-    g.terminate("br label %stop.exit")
+    g.leaveStopped()
 }
 
 // to64 extends the integer v of LLVM type lt to i64.
@@ -1890,8 +1889,7 @@ func (g mut Gen) panicCall(call string) {
     g.emit(call + " nomerge")
     g.emit("call void @honk_unwind(i64 1)")
     g.dropTemps(0)
-    g.stopExit = true
-    g.terminate("br label %stop.exit")
+    g.leaveStopped()
 }
 
 // ---------- calls ----------

@@ -1,0 +1,208 @@
+// The buses.
+module weact_h743
+
+import "internal/i2c"
+import "volatile"
+
+// SPIConfig is how SPI.Configure sets a bus up.
+struct SPIConfig {
+    Frequency u32 // bits a second, at most; 0: 4000000
+    SCK       Pin // the pins: left out, the bus has no others
+    SDO       Pin
+    SDI       Pin
+    Mode      u8 // 0 to 3: when the bits change
+}
+
+// SPI is a fast bus of parts (displays, memory cards) on three pins; each
+// part has one more, which the program holds low while it talks to it.
+struct SPI {
+    bus u8
+}
+
+let SPI1 = SPI{ bus: 0 } // PA5 (SCK), PA7 (SDO), PA6 (SDI)
+let SPI2 = SPI{ bus: 1 } // PB13, PB15, PB14
+
+func (s SPI) regs() u64 {
+    if s.bus == 0 {
+        return 0x40013000
+    }
+    return 0x40003800
+}
+
+// Configure sets the bus up; at most 32000000 bits a second.
+func (s SPI) Configure(config SPIConfig) error {
+    let mut all = []Pin{PA5, PA7, PA6}
+    if s.bus == 1 {
+        all = []Pin{PB13, PB15, PB14}
+    }
+    if config.SCK != config.SDO && (config.SCK != all[0] || config.SDO != all[1] || config.SDI != all[2]) {
+        return error("machine: this SPI bus has other pins")
+    }
+    let mut hz = config.Frequency
+    if hz == 0 {
+        hz = 4000000
+    }
+    let mut half u32 = 0 // 64 MHz / 2, / 4, ... / 256
+    for 32000000 >> half > hz {
+        half++
+    }
+    if half > 7 {
+        return error("machine: too slow for SPI")
+    }
+    volatile.Store32(rcc + 0x50, volatile.Load32(rcc + 0x50) & ^u32(7 << 12) | 4 << 12) // D2CCIP1R: from the 64 MHz oscillator
+    if s.bus == 0 {
+        set32(rcc + 0xF0, 1 << 12) // APB2ENR
+        let _ = volatile.Load32(rcc + 0xF0)
+    } else {
+        set32(rcc + 0xE8, 1 << 14) // APB1LENR
+        let _ = volatile.Load32(rcc + 0xE8)
+    }
+    let regs = s.regs()
+    volatile.Store32(regs, 0x1000)                // CR1: off, not a listener
+    volatile.Store32(regs + 0x08, half << 28 | 7) // CFG1: 8 bits
+    volatile.Store32(regs + 0x0C, 1 << 31 | 1 << 26 | u32(config.Mode >> 1 & 1) << 25 | u32(config.Mode & 1) << 24 | 1 << 22)
+    volatile.Store32(regs + 0x04, 0)
+    for p in all {
+        p.function(5)
+    }
+    volatile.Store32(regs, 0x1001) // on
+    volatile.Store32(regs, 0x1201) // and going
+    return error.No
+}
+
+// Tx sends w and puts what comes back in r, as long as w or empty.
+func (s SPI) Tx(w []u8, r mut []u8) error {
+    if len(r) != 0 && len(r) != len(w) {
+        return error("machine: SPI.Tx needs as much room as it sends, or none")
+    }
+    // up to 4 bytes on their way
+    let regs = s.regs()
+    let mut back = 0
+    let mut sent = 0
+    for back < len(w) {
+        if sent < len(w) && sent - back < 4 && volatile.Load32(regs + 0x14) & 2 != 0 {
+            volatile.Store8(regs + 0x20, w[sent])
+            sent++
+        }
+        if volatile.Load32(regs + 0x14) & 1 != 0 {
+            let b = u8(volatile.Load32(regs + 0x30) & 0xFF)
+            if len(r) > 0 {
+                r[back] = b
+            }
+            back++
+        }
+    }
+    return error.No
+}
+
+// Write sends w.
+func (s SPI) Write(w []u8) error {
+    let mut none []u8
+    return s.Tx(w, mut none)
+}
+
+// Transfer sends b and gives the byte that comes back.
+func (s SPI) Transfer(b u8) (u8, error) {
+    let mut r = []u8{0}
+    let ?err = s.Tx([]u8{b}, mut r)
+    return r[0], error.No
+}
+
+// I2CConfig is how I2C.Configure sets a bus up; what is left out stays as it
+// is: at most 100000 bits a second.
+struct I2CConfig {
+    Frequency u32 // bits a second, at most
+    SCL       Pin // with SDA, any two pins
+    SDA       Pin
+}
+
+// I2C is a bus of parts (sensors, clocks, small displays), each with an
+// address, on two pins. Most parts' boards have the resistors that pull the
+// lines up; the chip's own are weak.
+struct I2C {
+    scl  Pin
+    sda  Pin
+    half u32 // of a bit, in microseconds
+}
+
+let I2C1 = I2C{ scl: PB8, sda: PB9, half: 5 }
+let I2C2 = I2C{ scl: PB10, sda: PB11, half: 5 }
+
+// Configure sets the bus up, before anything else.
+func (b mut I2C) Configure(config I2CConfig) {
+    if config.SCL != config.SDA {
+        b.scl = config.SCL
+        b.sda = config.SDA
+    }
+    if config.Frequency > 0 {
+        b.half = max((500000 + config.Frequency - 1) / config.Frequency, 1)
+    }
+    b.scl.lowOnly()
+    b.sda.lowOnly()
+}
+
+// SCL lets the clock's line go up, or holds it low.
+func (b I2C) SCL(high bool) {
+    b.scl.open(high)
+}
+
+// SDA lets the data's line go up, or holds it low.
+func (b I2C) SDA(high bool) {
+    b.sda.open(high)
+}
+
+// Clock reports whether the clock's line is high.
+func (b I2C) Clock() bool {
+    return b.scl.Get()
+}
+
+// Data reports whether the data's line is high.
+func (b I2C) Data() bool {
+    return b.sda.Get()
+}
+
+// Wait waits half of a bit.
+func (b I2C) Wait() {
+    let from = volatile.Load32(tim2 + 0x24)
+    for wrapSub(volatile.Load32(tim2 + 0x24), from) < b.half {
+    }
+}
+
+// lowOnly sets p up for open: an input, whose output, when it is one, is low.
+func (p Pin) lowOnly() {
+    p.Set(false)
+    p.Configure(PinConfig{ Mode: PinInputPullup })
+}
+
+// open lets p's line go up, or holds it low: it never drives it high.
+func (p Pin) open(high bool) {
+    if high {
+        p.mode(0)
+    } else {
+        p.mode(1)
+    }
+}
+
+// Tx writes w to the part at addr, then reads r from it; either may be empty.
+// The part not being there, or a line that stays low, is an error.
+func (b mut I2C) Tx(addr u16, w []u8, r mut []u8) error {
+    return i2c.Tx(mut b, addr, w, mut r)
+}
+
+// Write writes w to the part at addr.
+func (b mut I2C) Write(addr u16, w []u8) error {
+    let mut none []u8
+    return i2c.Tx(mut b, addr, w, mut none)
+}
+
+// ReadRegister reads data from the part at addr, from its register on.
+func (b mut I2C) ReadRegister(addr u8, register u8, data mut []u8) error {
+    return i2c.Tx(mut b, u16(addr), []u8{register}, mut data)
+}
+
+// WriteRegister writes data to the part at addr, from its register on.
+func (b mut I2C) WriteRegister(addr u8, register u8, data []u8) error {
+    let mut w = []u8{register}
+    append(mut w, data...)
+    return b.Write(u16(addr), w)
+}

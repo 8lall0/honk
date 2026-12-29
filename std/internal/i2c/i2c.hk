@@ -1,0 +1,114 @@
+// Package i2c speaks I2C, as the one in charge, on two pins that a program
+// sets: the boards' I2C.
+module i2c
+
+// Wire is the two lines: false holds one low, true lets it go up.
+interface Wire {
+    mut SCL(high bool)
+    mut SDA(high bool)
+    mut Clock() bool // whether the line is high
+    mut Data() bool
+    mut Wait() // half of a bit
+}
+
+// ErrNoAnswer is a part that is not there, or does not take the byte.
+let ErrNoAnswer = error("i2c: no answer")
+
+// ErrStuck is a line that stays low: no resistor pulls it up, or a part
+// holds it.
+let ErrStuck = error("i2c: a line stays low")
+
+// Tx writes w to the part at addr (7 bits), then reads r from it.
+func Tx(wire mut Wire, addr u16, w []u8, r mut []u8) error {
+    let err = talk(mut wire, addr, w, mut r)
+    wire.SDA(false)
+    wire.Wait()
+    wire.SCL(true)
+    wire.Wait()
+    wire.SDA(true)
+    wire.Wait()
+    return err
+}
+
+func talk(wire mut Wire, addr u16, w []u8, r mut []u8) error {
+    wire.SDA(true)
+    wire.SCL(true)
+    // a part stopped in the middle of a byte gives the line back within nine bits
+    for let mut i = 0; i < 9 && !wire.Data(); i++ {
+        wire.SCL(false)
+        wire.Wait()
+        wire.SCL(true)
+        wire.Wait()
+    }
+    if len(w) > 0 || len(r) == 0 {
+        let ?err = begin(mut wire, addr, 0)
+        for b in w {
+            let ?err = send(mut wire, b)
+        }
+    }
+    if len(r) > 0 {
+        let ?err = begin(mut wire, addr, 1)
+        for i in 0..len(r) {
+            let mut b u8 = 0
+            for _ in 0..8 {
+                let one, ?err = bit(mut wire, true)
+                b = b << 1
+                if one {
+                    b |= 1
+                }
+            }
+            r[i] = b
+            let _, ?err = bit(mut wire, i == len(r) - 1) // low: more, please
+        }
+    }
+    return error.No
+}
+
+// begin starts talking to a part: to write (0) or to read (1).
+func begin(wire mut Wire, addr u16, read u8) error {
+    wire.SDA(true)
+    wire.Wait()
+    let ?err = rise(mut wire)
+    if !wire.Data() {
+        return ErrStuck
+    }
+    wire.SDA(false)
+    wire.Wait()
+    wire.SCL(false)
+    return send(mut wire, u8(addr & 0x7F) << 1 | read)
+}
+
+// rise lets the clock go up: a slow part holds it until it is ready.
+func rise(wire mut Wire) error {
+    wire.SCL(true)
+    for let mut i = 0; !wire.Clock(); i++ {
+        if i == 5000 {
+            return ErrStuck
+        }
+        wire.Wait()
+    }
+    wire.Wait()
+    return error.No
+}
+
+func send(wire mut Wire, b u8) error {
+    for let mut i = 7; i >= 0; i-- {
+        let _, ?err = bit(mut wire, b >> i & 1 == 1)
+    }
+    let refused, ?err = bit(mut wire, true)
+    if refused {
+        return ErrNoAnswer
+    }
+    return error.No
+}
+
+// bit sends a bit, and gives what the line was meanwhile: a part's bit when
+// high is true.
+func bit(wire mut Wire, high bool) (bool, error) {
+    wire.SDA(high)
+    wire.Wait()
+    let ?err = rise(mut wire)
+    let was = wire.Data()
+    wire.SCL(false)
+    return was, error.No
+}

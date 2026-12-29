@@ -1,0 +1,234 @@
+// The buses.
+module esp32s3
+
+import "internal/i2c"
+import "volatile"
+
+// SPIConfig is how SPI.Configure sets a bus up.
+struct SPIConfig {
+    Frequency u32 // bits a second, at most; 0: 4000000
+    SCK       Pin // the pins; all three left out: the bus's usual ones
+    SDO       Pin
+    SDI       Pin
+    Mode      u8 // 0 to 3: when the bits change
+}
+
+// SPI is a fast bus of parts (displays, memory cards) on three pins; each
+// part has one more, which the program holds low while it talks to it.
+struct SPI {
+    bus u8
+}
+
+let SPI0 = SPI{ bus: 0 } // GPIO12 (SCK), GPIO11 (SDO), GPIO13 (SDI)
+let SPI1 = SPI{ bus: 1 } // GPIO5, GPIO6, GPIO4
+
+func (s SPI) regs() u64 {
+    return 0x60024000 + u64(s.bus) * 0x1000 // SPI2, SPI3
+}
+
+// apply gives the unit what was set.
+func (s SPI) apply() {
+    volatile.Store32(s.regs(), 1 << 23)
+    for volatile.Load32(s.regs()) & (1 << 23) != 0 {
+    }
+}
+
+// Configure sets the bus up, on any pins; at most 80000000 bits a second.
+func (s SPI) Configure(config SPIConfig) error {
+    let mut sck = config.SCK
+    let mut sdo = config.SDO
+    let mut sdi = config.SDI
+    if sck == sdo && sdo == sdi {
+        sck, sdo, sdi = GPIO12, GPIO11, GPIO13
+        if s.bus == 1 {
+            sck, sdo, sdi = GPIO5, GPIO6, GPIO4
+        }
+    }
+    let mut hz = config.Frequency
+    if hz == 0 {
+        hz = 4000000
+    }
+    // 80 MHz / (pre * n), n from 2 to 64, pre up to 16
+    let steps = (80000000 + hz - 1) / hz
+    let pre = (steps + 63) / 64
+    if pre > 16 {
+        return error("machine: too slow for SPI")
+    }
+    let n = max((steps + pre - 1) / pre, 2)
+    let mut divider = (pre - 1) << 18 | (n - 1) << 12 | (n / 2 - 1) << 6 | (n - 1)
+    if hz >= 80000000 {
+        divider = 1 << 31
+    }
+    let on = u32(1) << (6 + u32(s.bus) * 10)
+    set32(sys + 0x18, on)
+    set32(sys + 0x20, on) // a reset
+    volatile.Store32(sys + 0x20, volatile.Load32(sys + 0x20) & ^on)
+    let regs = s.regs()
+    volatile.Store32(regs + 0xE8, 7) // its clocks: on, from 80 MHz
+    volatile.Store32(regs + 0xE0, 0) // in charge
+    volatile.Store32(regs + 0x30, 0)
+    volatile.Store32(regs + 0x08, 0)
+    volatile.Store32(regs + 0x14, 0)
+    volatile.Store32(regs + 0x0C, divider)
+    // sends and takes at once
+    let late = u32(config.Mode & 1 ^ config.Mode >> 1 & 1)
+    volatile.Store32(regs + 0x10, 1 << 28 | 1 << 27 | late << 9 | 1)
+    volatile.Store32(regs + 0x20, u32(config.Mode >> 1 & 1) << 29 | 0x3F)
+    s.apply()
+    // the pins: SCK, SDI and SDO are signals 101, 102, 103 or 66, 67, 68
+    let first = 101 - u32(s.bus) * 35
+    for p in []Pin{sck, sdo} {
+        p.Configure(PinConfig{ Mode: PinOutput })
+    }
+    if sdi != sdo { // (the same: what is sent comes back)
+        sdi.Configure(PinConfig{ Mode: PinInput })
+    }
+    volatile.Store32(gpio + 0x554 + u64(sck) * 4, first)
+    volatile.Store32(gpio + 0x554 + u64(sdo) * 4, first + 2)
+    volatile.Store32(gpio + 0x154 + u64(first + 1) * 4, 1 << 7 | u32(sdi))
+    return error.No
+}
+
+// Tx sends w and puts what comes back in r, as long as w or empty.
+func (s SPI) Tx(w []u8, r mut []u8) error {
+    if len(r) != 0 && len(r) != len(w) {
+        return error("machine: SPI.Tx needs as much room as it sends, or none")
+    }
+    // the unit takes 64 bytes at a time
+    let regs = s.regs()
+    let mut at = 0
+    for at < len(w) {
+        let n = min(len(w) - at, 64)
+        for i in 0..(n + 3) / 4 {
+            let mut word u32 = 0
+            for k in 0..min(n - i * 4, 4) {
+                word |= u32(w[at + i * 4 + k]) << u32(k * 8)
+            }
+            volatile.Store32(regs + 0x98 + u64(i) * 4, word)
+        }
+        volatile.Store32(regs + 0x1C, u32(n * 8 - 1))
+        s.apply()
+        volatile.Store32(regs, 1 << 24)
+        for volatile.Load32(regs) & (1 << 24) != 0 {
+        }
+        for i in 0..min(n, len(r)) {
+            r[at + i] = u8(volatile.Load32(regs + 0x98 + u64(i / 4) * 4) >> u32(i % 4 * 8) & 0xFF)
+        }
+        at += n
+    }
+    return error.No
+}
+
+// Write sends w.
+func (s SPI) Write(w []u8) error {
+    let mut none []u8
+    return s.Tx(w, mut none)
+}
+
+// Transfer sends b and gives the byte that comes back.
+func (s SPI) Transfer(b u8) (u8, error) {
+    let mut r = []u8{0}
+    let ?err = s.Tx([]u8{b}, mut r)
+    return r[0], error.No
+}
+
+// I2CConfig is how I2C.Configure sets a bus up; what is left out stays as it
+// is: at most 100000 bits a second.
+struct I2CConfig {
+    Frequency u32 // bits a second, at most
+    SCL       Pin // with SDA, any two pins
+    SDA       Pin
+}
+
+// I2C is a bus of parts (sensors, clocks, small displays), each with an
+// address, on two pins. Most parts' boards have the resistors that pull the
+// lines up; the chip's own are weak.
+struct I2C {
+    scl  Pin
+    sda  Pin
+    half u32 // of a bit, in the processor's cycles
+}
+
+let I2C0 = I2C{ scl: GPIO9, sda: GPIO8, half: 800 }
+let I2C1 = I2C{ scl: GPIO2, sda: GPIO1, half: 800 }
+
+// Configure sets the bus up, before anything else.
+func (b mut I2C) Configure(config I2CConfig) {
+    if config.SCL != config.SDA {
+        b.scl = config.SCL
+        b.sda = config.SDA
+    }
+    if config.Frequency > 0 {
+        b.half = max((80000000 + config.Frequency - 1) / config.Frequency, 1)
+    }
+    b.scl.lowOnly()
+    b.sda.lowOnly()
+}
+
+// SCL lets the clock's line go up, or holds it low.
+func (b I2C) SCL(high bool) {
+    b.scl.open(high)
+}
+
+// SDA lets the data's line go up, or holds it low.
+func (b I2C) SDA(high bool) {
+    b.sda.open(high)
+}
+
+// Clock reports whether the clock's line is high.
+func (b I2C) Clock() bool {
+    return b.scl.Get()
+}
+
+// Data reports whether the data's line is high.
+func (b I2C) Data() bool {
+    return b.sda.Get()
+}
+
+// Wait waits half of a bit.
+func (b I2C) Wait() {
+    let from = cycles()
+    for wrapSub(cycles(), from) < b.half {
+    }
+}
+
+// lowOnly sets p up for open: an input, whose output, when it is one, is low.
+func (p Pin) lowOnly() {
+    p.Set(false)
+    volatile.Store32(gpio + 0x554 + u64(p) * 4, 0x100) // set by Set
+    p.Configure(PinConfig{ Mode: PinInputPullup })
+}
+
+// open lets p's line go up, or holds it low: it never drives it high.
+func (p Pin) open(high bool) {
+    let bit, half = p.place()
+    if high {
+        volatile.Store32(gpio + 0x28 + half * 12, bit)
+    } else {
+        volatile.Store32(gpio + 0x24 + half * 12, bit)
+    }
+}
+
+// Tx writes w to the part at addr, then reads r from it; either may be empty.
+// The part not being there, or a line that stays low, is an error.
+func (b mut I2C) Tx(addr u16, w []u8, r mut []u8) error {
+    return i2c.Tx(mut b, addr, w, mut r)
+}
+
+// Write writes w to the part at addr.
+func (b mut I2C) Write(addr u16, w []u8) error {
+    let mut none []u8
+    return i2c.Tx(mut b, addr, w, mut none)
+}
+
+// ReadRegister reads data from the part at addr, from its register on.
+func (b mut I2C) ReadRegister(addr u8, register u8, data mut []u8) error {
+    return i2c.Tx(mut b, u16(addr), []u8{register}, mut data)
+}
+
+// WriteRegister writes data to the part at addr, from its register on.
+func (b mut I2C) WriteRegister(addr u8, register u8, data []u8) error {
+    let mut w = []u8{register}
+    append(mut w, data...)
+    return b.Write(u16(addr), w)
+}

@@ -1185,12 +1185,14 @@ func (g mut Gen) absentSlot(t i64, pos syntax.Pos) string {
     if lt[0] == 'i' || lt == "double" || lt == "float" || lt == "ptr" {
         z = zeroScalar(lt)
     }
+    let slots = len(g.fresh)
     let addr = g.alloca(lt)
+    truncate(mut g.fresh, slots) // holders may look at it to the function's end
     append(mut g.allocas, sp("  store %s %s, ptr %s\n", lt, z, addr))
     if g.needsDrop(t) {
         let flag = g.alloca("i1")
         append(mut g.allocas, sp("  store i1 true, ptr %s\n", flag))
-        append(mut g.exitVars, cvar{ addr: addr, t: t, flag: flag })
+        append(mut g.frameVars, cvar{ addr: addr, t: t, flag: flag })
         g.emitDrop(addr, t) // what the last call left there
         g.emit(sp("store %s %s, ptr %s", lt, z, addr))
     }

@@ -48,6 +48,21 @@ try:
                 put("wasm_" + name, "ms", lang, float(ms))
                 if results.setdefault(name.removesuffix("_fast"), result) != result:
                     sys.exit(f"wasm {name}: Honk and Rust differ: {results[name]}, {result}")
+    for b in ["regex", "json"]:
+        out("./honk", "build", "-os", "wasm", "-o", f"{t}/{b}.wasm", "bench/" + b)
+        out("python3", "scripts/wasmrust.py", b, f"{t}/{b}_rs.wasm")
+        time.sleep(10)
+        counts = set()
+        for _ in range(int(runs)):
+            for lang, js, f in [("honk", t + "/honk.js", b + ".wasm"), ("rust", "bench/wasm/run.mjs", b + "_rs.wasm")]:
+                for l in out("node", js, f"{t}/{f}").splitlines():
+                    f = l.split()
+                    if len(f) == 2: # rx_count
+                        counts.add(f[1])
+                    else:
+                        put("wasm_" + f[0], f[2], lang, float(f[1]))
+        if len(counts) > 1:
+            sys.exit(f"wasm {b}: Honk and Rust differ: {counts}")
     for lang, f in [("honk", "h.wasm"), ("rust", "r.wasm")]:
         put("wasm_size", "KB", lang, round(os.path.getsize(f"{t}/{f}") / 1000, 1))
 finally:

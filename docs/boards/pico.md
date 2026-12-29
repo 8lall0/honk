@@ -36,14 +36,15 @@ import "fmt"
 import "time"
 
 func main() {
-    machine.Output(machine.LED)
+    let led = machine.LED
+    led.Configure(machine.PinConfig{ Mode: machine.PinOutput })
     let mut n = 0
     for {
         n++
         fmt.Println("blink", n)
-        machine.Set(machine.LED, true)
+        led.High()
         time.Sleep(200 * time.Millisecond)
-        machine.Set(machine.LED, false)
+        led.Low()
         time.Sleep(800 * time.Millisecond)
     }
 }
@@ -76,15 +77,16 @@ boards. This one is `board/pico` (`honk doc board/pico`), which comes with
 
 | Function | What it does |
 | --- | --- |
-| `machine.Output(pin)` | makes a pin an output, low |
-| `machine.Set(pin, high)` | sets an output |
-| `machine.Input(pin, pull)` | makes a pin an input; `machine.PullUp`, `PullDown` or `PullNone`: what it reads with nothing connected |
-| `machine.Get(pin)` | reads a pin |
-| `machine.Analog(pin)` | the voltage on pin 26, 27 or 28, in millivolts |
-| `machine.Temperature()` | the chip's temperature, in thousandths of a degree Celsius (some degrees off) |
+| `pin.Configure(machine.PinConfig{ Mode: mode })` | sets a pin up: `machine.PinOutput`, or `machine.PinInput`, `PinInputPullup`, `PinInputPulldown`: what it reads with nothing connected (either, high, low) |
+| `pin.High()`, `pin.Low()`, `pin.Set(high)` | set an output |
+| `pin.Get()` | reads a pin |
+| `machine.ADC{ Pin: machine.ADC0 }.Get()` | the voltage on GP26 (`ADC1`: GP27, `ADC2`: GP28), 0 to 65535 for 0 to 3.3 V |
+| `machine.ReadTemperature()` | the chip's temperature, in thousandths of a degree Celsius (some degrees off) |
 | `machine.LED` | the pin of the light on the board |
 
-Pins have the numbers of the chip (GP0 to GP28), not of the connector.
+A pin is `machine.GP0` to `machine.GP28`, by the numbers of the chip, not of the
+connector. The names are those of
+TinyGo's `machine` package, the same on every board.
 
 ## A button, and two things at once
 
@@ -100,22 +102,24 @@ import "thread"
 import "time"
 
 func blink() {
+    let led = machine.LED
+    led.Configure(machine.PinConfig{ Mode: machine.PinOutput })
     for {
-        machine.Set(machine.LED, true)
+        led.High()
         time.Sleep(100 * time.Millisecond)
-        machine.Set(machine.LED, false)
+        led.Low()
         time.Sleep(900 * time.Millisecond)
     }
 }
 
 func main() {
-    machine.Output(machine.LED)
-    machine.Input(15, machine.PullUp)
+    let button = machine.GP15
+    button.Configure(machine.PinConfig{ Mode: machine.PinInputPullup })
     let p = thread.NewPool(1)
     p.Go(blink())
     let mut was = false
     for {
-        let pressed = !machine.Get(15)
+        let pressed = !button.Get()
         if pressed && !was {
             fmt.Println("pressed")
         }
@@ -127,6 +131,37 @@ func main() {
 
 `os.Stdin()` reads what is typed in the terminal, one line at a time with a
 `bufio.Scanner`; the other goroutines run while a program waits for it.
+
+## Parts on a bus: SPI and I2C
+
+Sensors, displays and memory cards talk over one of two buses, `machine.SPI0`
+or `machine.I2C0` (`SPI1` and `I2C1` are more of the same).
+
+```go
+let mut bus = machine.I2C0
+bus.Configure(machine.I2CConfig{ Frequency: 400000 }) // SCL GP5, SDA GP4
+let mut data = make([]u8, 2)
+let err = bus.ReadRegister(0x48, 0x00, mut data) // part 0x48, from its register 0 on
+```
+
+```go
+let screen = machine.SPI0
+let err = screen.Configure(machine.SPIConfig{ Frequency: 8000000 }) // SCK GP18, SDO GP19, SDI GP16
+let err2 = screen.Write([]u8{1, 2, 3})
+```
+
+| Function | What it does |
+| --- | --- |
+| `bus.Tx(address, w, mut r)` | I2C: writes `w` to a part, then reads `r` from it; an error if the part does not answer |
+| `bus.Write(address, w)` | I2C: only writes |
+| `bus.ReadRegister(address, register, mut data)`, `bus.WriteRegister(address, register, data)` | I2C: reads or writes a part's registers |
+| `screen.Tx(w, mut r)` | SPI: sends `w`, and puts what comes back in `r` |
+| `screen.Write(w)`, `screen.Transfer(b)` | SPI: only sends; one byte each way |
+
+`SCL` and `SDA` in the `I2CConfig` choose any other two pins, `SCK`, `SDO` and
+`SDI` in the `SPIConfig` others that the chip can use for that bus.
+An SPI part has one more pin, which your program holds low while it talks to
+it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.
 
 ## Small programs
 
@@ -160,7 +195,7 @@ A board is a module of your own project too: `platform ./board armv6m` in
 
 ## What is missing
 
-One of the two cores is used. There are no drivers yet for I2C, SPI, PWM or
-the PIO, and none for sensors or displays. Files, the network and operating
+One of the two cores is used. There are no drivers yet for PWM or the PIO,
+and none for sensors or displays. Files, the network and operating
 system threads are compile errors. A goroutine's stack is 8 KB; going over
 it is a panic, not a corrupted memory.

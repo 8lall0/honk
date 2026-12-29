@@ -18,7 +18,7 @@ let adc u64 = 0x4004C000
 let sysTick u64 = 0xE000E010
 
 // LED is the pin of the light on a Pico (a Pico W's hangs on its radio).
-let LED = 25
+let LED = GP25
 
 let classes = 20
 
@@ -171,26 +171,97 @@ func sleep(ns i64) {
     }
 }
 
-// checkPin panics on a pin the chip does not have: its registers would be
-// something else's.
-func checkPin(n i64) u32 {
-    if n < 0 || n > 29 {
-        panic("pico: no pin " + str(n))
+// The pins, as the board names them.
+let GP0 Pin = 0
+let GP1 Pin = 1
+let GP2 Pin = 2
+let GP3 Pin = 3
+let GP4 Pin = 4
+let GP5 Pin = 5
+let GP6 Pin = 6
+let GP7 Pin = 7
+let GP8 Pin = 8
+let GP9 Pin = 9
+let GP10 Pin = 10
+let GP11 Pin = 11
+let GP12 Pin = 12
+let GP13 Pin = 13
+let GP14 Pin = 14
+let GP15 Pin = 15
+let GP16 Pin = 16
+let GP17 Pin = 17
+let GP18 Pin = 18
+let GP19 Pin = 19
+let GP20 Pin = 20
+let GP21 Pin = 21
+let GP22 Pin = 22
+let GP23 Pin = 23
+let GP24 Pin = 24
+let GP25 Pin = 25
+let GP26 Pin = 26
+let GP27 Pin = 27
+let GP28 Pin = 28
+let GP29 Pin = 29
+
+// Pin is a pin of the chip.
+type Pin u8
+
+// PinMode is what a pin does: PinOutput, or PinInput, which reads either
+// when nothing is connected to it, high with PinInputPullup (for a button
+// between the pin and ground) and low with PinInputPulldown.
+enum PinMode {
+    PinOutput
+    PinInput
+    PinInputPullup
+    PinInputPulldown
+}
+
+// PinConfig is how Pin.Configure sets a pin up.
+struct PinConfig {
+    Mode PinMode
+}
+
+// High makes an output high.
+func (p Pin) High() {
+    p.Set(true)
+}
+
+// Low makes an output low.
+func (p Pin) Low() {
+    p.Set(false)
+}
+
+// bit is p's in the registers; it panics on a pin the chip does not have,
+// whose registers would be something else's.
+func (p Pin) bit() u32 {
+    if p > 29 {
+        panic("pico: no pin " + str(u8(p)))
     }
-    return u32(n)
+    return u32(1) << u32(p)
 }
 
-// Output makes pin n an output, low.
-func Output(n i64) {
-    let bit = u32(1) << checkPin(n)
-    volatile.Store32(sio + 0x18, bit)          // GPIO_OUT_CLR
-    volatile.Store32(sio + 0x24, bit)          // GPIO_OE_SET
-    volatile.Store32(pins + u64(n) * 8 + 4, 5) // SIO drives it
+// Configure makes p an output (low until it is set) or an input.
+func (p Pin) Configure(config PinConfig) {
+    let bit = p.bit()
+    volatile.Store32(sio + 0x18, bit) // GPIO_OUT_CLR
+    if config.Mode == PinOutput {
+        volatile.Store32(sio + 0x24, bit) // GPIO_OE_SET
+    } else {
+        volatile.Store32(sio + 0x28, bit) // GPIO_OE_CLR
+    }
+    let mut pull u32 = 0
+    if config.Mode == PinInputPullup {
+        pull = 1 << 3
+    } else if config.Mode == PinInputPulldown {
+        pull = 1 << 2
+    }
+    volatile.Store32(pads + 4 + u64(p) * 4, 0x52 | pull) // input on, 4 mA, clean edges
+    volatile.Store32(pins + u64(p) * 8 + 4, 5)           // SIO drives and reads it
 }
 
-// Set makes output pin n high or low.
-func Set(n i64, high bool) {
-    let bit = u32(1) << checkPin(n)
+// Set makes an output high or low.
+func (p Pin) Set(high bool) {
+    let bit = p.bit()
     if high {
         volatile.Store32(sio + 0x14, bit)
     } else {
@@ -198,40 +269,39 @@ func Set(n i64, high bool) {
     }
 }
 
-// What an input pin reads when nothing is connected to it (Input).
-let PullNone u32 = 0 // either
-let PullDown u32 = 1 // low
-let PullUp u32 = 2   // high: for a button between the pin and ground
-
-// Input makes pin n an input.
-func Input(n i64, pull u32) {
-    let bit = u32(1) << checkPin(n)
-    if pull > PullUp {
-        panic("pico: no pull " + str(pull))
-    }
-    volatile.Store32(sio + 0x28, bit)                         // GPIO_OE_CLR
-    volatile.Store32(pads + 4 + u64(n) * 4, 0x52 | pull << 2) // input on, 4 mA, clean edges
-    volatile.Store32(pins + u64(n) * 8 + 4, 5)                // SIO reads it
+// Get reports whether p is high.
+func (p Pin) Get() bool {
+    return volatile.Load32(sio + 0x04) & p.bit() != 0 // GPIO_IN
 }
 
-// Get reports whether pin n is high.
-func Get(n i64) bool {
-    return volatile.Load32(sio + 0x04) >> checkPin(n) & 1 == 1 // GPIO_IN
+// ADC measures the voltage on a pin: ADC0, ADC1 or ADC2.
+struct ADC {
+    Pin Pin
 }
 
-// Analog measures the voltage on pin 26, 27 or 28, in millivolts (0 to 3300).
-func Analog(n i64) i64 {
+let ADC0 = GP26
+let ADC1 = GP27
+let ADC2 = GP28
+
+// Configure makes the pin measure.
+func (a ADC) Configure() {
+    let n = u64(a.Pin)
     if n < 26 || n > 28 {
         panic("pico: pin " + str(n) + " does not measure voltages (26, 27 and 28 do)")
     }
-    volatile.Store32(pads + 4 + u64(n) * 4, 0x80) // the pin's digital parts off
-    volatile.Store32(pins + u64(n) * 8 + 4, 0x1F)
-    return measure(u32(n - 26)) * 3300 / 4095
+    volatile.Store32(pads + 4 + n * 4, 0x80) // the pin's digital parts off
+    volatile.Store32(pins + n * 8 + 4, 0x1F)
 }
 
-// Temperature is the chip's own, in thousandths of a degree Celsius: some
+// Get is the voltage: 0 for none, 65535 for 3.3 V.
+func (a ADC) Get() u16 {
+    a.Configure()
+    return u16(measure(u32(a.Pin) - 26) * 65535 / 4095)
+}
+
+// ReadTemperature is the chip's own, in thousandths of a degree Celsius: some
 // degrees off (each chip differs), but good at showing changes.
-func Temperature() i64 {
+func ReadTemperature() i64 {
     // 16 measures: one step of the converter is half a degree
     let mut sum = 0
     for _ in 0..16 {

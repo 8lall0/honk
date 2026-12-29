@@ -1853,7 +1853,8 @@ second panic and runtime-internal panics stay fatal. Mechanism: in
 programs with goroutines (usesGo) the generated panic sites call `_g`
 helpers (`honk_panic_g`, `honk_panic_index_g`, `honk_panic_arith_g`,
 `_neg_g`, `_conv_g`: cold, may return; `g.panicFn`, `g.panicCall`)
-followed by the stop path (honk_unwind(1), temps, `br stop.exit`);
+followed by the stop path (honk_unwind(1), temps, `Gen.leaveStopped`: out by
+the scopes' ways to `ret.exit`);
 without goroutines the noreturn helpers stay (no cost: crypto at
 baseline). `honk_panic_isolate` marks %gr field 26 (message in 27) and
 bumps @honk_attention (given back in g_start when the goroutine ends);

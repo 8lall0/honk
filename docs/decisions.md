@@ -784,17 +784,28 @@ connection restarts, so the board keeps each until the computer has asked for
 bytes, and sends nothing until a terminal has had the port open for 0.2 s
 (esp32s3.hk look, send). Only Espressif's clang has a finished
 Xtensa backend; its private symbols lose their mark, so the IR's are made
-internal (main.hk). The chip's ROM loads the file's segments into RAM and
-starts them (writeESP): no second loader and no flash mapping, for 288 KB of
-program and data. A board's functions without a body are boot.S's (nativeDecl).
+internal (main.hk). The program runs from the flash (2026-12-29, user's
+call; at first all of it was in RAM). The chip's ROM copies only the
+variables and 160 bytes of boot.S (`boot`) to RAM and starts those, which
+map the flash one to one, page i to page i, for code (0x42000000) and data
+(0x3C000000): no second loader. The ROM sets up only the data's cache; the
+code's needs rom_config_instruction_cache_mode first, or reads as zeros.
+The colour light's code is in RAM too: a wait for the flash would change
+its bits. Measured on the board against RAM: loops, sort and strings within
+2%, fmt 14% slower. A board's functions without a body are boot.S's (nativeDecl).
 docs/boards/esp32s3.md is the guide.
 
 **machine** (2026-12-28, user's call: under each board, not in the common
 library): in a program with a `platform` line, `import "machine"` is that
 board's module, so one program can serve several boards; without one it is an
 error, and there is no std/machine. A board gives the same names for the same
-things (Output, Set, Input, Get, Analog, LED); what it lacks is a compile
-error, never a function that does nothing.
+things; what it lacks is a compile error, never a function that does nothing.
+The names are TinyGo's (2026-12-29, user's call): `Pin` with Configure, High,
+Low, Set and Get, `SPI0`, `I2C0`, `ADC`; the pins as each chip calls them
+(GP15, GPIO15, PA0). SPI is the chip's unit; I2C is software on any two pins,
+the same code for every board (std/internal/i2c, tested against a simulated
+part). An `I2C` holds its pins, so Configure changes it: `let mut bus =
+machine.I2C0`, and one goroutine has it at a time.
 
 **Boards are not the library** (2026-12-28, user's call): `honk doc std`,
 editors' completion and the "did you forget to import" hints leave
@@ -3534,6 +3545,27 @@ temporaries) to `stop.exit`; each exit drops all flagged variables,
 last declared first, once per function (it was once per return: a
 function with 121 returns carried 1679 drops). -24% IR on an HTTPS
 program.
+**Ways out, a scope at a time** (2026-12-29): each block with something to
+drop has one way out (`Gen.openScope`, `closeScope`, `leave`): a return or a
+stop inside it goes there, its variables are dropped, and it goes on to the
+enclosing block's, at last to `ret.exit`, where a flag (`Gen.stopping`) tells
+a stop from a return; `stop.exit` is gone. So a variable's memory is free
+again after its block. Regular expressions 6-14% less time on amd64, other
+programs level.
+**Memory shared by temporaries** (2026-12-29, for boards, whose stacks are
+8-13 KB): a statement's temporaries and a block's variables carry
+`llvm.lifetime` marks (`Gen.use`, `unuse`, `marked`), which let LLVM give
+them the same memory; on 32-bit chips a result too large for the registers
+comes back in one slot per type and function (check/gchip.hk, `SlotResults`:
+LLVM gave each call its own), and a function with a table of 2 KB or more is
+not merged into its callers. On the ESP32-S3: xml's marshalStructElement 32
+KB of stack to 2.3, time.parse 5 to 1, json's encodeMembers 7.5 to 0.4. Only
+boards and sanitizer builds keep the marks (`WithoutMarks`): a computer's
+programs were slower with them (JSON written 7%, a word count 5%).
+ValidateIR judges the marks: no slot named outside them on any path.
+A function of 8000 lines of IR or more is compiled for a board without
+clang's search for repeated code (`forSize`, `nooutline`): it took minutes
+there (examples/std_ports on riscv32: 160 s to 9).
 
 ## Native functions
 

@@ -71,6 +71,14 @@ struct vFn {
     stores  map[string][]i64 // owned origins: the stores into each address, by instruction
 }
 
+// vMark is a slot's mark or use: 1 a start, 2 an end, 3 its drop
+// flag cleared, 4 set, 5 either, 0 a use.
+struct vMark {
+    ins  i64
+    slot i64
+    kind i64
+}
+
 struct vFact {
     c   string
     val bool
@@ -209,6 +217,9 @@ func ValidateIR(ir string) []string {
             }
         }
         for e in v.drops(bres, given) {
+            append(mut errs, sp("%s: %s", name, e))
+        }
+        for e in v.lifetimes() {
             append(mut errs, sp("%s: %s", name, e))
         }
         for e in v.handoffs(bres) {
@@ -1269,7 +1280,7 @@ func vUnknown(t string) string {
         }
         if strings.HasPrefix(f, "@llvm.") {
             // arithmetic, that touches no memory
-            for ok in []string{".with.overflow.", "@llvm.umin.", "@llvm.trunc.f", "@llvm.minimum.f", "@llvm.maximum.f", "@llvm.dbg.", "@llvm.vector.reduce.and.",
+            for ok in []string{".with.overflow.", "@llvm.umin.", "@llvm.trunc.f", "@llvm.minimum.f", "@llvm.maximum.f", "@llvm.dbg.", "@llvm.lifetime.", "@llvm.vector.reduce.and.",
                 "@llvm.stacksave."} {
                 if strings.Contains(f, ok) {
                     return ""
@@ -2043,6 +2054,7 @@ func (v vFn) moves(slots map[string]i64, flagOf []string, act []i64, on []i64, g
     for g in gs {
         let mut parts map[string]bool
         v.handed(g.x, slots, mut parts)
+        let stops = v.stopSets(g.at)
         for x in parts.keys() {
             let l = v.defIndex(x)
             let d = v.defOf(x)
@@ -2084,9 +2096,11 @@ func (v vFn) moves(slots map[string]i64, flagOf []string, act []i64, on []i64, g
                 }
                 let mut bars = clone(clears[on[i]])
                 append(mut bars, l)
+                let mut gives = clone(stops)
+                append(mut gives, l)
                 for dr in drops[on[i]] {
                     // given, then dropped; or dropped, then given
-                    if (v.path(i, g.at, bars) && v.path(g.at, dr, bars)) || (v.path(i, dr, bars) && v.path(dr, g.at, []i64{l})) {
+                    if (v.path(i, g.at, bars) && v.path(g.at, dr, bars)) || (v.path(i, dr, bars) && v.path(dr, g.at, gives)) {
                         append(mut errs, sp("a value given away and still dropped by its slot: %s", vShow(v.ins[g.at])))
                         break
                     }
@@ -2178,6 +2192,238 @@ func (v vFn) reaches(a i64, b i64, l i64) bool {
         }
     }
     return false
+}
+
+// lifetimes judges the slots with marks (llvm.lifetime.start and end), whose
+// memory others use outside them: a slot is named only between its marks, on
+// every path. (An address kept in memory, a closure's captures say, is not
+// followed: Gen.stmt leaves those slots to the function's end.)
+func (v vFn) lifetimes() []string {
+    let mut errs []string
+    let mut slots map[string]i64
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
+        if strings.HasPrefix(t, "call void @llvm.lifetime.") {
+            let x = clone(t[strings.LastIndex(t, " ") + 1:len(t) - 1])
+            if !slots.has(x) {
+                slots.set(x, len(slots))
+            }
+        }
+    }
+    if len(slots) == 0 {
+        return errs
+    }
+    // the addresses in them count as them
+    let mut of map[string]i64
+    for i in 0..len(v.ins) {
+        let ins = v.ins[i]
+        if ins.def != "" && (strings.HasPrefix(ins.text, "alloca ") || strings.HasPrefix(ins.text, "getelementptr ")) {
+            let k, ok = slots.get(v.gepBase(ins.def))
+            if ok {
+                of.set(clone(ins.def), k)
+            }
+        }
+    }
+    // the drop flag of each: what goes out of the function comes by where the
+    // slot is not in use yet, its flag clear. So the two are followed together.
+    let mut flagged map[string][]i64 // flag -> its slots
+    let mut has = make([]bool, len(slots))
+    for b in 0..len(v.labels) {
+        let c = v.defIndex(v.cond[b])
+        if c < 0 || v.ins[c].blk != b || !strings.HasPrefix(v.ins[c].text, "load i1, ptr ") || !strings.HasPrefix(v.labels[v.tdest[b]], "drop.") {
+            continue
+        }
+        let f = clone(v.ins[c].text[len("load i1, ptr "):])
+        for let mut i = v.first[v.tdest[b]]; i < len(v.ins) && v.ins[i].blk == v.tdest[b]; i++ {
+            let t = v.ins[i].text
+            if strings.HasPrefix(t, "call void @") && strings.HasSuffix(t, ")") && !strings.HasPrefix(t, "call void @llvm.") {
+                let k, ok = of.get(t[strings.LastIndexAny(t, " (") + 1:len(t) - 1])
+                if ok && !has[k] {
+                    has[k] = true
+                    let mut ks, _ = flagged.getClone(f)
+                    append(mut ks, k)
+                    flagged.set(clone(f), ks)
+                }
+            }
+        }
+    }
+    // each block's marks and uses, in order
+    let mut acts [][]vMark
+    for _ in 0..len(v.labels) {
+        let none []vMark
+        append(mut acts, none)
+    }
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
+        let b = v.ins[i].blk
+        let mut kind = 0
+        if strings.HasPrefix(t, "call void @llvm.lifetime.start.") {
+            kind = 1
+        } else if strings.HasPrefix(t, "call void @llvm.lifetime.end.") {
+            kind = 2
+        } else if strings.HasPrefix(t, "store i1 ") {
+            let at = strings.LastIndex(t, " ")
+            if flagged.has(t[at + 1:]) {
+                let ks, _ = flagged.getClone(t[at + 1:])
+                for k in ks {
+                    let mut to = 5
+                    if strings.HasPrefix(t, "store i1 false,") {
+                        to = 3
+                    } else if strings.HasPrefix(t, "store i1 true,") {
+                        to = 4
+                    }
+                    append(mut acts[b], vMark{ ins: i, slot: k, kind: to })
+                }
+            }
+        }
+        let mut at = 0
+        for at < len(t) {
+            if t[at] != '%' {
+                at++
+                continue
+            }
+            let mut end = at + 1
+            for end < len(t) && (t[end] >= '0' && t[end] <= '9' || t[end] >= 'a' && t[end] <= 'z' || t[end] >= 'A' && t[end] <= 'Z' || t[end] == '.' || t[end] == '_') {
+                end++
+            }
+            let k, ok = of.get(t[at:end])
+            if ok {
+                append(mut acts[b], vMark{ ins: i, slot: k, kind: kind })
+            }
+            at = end
+        }
+    }
+    // how each slot may be where each block starts, a bit for each way: 1 out
+    // of use with its flag clear, 2 out of use with it set, 4 and 8 in use
+    let mut ways [][]u8
+    for _ in 0..len(v.labels) {
+        append(mut ways, make([]u8, len(slots)))
+    }
+    for k in 0..len(slots) {
+        ways[0][k] = 3
+    }
+    let mut seen = make([]bool, len(v.labels))
+    seen[0] = true
+    let mut work = []i64{0}
+    for len(work) > 0 {
+        let b = work[len(work) - 1]
+        truncate(mut work, len(work) - 1)
+        let mut now = clone(ways[b])
+        for a in acts[b] {
+            now[a.slot] = vStep(now[a.slot], a.kind)
+        }
+        // a branch on a flag as it is at the block's end
+        let mut tested []i64
+        let c = v.defIndex(v.cond[b])
+        if c >= 0 && v.ins[c].blk == b && strings.HasPrefix(v.ins[c].text, "load i1, ptr ") && v.tdest[b] != v.fdest[b] {
+            tested, _ = flagged.getClone(v.ins[c].text[len("load i1, ptr "):])
+            for a in acts[b] {
+                if a.ins > c && a.kind >= 3 {
+                    truncate(mut tested, 0)
+                    break
+                }
+            }
+        }
+        for s in v.succ[b] {
+            let mut to = clone(now)
+            for k in tested {
+                if s == v.tdest[b] {
+                    to[k] &= 10
+                } else {
+                    to[k] &= 5
+                }
+            }
+            let mut changed = !seen[s]
+            seen[s] = true
+            for k in 0..len(to) {
+                if to[k] | ways[s][k] != ways[s][k] {
+                    ways[s][k] |= to[k]
+                    changed = true
+                }
+            }
+            if changed {
+                append(mut work, s)
+            }
+        }
+    }
+    for b in 0..len(acts) {
+        let mut now = clone(ways[b])
+        for a in acts[b] {
+            if a.kind == 0 && now[a.slot] & 3 != 0 {
+                append(mut errs, sp("a slot used outside its lifetime: %s", vShow(v.ins[a.ins])))
+            }
+            now[a.slot] = vStep(now[a.slot], a.kind)
+        }
+    }
+    return errs
+}
+
+// vStep is the ways a slot may be (lifetimes) after a mark.
+func vStep(w u8, kind i64) u8 {
+    match kind {
+        1 {
+            return w & 12 | w << 2 & 12
+        }
+        2 {
+            return w & 3 | w >> 2
+        }
+        3 {
+            return w & 5 | w >> 1 & 5
+        }
+        4 {
+            return w & 10 | w << 1 & 10
+        }
+        5 {
+            return w | w << 1 & 10 | w >> 1 & 5
+        }
+        else {
+            return w
+        }
+    }
+}
+
+// stopSets is where a flag is set after which instruction at is not reached:
+// at's block is entered only when the flag, false from the entry block on
+// and never made false again, is not set (a goroutine that stops leaves the
+// function by the same blocks as a return, but for the last).
+func (v vFn) stopSets(at i64) []i64 {
+    let mut sets []i64
+    let b = v.ins[at].blk
+    let mut flag = ""
+    let mut ways = 0
+    for i in 0..len(v.ins) {
+        let from = v.ins[i].blk
+        if i + 1 < len(v.ins) && v.ins[i + 1].blk == from {
+            continue // (not the block's last)
+        }
+        for s in v.succ[from] {
+            if s != b {
+                continue
+            }
+            ways++
+            let t = v.ins[i].text
+            if strings.HasPrefix(t, "br i1 ") && strings.HasSuffix(t, ", label %" + v.labels[b]) && i > 0 {
+                let c = clone(t[len("br i1 "):strings.Index(t, ",")])
+                let d = v.ins[i - 1].text
+                if v.ins[i - 1].def == c && strings.HasPrefix(d, "load i1, ptr ") {
+                    flag = clone(d[len("load i1, ptr "):])
+                }
+            }
+        }
+    }
+    if ways != 1 || flag == "" {
+        return sets
+    }
+    for i in 0..len(v.ins) {
+        let t = v.ins[i].text
+        if t == "store i1 true, ptr " + flag {
+            append(mut sets, i)
+        } else if t == "store i1 false, ptr " + flag && v.ins[i].blk != 0 {
+            let none []i64
+            return none
+        }
+    }
+    return sets
 }
 
 // path reports whether one leads from instruction a to b past none of bars.
@@ -2995,7 +3241,7 @@ func (v vFn) traced(x string, path []i64, seen mut map[string]bool) string {
                         if why != "" {
                             return why
                         }
-                    } else if y.def == "" && vUses(y.text, p) && !strings.HasPrefix(y.text, "store ") && !strings.HasPrefix(y.text, "call void @llvm.dbg.declare(") {
+                    } else if y.def == "" && vUses(y.text, p) && !strings.HasPrefix(y.text, "store ") && !strings.HasPrefix(y.text, "call void @llvm.dbg.declare(") && !strings.HasPrefix(y.text, "call void @llvm.lifetime.") {
                         return sp("%s is written by %s", p, vShow(y))
                     } else if y.def != "" && !strings.HasPrefix(y.text, "load ") && vUses(y.text, p) && !(strings.HasPrefix(y.text, "getelementptr ") && v.onlyLoaded(y.def)) {
                         return sp("%s escapes into %s", p, vShow(y))

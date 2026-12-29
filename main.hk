@@ -499,7 +499,7 @@ func build(args []string) i64 {
         return printFuncs(ir, fs.GetString("func"), true)
     }
     if emit {
-        let err = os.WriteFile(out, []u8(ir))
+        let err = os.WriteFile(out, []u8(check.SlotResults(ir, arch)))
         if err != error.No {
             eprintErr(err)
             return 1
@@ -537,7 +537,7 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         return 1
     }
     if arch == "wasm64" || arch == "wasm32" {
-        return clangWasm(ir, out, arch, cc, opt)
+        return clangWasm(check.WithoutMarks(ir), out, arch, cc, opt)
     }
     if arch != "arm64" && arch != "armv6m" && arch != "riscv32" && arch != "xtensa" {
         eprintln("honk build: -os none supports arm64, armv6m, riscv32 and xtensa for now")
@@ -558,15 +558,16 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         return 1
     }
     let llPath = out + ".honk.ll"
+    let text = check.SlotResults(ir, arch)
     let mut werr error
     if short {
-        let codes, texts = shortPanics(ir)
+        let codes, texts = shortPanics(text)
         werr = os.WriteFile(out + ".panics", []u8(texts))
         if werr == error.No {
             werr = os.WriteFile(llPath, []u8(codes))
         }
     } else {
-        werr = os.WriteFile(llPath, []u8(ir))
+        werr = os.WriteFile(llPath, []u8(text))
     }
     if arch == "xtensa" && werr == error.No {
         // clang's Xtensa code names a private symbol without its mark, so
@@ -957,7 +958,7 @@ func clangTo(ir string, out string, goos string, arch string, explicit string, l
             let mut parts []string
             let mut flags = clone(target)
             if san == "" {
-                parts = check.SplitIR(ir)
+                parts = check.SplitIR(check.WithoutMarks(ir))
                 append(mut flags, "-flto=thin")
                 // a function given a function (its inlinehint) goes into
                 // its caller, whose function it then calls directly
@@ -978,7 +979,7 @@ func clangTo(ir string, out string, goos string, arch string, explicit string, l
     if san != "" {
         werr = os.WriteFile(llPath, []u8(sanIR))
     } else {
-        werr = os.WriteFile(llPath, []u8(ir))
+        werr = os.WriteFile(llPath, []u8(check.WithoutMarks(ir)))
     }
     if werr != error.No {
         eprintErr(werr)

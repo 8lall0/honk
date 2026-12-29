@@ -321,27 +321,100 @@ func exit(code i64) {
 
 // ---------- the pins ----------
 
-// place is pin n's bit and its half of the registers: 0 for pins 0 to 31, 1
-// for the rest. Pins 26 to 37 go to the chip's flash and memory, 19 and 20 to USB.
-func place(n i64) (u32, u64) {
-    if n < 0 || n > 48 || n >= 22 && n <= 37 || n == 19 || n == 20 {
-        panic("esp32s3: no pin " + str(n) + " to use")
+// The pins, as the chip names them. 19 and 20 are the USB port, 22 to 37 the
+// flash and memory or missing.
+let GPIO0 Pin = 0
+let GPIO1 Pin = 1
+let GPIO2 Pin = 2
+let GPIO3 Pin = 3
+let GPIO4 Pin = 4
+let GPIO5 Pin = 5
+let GPIO6 Pin = 6
+let GPIO7 Pin = 7
+let GPIO8 Pin = 8
+let GPIO9 Pin = 9
+let GPIO10 Pin = 10
+let GPIO11 Pin = 11
+let GPIO12 Pin = 12
+let GPIO13 Pin = 13
+let GPIO14 Pin = 14
+let GPIO15 Pin = 15
+let GPIO16 Pin = 16
+let GPIO17 Pin = 17
+let GPIO18 Pin = 18
+let GPIO21 Pin = 21
+let GPIO38 Pin = 38
+let GPIO39 Pin = 39
+let GPIO40 Pin = 40
+let GPIO41 Pin = 41
+let GPIO42 Pin = 42
+let GPIO43 Pin = 43
+let GPIO44 Pin = 44
+let GPIO45 Pin = 45
+let GPIO46 Pin = 46
+let GPIO47 Pin = 47
+let GPIO48 Pin = 48
+
+// Pin is a pin of the chip.
+type Pin u8
+
+// PinMode is what a pin does: PinOutput, or PinInput, which reads either
+// when nothing is connected to it, high with PinInputPullup (for a button
+// between the pin and ground) and low with PinInputPulldown.
+enum PinMode {
+    PinOutput
+    PinInput
+    PinInputPullup
+    PinInputPulldown
+}
+
+// PinConfig is how Pin.Configure sets a pin up.
+struct PinConfig {
+    Mode PinMode
+}
+
+// High makes an output high.
+func (p Pin) High() {
+    p.Set(true)
+}
+
+// Low makes an output low.
+func (p Pin) Low() {
+    p.Set(false)
+}
+
+// place is p's bit and its half of the registers: 0 for pins 0 to 31, 1 for
+// the rest.
+func (p Pin) place() (u32, u64) {
+    if p > 48 || p >= 22 && p <= 37 || p == 19 || p == 20 {
+        panic("esp32s3: no pin " + str(u8(p)) + " to use")
     }
-    return u32(1) << u32(n % 32), u64(n / 32)
+    return u32(1) << (u32(p) % 32), u64(p) / 32
 }
 
-// Output makes pin n an output, low.
-func Output(n i64) {
-    let bit, half = place(n)
-    Set(n, false)
-    volatile.Store32(gpio + 0x554 + u64(n) * 4, 0x100) // set by Set
-    volatile.Store32(mux + 4 + u64(n) * 4, 1 << 12 | 2 << 10 | 1 << 9)
-    volatile.Store32(gpio + 0x24 + half * 12, bit)
+// Configure makes p an output (low until it is set) or an input.
+func (p Pin) Configure(config PinConfig) {
+    let bit, half = p.place()
+    if config.Mode == PinOutput {
+        p.Set(false)
+        volatile.Store32(gpio + 0x554 + u64(p) * 4, 0x100) // set by Set
+        volatile.Store32(mux + 4 + u64(p) * 4, 1 << 12 | 2 << 10 | 1 << 9)
+        volatile.Store32(gpio + 0x24 + half * 12, bit)
+        return
+    }
+    let mut pull u32 = 0
+    if config.Mode == PinInputPullup {
+        pull = 1 << 8
+    } else if config.Mode == PinInputPulldown {
+        pull = 1 << 7
+    }
+    volatile.Store32(gpio + 0x28 + half * 12, bit)
+    volatile.Store32(mux + 4 + u64(p) * 4, 1 << 12 | 1 << 9 | pull)
 }
 
-// Set makes output pin n high or low.
-func Set(n i64, high bool) {
-    let bit, half = place(n)
+// Set makes an output high or low.
+func (p Pin) Set(high bool) {
+    let bit, half = p.place()
     if high {
         volatile.Store32(gpio + 0x08 + half * 12, bit)
     } else {
@@ -349,29 +422,14 @@ func Set(n i64, high bool) {
     }
 }
 
-// What an input pin reads when nothing is connected to it (Input).
-let PullNone u32 = 0 // either
-let PullDown u32 = 1 // low
-let PullUp u32 = 2   // high: for a button between the pin and ground
-
-// Input makes pin n an input.
-func Input(n i64, pull u32) {
-    let bit, half = place(n)
-    if pull > PullUp {
-        panic("esp32s3: no pull " + str(pull))
-    }
-    volatile.Store32(gpio + 0x28 + half * 12, bit)
-    volatile.Store32(mux + 4 + u64(n) * 4, 1 << 12 | 1 << 9 | pull << 7)
-}
-
-// Get reports whether pin n is high.
-func Get(n i64) bool {
-    let bit, half = place(n)
+// Get reports whether p is high.
+func (p Pin) Get() bool {
+    let bit, half = p.place()
     return volatile.Load32(gpio + 0x3C + half * 4) & bit != 0
 }
 
-// Color shows a color (0xRRGGBB) on a WS2812 light on output pin n.
-func Color(n i64, rgb u32) {
-    let bit, half = place(n)
+// Color shows a color (0xRRGGBB) on a WS2812 light on the output p.
+func Color(p Pin, rgb u32) {
+    let bit, half = p.place()
     light(u32(gpio + 0x08 + half * 12), bit, (rgb & 0xFF00) << 8 | rgb >> 8 & 0xFF00 | rgb & 0xFF)
 }

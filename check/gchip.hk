@@ -1,0 +1,258 @@
+module check
+
+import "strings"
+
+// On 32-bit chips LLVM returns a result too large for the registers through
+// a hidden pointer, to a stack slot of its own for each call: no two calls
+// share one, and a function with hundreds of calls returning a string or an
+// error needs a frame of many KB. SlotResults writes the pointer out, the
+// same calling convention, with one slot per type and function, in use only
+// around each call.
+
+// resultRegs is how many 32-bit registers a result of arch comes back in
+// (0: not a 32-bit chip).
+func resultRegs(arch string) i64 {
+    if arch == "riscv32" {
+        return 2
+    }
+    if arch == "xtensa" || arch == "armv6m" {
+        return 4
+    }
+    return 0
+}
+
+// SlotResults rewrites the functions of ir that return more than regs
+// registers, and the calls of them. It runs on the finished text, after
+// its validation (gvalidate.hk).
+func SlotResults(ir string, arch string) string {
+    let regs = resultRegs(arch)
+    if regs == 0 {
+        return clone(ir)
+    }
+    let mut types map[string]string
+    let mut large map[string]bool // the answers so far
+    let mut out = ""
+    let mut fn = ""        // the open function's text after its slots
+    let mut slots []string // the types it has a slot for
+    let mut ret = ""       // the type it returns by pointer
+    let mut open = false
+    for line in strings.Split(ir, "\n") {
+        if !open {
+            if strings.HasPrefix(line, "%") {
+                let eq = strings.Index(line, " = type {")
+                if eq > 0 {
+                    types.set(clone(line[:eq]), clone(line[eq + 8:]))
+                }
+            }
+            let def = strings.HasPrefix(line, "define ")
+            if !def && !strings.HasPrefix(line, "declare ") {
+                append(mut out, line)
+                append(mut out, "\n")
+                continue
+            }
+            let mut at = strings.Index(line, " ") + 1
+            if strings.HasPrefix(line[at:], "private ") || strings.HasPrefix(line[at:], "internal ") {
+                at += strings.Index(line[at:], " ") + 1
+            }
+            let n = typeLen(line[at:])
+            ret = ""
+            if isLarge(line[at:at + n], regs, types, mut large) && !strings.Contains(line, "@llvm.") {
+                ret = clone(line[at:at + n])
+                append(mut out, line[:at])
+                append(mut out, "void")
+                append(mut out, withResult(line[at + n:], "ptr noalias sret(" + ret + ") %ret.p"))
+            } else {
+                append(mut out, line)
+            }
+            append(mut out, "\n")
+            open = def && strings.HasSuffix(line, "{")
+            continue
+        }
+        if line == "}" {
+            // the slots first, in the entry block (whose label may be written)
+            let mut entry = 0
+            let nl = strings.Index(fn, "\n")
+            if nl > 0 && !strings.HasPrefix(fn, " ") && strings.HasSuffix(fn[:nl], ":") {
+                entry = nl + 1
+            }
+            append(mut out, fn[:entry])
+            for i in 0..len(slots) {
+                append(mut out, sp("  %%ret.%d = alloca %s\n", str(i), slots[i]))
+            }
+            append(mut out, fn[entry:])
+            append(mut out, "}\n")
+            fn = ""
+            truncate(mut slots, 0)
+            open = false
+            continue
+        }
+        let text = strings.TrimSpace(line)
+        if ret != "" && strings.HasPrefix(text, "ret ") {
+            let mut end = len(text)
+            let dbg = strings.Index(text, ", !dbg ")
+            if dbg >= 0 {
+                end = dbg
+            }
+            append(mut fn, sp("  store %s, ptr %%ret.p%s\n  ret void%s\n", text[4:end], text[end:], text[end:]))
+            continue
+        }
+        // [%x = ][tail |notail ]call T f(...)
+        let mut at = 0
+        let mut to = ""
+        if strings.HasPrefix(text, "%") {
+            let eq = strings.Index(text, " = ")
+            if eq > 0 {
+                to = clone(text[:eq])
+                at = eq + 3
+            }
+        }
+        if strings.HasPrefix(text[at:], "tail ") || strings.HasPrefix(text[at:], "notail ") {
+            at += strings.Index(text[at:], " ") + 1
+        }
+        if strings.HasPrefix(text[at:], "call ") {
+            let t = at + 5
+            let n = typeLen(text[t:])
+            let rest = text[t + n:]
+            let named = strings.HasPrefix(rest, " @") && !strings.HasPrefix(rest, " @llvm.")
+            if (named || strings.HasPrefix(rest, " %")) && isLarge(text[t:t + n], regs, types, mut large) {
+                let mut i = 0
+                for i < len(slots) && slots[i] != text[t:t + n] {
+                    i++
+                }
+                if i == len(slots) {
+                    append(mut slots, clone(text[t:t + n]))
+                }
+                let slot = sp("%%ret.%d", str(i))
+                append(mut fn, sp("  call void @llvm.lifetime.start.p0(i64 -1, ptr %s)\n  call void", slot))
+                append(mut fn, withResult(rest, "ptr sret(" + slots[i] + ") " + slot))
+                if to != "" {
+                    append(mut fn, sp("\n  %s = load %s, ptr %s", to, slots[i], slot))
+                }
+                append(mut fn, sp("\n  call void @llvm.lifetime.end.p0(i64 -1, ptr %s)\n", slot))
+                continue
+            }
+        }
+        append(mut fn, line)
+        append(mut fn, "\n")
+    }
+    return out
+}
+
+// WithoutMarks is ir with no lifetime marks: they are for boards, where memory
+// is scarce, and for the sanitizers, which find a mistake in them. A computer's
+// programs were slower with them (JSON 7%, a word count 5%).
+func WithoutMarks(ir string) string {
+    let mark = "\n  call void @llvm.lifetime." // (a line's start: a constant may hold the words)
+    let mut out = ""
+    let mut from = 0
+    for {
+        let at = strings.Index(ir[from:], mark)
+        if at < 0 {
+            break
+        }
+        append(mut out, ir[from:from + at])
+        from += at + 1
+        from += strings.Index(ir[from:], "\n") // (kept: the next line may be a mark too)
+    }
+    append(mut out, ir[from:])
+    return out
+}
+
+// largeTable reports whether the function whose lines these are, after its
+// define, has an array of 2 KB or so in its frame.
+func largeTable(lines []string) bool {
+    let mut none map[string]string
+    for l in lines {
+        if l == "}" || l == "start:" {
+            break
+        }
+        let at = strings.Index(l, " = alloca [")
+        if at >= 0 {
+            let t = l[at + len(" = alloca "):]
+            if typeRegs(t[:typeLen(t)], none) >= 512 {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// withResult puts the result's parameter first in s: a function's name, its
+// parameters and what follows.
+func withResult(s string, param string) string {
+    let mut quoted = false
+    for i in 0..len(s) {
+        if s[i] == '"' {
+            quoted = !quoted
+        } else if s[i] == '(' && !quoted {
+            if strings.HasPrefix(s[i + 1:], ")") {
+                return s[:i + 1] + param + s[i + 1:]
+            }
+            return s[:i + 1] + param + ", " + s[i + 1:]
+        }
+    }
+    return clone(s)
+}
+
+// typeLen is the length of the type s starts with.
+func typeLen(s string) i64 {
+    let mut depth = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == '{' || c == '[' || c == '<' {
+            depth++
+        } else if c == '}' || c == ']' || c == '>' {
+            depth--
+        } else if depth == 0 && (c == ' ' || c == ',') {
+            return i
+        }
+    }
+    return len(s)
+}
+
+func isLarge(t string, regs i64, types map[string]string, large mut map[string]bool) bool {
+    if t == "" || t[0] != '{' && t[0] != '[' && t[0] != '%' {
+        return false
+    }
+    if large.has(t) {
+        let known, _ = large.get(t)
+        return known
+    }
+    let l = typeRegs(t, types) > regs
+    large.set(clone(t), l)
+    return l
+}
+
+// typeRegs is how many 32-bit registers a value of t takes.
+func typeRegs(t string, types map[string]string) i64 {
+    if t == "i64" || t == "double" {
+        return 2
+    }
+    if t == "" || t[0] != '{' && t[0] != '[' && t[0] != '%' {
+        return 1
+    }
+    if t[0] == '%' {
+        if !types.has(t) {
+            return 1
+        }
+        let d, _ = types.getClone(t)
+        return typeRegs(d, types)
+    }
+    let inner = strings.TrimSpace(t[1:len(t) - 1])
+    if t[0] == '[' {
+        let x = strings.Index(inner, " x ")
+        let mut n = 0
+        for i in 0..x {
+            n = n * 10 + i64(inner[i] - '0')
+        }
+        return n * typeRegs(inner[x + 3:], types)
+    }
+    let mut n = 0
+    let mut at = 0
+    for at < len(inner) {
+        let l = typeLen(inner[at:])
+        n += typeRegs(inner[at:at + l], types)
+        at += l + 2 // ", "
+    }
+    return n
+}

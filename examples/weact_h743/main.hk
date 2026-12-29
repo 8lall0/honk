@@ -6,17 +6,18 @@ import "machine"
 import "time"
 
 func main() {
-    machine.Output(machine.LED)
-    machine.Input(machine.Key, machine.PullDown)
+    let led = machine.LED
+    led.Configure(machine.PinConfig{ Mode: machine.PinOutput })
+    machine.Key.Configure(machine.PinConfig{ Mode: machine.PinInputPulldown })
     machine.Print("Hello from Honk!\n", machine.Yellow)
     let mut n = 0
     for {
         n++
         fmt.Println("blink", n)
-        machine.Print(fmt.Sprintf("%d, key %v\n", n, machine.Get(machine.Key)), machine.White)
-        machine.Set(machine.LED, true)
+        machine.Print(fmt.Sprintf("%d, key %v\n", n, machine.Key.Get()), machine.White)
+        led.High()
         time.Sleep(200 * time.Millisecond)
-        machine.Set(machine.LED, false)
+        led.Low()
         time.Sleep(800 * time.Millisecond)
     }
 }

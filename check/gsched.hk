@@ -82,9 +82,7 @@ func (g mut Gen) stopCheckResult(v string, rt string, results []i64) {
         }
     }
     g.dropTemps(0)
-    // the variables at the shared stop.exit (emitExits)
-    g.stopExit = true
-    g.terminate("br label %stop.exit")
+    g.leaveStopped() // the variables there
     g.startBlock(cont)
 }
 
@@ -851,8 +849,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
         } else {
             g.stopCheck()
         }
-        let mut top []cvar
-        append(mut g.scopes, top)
+        g.openScope()
         if s.Arms[i].IsRecv {
             let pos = s.Arms[i].Pos
             let et = g.typeOf(elems[i], pos)
@@ -899,15 +896,10 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
             }
         }
         g.block(p, s.Arms[i].Body, false)
+        g.closeScope()
         if !g.term {
-            let last = len(g.scopes) - 1
-            for let mut j = len(g.scopes[last]) - 1; j >= 0; j-- {
-                let c = clone(g.scopes[last][j])
-                g.dropVar(c)
-            }
             g.terminate(sp("br label %%%s", end))
         }
-        truncate(mut g.scopes, len(g.scopes) - 1)
     }
     g.startBlock(other)
     g.stopCheck()

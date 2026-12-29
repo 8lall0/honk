@@ -9,13 +9,14 @@ import "time"
 
 // show sets the colour of the light, on whichever of the two pins it is.
 func show(color u32) {
-    machine.Color(48, color)
-    machine.Color(21, color)
+    machine.Color(machine.GPIO48, color)
+    machine.Color(machine.GPIO21, color)
 }
 
 func light() {
-    machine.Output(48)
-    machine.Output(21)
+    for p in []machine.Pin{machine.GPIO48, machine.GPIO21} {
+        p.Configure(machine.PinConfig{ Mode: machine.PinOutput })
+    }
     for {
         for mark in "...---..." {
             if mark == '.' {

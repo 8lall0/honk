@@ -103,6 +103,11 @@ func main() error {
         failed++
     }
 
+    let old = checkEmbedded(honk)
+    if old != "" {
+        fmt.Println(fmt.Sprintf("FAIL embedded: %v", old))
+        failed++
+    }
     let uncoded = checkPanics(honk)
     if uncoded != "" {
         fmt.Println(fmt.Sprintf("FAIL panics: %v", uncoded))
@@ -999,6 +1004,25 @@ func checkPanics(honk string) string {
         let _ = os.Remove(name + end)
     }
     return ""
+}
+
+// checkEmbedded checks that a program is built again when a file it embeds
+// has changed ("" if so).
+func checkEmbedded(honk string) string {
+    let dir = fmt.Sprintf("%v/honk-embedded-%v", tempDir(), os.Getpid())
+    let _ = os.MkdirAll(dir)
+    let _ = os.WriteFile(dir + "/honk.mod", []u8("module main\n"))
+    let _ = os.WriteFile(dir + "/main.hk", []u8("module main\n\nimport \"embed\"\nimport \"fmt\"\n\nfunc main() {\n    fmt.Println(embed.File(\"text\"))\n}\n"))
+    let mut bad = ""
+    for text in []string{"one", "two"} {
+        let _ = os.WriteFile(dir + "/text", []u8(text))
+        let out, err, _ = honkRun(honk, []string{"run", dir}, "")
+        if strings.TrimSpace(out) != text {
+            bad += fmt.Sprintf("honk run with %v in the embedded file printed:\n%v%v", text, out, err)
+        }
+    }
+    let _ = os.RemoveAll(dir)
+    return bad
 }
 
 // checkNatives checks that docs/natives.md has a row for each key of

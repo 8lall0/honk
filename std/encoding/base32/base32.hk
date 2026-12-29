@@ -79,6 +79,26 @@ func (e Encoding) EncodedLen(n i64) i64 {
     return n / 5 * 8 + (n % 5 * 8 + 4) / 5
 }
 
+// pairs encodes src from out[16] on, two letters at a time from a table of
+// the pairs, and gives how many groups of 5 bytes it did: all but the last
+// few. Its own function: the table is not in the frame of a short text's.
+func pairs(src []u8, out mut []u8, abc [32]u8) i64 {
+    let mut pair [1024]u16
+    for k in 0..1024 {
+        pair[k] = u16(abc[k >> 5]) | u16(abc[k & 31]) << 8
+    }
+    let mut at = 16
+    let mut i = 0
+    for i + 8 <= len(src) && at + 8 <= len(out) {
+        let v = binary.BigEndian.Uint64(src[i:i + 8])
+        let w = u64(pair[v >> 54]) | u64(pair[v >> 44 & 1023]) << 16 | u64(pair[v >> 34 & 1023]) << 32 | u64(pair[v >> 24 & 1023]) << 48
+        binary.LittleEndian.PutUint64(mut out[at:at + 8], w)
+        at += 8
+        i += 5
+    }
+    return i / 5
+}
+
 // EncodeToString is src in base32.
 func (e Encoding) EncodeToString(src []u8) string {
     let mut out = make([]u8, 16 + e.EncodedLen(len(src)))
@@ -89,20 +109,8 @@ func (e Encoding) EncodeToString(src []u8) string {
     let mut abc [32]u8 // indexes below 32 need no check
     let _ = copy(mut abc[:], e.alphabet)
     if len(src) >= 2048 {
-        // long: two letters at a time, from a table of the pairs
-        let mut pair [1024]u16
-        for k in 0..1024 {
-            pair[k] = u16(abc[k >> 5]) | u16(abc[k & 31]) << 8
-        }
-        let mut i = 0
-        for i + 8 <= len(src) && at + 8 <= len(out) {
-            let v = binary.BigEndian.Uint64(src[i:i + 8])
-            let w = u64(pair[v >> 54]) | u64(pair[v >> 44 & 1023]) << 16 | u64(pair[v >> 34 & 1023]) << 32 | u64(pair[v >> 24 & 1023]) << 48
-            binary.LittleEndian.PutUint64(mut out[at:at + 8], w)
-            at += 8
-            i += 5
-            whole++
-        }
+        whole = pairs(src, mut out, abc)
+        at += whole * 8
     }
     for whole < len(src) / 5 { // 5 bytes, 8 letters
         let i = whole * 5

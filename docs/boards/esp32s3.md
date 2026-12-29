@@ -32,25 +32,57 @@ file, which goes at address 0 of the flash, and `-panic=short` a smaller one
 
 | Function | What it does |
 | --- | --- |
-| `machine.Output(pin)` | makes a pin an output, low |
-| `machine.Set(pin, high)` | sets an output |
-| `machine.Input(pin, pull)` | makes a pin an input; `machine.PullUp`, `PullDown` or `PullNone`: what it reads with nothing connected |
-| `machine.Get(pin)` | reads a pin |
+| `pin.Configure(machine.PinConfig{ Mode: mode })` | sets a pin up: `machine.PinOutput`, or `machine.PinInput`, `PinInputPullup`, `PinInputPulldown`: what it reads with nothing connected (either, high, low) |
+| `pin.High()`, `pin.Low()`, `pin.Set(high)` | set an output |
+| `pin.Get()` | reads a pin |
 | `machine.Color(pin, color)` | sets a colour light (WS2812) on an output pin: `0xRRGGBB`, 0 for off. It is on pin 48 or 21 of most small boards |
 | `machine.Speed()` | the processor's cycles in a second |
 
-A pin is its GPIO number, 0 to 48. Pins 19 and 20 are the USB port, and 26 to
-32 the flash.
+A pin is `machine.GPIO0` to `machine.GPIO48`. Pins 19 and 20 are the USB port,
+and 22 to 37 the flash and memory, or missing. The names are those of
+TinyGo's `machine` package, the same on every board.
+
+## Parts on a bus: SPI and I2C
+
+Sensors, displays and memory cards talk over one of two buses, `machine.SPI0`
+or `machine.I2C0` (`SPI1` and `I2C1` are more of the same).
+
+```go
+let mut bus = machine.I2C0
+bus.Configure(machine.I2CConfig{ Frequency: 400000 }) // SCL GPIO9, SDA GPIO8
+let mut data = make([]u8, 2)
+let err = bus.ReadRegister(0x48, 0x00, mut data) // part 0x48, from its register 0 on
+```
+
+```go
+let screen = machine.SPI0
+let err = screen.Configure(machine.SPIConfig{ Frequency: 8000000 }) // SCK GPIO12, SDO GPIO11, SDI GPIO13
+let err2 = screen.Write([]u8{1, 2, 3})
+```
+
+| Function | What it does |
+| --- | --- |
+| `bus.Tx(address, w, mut r)` | I2C: writes `w` to a part, then reads `r` from it; an error if the part does not answer |
+| `bus.Write(address, w)` | I2C: only writes |
+| `bus.ReadRegister(address, register, mut data)`, `bus.WriteRegister(address, register, data)` | I2C: reads or writes a part's registers |
+| `screen.Tx(w, mut r)` | SPI: sends `w`, and puts what comes back in `r` |
+| `screen.Write(w)`, `screen.Transfer(b)` | SPI: only sends; one byte each way |
+
+`SCL` and `SDA` in the `I2CConfig`, and `SCK`, `SDO` and `SDI` in the
+`SPIConfig`, choose any other pins.
+An SPI part has one more pin, which your program holds low while it talks to
+it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.
 
 ## What is not there
 
 - Wi-Fi and Bluetooth: Espressif gives the code for them only in compiled form.
-- The program runs from memory: with its data it must fit in 288 KB.
+- The program stays in the flash, up to 4 MB; what it works with (its
+  variables, its stacks, what it allocates) must fit in 288 KB of memory.
 - One of the two processors, at 160 of its 240 MHz, without its unit for
   decimals: they are worked out in software.
-- A goroutine has 8 KB of stack and `main` 13: parts of the library (JSON, XML,
-  Base64, compression) can need more, and stop the program with "stack
+- A goroutine has 8 KB of stack and `main` 13: parts of the library
+  (cryptography, compression) can need more, and stop the program with "stack
   overflow". Use them in `main`, or not at all.
-- No I2C or SPI for your own parts, no voltages, no PWM, no extra memory
+- No voltages, no PWM, no extra memory
   (PSRAM).
 - The older ESP32, and the S2, C3 and C6, are other chips.

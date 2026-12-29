@@ -136,12 +136,16 @@ struct genFn {
     cur       string
     body      string
     allocas   string
+    fresh     []slot
+    marks     []mark
     condDepth i64
     dbgSP     i64
     exitVars  []cvar
     retSlot   string
     retExit   bool
-    stopExit  bool
+    stopping  string
+    frameVars []cvar
+    outs      []scopeOut
     chkSites  []panicSite
     frozen    map[i64]bool
 }
@@ -149,8 +153,9 @@ struct genFn {
 func (g mut Gen) saveFn() genFn {
     return genFn{ fd: g.fd, litFd: g.litFd, results: take(mut g.results), tmp: g.tmp, label: g.label, locals: take(mut g.locals),
         scopes: take(mut g.scopes), temps: take(mut g.temps), loops: take(mut g.loops), term: g.term,
-        cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), condDepth: g.condDepth, dbgSP: g.dbgSP,
-        exitVars: take(mut g.exitVars), retSlot: take(mut g.retSlot), retExit: g.retExit, stopExit: g.stopExit,
+        cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), fresh: take(mut g.fresh), marks: take(mut g.marks), condDepth: g.condDepth, dbgSP: g.dbgSP,
+        exitVars: take(mut g.exitVars), retSlot: take(mut g.retSlot), retExit: g.retExit, stopping: take(mut g.stopping),
+        frameVars: take(mut g.frameVars), outs: take(mut g.outs),
         chkSites: take(mut g.chkSites), frozen: take(mut g.frozenCaps) }
 }
 
@@ -169,12 +174,16 @@ func (g mut Gen) restoreFn(s own genFn) {
     g.cur = take(mut st.cur)
     g.body = take(mut st.body)
     g.allocas = take(mut st.allocas)
+    g.fresh = take(mut st.fresh)
+    g.marks = take(mut st.marks)
     g.condDepth = st.condDepth
     g.dbgSP = st.dbgSP
     g.exitVars = take(mut st.exitVars)
     g.retSlot = take(mut st.retSlot)
     g.retExit = st.retExit
-    g.stopExit = st.stopExit
+    g.stopping = take(mut st.stopping)
+    g.frameVars = take(mut st.frameVars)
+    g.outs = take(mut st.outs)
     g.chkSites = take(mut st.chkSites)
     g.frozenCaps = take(mut st.frozen)
 }
@@ -238,6 +247,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
             g.emit(sp("store i64 -4611686018427387904, ptr %s", env))
         } else {
             env = g.alloca(envT)
+            g.fresh[len(g.fresh) - 1].env = true
             g.emit(sp("store i64 -4611686018427387904, ptr %s", env))
         }
         let dp = g.newTmp()
@@ -403,7 +413,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     // a frame (and the stack check) like a named function's
     let lname = sp("func literal at %s", g.c.posText(fl.Pos))
     append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)))
-    let text = sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.stackCheck(lname, fl.Pos), bigAggregates(g.body))
+    let text = sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.stackCheck(lname, fl.Pos), bigAggregates(g.marked()))
     let rt = g.resultType(fl.Pos)
     truncate(mut g.litBodies, len(g.litBodies) - 1)
     g.restoreFn(saved)

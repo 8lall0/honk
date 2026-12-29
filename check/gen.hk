@@ -47,6 +47,7 @@ func boolStr(b bool) string {
 }
 
 struct genLoop {
+    slots      i64 // g.fresh before the body
     label      string
     brk        string
     cont       string
@@ -98,6 +99,8 @@ struct Gen {
     helperDefs    string
     body          string
     allocas       string
+    fresh         []slot // the frame's slots of the statements and blocks being emitted
+    marks         []mark // where they come into use and go out of it
     strs          map[string]string
     constTexts    map[string]string // strConst's values → their texts
     types         map[i64]string    // named index → LLVM type name
@@ -161,10 +164,12 @@ struct Gen {
     sigUsed       bool           // a std/os/signal native was compiled (sigRuntime)
     fuzzUsed      bool           // a std/testing fuzz native was compiled (fuzzRuntime)
     constArrays   map[i64]string // array constant → its global
-    exitVars      []cvar         // the function's flagged variables, in declaration order
+    exitVars      []cvar         // the open scopes' flagged variables, in declaration order
+    frameVars     []cvar         // those of the whole frame (absentSlot)
+    outs          []scopeOut     // one per open scope but the function's own
+    stopping      string         // whether the way out is a stop's (an i1's address; "" unused)
     retSlot       string         // the result's storage on the way to ret.exit ("" unused)
     retExit       bool           // a return jumps to ret.exit
-    stopExit      bool           // a stop check jumps to stop.exit
     chkSites      []panicSite    // checks sharing the function's chk.panic block
     frozenCaps    map[i64]bool   // no call changes them (unreachedByCall): an own literal's captures not declared mut, read parameters (the caller passed a copy if the call could change them), names bound to a part of one
     goSites       i64
@@ -550,9 +555,11 @@ func lockedI64(line string, load i64, n i64) string {
 // (a microcontroller's flash is small). Only fmt's asks is still always
 // inlined: its constant answers are what leaves unused verbs out.
 func forSize(ir string) string {
+    let giant = 8000 // lines
     let lines = strings.Split(ir, "\n")
     let mut out = ""
-    for line in lines {
+    for i in 0..len(lines) {
+        let line = lines[i]
         if strings.HasPrefix(line, "define ") && strings.HasSuffix(line, " {") {
             let mut end = len(line) - 2
             let dbg = strings.Index(line, " !dbg ")
@@ -562,6 +569,11 @@ func forSize(ir string) string {
             let mut size = " minsize optsize"
             if strings.Contains(line, "@\"std.fmt.asks\"(") {
                 size = " alwaysinline"
+            } else if largeTable(lines[i + 1:]) {
+                size = " minsize optsize noinline" // (its callers' frames stay small)
+            } else if len(lines) > i + giant && !slices.Contains(lines[i:i + giant], "}") {
+                // clang's own search for repeated code takes minutes there
+                size = " optsize \"nooutline\""
             }
             append(mut out, strings.ReplaceAll(line[:end], " alwaysinline", ""))
             append(mut out, size)
@@ -1344,6 +1356,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     g.cur = "start"
     let _ = take(mut g.locals)
     truncate(mut g.scopes, 0)
+    truncate(mut g.outs, 0)
     let mut top []cvar
     append(mut g.scopes, top)
     truncate(mut g.temps, 0)
@@ -1442,6 +1455,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         }
     }
     g.emitExits()
+    let text = g.marked()
     if isLeaf(g.body, g.pureNames) {
         // a leaf (it calls no function): its callers need no stop check
         // after calling it, and it needs no stack check (it cannot recurse)
@@ -1449,17 +1463,17 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         // unless its frame may be larger than what the check leaves
         // below the bound (16 KB, a Cortex-M 3): arrays, structs, very long bodies
         if g.goos != "none" || (!strings.Contains(g.allocas, "alloca [") && !strings.Contains(g.allocas, "alloca {") && (len(g.body) < 2000 || (!g.onChip() && len(g.body) < 16000))) {
-            return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, bigAggregates(g.body))
+            return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, bigAggregates(text))
         }
     }
     let check = g.stackCheck(traceName(g.fnName(p, fd.Id)), fd.Pos)
     if g.goos == "none" {
         // nothing below the stack stops a write there: the check comes
         // before the parameters' stores, which may be large
-        let body = strings.TrimPrefix(g.body, "start:\n")
+        let body = strings.TrimPrefix(text, "start:\n")
         return sp("%s%s%s%sstart:\n%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, check, paramStores, bigAggregates(body))
     }
-    return sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, check, bigAggregates(g.body))
+    return sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, check, bigAggregates(text))
 }
 
 // unrolled is function, and for a small one that calls itself a twin
@@ -1697,7 +1711,195 @@ func (g mut Gen) markCall(pos syntax.Pos) {
 func (g mut Gen) alloca(lt string) string {
     let addr = g.newTmp()
     append(mut g.allocas, sp("  %s = alloca %s\n", addr, lt))
+    if lt[0] == '{' || lt[0] == '[' || lt[0] == '%' { // (LLVM keeps the others in registers)
+        append(mut g.fresh, slot{ addr: clone(addr) })
+    }
     return addr
+}
+
+// slot is one of alloca's; started: its start is marked.
+struct slot {
+    addr    string
+    started bool
+    env     bool // a closure's captures
+}
+
+// scopeOut is the way out of a scope for a return or a stop inside it.
+struct scopeOut {
+    label string // the block that drops the scope's variables, then goes to the next scope's ("" unused)
+    vars  i64    // g.exitVars before the scope
+    sites i64    // g.chkSites before it
+    chk   string // the block of its checks' panic, in a goroutine program ("" unused)
+    slots i64    // g.fresh before it
+    at    i64    // where the scope's text starts
+}
+
+// mark is a line for the place at of the function's text.
+struct mark {
+    at   i64
+    line string
+}
+
+// use marks the slots since from as in use from at on, to the end of the
+// statement or block that ends them: LLVM then gives several one place in the
+// frame. A slot some path still uses later (the shared exits) stays its own.
+func (g mut Gen) use(from i64, at i64) {
+    for i in from..len(g.fresh) {
+        if !g.fresh[i].started {
+            g.fresh[i].started = true
+            append(mut g.marks, mark{ at: at, line: "  call void @llvm.lifetime.start.p0(i64 -1, ptr " + g.fresh[i].addr + ")\n" })
+        }
+    }
+}
+
+// unuse ends the use of the slots since from here, if the code gets here.
+func (g mut Gen) unuse(from i64) {
+    if !g.term {
+        for i in from..len(g.fresh) {
+            g.unuseSlot(i)
+        }
+    }
+    truncate(mut g.fresh, from)
+}
+
+func (g mut Gen) unuseSlot(i i64) {
+    append(mut g.marks, mark{ at: len(g.body), line: "  call void @llvm.lifetime.end.p0(i64 -1, ptr " + g.fresh[i].addr + ")\n" })
+}
+
+// openScope opens a scope for variables, closeScope ends it: what falls
+// through drops them, and so does what leaves the function from inside, in a
+// block of its own, on its way to the next scope's: each scope's drops are
+// there once for the ones that go on, once for all that leave.
+func (g mut Gen) openScope() {
+    let _ = g.curLabel()
+    let mut s []cvar
+    append(mut g.scopes, s)
+    append(mut g.outs, scopeOut{ vars: len(g.exitVars), sites: len(g.chkSites), slots: len(g.fresh), at: len(g.body) })
+}
+
+func (g mut Gen) closeScope() {
+    let k = len(g.outs) - 1
+    let out = clone(g.outs[k])
+    g.use(out.slots, out.at)
+    let falls = !g.term
+    let mut on = ""
+    if falls {
+        g.dropTop()
+        for i in out.slots..len(g.fresh) {
+            g.unuseSlot(i)
+        }
+    }
+    if len(g.chkSites) > out.sites && out.chk != "" {
+        // (a goroutine's panic comes back, to drop what the scope has)
+        if falls {
+            on = g.newLabel("on")
+            g.terminate("br label %" + on)
+        }
+        g.checksPanic(out.sites, out.chk, len(g.exitVars) > out.vars)
+    }
+    let label = clone(g.outs[k].label)
+    if label != "" {
+        if falls && on == "" {
+            on = g.newLabel("on")
+            g.terminate("br label %" + on)
+        }
+        g.startBlock(label)
+        for let mut i = len(g.exitVars) - 1; i >= out.vars; i-- {
+            let c = clone(g.exitVars[i])
+            g.dropVar(c)
+        }
+        for i in out.slots..len(g.fresh) {
+            g.unuseSlot(i)
+        }
+    }
+    truncate(mut g.fresh, out.slots)
+    truncate(mut g.exitVars, out.vars)
+    truncate(mut g.scopes, len(g.scopes) - 1)
+    truncate(mut g.outs, k)
+    if label != "" {
+        g.leave()
+    }
+    if on != "" {
+        g.startBlock(on)
+    }
+}
+
+// leave goes out of the function, by way of the scopes open: their variables
+// are dropped there. The slots of the statements being emitted, whose
+// temporaries are dropped already, are not in use any more.
+func (g mut Gen) leave() {
+    // the first scope with something to drop or give back: what one declares
+    // after this point is not there yet
+    let mut k = len(g.outs) - 1
+    for k >= 0 && len(g.exitVars) == g.outs[k].vars && !g.startedFrom(g.outs[k].slots) {
+        k--
+    }
+    let mut from = 0
+    let mut label = "ret.exit"
+    if k >= 0 {
+        from = g.outs[k].slots
+        if g.outs[k].label == "" {
+            g.outs[k].label = g.newLabel("leave")
+        }
+        label = clone(g.outs[k].label)
+    }
+    for i in from..len(g.fresh) {
+        if !g.fresh[i].started && !g.flagged(g.fresh[i].addr) {
+            g.unuseSlot(i)
+        }
+    }
+    g.terminate("br label %" + label)
+}
+
+func (g Gen) startedFrom(from i64) bool {
+    for i in from..len(g.fresh) {
+        if g.fresh[i].started {
+            return true
+        }
+    }
+    return false
+}
+
+// flagged says whether the slot is a variable's that the way out may drop.
+func (g Gen) flagged(addr string) bool {
+    for let mut i = len(g.exitVars) - 1; i >= 0; i-- {
+        if g.exitVars[i].addr == addr {
+            return true
+        }
+    }
+    return false
+}
+
+// leaveStopped is leave for a goroutine that ends here (honk_unwind).
+func (g mut Gen) leaveStopped() {
+    if g.stopping == "" {
+        g.stopping = g.alloca("i1")
+        append(mut g.allocas, sp("  store i1 false, ptr %s\n", g.stopping))
+    }
+    g.emit(sp("store i1 true, ptr %s", g.stopping))
+    g.leave()
+}
+
+// marked is the function's body with its marks. (A debugger shows a variable
+// to its function's end: none then.)
+func (g mut Gen) marked() string {
+    let mut marks = take(mut g.marks)
+    truncate(mut g.fresh, 0)
+    if g.debug || len(marks) == 0 {
+        return clone(g.body)
+    }
+    g.useIntrinsic("declare void @llvm.lifetime.start.p0(i64, ptr)")
+    g.useIntrinsic("declare void @llvm.lifetime.end.p0(i64, ptr)")
+    slices.SortStableFunc(mut marks, func(a mark, b mark) i64 { return a.at - b.at })
+    let mut out = ""
+    let mut at = 0
+    for m in marks {
+        append(mut out, g.body[at:m.at])
+        append(mut out, m.line)
+        at = m.at
+    }
+    append(mut out, g.body[at:])
+    return out
 }
 
 // declare stores v in a new variable of the current scope. An owning
@@ -2000,17 +2202,15 @@ func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
         return
     }
     if !fnScope {
-        let mut s []cvar
-        append(mut g.scopes, s)
+        g.openScope()
+    } else {
+        truncate(mut g.fresh, 0) // the parameters' slots: no marks, in use to the end
     }
     for i in 0..len(b.Stmts) {
         g.stmt(p, b.Stmts[i])
     }
     if !fnScope {
-        if !g.term {
-            g.dropTop()
-        }
-        truncate(mut g.scopes, len(g.scopes) - 1)
+        g.closeScope()
     }
 }
 
@@ -2019,8 +2219,7 @@ func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
 // through them (as an if condition's do), dropped after the arms, before
 // .m (the order a break or return out of an arm gives too).
 func (g mut Gen) matchBlock(p load.Program, b syntax.Block) {
-    let mut s []cvar
-    append(mut g.scopes, s)
+    g.openScope()
     g.dbgMark(stmtPos(b.Stmts[0]))
     let mark = len(g.temps)
     g.stmt0(p, b.Stmts[0])
@@ -2029,10 +2228,9 @@ func (g mut Gen) matchBlock(p load.Program, b syntax.Block) {
     }
     if !g.term {
         g.dropTemps(mark)
-        g.dropTop()
     }
     truncate(mut g.temps, mark)
-    truncate(mut g.scopes, len(g.scopes) - 1)
+    g.closeScope()
 }
 
 // isMatchLet reports whether s is a match expansion's let .m = subject.
@@ -2056,11 +2254,42 @@ func (g mut Gen) dropTop() {
 func (g mut Gen) stmt(p load.Program, s syntax.Stmt) {
     g.dbgMark(stmtPos(s))
     let mark = len(g.temps)
+    let _ = g.curLabel()
+    let slots = len(g.fresh)
+    let at = len(g.body)
     g.stmt0(p, s)
     if !g.term {
         g.dropTemps(mark)
     }
     truncate(mut g.temps, mark)
+    g.use(slots, at)
+    // what is assigned may look at the statement's slots, if it holds borrows
+    // or is a closure: they stay to the function's end
+    let mut looks = false
+    let mut assigns = true
+    match s {
+        syntax.SAssign(a) {
+            looks = g.c.ts.holdsBorrow(g.c.typeOf(a.Target))
+        }
+        syntax.SMultiAssign(m) {
+            for t in m.Targets {
+                looks = looks || g.c.ts.holdsBorrow(g.c.typeOf(t))
+            }
+        }
+        else {
+            assigns = false
+        }
+    }
+    for i in slots..len(g.fresh) {
+        looks = looks || assigns && g.fresh[i].env
+    }
+    if looks {
+        truncate(mut g.fresh, slots)
+        return
+    }
+    if !(s is syntax.SLet(_)) { // (a let's: its block's)
+        g.unuse(slots)
+    }
 }
 
 func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
@@ -2110,11 +2339,17 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         syntax.SBreak(b) {
             let n = g.loopOf(b.Label)
             g.dropJump(g.loops[n].tempMark, g.loops[n].scopeDepth, false)
+            for i in g.loops[n].slots..len(g.fresh) {
+                g.unuseSlot(i)
+            }
             g.terminate(sp("br label %%%s", g.loops[n].brk))
         }
         syntax.SContinue(b) {
             let n = g.loopOf(b.Label)
             g.dropJump(g.loops[n].tempMark, g.loops[n].scopeDepth, false)
+            for i in g.loops[n].slots..len(g.fresh) {
+                g.unuseSlot(i)
+            }
             g.terminate(sp("br label %%%s", g.loops[n].cont))
         }
         syntax.SReturn(r) {
@@ -2319,8 +2554,7 @@ func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types
     }
     let h, _ = g.c.info.CheckHandlers.get(b.Id)
     if h >= 0 {
-        let mut s []cvar
-        append(mut g.scopes, s)
+        g.openScope()
         let hsym, _ = g.c.info.Handlers.get(h)
         g.declare(hsym, vals[idx], TError, pos, true)
         if g.fd < 0 {
@@ -2334,7 +2568,7 @@ func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types
         if !g.term {
             g.terminate("unreachable") // handlers always return
         }
-        truncate(mut g.scopes, len(g.scopes) - 1)
+        g.closeScope()
     } else {
         g.returnErr(vals[idx])
     }
@@ -2429,69 +2663,103 @@ func (g mut Gen) resetExits() {
     truncate(mut g.exitVars, 0)
     g.retSlot = ""
     g.retExit = false
-    g.stopExit = false
+    g.stopping = ""
+    truncate(mut g.frameVars, 0)
     truncate(mut g.chkSites, 0)
 }
 
-// exitReturn returns v (the function's result; "" for none) through the
-// shared ret.exit block, which drops the variables still owning their
-// values: one copy of the drops per function, not one per return.
+// exitReturn returns v (the function's result; "" for none) by way of the
+// open scopes' ways out, which drop the variables still owning their values:
+// one copy of the drops per scope, not one per return.
 func (g mut Gen) exitReturn(v string) {
     if len(g.results) > 0 {
         let rt = g.resultType(syntax.Pos{})
         if g.retSlot == "" {
+            let slots = len(g.fresh)
             g.retSlot = g.alloca(rt)
+            truncate(mut g.fresh, slots) // every return's
         }
         g.emit(sp("store %s %s, ptr %s", rt, v, g.retSlot))
     }
     g.retExit = true
-    g.terminate("br label %ret.exit")
+    g.leave()
 }
 
-// emitExits emits the shared exits the function's body used: ret.exit
-// (drops, then the stored result) and stop.exit (drops while unwinding,
-// then a zero result).
+// emitExits emits the end of the way out: ret.exit drops the function's own
+// scope and returns the stored result, or a zero one if the goroutine stops.
 func (g mut Gen) emitExits() {
-    if len(g.chkSites) > 0 {
-        // one panic call for the function's checks, not one each: a small
-        // function full of checks stays cheap enough to inline
-        g.startBlock("chk.panic")
-        let sites = take(mut g.chkSites)
-        let mut pa []string
-        let mut pb []string
-        let mut pd []string
-        for s in sites {
-            append(mut pa, sp("[ %s, %%%s ]", s.a, s.label))
-            append(mut pb, sp("[ %s, %%%s ]", s.b, s.label))
-            append(mut pd, sp("[ %s, %%%s ]", s.desc, s.label))
-        }
-        g.emit(sp("%%chk.a = phi i64 %s", strings.Join(pa, ", ")))
-        g.emit(sp("%%chk.b = phi i64 %s", strings.Join(pb, ", ")))
-        g.emit(sp("%%chk.d = phi ptr %s", strings.Join(pd, ", ")))
-        g.panicAt("%chk.a", "%chk.b", "%chk.d")
+    g.checksPanic(0, "chk.panic", true)
+    if !g.retExit && g.stopping == "" {
+        return
     }
-    if g.retExit {
-        g.startBlock("ret.exit")
-        g.dropExitVars()
-        if len(g.results) == 0 {
-            g.terminate("ret void")
-        } else {
-            let rt = g.resultType(syntax.Pos{})
-            let v = g.newTmp()
-            g.emit(sp("%s = load %s, ptr %s", v, rt, g.retSlot))
-            g.terminate(sp("ret %s %s", rt, v))
+    g.startBlock("ret.exit")
+    g.dropExitVars()
+    if g.stopping != "" {
+        if g.retExit {
+            let stopped = g.newTmp()
+            g.emit(sp("%s = load i1, ptr %s", stopped, g.stopping))
+            g.terminate(sp("br i1 %s, label %%ret.stopped, label %%ret.done", stopped))
+            g.startBlock("ret.stopped")
         }
-    }
-    if g.stopExit {
-        g.startBlock("stop.exit")
-        g.dropExitVars()
         g.emit("call void @honk_unwind(i64 -1)")
         if len(g.results) == 0 {
             g.terminate("ret void")
         } else {
             g.terminate(sp("ret %s zeroinitializer", g.resultType(syntax.Pos{})))
         }
+        if !g.retExit {
+            return
+        }
+        g.startBlock("ret.done")
     }
+    if len(g.results) == 0 {
+        g.terminate("ret void")
+        return
+    }
+    let rt = g.resultType(syntax.Pos{})
+    let v = g.newTmp()
+    g.emit(sp("%s = load %s, ptr %s", v, rt, g.retSlot))
+    g.terminate(sp("ret %s %s", rt, v))
+}
+
+// checksPanic emits, in a block, one panic call for the checks from on, not one
+// each: a small function full of checks stays cheap enough to inline.
+// Not here: the panic is the enclosing scope's.
+func (g mut Gen) checksPanic(from i64, block string, here bool) {
+    if len(g.chkSites) == from {
+        return
+    }
+    g.startBlock(block)
+    let mut pa []string
+    let mut pb []string
+    let mut pd []string
+    for s in g.chkSites[from:] {
+        append(mut pa, sp("[ %s, %%%s ]", s.a, s.label))
+        append(mut pb, sp("[ %s, %%%s ]", s.b, s.label))
+        append(mut pd, sp("[ %s, %%%s ]", s.desc, s.label))
+    }
+    g.emit(sp("%%%s.a = phi i64 %s", block, strings.Join(pa, ", ")))
+    g.emit(sp("%%%s.b = phi i64 %s", block, strings.Join(pb, ", ")))
+    g.emit(sp("%%%s.d = phi ptr %s", block, strings.Join(pd, ", ")))
+    truncate(mut g.chkSites, from)
+    let site = panicSite{ label: clone(block), a: "%" + block + ".a", b: "%" + block + ".b", desc: "%" + block + ".d" }
+    if here {
+        g.panicAt(site.a, site.b, site.desc)
+        return
+    }
+    append(mut g.chkSites, site)
+    g.terminate("br label %" + g.checksBlock(len(g.outs) - 2))
+}
+
+// checksBlock is where the failed checks of the scope k go (-1: the function's).
+func (g mut Gen) checksBlock(k i64) string {
+    if !g.usesGo || k < 0 {
+        return "chk.panic"
+    }
+    if g.outs[k].chk == "" {
+        g.outs[k].chk = g.newLabel("chk")
+    }
+    return clone(g.outs[k].chk)
 }
 
 // dropExitVars drops every flagged variable still owning its value, the
@@ -2499,6 +2767,10 @@ func (g mut Gen) emitExits() {
 func (g mut Gen) dropExitVars() {
     for let mut i = len(g.exitVars) - 1; i >= 0; i-- {
         let c = clone(g.exitVars[i])
+        g.dropVar(c)
+    }
+    for let mut i = len(g.frameVars) - 1; i >= 0; i-- {
+        let c = clone(g.frameVars[i])
         g.dropVar(c)
     }
 }
@@ -2682,8 +2954,7 @@ func runsNothing(code string, known map[string]bool, pure map[string]bool) bool 
 }
 
 func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
-    let mut sc []cvar
-    append(mut g.scopes, sc) // the scope of the init variable
+    g.openScope() // of the init variable
     if s.HasInit {
         g.letStmt(p, s.Init)
     }
@@ -2718,7 +2989,7 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
         g.terminate(sp("br label %%%s", end))
     }
     g.startBlock(body)
-    append(mut g.loops, genLoop{ label: s.Label, brk: end, cont: post, scopeDepth: len(g.scopes), tempMark: mark })
+    append(mut g.loops, genLoop{ label: s.Label, brk: end, cont: post, scopeDepth: len(g.scopes), tempMark: mark, slots: len(g.fresh) })
     g.block(p, s.Body, false)
     if !g.term {
         g.dropTemps(mark)
@@ -2749,8 +3020,7 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
         g.terminate(sp("br label %%%s", head))
     }
     g.startBlock(end)
-    g.dropTop()
-    truncate(mut g.scopes, len(g.scopes) - 1)
+    g.closeScope()
 }
 
 // loopOf is the index of the loop a break or continue leaves: the

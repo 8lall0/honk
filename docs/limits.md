@@ -42,15 +42,15 @@ Experimental: run on QEMU's virt board only, no chip's board comes with honk yet
 
 ## Raspberry Pi Pico (armv6m, std/board/pico)
 
-one core; no I2C, SPI, PWM or PIO drivers; the Pico W's radio and the Pico 2 (another chip) not supported; interrupts reach the board's one irq handler only; memory natives with a size over 2 GB are refused; needs arm-none-eabi-gcc's libgcc; flash is read one bit at a time (the way every chip knows: slow code outside the 16 KB cache); no backend validation beyond the common one: libgcc, rt.c and boot.S are trusted; flash.sh and `honk run` on a Pico are for Linux; the USB identity is Raspberry Pi's for a Pico's serial port; `-panic=short` keeps the texts the program or the runtime makes itself (slice bounds, panic(msg) with a message built when running).
+one core; no PWM or PIO drivers; SPI and I2C were never tried on the board (I2C is the code the ESP32-S3 ran); the Pico W's radio and the Pico 2 (another chip) not supported; interrupts reach the board's one irq handler only; memory natives with a size over 2 GB are refused; needs arm-none-eabi-gcc's libgcc; flash is read one bit at a time (the way every chip knows: slow code outside the 16 KB cache); no backend validation beyond the common one: libgcc, rt.c and boot.S are trusted; flash.sh and `honk run` on a Pico are for Linux; the USB identity is Raspberry Pi's for a Pico's serial port; `-panic=short` keeps the texts the program or the runtime makes itself (slice bounds, panic(msg) with a message built when running).
 
 ## WeAct MiniSTM32H743 (armv6m, std/board/weact_h743)
 
-experimental, tried on one board; the Cortex-M7 runs Cortex-M0+ code at 64 of its 480 MHz: no FPU, no caches; no I2C, SPI, ADC, PWM, SD card, second flash or camera; the H750 version (128 KB of flash) untried; one goroutine at a time may use the display; about 1 restart in 6 the chip's loader does not appear on USB, and a new program needs the BOOT0 button; flash.sh and `honk run` are for Linux and need dfu-util; the USB identity is ST's for a serial port.
+experimental, tried on one board; the Cortex-M7 runs Cortex-M0+ code at 64 of its 480 MHz: no FPU, no caches; SPI1, SPI2 and I2C were never tried on the board; no ADC, PWM, SD card, second flash or camera; the H750 version (128 KB of flash) untried; one goroutine at a time may use the display; about 1 restart in 6 the chip's loader does not appear on USB, and a new program needs the BOOT0 button; flash.sh and `honk run` are for Linux and need dfu-util; the USB identity is ST's for a serial port.
 
 ## ESP32-S3 (xtensa, std/board/esp32s3)
 
-experimental, tried on one board; needs Espressif's clang (HONK_CC) and esptool 5; the whole program in RAM (288 KB with its data); one processor at 160 of 240 MHz, no FPU, no register windows; no Wi-Fi, Bluetooth, I2C, SPI, ADC, PWM or PSRAM; the example programs have no emulator run for Xtensa, so the suite only checks that the board's program compiles to IR; the 221 examples of riscv-ok.txt were run on the board by hand (2026-12-29): 176 right, the others too large for its memory or stack, too slow for the wait, waiting for input that never ends, or (compress_port) refused by clang; clang 22 can fail on functions with 256 bytes to 2 KB of stack: main.hk widens those and tries again (widenFrame); no backend validation beyond the common one: soft.c, rt.c and boot.S are trusted; flash.sh and `honk run` are for Linux.
+experimental, tried on one board; needs Espressif's clang (HONK_CC) and esptool 5; program in the flash (up to 4 MB), 288 KB of RAM for its data; one processor at 160 of 240 MHz, no FPU, no register windows; I2C tried only without a part (none answers) and against a simulated one, SPI with its output as its input; no Wi-Fi, Bluetooth, ADC, PWM or PSRAM; the example programs have no emulator run for Xtensa, so the suite only checks that the board's program compiles to IR; the 221 examples of riscv-ok.txt were run on the board by hand (2026-12-29): 176 right, the others too large for its memory or stack, too slow for the wait, waiting for input that never ends, or (compress_port) refused by clang; clang 22 can fail on functions with 256 bytes to 2 KB of stack: main.hk widens those and tries again (widenFrame); no backend validation beyond the common one: soft.c, rt.c and boot.S are trusted; flash.sh and `honk run` are for Linux.
 
 ## math
 
@@ -251,6 +251,11 @@ The whole-program composition (each call running its callee) is argued in proof/
   Gen's word that a value is a &T ("; lent") and which results of a function
   value are borrows ("; loaned"); a buffer the function frees itself is
   taken to hold borrows.
+- Lifetime marks (boards, sanitizer builds): an address kept in memory (a
+  closure's captures, a struct holding a &T) is not followed; Gen leaves such
+  slots in use, and the suite under `-sanitize address` checks that it does.
+  `SlotResults` and `WithoutMarks` (gchip.hk) rewrite the text after it was
+  judged: trusted.
 - A borrowing call stored directly (`Ref{ it: f(xs) }`) where a source lies
   behind another borrow is refused by the verifier, whose input cannot say
   it; its message says to bind the result with `let` first.

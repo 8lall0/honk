@@ -72,14 +72,14 @@ func lcdStart() {
         return
     }
     volatile.Store32(heapStart() + 2048 + 4, 1)
-    Output(PE + 10)
-    Set(PE + 10, true) // dark until it is set up
-    for n in []i64{PE + 11, PE + 13} {
-        Output(n)
-        Set(n, true)
+    PE10.Configure(PinConfig{ Mode: PinOutput })
+    PE10.High() // dark until it is set up
+    for p in []Pin{PE11, PE13} {
+        p.Configure(PinConfig{ Mode: PinOutput })
+        p.High()
     }
-    function(PE + 12, 5)
-    function(PE + 14, 5)
+    PE12.function(5)
+    PE14.function(5)
     set32(rcc + 0xF0, 1 << 13) // APB2ENR
     let _ = volatile.Load32(rcc + 0xF0)
     volatile.Store32(spi, 0x1000)                                       // CR1: not a listener
@@ -103,7 +103,7 @@ func lcdStart() {
     }
     Fill(0, 0, Width, Height, Black)
     command(0x29)
-    Set(PE + 10, false)
+    PE10.Low()
 }
 
 func out(b u8) {
@@ -120,11 +120,11 @@ func settle() {
 
 func command(b u8) {
     settle()
-    Set(PE + 11, false)
-    Set(PE + 13, false)
+    PE11.Low()
+    PE13.Low()
     out(b)
     settle()
-    Set(PE + 13, true)
+    PE13.High()
 }
 
 func data(b u8) {
