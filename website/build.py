@@ -212,7 +212,7 @@ LANGS = [("honk", "Honk"), ("rust", "Rust"), ("go", "Go")]
 SRC = f"{GITHUB}/blob/main/bench"
 # title, directory of the programs, what to know, rows: (name in bench.json, task, languages, note)
 BENCH = [
-    ("Sorting, maps and text", "runtime", "Rust's standard map hashes keys in a slower way that an attacker cannot force into collisions. Honk's map has that protection too since 0.5.4, but these numbers are of 0.5.3, which did not: compare them with the bar with a fast hash.", [
+    ("Sorting, maps and text", "runtime", "Rust's standard map hashes keys in a slower, more careful way (SipHash), against an attacker who picks keys that collide. Honk's map guards against that with a secret number chosen at each start and a lighter hash, as Rust's <code>foldhash</code> crate does: that is the bar with a fast hash, and the fairer one to compare with.", [
         ("sort5M", "Sort 5 million numbers", "", ""),
         ("map1M", "Map: add 1 million numbers, look up 2 million", "", ""),
         ("strings1M", "Join a million numbers into a text, then split it", "", "Go's parts share the text's memory; Honk and Rust copy each one."),
@@ -235,7 +235,7 @@ BENCH = [
     ]),
     ("JSON", "json", "100,000 records, 19 MB. Rust with <code>serde_json</code>, Go with its standard library.", [
         ("marshal100k", "Write JSON", "", ""),
-        ("unmarshal100k", "Read JSON", "", "Honk checks the whole text before it changes anything, as Go does. Rust does not, and is faster for it."),
+        ("unmarshal100k", "Read JSON", "", "The records are read into an empty list. Into a value that already holds something, Honk first checks the whole text, as Go does, and takes longer."),
     ]),
     ("Compression", "flate", "Deflate, the method inside gzip and zip, on JSON. Rust with the <code>flate2</code> crate and its default engine; it has faster ones to choose. Stronger settings give smaller files, and the three do not give the same size.", [
         ("deflate1", "Compress, fastest setting", "", ""),
@@ -246,7 +246,7 @@ BENCH = [
     ]),
     ("WebAssembly", "wasm", "The same programs run in Node, against Rust. Honk uses 64-bit memory there and Rust 32-bit, which needs fewer checks. Both may use its vector instructions.", [
         ("wasm_sort", "Sort a million numbers", "honk rust", ""),
-        ("wasm_map", "Map: 2 million updates", "honk rust", ""),
+        ("wasm_map", "Map: 2 million updates", "honk rust", "The fast hash here is a simpler one, with no guard against keys that collide."),
         ("wasm_text", "Build a text and count its words", "honk rust", "Rust with its standard, slower hash."),
         ("wasm_trees", "Build and free tree nodes", "honk rust", ""),
         ("wasm_fib", "Many small function calls", "honk rust", ""),

@@ -1,5 +1,6 @@
+// cargo: foldhash = "0.1"
 // The Rust twin of bench/runtime/main.hk (scripts/vsgo.sh with VS=rust),
-// std only. Rust has no goroutines: the ping-pongs run on OS threads with
+// std but for foldhash. Rust has no goroutines: the ping-pongs run on OS threads with
 // std::sync::mpsc (what a std-only Rust program would do) and there is no
 // goroutines100k row. HashMap is std's default (SipHash) but in the _fast rows.
 use std::collections::HashMap;
@@ -7,16 +8,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
 
-// Fast is a quick hash for whole numbers, much as Honk's maps have (std's
-// default, SipHash, also resists keys chosen to collide; this does not).
-#[derive(Default)]
-struct Fast(u64);
-impl std::hash::Hasher for Fast {
-    fn finish(&self) -> u64 { self.0 ^ (self.0 >> 29) }
-    fn write(&mut self, b: &[u8]) { for x in b { self.0 = (self.0 ^ *x as u64).wrapping_mul(0x9E3779B97F4A7C15) } }
-    fn write_i64(&mut self, x: i64) { self.0 = (x as u64).wrapping_mul(0x9E3779B97F4A7C15) }
-}
-type FastMap = HashMap<i64, i64, std::hash::BuildHasherDefault<Fast>>;
+// The _fast rows: foldhash, the hash the hashbrown crate has by default.
+type FastMap<K> = HashMap<K, i64, foldhash::fast::RandomState>;
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_micros() as f64 / 1000.0
@@ -173,7 +166,7 @@ fn main() {
     // map1M and wordcount1M with a fast hash (last: what they allocate
     // changes nothing for the others)
     let t = Instant::now();
-    let mut m: FastMap = FastMap::default();
+    let mut m: FastMap<i64> = FastMap::default();
     for i in 0..1000000i64 {
         m.insert(i * 7, i);
     }
@@ -184,7 +177,7 @@ fn main() {
     }
     println!("map1M_fast {:.1} ms lower", ms(t));
     let t = Instant::now();
-    let mut wc3: HashMap<&str, i64, std::hash::BuildHasherDefault<Fast>> = HashMap::default();
+    let mut wc3: FastMap<&str> = FastMap::default();
     let list: Vec<&str> = words.split_whitespace().collect();
     for w in list {
         *wc3.entry(w).or_insert(0) += 1;
