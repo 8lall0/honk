@@ -1870,6 +1870,15 @@ owned result is dropped on its stop check's path (`stopCheckResult`;
 shutdown used to lose it); variadic argument buffers are flagged
 temporaries (t -1: freed) until filled.
 
+**What a panic or the program's end must give back** (2026-12-29). A Mutex's
+value is lent through a guard whose drop sends it back (`lent`, std/sync): a
+panic in Lock's function lost it, and every later Lock waited for ever. The
+value is as the panic left it (Go's `defer Unlock`; Rust's poisoning would
+change every Lock's signature). The guard borrows the Mutex: a handle of its
+own cost 10 ns a Lock. A value received by a goroutine that is being stopped is
+dropped by the stop check after the recv, and in each arm of a select
+(`stopCheckResult`); it leaked. examples/sync_panic, recv_stopped.
+
 ## Streaming bodies
 
 **Streaming bodies** (2026-11-15, reliability plan decision 3,

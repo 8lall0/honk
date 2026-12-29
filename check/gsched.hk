@@ -672,7 +672,6 @@ func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) 
             let out = g.alloca(et)
             let ok = g.newTmp()
             g.emit(sp("%s = call i1 @honk_chan_recv(ptr %s, ptr %s, i64 %s, %%str %s)", ok, ch, out, g.sizeOf(et), ps))
-            g.stopCheck()
             let v = g.newTmp()
             let a = g.newTmp()
             let b = g.newTmp()
@@ -680,6 +679,7 @@ func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) 
             let rt = g.resultTypeOf(clone(ci.Results), pos)
             g.emit(sp("%s = insertvalue %s undef, %s %s, 0", a, rt, et, v))
             g.emit(sp("%s = insertvalue %s %s, i1 %s, 1", b, rt, a, ok))
+            g.stopCheckResult(b, rt, ci.Results)
             return b, clone(ci.Results)
         }
         "close" {
@@ -809,12 +809,9 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
             g.ifThenEnd(done)
         }
     }
-    g.stopCheck()
+    // the stop check is in each arm: a stopped goroutine drops what it received
     let end = g.newLabel("select.end")
-    let mut other = end
-    if s.HasElse {
-        other = g.newLabel("select.else")
-    }
+    let other = g.newLabel("select.else")
     let mut cases []string
     let mut labels []string
     for i in 0..n {
@@ -825,6 +822,14 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
     g.terminate(sp("switch i64 %s, label %%%s [ %s ]", idx, other, strings.Join(cases, " ")))
     for i in 0..n {
         g.startBlock(labels[i])
+        if s.Arms[i].IsRecv && g.needsDrop(elems[i]) {
+            let et = g.typeOf(elems[i], s.Arms[i].Pos)
+            let v = g.newTmp()
+            g.emit(sp("%s = load %s, ptr %s", v, et, outs[i]))
+            g.stopCheckResult(v, et, []i64{elems[i]})
+        } else {
+            g.stopCheck()
+        }
         let mut top []cvar
         append(mut g.scopes, top)
         if s.Arms[i].IsRecv {
@@ -883,12 +888,13 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
         }
         truncate(mut g.scopes, len(g.scopes) - 1)
     }
+    g.startBlock(other)
+    g.stopCheck()
     if s.HasElse {
-        g.startBlock(other)
         g.block(p, s.Else, false)
-        if !g.term {
-            g.terminate(sp("br label %%%s", end))
-        }
+    }
+    if !g.term {
+        g.terminate(sp("br label %%%s", end))
     }
     g.startBlock(end)
 }

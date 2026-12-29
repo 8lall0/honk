@@ -1,0 +1,92 @@
+// A value received by a goroutine that is being stopped, as main has ended, is
+// dropped: by recv, a loop over a channel, select, and a Mutex lent once more.
+// (The goroutines end in any order: every note has the same name.)
+module main
+
+import "fmt"
+import "sync"
+import "thread"
+import "time"
+
+struct Note {
+    name string
+}
+
+func (n mut Note) drop() {
+    if n.name != "" {
+        fmt.Println("dropped", n.name)
+    }
+}
+
+func hold(m sync.Mutex[Note], ready chan bool) {
+    m.Lock(func(n mut Note) {
+        n.name = "a note"
+        send(ready, true)
+        time.Sleep(time.Hour)
+    })
+}
+
+func lock(m sync.Mutex[Note]) {
+    m.Lock(func(n mut Note) {
+        n.name += " never"
+    })
+}
+
+struct Sender {
+    ch   chan Note
+    name string
+}
+
+func (s mut Sender) drop() {
+    send(s.ch, Note{ name: s.name })
+}
+
+func give(ch chan Note, name own string) {
+    let _s = Sender{ ch: ch, name: name }
+    time.Sleep(time.Hour)
+}
+
+func one(ch chan Note) {
+    let n, _ = recv(ch)
+    fmt.Println("not reached", n.name)
+}
+
+func all(ch chan Note) {
+    for n in ch {
+        fmt.Println("not reached", n.name)
+    }
+}
+
+func either(a chan Note, b chan Note) {
+    select {
+        let n, _ = recv(a) {
+            fmt.Println("not reached", n.name)
+        }
+        let n, _ = recv(b) {
+            fmt.Println("not reached", n.name)
+        }
+    }
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    let m = sync.NewMutex(Note{ name: "lent" })
+    let ready = make(chan bool, 1)
+    p.Go(hold(m, ready))
+    let _, _ = recv(ready)
+    p.Go(lock(m))
+    p.Go(lock(m))
+    let a = make(chan Note, 0)
+    let b = make(chan Note, 0)
+    let c = make(chan Note, 0)
+    let d = make(chan Note, 0)
+    p.Go(give(a, "a note"))
+    p.Go(give(b, "a note"))
+    p.Go(give(d, "a note"))
+    time.Sleep(5 * time.Millisecond)
+    p.Go(one(a))
+    p.Go(all(b))
+    p.Go(either(c, d))
+    time.Sleep(5 * time.Millisecond)
+    fmt.Println("main ends")
+}

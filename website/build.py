@@ -249,7 +249,7 @@ BENCH = [
         ("wasm_map", "Map: 2 million updates", "honk rust", "The fast hash here is a simpler one, with no guard against keys that collide."),
         ("wasm_text", "Build a text and count its words", "honk rust", "Rust with its standard, slower hash."),
         ("wasm_trees", "Build and free tree nodes", "honk rust", ""),
-        ("wasm_fib", "Many small function calls", "honk rust", ""),
+        ("wasm_fib", "Many small function calls", "honk rust", "Honk stops at an overflow, and WebAssembly has no quick way to notice one. Rust with its overflow checks on takes about as long as Honk."),
         ("wasm_matmul", "Multiply two matrices", "honk rust", ""),
         ("wasm_mandel", "Draw a fractal", "honk rust", ""),
         ("wasm_size", "Size of the program", "honk rust", ""),

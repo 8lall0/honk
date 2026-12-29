@@ -1,0 +1,71 @@
+// A panic while a goroutine has a Mutex's value gives the value back: the
+// next Lock finds it as the panic left it, and does not wait for ever. The
+// same for TryLock and for what is made of a Mutex (Map, Once).
+module main
+
+import "fmt"
+import "sync"
+import "thread"
+
+func index(xs []i64, i i64) i64 {
+    return xs[i]
+}
+
+func lock(m sync.Mutex[[]string], wait bool) error {
+    let f = func(v mut []string) {
+        append(mut v, "half done " + str(len(v)))
+        let _ = index([]i64{1}, len(v))
+        append(mut v, "not reached")
+    }
+    if wait {
+        m.Lock(f)
+    } else {
+        fmt.Println("got it:", m.TryLock(f))
+    }
+    return error.No
+}
+
+func update(m sync.Map[string, i64]) error {
+    m.Update("a", func(v mut i64) {
+        v = index([]i64{1}, v)
+    })
+    return error.No
+}
+
+func ask(o sync.Once[string]) error {
+    fmt.Println("once:", o.Get())
+    return error.No
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    let m = sync.NewMutex([]string{"start"})
+    for wait in []bool{true, false} {
+        let err, _ = recv(p.Go(lock(m, wait)))
+        fmt.Println(err)
+        m.Lock(func(v mut []string) {
+            fmt.Println(len(v), v)
+        })
+    }
+    let counts = sync.NewMap[string, i64]()
+    counts.Set("a", 7)
+    let uerr, _ = recv(p.Go(update(counts)))
+    let n, _ = counts.Get("a")
+    fmt.Println(uerr, n)
+
+    let tries = sync.NewMutex(0)
+    let once = sync.NewOnce(func() string {
+        let mut t = 0
+        tries.Lock(func(n mut i64) {
+            n++
+            t = n
+        })
+        if t == 1 {
+            panic("the first try")
+        }
+        return "made at try " + str(t)
+    })
+    let e1, _ = recv(p.Go(ask(once)))
+    let e2, _ = recv(p.Go(ask(once)))
+    fmt.Println(e1, e2)
+}

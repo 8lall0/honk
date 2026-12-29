@@ -20,15 +20,27 @@ func NewMutex[T any](v own T) Mutex[T] {
     return Mutex[T]{ ch: ch }
 }
 
+// lent is a Mutex's value while f has it; its drop gives the value back,
+// also when f panics.
+struct lent[T any] {
+    v T
+    m &Mutex[T]
+}
+
+func (l mut lent[T]) drop() {
+    send(l.m.ch, take(mut l.v))
+}
+
 // Lock runs f with the value, while no other goroutine can use it. The
-// value cannot escape f: f borrows it.
+// value cannot escape f: f borrows it. If f panics the Mutex is free again,
+// and the value is as f left it.
 func (m Mutex[T]) Lock(f func(mut T)) {
-    let mut v, ok = recv(m.ch)
+    let v, ok = recv(m.ch)
     if !ok {
         return
     }
-    f(mut v)
-    send(m.ch, v)
+    let mut l = lent[T]{ v: v, m: m }
+    f(mut l.v)
 }
 
 // TryLock is Lock if no other goroutine has the value now; if one has, it
@@ -47,9 +59,8 @@ func (m Mutex[T]) TryLock(f func(mut T)) bool {
     if len(held) == 0 {
         return false
     }
-    let mut v = take(mut held[0])
-    f(mut v)
-    send(m.ch, v)
+    let mut l = lent[T]{ v: take(mut held[0]), m: m }
+    f(mut l.v)
     return true
 }
 
