@@ -1,0 +1,574 @@
+// Build makes the website, for GitHub Pages: the presentation, the docs
+// (from docs/*.md, honk help and honk doc) and the playground, taken from
+// playground/site: run playground/build.sh first. Links are relative: the
+// site works in any directory. From the repository's directory:
+//
+//    ./honk run website/build [out]    # out: website/site; needs cmark-gfm
+module main
+
+import "encoding/json"
+import "errors"
+import "fmt"
+import "html"
+import "os"
+import "os/exec"
+import "path/filepath"
+import "regexp"
+import "slices"
+import "strings"
+
+let github = "https://github.com/8lall0/honk"
+let spec = "Language Core Spec v0.1.md"
+
+// Site is what the pages share: where they go, the search's entries (a name,
+// where it is, its address) and the foot of every page.
+struct Site {
+    out    string
+    search [][]string
+    foot   string
+    tokens regexp.Regexp // for color
+    decls  regexp.Regexp // the first line of a declaration
+}
+
+// Section is a heading of a page, for the list of contents.
+struct Section {
+    level i64
+    id    string
+    name  string
+}
+
+struct Doc {
+    html     string
+    title    string
+    sections []Section
+}
+
+// Page is a file and its name in a list: a page of the docs, a file on
+// GitHub, or a guide in docs/boards and the page made of it.
+struct Page {
+    path string
+    name string
+    file string
+}
+
+func docPages() []Page {
+    return []Page{
+        Page{ path: "", name: "Getting started" },
+        Page{ path: "card.html", name: "Honk on one page" },
+        Page{ path: "spec.html", name: "The language" },
+        Page{ path: "asm.html", name: "Assembly and C" },
+        Page{ path: "std/", name: "Standard library" },
+        Page{ path: "commands.html", name: "Commands" },
+        Page{ path: "boards/", name: "Boards" },
+    }
+}
+
+func onGithub() []Page {
+    return []Page{
+        Page{ path: "docs/decisions.md", name: "Design decisions" },
+        Page{ path: "docs/implementation.md", name: "How it works inside" },
+        Page{ path: "docs/limits.md", name: "Known limits" },
+        Page{ path: "proof/README.md", name: "The proof" },
+    }
+}
+
+func boards() []Page {
+    return []Page{
+        Page{ path: "index.html", name: "Boards", file: "README.md" },
+        Page{ path: "pico.html", name: "Raspberry Pi Pico", file: "pico.md" },
+        Page{ path: "weact_h743.html", name: "WeAct MiniSTM32H743", file: "weact_h743.md" },
+    }
+}
+
+func read(name string) (string, error) {
+    let b, ?err = os.ReadFile(name)
+    return string(b)
+}
+
+func write(s Site, name string, text string) error {
+    let p = filepath.Join(s.out, name)
+    let ?err = os.MkdirAll(filepath.Dir(p))
+    return os.WriteFile(p, []u8(text))
+}
+
+// run gives what a command prints, given input.
+func run(input string, name string, args ...string) (string, error) {
+    let mut c = exec.Command(name)
+    for a in args {
+        append(mut c.Args, a)
+    }
+    if input != "" {
+        c.Stdin = strings.NewReader(input)
+    }
+    let b, err = c.Output()
+    if err != error.No {
+        return "", fmt.Errorf("%s: %w", strings.Join(c.Args, " "), err)
+    }
+    return string(b)
+}
+
+func honk(args ...string) (string, error) {
+    let mut all = []string{}
+    for a in args {
+        append(mut all, a)
+    }
+    return run("", "./honk", all...)
+}
+
+// replace gives s with each match of re, given with its groups, replaced by
+// what f returns.
+func replace(re regexp.Regexp, s string, f func([]string) string) string {
+    let mut b = strings.Builder{}
+    let mut at = 0
+    for m in re.FindAllStringSubmatchIndex(s, -1) {
+        let mut groups = []string{}
+        for let mut i = 0; i < len(m); i += 2 {
+            append(mut groups, group(m[i] >= 0, s, m[i], m[i + 1]))
+        }
+        b.WriteString(s[at:m[0]])
+        b.WriteString(f(groups))
+        at = m[1]
+    }
+    b.WriteString(s[at:])
+    return b.String()
+}
+
+// group is s[from:to], or "" for a group that is not in the match.
+func group(there bool, s string, from i64, to i64) string {
+    if !there {
+        return ""
+    }
+    return clone(s[from:to])
+}
+
+func tokens() regexp.Regexp {
+    return regexp.MustCompile(`(//[^\n]*)|("(?:\\.|[^"\\\n])*"|` + "`[^`]*`" + `|'(?:\\.|[^'\\\n])+')|(\b\d[\w.]*)` +
+        `|(\b(?:module|import|func|struct|enum|interface|let|mut|if|else|for|break|continue|return|is|own|select|asm|in|match)\b)`)
+}
+
+// color is Honk code as HTML: comments, strings, numbers and keywords in
+// spans of class c, s, n and k.
+func color(s Site, code string) string {
+    let mut b = strings.Builder{}
+    let mut at = 0
+    for m in s.tokens.FindAllStringSubmatchIndex(code, -1) {
+        let mut class = ""
+        for i, c in "csnk" {
+            if m[2 + 2 * i] >= 0 {
+                class = str(c)
+            }
+        }
+        b.WriteString(html.EscapeString(code[at:m[0]]))
+        b.WriteString(`<span class="` + class + `">` + html.EscapeString(code[m[0]:m[1]]) + "</span>")
+        at = m[1]
+    }
+    b.WriteString(html.EscapeString(code[at:]))
+    return b.String()
+}
+
+func slug(text string) string {
+    let s = strings.Trim(regexp.MustCompile(`[^\p{L}\p{N}_]+`).ReplaceAllString(strings.ToLower(text), "-"), "-")
+    if s == "" {
+        return "section"
+    }
+    return s
+}
+
+// plain is the text of a piece of HTML.
+func plain(h string) string {
+    return html.UnescapeString(regexp.MustCompile("<[^>]+>").ReplaceAllString(h, ""))
+}
+
+// link is where a link of a guide in folder leads in the site; up leads to
+// the site's docs/.
+func link(href string, up string, folder string) string {
+    if regexp.MustCompile("^(?:[a-z]+:|#)").MatchString(href) || strings.HasSuffix(href, ".html") || strings.HasSuffix(href, "/") {
+        return href
+    }
+    let path, part, found = strings.Cut(href, "#")
+    let name = filepath.Join(folder, strings.ReplaceAll(path, "%20", " "))
+    let mut page = ""
+    if name == "docs/" + spec {
+        page = "spec.html"
+    } else if name == "docs/card.md" || name == "docs/asm.md" {
+        page = strings.TrimSuffix(filepath.Base(name), ".md") + ".html"
+    }
+    for b in boards() {
+        if name == "docs/boards/" + b.file {
+            page = "boards/" + b.path
+        }
+    }
+    if page == "" {
+        return github + "/blob/main/" + strings.ReplaceAll(name, " ", "%20")
+    }
+    if found && part != "" {
+        page += "#" + part
+    }
+    return up + page
+}
+
+// markdown makes the HTML of a guide; page is its path in the site, and
+// place what the search says of its sections.
+func markdown(s mut Site, text string, page string, place string) (Doc, error) {
+    let raw, ?err = run(text, "cmark-gfm", "-e", "table", "-e", "autolink", "-e", "strikethrough")
+    let mut up = ""
+    let mut folder = "docs"
+    if strings.HasPrefix(page, "docs/boards/") {
+        up = "../"
+        folder = "docs/boards"
+    }
+    let mut seen map[string]i64
+    let mut sections = []Section{}
+    let mut found = [][]string{}
+    let mut h = replace(regexp.MustCompile("<h([1-4])>(.*?)</h[1-4]>"), raw, func(m []string) string {
+        let name = plain(m[2])
+        let mut id = slug(name)
+        let before, _ = seen.get(id)
+        let n = before + 1
+        seen.set(clone(id), n)
+        if n > 1 {
+            id += "-" + str(n)
+        }
+        if m[1] == "1" {
+            return clone(m[0])
+        }
+        append(mut sections, Section{ level: i64(m[1][0] - '0'), id: clone(id), name: clone(name) })
+        append(mut found, []string{name, clone(place), page + "#" + id})
+        return fmt.Sprintf(`<h%s id="%s"><a href="#%s">%s</a></h%s>`, m[1], id, id, m[2], m[1])
+    })
+    for f in found {
+        append(mut s.search, clone(f))
+    }
+    h = replace(regexp.MustCompile(`(?s)<pre><code class="language-(?:go|honk)">(.*?)</code></pre>`), h, func(m []string) string {
+        return "<pre><code>" + color(s, html.UnescapeString(m[1])) + "</code></pre>"
+    })
+    h = replace(regexp.MustCompile(`href="([^"]*)"`), h, func(m []string) string {
+        return `href="` + html.EscapeString(link(html.UnescapeString(m[1]), up, folder)) + `"`
+    })
+    h = strings.ReplaceAll(h, "<table>", `<div class="wide"><table>`)
+    h = strings.ReplaceAll(h, "</table>", "</table></div>")
+    let mut title = ""
+    let t = regexp.MustCompile("<h1>(.*?)</h1>").FindStringSubmatch(h)
+    if len(t) > 0 {
+        title = plain(t[1])
+    }
+    return Doc{ html: h, title: title, sections: sections }, error.No
+}
+
+// top is the bar over every page; now is the entry the page belongs to.
+func top(up string, now string) string {
+    let mut b = strings.Builder{}
+    let mut home = up
+    if up == "" {
+        home = "./"
+    }
+    b.WriteString(`<a class="skip" href="#main">Skip to the text</a>` + "\n" + `<nav class="top" aria-label="Site"><a class="name" href="` + home + `">Honk</a>`)
+    for p in []Page{Page{ path: "docs/", name: "Docs" }, Page{ path: "docs/std/", name: "Library" }, Page{ path: "docs/boards/", name: "Boards" }, Page{ path: "benchmarks/", name: "Benchmarks" }, Page{ path: "playground/", name: "Playground" }} {
+        b.WriteString(`<a href="` + up + p.path + `"` + current(p.name == now) + ">" + p.name + "</a>")
+    }
+    b.WriteString(`<a href="` + github + `">GitHub</a></nav>`)
+    return b.String()
+}
+
+func current(yes bool) string {
+    if yes {
+        return " aria-current=page"
+    }
+    return ""
+}
+
+// head is a page up to its body: title is HTML, extra goes after it.
+func head(title string, extra string, style string) string {
+    let b = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>` + title + ` - Honk</title>
+` + extra
+    return b + `<link rel="icon" href="data:,">
+<link rel="stylesheet" href="` + style + `">
+</head>
+<body>
+`
+}
+
+// page writes a page of the docs. Its path is under docs/, now is its entry
+// in the contents.
+func page(s Site, path string, title string, body string, sections []Section, now string) error {
+    let up = strings.Repeat("../", strings.Count(path, "/"))
+    let mut items = strings.Builder{}
+    for p in docPages() {
+        let here = p.path == now
+        let mut href = up + p.path
+        if href == "" {
+            href = "./"
+        }
+        items.WriteString(`<li><a href="` + href + `"` + current(here) + ">" + p.name + "</a>")
+        let mut sub = strings.Builder{}
+        if here {
+            for x in sections {
+                if x.level == 2 {
+                    sub.WriteString(`<li><a href="#` + x.id + `">` + html.EscapeString(x.name) + "</a></li>")
+                }
+            }
+        }
+        let list = sub.String()
+        if list != "" {
+            items.WriteString("<ul>" + list + "</ul>")
+        }
+        items.WriteString("</li>")
+    }
+    let mut more = strings.Builder{}
+    for p in onGithub() {
+        more.WriteString(`<li><a href="` + github + "/blob/main/" + p.path + `">` + p.name + "</a></li>")
+    }
+    let mut part = "Docs"
+    if strings.HasPrefix(path, "std/") {
+        part = "Library"
+    } else if strings.HasPrefix(path, "boards/") {
+        part = "Boards"
+    }
+    return write(s, "docs/" + path, head(html.EscapeString(title), "", up + "../style.css") + top(up + "../", part) + `
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul>` + items.String() + "</ul><h2>On GitHub</h2><ul>" + more.String() + `</ul></nav></details>
+</div>
+<main id="main"><article>
+` + body + `
+</article></main>
+</div>
+` + s.foot + `
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="` + up + `../search.js"></script>
+</body>
+</html>
+`)
+}
+
+func home(s Site) error {
+    let mut h, ?err = read("website/index.html")
+    h = strings.ReplaceAll(h, "<!--top-->", top("", ""))
+    h = strings.ReplaceAll(h, "<!--foot-->", s.foot)
+    return write(s, "index.html", replace(regexp.MustCompile(`(?s)<!--code\n(.*?)\n-->`), h, func(m []string) string {
+        return "<pre><code>" + color(s, m[1]) + "</code></pre>"
+    }))
+}
+
+func guides(s mut Site) error {
+    let start, ?serr = read("website/start.md")
+    let card, ?cerr = read("docs/card.md")
+    let asmText, ?aerr = read("docs/asm.md")
+    let mut language, ?lerr = read("docs/" + spec)
+    // (the line with its date and author)
+    let by = regexp.MustCompile(`\n[^\n]* · @\w+\n`).FindStringIndex(language)
+    if len(by) > 0 {
+        language = language[:by[0]] + "\n" + language[by[1]:]
+    }
+    let texts = []string{start, card, asmText, language}
+    for i, p in []Page{Page{ path: "index.html", name: "Getting started" }, Page{ path: "card.html", name: "One page" }, Page{ path: "asm.html", name: "Assembly and C" }, Page{ path: "spec.html", name: "Language" }} {
+        let d, ?err = markdown(mut s, texts[i], "docs/" + p.path, p.name)
+        let ?perr = page(s, p.path, d.title, d.html, d.sections, strings.TrimSuffix(p.path, "index.html"))
+    }
+    return error.No
+}
+
+func commands(s mut Site) error {
+    let help, ?err = honk("help")
+    let mut body = "<h1>Commands</h1><p>What <code>honk help</code> says of each command.</p>"
+    let mut sections = []Section{}
+    for m in regexp.MustCompile(`(?m)^    (\w+)  `).FindAllStringSubmatch(help, -1) {
+        let c = m[1]
+        if c == "help" || c == "version" || c == "honk" {
+            continue
+        }
+        let text, ?herr = honk("help", c)
+        body += fmt.Sprintf(`<h2 id="%s"><a href="#%s">honk %s</a></h2><pre>%s</pre>`, c, c, c, html.EscapeString(strings.TrimSpace(text)))
+        append(mut sections, Section{ level: 2, id: c, name: "honk " + c })
+        append(mut s.search, []string{"honk " + c, "Commands", "docs/commands.html#" + c})
+    }
+    return page(s, "commands.html", "Commands", body, sections, "commands.html")
+}
+
+// words is a doc comment as HTML: paragraphs, and lines set further in as
+// code.
+func words(s Site, text string) string {
+    let mut b = strings.Builder{}
+    for part in regexp.MustCompile(`\n\s*\n`).Split(strings.Trim(text, "\n"), -1) {
+        let lines = strings.Split(part, "\n")
+        if slices.ContainsFunc(lines, func(l string) bool { return !strings.HasPrefix(l, "    ") && !strings.HasPrefix(l, "\t") }) {
+            b.WriteString("<p>" + html.EscapeString(part) + "</p>")
+            continue
+        }
+        let mut code = []string{}
+        for l in lines {
+            append(mut code, strings.TrimPrefix(strings.TrimPrefix(l, "\t"), "    "))
+        }
+        b.WriteString("<pre><code>" + color(s, strings.Join(code, "\n")) + "</code></pre>")
+    }
+    return b.String()
+}
+
+// library writes the page of a module that comes with honk, from honk doc
+// -all: file is its path under docs/, now its entry in the contents.
+func library(s mut Site, name string, file string, now string) error {
+    let text, ?err = honk("doc", "-all", name)
+    let lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
+    let first = regexp.MustCompile("^(?:func|struct|enum|interface|let|type) ")
+    let word = regexp.MustCompile(`^\w`)
+    let mut intro = 0
+    for intro < len(lines) && !first.MatchString(lines[intro]) {
+        intro++
+    }
+    let mut starts = []i64{}
+    for i in intro..len(lines) {
+        if word.MatchString(lines[i]) {
+            append(mut starts, i)
+        }
+    }
+    append(mut starts, len(lines))
+    let mut body = "<h1>" + name + "</h1><pre><code>" + color(s, `import "` + name + `"`) + "</code></pre>" + words(s, strings.Join(lines[1:intro], "\n"))
+    let mut names map[string]bool
+    for i in 0..len(starts) - 1 {
+        body += decl(mut s, mut names, lines[starts[i]:starts[i + 1]], "", name, "docs/" + file)
+    }
+    return page(s, file, name, body, []Section{}, now)
+}
+
+// decl is the HTML of a declaration of a module: block holds its lines, its
+// comment and its methods; inside is the type it is a method of.
+func decl(s mut Site, names mut map[string]bool, block []string, inside string, module_ string, file string) string {
+    let mut k = 1
+    if strings.HasSuffix(block[0], "{") && slices.Contains(block, "}") {
+        for block[k] != "}" {
+            k++
+        }
+        k++
+    }
+    let sig = strings.Join(block[:k], "\n")
+    let mut rest = []string{}
+    let mut methods = []i64{}
+    for l in block[k:] {
+        append(mut rest, strings.TrimPrefix(l, "    "))
+        if strings.HasPrefix(rest[len(rest) - 1], "func (") {
+            append(mut methods, len(rest) - 1)
+        }
+    }
+    append(mut methods, len(rest))
+    let mut short = clone(block[0])
+    let m = s.decls.FindStringSubmatch(short)
+    if len(m) > 0 {
+        short = clone(m[1])
+    }
+    let mut full = clone(short)
+    if inside != "" {
+        full = inside + "." + short
+    }
+    if !names.has(full) {
+        names.set(clone(full), true)
+        append(mut s.search, []string{clone(full), clone(module_), file + "#" + full})
+    }
+    let mut h = `<div class="decl" id="` + html.EscapeString(full) + `"><pre><code>` + color(s, sig) + "</code></pre>"
+    let about = strings.Join(rest[:methods[0]], "\n")
+    if strings.TrimSpace(about) != "" {
+        h += words(s, about)
+    }
+    for i in 0..len(methods) - 1 {
+        h += decl(mut s, mut names, rest[methods[i]:methods[i + 1]], short, module_, file)
+    }
+    return h + "</div>"
+}
+
+func std(s mut Site) error {
+    let list, ?err = honk("doc", "std")
+    let mut rows = strings.Builder{}
+    let mut names = []string{}
+    for l in strings.Split(list, "\n") {
+        if strings.TrimSpace(l) == "" {
+            continue
+        }
+        let name = clone(strings.Fields(l)[0])
+        let mut about = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), name))
+        // its first sentence
+        let end = regexp.MustCompile("[.:] |; ").FindStringIndex(about)
+        if len(end) > 0 {
+            about = strings.TrimSuffix(about[:end[1] - 1], ";")
+        }
+        rows.WriteString(fmt.Sprintf(`<dt><a href="%s.html">%s</a></dt><dd>%s</dd>`, name, name, html.EscapeString(strings.TrimRight(about, ":"))))
+        append(mut names, name)
+    }
+    let ?perr = page(s, "std/index.html", "Standard library", `<h1>Standard library</h1><p>Imported as in Go: <code>import "strings"</code>. The packages follow Go's, with the differences the language brings: no global state, and values with one owner.</p><dl class="list">` + rows.String() + "</dl>", []Section{}, "std/")
+    for n in names {
+        append(mut s.search, []string{clone(n), "Package", "docs/std/" + n + ".html"})
+        let ?lerr = library(mut s, n, "std/" + n + ".html", "std/")
+    }
+    return error.No
+}
+
+// guidesOfBoards writes a guide and the functions of each board, apart from
+// the library.
+func guidesOfBoards(s mut Site) error {
+    for b in boards() {
+        let text, ?err = read("docs/boards/" + b.file)
+        let mut d, ?merr = markdown(mut s, text, "docs/boards/" + b.path, b.name)
+        if b.file != "README.md" {
+            let board = "board/" + strings.TrimSuffix(b.file, ".md")
+            let api = strings.TrimSuffix(b.path, ".html") + "_functions.html"
+            d.html += `<h2 id="all"><a href="#all">Every function</a></h2><p><a href="` + api + `">What <code>honk doc ` + board + "</code> shows</a>.</p>"
+            let ?lerr = library(mut s, board, "boards/" + api, "boards/")
+        }
+        let ?perr = page(s, "boards/" + b.path, b.name, d.html, d.sections, "boards/")
+    }
+    // (where the Pico's guide was until 0.6.1)
+    return write(s, "docs/pico.html", `<!DOCTYPE html>
+<html lang="en"><meta charset="utf-8"><title>Raspberry Pi Pico - Honk</title><meta http-equiv="refresh" content="0; url=boards/pico.html"><a href="boards/pico.html">Raspberry Pi Pico</a></html>
+`)
+}
+
+func build() error {
+    let mut out = "website/site"
+    if len(os.Args()) > 1 {
+        out = clone(os.Args()[1])
+    }
+    // what is there is deleted: only if it is a site
+    let old, rerr = os.ReadDir(out)
+    if rerr == error.No && len(old) > 0 && !slices.ContainsFunc(old, func(e os.DirEntry) bool { return e.Name() == ".nojekyll" }) {
+        return fmt.Errorf("%s is not empty, and not a site this program made", out)
+    }
+    let version, ?verr = honk("version")
+    let ?derr = os.RemoveAll(out)
+    let mut s = Site{ out: out, tokens: tokens(), decls: regexp.MustCompile(`^(?:func (?:\([^)]*\) )?|struct |enum |interface |let |type )(\w+)`), foot: `<footer class="foot"><p>Honk ` + regexp.MustCompile("[0-9.]+").FindString(version) + `, MIT license. <a href="` + github + `">Source on GitHub</a></p></footer>` }
+    let ?nerr = write(s, ".nojekyll", "")
+    for f in []string{"style.css", "search.js"} {
+        let text, ?ferr = read("website/" + f)
+        let ?werr = write(s, f, text)
+    }
+    let ?cerr = filepath.CopyDir(s.out + "/font", "website/font")
+    let ?herr = home(s)
+    let ?gerr = guides(mut s)
+    let ?merr = commands(mut s)
+    let ?serr = std(mut s)
+    let ?berr = guidesOfBoards(mut s)
+    let ?xerr = benchmarks(mut s)
+    let found, ?jerr = json.Marshal(s.search)
+    let ?werr = os.WriteFile(s.out + "/search.json", found)
+    let _, playErr = os.Stat("playground/site/honkcc.wasm")
+    if playErr != error.No {
+        return errors.New(s.out + ": done but for the playground: run playground/build.sh, then this again")
+    }
+    let ?perr = filepath.CopyDir(s.out + "/playground", "playground/site")
+    fmt.Printf("%s: done, %d names in the search\n", s.out, len(s.search))
+    return error.No
+}
+
+func main() {
+    let err = build()
+    if err != error.No {
+        let mut e = os.Stderr()
+        let _, _ = fmt.Fprintln(mut e, "website/build:", err)
+        os.Exit(1)
+    }
+}

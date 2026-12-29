@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """scripts/benchpage.py: measures Honk, Rust and Go (scripts/vsgo.sh, and
-bench/wasm in Node) and writes website/bench.json, which website/build.py
+bench/wasm in Node) and writes website/bench.json, which website/build
 makes the benchmark page of. A few minutes, on an idle machine. BENCH_RUNS:
 runs of each program, the best kept (default 5). RUST_WASM: a directory with
 the Rust library for wasm32-unknown-unknown, when rustc has none."""

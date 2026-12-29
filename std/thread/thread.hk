@@ -18,6 +18,9 @@
 // as they do.
 module thread
 
+// Panicked is the kind of the error p.Try gives for a panic.
+let Panicked = error("goroutine panicked")
+
 // Pool runs goroutines on its own threads (NewPool).
 struct Pool {
     id i64 // the runtime's pool id + 1: the zero Pool holds none
@@ -68,6 +71,18 @@ func (p Pool) must() i64 {
 //
 //     let total, longest = workers.All(sum(xs), widest(names))
 //     workers.All(fill(mut xs[:k]), fill(mut xs[k:]))
+//
+// p.Try(f(args)) runs one call on the pool, waits for it, and gives a panic
+// in it back as an error: its results are f's, then the error (only one, if
+// f's last result is an error already). After a panic the other results are
+// zero values, what the call owned is dropped, and nothing is printed: the
+// error has the message and the line, and is thread.Panicked. The call may
+// read the caller's variables, not change them: a panic could leave them
+// half changed. A stack overflow or no memory still ends the program, and
+// so does a second panic, in a drop while the first one unwinds.
+//
+//     let n, err = workers.Try(parse(text))
+//     if errors.Is(err, thread.Panicked) { ... }
 //
 // thread.Spawn(f(args)) starts f on a new OS thread of its own, with the
 // same rules. A thread is not a goroutine: it needs no scheduler (a

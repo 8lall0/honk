@@ -1,0 +1,16 @@
+// expect: p.Try: the call may change xs, and a panic could leave it half changed
+module main
+
+import "fmt"
+import "thread"
+
+func grow(xs mut []i64) {
+    append(mut xs, 1)
+}
+
+func main() {
+    let p = thread.NewPool(1)
+    let mut xs = []i64{1}
+    let err = p.Try(grow(mut xs))
+    fmt.Println(err, xs)
+}

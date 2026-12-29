@@ -3707,6 +3707,27 @@ dropping a taken value) must be caught. Nothing new found.
 honk_spawn directly (no honk_go: coroutine/worker code unreferenced,
 though park/sleep still reference some).
 
+## A panic as an error (p.Try)
+
+**p.Try** (2026-12-29, the user's yes): `let n, err = p.Try(f(x))` runs one
+call on a pool, waits, and gives its panic back as an error
+(`thread.Panicked`, with the message and the line). For a server's request, a
+plug-in, a file of many: one bad input should not end the program. Go's
+recover needs defer and hides in any function; this names the one call that
+may fail.
+- It is a p.All of one call for the ownership checker, Lean's verifier and
+  the validator. In the runtime the call always gets a goroutine
+  (`honk_try`), since only a goroutine unwinds alone; All.tla's third
+  scenario (a caller, one started call, the program's end) is its wait.
+- **It may not change the caller's variables** (own.hk `ocallAll`): memory
+  would be safe, but the value could be half changed (Rust's UnwindSafe,
+  here a rule without a way round). It can be allowed later, not taken back.
+- **Nothing is printed** for a caught panic, nor for one in a p.All inside
+  the call (%gr field 32, passed on by `honk_post_quiet`). A goroutine that
+  the call starts with p.Go is on its own: its panic is printed.
+- 0.47 us a call, 0.65 when it panics. examples/pool_try, pool_try_stops,
+  errors/pool_try_*.
+
 ## Calls at once (p.All)
 
 **p.All** (2026-12-26, step 7; the user's choice over lifetimes: `workers`

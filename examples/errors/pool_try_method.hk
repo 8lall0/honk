@@ -1,0 +1,20 @@
+// expect: p.Try: the call may change c, and a panic could leave it half changed
+module main
+
+import "fmt"
+import "thread"
+
+struct Counter {
+    n i64
+}
+
+func (c mut Counter) add() {
+    c.n++
+}
+
+func main() {
+    let p = thread.NewPool(1)
+    let mut c = Counter{}
+    let err = p.Try(c.add())
+    fmt.Println(err, c.n)
+}

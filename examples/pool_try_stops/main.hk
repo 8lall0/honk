@@ -1,0 +1,49 @@
+// The program ends while goroutines wait in p.Try, one in the call of the
+// other: the inner call stops first, and only then its callers' variables,
+// which it reads, are dropped. It is no panic: no error comes back.
+module main
+
+import "fmt"
+import "thread"
+
+struct Tail {
+    name string
+    xs   []i64
+}
+
+func (t mut Tail) drop() {
+    fmt.Println("dropped", t.name, t.xs[0])
+}
+
+func spin(t Tail, ready chan bool) i64 {
+    let _mine = Tail{ name: "spin", xs: clone(t.xs) }
+    let mut total = 0
+    let mut i = 0
+    send(ready, true)
+    for {
+        total ^= t.xs[i % len(t.xs)]
+        i++
+    }
+    return total
+}
+
+func middle(p thread.Pool, t Tail, ready chan bool) i64 {
+    let mine = Tail{ name: "middle", xs: clone(t.xs) }
+    let n, err = p.Try(spin(mine, ready))
+    fmt.Println("not reached", n, err)
+    return n
+}
+
+func outer(p thread.Pool, ready chan bool) {
+    let mine = Tail{ name: "outer", xs: []i64{7, 8} }
+    let n, err = p.Try(middle(p, mine, ready))
+    fmt.Println("not reached", n, err)
+}
+
+func main() {
+    let ready = make(chan bool, 1)
+    let p = thread.NewPool(1) // the two that wait leave their thread to the third
+    p.Go(outer(p, ready))
+    let _, _ = recv(ready)
+    fmt.Println("main ends")
+}

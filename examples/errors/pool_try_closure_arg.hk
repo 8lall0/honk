@@ -1,0 +1,17 @@
+// expect: p.Try: the call may change n (captured by the function literal), and a panic could leave it half changed
+module main
+
+import "fmt"
+import "thread"
+
+func twice(f func()) {
+    f()
+    f()
+}
+
+func main() {
+    let p = thread.NewPool(1)
+    let mut n = 0
+    let err = p.Try(twice(func() { n++ }))
+    fmt.Println(err, n)
+}

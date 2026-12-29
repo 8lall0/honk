@@ -1378,6 +1378,10 @@ func (c mut Checker) ocallAll(p load.Program, call syntax.CallExpr, st mut OStat
         let mine = take(mut c.callBorrows)
         let prior = clone(lent)
         for b in mine {
+            if b.mut_ && strings.HasSuffix(name, ".Try") {
+                c.errorf(exprPos(a.X), fmt.Sprintf("%v: the call may change %v, and a panic could leave it half changed; give the call a value of its own and take the new one from its results", name, b.desc))
+                break
+            }
             let mut others = clone(prior) // its own arguments were checked with it
             c.oborrowArg(clone(b), exprPos(a.X), mut others, name)
             append(mut lent, clone(b))

@@ -1,0 +1,16 @@
+// expect: its result borrows (&string), but the calls' borrows end with p.Try; return a copy
+module main
+
+import "fmt"
+import "thread"
+
+func first(xs []string) &string {
+    return xs[0]
+}
+
+func main() {
+    let p = thread.NewPool(1)
+    let xs = []string{"a"}
+    let a, err = p.Try(first(xs))
+    fmt.Println(a, err)
+}

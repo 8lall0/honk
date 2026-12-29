@@ -1,0 +1,129 @@
+// p.Try: a panic in the call is an error; the program goes on.
+module main
+
+import "errors"
+import "fmt"
+import "strconv"
+import "strings"
+import "sync"
+import "thread"
+
+struct Loud {
+    name string
+}
+
+func (l mut Loud) drop() {
+    fmt.Println("dropped", l.name)
+}
+
+struct Table {
+    rows []i64
+}
+
+func (t Table) row(i i64) i64 {
+    return t.rows[i]
+}
+
+func pick(xs []i64, i i64) i64 {
+    return xs[i]
+}
+
+func split(text string) (string, i64) {
+    let parts = strings.Split(text, "=")
+    let n, _ = strconv.Atoi(parts[1])
+    return clone(parts[0]), n
+}
+
+func parse(text string) (i64, error) {
+    if text == "" {
+        panic("no text")
+    }
+    let n, ?err = strconv.Atoi(text)
+    return n, error.No
+}
+
+func owns(l own Loud, xs []i64) {
+    fmt.Println("has", l.name, xs[len(xs)])
+}
+
+func divide(a i64, b i64) i64 {
+    return a / b
+}
+
+func both(p thread.Pool, xs []i64) i64 {
+    let a, b = p.All(pick(xs, 0), pick(xs, 7))
+    return a + b
+}
+
+func inner(p thread.Pool, xs []i64) string {
+    let n, err = p.Try(pick(xs, 9))
+    return "inner " + str(n) + " " + str(err)
+}
+
+func count(m sync.Mutex[i64], bad bool) {
+    m.Lock(func(n mut i64) {
+        n++
+        if bad {
+            panic("in Lock")
+        }
+    })
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    let xs = []i64{10, 20, 30}
+    let a, e1 = p.Try(pick(xs, 1))
+    fmt.Println(a, e1 == error.No)
+    let b, e2 = p.Try(pick(xs, 5))
+    fmt.Println(b, e2)
+    fmt.Println(errors.Is(e2, thread.Panicked), errors.Is(e1, thread.Panicked))
+
+    // more results; the call's own error
+    let k, n, e3 = p.Try(split("a=7"))
+    fmt.Println(k, n, e3 == error.No)
+    let k2, n2, e4 = p.Try(split("a"))
+    fmt.Println(k2 == "", n2, e4)
+    for text in []string{"12", "x", ""} {
+        let v, err = p.Try(parse(text))
+        fmt.Println(v, err, errors.Is(err, thread.Panicked))
+    }
+
+    // what the call owned is dropped
+    let e5 = p.Try(owns(Loud{ name: "one" }, xs))
+    fmt.Println(e5)
+
+    // a method, a closure, a division, an overflow
+    let t = Table{ rows: clone(xs) }
+    let r, e6 = p.Try(t.row(3))
+    fmt.Println(r, e6)
+    let c, e7 = p.Try(func() i64 { return xs[0] / (xs[1] - 20) }())
+    fmt.Println(c, e7)
+    let d, e8 = p.Try(divide(9, 3))
+    fmt.Println(d, e8 == error.No)
+    let _, e9 = p.Try(func(x i64) i64 { return x * 9223372036854775807 }(2))
+    fmt.Println(e9)
+
+    // p.All in it, and another p.Try
+    let _, e10 = p.Try(both(p, xs))
+    fmt.Println(e10)
+    let s, e11 = p.Try(inner(p, xs))
+    fmt.Println(s, e11 == error.No)
+
+    // a Mutex keeps its value
+    let m = sync.NewMutex(0)
+    let e12 = p.Try(count(m, true))
+    fmt.Println(e12)
+    let e13 = p.Try(count(m, false))
+    m.Lock(func(v mut i64) {
+        fmt.Println(v, e13 == error.No)
+    })
+
+    let mut caught = 0
+    for i in 0..2000 {
+        let _, err = p.Try(pick(xs, i % 6))
+        if err != error.No {
+            caught++
+        }
+    }
+    fmt.Println("caught", caught)
+}

@@ -23,6 +23,7 @@
      1  main: A, B. Main has its own thread and is never stopped.
      2  a goroutine P: A, B; main returns at any time.
      3  P: A; and A itself calls All: C, D; main returns at any time.
+     (P's wait for its one call A is also p.Try's, whose own call is none.)
 
    Bug (planted; each must be caught):
      "none"       the protocol

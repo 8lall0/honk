@@ -510,9 +510,48 @@ func eager(nf nfa, bc byteClasses, all bool) (dfa, bool) {
             d.start(nf, prev, false)
         }
     }
+    // the state's distinct steps so far: their keys, one after the other,
+    // where each ends, and its class
+    let mut keys = []i64{}
+    let mut ends = []i64{}
+    let mut by = []i64{}
     let mut i = 0
     for i < len(d.sets) {
+        truncate(mut keys, 0)
+        truncate(mut ends, 0)
+        truncate(mut by, 0)
         for cls in 0..d.stride {
+            // without pending conditions the next state depends only on where
+            // the states step and on what the byte says of the position after
+            // it: a class like an earlier one of this state goes where it went
+            if d.need[i] == 0 && cls < bc.n {
+                let c = bc.rep[cls]
+                let from = len(keys)
+                append(mut keys, behind(c))
+                if isWordByte(c) {
+                    keys[from] = -1 // (never what comes before a line)
+                }
+                for id in d.sets[i] {
+                    append(mut keys, byteNext(nf.states[id], c))
+                }
+                let mut same = -1
+                let mut at = 0
+                for k, e in ends {
+                    if slices.Equal(keys[at:e], keys[from:]) {
+                        same = by[k]
+                        break
+                    }
+                    at = e
+                }
+                if same >= 0 {
+                    truncate(mut keys, from)
+                    d.trans[i * d.stride + cls] = d.trans[i * d.stride + same]
+                    d.tt[i * d.stride + cls] = d.tt[i * d.stride + same]
+                    continue
+                }
+                append(mut ends, len(keys))
+                append(mut by, cls)
+            }
             if d.next(nf, bc, i, cls) < 0 {
                 let none dfa
                 return none, false

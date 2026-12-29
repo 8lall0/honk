@@ -3092,7 +3092,7 @@ out:
 ; the calls p.All posted (honk_post): on one core the caller runs them
 ; itself, unless something waits first (honk_resched): each then gets a
 ; goroutine, as it does when the board is full
-%pcall = type { ptr, ptr, ptr, ptr, %str, i64, %err }
+%pcall = type { ptr, ptr, ptr, ptr, %str, i64, %err, i64 }
 @honk_board = internal global [32 x ptr] zeroinitializer
 @honk_posts = internal global i64 0 ; since honk_resched looked: 0 is none
 
@@ -3109,6 +3109,7 @@ define private void @honk_post_go(ptr %j) {
 
 define private void @honk_post(ptr %j) {
 entry:
+  call void @honk_post_quiet(ptr %j)
   %n = load i64, ptr @honk_posts
   %n1 = add i64 %n, 1
   store i64 %n1, ptr @honk_posts

@@ -1354,6 +1354,16 @@ let serial = thread.NewPool(1)         // one thread: its goroutines take turns
 - **A panic** in one of the calls stops that call. The others run to their end, then the caller panics with its message.
 - Each argument of `p.All` is a call of a Honk function, a method or a function value: not a built-in, a conversion, an interface's method or a C function (call those from a function). A call's result cannot borrow: return a copy.
 
+### A panic as an error: `p.Try`
+
+`let n, err = p.Try(parse(text))` runs one call on pool `p`, waits for it, and gives a panic in it back as an error. There is no `recover`.
+
+- Its results are the call's, then an `error`; if the call's last result is an error already, that one serves for both. `errors.Is(err, thread.Panicked)` tells a panic from an error the call returned. The error's text has the panic's message and its line; nothing is printed.
+- After a panic the other results are zero values, and everything the call owned is dropped.
+- The call may borrow the caller's variables **to read them only**: no `mut` argument, `mut` receiver, or closure that changes what it captures, as a panic could leave a value half changed. What it shares by a `sync.Mutex`, an `rc` or a channel is as the panic left it.
+- The call always runs on the pool, also when `main` makes it. Apart from that, it takes what `p.All` takes.
+- Not caught: a stack overflow, no memory left, and a second panic in a drop while the first unwinds. They end the program, as everywhere.
+
 ### Threads: `thread.Spawn`
 
 `thread.Spawn(f(args))` runs `f` on a new **OS thread** of its own, with the same rules as `p.Go` (copy or `own` arguments; a `chan error` for an error-returning `f`). A thread is not a goroutine and needs no scheduler: a program that uses threads only starts none, and its code carries no preemption checks.

@@ -551,8 +551,8 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
         if f.Name == "Go" && c.isThreadPool(n) {
             return c.poolGo(p, call, base)
         }
-        if f.Name == "All" && c.isThreadPool(n) {
-            return c.poolAll(p, call, base)
+        if (f.Name == "All" || f.Name == "Try") && c.isThreadPool(n) {
+            return c.poolAll(p, call, base, f.Name)
         }
         if c.ts.named[n].Kind == NStruct {
             let i = fieldIndex(c.ts.named[n].FieldNames, f.Name)
@@ -888,13 +888,20 @@ func (c mut Checker) poolGo(p load.Program, call syntax.CallExpr, pool i64) i64 
 
 // poolAll checks p.All(f(args), g(args)...): ordinary calls, run at once on
 // pool p and waited for, so they may borrow; its results are theirs, in
-// order. What they borrow is checked as one call's (ocallAll).
-func (c mut Checker) poolAll(p load.Program, call syntax.CallExpr, pool i64) i64 {
+// order. What they borrow is checked as one call's (ocallAll). p.Try(f(args))
+// is one such call, whose panic is its last result, an error.
+func (c mut Checker) poolAll(p load.Program, call syntax.CallExpr, pool i64, name string) i64 {
     let mut ci = newCallInfo(CallPoolAll)
-    ci.Name = "All"
+    ci.Name = clone(name)
+    let try = name == "Try"
     ci.HasRecv = true
     ci.Recv = PType{ Mode: syntax.ModeRead, T: pool }
-    if len(call.Args) < 2 {
+    if try && len(call.Args) != 1 {
+        c.errorf(call.Pos, "Pool.Try takes one function call: p.Try(f(a))")
+        c.argsOnly(p, call)
+        return TInvalid
+    }
+    if !try && len(call.Args) < 2 {
         c.errorf(call.Pos, "Pool.All takes two or more function calls: p.All(f(a), g(b))")
         c.argsOnly(p, call)
         return TInvalid
@@ -912,14 +919,14 @@ func (c mut Checker) poolAll(p load.Program, call syntax.CallExpr, pool i64) i64
                 }
                 let ii, _ = c.info.Calls.getClone(inner.Id)
                 let k = ii.Kind
-                let name = exprString(inner.Fun)
+                let what = exprString(inner.Fun)
                 if !(k == CallFunc || k == CallMethod || k == CallTypeMethod || k == CallValue) || k == CallFunc && c.info.Externs.has(ii.Func) {
-                    c.errorf(inner.Pos, fmt.Sprintf("p.All needs calls of Honk functions or methods, not %v; call it from a function of your own", name))
+                    c.errorf(inner.Pos, fmt.Sprintf("p.%v needs calls of Honk functions or methods, not %v; call it from a function of your own", name, what))
                     ok = false
                 }
                 for t in ii.Results {
                     if c.ts.kind(t) == KBorrow || c.ts.holdsBorrow(t) || c.ts.isStrView(t) || c.ts.borrowsFunc(ii.Results) {
-                        c.errorf(inner.Pos, fmt.Sprintf("p.All(%v(...)): its result borrows (%v), but the calls' borrows end with p.All; return a copy", name, c.ts.str(t)))
+                        c.errorf(inner.Pos, fmt.Sprintf("p.%v(%v(...)): its result borrows (%v), but the calls' borrows end with p.%v; return a copy", name, what, c.ts.str(t), name))
                         ok = false
                         break
                     }
@@ -930,12 +937,19 @@ func (c mut Checker) poolAll(p load.Program, call syntax.CallExpr, pool i64) i64
             }
         }
         if !isCall {
-            c.errorf(exprPos(a.X), fmt.Sprintf("p.All takes function calls (p.All(f(a), g(b))), not %v", exprString(a.X)))
+            if try {
+                c.errorf(exprPos(a.X), fmt.Sprintf("p.Try takes a function call (p.Try(f(a))), not %v", exprString(a.X)))
+            } else {
+                c.errorf(exprPos(a.X), fmt.Sprintf("p.All takes function calls (p.All(f(a), g(b))), not %v", exprString(a.X)))
+            }
             ok = false
         }
     }
     if !ok {
         return TInvalid
+    }
+    if try && (len(ci.Results) == 0 || ci.Results[len(ci.Results) - 1] != TError) {
+        append(mut ci.Results, TError)
     }
     let t = c.ts.resultType(ci.Results)
     c.info.Calls.set(call.Id, ci)

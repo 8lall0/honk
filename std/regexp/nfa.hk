@@ -59,7 +59,7 @@ struct unode {
 struct ncomp {
     n      nfa
     rev    bool           // the reverse NFA: what the regexp matches, read backwards
-    rcache map[string]i64 // the reverse classes' range states by range and target
+    rcache map[i64]i64    // the reverse classes' range states by range and target
     cache  map[string]i64 // a class's sparse states by their transitions
     unc    []unode
 }
@@ -425,7 +425,7 @@ func (c mut ncomp) class(rs []i64) nfrag {
 // chain (reversed sequences overlap, so no sparse state can hold them).
 func (c mut ncomp) revClass(rs []i64) nfrag {
     let target = c.add(nstate{ kind: nEmpty })
-    c.rcache = map[string]i64{}
+    c.rcache = map[i64]i64{}
     let mut seqs [][]i64
     let mut k = 0
     for k < len(rs) {
@@ -436,9 +436,11 @@ func (c mut ncomp) revClass(rs []i64) nfrag {
     for seq in seqs {
         // read backwards: the first byte read is the sequence's last
         let mut next = target
+        let mut made = false
         for j in 0..len(seq) / 2 {
-            let key = strconv.Itoa(seq[2 * j]) + "," + strconv.Itoa(seq[2 * j + 1]) + "," + strconv.Itoa(next)
+            let key = next << 16 | seq[2 * j] << 8 | seq[2 * j + 1]
             let id, ok = c.rcache.get(key)
+            made = !ok
             if ok {
                 next = id
             } else {
@@ -447,7 +449,7 @@ func (c mut ncomp) revClass(rs []i64) nfrag {
                 next = id2
             }
         }
-        if !slices.Contains(firsts, next) {
+        if made || !slices.Contains(firsts, next) {
             append(mut firsts, next)
         }
     }

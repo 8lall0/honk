@@ -1223,7 +1223,7 @@ let vPlain = " br ret unreachable switch load store cmpxchg alloca getelementptr
 // one is refused until it is added here: does it free, or take a length?
 let vRuntime = " honk_alloc honk_append_bytes honk_bool_str honk_bytes honk_bytes_str honk_chan_close honk_chan_len" +
     " honk_chan_new honk_chan_recv honk_chan_release honk_chan_retain honk_chan_send honk_decode_rune honk_env_free" +
-    " honk_all_err honk_all_wait honk_post honk_err_clone_at honk_err_free honk_error_new honk_error_text honk_fn_clone honk_fn_enter honk_fn_leave honk_fn_name honk_fn_release honk_go honk_go_env honk_go_g honk_go_rec honk_has_method" +
+    " honk_all_err honk_all_wait honk_post honk_try honk_try_err honk_err_clone_at honk_err_free honk_error_new honk_error_text honk_fn_clone honk_fn_enter honk_fn_leave honk_fn_name honk_fn_release honk_go honk_go_env honk_go_g honk_go_rec honk_has_method" +
     " honk_iface_drop honk_int_base honk_int_str honk_map_compact honk_map_copy honk_map_entry honk_map_find honk_map_find_near honk_map_free honk_map_insert" +
     " honk_map_len honk_map_next honk_map_remove honk_method honk_panic honk_panic_at honk_panic_at_g honk_panic_conv honk_panic_conv_g" +
     " honk_panic_err honk_panic_g honk_panic_neg honk_panic_neg_g honk_print honk_quote honk_rc_read honk_rc_release honk_rc_retain honk_rc_unread" +
@@ -2377,7 +2377,7 @@ func (v vFn) borrowedOrigin(x string, bres map[string][]i64, at i64) string {
     return v.borrowedAt(x, -1, bres, at, mut seen)
 }
 
-// waited: a call started by p.All (honk_post) uses this frame, so
+// waited: a call started by p.All (honk_post) or p.Try uses this frame, so
 // honk_all_wait must follow in the same block, whatever happens between.
 func (v vFn) waited() []string {
     let mut errs []string
@@ -2387,14 +2387,14 @@ func (v vFn) waited() []string {
         if open >= 0 && v.ins[i].blk != v.ins[open].blk {
             break
         }
-        if strings.HasPrefix(t, "call void @honk_post(") {
+        if strings.HasPrefix(t, "call void @honk_post(") || strings.HasPrefix(t, "call void @honk_try(") {
             open = i
         } else if strings.Contains(t, "@honk_all_wait(") {
             open = -1
         }
     }
     if open >= 0 {
-        append(mut errs, sp("a call of p.All is not waited for in its block: %s", vShow(v.ins[open])))
+        append(mut errs, sp("a call of p.All or p.Try is not waited for in its block: %s", vShow(v.ins[open])))
     }
     return errs
 }

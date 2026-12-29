@@ -179,8 +179,8 @@ func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (str
             g.emit(sp("store %s zeroinitializer, ptr %s", calls[i].rt, slot))
         }
         append(mut slots, slot)
-        if i < n - 1 {
-            posted = g.postHeld(calls[i], slot, posted, pool)
+        if i < n - 1 || ci.Name == "Try" {
+            posted = g.postHeld(calls[i], slot, posted, pool, ci.Name == "Try")
             continue
         }
         g.markCall(calls[i].pos)
@@ -217,6 +217,19 @@ func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (str
             append(mut vals, e)
         }
     }
+    if ci.Name == "Try" {
+        // the panic, or the call's own error, as the last result
+        let mut mine = "zeroinitializer"
+        if len(rs) > 0 && rs[len(rs) - 1] == TError {
+            mine = clone(vals[len(vals) - 1])
+            truncate(mut vals, len(vals) - 1)
+        } else {
+            append(mut rs, TError)
+        }
+        let e = g.newTmp()
+        g.emit(sp("%s = call %%err @honk_try_err(%%err %s, %%err %s, i64 %d)", e, mine, err, str(g.sentinelBits("std/thread", "Panicked"))))
+        append(mut vals, e)
+    }
     let rt = g.resultTypeOf(rs, call.Pos)
     let mut v = ""
     if len(vals) == 1 {
@@ -228,6 +241,10 @@ func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (str
             g.emit(sp("%s = insertvalue %s %s, %s %s, %d", nv, rt, v, g.typeOf(rs[i], call.Pos), vals[i], str(i)))
             v = nv
         }
+    }
+    if ci.Name == "Try" {
+        g.stopCheckResult(v, rt, rs) // the program ends
+        return v, rs
     }
     // this goroutine stopped, or its own call panicked: unwind now
     let mut owned []string
@@ -253,10 +270,10 @@ func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     return v, rs
 }
 
-// postHeld posts call h for pool: its record (%pcall) in this frame, then
+// postHeld posts call h for pool (or starts it, for p.Try): its record (%pcall) in this frame, then
 // the arguments and where its result goes. It gives the record; prev is the
 // one posted before it.
-func (g mut Gen) postHeld(h heldCall, slot string, prev string, pool string) string {
+func (g mut Gen) postHeld(h heldCall, slot string, prev string, pool string, try bool) string {
     let mut fields []string
     let mut vals []string
     append(mut fields, "ptr")
@@ -274,7 +291,7 @@ func (g mut Gen) postHeld(h heldCall, slot string, prev string, pool string) str
     let env = g.alloca(envT)
     g.goSites = g.goSites + 1
     let tramp = sp("@\"go.%d\"", str(g.goSites))
-    let head = []string{"ptr " + tramp, "ptr null", "ptr null", "ptr " + prev, "%str " + g.strConst(h.name), "i64 " + pool, "%err zeroinitializer"}
+    let head = []string{"ptr " + tramp, "ptr null", "ptr null", "ptr " + prev, "%str " + g.strConst(h.name), "i64 " + pool, "%err zeroinitializer", "i64 0"}
     for i, v in head {
         let f = g.newTmp()
         g.emit(sp("%s = getelementptr %%pcall, ptr %s, i32 0, i32 %d", f, env, str(i)))
@@ -312,7 +329,11 @@ func (g mut Gen) postHeld(h heldCall, slot string, prev string, pool string) str
     t.line("ret void")
     t.put("}\n\n")
     append(mut g.helperDefs, t.sb)
-    g.emit(sp("call void @honk_post(ptr %s)", env))
+    if try {
+        g.emit(sp("call void @honk_try(ptr %s)", env))
+    } else {
+        g.emit(sp("call void @honk_post(ptr %s)", env))
+    }
     return env
 }
 

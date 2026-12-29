@@ -1,0 +1,263 @@
+// The benchmark page, made of website/bench.json, which scripts/benchpage.py
+// measures.
+module main
+
+import "cmp"
+import "encoding/json"
+import "fmt"
+import "html"
+import "slices"
+import "strings"
+import "time"
+
+// Row is a program's numbers: 0 for a language it is not written in.
+struct Row {
+    Unit string
+    Honk f64
+    Rust f64
+    Go   f64
+}
+
+struct Versions {
+    Honk  string
+    Rust  string
+    Go    string
+    Clang string
+    Node  string
+}
+
+struct Bench {
+    Date     string
+    Cpu      string
+    Runs     i64
+    Versions Versions
+    Rows     map[string]Row
+}
+
+struct Bar {
+    class string
+    label string
+    value f64
+}
+
+struct Behind {
+    ratio f64
+    what  string
+}
+
+// Task is a chart: a row of bench.json, what the program does, the languages
+// ("": all) and a note.
+struct Task {
+    name  string
+    title string
+    langs string
+    note  string
+}
+
+// Group is a section of the benchmark page: its title, the directory of the
+// programs, and what to know about them.
+struct Group {
+    title string
+    dir   string
+    about string
+    tasks []Task
+}
+
+func groups() []Group {
+    return []Group{
+        Group{
+            title: "Sorting, maps and text",
+            dir: "runtime",
+            about: "Rust's standard map hashes keys in a slower, more careful way (SipHash), against an attacker who picks keys that collide. Honk's map guards against that with a secret number chosen at each start and a lighter hash, as Rust's <code>foldhash</code> crate does: that is the bar with a fast hash, and the fairer one to compare with.",
+            tasks: []Task{
+                Task{ name: "sort5M", title: "Sort 5 million numbers", langs: "", note: "" },
+                Task{ name: "map1M", title: "Map: add 1 million numbers, look up 2 million", langs: "", note: "" },
+                Task{ name: "strings1M", title: "Join a million numbers into a text, then split it", langs: "", note: "Go's parts share the text's memory; Honk and Rust copy each one." },
+                Task{ name: "splitref1M", title: "The same, without copying the parts", langs: "", note: "" },
+                Task{ name: "wordcount1M", title: "Count a million words", langs: "", note: "" },
+                Task{ name: "trees", title: "Build and free millions of small tree nodes", langs: "", note: "Go frees memory with a garbage collector, on several threads at once." },
+            },
+        },
+        Group{
+            title: "Goroutines",
+            dir: "runtime",
+            about: "Honk and Go only: Rust's standard library has system threads, a heavier thing that would not compare.",
+            tasks: []Task{
+                Task{ name: "poolpingpong", title: "Pass a value to another goroutine and back", langs: "honk go", note: "" },
+                Task{ name: "goroutines100k", title: "Start 100,000 goroutines and wait for them", langs: "honk go", note: "This one varies most from run to run." },
+            },
+        },
+        Group{
+            title: "Regular expressions",
+            dir: "regex",
+            about: "On 20,000 log lines. Rust with the <code>regex</code> crate, Go with its standard library.",
+            tasks: []Task{
+                Task{ name: "rx_match_lines", title: "Test each line for a date", langs: "", note: "" },
+                Task{ name: "rx_findall", title: "Find every email address", langs: "", note: "" },
+                Task{ name: "rx_submatch", title: "Take two fields out of each line", langs: "", note: "" },
+                Task{ name: "rx_scan_miss", title: "Look for three words that are not there", langs: "", note: "" },
+                Task{ name: "rx_replaceall", title: "Replace every email address", langs: "", note: "" },
+                Task{ name: "rx_fold_findall", title: "Find three words in any case", langs: "", note: "" },
+                Task{ name: "rx_unicode_findall", title: "Find every Greek word", langs: "", note: "" },
+            },
+        },
+        Group{
+            title: "JSON",
+            dir: "json",
+            about: "100,000 records, 19 MB. Rust with <code>serde_json</code>, Go with its standard library.",
+            tasks: []Task{
+                Task{ name: "marshal100k", title: "Write JSON", langs: "", note: "" },
+                Task{ name: "unmarshal100k", title: "Read JSON", langs: "", note: "The records are read into an empty list. Into a value that already holds something, Honk first checks the whole text, as Go does, and takes about 30% longer." },
+            },
+        },
+        Group{
+            title: "Compression",
+            dir: "flate",
+            about: "Deflate, the method inside gzip and zip, on JSON. Rust with the <code>flate2</code> crate and its default engine; it has faster ones to choose. Stronger settings give smaller files, and the three do not give the same size.",
+            tasks: []Task{
+                Task{ name: "deflate1", title: "Compress, fastest setting", langs: "", note: "" },
+                Task{ name: "deflate6", title: "Compress, usual setting", langs: "", note: "" },
+                Task{ name: "deflate9", title: "Compress, strongest setting", langs: "", note: "" },
+                Task{ name: "deflate6size", title: "Size at the usual setting", langs: "", note: "" },
+                Task{ name: "inflate", title: "Decompress", langs: "", note: "" },
+            },
+        },
+        Group{
+            title: "WebAssembly",
+            dir: "wasm",
+            about: "The same programs run in Node, against Rust. Both use 32-bit memory and may use vector instructions.",
+            tasks: []Task{
+                Task{ name: "wasm_sort", title: "Sort a million numbers", langs: "honk rust", note: "" },
+                Task{ name: "wasm_map", title: "Map: 2 million updates", langs: "honk rust", note: "The fast hash here is a simpler one, with no guard against keys that collide." },
+                Task{ name: "wasm_text", title: "Build a text and count its words", langs: "honk rust", note: "Rust with its standard, slower hash." },
+                Task{ name: "wasm_trees", title: "Build and free tree nodes", langs: "honk rust", note: "" },
+                Task{ name: "wasm_fib", title: "Many small function calls", langs: "honk rust", note: "Honk stops at an overflow, and WebAssembly has no quick way to notice one. Rust with its overflow checks on takes about as long as Honk." },
+                Task{ name: "wasm_matmul", title: "Multiply two matrices", langs: "honk rust", note: "" },
+                Task{ name: "wasm_mandel", title: "Draw a fractal", langs: "honk rust", note: "" },
+                Task{ name: "wasm_size", title: "Size of the program", langs: "honk rust", note: "" },
+            },
+        },
+    }
+}
+
+func amount(v f64, unit string) string {
+    if unit == "us" {
+        return amount(v / 1000.0, "ms")
+    }
+    if unit == "ms" && v >= 1000.0 {
+        return amount(v / 1000.0, "s")
+    }
+    let mut digits = 2
+    if v >= 100.0 {
+        digits = 0
+    } else if v >= 10.0 {
+        digits = 1
+    }
+    let mut n = fmt.Sprintf("%.*f", digits, v)
+    if digits == 0 {
+        for let mut i = len(n) - 3; i > 0; i -= 3 {
+            n = n[:i] + "," + n[i:]
+        }
+    }
+    return n + " " + unit
+}
+
+func benchmarks(s mut Site) error {
+    let text, ?err = read("website/bench.json")
+    let mut data = Bench{}
+    let ?jerr = json.Unmarshal([]u8(text), mut data)
+    let day, ?derr = time.Parse("2006-01-02", data.Date)
+    let mut total = 0
+    let mut faster = 0
+    let mut slower = []Behind{}
+    let mut body = strings.Builder{}
+    for g in groups() {
+        body.WriteString(fmt.Sprintf(`<section><h2 id="%s">%s</h2><p>%s <a href="%s/blob/main/bench/%s">The programs</a>.</p><div class="tasks">`, slug(g.title), g.title, g.about, github, g.dir))
+        append(mut s.search, []string{clone(g.title), "Benchmarks", "benchmarks/#" + slug(g.title)})
+        for t in g.tasks {
+            let r, ok = data.Rows.getClone(t.name)
+            if !ok {
+                return fmt.Errorf("website/bench.json has no row %s", t.name)
+            }
+            let mut bars = []Bar{Bar{ class: "honk", label: "Honk", value: r.Honk }}
+            let mut rust = r.Rust
+            if t.langs != "honk go" {
+                append(mut bars, Bar{ class: "rust", label: "Rust", value: r.Rust })
+            }
+            let fast, has = data.Rows.getClone(t.name + "_fast")
+            if has {
+                append(mut bars, Bar{ class: "rust", label: "Rust, fast hash", value: fast.Rust })
+                rust = min(rust, fast.Rust)
+            }
+            if t.langs != "honk rust" {
+                append(mut bars, Bar{ class: "go", label: "Go", value: r.Go })
+            }
+            let mut most = 0.0
+            for b in bars {
+                most = max(most, b.value)
+            }
+            body.WriteString(`<div class="task"><table><caption>` + t.title + "</caption><tbody>")
+            for b in bars {
+                body.WriteString(fmt.Sprintf(`<tr><th scope="row">%s</th><td><span class="bar bar-%s" style="width:%.1f%%"></span></td><td>%s</td></tr>`, b.label, b.class, 100.0 * b.value / most, amount(b.value, r.Unit)))
+            }
+            body.WriteString("</tbody></table>")
+            if t.note != "" {
+                body.WriteString("<p>" + t.note + "</p>")
+            }
+            body.WriteString("</div>")
+            if t.langs == "honk go" || r.Unit == "KB" {
+                continue
+            }
+            total++
+            let ratio = rust / r.Honk
+            if ratio > 1.05 {
+                faster++
+            } else if ratio < 0.95 {
+                let mut what = clone(t.title)
+                if g.title == "WebAssembly" {
+                    what += " on WebAssembly"
+                }
+                append(mut slower, Behind{ ratio: ratio, what: what })
+            }
+        }
+        body.WriteString("</div></section>")
+    }
+    slices.SortStableFunc(mut slower, func(a Behind, b Behind) i64 {
+        return cmp.Compare(a.ratio, b.ratio)
+    })
+    let mut behind = ""
+    for x in slower {
+        behind += fmt.Sprintf("<li>%s: %.0f%% longer</li>", x.what, 100.0 / x.ratio - 100.0)
+    }
+    if behind == "" {
+        behind = "<li>nowhere</li>"
+    }
+    let v = data.Versions
+    return write(s, "benchmarks/index.html", head("Benchmarks", `<meta name="description" content="Honk measured against Rust and Go: the same programs, on the same machine, losses included.">
+`, "../style.css") + top("../", "Benchmarks") + `
+<main id="main" class="bench">
+<h1>Honk against Rust and Go</h1>
+` + fmt.Sprintf(`<p class="lead">Of %d timed tasks that Honk and Rust both do, Honk is faster in %d, slower in %d, and within 5%% in %d.</p>
+`, total, faster, len(slower), total - faster - len(slower)) + `<p>Where Honk is slower:</p>
+<ul>` + behind + `</ul>
+<p><strong>All of this was measured on one machine, the author's laptop, so your mileage may vary.</strong> On another processor or system the times will differ, and so may the order. <a href="#how">How it was measured</a> has the details.</p>
+<p>In every chart, shorter is better. Where two versions of Rust are shown, the count uses the faster one.</p>
+<p class="key" aria-hidden="true"><span><i class="bar bar-honk"></i>Honk</span><span><i class="bar bar-rust"></i>Rust</span><span><i class="bar bar-go"></i>Go</span></p>
+` + body.String() + `
+<section>
+<h2 id="how">How this was measured</h2>
+<ul>
+<li>On ` + day.Format("2 January 2006") + ", on one laptop (" + html.EscapeString(data.Cpu) + `, Linux).</li>
+<li>Honk ` + v.Honk + " with clang " + v.Clang + ", Rust " + v.Rust + ", Go " + v.Go + ", Node " + v.Node + `, each with its usual settings for a finished program (Honk's default build, <code>cargo --release</code>, <code>go build</code>).</li>
+<li>Each program ran ` + str(data.Runs) + ` times, in turn with the others. The bars show the best time.</li>
+<li>Honk stops a program when a number overflows, and it did so here. Rust's release builds and Go do not check.</li>
+<li>These are small programs written by the author of Honk and an AI assistant, and Honk was tuned on them. Rust and Go were not. A program of your own may behave differently.</li>
+<li>To run them yourself: <code>scripts/benchpage.py</code> in <a href="` + github + `">the repository</a>. If one of the Rust or Go programs could fairly be faster, please <a href="` + github + `/issues">say so</a>.</li>
+</ul>
+</section>
+</main>
+` + s.foot + `
+</body>
+</html>
+`)
+}

@@ -353,6 +353,9 @@ The whole-program composition (each call running its callee) is argued in proof/
   one call the others may stop early, at their next stop check. A
   program that ends while one of the calls is in native code (a blocking
   read) waits for it.
+- p.Try: the same calls as p.All's; it cannot change the caller's variables;
+  a program with no other goroutine gets the scheduler with it. Its
+  error's text under `-panic short` (boards) has not been looked at.
 - No test looks at the time a leftover preemption mark costs (honk_unmark):
   it was measured by hand.
 - scripts/chansweep.py compares the runtime with a model of the channels

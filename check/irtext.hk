@@ -110,6 +110,7 @@ define private void @honk_panic(%str %msg, %str %pos) noreturn {
   unreachable
 }
 
+@.at.in = private unnamed_addr constant [4 x i8] c" at "
 @.gopanic = private unnamed_addr constant [20 x i8] c"goroutine panicked: "
 @.goon = private unnamed_addr constant [56 x i8] c"honk: the goroutine unwinds; the other goroutines go on\0A"
 
@@ -120,10 +121,15 @@ define private void @honk_panic(%str %msg, %str %pos) noreturn {
 define private void @honk_panic_g(%str %msg, %str %pos) cold {
 entry:
   %iso = call i1 @honk_panic_isolate(%str %msg)
-  br i1 %iso, label %log, label %fatal
+  br i1 %iso, label %alone, label %fatal
 fatal:
   call void @honk_panic(%str %msg, %str %pos)
   unreachable
+alone:
+  %caught = call i1 @honk_panic_caught(%str %msg, %str %pos)
+  br i1 %caught, label %quiet, label %log
+quiet:
+  ret void
 log:
   %mp = extractvalue %str %msg, 0
   %mn = extractvalue %str %msg, 1
@@ -3561,8 +3567,9 @@ func schedIR() string {
 ; without blocking since (0: blocked), started at, warned by the watchdog,
 ; and where it waits (for a deadlock report): the operation, the position;
 ; ... and its index in @honk_gs (field 28); its ThreadSanitizer fiber (field
-; 31, -sanitize thread only)
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str, i64, [8 x i64], i64, ptr }
+; 31, -sanitize thread only); 1 when p.Try catches its panic (field 32), which
+; then prints nothing
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str, i64, [8 x i64], i64, ptr, i64 }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call, threads spinning for work, goroutines
 ; waiting in workers' next slots, its lock (guarding all of these, its
@@ -4450,7 +4457,7 @@ out:
 ; itself, or by a worker, which leaves 1 there until it made a goroutine
 ; for it (so that a deadlock check sees one or the other): whoever swaps it
 ; has the call, and nobody reads a record before.
-%pcall = type { ptr, ptr, ptr, ptr, %str, i64, %err }
+%pcall = type { ptr, ptr, ptr, ptr, %str, i64, %err, i64 }
 
 ; posted reports whether pool p has a posted call, or one just claimed
 define private i1 @honk_posted(ptr %p) {
@@ -4559,6 +4566,7 @@ done:
 ; part it gets a goroutine at once
 define private void @honk_post(ptr %j) {
 entry:
+  call void @honk_post_quiet(ptr %j)
   %pp = getelementptr %pcall, ptr %j, i32 0, i32 5
   %id = load i64, ptr %pp
   %p = call ptr @honk_pool(i64 %id)
@@ -7607,8 +7615,14 @@ define private void @honk_call_main(ptr %j) {
 entry:
   %m = alloca i64
   store i64 0, ptr %m
+  %g = call ptr @honk_cur_g()
+  %qp = getelementptr %gr, ptr %g, i32 0, i32 32
+  %jqp = getelementptr %pcall, ptr %j, i32 0, i32 7
+  %q = load i64, ptr %jqp
+  store i64 %q, ptr %qp
   %f = load ptr, ptr %j
   call void %f(ptr %j)
+  store i64 0, ptr %qp
   %e = call %err @honk_all_err()
   %ep = getelementptr %pcall, ptr %j, i32 0, i32 6
   store %err %e, ptr %ep
@@ -7622,6 +7636,75 @@ tell:
   br label %done
 done:
   ret void
+}
+
+; panic_caught says whether p.Try catches this goroutine's panic: nothing is
+; printed then, and the message it gives to the caller says where it was
+define private i1 @honk_panic_caught(%str %msg, %str %pos) {
+entry:
+  %g = call ptr @honk_cur_g()
+  %qp = getelementptr %gr, ptr %g, i32 0, i32 32
+  %q = load i64, ptr %qp
+  %quiet = icmp ne i64 %q, 0
+  br i1 %quiet, label %keep, label %no
+keep:
+  %at = call %str @honk_static(ptr @.at.in, i64 4)
+  %ma = call %str @honk_str_concat(%str %msg, %str %at)
+  %full = call %str @honk_str_concat(%str %ma, %str %pos)
+  call void @honk_str_free_val(%str %ma)
+  %msgp = getelementptr %gr, ptr %g, i32 0, i32 27
+  %old = load %str, ptr %msgp
+  store %str %full, ptr %msgp
+  call void @honk_str_free_val(%str %old)
+  ret i1 true
+no:
+  ret i1 false
+}
+
+; post_quiet: a call posted by one whose panic p.Try catches prints no panic
+; either (its caller panics with it)
+define private void @honk_post_quiet(ptr %j) {
+entry:
+  %g = call ptr @honk_cur_g()
+  %none = icmp eq ptr %g, null
+  br i1 %none, label %out, label %some
+some:
+  %qp = getelementptr %gr, ptr %g, i32 0, i32 32
+  %q = load i64, ptr %qp
+  %jqp = getelementptr %pcall, ptr %j, i32 0, i32 7
+  store i64 %q, ptr %jqp
+  br label %out
+out:
+  ret void
+}
+
+; try starts the call of p.Try: always a goroutine, which alone unwinds when
+; it panics; honk_all_wait must follow, as for honk_post
+define private void @honk_try(ptr %j) {
+  %jqp = getelementptr %pcall, ptr %j, i32 0, i32 7
+  store i64 1, ptr %jqp
+  %nmp = getelementptr %pcall, ptr %j, i32 0, i32 4
+  %nm = load %str, ptr %nmp
+  %pp = getelementptr %pcall, ptr %j, i32 0, i32 5
+  %id = load i64, ptr %pp
+  call void @honk_go(ptr @honk_call_main, ptr %j, i64 %id, %str %nm)
+  ret void
+}
+
+; try_err is the error p.Try gives: the panic's (all_wait's), of the kinds
+; bits, or the call's own
+define private %err @honk_try_err(%err %own, %err %panic, i64 %bits) {
+entry:
+  %m = extractvalue %err %panic, 0
+  %mp = extractvalue %str %m, 0
+  %none = icmp eq ptr %mp, null
+  br i1 %none, label %keep, label %swap
+keep:
+  ret %err %own
+swap:
+  call void @honk_err_drop_val(%err %own)
+  %r = insertvalue %err %panic, i64 %bits, 1
+  ret %err %r
 }
 
 ; all_wait settles the calls p.All posted, the last one first: one still
