@@ -26,7 +26,7 @@ Programs run in the page skip the Lean verifier (honk build asks it); no input, 
 
 ## Freestanding (-os none)
 
-maps' hash keys are fixed numbers, not random, on a board without `random`; arm64, armv6m (Cortex-M0), riscv32 and xtensa (ESP32-S3) only; no OS threads (thread.Spawn, time.AfterFunc refused); goroutines: fixed 256 KB stacks (armv6m: 8 KB), main's stack unchecked on arm64, preemption only with a board timer interrupt, a real deadlock hangs (waits for an interrupt) when the board has an irq handler, std/interrupt events are u64 only and Raise drops them when the buffer is full; errors from platformSetup have no position; panics have no stack traces; on arm64 no .data copy from flash (images run from RAM); _start stays the compiler's (a board may add a boot.S); exception handlers only for the current EL (lower ELs' slots panic), not nested; export funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first through a method table and only later directly may be judged before the direct reference is seen (then it panics instead of an error); os.Executable/Getpid/Hostname refused rather than given a value; the QEMU board has no randomness (no virtio-rng driver).
+maps' hash keys are fixed numbers, not random, on a board without `random`; arm64, armv6m (Cortex-M0), riscv32 and xtensa (ESP32-S3) only; no OS threads (thread.Spawn, time.AfterFunc refused); goroutines: fixed stacks (256 KB on arm64; on the others what the compiler works out, 8 KB when a function calls itself), main's stack unchecked on arm64, preemption only with a board timer interrupt, a real deadlock hangs (waits for an interrupt) when the board has an irq handler, std/interrupt events are u64 only and Raise drops them when the buffer is full; errors from platformSetup have no position; panics have no stack traces; on arm64 no .data copy from flash (images run from RAM); _start stays the compiler's (a board may add a boot.S); exception handlers only for the current EL (lower ELs' slots panic), not nested; export funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first through a method table and only later directly may be judged before the direct reference is seen (then it panics instead of an error); os.Executable/Getpid/Hostname refused rather than given a value; the QEMU board has no randomness (no virtio-rng driver).
 
 ## RISC-V (-arch riscv64)
 
@@ -50,7 +50,7 @@ experimental, tried on one board; the Cortex-M7 runs Cortex-M0+ code at 64 of it
 
 ## ESP32-S3 (xtensa, std/board/esp32s3)
 
-experimental, tried on one board; needs Espressif's clang (HONK_CC) and esptool 5; program in the flash (up to 4 MB), 288 KB of RAM for its data; one processor at 160 of 240 MHz, no FPU, no register windows; I2C tried only without a part (none answers) and against a simulated one, SPI with its output as its input; no Wi-Fi, Bluetooth, ADC, PWM or PSRAM; the example programs have no emulator run for Xtensa, so the suite only checks that the board's program compiles to IR; the 221 examples of riscv-ok.txt were run on the board by hand (2026-12-29): 176 right, the others too large for its memory or stack, too slow for the wait, waiting for input that never ends, or (compress_port) refused by clang; clang 22 can fail on functions with 256 bytes to 2 KB of stack: main.hk widens those and tries again (widenFrame); no backend validation beyond the common one: soft.c, rt.c and boot.S are trusted; flash.sh and `honk run` are for Linux.
+experimental, tried on one board; needs Espressif's clang (HONK_CC) and esptool 5; program in the flash (up to 4 MB), 288 KB of RAM for its data; one processor at 160 of 240 MHz, no FPU, no register windows; I2C tried only without a part (none answers) and against a simulated one, SPI with its output as its input; voltages on GPIO1-10 only, tried without a known voltage; no Wi-Fi, Bluetooth, PWM or PSRAM; the example programs have no emulator run for Xtensa, so the suite only checks that the board's program compiles to IR; the 221 examples of riscv-ok.txt were run on the board by hand (2026-12-29): 193 right, the others too large for its memory or stack, too slow for the wait, waiting for input that never ends, or (std_ports) with a function too long for clang's Xtensa code; clang 22 can fail on functions with 256 bytes to 2 KB of stack: main.hk widens those and tries again (widenFrame); no backend validation beyond the common one: soft.c, rt.c and boot.S are trusted; flash.sh and `honk run` are for Linux.
 
 ## math
 
@@ -254,8 +254,8 @@ The whole-program composition (each call running its callee) is argued in proof/
 - Lifetime marks (boards, sanitizer builds): an address kept in memory (a
   closure's captures, a struct holding a &T) is not followed; Gen leaves such
   slots in use, and the suite under `-sanitize address` checks that it does.
-  `SlotResults` and `WithoutMarks` (gchip.hk) rewrite the text after it was
-  judged: trusted.
+  `SlotResults` and `WithoutMarks` (gchip.hk) and `bigInMemory` (gbig.hk)
+  rewrite the text after it was judged: trusted.
 - A borrowing call stored directly (`Ref{ it: f(xs) }`) where a source lies
   behind another borrow is refused by the verifier, whose input cannot say
   it; its message says to bind the result with `let` first.

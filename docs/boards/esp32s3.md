@@ -42,6 +42,12 @@ A pin is `machine.GPIO0` to `machine.GPIO48`. Pins 19 and 20 are the USB port,
 and 22 to 37 the flash and memory, or missing. The names are those of
 TinyGo's `machine` package, the same on every board.
 
+## Voltages
+
+`machine.ADC{ Pin: machine.GPIO4 }.Get()` is the voltage on a pin, 0 to 65535
+for 0 to 3.3 V, on GPIO1 to GPIO10. It uses the chip's own factory
+measurements; above 3.1 V it is not exact. A reading takes 21 microseconds.
+
 ## Parts on a bus: SPI and I2C
 
 Sensors, displays and memory cards talk over one of two buses, `machine.SPI0`
@@ -80,9 +86,10 @@ it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.
   variables, its stacks, what it allocates) must fit in 288 KB of memory.
 - One of the two processors, at 160 of its 240 MHz, without its unit for
   decimals: they are worked out in software.
-- A goroutine has 8 KB of stack and `main` 13: parts of the library
-  (cryptography, compression) can need more, and stop the program with "stack
-  overflow". Use them in `main`, or not at all.
-- No voltages, no PWM, no extra memory
+- `main` has 13 KB of stack; a goroutine gets what the compiler finds it needs,
+  or 8 KB when a function in it calls itself. Parts of the library
+  (cryptography, compression) can need more than `main` has, and stop the
+  program with "stack overflow".
+- No PWM, no extra memory
   (PSRAM).
 - The older ESP32, and the S2, C3 and C6, are other chips.

@@ -3563,9 +3563,22 @@ KB of stack to 2.3, time.parse 5 to 1, json's encodeMembers 7.5 to 0.4. Only
 boards and sanitizer builds keep the marks (`WithoutMarks`): a computer's
 programs were slower with them (JSON written 7%, a word count 5%).
 ValidateIR judges the marks: no slot named outside them on any path.
-A function of 8000 lines of IR or more is compiled for a board without
+A function of 8000 lines of IR or more is compiled for riscv32 without
 clang's search for repeated code (`forSize`, `nooutline`): it took minutes
 there (examples/std_ports on riscv32: 160 s to 9).
+**Big values live in memory** (2026-12-29, every target): a value of 512
+bytes or more (`bigRegs`) is written to a slot of the stack and moves by
+memory copies (check/gbig.hk, `bigInMemory`, run by `SlotResults` on the
+finished text), never as one value of the IR, which clang wrote out number by
+number: crc32.MakeTable was 78 KB of code. A program using compress/flate went
+from 513 to 356 KB on amd64 (28.6 s of processor time to build, now 11.8) and
+from about 670 to 283 KB on the ESP32-S3. A big `own` parameter still goes by value.
+**Goroutine stacks on boards** (2026-12-29, armv6m, riscv32, xtensa): each
+goroutine's stack is as large as its deepest chain of calls, from clang's
+`-fstack-usage` and the calls in the IR (check/gstack.hk), plus 3 KB for the
+runtime, an interrupt and a panic's text; 8 KB when a function calls itself. The
+linker is told (`honk_stack.NAME`). Functions still check their stack, so a
+wrong answer is a panic. A typical one takes 5 KB, not 8.
 
 ## Native functions
 

@@ -197,5 +197,6 @@ A board is a module of your own project too: `platform ./board armv6m` in
 
 One of the two cores is used. There are no drivers yet for PWM or the PIO,
 and none for sensors or displays. Files, the network and operating
-system threads are compile errors. A goroutine's stack is 8 KB; going over
+system threads are compile errors. A goroutine gets the stack the compiler
+finds it needs, or 8 KB when a function in it calls itself; going over
 it is a panic, not a corrupted memory.

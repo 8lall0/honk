@@ -1007,7 +1007,7 @@ func checkPanics(honk string) string {
 }
 
 // checkEmbedded checks that a program is built again when a file it embeds
-// has changed ("" if so).
+// has changed, and -g for a board ("" if so).
 func checkEmbedded(honk string) string {
     let dir = fmt.Sprintf("%v/honk-embedded-%v", tempDir(), os.Getpid())
     let _ = os.MkdirAll(dir)
@@ -1022,6 +1022,13 @@ func checkEmbedded(honk string) string {
         }
     }
     let _ = os.RemoveAll(dir)
+    // a board's program has debug info with -g
+    let ll = dir + ".ll"
+    let _, gerr, _ = honkRun(honk, []string{"build", "-g", "-emit-llvm", "-o", ll, "examples/pico"}, "")
+    if !strings.Contains(readText(ll), " = distinct !DICompileUnit(") {
+        bad += "honk build -g examples/pico has no debug info\n" + gerr
+    }
+    let _ = os.Remove(ll)
     return bad
 }
 

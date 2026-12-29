@@ -10,7 +10,7 @@ import "strings"
 // around each call.
 
 // resultRegs is how many 32-bit registers a result of arch comes back in
-// (0: not a 32-bit chip).
+// (elsewhere only the big ones matter: bigInMemory).
 func resultRegs(arch string) i64 {
     if arch == "riscv32" {
         return 2
@@ -18,7 +18,7 @@ func resultRegs(arch string) i64 {
     if arch == "xtensa" || arch == "armv6m" {
         return 4
     }
-    return 0
+    return bigRegs
 }
 
 // SlotResults rewrites the functions of ir that return more than regs
@@ -26,11 +26,9 @@ func resultRegs(arch string) i64 {
 // its validation (gvalidate.hk).
 func SlotResults(ir string, arch string) string {
     let regs = resultRegs(arch)
-    if regs == 0 {
-        return clone(ir)
-    }
     let mut types map[string]string
     let mut large map[string]bool // the answers so far
+    let mut big map[string]bool   // the same for bigInMemory
     let mut out = ""
     let mut fn = ""        // the open function's text after its slots
     let mut slots []string // the types it has a slot for
@@ -51,8 +49,10 @@ func SlotResults(ir string, arch string) string {
                 continue
             }
             let mut at = strings.Index(line, " ") + 1
-            if strings.HasPrefix(line[at:], "private ") || strings.HasPrefix(line[at:], "internal ") {
-                at += strings.Index(line[at:], " ") + 1
+            for word in []string{"private ", "internal ", "hidden "} { // (hidden: another unit's, SplitIR)
+                if strings.HasPrefix(line[at:], word) {
+                    at += len(word)
+                }
             }
             let n = typeLen(line[at:])
             ret = ""
@@ -79,7 +79,11 @@ func SlotResults(ir string, arch string) string {
             for i in 0..len(slots) {
                 append(mut out, sp("  %%ret.%d = alloca %s\n", str(i), slots[i]))
             }
-            append(mut out, fn[entry:])
+            let body, held = bigInMemory(fn[entry:], types, mut big)
+            for i in 0..len(held) {
+                append(mut out, sp("  %s = alloca %s\n", slotName(i), held[i]))
+            }
+            append(mut out, body)
             append(mut out, "}\n")
             fn = ""
             truncate(mut slots, 0)

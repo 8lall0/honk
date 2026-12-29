@@ -433,3 +433,65 @@ func Color(p Pin, rgb u32) {
     let bit, half = p.place()
     light(u32(gpio + 0x08 + half * 12), bit, (rgb & 0xFF00) << 8 | rgb >> 8 & 0xFF00 | rgb & 0xFF)
 }
+
+let sens u64 = 0x60008800   // the analog converters
+let regi2c u64 = 0x6000E000 // the way to their analog part's registers
+
+// ADC measures the voltage on a pin, GPIO1 to GPIO10.
+struct ADC {
+    Pin Pin
+}
+
+// Configure makes the pin measure.
+func (a ADC) Configure() {
+    let n = u8(a.Pin)
+    if n < 1 || n > 10 {
+        panic("esp32s3: pin " + str(n) + " does not measure voltages (1 to 10 do)")
+    }
+    volatile.Store32(gpio + 0x28, 1 << u32(n))                               // not an output
+    volatile.Store32(mux + 4 + u64(n) * 4, 1 << 12)                          // no input, no pulls
+    volatile.Store32(sens, 0x20040002)                                       // clock divided by 2, not inverted
+    volatile.Store32(sens + 0x104, volatile.Load32(sens + 0x104) | 1 << 30)  // its clock
+    volatile.Store32(sens + 0x3C, volatile.Load32(sens + 0x3C) | 3 << 29)    // its power
+    volatile.Store32(sens + 0x10, volatile.Load32(sens + 0x10) & 0x7FFFFFFF) // started by the program
+    volatile.Store32(sens + 0x14, 0xFFFFFF)                                  // 12 dB less, for up to 3.1 V
+    volatile.Store32(0x6000E044, volatile.Load32(0x6000E044) & 0xFFFBFFFF)
+    volatile.Store32(0x6000E048, volatile.Load32(0x6000E048) | 1 << 16)
+    // what 0 V reads as, measured in the factory (the upper bits are the
+    // registers' own)
+    let zero = 1850 + 90 + 70 + fuse(149, 8) + fuse(157, 6) + fuse(163, 6) + fuse(169, 6)
+    analog(2, 0x41)
+    analog(1, 0x60 | zero >> 8)
+    analog(0, zero & 0xFF)
+}
+
+// Get is the voltage: 0 for none, 65535 for 3.3 V. Above 3.1 V it is not
+// exact.
+func (a ADC) Get() u16 {
+    a.Configure()
+    let start u32 = 1 << 31 | 1 << (18 + u32(a.Pin)) | 1 << 18
+    volatile.Store32(sens + 0x0C, start)
+    volatile.Store32(sens + 0x0C, start | 1 << 17)
+    for volatile.Load32(sens + 0x0C) & (1 << 16) == 0 {
+    }
+    let steps = i64(volatile.Load32(sens + 0x0C) & 0xFFF)
+    // the steps at 850 mV, measured in the factory
+    let millivolts = steps * 850 / i64(900 + fuse(225, 8))
+    return u16(min(millivolts * 65535 / 3300, 65535))
+}
+
+// fuse is the number in the n bits from at of the chip's second block of
+// fuses.
+func fuse(at u64, n u32) u32 {
+    let w = 0x6000705C + at / 32 * 4
+    let both = u64(volatile.Load32(w)) | u64(volatile.Load32(w + 4)) << 32
+    return u32(both >> (at % 32) & (1 << n - 1))
+}
+
+// analog writes a register of the converter's analog part, as the ROM's
+// rom_i2c_writeReg does.
+func analog(r u32, v u32) {
+    volatile.Store32(regi2c, 0x69 | r << 8 | v << 16 | 1 << 24)
+    for volatile.Load32(regi2c) & (1 << 25) != 0 {
+    }
+}

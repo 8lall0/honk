@@ -1,0 +1,343 @@
+module check
+
+import "slices"
+import "strconv"
+import "strings"
+
+// How much stack each goroutine of a board's program needs. clang says what
+// each function uses (-fstack-usage); the calls are in the IR. A goroutine
+// whose deepest way is known gets that much, any other the board's usual
+// amount. A wrong answer costs a panic, not memory: functions check their
+// stack in any case.
+
+// The part of a stack for what does not check it (honk_go: the runtime, an
+// interrupt, a panic's text), and some for functions the IR only names.
+let stackReserve = 3072 + 256
+
+// node is a function of the IR.
+struct node {
+    calls   []string  // functions it calls by name
+    through []pointed // the kinds of functions it calls through a pointer
+    params  string    // its parameters' types
+    starts  []string  // a goroutine's first function: what it calls
+}
+
+struct pointed {
+    params string
+    name   string // the IR's name of the pointer
+}
+
+struct stackGraph {
+    nodes  map[string]node
+    taken  []string // functions whose address is used
+    frames map[string]i64
+    known  map[string]i64 // the answers so far; -1: no telling
+}
+
+// SizedStacks makes honk_go take the size of the stack: for the goroutine's
+// first function f, the address of the symbol honk_stack.f.
+func SizedStacks(ir string) string {
+    let mut out = ""
+    let mut names []string
+    let mut inside = false
+    for line in strings.Split(ir, "\n") {
+        if strings.HasPrefix(line, "define ") {
+            inside = strings.Contains(line, "@honk_go(")
+        }
+        let at = strings.Index(line, "@honk_go(")
+        if inside && strings.HasPrefix(line, "  %ss = ") {
+            continue
+        }
+        if at < 0 || strings.HasPrefix(line, ";") {
+            append(mut out, line)
+        } else if inside {
+            append(mut out, strings.Replace(line, "@honk_go(", "@honk_go(i64 %ss, ", 1))
+        } else {
+            let name, _ = irName(line, at + len("@honk_go(ptr "))
+            if !slices.Contains(names, name) {
+                append(mut names, clone(name))
+            }
+            append(mut out, line[:at])
+            append(mut out, "@honk_go(i64 ptrtoint (ptr @\"honk_stack." + name + "\" to i64), ")
+            append(mut out, line[at + len("@honk_go("):])
+        }
+        append(mut out, "\n")
+    }
+    for n in names {
+        append(mut out, "@\"honk_stack." + n + "\" = external global i8\n")
+    }
+    return out
+}
+
+// StackNeeds gives the stack for each first function of a goroutine in ir (as
+// SizedStacks left it), -1 when there is no telling. usage is clang's list:
+// a line "file:function<tab>bytes<tab>static" each.
+func StackNeeds(ir string, usage string) map[string]i64 {
+    let mut g = stackGraph{}
+    for line in strings.Split(usage, "\n") {
+        let parts = strings.Split(line, "\t")
+        let colon = strings.Index(line, ".ll:")
+        if len(parts) < 2 || colon < 0 {
+            continue
+        }
+        let n, err = strconv.Atoi(parts[1])
+        if err == error.No {
+            g.frames.set(clone(parts[0][colon + 4:]), n)
+        }
+    }
+    let starts = g.read(ir)
+    // the panics first, each from its start
+    for f in g.nodes.keys() {
+        if strings.HasPrefix(f, "honk_panic") {
+            let mut way []string
+            let _ = g.need(f, mut way)
+        }
+    }
+    let mut out map[string]i64
+    for s in starts {
+        let mut way []string
+        let n = g.need(s, mut way)
+        if n < 0 {
+            out.set(clone(s), -1)
+        } else {
+            out.set(clone(s), (n + stackReserve + 15) / 16 * 16)
+        }
+    }
+    return out
+}
+
+// read fills the graph, and gives the goroutines' first functions.
+func (g mut stackGraph) read(ir string) []string {
+    let mut starts []string
+    let mut taken map[string]bool
+    let mut fn = ""
+    let mut n = node{}
+    let mut kept map[string]string // the functions stored in a place, maybe a goroutine's
+    for line in strings.Split(ir, "\n") {
+        if line == "" || line[0] == ';' || strings.HasPrefix(line, "  ;") || strings.HasPrefix(line, "declare ") {
+            continue
+        }
+        if strings.HasPrefix(line, "define ") {
+            let name, end = irName(line, strings.Index(line, "@"))
+            fn = clone(name)
+            n = node{ params: paramTypes(line[end + 1:]) }
+            continue
+        }
+        if line == "}" {
+            for v in kept.keys() {
+                let f, _ = kept.getClone(v)
+                taken.set(f, true)
+            }
+            kept = map[string]string{}
+            if g.nodes.has(fn) {
+                let old, _ = g.nodes.getClone(fn)
+                n.starts = clone(old.starts)
+            }
+            g.nodes.set(clone(fn), take(mut n))
+            continue
+        }
+        let mut rest = 0
+        let call = strings.Index(line, " call ")
+        if call >= 0 && !strings.Contains(line, " asm ") {
+            let at = callee(line, call + 6)
+            if at < 0 {
+                continue
+            }
+            let name, end = irName(line, at)
+            rest = end + 1
+            if line[at] == '%' {
+                append(mut n.through, pointed{ params: paramTypes(line[rest:]), name: clone(name) })
+            } else if name == "honk_go" {
+                let from = strings.Index(line, ", ptr @") + len(", ptr ")
+                let first, after = irName(line, from)
+                if !slices.Contains(starts, first) {
+                    append(mut starts, clone(first))
+                }
+                let env = strings.Index(line[after:], ", ptr %")
+                if env >= 0 {
+                    let v, _ = irName(line, after + env + len(", ptr "))
+                    if kept.has(v) {
+                        let f, _ = kept.getClone(v)
+                        kept.del(v)
+                        let mut s = node{}
+                        if g.nodes.has(first) {
+                            s, _ = g.nodes.getClone(first)
+                        }
+                        append(mut s.starts, f)
+                        g.nodes.set(clone(first), s)
+                    }
+                }
+                continue
+            } else if !strings.HasPrefix(name, "llvm.") {
+                append(mut n.calls, clone(name))
+            }
+        } else if strings.HasPrefix(line, "  store ptr @") {
+            let f, end = irName(line, len("  store ptr "))
+            if strings.HasPrefix(line[end:], ", ptr %") {
+                let v, _ = irName(line, end + len(", ptr "))
+                kept.set(clone(v), clone(f))
+                continue
+            }
+        }
+        for {
+            let at = strings.Index(line[rest:], "@")
+            if at < 0 {
+                break
+            }
+            let name, end = irName(line, rest + at)
+            taken.set(clone(name), true)
+            rest = end
+        }
+    }
+    g.taken = taken.keys()
+    return starts
+}
+
+// need is the most stack fn and what it calls can use, -1 when there is no
+// telling. way is who called whom until here.
+func (g mut stackGraph) need(fn string, way mut []string) i64 {
+    if !g.nodes.has(fn) || ownStack(fn) {
+        return g.frame(fn)
+    }
+    if g.known.has(fn) {
+        let n, _ = g.known.get(fn)
+        return n
+    }
+    let from = slices.Index(way, fn)
+    if from >= 0 {
+        // it calls itself: no telling how often. Not so the runtime alone (an
+        // error in an error), and a panic while one is told is the last
+        let mut runtime = true
+        for f in way[from:] {
+            if strings.HasPrefix(f, "honk_panic") {
+                return 0
+            }
+            if !strings.HasPrefix(f, "honk_") {
+                runtime = false
+            }
+        }
+        if runtime {
+            return 0
+        }
+        return -1
+    }
+    append(mut way, clone(fn))
+    let n, _ = g.nodes.getClone(fn)
+    let mut next = clone(n.calls)
+    for p in n.through {
+        if p.name == "h1" && len(n.starts) > 0 {
+            append(mut next, clone(n.starts)...)
+            continue
+        }
+        for t in g.taken {
+            if g.nodes.has(t) && (p.name != "drop" || strings.Contains(t, "drop")) {
+                let f, _ = g.nodes.getClone(t)
+                if f.params == p.params {
+                    append(mut next, clone(t))
+                }
+            }
+        }
+    }
+    slices.Sort(mut next)
+    let mut most = 0
+    for i in 0..len(next) {
+        if i > 0 && next[i] == next[i - 1] {
+            continue
+        }
+        let deep = g.need(next[i], mut way)
+        if deep < 0 {
+            most = -1
+            break
+        }
+        most = max(most, deep)
+    }
+    if most >= 0 {
+        most += g.frame(fn)
+    }
+    truncate(mut way, len(way) - 1)
+    g.known.set(clone(fn), most)
+    return most
+}
+
+// frame is what fn itself uses: nothing when it is not in clang's list, merged into
+// its callers.
+func (g stackGraph) frame(fn string) i64 {
+    if g.frames.has(fn) {
+        let n, _ = g.frames.get(fn)
+        return n
+    }
+    return 0
+}
+
+// ownStack reports whether the runtime's fn goes on elsewhere, or only comes
+// when the program ends: the reserve is for those.
+func ownStack(fn string) bool {
+    for p in []string{"honk_unwind", "honk_yield", "honk_sched", "honk_ctx", "honk_g_start", "honk_fatal", "honk_park", "honk_deadlock", "honk_vec_"} {
+        if strings.HasPrefix(fn, p) {
+            return true
+        }
+    }
+    return false
+}
+
+// callee is where the name of what line calls starts, from from on (behind
+// the result's type), or -1.
+func callee(line string, from i64) i64 {
+    let mut i = from
+    for i < len(line) {
+        if line[i] == '@' || line[i] == '%' {
+            let _, end = irName(line, i)
+            if end < len(line) && line[end] == '(' {
+                return i
+            }
+            i = end
+        } else {
+            i++
+        }
+    }
+    return -1
+}
+
+// irName is the name at at in line, after its @ or %, without quotes, and
+// where it ends.
+func irName(line string, at i64) (string, i64) {
+    if at + 1 < len(line) && line[at + 1] == '"' {
+        let n = strings.Index(line[at + 2:], "\"")
+        if n >= 0 {
+            return clone(line[at + 2:at + 2 + n]), at + 3 + n
+        }
+    }
+    let mut end = at + 1
+    for end < len(line) && (line[end] >= 'a' && line[end] <= 'z' || line[end] >= 'A' && line[end] <= 'Z' || line[end] >= '0' && line[end] <= '9' || line[end] == '_' || line[end] == '.' || line[end] == '$') {
+        end++
+    }
+    return clone(line[at + 1:end]), end
+}
+
+// paramTypes are the types in a list of parameters or arguments, s from
+// behind its parenthesis on.
+func paramTypes(s string) string {
+    let mut out = ""
+    let mut depth = 0
+    let mut from = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == '(' || c == '{' || c == '[' || c == '<' {
+            depth++
+        } else if (c == ')' || c == ',') && depth == 0 {
+            let one = strings.TrimSpace(s[from:i])
+            append(mut out, one[:typeLen(one)])
+            if strings.Contains(one, " sret(") {
+                append(mut out, "*")
+            }
+            append(mut out, ",")
+            from = i + 1
+            if c == ')' {
+                break
+            }
+        } else if c == ')' || c == '}' || c == ']' || c == '>' {
+            depth--
+        }
+    }
+    return out
+}

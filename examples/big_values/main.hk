@@ -1,0 +1,109 @@
+// Values of 512 bytes and more, which move by memory copies (check/gbig.hk):
+// made, given back with others, put into and taken out of structs, changed in
+// loops, swapped, sent.
+module main
+
+import "fmt"
+
+struct Table {
+    Name string
+    Row  [100]i64
+    Grid [8][32]u32
+    Last i64
+}
+
+struct Pair {
+    A Table
+    B Table
+}
+
+func table(name string, k i64) Table {
+    let mut t = Table{ Name: clone(name), Last: k }
+    for i in 0..100 {
+        t.Row[i] = i * k
+    }
+    for i in 0..8 {
+        for j in 0..32 {
+            t.Grid[i][j] = u32(i * 32 + j + k)
+        }
+    }
+    return t
+}
+
+func maybe(k i64) (Table, i64, error) {
+    if k < 0 {
+        return Table{}, k, error("negative")
+    }
+    return table("maybe", k), k + 1, error.No
+}
+
+func through(k i64) (Table, error) {
+    let t, n, ?err = maybe(k)
+    if n == 4 {
+        return table("four", n), error.No
+    }
+    return t, error.No
+}
+
+func rows(k i64) [100]i64 {
+    let mut r [100]i64
+    r[0] = k
+    r[99] = k * 2
+    return r
+}
+
+func eat(t own Table) i64 {
+    return sum(t)
+}
+
+func sum(t Table) i64 {
+    let mut n = t.Last + len(t.Name)
+    for v in t.Row {
+        n += v
+    }
+    for r in t.Grid {
+        for v in r {
+            n += i64(v)
+        }
+    }
+    return n
+}
+
+func main() {
+    let mut p = Pair{ A: table("a", 1), B: table("bb", 2) }
+    fmt.Println(sum(p.A), sum(p.B))
+    let mut spare = Table{}
+    for i in 0..5 {
+        // each turn's values are its own
+        spare = take(mut p.B)
+        p.B = take(mut p.A)
+        p.A = table("turn", i)
+        fmt.Println(i, spare.Name, sum(p.A), sum(p.B), sum(spare))
+    }
+    for k in -1..5 {
+        let t, err = through(k)
+        fmt.Println(k, t.Name, sum(t), err)
+    }
+    spare.Row = rows(7)
+    let kept = spare.Row
+    spare.Row = [100]i64{}
+    fmt.Println(kept[0], kept[99], spare.Row[99], sum(spare))
+    let mut list = []Table{table("x", 3), table("y", 4)}
+    append(mut list, clone(list[0]))
+    list[0] = table("z", 5)
+    swap(mut list, 0, 2)
+    for t in list {
+        fmt.Println(t.Name, sum(t))
+    }
+    let ch = make(chan Table, 2)
+    send(ch, table("sent", 6))
+    let got, ok = recv(ch)
+    fmt.Println(got.Name, ok, eat(got))
+    let boxed = new(table("boxed", 8))
+    fmt.Println(sum(boxed), sum(clone(boxed)))
+    let mut byName map[string]Table
+    byName.set("k", table("k", 9))
+    let v, has = byName.getClone("k")
+    let _, none = byName.getClone("no")
+    fmt.Println(sum(v), has, none)
+}

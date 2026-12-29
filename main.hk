@@ -537,7 +537,7 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         return 1
     }
     if arch == "wasm64" || arch == "wasm32" {
-        return clangWasm(check.WithoutMarks(ir), out, arch, cc, opt)
+        return clangWasm(check.SlotResults(check.WithoutMarks(ir), arch), out, arch, cc, opt)
     }
     if arch != "arm64" && arch != "armv6m" && arch != "riscv32" && arch != "xtensa" {
         eprintln("honk build: -os none supports arm64, armv6m, riscv32 and xtensa for now")
@@ -558,7 +558,10 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         return 1
     }
     let llPath = out + ".honk.ll"
-    let text = check.SlotResults(ir, arch)
+    let mut text = check.SlotResults(ir, arch)
+    if arch != "arm64" {
+        text = check.SizedStacks(text)
+    }
     let mut werr error
     if short {
         let codes, texts = shortPanics(text)
@@ -648,12 +651,13 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         append(mut args, "-mcpu=" + cpu)
     }
     let mut err error
-    if arch == "xtensa" {
-        // the program alone first: clang then says which function it fails on
+    if arch != "arm64" {
+        // the program alone first: clang then says what stack its functions
+        // use, and (Xtensa) which it fails on
         let from = slices.Index(args, llPath)
         let object = llPath + ".o"
         let mut alone = clone(args[:from])
-        append(mut alone, []string{"-Qunused-arguments", "-fno-crash-diagnostics", "-c", "-o", object, llPath}...)
+        append(mut alone, []string{"-Qunused-arguments", "-fno-crash-diagnostics", "-fstack-usage", "-c", "-o", object, llPath}...)
         for {
             let said, cerr = exec.Command(cc, alone...).CombinedOutput()
             let text, _ = string(said)
@@ -664,6 +668,20 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
             }
         }
         args[from] = object
+        let used, _ = os.ReadFile(llPath + ".su")
+        let _ = os.Remove(llPath + ".su")
+        let usage, _ = string(used)
+        let needs = check.StackNeeds(text, usage)
+        for f in needs.keys() {
+            let n, _ = needs.get(f)
+            let mut size = str(n)
+            if n < 0 && arch == "armv6m" {
+                size = "8192"
+            } else if n < 0 {
+                size = "__goroutine_stack"
+            }
+            append(mut args, "-Wl,--defsym=honk_stack." + f + "=" + size)
+        }
     }
     if err == error.No {
         let mut cmd = exec.Command(cc, args...)
@@ -967,7 +985,7 @@ func clangTo(ir string, out string, goos string, arch string, explicit string, l
                 parts = check.SplitIR(sanIR) // plain objects: speed is not the point, the cache is
             }
             if len(parts) > 1 {
-                return clangUnits(parts, out, cc, flags, linkFlags, libs)
+                return clangUnits(parts, out, arch, cc, flags, linkFlags, libs)
             }
         }
     }
@@ -979,7 +997,7 @@ func clangTo(ir string, out string, goos string, arch string, explicit string, l
     if san != "" {
         werr = os.WriteFile(llPath, []u8(sanIR))
     } else {
-        werr = os.WriteFile(llPath, []u8(check.WithoutMarks(ir)))
+        werr = os.WriteFile(llPath, []u8(check.SlotResults(check.WithoutMarks(ir), arch)))
     }
     if werr != error.No {
         eprintErr(werr)
@@ -1013,7 +1031,7 @@ func clangTo(ir string, out string, goos string, arch string, explicit string, l
 
 // compileUnits compiles the units numbered in todo (lls[i] to objs[i]),
 // sending whether each worked.
-func compileUnits(todo chan i64, results chan bool, cc own string, target own []string, lls own []string, objs own []string) {
+func compileUnits(todo chan i64, results chan bool, arch own string, cc own string, target own []string, lls own []string, objs own []string) {
     let judge = validating()
     for i in todo {
         let mut data, ferr = os.ReadFile(lls[i])
@@ -1026,7 +1044,7 @@ func compileUnits(todo chan i64, results chan bool, cc own string, target own []
             continue
         }
         if ferr == error.No {
-            ferr = os.WriteFile(lls[i], []u8(check.LiteralTypes(text)))
+            ferr = os.WriteFile(lls[i], []u8(check.LiteralTypes(check.SlotResults(text, arch))))
         }
         if ferr != error.No {
             eprintErr(ferr)
@@ -1078,7 +1096,7 @@ func buildCache() string {
 // clangUnits compiles the units of a split module (check.SplitIR) in
 // parallel, as ThinLTO bitcode (objects in sanitizer builds), and links
 // them with lld, which optimizes them in parallel too, inlining across them.
-func clangUnits(parts []string, out string, cc string, target []string, linkFlags []string, libs []string) i64 {
+func clangUnits(parts []string, out string, arch string, cc string, target []string, linkFlags []string, libs []string) i64 {
     let gp = thread.NewPool(routine.NumCPU())
     let jobs = routine.NumCPU()
     // a unit whose text was compiled before (same clang, same flags) is
@@ -1089,7 +1107,7 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
     let cache = buildCache()
     if cache != "" && os.MkdirAll(cache + "/units") == error.No {
         ucache = cache + "/units"
-        stamp = ccStamp(cc, target)
+        stamp = ccStamp(cc, target) + " big values 2" // (SlotResults, after the hash)
         if validating() {
             stamp += " validated"
             // this compiler: a hit judged by another (an older validator)
@@ -1163,7 +1181,7 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
     close(todo)
     let results = make(chan bool, len(parts))
     for _ in 0..jobs {
-        gp.Go(compileUnits(todo, results, cc, clone(target), clone(lls), clone(objs)))
+        gp.Go(compileUnits(todo, results, clone(arch), cc, clone(target), clone(lls), clone(objs)))
     }
     let mut failed = false
     for _ in 0..todoN {

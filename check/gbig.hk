@@ -1,0 +1,320 @@
+module check
+
+import "strconv"
+import "strings"
+
+// clang writes a value of the IR out field by field: loading and storing a
+// table of 2048 numbers was 4096 instructions, crc32.MakeTable 78 KB of code.
+// Here a value of bigRegs registers or more lives in a slot of the stack, and
+// moves by memory copies. SlotResults runs this on each function, after the
+// validation.
+
+// bigRegs is the size from which a value lives in memory: 512 bytes.
+let bigRegs = 128
+
+// bigDef is a line that makes a value: "  %name = op type rest".
+struct bigDef {
+    name string
+    op   string
+    typ  string // the type written first
+    rest string // what follows it, from its space on, without the debug mark
+    dbg  string // the debug mark, with its comma
+}
+
+// bigInMemory rewrites the body fn of a function. It gives the slots' types too:
+// slot i is %big.i.
+func bigInMemory(fn string, types map[string]string, big mut map[string]bool) (string, []string) {
+    let mut slots []string
+    let mut at map[string]i64 // a big value's slot
+    let mut typeOf map[string]string
+    let mut any = false
+    let lines = strings.Split(fn, "\n")
+    for line in lines {
+        if !strings.Contains(line, "[") {
+            continue
+        }
+        if strings.HasPrefix(line, "  store ") && strings.Contains(line, " zeroinitializer, ptr ") {
+            let t = line[8:8 + typeLen(line[8:])]
+            any = any || isLarge(t, bigRegs, types, mut big)
+            continue
+        }
+        let d, ok = defOf(line)
+        if !ok || !isLarge(d.typ, bigRegs, types, mut big) {
+            continue
+        }
+        any = true
+        let mut t = clone(d.typ)
+        if d.op == "extractvalue" {
+            t = partType(d.typ, afterComma(d.rest))
+            if !isLarge(t, bigRegs, types, mut big) {
+                continue
+            }
+        }
+        at.set(clone(d.name), len(slots))
+        append(mut slots, clone(t))
+        typeOf.set(clone(d.name), t)
+    }
+    if !any {
+        return clone(fn), slots
+    }
+    // the values some other instruction uses as they are: loaded, too
+    let mut asValue map[string]bool
+    for line in lines {
+        let mut from = 0
+        let d, ok = defOf(line)
+        if ok {
+            from = len(d.name) + 5
+            if d.op == "extractvalue" || d.op == "insertvalue" && at.has(d.name) {
+                from = len(line) - len(d.rest) - len(d.dbg)
+                let first = " " + operand(d.rest)
+                if at.has(first[1:]) {
+                    from += len(first)
+                }
+                let v, vt = inserted(d)
+                if d.op == "insertvalue" && at.has(v) && isLarge(vt, bigRegs, types, mut big) {
+                    from = len(line)
+                }
+            }
+        } else if strings.HasPrefix(line, "  store ") {
+            let n = 8 + typeLen(line[8:])
+            let v = operand(line[n:])
+            if at.has(v) {
+                from = n + 1 + len(v)
+            }
+        }
+        for from < len(line) {
+            let p = strings.Index(line[from:], "%")
+            if p < 0 {
+                break
+            }
+            let name, end = irName(line, from + p)
+            let used = "%" + name
+            if at.has(used) {
+                asValue.set(used, true)
+            }
+            from = max(end, from + p + 1)
+        }
+    }
+    let mut out = ""
+    let mut n = 0 // the addresses so far
+    for i, line in lines {
+        if i > 0 {
+            append(mut out, "\n")
+        }
+        if strings.HasPrefix(line, "  store ") {
+            let len1 = 8 + typeLen(line[8:])
+            let t = line[8:len1]
+            let v = operand(line[len1:])
+            let to = strings.Index(line[len1:], ", ptr ")
+            if to >= 0 && isLarge(t, bigRegs, types, mut big) {
+                let place = line[len1 + to + 6:]
+                if at.has(v) {
+                    let s, _ = at.get(v)
+                    append(mut out, copyBig(t, placeOf(place), slotName(s), markOf(place)))
+                    continue
+                }
+                if v == "zeroinitializer" {
+                    append(mut out, clearBig(t, placeOf(place), markOf(place)))
+                    continue
+                }
+            }
+            append(mut out, line)
+            continue
+        }
+        let d, ok = defOf(line)
+        let src = operand(d.rest)
+        if !ok || !at.has(d.name) && !(d.op == "extractvalue" && at.has(src)) {
+            append(mut out, line)
+            continue
+        }
+        if d.op == "extractvalue" && !at.has(d.name) {
+            // a small part of a big value
+            let s, _ = at.get(src)
+            append(mut out, sp("  %%big.at.%d = getelementptr %s, ptr %s, i32 0%s%s\n", str(n), d.typ, slotName(s), steps(afterComma(d.rest)), d.dbg))
+            append(mut out, sp("  %s = load %s, ptr %%big.at.%d%s", d.name, partType(d.typ, afterComma(d.rest)), str(n), d.dbg))
+            n++
+            continue
+        }
+        let slot, _ = at.get(d.name)
+        let mine = slotName(slot)
+        if d.op == "load" {
+            append(mut out, copyBig(d.typ, mine, d.rest[strings.Index(d.rest, ", ptr ") + 6:], d.dbg))
+        } else if d.op == "extractvalue" {
+            if at.has(src) {
+                let s, _ = at.get(src)
+                append(mut out, sp("  %%big.at.%d = getelementptr %s, ptr %s, i32 0%s%s\n", str(n), d.typ, slotName(s), steps(afterComma(d.rest)), d.dbg))
+                append(mut out, copyBig(partType(d.typ, afterComma(d.rest)), mine, sp("%%big.at.%d", str(n)), d.dbg))
+                n++
+            } else {
+                append(mut out, sp("%s\n  store %s %s, ptr %s%s", line, slots[slot], d.name, mine, d.dbg))
+                continue
+            }
+        } else {
+            if at.has(src) {
+                let s, _ = at.get(src)
+                append(mut out, copyBig(d.typ, mine, slotName(s), d.dbg))
+                append(mut out, "\n")
+            } else if src == "zeroinitializer" {
+                append(mut out, clearBig(d.typ, mine, d.dbg))
+                append(mut out, "\n")
+            } else if src != "undef" && src != "poison" {
+                append(mut out, sp("  store %s %s, ptr %s%s\n", d.typ, src, mine, d.dbg))
+            }
+            let v, vt = inserted(d)
+            let rest = afterComma(d.rest)
+            let path = rest[pathStart(rest):]
+            let place = sp("%%big.at.%d", str(n))
+            n++
+            append(mut out, sp("  %s = getelementptr %s, ptr %s, i32 0%s%s\n", place, d.typ, mine, steps(path), d.dbg))
+            if at.has(v) {
+                let s, _ = at.get(v)
+                append(mut out, copyBig(vt, place, slotName(s), d.dbg))
+            } else if v == "zeroinitializer" && isLarge(vt, bigRegs, types, mut big) {
+                append(mut out, clearBig(vt, place, d.dbg))
+            } else {
+                append(mut out, sp("  store %s %s, ptr %s%s", vt, v, place, d.dbg))
+            }
+        }
+        if asValue.has(d.name) {
+            append(mut out, sp("\n  %s = load %s, ptr %s%s", d.name, slots[slot], mine, d.dbg))
+        }
+    }
+    return out, slots
+}
+
+func slotName(i i64) string {
+    return "%big." + str(i)
+}
+
+func copyBig(t string, to string, from string, dbg string) string {
+    return sp("  call void @llvm.memcpy.p0.p0.i64(ptr %s, ptr %s, i64 ptrtoint (ptr getelementptr (%s, ptr null, i32 1) to i64), i1 false)%s", to, from, t, dbg)
+}
+
+func clearBig(t string, to string, dbg string) string {
+    return sp("  call void @llvm.memset.p0.i64(ptr %s, i8 0, i64 ptrtoint (ptr getelementptr (%s, ptr null, i32 1) to i64), i1 false)%s", to, t, dbg)
+}
+
+// defOf reads a line that loads a value, takes one apart or puts one together.
+func defOf(line string) (bigDef, bool) {
+    if !strings.HasPrefix(line, "  %") {
+        return bigDef{}, false
+    }
+    let eq = strings.Index(line, " = ")
+    if eq < 0 {
+        return bigDef{}, false
+    }
+    let s = line[eq + 3:]
+    for op in []string{"load", "extractvalue", "insertvalue"} {
+        if strings.HasPrefix(s, op) && strings.HasPrefix(s[len(op):], " ") {
+            let t = s[len(op) + 1:]
+            let n = typeLen(t)
+            let end = len(placeOf(t))
+            if op == "load" && !strings.HasPrefix(t[n:], ", ptr ") || end < n {
+                break
+            }
+            return bigDef{ name: clone(line[2:eq]), op: clone(op), typ: clone(t[:n]), rest: clone(t[n:end]), dbg: clone(t[end:]) }, true
+        }
+    }
+    return bigDef{}, false
+}
+
+// placeOf is s without its debug mark, markOf the mark.
+func placeOf(s string) string {
+    let at = strings.Index(s, ", !")
+    if at < 0 {
+        return clone(s)
+    }
+    return clone(s[:at])
+}
+
+func markOf(s string) string {
+    return clone(s[len(placeOf(s)):])
+}
+
+// operand is the value s starts with, after its space, when it is a name or
+// a word ("" when it is a written out constant).
+func operand(s string) string {
+    if !strings.HasPrefix(s, " ") {
+        return ""
+    }
+    let mut end = strings.Index(s, ",")
+    if end < 0 {
+        end = len(s)
+    }
+    let v = s[1:end]
+    if strings.ContainsAny(v, " {[<") {
+        return ""
+    }
+    return clone(v)
+}
+
+// afterComma is what follows the first operand of an extractvalue or
+// insertvalue.
+func afterComma(s string) string {
+    let mut depth = 0
+    let mut quoted = false
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == '"' {
+            quoted = !quoted
+        } else if quoted {
+            continue
+        } else if c == '{' || c == '[' || c == '<' || c == '(' {
+            depth++
+        } else if c == '}' || c == ']' || c == '>' || c == ')' {
+            depth--
+        } else if c == ',' && depth == 0 {
+            return clone(s[i + 1:])
+        }
+    }
+    return ""
+}
+
+// pathStart is where the path (", 0, 1") at the end of s starts, behind its
+// first comma.
+func pathStart(s string) i64 {
+    let mut at = len(s)
+    for at > 0 && (s[at - 1] >= '0' && s[at - 1] <= '9' || s[at - 1] == ' ' || s[at - 1] == ',') {
+        at--
+    }
+    // a number put in ("i64 5, 0") is not of the path
+    let comma = strings.Index(s[at:], ",")
+    return at + comma + 1
+}
+
+// inserted is the value an insertvalue puts in, and its type.
+func inserted(d bigDef) (string, string) {
+    if d.op != "insertvalue" {
+        return "", ""
+    }
+    let rest = strings.TrimSpace(afterComma(d.rest))
+    let n = typeLen(rest)
+    return strings.TrimSpace(rest[n:pathStart(rest) - 1]), clone(rest[:n])
+}
+
+// steps writes a path as getelementptr's: ", i32 0, i32 1".
+func steps(path string) string {
+    let mut out = ""
+    for p in strings.Split(path, ",") {
+        append(mut out, ", i32 " + strings.TrimSpace(p))
+    }
+    return out
+}
+
+// partType is the type at path in t.
+func partType(t string, path string) string {
+    let mut cur = clone(t)
+    for p in strings.Split(path, ",") {
+        let k, _ = strconv.Atoi(strings.TrimSpace(p))
+        if cur[0] == '[' {
+            cur = clone(cur[strings.Index(cur, " x ") + 3:len(cur) - 1])
+            continue
+        }
+        let mut at = 2 // behind "{ "
+        for _ in 0..k {
+            at += typeLen(cur[at:]) + 2
+        }
+        cur = clone(cur[at:at + typeLen(cur[at:])])
+    }
+    return cur
+}

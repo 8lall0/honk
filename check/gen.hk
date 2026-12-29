@@ -396,7 +396,11 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             return "", errs, false, Checker{}, noLeafs, false
         }
         if g.onChip() {
-            out = forSize(out)
+            out = forSize(out, g.arch)
+        }
+        if debug {
+            out = g.dbgAttach(out)
+            append(mut out, g.dbgModule())
         }
         return out, none, false, take(mut g.c), take(mut g.leafs), false
     }
@@ -554,7 +558,7 @@ func lockedI64(line string, load i64, n i64) string {
 // forSize marks every function of ir to be compiled as small as it can be
 // (a microcontroller's flash is small). Only fmt's asks is still always
 // inlined: its constant answers are what leaves unused verbs out.
-func forSize(ir string) string {
+func forSize(ir string, arch string) string {
     let giant = 8000 // lines
     let lines = strings.Split(ir, "\n")
     let mut out = ""
@@ -571,7 +575,7 @@ func forSize(ir string) string {
                 size = " alwaysinline"
             } else if largeTable(lines[i + 1:]) {
                 size = " minsize optsize noinline" // (its callers' frames stay small)
-            } else if len(lines) > i + giant && !slices.Contains(lines[i:i + giant], "}") {
+            } else if arch == "riscv32" && len(lines) > i + giant && !slices.Contains(lines[i:i + giant], "}") {
                 // clang's own search for repeated code takes minutes there
                 size = " optsize \"nooutline\""
             }
