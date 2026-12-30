@@ -463,6 +463,10 @@ func (e Expr) dumpTo(o mut string) {
             for i in 0..len(x.Bindings) {
                 append(mut o, " ")
                 binding(mut o, x.Bindings[i])
+                if i < len(x.Subs) && !(x.Subs[i] is ENone) {
+                    append(mut o, " ")
+                    x.Subs[i].dumpTo(mut o)
+                }
             }
             append(mut o, ")")
         }
@@ -656,6 +660,9 @@ func (s Stmt) dumpTo(o mut string) {
         }
         SMatch(x) {
             append(mut o, "(match ")
+            if x.IsValue {
+                append(mut o, "value ")
+            }
             pos(mut o, x.Pos)
             append(mut o, " ")
             if x.IsType {
@@ -687,6 +694,10 @@ func (s Stmt) dumpTo(o mut string) {
                 for pat in arm.Patterns {
                     append(mut o, " ")
                     pat.dumpTo(mut o)
+                }
+                if !(arm.Cond is ENone) {
+                    append(mut o, " if ")
+                    arm.Cond.dumpTo(mut o)
                 }
                 for tp in arm.Types {
                     append(mut o, " ")

@@ -181,6 +181,7 @@ struct Checker {
     fileImports [][]map[string]i64
     constLoc    map[i64]Loc
     funcLoc     map[i64]Loc
+    later       map[i64]i64         // let mut .v without a type (let x = match) → its let
     runLits     map[i64]syntax.Expr // constants that call functions → what they came to (run.hk)
     runVals     map[i64]CVal        // the values in those
     constBusy   map[i64]bool
@@ -239,6 +240,9 @@ struct Checker {
     handlerBodies   map[i64]syntax.Block // handler id → its body (range over func copies them)
     methodNames     map[string]bool      // every method name declared (method values' filter)
     methodNamesDone bool
+    ifacesReady     bool              // the declared interfaces are known: an instance's methods at once
+    instDepth       i64               // instances being made inside one another
+    limits          []Limit           // type arguments to judge once every method is known
     sigsDone        bool              // the declared methods are known: promote at once
     promoDone       map[i64]bool      // named types whose embedded methods are promoted
     promoDepth      map[string]i64    // "named.Method" → depth of a promoted method (own ones: absent)
@@ -466,12 +470,21 @@ func Check(p load.Program) Checker {
         c.resolveNamed(p, m)
     }
     c.borrowContainers() // every field known: no borrowing struct in a map, chan, rc or box
+    c.ifacesReady = true
+    for n in 0..len(c.ts.named) {
+        if c.ts.named[n].Kind == NIface && c.instOf.has(n) {
+            let mut visiting map[i64]bool
+            c.ifaceMethods(p, n, mut visiting) // Source[i64] in a field
+        }
+    }
     for let mut m = 0; m < len(p.Modules); m++ {
         for let mut f = 0; f < len(p.Modules[m].Files); f++ {
             for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i++ {
-                let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Interfaces[i].Id)
-                let mut visiting map[i64]bool
-                c.ifaceMethods(p, c.ts.namedOf(t), mut visiting)
+                let t, declared = c.info.NamedOf.get(p.Modules[m].Files[f].Interfaces[i].Id)
+                if declared { // not a generic one: its instances have methods
+                    let mut visiting map[i64]bool
+                    c.ifaceMethods(p, c.ts.namedOf(t), mut visiting)
+                }
             }
         }
     }
@@ -481,6 +494,9 @@ func Check(p load.Program) Checker {
     }
     c.sigsDone = true
     c.promoteAll(p)
+    for l in take(mut c.limits) {
+        c.checkLimit(p, l)
+    }
     c.checkMain(p)
     for let mut m = 0; m < len(p.Modules); m++ {
         for let mut f = 0; f < len(p.Modules[m].Files); f++ {
@@ -827,12 +843,16 @@ func (c mut Checker) declareDefined(p load.Program, m i64, f i64, i i64) {
 func (c mut Checker) declareNamed(p load.Program, m i64, f i64, kind i64, i i64) {
     let genStruct = kind == NStruct && len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0
     let genEnum = kind == NEnum && len(p.Modules[m].Files[f].Enums[i].TypeParams) > 0
-    if genStruct || genEnum {
-        // a generic struct or enum: its instances are made when used (Stack[i64])
+    let genIface = kind == NIface && len(p.Modules[m].Files[f].Interfaces[i].TypeParams) > 0
+    if genStruct || genEnum || genIface {
+        // a generic struct, enum or interface: its instances are made when used (Stack[i64])
         let mut s = emptySym(SymType, "", syntax.Pos{}, m)
         if genStruct {
             s.Name = clone(p.Modules[m].Files[f].Structs[i].Name)
             s.Pos = p.Modules[m].Files[f].Structs[i].Pos
+        } else if genIface {
+            s.Name = clone(p.Modules[m].Files[f].Interfaces[i].Name)
+            s.Pos = p.Modules[m].Files[f].Interfaces[i].Pos
         } else {
             s.Name = clone(p.Modules[m].Files[f].Enums[i].Name)
             s.Pos = p.Modules[m].Files[f].Enums[i].Pos
@@ -1112,7 +1132,17 @@ func (c mut Checker) ifaceMethods(p load.Program, n i64, visiting mut map[i64]bo
         return
     }
     visiting.set(n, true)
-    c.ifaceOwn(p, n, p.Modules[loc.Mod].Files[loc.File].Interfaces[loc.Idx], mut visiting)
+    let id = p.Modules[loc.Mod].Files[loc.File].Interfaces[loc.Idx]
+    let mut binds map[string]i64
+    if c.instArgs.has(n) {
+        let args, _ = c.instArgs.getClone(n)
+        for i in 0..len(id.TypeParams) {
+            binds.set(id.TypeParams[i].Name, args[i])
+        }
+    }
+    append(mut c.binds, binds)
+    c.ifaceOwn(p, n, id, mut visiting)
+    truncate(mut c.binds, len(c.binds) - 1)
     c.ts.named[n].IMDone = true
 }
 

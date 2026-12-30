@@ -2496,7 +2496,10 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
             g.spill(v, t, true, s.Pos)
             return
         }
-        g.declare(g.c.defOf(s.Names[0].Id), v, t, s.Pos, true)
+        let x = g.declare(g.c.defOf(s.Names[0].Id), v, t, s.Pos, true)
+        if g.c.later.has(g.c.defOf(s.Names[0].Id)) && x.flag != "" {
+            g.emit(sp("store i1 false, ptr %s", x.flag)) // (own.hk olet: nothing there yet)
+        }
         return
     }
     if s.Value is syntax.ECall(call) {

@@ -335,9 +335,9 @@ let z = None[f64]            // explicit
 if o is Some(v) { ... }
 ```
 
-- Constraints: `any`; `copy` (copy types); `comparable` (`==`); `ordered` (`<` and `==`: integers, floats, runes, strings, and the ordered structs, enums and arrays); `number` (arithmetic: integers and floats); `clonable` (`clone`); or an **interface**, whose methods the type must have. Names in a list share the next constraint: `[K, V any]`.
+- Constraints: `any`; `copy` (copy types); `comparable` (`==`); `ordered` (`<` and `==`: integers, floats, runes, strings, and the ordered structs, enums and arrays); `number` (arithmetic: integers and floats); `clonable` (`clone`); or an **interface**, whose methods the type must have, possibly a generic one that names the parameters: `[T Ordered[T]]`, `[T any, S Source[T]]`. Names in a list share the next constraint: `[K, V any]`.
 - A generic body may only do what its constraints promise, and it obeys ownership for every possible type: under `any`, `T` is not a copy type, so a read parameter of type `T` can be read or passed on but not returned or stored (take it `own`, or require `copy`). The body is checked once, at its definition.
-- Type arguments are inferred from the arguments' types, or written explicitly: `f[i64](x)`, `Pair[string, i64]{...}`. A generic function used as a value needs them: `let f = Max[i64]`.
+- Type arguments are inferred from the arguments' types (also through a generic type: `T` of `Box[T]` from a `Box[i64]`, of an interface `Source[T]` from the methods the argument has), then from what the constraints of the inferred ones say (`T` of `S Source[T]`), or written explicitly: `f[i64](x)`, `Pair[string, i64]{...}`. A generic function used as a value needs them: `let f = Max[i64]`.
 - A method of a generic struct or enum names the type parameters in its receiver: `func (p Pair[K, V]) Key() K`. Methods take no type parameters of their own.
 - A generic enum's variant finds its instance from explicit type arguments (`None[i64]`, `Some[u8](7)`), else from the expected type (a typed `let`, an assignment, an argument, a return value, a struct field, the right side of `==`/`!=` such as `o == None`, `new(None)` where a `*Option[i64]` is expected), else by inference from its payload (`Some(42)`). A variant that none of these settles is an error (`let x = None`). In `x is Some(v)`, the instance is `x`'s type.
 - Each set of type arguments is compiled separately (monomorphization): no boxing and no runtime cost.
@@ -466,6 +466,29 @@ interface ReadWriter {
 - **The zero value** of an interface type holds nothing: `is` tests are false, and calling a method panics with `call of method M on a zero I`.
 - `any` is the predeclared empty interface: every value implements it.
 - Interface values are not copy types, are not clonable, and have no `==`. Methods cannot be declared on an interface.
+
+**Generic interfaces** (0.7) take type parameters, as structs and enums do:
+
+```
+interface Source[T any] {
+    mut next() (T, bool)
+}
+interface Ordered[T any] {
+    before(o T) bool
+}
+interface Pipe[A any, B any] {
+    Sink[A]                                // embeds an instance
+    Source[B]
+}
+
+func all[T any](s mut Source[T]) []T       // a value: one body for each T, calls through it
+func count[T any, S Source[T]](s mut S) i64    // a limit: one body for each S, direct calls
+func least[T Ordered[T]](xs []T) i64       // T compared with its own kind
+```
+
+- Each instance is an interface of its own: `Count` with `mut next() (i64, bool)` is a `Source[i64]` and no `Source[string]`. `Source` alone is no type.
+- A type test may name an instance of any generic type: `v is Box[i64](b)`, and in a `match` arm `Box[i64](b) { ... }` (with its parentheses, `_` for no name).
+- A type that needs a larger instance of itself without end (`struct N[T any] { x []N[[]T] }`) is an error.
 
 ### Composite literals
 
@@ -763,9 +786,28 @@ match v {                          // an interface: the held type
     []string(xs) { ... }
     else { ... }
 }
+match shape {
+    Box(Color.Red, 3) { ... }      // patterns inside a pattern (0.7)
+    Box(Color.Mix(k, t), n) if k > n { ... }   // and a condition
+    Box(_, n) { ... }
+    else { ... }
+}
+let word = match n {               // a value (0.7)
+    1 { "one" }
+    2 { return }                   // an arm may leave instead
+    else { str(n) }
+}
 ```
 
-The subject is evaluated once, and its temporaries live until the `match` ends, as an `if` condition's do (`match mk().name { ... }` keeps the value made by `mk()` through the arms; a field of a temporary whose type has a `drop` method is compared on a copy); the first arm with a matching pattern runs, else the `else` arm, if any. A pattern is an enum variant (with bindings, exactly like `is`, so the bindings are borrows of the subject), a type for an interface subject, or a value compared with `==` (literals, constants, any comparable expression, struct literals too). An arm with several patterns cannot bind names. On an enum subject without `else`, every variant needs an arm; the same constant in two arms is an error. A `match` always returns when every arm does and it has an `else` or covers every variant. `break` and `continue` inside an arm apply to the enclosing loop.
+The subject is evaluated once, and its temporaries live until the `match` ends, as an `if` condition's do (`match mk().name { ... }` keeps the value made by `mk()` through the arms; a field of a temporary whose type has a `drop` method is compared on a copy); the first arm with a matching pattern runs, else the `else` arm, if any. A pattern is an enum variant (with bindings, exactly like `is`, so the bindings are borrows of the subject), a type for an interface subject, or a value compared with `==` (literals, constants, any comparable expression, struct literals too). An arm with several patterns cannot bind names.
+
+**Patterns inside patterns.** In a variant's parentheses a plain name is a new name, `_` ignores the field, and anything else must fit it: a literal, a variant with its enum's name (`Color.Red`, `Color.Mix(k, _)`, `mod.Color.Red`), a variant with its fields (`Mix(k, _)`), a constant of a module (`math.Pi`), a type for an interface field (`i64(n)`). `Box(Red, n)` would be a new name `Red`, so it is an error when the field's enum has a variant `Red`. A field that is a box (`*Shape`) is looked through.
+
+**Conditions.** `pattern if cond { ... }`: the arm runs if the pattern fits and `cond`, which may use the pattern's names, is true; otherwise the next arm is tried. With several patterns the condition is for all of them.
+
+**A match as a value** stands alone after `=` (`let x = match ...`, `x = match ...`) or `return`; it is no operand or argument. The last line of each arm is its value, all of one type: the first arm's, or the one written (`let x f64 = match ...`). An arm may end in `return`, `break`, `continue`, `panic(...)` or another match instead. Unless the subject is an enum with every case covered, it needs an `else`. It is the same as assigning the variable in every arm, so a value moves as it does there; a borrow cannot be given.
+
+On an enum subject without `else`, every case must be covered, also inside patterns (`missing Box(Green, _)`); an arm with a condition covers nothing. The same constant in two arms is an error. A `match` always returns when every arm does and it has an `else` or covers every variant. `break` and `continue` inside an arm apply to the enclosing loop.
 
 ### for
 

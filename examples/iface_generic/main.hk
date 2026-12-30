@@ -1,0 +1,197 @@
+// Generic interfaces: what a type can do, with the types it does it with.
+module main
+
+import "fmt"
+import "slices"
+
+// Source gives values until there are none.
+interface Source[T any] {
+    mut next() (T, bool)
+}
+
+// Ordered is a limit that names the type it limits.
+interface Ordered[T any] {
+    before(o T) bool
+}
+
+interface Sink[T any] {
+    mut put(v own T)
+}
+
+// Pipe embeds two of them.
+interface Pipe[A any, B any] {
+    Sink[A]
+    Source[B]
+    name() string
+}
+
+struct Count {
+    at i64
+    to i64
+}
+
+func (c mut Count) next() (i64, bool) {
+    if c.at >= c.to {
+        return 0, false
+    }
+    c.at++
+    return c.at, true
+}
+
+// Mapped is itself a Source, over any other.
+struct Mapped[A any, B any] {
+    from Source[A]
+    f func(A) B
+}
+
+func (m mut Mapped[A, B]) next() (B, bool) {
+    let v, ok = m.from.next()
+    if !ok {
+        let none B
+        return none, false
+    }
+    return m.f(v), true
+}
+
+struct Words {
+    left []string
+}
+
+func (w mut Words) next() (string, bool) {
+    if len(w.left) == 0 {
+        return "", false
+    }
+    let v = clone(w.left[len(w.left) - 1])
+    truncate(mut w.left, len(w.left) - 1)
+    return v, true
+}
+
+func (w mut Words) put(v own string) {
+    append(mut w.left, v)
+}
+
+func (_w Words) name() string {
+    return "words"
+}
+
+// all takes any Source as a value: one body, a call through the interface.
+func all[T any](s mut Source[T]) []T {
+    let mut out []T
+    for {
+        let v, ok = s.next()
+        if !ok {
+            return out
+        }
+        append(mut out, v)
+    }
+}
+
+// count is made for each S: T is found from what S gives.
+func count[T any, S Source[T]](s mut S) i64 {
+    let mut n = 0
+    for {
+        let _v, ok = s.next()
+        if !ok {
+            return n
+        }
+        n++
+    }
+}
+
+struct Version {
+    major i64
+    minor i64
+}
+
+func (a Version) before(b Version) bool {
+    return a.major < b.major || a.major == b.major && a.minor < b.minor
+}
+
+func first[T Ordered[T]](xs []T) i64 {
+    let mut at = 0
+    for i in 1..len(xs) {
+        if xs[i].before(xs[at]) {
+            at = i
+        }
+    }
+    return at
+}
+
+// Sorted keeps its values in order.
+struct Sorted[T Ordered[T]] {
+    xs []T
+}
+
+func (s mut Sorted[T]) add(v own T) {
+    let mut i = len(s.xs)
+    for i > 0 && v.before(s.xs[i - 1]) {
+        i--
+    }
+    slices.Insert(mut s.xs, i, v)
+}
+
+struct Shelf {
+    versions Sorted[Version]
+    sources  []Source[string]
+}
+
+func kind(v any) string {
+    return match v {
+        Source[i64](_) { "a source of i64" }
+        Source[string](_) { "a source of string" }
+        else { "something else" }
+    }
+}
+
+func tagged(t any) string {
+    let s = Slot.Full(Mapped[i64, string]{ from: Count{ to: 1 }, f: func(n i64) string { return str(n) } })
+    let inner = match s {
+        Full(Mapped[i64, string](_)) { "mapped" }
+        Full(_) { "full" }
+        Empty { "empty" }
+    }
+    if t is Sorted[Version](o) {
+        return inner + " " + str(len(o.xs))
+    }
+    return inner
+}
+
+enum Slot {
+    Empty
+    Full(any)
+}
+
+func fill(p mut Pipe[string, string]) string {
+    p.put("a")
+    p.put("b")
+    let v, _ = p.next()
+    return p.name() + " " + v
+}
+
+func main() {
+    let mut c = Count{ to: 3 }
+    fmt.Println(all[i64](mut c))
+    let mut squares = Mapped[i64, string]{ from: Count{ to: 4 }, f: func(n i64) string { return "<" + str(n * n) + ">" } }
+    fmt.Println(all(mut squares))
+    let mut d = Count{ to: 7 }
+    fmt.Println(count(mut d))
+    let vs = []Version{Version{ major: 2 }, Version{ major: 1, minor: 4 }, Version{ major: 1, minor: 2 }}
+    fmt.Println(first(vs))
+    let mut shelf Shelf
+    for v in vs {
+        shelf.versions.add(clone(v))
+    }
+    for v in shelf.versions.xs {
+        fmt.Printf("%v.%v ", v.major, v.minor)
+    }
+    fmt.Println()
+    append(mut shelf.sources, Words{ left: []string{"y", "x"} })
+    append(mut shelf.sources, Mapped[i64, string]{ from: Count{ to: 2 }, f: func(n i64) string { return str(n) } })
+    for i in 0..len(shelf.sources) {
+        fmt.Println(all(mut shelf.sources[i]))
+    }
+    fmt.Println(tagged(shelf.versions))
+    let mut w Words
+    fmt.Println(fill(mut w))
+    fmt.Printf("%v, %v, %v\n", kind(Count{}), kind(Words{}), kind(3))
+}

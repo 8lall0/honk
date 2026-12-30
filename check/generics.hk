@@ -140,6 +140,43 @@ func (c mut Checker) satisfies(p load.Program, t i64, te syntax.TypeExpr, m i64,
     return c.ts.implements(t, it)
 }
 
+// Limit is type arguments to judge against their parameters' constraints.
+struct Limit {
+    params []syntax.TypeParam
+    targs  []i64
+    of     string // the generic function's or type's name
+    m      i64
+    f      i64
+    pos    syntax.Pos
+}
+
+// checkLimits judges l, or keeps it until every method is known.
+func (c mut Checker) checkLimits(p load.Program, l own Limit) {
+    if c.sigsDone {
+        c.checkLimit(p, l)
+    } else {
+        append(mut c.limits, l)
+    }
+}
+
+func (c mut Checker) checkLimit(p load.Program, l Limit) {
+    let mut binds map[string]i64
+    for let mut i = 0; i < len(l.params) && i < len(l.targs); i++ {
+        binds.set(l.params[i].Name, l.targs[i])
+    }
+    append(mut c.binds, binds) // [T Ordered[T]]
+    for let mut i = 0; i < len(l.params) && i < len(l.targs); i++ {
+        if l.targs[i] == TInvalid || isConstParam(l.params[i]) {
+            continue
+        }
+        let why = c.satisfies(p, l.targs[i], l.params[i].Constraint, l.m, l.f)
+        if why != "" {
+            c.errorf(l.pos, fmt.Sprintf("%v does not satisfy %v for %v of %v: %v", c.ts.str(l.targs[i]), typeString(l.params[i].Constraint), l.params[i].Name, l.of, why))
+        }
+    }
+    truncate(mut c.binds, len(c.binds) - 1)
+}
+
 // instantiate returns the instance of template tmpl for targs, made (and
 // queued for checking) on first use.
 func (c mut Checker) instantiate(p load.Program, tmpl i64, targs0 []i64, pos syntax.Pos, archetype bool) i64 {
@@ -167,15 +204,9 @@ func (c mut Checker) instantiate(p load.Program, tmpl i64, targs0 []i64, pos syn
     for let mut i = 0; i < len(fd.TypeParams) && i < len(targs); i++ {
         binds.set(fd.TypeParams[i].Name, targs[i])
         append(mut names, c.ts.str(targs[i]))
-        if isConstParam(fd.TypeParams[i]) {
-            continue
-        }
-        if !archetype {
-            let why = c.satisfies(p, targs[i], fd.TypeParams[i].Constraint, loc.Mod, loc.File)
-            if why != "" {
-                c.errorf(pos, fmt.Sprintf("%v does not satisfy %v for %v of %v: %v", c.ts.str(targs[i]), typeString(fd.TypeParams[i].Constraint), fd.TypeParams[i].Name, fd.Name, why))
-            }
-        }
+    }
+    if !archetype {
+        c.checkLimits(p, Limit{ params: clone(fd.TypeParams), targs: clone(targs), of: clone(fd.Name), m: loc.Mod, f: loc.File, pos: pos })
     }
     let id = fd.Id
     let k = len(c.insts)
@@ -336,10 +367,7 @@ func (c mut Checker) archetypes(p load.Program) {
             }
         }
         for r in 0..reps {
-            let mut targs []i64
-            for i in 0..len(fd.TypeParams) {
-                append(mut targs, c.archetype(p, fd.TypeParams[i], r, loc.Mod, loc.File))
-            }
+            let targs = c.standIns(p, fd.TypeParams, r, loc.Mod, loc.File)
             c.instantiate(p, tmpls[t], targs, fd.Pos, true)
         }
     }
@@ -359,20 +387,50 @@ func (c mut Checker) archetypes(p load.Program) {
             }
         }
         for r in 0..reps {
-            let mut targs []i64
-            for i in 0..len(tps) {
-                append(mut targs, c.archetype(p, tps[i], r, gt.Mod, gt.File))
-            }
+            let targs = c.standIns(p, tps, r, gt.Mod, gt.File)
             c.instType(p, syms[s], targs, c.syms[syms[s]].Pos, true)
         }
     }
+}
+
+// standIns is an archetype for each of tps, with the methods their
+// interfaces give them (which may name the others: [T any, S Source[T]]).
+func (c mut Checker) standIns(p load.Program, tps []syntax.TypeParam, r i64, m i64, f i64) []i64 {
+    let mut targs []i64
+    let mut binds map[string]i64
+    for tp in tps {
+        let t = c.archetype(tp, r, m, f)
+        binds.set(tp.Name, t)
+        append(mut targs, t)
+    }
+    append(mut c.binds, binds)
+    for i in 0..len(tps) {
+        if constraintName(tps[i].Constraint) != "" {
+            continue
+        }
+        let it = c.resolveType(p, tps[i].Constraint, m, f)
+        let idx = c.ts.namedOf(targs[i])
+        let ni = c.ts.namedOf(it)
+        if ni >= 0 && c.ts.named[ni].Kind == NIface {
+            let names = c.ts.named[ni].IMSigs.keys()
+            for k in 0..len(names) {
+                let sig, _ = c.ts.named[ni].IMSigs.get(names[k])
+                c.ts.named[idx].Methods.set(names[k], -1)
+                c.ts.named[idx].MSigs.set(names[k], sig)
+            }
+        } else if it != TInvalid {
+            c.errorf(tps[i].Pos, fmt.Sprintf("%v is not a constraint (any, copy, comparable, ordered, number, clonable, or an interface)", c.ts.str(it)))
+        }
+    }
+    truncate(mut c.binds, len(c.binds) - 1)
+    return targs
 }
 
 // archetype is the type that stands for type parameter tp when checking
 // its template: an opaque struct named like it, which is copy, comparable
 // or has the interface's methods as the constraint says; for ordered and
 // number, the r-th representative type.
-func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r i64, m i64, f i64) i64 {
+func (c mut Checker) archetype(tp syntax.TypeParam, r i64, m i64, f i64) i64 {
     let cn = constraintName(tp.Constraint)
     if cn == "ordered" {
         let reps = []i64{TInt, TString}
@@ -401,20 +459,6 @@ func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r i64, m i64
             append(mut c.ts.named[idx].Fields, bytes)
         }
     }
-    if cn == "" {
-        let it = c.resolveType(p, tp.Constraint, m, f)
-        let ni = c.ts.namedOf(it)
-        if ni >= 0 && c.ts.named[ni].Kind == NIface {
-            let names = c.ts.named[ni].IMSigs.keys()
-            for i in 0..len(names) {
-                let sig, _ = c.ts.named[ni].IMSigs.get(names[i])
-                c.ts.named[idx].Methods.set(names[i], -1)
-                c.ts.named[idx].MSigs.set(names[i], sig)
-            }
-        } else if it != TInvalid {
-            c.errorf(tp.Pos, fmt.Sprintf("%v is not a constraint (any, copy, comparable, ordered, number, clonable, or an interface)", c.ts.str(it)))
-        }
-    }
     return t
 }
 
@@ -423,6 +467,8 @@ func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r i64, m i64
 func (c mut Checker) inferTypeArgs(p load.Program, call syntax.CallExpr, tmpl i64) ([]i64, bool) {
     let loc, _ = c.funcLoc.get(tmpl)
     let fd = p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx]
+    let m = loc.Mod
+    let f = loc.File
     let mut index map[string]i64
     let mut targs []i64
     for i in 0..len(fd.TypeParams) {
@@ -435,7 +481,13 @@ func (c mut Checker) inferTypeArgs(p load.Program, call syntax.CallExpr, tmpl i6
         }
         let mut t = c.expr(p, call.Args[i].X)
         t = defaultType(t)
-        c.unifyType(fd.Params[i].Type, t, index, mut targs)
+        c.unifyType(p, fd.Params[i].Type, t, m, f, index, mut targs)
+    }
+    for i in 0..len(targs) {
+        // [T any, S Source[T]]: what S is says what T is
+        if targs[i] != TInvalid && !isConstParam(fd.TypeParams[i]) {
+            c.unifyType(p, fd.TypeParams[i].Constraint, targs[i], m, f, index, mut targs)
+        }
     }
     for i in 0..len(targs) {
         if targs[i] == TInvalid {
@@ -447,7 +499,8 @@ func (c mut Checker) inferTypeArgs(p load.Program, call syntax.CallExpr, tmpl i6
 }
 
 // unifyType binds the type parameters in te by matching it against t.
-func (c mut Checker) unifyType(te syntax.TypeExpr, t i64, index map[string]i64, targs mut []i64) {
+// (te was written in file f of module m.)
+func (c mut Checker) unifyType(p load.Program, te syntax.TypeExpr, t i64, m i64, f i64, index map[string]i64, targs mut []i64) {
     if t == TInvalid {
         return
     }
@@ -458,16 +511,21 @@ func (c mut Checker) unifyType(te syntax.TypeExpr, t i64, index map[string]i64, 
                 if targs[i] == TInvalid {
                     targs[i] = t
                 }
+            } else if len(n.Args) > 0 {
+                let args = c.argsFor(p, n, t, m, f)
+                for let mut i = 0; i < len(args) && i < len(n.Args); i++ {
+                    c.unifyType(p, n.Args[i], args[i], m, f, index, mut targs)
+                }
             }
         }
         syntax.TPtr(x) {
             if c.ts.kind(t) == KPointer {
-                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+                c.unifyType(p, x.Elem, c.ts.elem(t), m, f, index, mut targs)
             }
         }
         syntax.TSlice(x) {
             if c.ts.kind(t) == KSlice {
-                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+                c.unifyType(p, x.Elem, c.ts.elem(t), m, f, index, mut targs)
             }
         }
         syntax.TArray(x) {
@@ -481,48 +539,104 @@ func (c mut Checker) unifyType(te syntax.TypeExpr, t i64, index map[string]i64, 
                         }
                     }
                 }
-                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+                c.unifyType(p, x.Elem, c.ts.elem(t), m, f, index, mut targs)
             }
         }
         syntax.TChan(x) {
             if c.ts.kind(t) == KChan {
-                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+                c.unifyType(p, x.Elem, c.ts.elem(t), m, f, index, mut targs)
             }
         }
         syntax.TRc(x) {
             if c.ts.kind(t) == KRc {
-                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+                c.unifyType(p, x.Elem, c.ts.elem(t), m, f, index, mut targs)
             }
         }
         syntax.TWeak(x) {
             if c.ts.kind(t) == KWeak {
-                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+                c.unifyType(p, x.Elem, c.ts.elem(t), m, f, index, mut targs)
             }
         }
         syntax.TBorrow(x) {
             if c.ts.kind(t) == KBorrow {
-                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+                c.unifyType(p, x.Elem, c.ts.elem(t), m, f, index, mut targs)
             }
         }
         syntax.TMap(x) {
             if c.ts.kind(t) == KMap {
-                c.unifyType(x.Key, c.ts.list[t].Elem, index, mut targs)
-                c.unifyType(x.Val, c.ts.list[t].Val, index, mut targs)
+                c.unifyType(p, x.Key, c.ts.list[t].Elem, m, f, index, mut targs)
+                c.unifyType(p, x.Val, c.ts.list[t].Val, m, f, index, mut targs)
             }
         }
         syntax.TFunc(x) {
             if c.ts.kind(t) == KFunc {
                 for let mut i = 0; i < len(x.Params) && i < len(c.ts.list[t].Params); i++ {
-                    c.unifyType(x.Params[i].Type, c.ts.list[t].Params[i].T, index, mut targs)
+                    c.unifyType(p, x.Params[i].Type, c.ts.list[t].Params[i].T, m, f, index, mut targs)
                 }
                 for let mut i = 0; i < len(x.Results) && i < len(c.ts.list[t].Results); i++ {
-                    c.unifyType(x.Results[i], c.ts.list[t].Results[i], index, mut targs)
+                    c.unifyType(p, x.Results[i], c.ts.list[t].Results[i], m, f, index, mut targs)
                 }
             }
         }
         else {
         }
     }
+}
+
+// argsFor is the type arguments with which t is generic type n: a Box[i64]'s
+// for Box[T]; for a generic interface, those of the methods t has.
+func (c mut Checker) argsFor(p load.Program, n syntax.NamedType, t i64, m i64, f i64) []i64 {
+    let mut out []i64
+    let mut in = m
+    if n.Mod != "" {
+        if !c.fileImports[m][f].has(n.Mod) {
+            return out
+        }
+        let imp, _ = c.fileImports[m][f].get(n.Mod)
+        in = c.syms[imp].Import
+    }
+    let sym = c.scopeSym(in, n.Name)
+    let tn = c.ts.methodsOf(t)
+    if sym < 0 || tn < 0 || !c.genTypes.has(sym) {
+        return out
+    }
+    let of, made = c.instOf.get(tn)
+    if made && of == sym {
+        let args, _ = c.instArgs.getClone(tn)
+        return args
+    }
+    let gt, _ = c.genTypes.get(sym)
+    if gt.Kind != NIface {
+        return out
+    }
+    let id = clone(p.Modules[gt.Mod].Files[gt.File].Interfaces[gt.Idx])
+    let mut index map[string]i64
+    for i in 0..len(id.TypeParams) {
+        index.set(id.TypeParams[i].Name, i)
+        append(mut out, TInvalid)
+    }
+    for im in id.Methods {
+        let mut sig, has = c.ts.named[tn].MSigs.get(im.Name)
+        if !has {
+            sig, has = c.ts.named[tn].IMSigs.get(im.Name)
+        }
+        if !has {
+            continue
+        }
+        for let mut i = 0; i < len(im.Params) && i + 1 < len(c.ts.list[sig].Params); i++ {
+            c.unifyType(p, im.Params[i].Type, c.ts.list[sig].Params[i + 1].T, gt.Mod, gt.File, index, mut out)
+        }
+        for let mut i = 0; i < len(im.Results) && i < len(c.ts.list[sig].Results); i++ {
+            c.unifyType(p, im.Results[i], c.ts.list[sig].Results[i], gt.Mod, gt.File, index, mut out)
+        }
+    }
+    for e in id.Embeds {
+        let args = c.argsFor(p, e, t, gt.Mod, gt.File)
+        for let mut i = 0; i < len(args) && i < len(e.Args); i++ {
+            c.unifyType(p, e.Args[i], args[i], gt.Mod, gt.File, index, mut out)
+        }
+    }
+    return out
 }
 
 // genericCall checks a call of generic function tmpl: its type arguments
@@ -616,16 +730,19 @@ func indexAsType(e syntax.Expr) ([]syntax.TypeExpr, bool) {
 // ---------- generic structs and enums ----------
 
 struct GenType {
-    Kind i64 // NStruct or NEnum
+    Kind i64 // NStruct, NEnum or NIface
     Mod  i64
     File i64
-    Idx  i64 // in the file's Structs or Enums
+    Idx  i64 // in the file's Structs, Enums or Interfaces
 }
 
 // genTypeParams is a generic struct's or enum's type parameter list.
 func genTypeParams(p load.Program, gt GenType) []syntax.TypeParam {
     if gt.Kind == NEnum {
         return clone(p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx].TypeParams)
+    }
+    if gt.Kind == NIface {
+        return clone(p.Modules[gt.Mod].Files[gt.File].Interfaces[gt.Idx].TypeParams)
     }
     return clone(p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx].TypeParams)
 }
@@ -678,12 +795,9 @@ func (c mut Checker) instType(p load.Program, sym i64, targs0 []i64, pos syntax.
     for i in 0..len(tps) {
         binds.set(tps[i].Name, targs[i])
         append(mut names, c.ts.str(targs[i]))
-        if !archetype && !isConstParam(tps[i]) {
-            let why = c.satisfies(p, targs[i], tps[i].Constraint, gt.Mod, gt.File)
-            if why != "" {
-                c.errorf(pos, fmt.Sprintf("%v does not satisfy %v for %v of %v: %v", c.ts.str(targs[i]), typeString(tps[i].Constraint), tps[i].Name, tname, why))
-            }
-        }
+    }
+    if !archetype {
+        c.checkLimits(p, Limit{ params: clone(tps), targs: clone(targs), of: clone(tname), m: gt.Mod, f: gt.File, pos: pos })
     }
     let mut n = Named{ Kind: gt.Kind, Mod: gt.Mod, File: gt.File, Name: fmt.Sprintf("%v[%v]", tname, strings.Join(names, ", ")), Pos: c.syms[sym].Pos }
     if gt.Kind == NEnum {
@@ -692,6 +806,8 @@ func (c mut Checker) instType(p load.Program, sym i64, targs0 []i64, pos syntax.
         for j in 0..len(ed.Variants) {
             append(mut n.VariantNames, ed.Variants[j].Name)
         }
+    } else if gt.Kind == NIface {
+        n.Decl = p.Modules[gt.Mod].Files[gt.File].Interfaces[gt.Idx].Id
     } else {
         let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
         n.Decl = sd.Id
@@ -710,6 +826,11 @@ func (c mut Checker) instType(p load.Program, sym i64, targs0 []i64, pos syntax.
     let idx = c.ts.namedOf(t)
     c.instOf.set(idx, sym)
     c.instArgs.set(idx, clone(targs))
+    if c.instDepth > 60 {
+        c.errorf(c.syms[sym].Pos, fmt.Sprintf("%v never ends: each %v needs another one, of a larger type", tname, tname))
+        return t
+    }
+    c.instDepth++
     append(mut c.binds, clone(binds))
     if gt.Kind == NEnum {
         let ed = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx]
@@ -719,6 +840,11 @@ func (c mut Checker) instType(p load.Program, sym i64, targs0 []i64, pos syntax.
                 append(mut vts, c.resolveType(p, ed.Variants[j].Fields[k], gt.Mod, gt.File))
             }
             append(mut c.ts.named[idx].VFields, vts)
+        }
+    } else if gt.Kind == NIface {
+        if c.ifacesReady {
+            let mut visiting map[i64]bool
+            c.ifaceMethods(p, idx, mut visiting)
         }
     } else {
         let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
@@ -732,6 +858,7 @@ func (c mut Checker) instType(p load.Program, sym i64, targs0 []i64, pos syntax.
     for i in 0..len(methods) {
         c.instMethod(p, methods[i], targs, archetype, idx)
     }
+    c.instDepth--
     if c.sigsDone {
         c.promoteNamed(p, idx)
     }
@@ -904,7 +1031,7 @@ func (c mut Checker) variantInst(p load.Program, vsym i64, explicit []i64, hasEx
                     continue // typed by the argument check, from the instance (Cons(1, Nil))
                 }
                 let t = defaultType(c.expr(p, call.Args[i].X))
-                c.unifyType(v.Fields[i], t, index, mut targs)
+                c.unifyType(p, v.Fields[i], t, gt.Mod, gt.File, index, mut targs)
             }
         }
         for i in 0..len(targs) {

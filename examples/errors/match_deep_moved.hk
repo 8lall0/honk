@@ -1,0 +1,36 @@
+// expect: cannot move out of r
+module main
+
+struct Res {
+    n i64
+}
+
+func (_r mut Res) drop() {
+}
+
+enum Inner {
+    None
+    One(Res)
+}
+
+enum Outer {
+    Empty
+    Some(Inner)
+}
+
+func f(o Outer) {
+    match o {
+        Some(Inner.One(r)) {
+            keep(r)
+        }
+        else {
+        }
+    }
+}
+
+func keep(_r own Res) {
+}
+
+func main() {
+    f(Outer.Empty)
+}

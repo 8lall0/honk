@@ -1,0 +1,123 @@
+// Patterns inside patterns, and conditions on arms.
+module main
+
+import "fmt"
+
+let Limit = 7
+
+enum Color {
+    Red
+    Green
+    Mix(i64, string)
+}
+
+enum Shape {
+    Dot
+    Box(Color, i64)
+    Pair(*Shape, *Shape)
+}
+
+func name(s Shape) string {
+    match s {
+        Dot {
+            return "dot"
+        }
+        Box(Color.Red, 3) {
+            return "red 3"
+        }
+        Box(Color.Red, n) if n == Limit {
+            return "red limit"
+        }
+        Box(Color.Red, n) if n < 0 {
+            return "red below " + str(n)
+        }
+        Box(Color.Red, _), Box(Color.Green, _) {
+            return "plain"
+        }
+        Box(Color.Mix(-1, _), _) {
+            return "mix -1"
+        }
+        Box(Color.Mix(k, "x"), n) if k > n {
+            return "mix x " + str(k - n)
+        }
+        Box(Color.Mix(_, t), _) {
+            return "mix " + t
+        }
+        Pair(Shape.Dot, b) {
+            return "dot and " + name(b)
+        }
+        Pair(Shape.Box(Color.Green, n), Shape.Box(Color.Green, m)) {
+            return "greens " + str(n + m)
+        }
+        Pair(a, b) {
+            return name(a) + " and " + name(b)
+        }
+    }
+}
+
+func size(n i64) string {
+    match n {
+        0, 1 if n > 0 {
+            return "one"
+        }
+        limit(3) {
+            return "six"
+        }
+        3 if n > 2 {
+            return "three"
+        }
+        else {
+            return "other"
+        }
+    }
+}
+
+func limit(n i64) i64 {
+    return n * 2
+}
+
+func grow(s mut Shape) {
+    match s {
+        Box(Color.Mix(k, t), n) if k < n {
+            k += 10
+            t += "!"
+        }
+        Box(_, n) {
+            n++
+        }
+        else {
+        }
+    }
+}
+
+func held(v any) string {
+    match v {
+        i64(n) if n > 9 {
+            return "big"
+        }
+        i64(_) {
+            return "small"
+        }
+        Shape(s) {
+            return name(s)
+        }
+        else {
+            return "?"
+        }
+    }
+}
+
+func main() {
+    let red = Shape.Box(Color.Red, 3)
+    fmt.Println(name(red), name(Shape.Box(Color.Red, 7)), name(Shape.Box(Color.Red, -4)), name(Shape.Box(Color.Red, 1)))
+    fmt.Println(name(Shape.Box(Color.Green, 1)), name(Shape.Box(Color.Mix(-1, "x"), 1)), name(Shape.Box(Color.Mix(5, "x"), 1)), name(Shape.Box(Color.Mix(1, "x"), 1)))
+    fmt.Println(name(Shape.Pair(new(Shape.Dot), new(clone(red)))), name(Shape.Pair(new(clone(red)), new(Shape.Dot))))
+    fmt.Println(name(Shape.Pair(new(Shape.Box(Color.Green, 1)), new(Shape.Box(Color.Green, 2)))))
+    fmt.Println(size(0), size(1), size(3), size(6))
+    let mut s = Shape.Box(Color.Mix(1, "a"), 5)
+    for _ in 0..2 {
+        grow(mut s)
+        fmt.Println(s)
+    }
+    fmt.Println(held(10), held(1), held(red), held("x"))
+}

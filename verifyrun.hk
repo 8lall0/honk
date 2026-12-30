@@ -90,11 +90,11 @@ func runVerifier(verifier string, file string, done chan string) {
     let mut cmd = exec.Command(verifier, file)
     let out, err = cmd.CombinedOutput()
     let _ = os.Remove(file)
-    if err == error.No {
+    let text, _ = string(out)
+    if err == error.No && !strings.Contains(text, "PANIC") { // (a Lean panic goes on with a default value)
         send(done, "")
         return
     }
-    let text, _ = string(out)
     // its refusals; the summary line only when nothing else explains
     let mut lines []string
     for l in strings.Split(strings.TrimSpace(text), "\n") {

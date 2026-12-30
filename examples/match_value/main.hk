@@ -1,0 +1,111 @@
+// match as a value: after =, let x = and return.
+module main
+
+import "fmt"
+
+enum Shape {
+    Dot
+    Box(i64, string)
+}
+
+interface Named {
+    Name() string
+}
+
+struct Dog {
+    age i64
+}
+
+func (d Dog) Name() string {
+    return "dog" + str(d.age)
+}
+
+struct Cat {
+}
+
+func (_c Cat) Name() string {
+    return "cat"
+}
+
+func word(n i64) string {
+    return match n {
+        0 { "none" }
+        1 { "one" }
+        2 if n > 5 { "never" }
+        else {
+            let s = str(n)
+            s + " many"
+        }
+    }
+}
+
+func size(s Shape) i64 {
+    let n = match s {
+        Dot { 0 }
+        Box(w, "x") { w * 100 }
+        Box(w, _) if w < 0 { return -1 }
+        Box(w, t) {
+            match len(t) {
+                1 { w }
+                else { w * len(t) }
+            }
+        }
+    }
+    return n + 1
+}
+
+func pick(k i64) Named {
+    let v Named = match k {
+        0 { Dog{ age: 3 } }
+        else { Cat{} }
+    }
+    return v
+}
+
+struct Res {
+    name string
+}
+
+func (r mut Res) drop() {
+    fmt.Println("drop", r.name)
+}
+
+func main() {
+    fmt.Println(word(0), word(1), word(2), word(3))
+    fmt.Println(size(Shape.Dot), size(Shape.Box(2, "x")), size(Shape.Box(-2, "y")), size(Shape.Box(2, "abc")), size(Shape.Box(2, "a")))
+    fmt.Println(pick(0).Name(), pick(1).Name())
+    let mut total = 0.0
+    for i in 0..5 {
+        let f f64 = match i {
+            0 { 1 }
+            3 { continue }
+            4 { break }
+            else { 2.5 }
+        }
+        total += f
+    }
+    fmt.Println(total)
+    let mut xs = []string{"a", "b"}
+    xs[1] = match len(xs) {
+        2 { "two" }
+        else { panic("no") }
+    }
+    let r = match xs[1] {
+        "two" { Res{ name: "r2" } }
+        else { Res{ name: "r1" } }
+    }
+    let rest = match r.name {
+        "r2" { []i64{1, 2} }
+        else { []i64{} }
+    }
+    fmt.Println(xs, r.name, rest)
+    let g = match len(rest) {
+        2 { func(n i64) i64 { return n * total2() } }
+        else { func(n i64) i64 { return n } }
+    }
+    fmt.Println(g(21))
+}
+
+func total2() i64 {
+    return 2
+}

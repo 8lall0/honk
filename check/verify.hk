@@ -794,6 +794,9 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
         let sym = c.defOf(n.Id)
         if c.visVar(sym) {
             c.vemit(fmt.Sprintf("let %v %v", c.vsym(sym), vpos(n.Pos)))
+            if c.later.has(sym) && !c.isCopy(c.syms[sym].Type) {
+                c.vemit(fmt.Sprintf("move %v %v 0 %v", c.vsym(sym), vpath(""), vpos(n.Pos)))
+            }
         }
     }
     if c.info.CallLets.has(s.Id) {

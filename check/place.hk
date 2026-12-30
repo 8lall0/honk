@@ -267,6 +267,12 @@ func exprString(e syntax.Expr) string {
     }
     match e {
         syntax.EIdent(id) {
+            if strings.HasPrefix(id.Name, ".p") {
+                return "that part of the pattern" // (patTest's name for it)
+            }
+            if strings.HasPrefix(id.Name, ".v") {
+                return "the match's value"
+            }
             return id.Name
         }
         syntax.ESelector(s) {
@@ -322,10 +328,22 @@ func exprString(e syntax.Expr) string {
 func typeString(t syntax.TypeExpr) string {
     match t {
         syntax.TNamed(n) {
+            let mut s = clone(n.Name)
             if n.Mod != "" {
-                return fmt.Sprintf("%v.%v", n.Mod, n.Name)
+                s = fmt.Sprintf("%v.%v", n.Mod, n.Name)
             }
-            return n.Name
+            for i, a in n.Args {
+                if i > 0 {
+                    append(mut s, ", ")
+                } else {
+                    append(mut s, "[")
+                }
+                append(mut s, typeString(a))
+            }
+            if len(n.Args) > 0 {
+                append(mut s, "]")
+            }
+            return s
         }
         syntax.TPtr(x) {
             return "*" + typeString(x.Elem)

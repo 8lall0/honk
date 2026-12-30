@@ -1,0 +1,23 @@
+// expect: Count.next is mut () i64, but Source[string] needs mut () string
+module main
+
+interface Source[T any] {
+    mut next() T
+}
+
+struct Count {
+    n i64
+}
+
+func (c mut Count) next() i64 {
+    return c.n
+}
+
+func f(s mut Source[string]) string {
+    return s.next()
+}
+
+func main() {
+    let mut c Count
+    let _s = f(mut c)
+}

@@ -171,19 +171,21 @@ func archFor(dir string, flagArch string) string {
 // compile loads, checks and generates the program in dir; it prints the
 // errors on stderr and returns false if there are any.
 func compile(dir string, arch string, goos string, gen bool, trace bool, debug bool) (string, bool) {
-    let ir, ok, _ = compileProgram(dir, arch, goos, gen, trace, debug)
-    return ir, ok
+    let ir, ok, _, verdict = compileProgram(dir, arch, goos, gen, trace, debug)
+    return ir, ok && waitVerify(verdict)
 }
 
 // compileProgram is compile that also returns the program loaded (for
-// the no-op stamp).
-func compileProgram(dir string, arch string, goos string, gen bool, trace bool, debug bool) (string, bool, load.Program) {
+// the no-op stamp) and the verifier's verdict, which may still be awaited:
+// whoever makes a program of the IR must waitVerify first.
+func compileProgram(dir string, arch string, goos string, gen bool, trace bool, debug bool) (string, bool, load.Program, chan string) {
+    let mut verdict = make(chan string, 1)
     let p, errs = loadFor(dir, arch, gen)
     if len(errs) > 0 {
         for i in 0..len(errs) {
             eprintln(load.ShowDiag(p.Root, p.FileNames, errs[i]))
         }
-        return "", false, p
+        return "", false, p, verdict
     }
     let mut c = check.Check(p)
     let cerrs = c.Errors()
@@ -192,23 +194,21 @@ func compileProgram(dir string, arch string, goos string, gen bool, trace bool, 
         for i in 0..len(cerrs) {
             eprintln(load.ShowDiag(p.Root, names, cerrs[i]))
         }
-        return "", false, p
+        return "", false, p, verdict
     }
     if !gen {
-        return "", true, p
+        send(verdict, "")
+        return "", true, p, verdict
     }
-    let verdict = startVerify(p, mut c, buildVerifier())
+    verdict = startVerify(p, mut c, buildVerifier())
     let ir, unsupported = check.Generate(p, c, goos, trace, debug)
-    if !waitVerify(verdict) {
-        return "", false, p
-    }
     if len(unsupported) > 0 {
         for i in 0..len(unsupported) {
             eprintln(unsupported[i])
         }
-        return "", false, p
+        return "", false, p, verdict
     }
-    return ir, true, p
+    return ir, true, p, verdict
 }
 
 // targetOS is the default target operating system: $HONK_OS, else the
@@ -491,8 +491,8 @@ func build(args []string) i64 {
             return 0
         }
     }
-    let ir, ok, prog = compileProgram(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
-    if !ok {
+    let ir, ok, prog, verdict = compileProgram(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
+    if !ok || (emit || goos == "none") && !waitVerify(verdict) {
         return 1
     }
     if emit && fs.GetString("func") != "" {
@@ -512,7 +512,7 @@ func build(args []string) i64 {
             short)
     } else {
         code = clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
-            fs.GetInt("units"), fs.GetString("sanitize"))
+            fs.GetInt("units"), fs.GetString("sanitize"), verdict)
     }
     if code == 0 && stamp != "" {
         writeStamp(stamp, prog, out)
@@ -933,10 +933,12 @@ func optLevel(debug bool, noopt bool) string {
 // san is a sanitizer build: "address" (AddressSanitizer), "thread"
 // (ThreadSanitizer) or "fuzzer"
 // (ASan and libFuzzer's coverage, for honk test -fuzz; one module: its
-// driver is a weak reference), on Linux.
-func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units i64, san string) i64 {
+// driver is a weak reference), on Linux. The verifier judges the program
+// meanwhile: its verdict is awaited before linking, so what it refuses is
+// never an executable.
+func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units i64, san string, verdict chan string) i64 {
     if arch != "386" {
-        return clangTo(ir, out, goos, arch, explicit, links, opt, cpu, units, san, "")
+        return clangTo(ir, out, goos, arch, explicit, links, opt, cpu, units, san, "", verdict)
     }
     // the C library as the runtime calls it (check/gen.hk, narrowC)
     let c = out + ".honk.c32.c"
@@ -958,7 +960,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     let err = cmd.Run()
     let mut code = 1
     if err == error.No {
-        code = clangTo(ir, out, goos, arch, explicit, links, opt, cpu, units, san, o)
+        code = clangTo(ir, out, goos, arch, explicit, links, opt, cpu, units, san, o, verdict)
         let _ = os.Remove(o)
     } else {
         eprintErr(error(fmt.Sprintf("honk build: %v cannot compile for 32-bit x86 (it needs the 32-bit C library's files): %v", cc, err)))
@@ -968,7 +970,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
 }
 
 // clangTo is clang's work, with one more object to link ("": none).
-func clangTo(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units i64, san string, object string) i64 {
+func clangTo(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units i64, san string, object string, verdict chan string) i64 {
     let mut cc = explicit
     if cc == "" {
         cc = os.Getenv("HONK_CC")
@@ -1079,7 +1081,7 @@ func clangTo(ir string, out string, goos string, arch string, explicit string, l
                 parts = check.SplitIR(sanIR) // plain objects: speed is not the point, the cache is
             }
             if len(parts) > 1 {
-                return clangUnits(parts, out, arch, cc, flags, linkFlags, libs)
+                return clangUnits(parts, out, arch, cc, flags, linkFlags, libs, verdict)
             }
         }
     }
@@ -1110,6 +1112,10 @@ func clangTo(ir string, out string, goos string, arch string, explicit string, l
     }
     for l in libs {
         append(mut ccArgs, l)
+    }
+    if !waitVerify(verdict) {
+        let _ = os.Remove(llPath)
+        return 1
     }
     let mut cmd = exec.Command(cc, ccArgs...)
     cmd.Stdout = os.Stderr()
@@ -1190,7 +1196,7 @@ func buildCache() string {
 // clangUnits compiles the units of a split module (check.SplitIR) in
 // parallel, as ThinLTO bitcode (objects in sanitizer builds), and links
 // them with lld, which optimizes them in parallel too, inlining across them.
-func clangUnits(parts []string, out string, arch string, cc string, target []string, linkFlags []string, libs []string) i64 {
+func clangUnits(parts []string, out string, arch string, cc string, target []string, linkFlags []string, libs []string, verdict chan string) i64 {
     let gp = thread.NewPool(routine.NumCPU())
     let jobs = routine.NumCPU()
     // a unit whose text was compiled before (same clang, same flags) is
@@ -1298,7 +1304,7 @@ func clangUnits(parts []string, out string, arch string, cc string, target []str
         }
     }
     let mut code = 0
-    if !failed {
+    if !failed && waitVerify(verdict) {
         let mut args = clone(target)
         append(mut args, "-fuse-ld=lld")
         append(mut args, fmt.Sprintf("-Wl,--thinlto-jobs=%v", jobs))
@@ -1369,6 +1375,13 @@ func unitHash(stamp string, text string) string {
 // shortcut: ages count from when an entry was written, not last used (no
 // os.Chtimes to touch hits), so a busy std unit is recompiled once a week.
 func pruneUnits(dir string) {
+    // every ten minutes: reading a full cache takes longer than a small build
+    let mark = dir + "/pruned"
+    let last, merr = os.Stat(mark)
+    if merr == error.No && time.Now().UnixNano() - last.ModTime().UnixNano() < 600 * 1000000000 {
+        return
+    }
+    let _ = os.WriteFile(mark, []u8("the cache was last pruned when this file was written\n"))
     let entries, err = os.ReadDir(dir)
     if err != error.No {
         return
@@ -1490,8 +1503,8 @@ func run(args []string) i64 {
     if stamp != "" && upToDate(stamp) {
         exe = keptExe(stamp, goos)
     } else {
-        let ir, ok, prog = compileProgram(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
-        if !ok {
+        let ir, ok, prog, verdict = compileProgram(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
+        if !ok || goos == "none" && !waitVerify(verdict) {
             return 1
         }
         exe = buildExe(stamp, fmt.Sprintf("honk-run-%v-%v", dirName(dir), time.Now().UnixNano()), goos)
@@ -1500,7 +1513,7 @@ func run(args []string) i64 {
             code = clangFreestanding(ir, exe, wasmArch(arch, narrow), fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"), false)
         } else {
             code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
-                fs.GetInt("units"), fs.GetString("sanitize"))
+                fs.GetInt("units"), fs.GetString("sanitize"), verdict)
         }
         if code != 0 {
             return code
@@ -1557,6 +1570,18 @@ func defaultClang() string {
 
 // clangMajor is the major version of a clang, or 0 if it does not run.
 func clangMajor(cc string) i64 {
+    // asked once for each clang (its path, size and time)
+    let mut known = ""
+    let cache = buildCache()
+    if cache != "" {
+        known = cache + "/cc-" + unitHash(ccStamp(cc, []string{}), "major")
+        let data, rerr = os.ReadFile(known)
+        let text, _ = string(data)
+        let n, perr = strconv.ParseInt(text, 10)
+        if rerr == error.No && perr == error.No {
+            return n
+        }
+    }
     let mut cmd = exec.Command(cc, "--version")
     let out, err = cmd.Output()
     if err != error.No {
@@ -1570,6 +1595,9 @@ func clangMajor(cc string) i64 {
     let mut n = 0
     for let mut i = at + 8; i < len(text) && text[i] >= '0' && text[i] <= '9'; i++ {
         n = n * 10 + i64(text[i] - '0')
+    }
+    if known != "" && os.MkdirAll(cache) == error.No {
+        let _ = os.WriteFile(known, []u8(str(n)))
     }
     return n
 }

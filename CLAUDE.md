@@ -63,13 +63,14 @@ a line here, the spec in step.
 - **Unused names** are errors (`_x` binds and lives to block end);
   **Shadowing** only in nested blocks.
 - **Control flow**: one `for` (C-style, while, `for x in xs`, `lo..hi`,
-  maps, chans, funcs), labels, `match` statement, no ternary.
+  maps, chans, funcs), labels, `match` (nested patterns, `if` on an arm, a value
+  after `=`/`return`), no ternary.
 - **Errors**: Go values; `let v, ?err = f()` returns early; `error.No`
   (no nil); sentinels + `errors.Is/As/From`.
 - **Output is `fmt`**; `panic(msg)`; Go `%` verbs checked at compile time.
 - **Maps**: `m.has/get/set/del/keys/entry/getMut/getClone`, no `m[k]`.
 - **Enums** tagged unions, `v is V(a, b)`; **Interfaces** Go-style,
-  implicit; **Generics** monomorphized; **Boxes** `*T`; **Defined types**.
+  implicit, generic too (`Source[T any]`); **Generics** monomorphized; **Boxes** `*T`; **Defined types**.
 - **Parameter modes**: read borrow by default, `mut T`, `own T`; call sites
   write `mut x`; moves implicit. Borrows are second-class (never stored,
   returned, sent) except **Borrowed results** `&T`/`&mut T` (`from`),

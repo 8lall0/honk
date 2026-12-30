@@ -14,6 +14,7 @@ struct parser {
     tmatch i64 // match type statements parsed so far
     nextId i64
     failed bool
+    more   []Stmt // what the statement just parsed is, after its first part (let x = match)
     diag   Diag
     eof    Token
 }
@@ -556,6 +557,9 @@ func (ps mut parser) interfaceDecl() InterfaceDecl {
     let kw = ps.expectKw("interface")
     let name, np = ps.expectIdent()
     let mut id = InterfaceDecl{ Id: ps.id(), Pos: kw, NamePos: np, Name: name }
+    if ps.isOp("[") {
+        id.TypeParams = ps.typeParams()
+    }
     ps.expectOp("{")
     ps.skipSemis()
     for ps.until("}") {
@@ -574,6 +578,10 @@ func (ps mut parser) interfaceDecl() InterfaceDecl {
                 let sel, _ = ps.expectIdent()
                 nt.Mod = mname
                 nt.Name = sel
+            }
+            if ps.isOp("[") {
+                ps.advance()
+                nt.Args = ps.typeList()
             }
             append(mut id.Embeds, nt)
         } else {
@@ -775,6 +783,10 @@ func (ps mut parser) block() Block {
         }
         let s = ps.stmt()
         append(mut b.Stmts, s)
+        let mut more = take(mut ps.more)
+        for i in 0..len(more) {
+            append(mut b.Stmts, take(mut more[i]))
+        }
         ps.endStmt()
         ps.skipSemis()
     }
@@ -808,7 +820,7 @@ func (ps mut parser) stmt() Stmt {
         let kw = ps.text()
         match kw {
             "let" {
-                return SLet(ps.letStmt())
+                return ps.letMatch(ps.letStmt())
             }
             "if" {
                 return SIf(ps.ifStmt())
@@ -827,6 +839,9 @@ func (ps mut parser) stmt() Stmt {
             "return" {
                 ps.advance()
                 let mut rs = ReturnStmt{ Id: ps.id(), Pos: p }
+                if ps.isMatchStart() {
+                    return ps.valueMatch("", rs.Pos)
+                }
                 if !ps.isSemi() && !ps.isOp("}") {
                     let v = ps.expr()
                     append(mut rs.Values, v)
@@ -1035,6 +1050,10 @@ func (ps mut parser) matchStmt() MatchStmt {
             }
             ps.advance()
         }
+        if ps.isKw("if") && !ms.IsType {
+            ps.advance()
+            arm.Cond = ps.expr()
+        }
         ps.noLit--
         arm.Body = ps.block()
         append(mut ms.Arms, arm)
@@ -1074,7 +1093,8 @@ func (ps mut parser) typePattern() TypePattern {
 
 // matchPattern parses one pattern of a match arm: an is pattern (Name,
 // mod.Name, Name(a, b), a composite type) when its tokens have that shape
-// and end the pattern, else a value expression.
+// and end the pattern, else a value expression. What stands in Name's
+// parentheses is a new name each, or a pattern: Box(Color.Red, 3, Some(n)).
 func (ps mut parser) matchPattern() Expr {
     let p = ps.pos()
     let composite = ps.isOp("[") || ps.isOp("*") || ps.isKw("func") ||
@@ -1110,8 +1130,15 @@ func (ps mut parser) matchPattern() Expr {
             if isOwn {
                 ps.advance()
             }
-            let bname, bp = ps.expectIdent()
-            append(mut ie.Bindings, Binding{ Id: ps.id(), Pos: bp, Name: bname, Own: isOwn })
+            if ps.kind() == TokIdent && (ps.isOpAt(1, ",") || ps.isOpAt(1, ")")) || isOwn {
+                let bname, bp = ps.expectIdent()
+                append(mut ie.Bindings, Binding{ Id: ps.id(), Pos: bp, Name: bname, Own: isOwn })
+                append(mut ie.Subs, ENone)
+            } else {
+                let id = ps.id()
+                append(mut ie.Bindings, Binding{ Id: id, Pos: ps.pos(), Name: ".p" + str(id) })
+                append(mut ie.Subs, ps.matchPattern())
+            }
             if !ps.isOp(")") {
                 ps.expectOp(",")
             }
@@ -1121,41 +1148,100 @@ func (ps mut parser) matchPattern() Expr {
     return EIs(ie)
 }
 
-// isPatternShape: Name [. Name] [( names )] followed by , or {.
+// PatternAsType reads a pattern that parsed as a call, Box[i64](b), as the
+// test of a generic type that it is if Box is one.
+func PatternAsType(e Expr) (IsExpr, bool) {
+    let none IsExpr
+    if e is ECall(call) {
+        if call.Fun is EIdent(_) || call.Fun is ESelector(_) || len(call.Args) != 1 {
+            return none, false
+        }
+        let ok, pos, mod, name, targs = litTargetArgs(call.Fun)
+        if call.Args[0].X is EIdent(b) {
+            if ok && len(targs) > 0 {
+                let t = NamedType{ Id: call.Id, Pos: pos, Mod: mod, Name: name, Args: targs }
+                return IsExpr{ Id: call.Id, Pos: pos, X: new(ENone), HasType: true, Type: TNamed(t), HasParen: true,
+                    Bindings: []Binding{Binding{ Id: b.Id, Pos: b.Pos, Name: b.Name }}, Subs: []Expr{ENone} }, true
+            }
+        }
+    }
+    return none, false
+}
+
+// isPatternShape: Name [. Name [. Name]] [( patterns )] followed by what may
+// follow a pattern: , { ) or if.
 func (ps parser) isPatternShape() bool {
-    if ps.kind() != TokIdent {
+    let k = ps.patternEnd(0)
+    if k < 0 {
         return false
-    }
-    let mut k = 1
-    if ps.isOpAt(1, ".") && ps.kindAt(2) == TokIdent {
-        k = 3
-        if ps.isOpAt(3, ".") && ps.kindAt(4) == TokIdent {
-            k = 5 // mod.Enum.Variant
-        }
-    }
-    if ps.isOpAt(k, "(") {
-        k++
-        for !ps.isOpAt(k, ")") {
-            if ps.isKwAt(k, "own") {
-                k++
-            }
-            if ps.kindAt(k) != TokIdent {
-                return false
-            }
-            k++
-            if ps.isOpAt(k, ",") {
-                k++
-            } else if !ps.isOpAt(k, ")") {
-                return false
-            }
-        }
-        k++
     }
     if ps.isOpAt(k, "{") && ((ps.kindAt(k + 1) == TokIdent && ps.isOpAt(k + 2, ":") && !ps.isKwAt(k + 3, "for")) ||
         (ps.isOpAt(k + 1, "}") && ps.isOpAt(k + 2, "{"))) {
         return false // Point{ x: 1 } { ...: a struct literal value
     }
-    return ps.isOpAt(k, ",") || ps.isOpAt(k, "{")
+    return ps.isOpAt(k, ",") || ps.isOpAt(k, "{") || ps.isOpAt(k, ")") || ps.isKwAt(k, "if")
+}
+
+// patternEnd is where a pattern that starts with a name k tokens on ends,
+// or -1: it is something else.
+func (ps parser) patternEnd(at i64) i64 {
+    if ps.kindAt(at) != TokIdent {
+        return -1
+    }
+    let mut k = at + 1
+    for let mut i = 0; i < 2 && ps.isOpAt(k, ".") && ps.kindAt(k + 1) == TokIdent; i++ {
+        k += 2 // mod.Enum.Variant
+    }
+    if at > 0 && ps.isOpAt(k, "[") {
+        for !ps.isOpAt(k, "]") && ps.kindAt(k) != TokEOF && !ps.isOpAt(k, "{") {
+            k++ // Box[i64](b) inside a pattern
+        }
+        k++
+    }
+    if !ps.isOpAt(k, "(") {
+        return k
+    }
+    k++
+    for !ps.isOpAt(k, ")") {
+        if ps.isKwAt(k, "own") {
+            k++
+        }
+        if ps.isOpAt(k, "[") || ps.isOpAt(k, "*") {
+            // a type: up to its end, []i64(xs)
+            let mut depth = 0
+            for !(depth == 0 && (ps.isOpAt(k, ",") || ps.isOpAt(k, ")"))) {
+                if ps.kindAt(k) == TokEOF || ps.isOpAt(k, "{") {
+                    return -1
+                }
+                if ps.isOpAt(k, "(") || ps.isOpAt(k, "[") {
+                    depth++
+                } else if ps.isOpAt(k, ")") || ps.isOpAt(k, "]") {
+                    depth--
+                }
+                k++
+            }
+        } else if ps.kindAt(k) == TokIdent {
+            k = ps.patternEnd(k)
+            if k < 0 {
+                return -1
+            }
+        } else {
+            if ps.isOpAt(k, "-") {
+                k++
+            }
+            let t = ps.kindAt(k)
+            if t != TokInt && t != TokFloat && t != TokString && t != TokRune {
+                return -1
+            }
+            k++
+        }
+        if ps.isOpAt(k, ",") {
+            k++
+        } else if !ps.isOpAt(k, ")") {
+            return -1
+        }
+    }
+    return k + 1
 }
 
 func (ps parser) isKwAt(k i64, word string) bool {
@@ -1234,6 +1320,9 @@ func (ps mut parser) simpleStmt() Stmt {
     }
     if ps.isOp("=") {
         ps.advance()
+        if ps.isMatchStart() {
+            return ps.valueMatchTo(x, p)
+        }
         let v = ps.expr()
         return SAssign(AssignStmt{ Id: ps.id(), Pos: p, Target: x, Value: v })
     }
@@ -1290,9 +1379,95 @@ func (ps mut parser) letStmt() LetStmt {
             ps.advance()
             ls.MutBorrow = true
         }
+        if ps.isMatchStart() && len(ls.Names) == 1 && !ls.MutBorrow {
+            return ls // (letMatch goes on)
+        }
         ls.Value = ps.expr()
     }
     return ls
+}
+
+// letMatch is ls, or let x = match ...:
+//
+//     let mut .v
+//     match ... { 1 { .v = "one" } else { .v = "many" } }
+//     let x = .v
+func (ps mut parser) letMatch(ls own LetStmt) Stmt {
+    if !(ls.Value is ENone) || !ps.isMatchStart() {
+        return SLet(ls)
+    }
+    let pos = ls.Pos
+    let name = ".v" + str(ps.id())
+    let mut first = LetStmt{ Id: ps.id(), Pos: pos, Mut: true, Type: clone(ls.Type) }
+    append(mut first.Names, Binding{ Id: ps.id(), Pos: pos, Name: clone(name) })
+    let m = ps.valueMatch(name, pos)
+    ls.Value = EIdent(Ident{ Id: ps.id(), Pos: pos, Name: name })
+    append(mut ps.more, m)
+    append(mut ps.more, SLet(ls))
+    return SLet(first)
+}
+
+// valueMatch parses a match whose arms give the value of name, or of the
+// function ("").
+func (ps mut parser) valueMatch(name string, pos Pos) Stmt {
+    if name == "" {
+        return ps.valueMatchTo(ENone, pos)
+    }
+    return ps.valueMatchTo(EIdent(Ident{ Id: ps.id(), Pos: pos, Name: clone(name) }), pos)
+}
+
+func (ps mut parser) valueMatchTo(target Expr, pos Pos) Stmt {
+    let mut m = ps.matchStmt()
+    if m.IsType {
+        ps.fail(m.Pos, "match type is a statement, not a value: let mut y i64, then assign y in each arm")
+    }
+    ps.giveValue(mut m, target, pos)
+    return SMatch(m)
+}
+
+// giveValue makes the last line of each of m's arms the value of target, or
+// what the function returns (no target). An arm may leave instead.
+func (ps mut parser) giveValue(m mut MatchStmt, target Expr, pos Pos) {
+    m.IsValue = true
+    for let mut i = 0; i < len(m.Arms); i++ {
+        ps.giveLast(mut m.Arms[i].Body, target, pos)
+    }
+    if m.HasElse {
+        ps.giveLast(mut m.Else, target, pos)
+    }
+}
+
+func (ps mut parser) giveLast(b mut Block, target Expr, pos Pos) {
+    let n = len(b.Stmts)
+    let mut last = SNone
+    if n > 0 {
+        last = take(mut b.Stmts[n - 1])
+    }
+    match last {
+        SExpr(x) {
+            if x.X is ECall(call) && call.Fun is EIdent(f) && f.Name == "panic" {
+                b.Stmts[n - 1] = last
+                return
+            }
+            if target is ENone {
+                last = SReturn(ReturnStmt{ Id: ps.id(), Pos: x.Pos, Values: []Expr{clone(x.X)} })
+            } else {
+                let mut t = clone(target)
+                RenumberExpr(mut t, mut ps.nextId)
+                last = SAssign(AssignStmt{ Id: ps.id(), Pos: x.Pos, Target: t, Value: clone(x.X) })
+            }
+        }
+        SMatch(inner) {
+            ps.giveValue(mut inner, target, pos)
+        }
+        SReturn, SBreak, SContinue {
+        }
+        else {
+            ps.fail(b.Pos, "this arm gives no value: the last line of an arm of let x = match ... is its value")
+            return
+        }
+    }
+    b.Stmts[n - 1] = last
 }
 
 func (ps mut parser) ifStmt() IfStmt {
@@ -1495,6 +1670,12 @@ func (ps mut parser) cmpExpr() Expr {
                 ie.Enum = take(mut ie.Variant)
                 ie.Variant = v
             }
+        }
+        if !composite && ps.isOp("[") {
+            // a generic type: x is Box[i64](b)
+            ps.advance()
+            ie.HasType = true
+            ie.Type = TNamed(NamedType{ Id: ps.id(), Pos: kw, Mod: take(mut ie.Mod), Name: take(mut ie.Variant), Args: ps.typeList() })
         }
         if ps.isOp("(") {
             ps.advance()

@@ -32,11 +32,12 @@ is dropped when its owner goes. There are no lifetimes to write.
 | `f(&mut x)`, `x: &mut T` | `f(mut x)`, `x mut T` |
 | `f(x)`, `x: T` | `f(x)`, `x own T` |
 | `Option<T>` | a second `bool` result, or a generic enum |
+| `trait Source { type Item; }` | `interface Source[T any]`, used as `Source[i64]` or as a limit `[S Source[T]]` |
 | `Result<T, E>`, `?` | `(T, error)`, `let v, ?err = f()` |
 | `Box<T>`, `Arc<T>` | `*T`, `rc T` |
 | `fn first<'a>(xs: &'a [T]) -> &'a T` | `func first(xs []T) &T` |
 | `thread::scope`, `rayon::join` | `p.All(f(x), g(y))` |
-| `match` as an expression | `match` is a statement |
+| `match` inside an expression | only after `=` or `return`: `let s = match n { 1 { "one" } else { "many" } }`; every arm's last line is its value |
 
 ## Who owns what
 

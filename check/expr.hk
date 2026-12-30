@@ -4,6 +4,7 @@ module check
 import "fmt"
 import "math/big"
 import "load"
+import "slices"
 import "sort"
 import "strconv"
 import "strings"
@@ -89,6 +90,9 @@ func (c mut Checker) valueOfType(e syntax.Expr, t i64, want i64, ctx string) i64
             c.noteHeld(t)
         }
         return want
+    }
+    if t == TUntypedNil && ctx == "let" {
+        return c.valueOfType(e, t, TError, ctx) // let mut err = error.No
     }
     if t == TUntypedNil {
         c.errorf(exprPos(e), "error.No needs a context: it is an error value")
@@ -431,6 +435,9 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) i64 {
             if c.directSyms.has(id.Id) {
                 let d, _ = c.directSyms.get(id.Id)
                 sym = d
+            }
+            if sym < 0 && strings.HasPrefix(id.Name, ".p") {
+                return TInvalid // (its pattern is wrong: said there)
             }
             if sym < 0 {
                 if isBuiltinFunc(id.Name) {
@@ -963,6 +970,13 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) i64 {
     let pl = c.placeOf(e.X)
     if hasOwnBinding(e) {
         c.errorf(e.Pos, fmt.Sprintf("is %v(own ...) is gone: bind the field and take it, %v is %v(f) then take(mut f) (%v must be let mut)", e.Variant, exprString(e.X), e.Variant, exprString(e.X)))
+    }
+    for i in 0..len(e.Bindings) {
+        // Box(Red) would bind a new name Red, and fit every color
+        let fn = c.ts.namedOf(c.ts.derefAll(c.ts.named[vn].VFields[vi][i]))
+        if fn >= 0 && c.ts.named[fn].Kind == NEnum && slices.Contains(c.ts.named[fn].VariantNames, e.Bindings[i].Name) {
+            c.errorf(e.Bindings[i].Pos, fmt.Sprintf("%v is a new name here, not the variant: write %v.%v in a match arm, or another name", e.Bindings[i].Name, c.ts.named[fn].Name, e.Bindings[i].Name))
+        }
     }
     c.declareBindings(e, vn, vi, pl.isPlace && pl.mutable)
     return TBool

@@ -428,6 +428,7 @@ func rnStmt(s mut Stmt, r mut renum) {
                 for let mut j = 0; j < len(x.Arms[i].Patterns); j++ {
                     rnExpr(mut x.Arms[i].Patterns[j], mut r)
                 }
+                rnExpr(mut x.Arms[i].Cond, mut r)
                 for let mut j = 0; j < len(x.Arms[i].Types); j++ {
                     rid(mut r, mut x.Arms[i].Types[j].Id)
                     rnType(mut x.Arms[i].Types[j].Type, mut r)
@@ -562,6 +563,9 @@ func rnExpr(e mut Expr, r mut renum) {
             for let mut i = 0; i < len(x.Bindings); i++ {
                 rid(mut r, mut x.Bindings[i].Id)
                 rnNote(mut r, x.Bindings[i].Id, x.Bindings[i].Pos, x.Bindings[i].Name, NDef)
+            }
+            for let mut i = 0; i < len(x.Subs); i++ {
+                rnExpr(mut x.Subs[i], mut r)
             }
         }
         EGo(x) {

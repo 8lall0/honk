@@ -344,7 +344,16 @@ func (c Checker) hasErrorResult(t i64) bool {
 
 func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
     let mut types []i64
-    if isNone(s.Value) {
+    let isLater = isNone(s.Value) && isNoType(s.Type) && len(s.Names) == 1 && strings.HasPrefix(s.Names[0].Name, ".v")
+    if s.Value is syntax.EIdent(v) {
+        let vs = c.lookup(v.Name, true)
+        if vs >= 0 && c.later.has(vs) && c.syms[vs].Type == TInvalid && len(c.errs) == 0 {
+            c.errorf(s.Pos, "no arm of this match gives a value")
+        }
+    }
+    if isLater {
+        append(mut types, TInvalid) // the first arm says (assign)
+    } else if isNone(s.Value) {
         let t = c.resolveType(p, s.Type, c.mod, c.file)
         c.info.LetTypes.set(s.Id, t)
         if c.zeroBorrow(t) && len(s.Names) > 0 {
@@ -447,6 +456,9 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             sym.Decl = DeclRange
         }
         let id = c.declareVar(sym)
+        if isLater {
+            c.later.set(id, s.Id)
+        }
         c.info.Defs.set(s.Names[i].Id, id)
         if s.Names[i].Name[0] != '.' && s.Names[i].Name[0] != '_' {
             // _x binds (an owned value lives to the end of the block: a
@@ -521,6 +533,22 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t i64) {
 }
 
 func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {
+    if s.Target is syntax.EIdent(id) {
+        let v = c.lookup(id.Name, true)
+        if v >= 0 && c.later.has(v) && c.syms[v].Type == TInvalid {
+            // the first arm of let x = match ...: x's type
+            let t = c.valueOf(p, s.Value, -1, "let")
+            if c.zeroBorrow(t) {
+                c.errorf(s.Pos, fmt.Sprintf("a match cannot give %v: a borrow ends with its arm", c.ts.str(t)))
+                return
+            }
+            c.syms[v].Type = t
+            let l, _ = c.later.get(v)
+            c.info.LetTypes.set(l, t)
+            let _ = c.expr(p, s.Target)
+            return
+        }
+    }
     let before = len(c.errs)
     let tt = c.assignTarget(p, s.Target, s.Pos)
     c.valueOf(p, s.Value, tt, "assignment")

@@ -194,6 +194,24 @@ place. This closed a hole: each part was appended alone, so in
 `s += s + s` the first could free the text the second was read from
 (examples/string_append_self; found by reading, ASan shows it on 0.5.0).
 
+**Better match** (2026-12-30, 0.7; the user's yes to the plan). All three
+are rewritten into what was there, so the ownership checker, the backend and
+the Lean verifier learned nothing new:
+- *Patterns inside patterns*: `Box(Color.Red, n)` is `s is Box(.p, n) && .p
+  is Red` (`IsExpr.Subs`, match.hk patTest). A plain name binds, always:
+  Rust's `Red` may be a variant or a new name, and a typo then fits
+  everything; here a variant is written with its enum, and a binding named as
+  a variant of the field's enum is refused (in `is` too).
+- *Conditions*: `3 if n > 2 { }` is `s == 3 && n > 2` (`MatchArm.Cond`), so a
+  false one goes on to the next arm as any `else if`.
+- *A value*: `let x = match` is `let mut .v`, the match with `.v = last line`
+  in each arm, `let x = .v` (parser letMatch, giveValue; the first arm gives
+  .v its type: Checker.later). Only after `=` and `return`: anywhere else it
+  would need statements inside expressions, and `f(match ...)` reads badly.
+  `if` stays a statement: no hidden ternary.
+- What an enum match without else misses is found by going through the
+  patterns by variant (`uncovered`, the usual matrix), and named.
+
 ## match type
 
 **match type** (2026-11-19, user's call: the compile-time reflection
@@ -3768,6 +3786,20 @@ Borrowed (interface params: no allocation; never assigned whole) and owned
 (vars, fields, slices: hold the value). `is` tests types: `w is os.File(f)`, `v is []int(xs)` (any type: `IsExpr.HasType/Type`),
 `v is int(n)`, `v is Stringer(s)`. Zero value holds nothing (NilIface;
 method call panics). `any` = empty interface. Not copy, not clonable, no ==.
+
+**Generic interfaces** (2026-12-30, 0.7): `interface Source[T any]`. An
+instance is an interface type like any other (instType with NIface,
+ifaceMethods under its arguments), so calls, tests, ownership, the backend and
+the verifier learned nothing new. As a limit it may name the parameters it
+limits (`[T Ordered[T]]`): the stand-ins a template is checked with are made
+first and given their interfaces' methods after (standIns). Limits of types
+used in fields and signatures are judged once every method is known
+(Checker.limits); before, one met in a signature could refuse a type whose
+method came later in the file. Inference looks into generic types and, for an
+interface, at the argument's methods (argsFor). `v is Box[i64](b)` and the
+same `match` arm came with it. No default methods (the user's call).
+`let mut err = error.No` is an `error` (0.7): a let without a type gives
+error.No the only type it can have.
 
 ## Variadics
 

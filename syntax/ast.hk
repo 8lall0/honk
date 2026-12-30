@@ -202,12 +202,13 @@ struct EnumDecl {
 }
 
 struct InterfaceDecl {
-    Id      i64
-    Pos     Pos
-    NamePos Pos // the name's (Pos is the keyword's)
-    Name    string
-    Methods []IfaceMethod
-    Embeds  []NamedType
+    Id         i64
+    Pos        Pos
+    NamePos    Pos // the name's (Pos is the keyword's)
+    Name       string
+    Methods    []IfaceMethod
+    Embeds     []NamedType
+    TypeParams []TypeParam // a generic interface: interface Source[T any]
 }
 
 struct IfaceMethod {
@@ -399,6 +400,7 @@ struct MatchStmt {
     Arms    []MatchArm
     HasElse bool
     Else    Block
+    IsValue bool // let x = match ..., x = match ..., return match ...: every arm gives one (valueMatch)
     IsType  bool // match type T { ... }: the subject is Type
     Type    TypeExpr
     // match variant v { name, payload { body } }: body once per variant
@@ -420,6 +422,7 @@ struct MatchArm {
     Id       i64
     Pos      Pos
     Patterns []Expr
+    Cond     Expr // 3 if n > 2 { ... }: ENone without one
     Body     Block
     Types    []TypePattern // the patterns of a match type
 }
@@ -613,6 +616,7 @@ struct IsExpr {
     Enum     string // mod.Enum.Variant: the enum (Mod is then the module)
     Variant  string
     Bindings []Binding // "_" ignores a field
+    Subs     []Expr    // in a match arm: the pattern in each binding's place, or ENone
     HasParen bool
     HasType  bool     // a composite type test: x is []i64(v)
     Type     TypeExpr // if HasType

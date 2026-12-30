@@ -15,6 +15,7 @@ module check
 
 import "fmt"
 import "load"
+import "slices"
 import "strings"
 import "syntax"
 
@@ -36,6 +37,9 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
         return
     }
     let byIs = c.ts.isEnum(t) || c.ts.isIface(t)
+    if m.IsValue && !m.HasElse && !c.ts.isEnum(t) {
+        c.errorf(m.Pos, "a match that gives a value needs an else arm")
+    }
     let pos = m.Pos
     let mut outer []syntax.Stmt
     let mut subj = clone(m.Subject)
@@ -49,45 +53,27 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
         append(mut outer, c.rLet(".m", false, value, false, pos))
         subj = c.rId(".m", pos)
     }
-    let mut isIds []i64
     let mut valIds []i64
     let mut conds []syntax.Expr
     for arm in m.Arms {
         let mut cond = syntax.ENone
-        for pat in arm.Patterns {
-            let mut test = syntax.ENone
-            if pat is syntax.EIs(ie) {
-                if byIs || ie.HasParen || ie.HasType {
-                    if len(arm.Patterns) > 1 && len(ie.Bindings) > 0 {
-                        c.errorf(ie.Pos, "an arm with several patterns cannot bind names: give each its own arm")
-                    }
-                    let mut x = clone(ie)
-                    x.X = new(c.rCopy(subj))
-                    append(mut isIds, ie.Id)
-                    test = syntax.EIs(x)
-                } else {
-                    // a name (or mod.name) on a value subject: a constant
-                    let mut v = syntax.EIdent(syntax.Ident{ Id: ie.Id, Pos: ie.Pos, Name: ie.Variant })
-                    if ie.Enum != "" {
-                        let m = syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: ie.Pos, Name: ie.Mod })
-                        let en = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: ie.Pos, X: new(m), Name: ie.Enum })
-                        v = syntax.ESelector(syntax.SelectorExpr{ Id: ie.Id, Pos: ie.Pos, X: new(en), Name: ie.Variant })
-                    } else if ie.Mod != "" {
-                        let base = syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: ie.Pos, Name: ie.Mod })
-                        v = syntax.ESelector(syntax.SelectorExpr{ Id: ie.Id, Pos: ie.Pos, X: new(base), Name: ie.Variant })
-                    }
-                    append(mut valIds, ie.Id)
-                    test = c.rBin("==", c.rCopy(subj), v, ie.Pos)
-                }
-            } else {
+        for pat0 in arm.Patterns {
+            let pat = c.typePat(pat0)
+            if len(arm.Patterns) > 1 && c.bindsNames(pat, byIs) {
+                c.errorf(exprPos(pat), "an arm with several patterns cannot bind names: give each its own arm")
+            }
+            let test = c.patTest(pat, subj, byIs, true)
+            if isNone(arm.Cond) && c.isValuePat(pat, byIs) {
                 append(mut valIds, exprId(pat))
-                test = c.rBin("==", c.rCopy(subj), clone(pat), exprPos(pat))
             }
             if isNone(cond) {
                 cond = test
             } else {
                 cond = c.rBin("||", cond, test, arm.Pos)
             }
+        }
+        if !isNone(arm.Cond) {
+            cond = c.rBin("&&", cond, clone(arm.Cond), arm.Pos)
         }
         append(mut conds, cond)
     }
@@ -108,12 +94,224 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
     c.info.Ranges.set(m.Id, clone(s))
     c.stmt(p, s)
-    c.matchChecks(m, t, isIds, valIds)
+    c.matchChecks(m, t, valIds)
+}
+
+// typePat is pat, or the type test that Box[i64](b) is if Box is a type.
+func (c Checker) typePat(pat syntax.Expr) syntax.Expr {
+    let ie, ok = syntax.PatternAsType(pat)
+    if ok {
+        if ie.Type is syntax.TNamed(n) {
+            let mut in = c.mod
+            if n.Mod != "" {
+                let m = c.lookup(n.Mod, false)
+                if m < 0 || c.syms[m].Kind != SymModule {
+                    return clone(pat)
+                }
+                in = c.syms[m].Import
+            }
+            let s = c.scopeSym(in, n.Name)
+            if s >= 0 && c.genTypes.has(s) {
+                return syntax.EIs(ie)
+            }
+        }
+    }
+    return clone(pat)
+}
+
+// isValuePat: pat is a value to compare with, not a variant or a type. (top:
+// the subject is an enum or an interface; in a pattern the names say it.)
+func (c Checker) isValuePat(pat syntax.Expr, byIs bool) bool {
+    if pat is syntax.EIs(ie) {
+        return !byIs && !ie.HasType && (!ie.HasParen || !c.namesVariant(ie))
+    }
+    return true
+}
+
+// namesVariant: Name, Enum.Name or mod.Name names an enum's variant.
+func (c Checker) namesVariant(ie syntax.IsExpr) bool {
+    if ie.Enum != "" {
+        let m = c.lookup(ie.Mod, false)
+        if m < 0 || c.syms[m].Kind != SymModule {
+            return false
+        }
+        let e = c.scopeSym(c.syms[m].Import, ie.Enum)
+        return e >= 0 && c.syms[e].Kind == SymType
+    }
+    if ie.Mod == "" {
+        let s = c.lookup(ie.Variant, true)
+        return s >= 0 && c.syms[s].Kind == SymVariant
+    }
+    let m = c.lookup(ie.Mod, false)
+    if m >= 0 && c.syms[m].Kind == SymModule {
+        let s = c.scopeSym(c.syms[m].Import, ie.Variant)
+        return s >= 0 && c.syms[s].Kind == SymVariant
+    }
+    return m >= 0 && c.syms[m].Kind == SymType
+}
+
+func (c Checker) bindsNames(pat syntax.Expr, byIs bool) bool {
+    if pat is syntax.EIs(ie) {
+        if c.isValuePat(pat, byIs) {
+            return false
+        }
+        for i in 0..len(ie.Bindings) {
+            if ie.Subs[i] is syntax.ENone && ie.Bindings[i].Name != "_" {
+                return true
+            }
+            if c.bindsNames(ie.Subs[i], false) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// patTest is the test that subj fits pat: S is Box(.p, n) && .p is Red.
+func (c mut Checker) patTest(pat syntax.Expr, subj syntax.Expr, byIs bool, top bool) syntax.Expr {
+    if !(pat is syntax.EIs(_)) {
+        return c.rBin("==", c.rCopy(subj), clone(pat), exprPos(pat))
+    }
+    let mut test = syntax.ENone
+    if pat is syntax.EIs(ie) {
+        let isTest = byIs || ie.HasType || !top && ie.HasParen || c.namesVariant(ie) && (!top || ie.HasParen)
+        if isTest {
+            let mut x = clone(ie)
+            x.X = new(c.rCopy(subj))
+            x.Subs = []syntax.Expr{}
+            test = syntax.EIs(x)
+            for i in 0..len(ie.Bindings) {
+                if !(ie.Subs[i] is syntax.ENone) {
+                    let sub = c.rId(ie.Bindings[i].Name, ie.Bindings[i].Pos)
+                    test = c.rBin("&&", test, c.patTest(c.typePat(ie.Subs[i]), sub, false, false), ie.Pos)
+                }
+            }
+            return test
+        }
+        test = c.rBin("==", c.rCopy(subj), c.patValue(pat), ie.Pos)
+    }
+    return test
+}
+
+// patValue is a pattern read as a value: a constant's name (or mod.name), or
+// a call.
+func (c mut Checker) patValue(pat syntax.Expr) syntax.Expr {
+    if pat is syntax.EIs(ie) {
+        let mut id = ie.Id
+        if ie.HasParen {
+            id = c.freshId() // (the call's)
+        }
+        let mut v = syntax.EIdent(syntax.Ident{ Id: id, Pos: ie.Pos, Name: ie.Variant })
+        if ie.Mod != "" {
+            let mut base = syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: ie.Pos, Name: ie.Mod })
+            if ie.Enum != "" {
+                base = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: ie.Pos, X: new(base), Name: ie.Enum })
+            }
+            v = syntax.ESelector(syntax.SelectorExpr{ Id: id, Pos: ie.Pos, X: new(base), Name: ie.Variant })
+        }
+        if !ie.HasParen {
+            return v
+        }
+        let mut args []syntax.Arg
+        for i in 0..len(ie.Bindings) {
+            let mut a = syntax.EIdent(syntax.Ident{ Id: ie.Bindings[i].Id, Pos: ie.Bindings[i].Pos, Name: ie.Bindings[i].Name })
+            if !(ie.Subs[i] is syntax.ENone) {
+                a = c.patValue(ie.Subs[i])
+            }
+            append(mut args, syntax.Arg{ X: a })
+        }
+        return syntax.ECall(syntax.CallExpr{ Id: ie.Id, Pos: ie.Pos, Fun: new(v), Args: args })
+    }
+    return clone(pat)
+}
+
+// wild is a place a pattern leaves open.
+func (c Checker) wild(pat syntax.Expr) bool {
+    return pat is syntax.ENone
+}
+
+// uncovered is a value of the types that no row of patterns fits, or not ok:
+// every value fits one. ENone in a row fits anything.
+func (c Checker) uncovered(rows [][]syntax.Expr, types []i64) ([]string, bool) {
+    let mut none []string
+    if len(types) == 0 {
+        return none, len(rows) == 0
+    }
+    let t = c.ts.derefAll(types[0])
+    let mut byVariant = false
+    for row in rows {
+        if row[0] is syntax.EIs(ie) {
+            byVariant = byVariant || c.info.IsVariants.has(ie.Id)
+        }
+    }
+    if !byVariant || !c.ts.isEnum(t) {
+        let mut rest [][]syntax.Expr
+        for row in rows {
+            if c.wild(row[0]) {
+                append(mut rest, clone(row[1:]))
+            }
+        }
+        let mut out, bad = c.uncovered(rest, types[1:])
+        if bad {
+            slices.Insert(mut out, 0, "_")
+        }
+        return out, bad
+    }
+    let n = c.ts.namedOf(t)
+    for v in 0..len(c.ts.named[n].VariantNames) {
+        let nf = len(c.ts.named[n].VFields[v])
+        let mut rest [][]syntax.Expr
+        for row in rows {
+            let mut r []syntax.Expr
+            if row[0] is syntax.EIs(ie) {
+                let vr, ok = c.info.IsVariants.get(ie.Id)
+                if !ok || vr.Index != v {
+                    continue
+                }
+                for i in 0..nf {
+                    if i < len(ie.Subs) {
+                        append(mut r, clone(ie.Subs[i]))
+                    } else {
+                        append(mut r, syntax.ENone)
+                    }
+                }
+            } else if c.wild(row[0]) {
+                for _ in 0..nf {
+                    append(mut r, syntax.ENone)
+                }
+            } else {
+                continue
+            }
+            for x in row[1:] {
+                append(mut r, clone(x))
+            }
+            append(mut rest, r)
+        }
+        let mut ts = clone(c.ts.named[n].VFields[v])
+        append(mut ts, types[1:]...)
+        let sub, bad = c.uncovered(rest, ts)
+        if bad {
+            let mut text = clone(c.ts.named[n].VariantNames[v])
+            let mut plain = true
+            for i in 0..nf {
+                plain = plain && sub[i] == "_"
+            }
+            if !plain {
+                text = text + "(" + strings.Join(sub[:nf], ", ") + ")"
+            }
+            let mut out = []string{text}
+            for x in sub[nf:] {
+                append(mut out, x)
+            }
+            return out, true
+        }
+    }
+    return none, false
 }
 
 // matchChecks reports repeated constant patterns, and the variants an
 // enum match without else misses.
-func (c mut Checker) matchChecks(m syntax.MatchStmt, t i64, isIds []i64, valIds []i64) {
+func (c mut Checker) matchChecks(m syntax.MatchStmt, t i64, valIds []i64) {
     let mut seen map[string]bool
     for id in valIds {
         if !c.info.ConstVals.has(id) {
@@ -133,19 +331,35 @@ func (c mut Checker) matchChecks(m syntax.MatchStmt, t i64, isIds []i64, valIds 
     if n < 0 {
         return
     }
-    let mut covered map[i64]bool
-    for id in isIds {
-        if c.info.IsVariants.has(id) {
-            let vr, _ = c.info.IsVariants.get(id)
-            if vr.Named == n {
-                covered.set(vr.Index, true)
+    // each variant by itself, so that every one missing is named
+    let mut missing []string
+    for v in 0..len(c.ts.named[n].VariantNames) {
+        let mut rows [][]syntax.Expr
+        for arm in m.Arms {
+            for pat in arm.Patterns {
+                if pat is syntax.EIs(ie) && isNone(arm.Cond) {
+                    let vr, ok = c.info.IsVariants.get(ie.Id)
+                    if ok && vr.Named == n && vr.Index == v {
+                        let mut row []syntax.Expr
+                        for i in 0..len(c.ts.named[n].VFields[v]) {
+                            if i < len(ie.Subs) {
+                                append(mut row, clone(ie.Subs[i]))
+                            } else {
+                                append(mut row, syntax.ENone)
+                            }
+                        }
+                        append(mut rows, row)
+                    }
+                }
             }
         }
-    }
-    let mut missing []string
-    for i in 0..len(c.ts.named[n].VariantNames) {
-        if !covered.has(i) {
-            append(mut missing, c.ts.named[n].VariantNames[i])
+        let sub, bad = c.uncovered(rows, c.ts.named[n].VFields[v])
+        if bad {
+            let mut text = clone(c.ts.named[n].VariantNames[v])
+            if len(rows) > 0 {
+                text = text + "(" + strings.Join(sub, ", ") + ")"
+            }
+            append(mut missing, text)
         }
     }
     if len(missing) > 0 {

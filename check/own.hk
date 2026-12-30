@@ -640,6 +640,11 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
         if c.tracked(sym) {
             st.st.set(sym, sOwned)
             let _, _ = st.at.del(sym)
+            if c.later.has(sym) {
+                // let x = match: nothing there until an arm gives it, as after a move
+                st.st.set(sym, sMoved)
+                st.at.set(sym, s.Pos)
+            }
         }
     }
     return st

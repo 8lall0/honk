@@ -437,6 +437,15 @@ def linkTo (fns : List Fn) (facts : Facts) (st : Site) (fid : String) : List Str
       | some site => if srcsLinked calleeSrcs site then [] else [s!"{st.pos}: a call of {f.header}: its result's sources are not among what the caller locks"]
     ws ++ ss
 
+/-- a list cut into 1024 by its elements' keys, each part in the list's
+order: every element of a key is in `part` of it, so a search by key finds
+there what it finds in the whole list -/
+def parts {α} (key : α → String) (xs : List α) : Array (List α) :=
+  xs.foldr (fun x a => a.modify ((key x).hash % 1024).toNat (x :: ·)) (Array.replicate 1024 [])
+
+def part {α} (a : Array (List α)) (key : String) : List α :=
+  a.getD (key.hash % 1024).toNat []
+
 /-- every call site linked to its callee: a function by id, an interface
 method `i<k>` through every implementation; a function value's `callsrc`
 must lock every argument it lends (`dyn_covered`'s shape). Errors by the
@@ -445,6 +454,12 @@ def checkLinks (ls : List (List String)) (fns : List Fn) (facts : Facts) : List 
   let stores := storesOf ls
   let clos := cloStoresOf ls
   let holders := holdersOf ls
+  let fnsOf := parts (·.id) fns
+  let srcsOf := parts (·.1) facts.srcs
+  let storesBy := parts (·.fid) stores
+  let implsOf := parts (·.1) facts.impls
+  let link := fun st fid =>
+    linkTo (part fnsOf fid) { facts with srcs := part srcsOf fid } st fid ++ storesMatch (part storesBy fid) st fid
   (sitesOf ls).flatMap fun st =>
     let errs :=
       if st.callee.startsWith "b:" then []
@@ -455,8 +470,8 @@ def checkLinks (ls : List (List String)) (fns : List Fn) (facts : Facts) : List 
             else some s!"{st.pos}: a call through a function value whose result does not borrow argument {i} it lends"
         | none => []
       else if st.callee.startsWith "i" then
-        (facts.impls.filter (·.1 == st.callee)).flatMap fun (_, fid) => linkTo fns facts st fid ++ storesMatch stores st fid
-      else linkTo fns facts st st.callee ++ storesMatch stores st st.callee
+        ((part implsOf st.callee).filter (·.1 == st.callee)).flatMap fun (_, fid) => link st fid
+      else link st st.callee
     let dyn := if st.callee == "v" && st.clos.isEmpty then dynStores holders st else []
     (errs ++ locksMatch st ++ cloStoresMatch clos st ++ dyn).map (st.caller, ·)
 

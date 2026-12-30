@@ -1684,13 +1684,23 @@ std every time"): builds keep compiled code in `~/.cache/honk/build`
   `unitHash`, `ccStamp`); a hit skips `clang -c`. Written to a temporary
   name and renamed; kept under 1 GB, entries over a week old dropped
   (`pruneUnits`; ages count from the write, not the last use: no
-  os.Chtimes). A hit is copied to the build's own object file before the
+  os.Chtimes; looked at every ten minutes, by the file `pruned`: reading
+  a full cache takes longer than a small build). A hit is copied to the build's own object file before the
   link (2026-12-23): linked in place, another build's prune could remove
   it first (parallel test runs failed with a missing .o); a failed copy
   is a miss.
 - `lto/`: lld's ThinLTO cache (`--thinlto-cache-dir`, pruned by lld: a
   week, 2 GB), which reuses a unit's optimized code when its bitcode and
   what it imports are unchanged. A cached link takes ~0.1 s.
+
+- `cc-<sha256>`: a clang's major version, by its path, size and time.
+
+The verifier judges a program while its units compile; its verdict is awaited
+right before the link (`waitVerify` in `clang`/`clangUnits`; at once for
+`-emit-llvm` and `-os none`), so what it refuses is never an executable
+(2026-12-30). honkverify runs its judgements as tasks, and links calls by
+searching a callee among the functions of its hash (`parts`), not all.
+`scripts/comptime.py` compares build times with Rust's.
 
 For hits, a unit's text must not depend on the rest of the program, so
 `SplitIR` renumbers each unit's private names in the order they appear
