@@ -18,27 +18,27 @@
 <nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
-<h1>fmt</h1><pre><code><span class="k">import</span> <span class="s">&quot;fmt&quot;</span></code></pre><p>Package fmt formats values, like Go&#x27;s fmt, with Go&#x27;s verbs:
-fmt.Printf(&quot;%s has %d items (%.1f%%)\n&quot;, name, n, pct). A literal
+<h1>fmt</h1><pre><code><span class="k">import</span> <span class="s">&#34;fmt&#34;</span></code></pre><p>Package fmt formats values, like Go&#39;s fmt, with Go&#39;s verbs:
+fmt.Printf(&#34;%s has %d items (%.1f%%)\n&#34;, name, n, pct). A literal
 template is checked when compiling: each verb must fit its argument
 (%d an integer, %s a string, an error or a Stringer, %f a float...), and
 the count must match. A value whose type has a String() string method (a
 Stringer) is printed with it by %v and %s. Deviations from Go: %v of a
 float prints as Println does (2.0, not 2); %T is the type as Honk writes it; no %p, %w or %[n]
 argument indexes; a wrong or extra argument shows its value without its</p><div class="decl" id="type (%!d(x), %!(EXTRA 1, 2)). Unlike Go, Print, Println and Printf return nothing: writing to"><pre><code>type (%!d(x), %!(EXTRA <span class="n">1</span>, <span class="n">2</span>)). Unlike Go, Print, Println and Printf <span class="k">return</span> nothing: writing to</code></pre></div><div class="decl" id="stdout cannot be handled meaningfully, and Honk does not let errors go"><pre><code>stdout cannot be handled meaningfully, and Honk does not <span class="k">let</span> errors go</code></pre></div><div class="decl" id="unused. Fprint* write to any io.Writer and do return (i64, error)."><pre><code>unused. Fprint* write to any io.Writer and do <span class="k">return</span> (i64, error).</code></pre></div><div class="decl" id="Sprint"><pre><code><span class="k">func</span> Sprint(args ...any) string</code></pre><p>Sprint formats its arguments, with a space between two that are not
-strings.</p></div><div class="decl" id="Sprintln"><pre><code><span class="k">func</span> Sprintln(args ...any) string</code></pre><p>Sprintln formats its arguments with spaces between them and a newline.</p></div><div class="decl" id="Sprintf"><pre><code><span class="k">func</span> Sprintf(tmpl string, args ...any) string</code></pre><p>Sprintf formats like Go&#x27;s fmt.Sprintf: each verb (%v, %d, %s, %q, %x,
+strings.</p></div><div class="decl" id="Sprintln"><pre><code><span class="k">func</span> Sprintln(args ...any) string</code></pre><p>Sprintln formats its arguments with spaces between them and a newline.</p></div><div class="decl" id="Sprintf"><pre><code><span class="k">func</span> Sprintf(tmpl string, args ...any) string</code></pre><p>Sprintf formats like Go&#39;s fmt.Sprintf: each verb (%v, %d, %s, %q, %x,
 %X, %o, %b, %c, %U, %e, %E, %f, %F, %g, %G, %t; %% is a percent sign)
-formats the next argument, with Go&#x27;s flags (+ - # 0 space), width and
+formats the next argument, with Go&#39;s flags (+ - # 0 space), width and
 precision (a number or *, taken from an i64 argument). %v prints a
 value as Println does (a Stringer by its String method). A wrong verb
 shows as %!z(value), a missing argument as %!d(MISSING), extra ones as
 %!(EXTRA value, ...). A literal template is checked when compiling:
-the verbs must fit the arguments&#x27; types.</p></div><div class="decl" id="Errorf"><pre><code><span class="k">func</span> Errorf(tmpl string, args ...any) error</code></pre><p>Errorf formats an error. It keeps the sentinels of the errors among its
-arguments: errors.Is(fmt.Errorf(&quot;load %s: %v&quot;, path, err), os.ErrNotExist).
+the verbs must fit the arguments&#39; types.</p></div><div class="decl" id="Errorf"><pre><code><span class="k">func</span> Errorf(tmpl string, args ...any) error</code></pre><p>Errorf formats an error. It keeps the sentinels of the errors among its
+arguments: errors.Is(fmt.Errorf(&#34;load %s: %v&#34;, path, err), os.ErrNotExist).
 The errors formatted by %w verbs are wrapped: errors.As looks into them,
 errors.Unwrap gives back the one of a single %w (error.No for several).</p></div><div class="decl" id="Print"><pre><code><span class="k">func</span> Print(args ...any)</code></pre><p>Print writes args to standard output, one after the other.</p></div><div class="decl" id="Println"><pre><code><span class="k">func</span> Println(args ...any)</code></pre><p>Println writes args to standard output, a space between them and a line
 end after.</p></div><div class="decl" id="Printf"><pre><code><span class="k">func</span> Printf(tmpl string, args ...any)</code></pre><p>Printf writes tmpl to standard output, each % verb replaced by an
-argument.</p></div><div class="decl" id="Fprint"><pre><code><span class="k">func</span> Fprint(w <span class="k">mut</span> io.Writer, args ...any) (i64, error)</code></pre><p>Fprint is Print to w: the bytes written, and w&#x27;s error.</p></div><div class="decl" id="Fprintln"><pre><code><span class="k">func</span> Fprintln(w <span class="k">mut</span> io.Writer, args ...any) (i64, error)</code></pre><p>Fprintln is Println to w.</p></div><div class="decl" id="Fprintf"><pre><code><span class="k">func</span> Fprintf(w <span class="k">mut</span> io.Writer, tmpl string, args ...any) (i64, error)</code></pre><p>Fprintf is Printf to w.</p></div><div class="decl" id="Sscan"><pre><code><span class="k">func</span> Sscan(str string, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Sscan scans space-separated values from str into the operands, by
+argument.</p></div><div class="decl" id="Fprint"><pre><code><span class="k">func</span> Fprint(w <span class="k">mut</span> io.Writer, args ...any) (i64, error)</code></pre><p>Fprint is Print to w: the bytes written, and w&#39;s error.</p></div><div class="decl" id="Fprintln"><pre><code><span class="k">func</span> Fprintln(w <span class="k">mut</span> io.Writer, args ...any) (i64, error)</code></pre><p>Fprintln is Println to w.</p></div><div class="decl" id="Fprintf"><pre><code><span class="k">func</span> Fprintf(w <span class="k">mut</span> io.Writer, tmpl string, args ...any) (i64, error)</code></pre><p>Fprintf is Printf to w.</p></div><div class="decl" id="Sscan"><pre><code><span class="k">func</span> Sscan(str string, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Sscan scans space-separated values from str into the operands, by
 their types (newlines count as space): the number scanned and the
 first error (io.EOF if the input ends first).</p></div><div class="decl" id="Sscanln"><pre><code><span class="k">func</span> Sscanln(str string, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Sscanln is Sscan that stops at a newline, which must follow the last
 operand.</p></div><div class="decl" id="Sscanf"><pre><code><span class="k">func</span> Sscanf(str string, format string, a <span class="k">mut</span> ...any) (i64, error)</code></pre><p>Sscanf scans with a format: its text must match the input, its verbs
@@ -47,7 +47,7 @@ scanned is consumed, but for one rune that ends a value).</p></div><div class="d
     String() string
 }</code></pre><p>Stringer is implemented by types that know how to print themselves.</p></div><div class="decl" id="Scanner"><pre><code><span class="k">interface</span> Scanner {
     <span class="k">mut</span> Scan(state <span class="k">mut</span> ScanState, verb rune) error
-}</code></pre><p>Scanner is a type that scans itself (as Go&#x27;s): Scan reads its text
+}</code></pre><p>Scanner is a type that scans itself (as Go&#39;s): Scan reads its text
 through the state, for the verb (v for Scan and Sscan).</p></div><div class="decl" id="ScanState"><pre><code><span class="k">interface</span> ScanState {
     <span class="k">mut</span> ReadRune() (rune, i64, error)
     <span class="k">mut</span> UnreadRune() error
@@ -57,7 +57,7 @@ through the state, for the verb (v for Scan and Sscan).</p></div><div class="dec
 }</code></pre><p>ScanState is what a Scanner reads from.</p></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.6, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>

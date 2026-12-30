@@ -18,27 +18,27 @@
 <nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
-<h1>errors</h1><pre><code><span class="k">import</span> <span class="s">&quot;errors&quot;</span></code></pre><p>Package errors creates and inspects errors, like Go&#x27;s errors. Honk errors
+<h1>errors</h1><pre><code><span class="k">import</span> <span class="s">&#34;errors&#34;</span></code></pre><p>Package errors creates and inspects errors, like Go&#39;s errors. Honk errors
 are values holding a message; see also the built-in error (and
-error.No, no error).</p><p>A sentinel error is a top-level constant made with error(&quot;...&quot;), like
+error.No, no error).</p><p>A sentinel error is a top-level constant made with error(&#34;...&#34;), like
 io.EOF or os.ErrNotExist. Is tells whether an error is one, even after
-wrap has added context to it.</p><div class="decl" id="ErrUnsupported"><pre><code><span class="k">let</span> ErrUnsupported = error(<span class="s">&quot;unsupported operation&quot;</span>)</code></pre><p>ErrUnsupported is the error of what a system, or a kind of value, cannot
-do.</p></div><div class="decl" id="Wrap"><pre><code><span class="k">func</span> Wrap(err <span class="k">own</span> error, ctx string) error</code></pre><p>Wrap is err with context in front of its message (&quot;ctx: message&quot;),
-keeping err&#x27;s identity for Is (error.No stays error.No).</p><pre><code><span class="k">let</span> f, ?err = os.Open(name) ?err { <span class="k">return</span> errors.Wrap(<span class="k">own</span> err, <span class="s">&quot;config&quot;</span>) }</code></pre></div><div class="decl" id="New"><pre><code><span class="k">func</span> New(text string) error</code></pre><p>New returns an error with the given message.</p></div><div class="decl" id="Is"><pre><code><span class="k">func</span> Is(err error, target error) bool</code></pre><p>Is reports whether err is the sentinel target, directly or wrapped
+wrap has added context to it.</p><div class="decl" id="ErrUnsupported"><pre><code><span class="k">let</span> ErrUnsupported = error(<span class="s">&#34;unsupported operation&#34;</span>)</code></pre><p>ErrUnsupported is the error of what a system, or a kind of value, cannot
+do.</p></div><div class="decl" id="Wrap"><pre><code><span class="k">func</span> Wrap(err <span class="k">own</span> error, ctx string) error</code></pre><p>Wrap is err with context in front of its message (&#34;ctx: message&#34;),
+keeping err&#39;s identity for Is (error.No stays error.No).</p><pre><code><span class="k">let</span> f, ?err = os.Open(name) ?err { <span class="k">return</span> errors.Wrap(<span class="k">own</span> err, <span class="s">&#34;config&#34;</span>) }</code></pre></div><div class="decl" id="New"><pre><code><span class="k">func</span> New(text string) error</code></pre><p>New returns an error with the given message.</p></div><div class="decl" id="Is"><pre><code><span class="k">func</span> Is(err error, target error) bool</code></pre><p>Is reports whether err is the sentinel target, directly or wrapped
 (Is(error.No, error.No) is true).</p><pre><code><span class="k">let</span> f, err = os.Open(name)
 <span class="k">if</span> errors.Is(err, os.ErrNotExist) { ... }</code></pre></div><div class="decl" id="From"><pre><code><span class="k">func</span> From[T errorValue](v <span class="k">own</span> T) error</code></pre><p>From makes an error holding v: its message is v.Error(), and errors.As
-finds v again, also through wrap and fmt.Errorf&#x27;s %w:</p><pre><code><span class="k">struct</span> PathError { Op string; Path string }
-<span class="k">func</span> (e PathError) Error() string { <span class="k">return</span> e.Op + <span class="s">&quot; &quot;</span> + e.Path + <span class="s">&quot;: not found&quot;</span> }
-<span class="k">return</span> errors.From(PathError{ Op: <span class="s">&quot;open&quot;</span>, Path: p })
+finds v again, also through wrap and fmt.Errorf&#39;s %w:</p><pre><code><span class="k">struct</span> PathError { Op string; Path string }
+<span class="k">func</span> (e PathError) Error() string { <span class="k">return</span> e.Op + <span class="s">&#34; &#34;</span> + e.Path + <span class="s">&#34;: not found&#34;</span> }
+<span class="k">return</span> errors.From(PathError{ Op: <span class="s">&#34;open&#34;</span>, Path: p })
 ...
-<span class="k">if</span> pe, ok := errors.As[PathError](err); ok { ... }</code></pre></div><div class="decl" id="As"><pre><code><span class="k">func</span> As[T clonable](err error) (T, bool)</code></pre><p>As finds the first value of type T held along err&#x27;s chain (From, then
-the errors wrap and %w wrapped, outermost first) and returns a copy.</p></div><div class="decl" id="Unwrap"><pre><code><span class="k">func</span> Unwrap(err error) error</code></pre><p>Unwrap returns the error err wraps (by wrap, errors.Wrap or fmt.Errorf&#x27;s
+<span class="k">if</span> pe, ok := errors.As[PathError](err); ok { ... }</code></pre></div><div class="decl" id="As"><pre><code><span class="k">func</span> As[T clonable](err error) (T, bool)</code></pre><p>As finds the first value of type T held along err&#39;s chain (From, then
+the errors wrap and %w wrapped, outermost first) and returns a copy.</p></div><div class="decl" id="Unwrap"><pre><code><span class="k">func</span> Unwrap(err error) error</code></pre><p>Unwrap returns the error err wraps (by wrap, errors.Wrap or fmt.Errorf&#39;s
 %w), or error.No (also for several: Join, more than one %w).</p></div><div class="decl" id="Join"><pre><code><span class="k">func</span> Join(errs ...error) error</code></pre><p>Join wraps the errors that are not error.No: its message is theirs, one
 per line; errors.Is and errors.As see each of them. Join of no error is
 error.No.</p></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.6, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>

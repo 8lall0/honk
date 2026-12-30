@@ -1585,6 +1585,15 @@ let serial = thread.NewPool(1)         // one thread: its goroutines take turns
 <li><strong>A panic</strong> in one of the calls stops that call. The others run to their end, then the caller panics with its message.</li>
 <li>Each argument of <code>p.All</code> is a call of a Honk function, a method or a function value: not a built-in, a conversion, an interface's method or a C function (call those from a function). A call's result cannot borrow: return a copy.</li>
 </ul>
+<h3 id="a-panic-as-an-error-p-try"><a href="#a-panic-as-an-error-p-try">A panic as an error: <code>p.Try</code></a></h3>
+<p><code>let n, err = p.Try(parse(text))</code> runs one call on pool <code>p</code>, waits for it, and gives a panic in it back as an error. There is no <code>recover</code>.</p>
+<ul>
+<li>Its results are the call's, then an <code>error</code>; if the call's last result is an error already, that one serves for both. <code>errors.Is(err, thread.Panicked)</code> tells a panic from an error the call returned. The error's text has the panic's message and its line; nothing is printed.</li>
+<li>After a panic the other results are zero values, and everything the call owned is dropped.</li>
+<li>The call may borrow the caller's variables <strong>to read them only</strong>: no <code>mut</code> argument, <code>mut</code> receiver, or closure that changes what it captures, as a panic could leave a value half changed. What it shares by a <code>sync.Mutex</code>, an <code>rc</code> or a channel is as the panic left it.</li>
+<li>The call always runs on the pool, also when <code>main</code> makes it. Apart from that, it takes what <code>p.All</code> takes.</li>
+<li>Not caught: a stack overflow, no memory left, and a second panic in a drop while the first unwinds. They end the program, as everywhere.</li>
+</ul>
 <h3 id="threads-thread-spawn"><a href="#threads-thread-spawn">Threads: <code>thread.Spawn</code></a></h3>
 <p><code>thread.Spawn(f(args))</code> runs <code>f</code> on a new <strong>OS thread</strong> of its own, with the same rules as <code>p.Go</code> (copy or <code>own</code> arguments; a <code>chan error</code> for an error-returning <code>f</code>). A thread is not a goroutine and needs no scheduler: a program that uses threads only starts none, and its code carries no preemption checks.</p>
 <ul>
@@ -2548,7 +2557,7 @@ func main() error {
 
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.6, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>

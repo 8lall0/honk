@@ -18,16 +18,16 @@
 <nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
-<h1>os/signal</h1><pre><code><span class="k">import</span> <span class="s">&quot;os/signal&quot;</span></code></pre><p>Package signal delivers signals to the program, like Go&#x27;s os/signal:
+<h1>os/signal</h1><pre><code><span class="k">import</span> <span class="s">&#34;os/signal&#34;</span></code></pre><p>Package signal delivers signals to the program, like Go&#39;s os/signal:
 Notify sends each arriving signal of a set on a channel (a full channel
-drops it), instead of the signal&#x27;s default action (ending the program).</p><pre><code><span class="k">let</span> c = make(chan os.Signal, <span class="n">1</span>)
+drops it), instead of the signal&#39;s default action (ending the program).</p><pre><code><span class="k">let</span> c = make(chan os.Signal, <span class="n">1</span>)
 <span class="k">let</span> relay = signal.Notify(c, os.Interrupt, signal.SIGTERM)
 <span class="k">let</span> s, _ = recv(c)           <span class="c">// wait for Ctrl+C or a kill</span>
 relay.Stop()</code></pre><p>or, for a graceful shutdown, a context canceled by the first signal:</p><pre><code><span class="k">let</span> ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, signal.SIGTERM)</code></pre><p>Deviation from Go: channels cannot be compared in Honk, so Notify
-returns a Relay whose Stop ends the delivery (Go&#x27;s signal.Stop(c)).
+returns a Relay whose Stop ends the delivery (Go&#39;s signal.Stop(c)).
 When no Relay wants a signal any more, its default action is back.
 Each Relay is a thread waiting for its signals. On Windows the
-console&#x27;s Ctrl+C and Ctrl+Break are os.Interrupt and closing the
+console&#39;s Ctrl+C and Ctrl+Break are os.Interrupt and closing the
 console, logoff and shutdown SIGTERM; nothing else arrives.</p><div class="decl" id="SIGHUP"><pre><code><span class="k">let</span> SIGHUP os.Signal = <span class="n">1</span></code></pre></div><div class="decl" id="SIGINT"><pre><code><span class="k">let</span> SIGINT os.Signal = <span class="n">2</span></code></pre></div><div class="decl" id="SIGQUIT"><pre><code><span class="k">let</span> SIGQUIT os.Signal = <span class="n">3</span></code></pre></div><div class="decl" id="SIGKILL"><pre><code><span class="k">let</span> SIGKILL os.Signal = <span class="n">9</span></code></pre></div><div class="decl" id="SIGPIPE"><pre><code><span class="k">let</span> SIGPIPE os.Signal = <span class="n">13</span></code></pre></div><div class="decl" id="SIGALRM"><pre><code><span class="k">let</span> SIGALRM os.Signal = <span class="n">14</span></code></pre></div><div class="decl" id="SIGTERM"><pre><code><span class="k">let</span> SIGTERM os.Signal = <span class="n">15</span></code></pre></div><div class="decl" id="Notify"><pre><code><span class="k">func</span> Notify(c chan os.Signal, sigs ...os.Signal) Relay</code></pre><p>Notify sends each arriving signal of sigs (all the catchable ones above
 if none) on c, never waiting: give c room (a buffer of 1 at least).</p></div><div class="decl" id="NotifyContext"><pre><code><span class="k">func</span> NotifyContext(parent context.Context, sigs ...os.Signal) (context.Context, <span class="k">func</span>())</code></pre><p>NotifyContext is a child of parent canceled by the first of sigs to
 arrive (or by stop, or by parent); stop also ends the delivery, giving
@@ -39,7 +39,7 @@ want them.</p></div><div class="decl" id="Relay"><pre><code><span class="k">stru
 action back once no Relay wants them). Stopping twice does nothing.</p></div></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.6, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../../search.js"></script>
 </body>

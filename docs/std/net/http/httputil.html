@@ -18,20 +18,20 @@
 <nav aria-label="Docs"><ul><li><a href="../../../">Getting started</a></li><li><a href="../../../card.html">Honk on one page</a></li><li><a href="../../../spec.html">The language</a></li><li><a href="../../../asm.html">Assembly and C</a></li><li><a href="../../../std/" aria-current=page>Standard library</a></li><li><a href="../../../commands.html">Commands</a></li><li><a href="../../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
-<h1>net/http/httputil</h1><pre><code><span class="k">import</span> <span class="s">&quot;net/http/httputil&quot;</span></code></pre><p>Package httputil has a reverse proxy: a server that passes what it is asked
-on to another one.</p><pre><code><span class="k">let</span> api, ?err = httputil.ReverseProxy(<span class="s">&quot;http://127.0.0.1:9000/base&quot;</span>)
-mux.HandleFunc(<span class="s">&quot;/api/&quot;</span>, http.StripPrefix(<span class="s">&quot;/api&quot;</span>, api))</code></pre><p>The other server is told of the client in X-Forwarded-For, -Host and
+<h1>net/http/httputil</h1><pre><code><span class="k">import</span> <span class="s">&#34;net/http/httputil&#34;</span></code></pre><p>Package httputil has a reverse proxy: a server that passes what it is asked
+on to another one.</p><pre><code><span class="k">let</span> api, ?err = httputil.ReverseProxy(<span class="s">&#34;http://127.0.0.1:9000/base&#34;</span>)
+mux.HandleFunc(<span class="s">&#34;/api/&#34;</span>, http.StripPrefix(<span class="s">&#34;/api&#34;</span>, api))</code></pre><p>The other server is told of the client in X-Forwarded-For, -Host and
 -Proto; what the client itself wrote in those is dropped, for anybody can
 write them. Bodies are passed on as they come, both ways.
 A WebSocket goes through too (HTTP/1.1), as does any protocol a request
 upgrades to but h2c, by which requests could pass unseen.</p><div class="decl" id="ReverseProxy"><pre><code><span class="k">func</span> ReverseProxy(target string) (<span class="k">func</span>(<span class="k">mut</span> http.ResponseWriter, <span class="k">mut</span> http.Request), error)</code></pre><p>ReverseProxy is a handler that passes requests on to the server at target,
-a request for /x to target&#x27;s path with /x after it. The answer when that
-server cannot be reached is 502.</p></div><div class="decl" id="ReverseProxyWith"><pre><code><span class="k">func</span> ReverseProxyWith(target string, client <span class="k">own</span> http.Client, change <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> http.Request, http.Request)) (<span class="k">func</span>(<span class="k">mut</span> http.ResponseWriter, <span class="k">mut</span> http.Request), error)</code></pre><p>ReverseProxyWith is ReverseProxy with a client of one&#x27;s own (its timeouts,
+a request for /x to target&#39;s path with /x after it. The answer when that
+server cannot be reached is 502.</p></div><div class="decl" id="ReverseProxyWith"><pre><code><span class="k">func</span> ReverseProxyWith(target string, client <span class="k">own</span> http.Client, change <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> http.Request, http.Request)) (<span class="k">func</span>(<span class="k">mut</span> http.ResponseWriter, <span class="k">mut</span> http.Request), error)</code></pre><p>ReverseProxyWith is ReverseProxy with a client of one&#39;s own (its timeouts,
 its TLS), and change called on each request before it goes out: with that
 request and the one that came in.</p></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.6, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../../../search.js"></script>
 </body>

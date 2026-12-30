@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32-S3 - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/">Library</a><a href="../../docs/boards/" aria-current=page>Boards</a><a href="../../benchmarks/">Benchmarks</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/">Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/" aria-current=page>Boards</a><ul><li><a href="#the-first-program">The first program</a></li><li><a href="#the-board-s-functions">The board&#39;s functions</a></li><li><a href="#voltages">Voltages</a></li><li><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></li><li><a href="#what-is-not-there">What is not there</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>Honk on an ESP32-S3</h1>
+<p>Honk programs run on boards with an ESP32-S3 with no operating system, over
+the chip's own USB port. Experimental: tried on one board, on Linux. No Wi-Fi
+and no Bluetooth.</p>
+<h2 id="the-first-program"><a href="#the-first-program">The first program</a></h2>
+<p>You need <code>honk</code>, <code>esptool</code> (version 5) and Espressif's clang: the usual one
+does not compile for this chip. Download <code>clang-esp</code> for your system from
+<a href="https://github.com/espressif/llvm-project/releases">Espressif's releases</a>,
+unpack it and name it in <code>HONK_CC</code>:</p>
+<pre><code>export HONK_CC=/path/to/esp-clang/bin/clang
+honk init -board esp32s3 blink
+honk run blink
+</code></pre>
+<p>Connect the port marked USB, not the one marked UART or COM. If no board is
+found, connect it with its BOOT button held; after that <code>honk run</code> needs no
+buttons. It replaces the program the board came with.</p>
+<p><code>honk run</code> shows what the program prints, and sends it what you type; Ctrl-C
+stops watching, not the program. <code>honk build -o app.bin blink</code> only makes the
+file, which goes at address 0 of the flash, and <code>-panic=short</code> a smaller one
+(see <a href="../boards/pico.html">Honk on a Raspberry Pi Pico</a>, which applies here too).</p>
+<h2 id="the-board-s-functions"><a href="#the-board-s-functions">The board's functions</a></h2>
+<p><code>import &quot;machine&quot;</code> (or <code>import &quot;board/esp32s3&quot;</code>, to use only this board).</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pin.Configure(machine.PinConfig{ Mode: mode })</code></td>
+<td>sets a pin up: <code>machine.PinOutput</code>, or <code>machine.PinInput</code>, <code>PinInputPullup</code>, <code>PinInputPulldown</code>: what it reads with nothing connected (either, high, low)</td>
+</tr>
+<tr>
+<td><code>pin.High()</code>, <code>pin.Low()</code>, <code>pin.Set(high)</code></td>
+<td>set an output</td>
+</tr>
+<tr>
+<td><code>pin.Get()</code></td>
+<td>reads a pin</td>
+</tr>
+<tr>
+<td><code>machine.Color(pin, color)</code></td>
+<td>sets a colour light (WS2812) on an output pin: <code>0xRRGGBB</code>, 0 for off. It is on pin 48 or 21 of most small boards</td>
+</tr>
+<tr>
+<td><code>machine.Speed()</code></td>
+<td>the processor's cycles in a second</td>
+</tr>
+</tbody>
+</table></div>
+<p>A pin is <code>machine.GPIO0</code> to <code>machine.GPIO48</code>. Pins 19 and 20 are the USB port,
+and 22 to 37 the flash and memory, or missing. The names are those of
+TinyGo's <code>machine</code> package, the same on every board.</p>
+<h2 id="voltages"><a href="#voltages">Voltages</a></h2>
+<p><code>machine.ADC{ Pin: machine.GPIO4 }.Get()</code> is the voltage on a pin, 0 to 65535
+for 0 to 3.3 V, on GPIO1 to GPIO10. It uses the chip's own factory
+measurements; above 3.1 V it is not exact. A reading takes 21 microseconds.</p>
+<h2 id="parts-on-a-bus-spi-and-i2c"><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></h2>
+<p>Sensors, displays and memory cards talk over one of two buses, <code>machine.SPI0</code>
+or <code>machine.I2C0</code> (<code>SPI1</code> and <code>I2C1</code> are more of the same).</p>
+<pre><code><span class="k">let</span> <span class="k">mut</span> bus = machine.I2C0
+bus.Configure(machine.I2CConfig{ Frequency: <span class="n">400000</span> }) <span class="c">// SCL GPIO9, SDA GPIO8</span>
+<span class="k">let</span> <span class="k">mut</span> data = make([]u8, <span class="n">2</span>)
+<span class="k">let</span> err = bus.ReadRegister(<span class="n">0x48</span>, <span class="n">0x00</span>, <span class="k">mut</span> data) <span class="c">// part 0x48, from its register 0 on</span>
+</code></pre>
+<pre><code><span class="k">let</span> screen = machine.SPI0
+<span class="k">let</span> err = screen.Configure(machine.SPIConfig{ Frequency: <span class="n">8000000</span> }) <span class="c">// SCK GPIO12, SDO GPIO11, SDI GPIO13</span>
+<span class="k">let</span> err2 = screen.Write([]u8{<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>})
+</code></pre>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bus.Tx(address, w, mut r)</code></td>
+<td>I2C: writes <code>w</code> to a part, then reads <code>r</code> from it; an error if the part does not answer</td>
+</tr>
+<tr>
+<td><code>bus.Write(address, w)</code></td>
+<td>I2C: only writes</td>
+</tr>
+<tr>
+<td><code>bus.ReadRegister(address, register, mut data)</code>, <code>bus.WriteRegister(address, register, data)</code></td>
+<td>I2C: reads or writes a part's registers</td>
+</tr>
+<tr>
+<td><code>screen.Tx(w, mut r)</code></td>
+<td>SPI: sends <code>w</code>, and puts what comes back in <code>r</code></td>
+</tr>
+<tr>
+<td><code>screen.Write(w)</code>, <code>screen.Transfer(b)</code></td>
+<td>SPI: only sends; one byte each way</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>SCL</code> and <code>SDA</code> in the <code>I2CConfig</code>, and <code>SCK</code>, <code>SDO</code> and <code>SDI</code> in the
+<code>SPIConfig</code>, choose any other pins.
+An SPI part has one more pin, which your program holds low while it talks to
+it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.</p>
+<h2 id="what-is-not-there"><a href="#what-is-not-there">What is not there</a></h2>
+<ul>
+<li>Wi-Fi and Bluetooth: Espressif gives the code for them only in compiled form.</li>
+<li>The program stays in the flash, up to 4 MB; what it works with (its
+variables, its stacks, what it allocates) must fit in 288 KB of memory.</li>
+<li>One of the two processors, at 160 of its 240 MHz, without its unit for
+decimals: they are worked out in software.</li>
+<li><code>main</code> has 13 KB of stack; a goroutine gets what the compiler finds it needs,
+or 8 KB when a function in it calls itself. Parts of the library
+(cryptography, compression) can need more than <code>main</code> has, and stop the
+program with &quot;stack overflow&quot;.</li>
+<li>No PWM, no extra memory
+(PSRAM).</li>
+<li>The older ESP32, and the S2, C3 and C6, are other chips.</li>
+</ul>
+<h2 id="all"><a href="#all">Every function</a></h2><p><a href="esp32s3_functions.html">What <code>honk doc board/esp32s3</code> shows</a>.</p>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

@@ -18,19 +18,19 @@
 <nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
-<h1>net/mail</h1><pre><code><span class="k">import</span> <span class="s">&quot;net/mail&quot;</span></code></pre><p>Package mail writes and reads mail messages (RFC 5322 and MIME): what
+<h1>net/mail</h1><pre><code><span class="k">import</span> <span class="s">&#34;net/mail&#34;</span></code></pre><p>Package mail writes and reads mail messages (RFC 5322 and MIME): what
 net/smtp sends.</p><pre><code><span class="k">let</span> m = mail.Message{
-    From: mail.Address{ Name: <span class="s">&quot;Zoë&quot;</span>, Address: <span class="s">&quot;zoe@example.com&quot;</span> },
-    To: []mail.Address{mail.Address{ Address: <span class="s">&quot;you@example.com&quot;</span> }},
-    Subject: <span class="s">&quot;Photos&quot;</span>,
-    Text: <span class="s">&quot;Here they are.&quot;</span>,
-    Files: []mail.File{mail.File{ Name: <span class="s">&quot;sea.jpg&quot;</span>, Data: photo }},
+    From: mail.Address{ Name: <span class="s">&#34;Zoë&#34;</span>, Address: <span class="s">&#34;zoe@example.com&#34;</span> },
+    To: []mail.Address{mail.Address{ Address: <span class="s">&#34;you@example.com&#34;</span> }},
+    Subject: <span class="s">&#34;Photos&#34;</span>,
+    Text: <span class="s">&#34;Here they are.&#34;</span>,
+    Files: []mail.File{mail.File{ Name: <span class="s">&#34;sea.jpg&#34;</span>, Data: photo }},
 }
-<span class="k">let</span> data, ?err = m.Bytes()</code></pre><pre><code><span class="k">let</span> got, ?err2 = mail.Parse(data)   <span class="c">// got.Subject, got.Text, got.Files</span></code></pre><p>Nothing in a field can add a header: a line end in one is an error.</p><div class="decl" id="ParseAddress"><pre><code><span class="k">func</span> ParseAddress(s string) (Address, error)</code></pre><p>ParseAddress reads one address: &quot;zoe@example.com&quot; or
-&quot;Zoë &lt;zoe@example.com&gt;&quot;.</p></div><div class="decl" id="ParseAddressList"><pre><code><span class="k">func</span> ParseAddressList(s string) ([]Address, error)</code></pre><p>ParseAddressList reads addresses with commas between them. Those of a
-group (&quot;Friends: a@b, c@d;&quot;) are listed as the others.</p></div><div class="decl" id="Parse"><pre><code><span class="k">func</span> Parse(data []u8) (Message, error)</code></pre><p>Parse reads a message. Text and HTML are the first of their kind, in
+<span class="k">let</span> data, ?err = m.Bytes()</code></pre><pre><code><span class="k">let</span> got, ?err2 = mail.Parse(data)   <span class="c">// got.Subject, got.Text, got.Files</span></code></pre><p>Nothing in a field can add a header: a line end in one is an error.</p><div class="decl" id="ParseAddress"><pre><code><span class="k">func</span> ParseAddress(s string) (Address, error)</code></pre><p>ParseAddress reads one address: &#34;zoe@example.com&#34; or
+&#34;Zoë &lt;zoe@example.com&gt;&#34;.</p></div><div class="decl" id="ParseAddressList"><pre><code><span class="k">func</span> ParseAddressList(s string) ([]Address, error)</code></pre><p>ParseAddressList reads addresses with commas between them. Those of a
+group (&#34;Friends: a@b, c@d;&#34;) are listed as the others.</p></div><div class="decl" id="Parse"><pre><code><span class="k">func</span> Parse(data []u8) (Message, error)</code></pre><p>Parse reads a message. Text and HTML are the first of their kind, in
 UTF-8 (ISO-8859-1 is converted; in another charset what is not ASCII is
-replaced), with &quot;\n&quot; for line ends; every other part is one of Files.</p></div><div class="decl" id="Address"><pre><code><span class="k">struct</span> Address {
+replaced), with &#34;\n&#34; for line ends; every other part is one of Files.</p></div><div class="decl" id="Address"><pre><code><span class="k">struct</span> Address {
     Name    string
     Address string
 }</code></pre><p>Address is who mail is from or to; Name may be empty.</p><div class="decl" id="Address.String"><pre><code><span class="k">func</span> (a Address) String() string</code></pre><p>String is the address as a header has it.</p></div><div class="decl" id="Address.Check"><pre><code><span class="k">func</span> (a Address) Check() error</code></pre><p>Check is an error if the address is not one mail can be sent to.</p></div></div><div class="decl" id="File"><pre><code><span class="k">struct</span> File {
@@ -52,7 +52,7 @@ replaced), with &quot;\n&quot; for line ends; every other part is one of Files.<
 }</code></pre><p>Message is a mail. Header has the other headers; Parse puts all there.</p><div class="decl" id="Message.Bytes"><pre><code><span class="k">func</span> (m Message) Bytes() ([]u8, error)</code></pre><p>Bytes is the message as it is sent. Bcc is not in it.</p></div></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.6, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../../search.js"></script>
 </body>

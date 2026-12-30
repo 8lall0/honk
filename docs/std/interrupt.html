@@ -18,27 +18,27 @@
 <nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
-<h1>interrupt</h1><pre><code><span class="k">import</span> <span class="s">&quot;interrupt&quot;</span></code></pre><p>EXPERIMENTAL: this module may change in incompatible ways before it is stable.</p><p>Package interrupt hands a freestanding program&#x27;s interrupts to its
+<h1>interrupt</h1><pre><code><span class="k">import</span> <span class="s">&#34;interrupt&#34;</span></code></pre><p>EXPERIMENTAL: this module may change in incompatible ways before it is stable.</p><p>Package interrupt hands a freestanding program&#39;s interrupts to its
 goroutines. A program listens on a line, a channel of events; the
-board&#x27;s interrupt handler (an export(vector: &quot;irq&quot;) func) raises the
-line&#x27;s events, each a u64 of the board&#x27;s choosing (a received byte, a
-count). A handler cannot wait: Raise sends only when there is room.</p><pre><code>the program
- rx = interrupt.Listen(<span class="n">33</span>, <span class="n">64</span>)
- b <span class="k">in</span> rx {
- handle(u8(b))
-</code></pre><pre><code>the board
-ort(vector: <span class="s">&quot;irq&quot;</span>) <span class="k">func</span> irq() {
- <span class="k">let</span> id = volatile.Load32(gicc + <span class="n">0xC</span>)
- <span class="k">let</span> _ = interrupt.Raise(u64(id), u64(volatile.Load32(uartDR)))
- volatile.Store32(gicc + <span class="n">0x10</span>, id)
-</code></pre><p>Hosted programs have no interrupts: nothing raises their lines.</p><p>Experimental: part of the bare-metal work.</p><div class="decl" id="Listen"><pre><code><span class="k">func</span> Listen(line u64, size i64) chan u64</code></pre><p>Listen is the channel of line&#x27;s events, buffered for size of them: the
-same channel for the same line (size is the first Listen&#x27;s). Up to 64
-lines.</p></div><div class="decl" id="Raise"><pre><code><span class="k">func</span> Raise(line u64, value u64) bool</code></pre><p>Raise sends value on line&#x27;s channel if there is room, at once: false
+board&#39;s interrupt handler (an export(vector: &#34;irq&#34;) func) raises the
+line&#39;s events, each a u64 of the board&#39;s choosing (a received byte, a
+count). A handler cannot wait: Raise sends only when there is room.</p><pre><code><span class="c">// the program</span>
+<span class="k">let</span> rx = interrupt.Listen(<span class="n">33</span>, <span class="n">64</span>)
+<span class="k">for</span> b <span class="k">in</span> rx {
+handle(u8(b))
+}</code></pre><pre><code><span class="c">// the board</span>
+export(vector: <span class="s">&#34;irq&#34;</span>) <span class="k">func</span> irq() {
+<span class="k">let</span> id = volatile.Load32(gicc + <span class="n">0xC</span>)
+<span class="k">let</span> _ = interrupt.Raise(u64(id), u64(volatile.Load32(uartDR)))
+volatile.Store32(gicc + <span class="n">0x10</span>, id)
+}</code></pre><p>Hosted programs have no interrupts: nothing raises their lines.</p><p>Experimental: part of the bare-metal work.</p><div class="decl" id="Listen"><pre><code><span class="k">func</span> Listen(line u64, size i64) chan u64</code></pre><p>Listen is the channel of line&#39;s events, buffered for size of them: the
+same channel for the same line (size is the first Listen&#39;s). Up to 64
+lines.</p></div><div class="decl" id="Raise"><pre><code><span class="k">func</span> Raise(line u64, value u64) bool</code></pre><p>Raise sends value on line&#39;s channel if there is room, at once: false
 when nobody listens on line or its buffer is full (the event is lost).
-An interrupt handler&#x27;s way to wake a goroutine.</p></div>
+An interrupt handler&#39;s way to wake a goroutine.</p></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.6, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>

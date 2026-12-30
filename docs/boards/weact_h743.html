@@ -15,7 +15,7 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/">Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/" aria-current=page>Boards</a><ul><li><a href="#the-first-program">The first program</a></li><li><a href="#the-board-s-functions">The board&#x27;s functions</a></li><li><a href="#what-is-not-there">What is not there</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/">Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/" aria-current=page>Boards</a><ul><li><a href="#the-first-program">The first program</a></li><li><a href="#the-board-s-functions">The board&#39;s functions</a></li><li><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></li><li><a href="#what-is-not-there">What is not there</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>Honk on a WeAct MiniSTM32H743</h1>
@@ -47,24 +47,20 @@ you type; Ctrl-C stops watching, not the program. <code>honk build -o app.bin bl
 </thead>
 <tbody>
 <tr>
-<td><code>machine.Output(pin)</code></td>
-<td>makes a pin an output, low</td>
+<td><code>pin.Configure(machine.PinConfig{ Mode: mode })</code></td>
+<td>sets a pin up: <code>machine.PinOutput</code>, or <code>machine.PinInput</code>, <code>PinInputPullup</code>, <code>PinInputPulldown</code>: what it reads with nothing connected (either, high, low)</td>
 </tr>
 <tr>
-<td><code>machine.Set(pin, high)</code></td>
-<td>sets an output</td>
+<td><code>pin.High()</code>, <code>pin.Low()</code>, <code>pin.Set(high)</code></td>
+<td>set an output</td>
 </tr>
 <tr>
-<td><code>machine.Input(pin, pull)</code></td>
-<td>makes a pin an input; <code>machine.PullUp</code>, <code>PullDown</code> or <code>PullNone</code>: what it reads with nothing connected</td>
-</tr>
-<tr>
-<td><code>machine.Get(pin)</code></td>
+<td><code>pin.Get()</code></td>
 <td>reads a pin</td>
 </tr>
 <tr>
 <td><code>machine.LED</code>, <code>machine.Key</code></td>
-<td>the light, and the key K1 (high while pressed, with <code>PullDown</code>)</td>
+<td>the pins of the light and of the key K1 (high while pressed, with <code>PinInputPulldown</code>)</td>
 </tr>
 <tr>
 <td><code>machine.Print(text, color)</code></td>
@@ -80,15 +76,62 @@ you type; Ctrl-C stops watching, not the program. <code>honk build -o app.bin bl
 </tr>
 </tbody>
 </table></div>
-<p>A pin is its port plus its number: <code>machine.PE + 3</code> is PE3. Colors have 5 bits
+<p>A pin is its port and number, <code>machine.PE3</code>; its names are those of TinyGo's
+<code>machine</code> package. Colors have 5 bits
 of red, 6 of green and 5 of blue: <code>machine.White</code>, <code>Black</code>, <code>Red</code>, <code>Green</code>,
 <code>Blue</code>, <code>Yellow</code>, or your own number.</p>
 <p>Let one goroutine at a time use the display: two would mix their dots.</p>
+<h2 id="parts-on-a-bus-spi-and-i2c"><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></h2>
+<p>Sensors, displays and memory cards talk over one of two buses, <code>machine.SPI1</code>
+or <code>machine.I2C1</code> (<code>SPI2</code> and <code>I2C2</code> are more of the same).</p>
+<pre><code><span class="k">let</span> <span class="k">mut</span> bus = machine.I2C1
+bus.Configure(machine.I2CConfig{ Frequency: <span class="n">400000</span> }) <span class="c">// SCL PB8, SDA PB9</span>
+<span class="k">let</span> <span class="k">mut</span> data = make([]u8, <span class="n">2</span>)
+<span class="k">let</span> err = bus.ReadRegister(<span class="n">0x48</span>, <span class="n">0x00</span>, <span class="k">mut</span> data) <span class="c">// part 0x48, from its register 0 on</span>
+</code></pre>
+<pre><code><span class="k">let</span> screen = machine.SPI1
+<span class="k">let</span> err = screen.Configure(machine.SPIConfig{ Frequency: <span class="n">8000000</span> }) <span class="c">// SCK PA5, SDO PA7, SDI PA6</span>
+<span class="k">let</span> err2 = screen.Write([]u8{<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>})
+</code></pre>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bus.Tx(address, w, mut r)</code></td>
+<td>I2C: writes <code>w</code> to a part, then reads <code>r</code> from it; an error if the part does not answer</td>
+</tr>
+<tr>
+<td><code>bus.Write(address, w)</code></td>
+<td>I2C: only writes</td>
+</tr>
+<tr>
+<td><code>bus.ReadRegister(address, register, mut data)</code>, <code>bus.WriteRegister(address, register, data)</code></td>
+<td>I2C: reads or writes a part's registers</td>
+</tr>
+<tr>
+<td><code>screen.Tx(w, mut r)</code></td>
+<td>SPI: sends <code>w</code>, and puts what comes back in <code>r</code></td>
+</tr>
+<tr>
+<td><code>screen.Write(w)</code>, <code>screen.Transfer(b)</code></td>
+<td>SPI: only sends; one byte each way</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>SCL</code> and <code>SDA</code> in the <code>I2CConfig</code> choose any other two pins; <code>SPI1</code> and <code>SPI2</code>
+(PB13, PB15, PB14) have only theirs.
+An SPI part has one more pin, which your program holds low while it talks to
+it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.</p>
 <h2 id="what-is-not-there"><a href="#what-is-not-there">What is not there</a></h2>
 <ul>
 <li>The chip runs at 64 of its 480 MHz, without its unit for decimals: they are
 worked out in software.</li>
-<li>No I2C or SPI for your own parts, no voltages, no PWM, no SD card, no second
+<li>No voltages, no PWM, no SD card, no second
 flash chip, no camera.</li>
 <li>The STM32H750 version of the board has only 128 KB of flash: smaller programs
 should work there, but nobody has tried.</li>
@@ -96,7 +139,7 @@ should work there, but nobody has tried.</li>
 <h2 id="all"><a href="#all">Every function</a></h2><p><a href="weact_h743_functions.html">What <code>honk doc board/weact_h743</code> shows</a>.</p>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.6, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>
