@@ -25,7 +25,7 @@ stopped=
 low_battery() { # not charging, under SWEEP_BAT_MIN percent
     local b
     for b in "${SWEEP_POWER:-/sys/class/power_supply}"/BAT*; do
-        [ "$(cat "$b/status" 2> /dev/null)" = Discharging ] && [ "$(cat "$b/capacity")" -lt "${SWEEP_BAT_MIN:-20}" ] && return 0
+        [ "$(cat "$b/status" 2> /dev/null)" = Discharging ] && [ "$(cat "$b/capacity" 2> /dev/null || echo 0)" -lt "${SWEEP_BAT_MIN:-20}" ] && return 0 # (a gauge that cannot be read: low)
     done
     return 1
 }
