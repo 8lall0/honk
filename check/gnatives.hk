@@ -408,6 +408,9 @@ func (g mut Gen) runtime() string {
         decl = "declare i32 @_write(i32, ptr, i32)\ndeclare i32 @_setmode(i32, i32)\n"
     }
     let mut rt = strings.Replace(runtimeIR(), "{{FOLD}}", foldIR(g.arch), 1)
+    if g.small() {
+        rt = smallMaps(rt)
+    }
     if g.goos == "none" {
         // freestanding: the board's write, alloc, realloc, free and exit
         let bw, _ = g.platformFns.getClone("write")
@@ -566,10 +569,13 @@ entry:
 ` + open + `  %none = icmp eq ptr %f, null
   br i1 %none, label %empty, label %loop
 loop:
-  %buf = phi ptr [ null, %entry ], [ %nb, %loop ]
-  %len = phi i64 [ 0, %entry ], [ %len2, %loop ]
+  %buf = phi ptr [ null, %entry ], [ %nb, %more ]
+  %len = phi i64 [ 0, %entry ], [ %len2, %more ]
   %cap = add i64 %len, 1048576
   %nb = call ptr @honk_sys_realloc(ptr %buf, i64 %cap)
+  %null = icmp eq ptr %nb, null
+  br i1 %null, label %lost, label %more
+more:
   %at = getelementptr i8, ptr %nb, i64 %len
   %got = call i64 @fread(ptr %at, i64 1, i64 1048576, ptr %f)
   %len2 = add i64 %len, %got
@@ -582,6 +588,9 @@ done:
   %s2 = insertvalue %slice %s1, i64 %cap, 2
   store %slice %s2, ptr %out
   ret void
+lost: ; no memory for it
+  %lc = call i32 @fclose(ptr %f)
+  br label %empty
 empty:
   store %slice zeroinitializer, ptr %out
   ret void
@@ -682,7 +691,7 @@ chk:
   br i1 %empty, label %done, label %go
 go:
   store ptr %p, ptr @honk_prof_path
-  %buf = call ptr @honk_sys_calloc(i64 4194304, i64 8)
+  %buf = call ptr @honk_alloc(i64 33554432)
   store ptr %buf, ptr @honk_prof_buf
   %pn = call i32 @backtrace(ptr %pr, i32 4)
   %a = call i32 @atexit(ptr @honk_prof_end)
@@ -760,7 +769,7 @@ define private void @honk_prof_end() {
   call void @honk_prof_write(ptr %path, ptr %rep)
   %pl = call i64 @strlen(ptr %path)
   %sz = add i64 %pl, 8
-  %fp = call ptr @honk_sys_calloc(i64 %sz, i64 1)
+  %fp = call ptr @honk_alloc(i64 %sz)
   call void @llvm.memcpy.p0.p0.i64(ptr %fp, ptr %path, i64 %pl, i1 false)
   %e = getelementptr i8, ptr %fp, i64 %pl
   call void @llvm.memcpy.p0.p0.i64(ptr %e, ptr @.pf.ext, i64 8, i1 false)
@@ -1919,6 +1928,9 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
   ret ptr %sp
 }
 `
+    } else if g.arch == "avr" {
+        // (no goroutines)
+        init = "\ndefine private ptr @honk_ctx_init(ptr %top, ptr %g) {\n  ret ptr %top\n}\n"
     } else if g.arch == "armv6m" {
         lines = []string{
             ".text", ".syntax unified", ".p2align 2", ".globl honk_ctx_switch", ".thumb_func", "honk_ctx_switch:",
@@ -2411,7 +2423,7 @@ func (g mut Gen) hashSeed(funcs string) string {
     if !strings.Contains(funcs, "@honk_map_insert(") && !strings.Contains(g.helperDefs, "@honk_map_insert(") {
         return ""
     }
-    if g.goos == "none" && !g.platformFns.has("random") {
+    if g.small() || g.goos == "none" && !g.platformFns.has("random") {
         return ""
     }
     g.sysRandom()
@@ -2545,13 +2557,18 @@ func chipIR(text string, arch string) string {
         unmask = `call void asm sideeffect "wsr.ps $0\0Arsync", "r,~{memory}"(i32 %f4)`
         idle = `waiti 0\0Arsil a8, 3`
     }
+    if arch == "avr" {
+        mask = `%f4 = call i8 asm sideeffect "in $0, 63\0Acli", "=r,~{memory}"()`
+        unmask = `call void asm sideeffect "out 63, $0", "r,~{memory}"(i8 %f4)`
+        idle = `sei\0Anop\0Acli`
+    }
     let mut s = strings.Replace(text, `%f = call i64 asm sideeffect "mrs $0, daif\0Amsr daifset, #3", "=r,~{memory}"()`,
         mask + "\n  %f = zext i32 %f4 to i64", 1)
     s = strings.Replace(s, `call void asm sideeffect "msr daif, $0", "r,~{memory}"(i64 %f)`, "%f4 = trunc i64 %f to i32\n  " + unmask, 1)
     // stacks: 8 KB (RISC-V, Xtensa: the board's __goroutine_stack), 3 of them
     // left for what does not check (the runtime, interrupts); main's
     // (__stack_top) must stay above the heap
-    if arch != "armv6m" {
+    if arch != "armv6m" && arch != "avr" {
         s = strings.Replace(s, "@honk_stack_size = internal global i64 262144", "@__goroutine_stack = external global i8", 1)
         s = strings.Replace(s, "%ss = load i64, ptr @honk_stack_size", "%ss = ptrtoint ptr @__goroutine_stack to i64", 1)
     }
@@ -2560,6 +2577,11 @@ func chipIR(text string, arch string) string {
     s = strings.Replace(s, "@honk_stack_lo = internal global ptr null", "@honk_stack_lo = internal global " + main, 1)
     s = strings.Replace(s, "ptr %sk, i64 16384", "ptr %sk, i64 3072", 1)
     s = strings.Replace(s, "select i1 %isk, ptr null, ptr %lo", "select i1 %isk, " + main + ", ptr %lo", 1)
+    if arch == "avr" { // (its interrupt bit is in a byte, and 256 bytes are left)
+        s = strings.Replace(s, "%f = zext i32 %f4 to i64", "%f = zext i8 %f4 to i64", 1)
+        s = strings.Replace(s, "%f4 = trunc i64 %f to i32", "%f4 = trunc i64 %f to i8", 1)
+        s = strings.ReplaceAll(s, "i64 3072", "i64 256")
+    }
     if arch == "xtensa" {
         s = strings.Replace(s, `daifset, #3", "~{memory}"`, `daifset, #3", "~{a8},~{memory}"`, 1)
     }

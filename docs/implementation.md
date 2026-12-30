@@ -2154,3 +2154,57 @@ lower: the line of FILE.panics), honk_panic_at/index and the vector panics get
 bodies that print the code and two values in hexadecimal. honk_panic,
 goroutine panics and unwinding are unchanged. The suite compares the explained
 output with the full one (checkPanics in tests/main.hk).
+
+## Arduinos (avr)
+
+The build of an AVR chip's program is the bare-metal one with four steps more
+(check/avr.hk; main.hk, clangFreestanding and avrAssembly): panics become
+codes always (shortpanic.hk; a code that went through a 16-bit pointer gets
+the build's half back in honk_panic_at); CodeSpace rewrites the IR (functions
+in address space 1, lengths in 16 bits, slotsFirst); clang writes assembly;
+FixAssembly corrects it before it is linked with soft.c and rt.c.
+
+The last two exist because LLVM 23's AVR backend writes wrong code, found by
+scripts/avrfuzz.py, the sweep of the examples and a real Nano:
+
+- An added constant is a subtraction of its opposite, which leaves the carry
+  upside down for the `adc` after it: FixAssembly turns it over.
+- The flags are kept in r0 around a far stack slot, over a product there, or
+  over r0 itself when it is what is stored: kept elsewhere.
+- `cpi r1, 0`, which the chip does not have: `cp r1, r1`.
+- An `alloca` outside a function's first block is one byte too low:
+  slotsFirst moves them there.
+- A call with more than 18 bytes of arguments makes room for the rest through
+  r30 and r31, which may hold another argument: slotsFirst gives such a
+  function a stack slot, and LLVM then makes the room at its start.
+- With more than 128 KB of flash (ATmega2560) a call stores 3 bytes to return
+  to, where LLVM counts 2: arguments on the stack are read one byte off.
+  WideReturns (check/avrwide.hk) moves those reads.
+- A jump of more than 4 KB (`rjmp`) lands 8 KB away, and lld does not say so:
+  FixAssembly writes `jmp` where the label may be that far.
+
+Such chips get smaller versions of three things, with the same results:
+std/internal/small's Chip chooses them in the library, Gen.small in the
+compiler; another chip of that size needs a line in each. slices.Sort and
+SortFunc are a shell sort (1.7 KB for 18 to 26); an f64's text is fp.SmallValue
+(15 KB for 27, examples/small_floats compares it with Value); a map has no
+index, a lookup goes through the entries (check/gsmall.hk; 3 KB for 8 to 10,
+examples/map_model compares maps with lists on every target). The heap
+(std/chip/avr) is a list of free blocks by address, the smallest that fits is
+taken, neighbours are joined: 450 bytes more than lists by size, which kept
+34 bytes for a short text (20 now) and could not use one size's for another.
+
+Blocks' ends are not joined (-enable-tail-merge=false, 2% of code): that would
+part the saving of the flags from their restoring, and what is put right at one
+end only would be wrong.
+
+What FixAssembly cannot put right it refuses: the build fails, rather than
+the program. There may be more such mistakes: avrfuzz compares random
+programs with the PC's results, other ones at every full check. The key of the
+image cache holds honk itself for these chips, as honk writes part of their
+assembly.
+
+Memory that runs out must panic at once here: address 0 is not a fault but
+the registers. `honk_alloc` checks; what `honk_sys_calloc` and
+`honk_sys_realloc` give must be compared with null in the next line of IR,
+which `.claude/tools/irconst.py` (part of lint) asks for.

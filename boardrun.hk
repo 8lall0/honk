@@ -26,23 +26,27 @@ func runBoard(board string, flags []string, dir string) i64 {
         return code
     }
     let short, serr = os.ReadFile(file + ".panics")
-    let script = file + ".sh"
-    let _ = os.WriteFile(script, []u8(load.BoardFile(board, "flash.sh")))
-    let mut flash = exec.Command("sh", script, file)
-    flash.Stdout = os.Stderr()
-    flash.Stderr = os.Stderr()
-    let ferr = flash.Run()
-    for end in []string{"", ".panics", ".sh"} {
-        let _ = os.Remove(file + end)
-    }
-    if ferr != error.No {
+    let mut port = ""
+    if b.Arch == "avr" {
+        let at, err = flashArduino(b, file)
+        for end in []string{"", ".panics"} {
+            let _ = os.Remove(file + end)
+        }
+        if err != error.No {
+            eprintln(fmt.Sprintf("honk run: %v", err))
+            return 1
+        }
+        port = at
+    } else if !flashScript(board, file) {
         return 1
     }
     if load.NoSerial(dir) {
         fmt.Println("the program is on the board; it has no serial port, so nothing it prints is shown")
         return 0
     }
-    let port = boardPort(b.Port)
+    if port == "" {
+        port = boardPort(b.Port)
+    }
     if port == "" {
         eprintln("honk run: the program is on the board, but its serial port did not appear")
         return 1
@@ -50,7 +54,7 @@ func runBoard(board string, flags []string, dir string) i64 {
     // (opened before stty, whose closing it would lose what was printed; -drain:
     // not after a program that reads nothing has taken all)
     let from, rerr = os.Open(port)
-    let _ = exec.Command("stty", "-F", port, "-drain", "raw", "-echo").Run()
+    let _ = exec.Command("stty", "-F", port, "-drain", "115200", "raw", "-echo", "min", "1").Run()
     let to, werr = os.OpenAppend(port)
     if rerr != error.No || werr != error.No {
         eprintln(fmt.Sprintf("honk run: cannot open %v (in the group of serial ports? uucp or dialout)", port))
@@ -74,6 +78,20 @@ func runBoard(board string, flags []string, dir string) i64 {
         let _, _ = os.Stdout().Write(buf[:n])
     }
     return 0
+}
+
+// flashScript puts file on the board with its flash.sh, and removes it.
+func flashScript(board string, file string) bool {
+    let script = file + ".sh"
+    let _ = os.WriteFile(script, []u8(load.BoardFile(board, "flash.sh")))
+    let mut flash = exec.Command("sh", script, file)
+    flash.Stdout = os.Stderr()
+    flash.Stderr = os.Stderr()
+    let ferr = flash.Run()
+    for end in []string{"", ".panics", ".sh"} {
+        let _ = os.Remove(file + end)
+    }
+    return ferr == error.No
 }
 
 // boardPort is the serial port of the program just started ("" if none
@@ -112,6 +130,10 @@ func boardStart(board string) string {
     }
     if board == "esp32s3" {
         return embed.File("examples/esp32s3/main.hk")
+    }
+    let b, _ = load.BoardNamed(board)
+    if b.Arch == "avr" {
+        return embed.File("examples/uno/main.hk")
     }
     return embed.File("examples/weact_h743/main.hk")
 }

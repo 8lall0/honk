@@ -1,0 +1,342 @@
+module machine
+
+import "volatile"
+
+// The chip's USB controller, as a serial port (CDC ACM). Endpoint 0 takes
+// the computer's requests, 1 is there because the standard wants it, 2
+// brings what is typed, 3 takes what is printed.
+
+// The controller's registers
+let ueint u64 = 0xE8  // UEINTX: the chosen endpoint's flags (writing 0 clears one)
+let uenum u64 = 0xE9  // which endpoint the others are about
+let ueconx u64 = 0xEB // 1 on, 0x20 refuse
+let ueien u64 = 0xF0  // UEIENX: its interrupts
+let uedat u64 = 0xF1  // UEDATX: its bytes
+let uebcl u64 = 0xF2  // UEBCLX: how many
+let udien u64 = 0xE2  // the device's interrupts: 4 every millisecond, 8 reset
+
+let txReady u8 = 1   // TXINI: room to send
+let received u8 = 4  // RXOUTI: something came
+let request u8 = 8   // RXSTPI: a request came
+let writable u8 = 32 // RWAL: the bank has room, or bytes left
+
+// leonardo_state's bytes
+let sOpen u64 = 0   // a terminal has the port open
+let sReady u64 = 1  // the computer has set the device up
+let sReads u64 = 2  // the program reads what is typed
+let sWait u64 = 3   // milliseconds until printed bytes may go
+let sHead u64 = 4   // the ring's next free byte
+let sTail u64 = 5   // the ring's oldest byte
+let sNone u64 = 6   // two zeros
+let sCoding u64 = 8 // the serial settings (7 bytes), the speed first
+let ring u64 = 32
+let ringSize u8 = 128
+
+func state(field u64) u64 {
+    return wrapAdd(symbolAddr("leonardo_state") & 0xFFFF, field)
+}
+
+func get(field u64) u8 {
+    return volatile.Load8(state(field))
+}
+
+func set(field u64, v u8) {
+    volatile.Store8(state(field), v)
+}
+
+func serialStart() {
+    volatile.Store8(0xE0, 1)    // UDCON: away from the bus (the bootloader was on it)
+    volatile.Store8(0xD7, 1)    // UHWCON: the pads' power
+    volatile.Store8(0xD8, 0x20) // USBCON: off, its clock stopped
+    volatile.Store8(0xD8, 0xA0) // on
+    volatile.Store8(0x49, 0x12) // PLLCSR: 48 MHz out of 16
+    for volatile.Load8(0x49) & 1 == 0 {
+    }
+    volatile.Store8(0xD8, 0x90) // the clock on, and the cable's power looked at
+    let end = now() + 20000000  // (long enough for the computer to see it went)
+    for now() < end {
+    }
+    volatile.Store8(udien, 8)
+    volatile.Store8(0xE0, 0) // on the bus
+}
+
+// leonardo_usb is USB's interrupt (boot.S).
+export func leonardo_usb() {
+    let now = volatile.Load8(0xE1) // UDINT
+    volatile.Store8(0xE1, 0)
+    if now & 8 != 0 { // the bus was reset: endpoint 0 alone
+        set(sReady, 0)
+        set(sOpen, 0)
+        endpoint(0, 0, 0x32)
+        volatile.Store8(ueien, request)
+    }
+    if now & 4 != 0 {
+        if get(sWait) != 0 {
+            set(sWait, get(sWait) - 1)
+        }
+        send()
+    }
+    volatile.Store8(uenum, 0)
+    if volatile.Load8(ueint) & request != 0 {
+        answer()
+    }
+    if get(sReady) != 0 && get(sReads) == 0 {
+        // nobody reads what is typed: dropped, or the computer would wait
+        volatile.Store8(uenum, 2)
+        if volatile.Load8(ueint) & received != 0 {
+            volatile.Store8(ueint, 0x6B)
+        }
+    }
+}
+
+// endpoint sets up endpoint n: its kind and its memory.
+func endpoint(n u8, kind u8, size u8) {
+    volatile.Store8(uenum, n)
+    volatile.Store8(ueconx, 1)
+    volatile.Store8(0xEC, kind)
+    volatile.Store8(0xED, size)
+}
+
+func waitFor(flags u8) {
+    for volatile.Load8(ueint) & flags == 0 {
+        if volatile.Load8(0xE1) & 8 != 0 {
+            return // reset meanwhile
+        }
+    }
+}
+
+// reply answers the request in hand: the n bytes at from, most at most.
+func reply(from u64, n u8, most u8) {
+    let mut left = n
+    if most < n {
+        left = most
+    }
+    let mut at = from
+    for {
+        waitFor(txReady | received)
+        if volatile.Load8(ueint) & received != 0 {
+            return // it has enough
+        }
+        let mut room u8 = 64
+        for left > 0 && room > 0 {
+            volatile.Store8(uedat, volatile.Load8(at))
+            at = wrapAdd(at, 1)
+            left--
+            room--
+        }
+        volatile.Store8(ueint, ^txReady)
+        if room > 0 {
+            return // a packet not full is the last
+        }
+    }
+}
+
+// accept tells the computer its request is done.
+func accept() {
+    waitFor(txReady)
+    volatile.Store8(ueint, ^txReady)
+}
+
+// answer takes a request of the computer.
+func answer() {
+    let mut r [8]u8
+    for i in 0..8 {
+        r[i] = volatile.Load8(uedat)
+    }
+    volatile.Store8(ueint, ^(request | received))
+    let mut most = r[6]
+    if r[7] != 0 {
+        most = 255 // (no answer is longer)
+    }
+    let what = u16(r[0] & 0x60) << 8 | u16(r[1])
+    match what {
+        6 {
+            describe(r[3], r[2], most)
+        }
+        5 { // its address, once this answer went
+            volatile.Store8(0xE3, r[2])
+            accept()
+            waitFor(txReady)
+            volatile.Store8(0xE3, r[2] | 0x80)
+        }
+        9 {
+            endpoint(1, 0xC1, 0x12)
+            endpoint(2, 0x80, 0x36)
+            if get(sReads) == 0 {
+                volatile.Store8(ueien, received)
+            }
+            endpoint(3, 0x81, 0x36)
+            volatile.Store8(0xEA, 0x0E) // UERST
+            volatile.Store8(0xEA, 0)
+            set(sReady, 1)
+            volatile.Store8(uenum, 0)
+            accept()
+        }
+        8 {
+            reply(state(sReady), 1, most)
+        }
+        0 {
+            reply(state(sNone), 2, most)
+        }
+        0x2020 { // the serial settings
+            waitFor(received)
+            for i in 0..7 {
+                set(sCoding + u64(i), volatile.Load8(uedat))
+            }
+            volatile.Store8(ueint, ^received)
+            accept()
+        }
+        0x2021 {
+            reply(state(sCoding), 7, most)
+        }
+        0x2022 { // the port opened or closed
+            accept()
+            set(sOpen, r[2] & 1)
+            // Not in its first 100 ms: until the computer has set its side
+            // up, it sends back what comes, as if it were typed.
+            set(sWait, 100)
+            volatile.Store8(udien, 12)
+            if r[2] & 1 == 0 && volatile.Load32(state(sCoding)) == 1200 {
+                waitFor(txReady)
+                bootloader()
+            }
+        }
+        else {
+            if r[0] & 0x80 != 0 || r[1] == 6 {
+                volatile.Store8(ueconx, 0x21) // refuse
+            } else {
+                accept()
+            }
+        }
+    }
+}
+
+// describe sends what the device is (boot.S has the texts).
+func describe(kind u8, index u8, most u8) {
+    let mut at = table(0)
+    let mut n u8 = 18
+    if kind == 2 {
+        at += 18
+        n = 67
+    } else if kind == 3 {
+        at += 85
+        for _ in 0..index { // each says its own length
+            at += u64(volatile.Load8(at))
+        }
+        n = volatile.Load8(at)
+    } else if kind != 1 {
+        volatile.Store8(ueconx, 0x21)
+        return
+    }
+    reply(at, n, most)
+}
+
+func table(i u64) u64 {
+    return wrapAdd(symbolAddr("leonardo_usb_texts") & 0xFFFF, i)
+}
+
+// bootloader restarts the chip to take a new program: its bootloader looks
+// for this mark when the watchdog has restarted it.
+func bootloader() {
+    volatile.Store8(0xE0, 1) // off the bus
+    volatile.Store16(0x800, 0x7777)
+    volatile.Store16(0xAFE, 0x7777)
+    volatile.Store8(0x60, 0x18) // WDTCSR: may be changed now
+    volatile.Store8(0x60, 0x0B) // a restart in 120 ms
+    for {
+    }
+}
+
+// send moves printed bytes to the controller, as many as it has room for.
+// Interrupts are masked.
+func send() {
+    if get(sReady) == 0 || get(sOpen) == 0 || get(sWait) != 0 {
+        return
+    }
+    volatile.Store8(uenum, 3)
+    let mut tail = get(sTail)
+    let head = get(sHead)
+    let mut any = false
+    for tail != head && volatile.Load8(ueint) & writable != 0 {
+        volatile.Store8(uedat, get(wrapAdd(ring, u64(tail))))
+        tail = (tail + 1) & (ringSize - 1)
+        any = true
+    }
+    set(sTail, tail)
+    if any {
+        volatile.Store8(ueint, 0x3A) // off it goes
+    }
+    if tail == head {
+        volatile.Store8(udien, 8) // nothing waits: no interrupt every millisecond
+    }
+}
+
+// write sends data to the terminal (stdout and stderr alike), lines ended
+// as terminals want. Without one the last 127 bytes are kept, for when it opens.
+func write(fd i64, data []u8) i64 {
+    for b in data {
+        if b == '\n' {
+            put('\r')
+        }
+        put(b)
+    }
+    let s = mask()
+    volatile.Store8(udien, 12)
+    send()
+    unmask(s)
+    return len(data)
+}
+
+// put adds b to the ring.
+func put(b u8) {
+    let next = (get(sHead) + 1) & (ringSize - 1)
+    if next == get(sTail) {
+        // full: wait for the computer, at most 300 ms (it may be gone)
+        let end = now() + 300000000
+        for get(sOpen) != 0 && next == get(sTail) {
+            let s = mask()
+            send()
+            unmask(s)
+            if now() > end {
+                set(sOpen, 0)
+            }
+        }
+    }
+    let s = mask()
+    if next == get(sTail) {
+        set(sTail, (next + 1) & (ringSize - 1))
+    }
+    set(wrapAdd(ring, u64(get(sHead))), b)
+    set(sHead, next)
+    unmask(s)
+}
+
+// read gives the bytes typed in the terminal, waiting for some.
+func read(fd i64, buf mut []u8) i64 {
+    if len(buf) == 0 {
+        return 0
+    }
+    for {
+        let s = mask()
+        set(sReads, 1)
+        let mut n = 0
+        if get(sReady) != 0 {
+            volatile.Store8(uenum, 2)
+            volatile.Store8(ueien, 0)
+            if volatile.Load8(ueint) & received != 0 {
+                for n < len(buf) && volatile.Load8(ueint) & writable != 0 {
+                    buf[n] = volatile.Load8(uedat)
+                    n++
+                }
+                if volatile.Load8(ueint) & writable == 0 {
+                    volatile.Store8(ueint, 0x6B)
+                }
+            }
+        }
+        unmask(s)
+        if n > 0 {
+            return n
+        }
+    }
+    return 0
+}

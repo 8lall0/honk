@@ -1,0 +1,560 @@
+module check
+
+import "errors"
+import "strconv"
+import "strings"
+
+// CodeSpace gives an AVR chip's functions their own address space in ir: a
+// function's address in data is a plain 16-bit number, made an address in
+// flash when called.
+func CodeSpace(ir string) string {
+    // honk's sizes have 64 bits where the C library's, which clang calls by
+    // itself, have 16: rt.c has both
+    let mut text = slotsFirst(shortLengths(plainNames(ir)))
+    for name in []string{"memcmp", "memchr", "strlen"} {
+        text = strings.ReplaceAll(text, "@" + name + "(", "@honk_c_" + name + "(")
+    }
+    let lines = strings.Split(text, "\n")
+    let mut defined map[string]bool
+    for line in lines {
+        if strings.HasPrefix(line, "define ") || strings.HasPrefix(line, "declare ") {
+            let at = strings.Index(line, "@")
+            let open = strings.Index(line[at:], "(")
+            defined.set(clone(line[at:at + open]), true)
+        }
+    }
+    let mut out = "target datalayout = \"e-P1-p:16:8-i8:8-i16:8-i32:8-i64:8-f32:8-f64:8-n8:16-a:8\"\ntarget triple = \"avr\"\n"
+    let mut n = 0
+    for line in lines {
+        let mut text = clone(line)
+        // a call through a value: call T %f(...)
+        let call = strings.Index(text, "call ")
+        if call >= 0 && !strings.Contains(text, " asm ") {
+            let open = strings.Index(text[call:], "(")
+            if open > 0 {
+                let head = clone(text[call:call + open])
+                let name = strings.LastIndex(head, " ") + 1
+                if name < len(head) && head[name] == '%' {
+                    n++
+                    append(mut out, sp("  %%code.n%s = ptrtoint ptr %s to i16\n  %%code.f%s = inttoptr i16 %%code.n%s to ptr addrspace(1)\n", str(n), head[name:], str(n), str(n)))
+                    text = text[:call] + head[:name] + sp("%%code.f%s", str(n)) + text[call + open:]
+                }
+            }
+        }
+        // a function's address: ptr @f, not called there
+        let parts = strings.Split(text, "ptr @")
+        append(mut out, parts[0])
+        for k in 1..len(parts) {
+            let part = parts[k]
+            let mut end = 0
+            if strings.HasPrefix(part, "\"") {
+                end = strings.Index(part[1:], "\"") + 2
+            } else {
+                for end < len(part) && (part[end] == '_' || part[end] == '.' || part[end] == '$' || part[end] >= '0' && part[end] <= '9' || part[end] >= 'a' && part[end] <= 'z' || part[end] >= 'A' && part[end] <= 'Z') {
+                    end++
+                }
+            }
+            let name = "@" + part[:end]
+            if defined.has(name) && !(end < len(part) && part[end] == '(') {
+                if strings.HasPrefix(line, "@llvm.") { // llvm.used wants it so
+                    append(mut out, "ptr addrspacecast (ptr addrspace(1) " + name + " to ptr)" + part[end:])
+                } else {
+                    append(mut out, "ptr inttoptr (i16 ptrtoint (ptr addrspace(1) " + name + " to i16) to ptr)" + part[end:])
+                }
+            } else {
+                append(mut out, "ptr @" + part)
+            }
+        }
+        append(mut out, "\n")
+    }
+    return out
+}
+
+// manyArgs reports whether a call in line may pass more than the 18 bytes that
+// fit an AVR chip's registers.
+func manyArgs(line string) bool {
+    let call = strings.Index(line, "call ")
+    if call < 0 || strings.Contains(line, " asm ") {
+        return false
+    }
+    let open = strings.Index(line[call:], "(")
+    let end = strings.LastIndex(line, ")")
+    if open < 0 || end < call + open {
+        return false
+    }
+    let mut size = 0
+    for arg in irArgs(line[call + open + 1:end]) {
+        let t, _, _ = strings.Cut(arg, " ")
+        if t == "i64" || t == "double" {
+            size += 8
+        } else if t == "i32" || t == "float" {
+            size += 4
+        } else if t == "i1" || t == "i8" || t == "i16" || t == "ptr" {
+            size += 2
+        } else if t == "%str" || t == "%slice" {
+            size += 6
+        } else if t != "" {
+            size += 19
+        }
+    }
+    return size > 18
+}
+
+// slotsFirst moves the stack slots that a function of ir reserves after its
+// first block to its start: LLVM 23 places those one byte too low on an AVR
+// chip, where the next call writes over their first byte. And it gives a
+// function that passes arguments on the stack a slot, so that LLVM reserves
+// the room for them at its start: it makes room before the call otherwise,
+// with registers (r30, r31) that may hold another argument.
+func slotsFirst(ir string) string {
+    let mut out = ""
+    let mut body = ""  // the open function's text after its first line (and label)
+    let mut slots = "" // what goes before it
+    let mut blocks = 0 // begun after the first
+    let mut many = false
+    let mut open = false
+    for line in strings.Split(ir, "\n") {
+        if !open {
+            append(mut out, line + "\n")
+            open = strings.HasPrefix(line, "define ") && strings.HasSuffix(line, "{")
+            blocks = 0
+            continue
+        }
+        if line == "}" {
+            if many {
+                append(mut slots, "  %avr.frame = alloca i8\n  call void asm sideeffect \"\", \"r\"(ptr %avr.frame)\n")
+                many = false
+            }
+            append(mut out, slots + body + "}\n")
+            slots = ""
+            body = ""
+            open = false
+            continue
+        }
+        let label = !strings.HasPrefix(line, " ") && strings.Contains(line, ":") && !strings.HasPrefix(line, ";")
+        if label && blocks == 0 && body == "" { // the first block's
+            append(mut out, line + "\n")
+            continue
+        }
+        if label {
+            blocks++
+        }
+        many = many || manyArgs(line)
+        if blocks > 0 && strings.Contains(line, " = alloca ") {
+            append(mut slots, line + "\n")
+        } else {
+            append(mut body, line + "\n")
+        }
+    }
+    return out
+}
+
+// shortLengths keeps the lengths and capacities in strings and lists (%str,
+// %slice) in 16 bits in ir, an AVR chip's program: nothing there is longer,
+// and 64 cost half a program's code. A length read is widened to the i64 the
+// rest of ir works with, one written is cut.
+func shortLengths(ir string) string {
+    let lines = strings.Split(ir, "\n")
+    let mut types map[string]string
+    for line in lines {
+        if strings.HasPrefix(line, "%") {
+            let name, body, ok = strings.Cut(line, " = type ")
+            if ok {
+                types.set(clone(name), clone(body))
+            }
+        }
+    }
+    let mut out = ""
+    let mut n = 0
+    let mut lens map[string]bool // values that are the address of a length, in this function
+    for line in lines {
+        if strings.HasPrefix(line, "define") {
+            lens = map[string]bool{}
+        }
+        if strings.HasPrefix(line, "%str = type ") || strings.HasPrefix(line, "%slice = type ") {
+            append(mut out, strings.ReplaceAll(line, "i64", "i16") + "\n")
+            continue
+        }
+        let text = shortConsts(line)
+        let left, right, _ok = strings.Cut(text, " = ")
+        let name = strings.TrimSpace(left)
+        if strings.HasPrefix(right, "extractvalue ") {
+            let args = irArgs(right[len("extractvalue "):])
+            if atLength(types, irType(args[0]), args[1:]) {
+                n++
+                append(mut out, sp("  %s = %s\n  %s = sext i16 %s to i64\n", "%w." + str(n), right, name, "%w." + str(n)))
+                continue
+            }
+        } else if strings.HasPrefix(right, "insertvalue ") {
+            let args = irArgs(right[len("insertvalue "):])
+            if strings.HasPrefix(args[1], "i64 ") && atLength(types, irType(args[0]), args[2:]) {
+                let mut v = clone(args[1][4:])
+                if v[0] == '%' {
+                    n++
+                    append(mut out, sp("  %s = trunc i64 %s to i16\n", "%w." + str(n), v))
+                    v = "%w." + str(n)
+                }
+                append(mut out, sp("  %s = insertvalue %s, i16 %s, %s\n", name, args[0], v, strings.Join(args[2:], ", ")))
+                continue
+            }
+        } else if strings.HasPrefix(right, "getelementptr ") {
+            let args = irArgs(strings.TrimPrefix(right[len("getelementptr "):], "inbounds "))
+            let mut path []string
+            for k in 3..len(args) {
+                append(mut path, clone(args[k][strings.LastIndex(args[k], " ") + 1:]))
+            }
+            if atLength(types, args[0], path) {
+                lens.set(clone(name), true)
+            }
+        } else if strings.HasPrefix(right, "load i64, ptr ") {
+            let args = irArgs(right[len("load i64, ptr "):])
+            if lens.has(args[0]) {
+                n++
+                append(mut out, sp("  %s = load i16, ptr %s\n  %s = sext i16 %s to i64\n", "%w." + str(n), args[0], name, "%w." + str(n)))
+                continue
+            }
+        } else if strings.HasPrefix(strings.TrimSpace(text), "store i64 ") {
+            let args = irArgs(strings.TrimSpace(text)[len("store i64 "):])
+            if lens.has(strings.TrimPrefix(args[1], "ptr ")) {
+                let mut v = clone(args[0])
+                if v[0] == '%' {
+                    n++
+                    append(mut out, sp("  %s = trunc i64 %s to i16\n", "%w." + str(n), v))
+                    v = "%w." + str(n)
+                }
+                append(mut out, sp("  store i16 %s, %s\n", v, args[1]))
+                continue
+            }
+        }
+        append(mut out, text + "\n")
+    }
+    return out
+}
+
+// shortConsts is line with its constant strings and lists' lengths in 16 bits:
+// %str { ptr X, i64 3, i64 0 }.
+func shortConsts(line string) string {
+    let mut out = ""
+    let mut rest = clone(line)
+    for {
+        let mut at = strings.Index(rest, "%str { ptr ")
+        let other = strings.Index(rest, "%slice { ptr ")
+        if at < 0 || other >= 0 && other < at {
+            at = other
+        }
+        if at < 0 {
+            return out + rest
+        }
+        let end = at + strings.Index(rest[at:], " }")
+        append(mut out, rest[:at])
+        append(mut out, strings.ReplaceAll(rest[at:end], ", i64 ", ", i16 "))
+        rest = clone(rest[end:])
+    }
+    return out
+}
+
+// irArgs splits an instruction's operands at the commas outside brackets
+// and quotes.
+func irArgs(text string) []string {
+    let mut out []string
+    let mut depth = 0
+    let mut quoted = false
+    let mut from = 0
+    for i in 0..len(text) {
+        let b = text[i]
+        if b == '"' {
+            quoted = !quoted
+        }
+        if quoted {
+            continue
+        }
+        if b == '{' || b == '[' || b == '(' || b == '<' {
+            depth++
+        } else if b == '}' || b == ']' || b == ')' || b == '>' {
+            depth--
+        } else if b == ',' && depth == 0 {
+            append(mut out, clone(strings.TrimSpace(text[from:i])))
+            from = i + 1
+        }
+    }
+    append(mut out, clone(strings.TrimSpace(text[from:])))
+    return out
+}
+
+// irType is the type an operand starts with.
+func irType(arg string) string {
+    let mut depth = 0
+    for i in 0..len(arg) {
+        let b = arg[i]
+        if b == '{' || b == '[' {
+            depth++
+        } else if b == '}' || b == ']' {
+            depth--
+        }
+        if depth == 0 && i + 1 < len(arg) && arg[i + 1] == ' ' {
+            return clone(arg[:i + 1])
+        }
+    }
+    return clone(arg)
+}
+
+// atLength reports whether the path of field numbers from type t ends at a
+// string's or list's length or capacity.
+func atLength(types map[string]string, t string, path []string) bool {
+    let mut at = clone(t)
+    for p in path {
+        if at == "%str" || at == "%slice" {
+            return p == "1" || p == "2"
+        }
+        if types.has(at) {
+            let body, _ = types.getClone(at)
+            at = body
+        }
+        if strings.HasPrefix(at, "{ ") {
+            let fields = irArgs(at[2:len(at) - 2])
+            let k, err = strconv.Atoi(p)
+            if err != error.No || k >= len(fields) {
+                return false
+            }
+            at = clone(fields[k])
+        } else if strings.HasPrefix(at, "[") {
+            let _n, elem, _ok = strings.Cut(at[1:len(at) - 1], " x ")
+            at = clone(elem)
+        } else {
+            return false
+        }
+    }
+    return false
+}
+
+// FixAssembly puts right mistakes of LLVM 23 in code, what clang -S wrote
+// for an AVR chip (scripts/avrfuzz.py found them):
+//   - it adds a constant by subtracting its opposite (subi, sbci), which
+//     leaves the carry upside down, and may go on with an addition (adc, rol)
+//     that takes it. The carry is turned over between the two.
+//   - it puts the flags aside in r0 (in r0, 63) around the use of a far
+//     place of the stack, though r0 may hold a product (mul) still to be
+//     read. r0 is kept on the stack meanwhile.
+//   - the same when r0 itself is what goes to that place or comes from it:
+//     the flags would. They are kept in another register then.
+//   - it compares r1, the 0 it always has, with 0 by an instruction (cpi)
+//     that does not take that register.
+// An argument lost in r30 (slotsFirst) is an error, and so is an addition's
+// carry in a subtraction: it was not seen, and what it needs is not known.
+func FixAssembly(code string) (string, error) {
+    let mut out = ""
+    let mut last = ""       // what set the carry: add, sub, or "" (anything else)
+    let mut kept = ""       // last, when the flags were put aside
+    let mut product = false // r0 holds a product
+    let mut pushed = false
+    let mut flags = ""    // the register with the flags in r0's stead
+    let mut room = false  // r30 is the stack pointer, moved for a call's arguments
+    let mut aside = false // the flags are in r0
+    let mut lost = false  // a product may have been overwritten
+    let mut n = 0
+    let lines = strings.Split(code, "\n")
+    for i, line in lines {
+        let text, _, _ = strings.Cut(line, ";")
+        let fields = strings.Fields(strings.ReplaceAll(text, ",", " "))
+        if len(fields) == 0 || line[0] == '.' || strings.HasSuffix(fields[0], ":") {
+            if len(fields) > 0 && strings.HasSuffix(fields[0], ":") {
+                if aside {
+                    return "", errors.New("LLVM parted the flags' saving from their restoring: " + fields[0])
+                }
+                last = "label"
+                if line[0] != '.' { // another function
+                    product = false
+                    lost = false
+                }
+            }
+            append(mut out, line + "\n")
+            continue
+        }
+        let op = clone(fields[0])
+        if room && takesR30(fields) {
+            return "", errors.New("LLVM lost an argument of a call (a bug of its AVR backend): " + strings.TrimSpace(text))
+        }
+        if op == "out" && fields[1] == "61" && fields[2] == "r30" {
+            room = true
+        } else if strings.HasSuffix(op, "call") || len(fields) > 1 && fields[1] == "r30" && op != "out" && op != "push" {
+            room = false
+        }
+        if op == "rol" && i + 1 < len(lines) && strings.HasPrefix(lines[i + 1], "\tclr\t" + fields[1]) {
+            append(mut out, line + "\n") // (only its highest bit counts, the rest is cleared)
+            last = "add"
+            continue
+        }
+        if last == "label" && (op == "adc" || op == "rol" || op == "sbc" || op == "sbci" || op == "cpc") {
+            return "", errors.New("LLVM took the carry of another block: " + strings.TrimSpace(text))
+        }
+        if aside && (op == "jmp" || op == "rjmp" || op == "ret" || strings.HasPrefix(op, "br")) || op == "out" && fields[1] == "63" && fields[2] == "r0" && !aside {
+            return "", errors.New("LLVM parted the flags' saving from their restoring: " + strings.TrimSpace(text))
+        }
+        if fields[len(fields) - 1] == "63" && op == "in" && fields[1] == "r0" {
+            aside = true
+        } else if op == "out" && fields[1] == "63" {
+            aside = false
+        }
+        let same = len(fields) == 3 && fields[1] == fields[2]
+        if op == "cpi" && fields[1] == "r1" && fields[2] == "0" { // (r1 is always 0, and cpi takes only r16 and up)
+            append(mut out, "\tcp\tr1, r1\n")
+            last = "sub"
+            continue
+        }
+        if (op == "adc" || op == "rol") && last == "sub" {
+            n++
+            append(mut out, sp("\tbrcs\t.Lcarry%s\n\tsec\n\trjmp\t.Lcarried%s\n.Lcarry%s:\n\tclc\n.Lcarried%s:\n", str(n), str(n), str(n), str(n)))
+        }
+        if (op == "sbci" || op == "sbc" && !same) && last == "add" {
+            return "", errors.New("LLVM took the carry of an addition in a subtraction (a bug of its AVR backend): " + strings.TrimSpace(text))
+        }
+        if op == "in" && fields[2] == "63" {
+            kept = clone(last)
+            if fields[1] == "r0" && usesR0(lines, i) {
+                flags = "r24" // (not in between: that is one byte's way there or back)
+                append(mut out, "\tpush\tr24\n\tin\tr24, 63\n")
+                continue
+            }
+            if product && fields[1] == "r0" {
+                if movesStack(lines, i) {
+                    lost = true
+                    product = false
+                } else {
+                    append(mut out, "\tpush\tr0\n")
+                    pushed = true
+                }
+            }
+        } else if op == "out" && fields[1] == "63" {
+            last = clone(kept)
+            if flags != "" {
+                append(mut out, "\tout\t63, r24\n\tpop\tr24\n")
+                flags = ""
+                continue
+            }
+            if pushed {
+                append(mut out, line + "\n\tpop\tr0\n")
+                pushed = false
+                continue
+            }
+        } else if op == "add" || op == "adc" || op == "adiw" || op == "lsl" || op == "rol" {
+            last = "add"
+        } else if op == "sub" || op == "subi" || op == "sbc" || op == "sbci" || op == "sbiw" || op == "cp" || op == "cpc" || op == "cpi" {
+            last = "sub"
+            if same && op == "sbc" { // (spreads the carry over a byte)
+                last = ""
+            }
+        } else if op == "lsr" || op == "ror" || op == "asr" || op == "com" || op == "neg" || op == "sec" || op == "clc" || strings.HasPrefix(op, "mul") || strings.HasSuffix(op, "call") {
+            last = ""
+        }
+        if lost && len(fields) == 3 && fields[2] == "r0" && fields[1] != "63" {
+            return "", errors.New("LLVM lost a product (a bug of its AVR backend): " + strings.TrimSpace(text))
+        }
+        if strings.HasPrefix(op, "mul") {
+            product = true
+            lost = false
+        } else if strings.HasSuffix(op, "call") {
+            product = false
+            lost = false
+        }
+        if op == "rjmp" && !nearby(lines, i, fields[1]) {
+            append(mut out, "\tjmp\t" + fields[1] + "\n")
+            continue
+        }
+        append(mut out, line + "\n")
+    }
+    return out, error.No
+}
+
+// movesStack reports whether the stack pointer (61, 62) is set before the
+// flags put aside at line i are put back.
+func movesStack(lines []string, i i64) bool {
+    for k in i + 1..len(lines) {
+        let fields = strings.Fields(strings.ReplaceAll(lines[k], ",", " "))
+        if len(fields) >= 2 && fields[0] == "out" {
+            if fields[1] == "61" || fields[1] == "62" {
+                return true
+            }
+            if fields[1] == "63" {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// usesR0 reports whether r0 is stored or loaded between line i, which puts
+// the flags in it, and where they are put back.
+func usesR0(lines []string, i i64) bool {
+    for k in i + 1..len(lines) {
+        let text, _, _ = strings.Cut(lines[k], ";")
+        let fields = strings.Fields(strings.ReplaceAll(text, ",", " "))
+        if len(fields) >= 2 && fields[0] == "out" {
+            return false
+        }
+        if len(fields) == 3 && (fields[0] == "std" && fields[2] == "r0" || fields[0] == "ldd" && fields[1] == "r0") {
+            return true
+        }
+    }
+    return false
+}
+
+// takesR30 reports whether an instruction takes what r30 or r31 holds, other
+// than to put an argument in its place on the stack.
+func takesR30(fields []string) bool {
+    if len(fields) < 2 || fields[0] == "out" {
+        return false
+    }
+    if fields[0] == "push" {
+        return fields[1] == "r30" || fields[1] == "r31"
+    }
+    if fields[0] == "ld" || fields[0] == "ldd" || fields[0] == "lpm" {
+        return len(fields) == 3 && strings.HasPrefix(fields[2], "Z")
+    }
+    return len(fields) == 3 && (fields[2] == "r30" || fields[2] == "r31")
+}
+
+// plainNames writes the functions' names in quotes (a generic function's
+// instance: @"m.f[T]") without them, any other byte as .0 and its two hexadecimal
+// digits: the assembler's AVR calls take no quoted name.
+func plainNames(ir string) string {
+    let mut out = ""
+    let mut from = 0
+    let mut i = 0
+    for i < len(ir) {
+        if ir[i] != '"' {
+            i++
+            continue
+        }
+        let end = i + 1 + strings.Index(ir[i + 1:], "\"")
+        if end <= i { // (no closing quote)
+            break
+        }
+        if i > 0 && ir[i - 1] == '@' {
+            append(mut out, ir[from:i])
+            for k in i + 1..end {
+                let c = ir[k]
+                if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' {
+                    append(mut out, ir[k:k + 1])
+                } else {
+                    append(mut out, ".0" + hex2(i64(c)))
+                }
+            }
+            from = end + 1
+        }
+        i = end + 1
+    }
+    append(mut out, ir[from:])
+    return out
+}
+
+// nearby reports whether the jump on line i surely reaches label: 4 KB away
+// at most (the linker does not check, the jump would land elsewhere).
+func nearby(lines []string, i i64, label string) bool {
+    // up to 4 bytes a line, and as much again for what FixAssembly adds
+    for k in max(i - 500, 0)..min(i + 500, len(lines)) {
+        if strings.HasPrefix(lines[k], label) && strings.HasPrefix(lines[k][len(label):], ":") {
+            return true
+        }
+    }
+    return false
+}

@@ -7,11 +7,16 @@ byte length of the c"..." text, and for every  @honk_static(ptr @.name, i64 M)
 that M is that constant's length (or N minus its trailing \\00s). Templates are
 Honk strings, so the text may be escaped once more (\\\\00 in a "..." string,
 %% in an sp() format); both spellings are understood.
+It also checks that what honk_sys_calloc and honk_sys_realloc give is compared
+with null at once (they give null when memory runs out, and on a chip without
+memory protection address 0 can be written; honk_alloc checks by itself).
 Exit 1 and one line per mismatch, file:line, when any is wrong."""
 import re, sys, glob
 
 CONST = re.compile(r'(@\.[\w.]+) = [^\n]*?constant \[(\d+) x i8\] c"((?:[^"\\]|\\.)*?)"')
 USE = re.compile(r'@honk_static\(ptr (@\.[\w.]+), i64 (\d+)\)')
+
+ALLOC = re.compile(r'(%[\w.]+) = call ptr @honk_sys_(?:c|re)alloc\([^\n]*\n([^\n]*)')
 
 def length(text):
     # one more level of Honk escaping: \\XX for \XX, %% for % in formats
@@ -51,6 +56,11 @@ def main(files):
                 bad += 1
                 line = src.count('\n', 0, m.start()) + 1
                 print(f'{f}:{line}: honk_static({name}, {k}) but {name} has {n} bytes')
+        for m in ALLOC.finditer(src):
+            if f'icmp eq ptr {m.group(1)}, null' not in m.group(2):
+                bad += 1
+                line = src.count('\n', 0, m.start()) + 1
+                print(f'{f}:{line}: {m.group(1)} is not compared with null in the next line')
     if not bad:
         print(f"{len(files)} files, string constants consistent")
     return 1 if bad else 0

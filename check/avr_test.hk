@@ -1,0 +1,85 @@
+module check
+
+import "strings"
+import "testing"
+
+// The flags kept in r0 while r0 itself is stored: they need another register.
+func TestAvrFlagsInR0(t mut testing.T) {
+    let out, err = FixAssembly("f:\n\tmul\tr22, r24\n\tin\tr0, 63\n\tsubi\tr28, 187\n\tsbci\tr29, 255\n\tstd\tY+62, r0\n\tsubi\tr28, 69\n\tsbci\tr29, 0\n\tout\t63, r0\n\tret\n")
+    if err != error.No || !strings.Contains(out, "\tin\tr24, 63\n") || !strings.Contains(out, "\tstd\tY+62, r0\n") || !strings.Contains(out, "\tout\t63, r24\n\tpop\tr24\n") {
+        t.Errorf("%v\n%s", err, out)
+    }
+}
+
+// r30 as the stack pointer for a call's arguments, then taken as an argument.
+func TestAvrLostArgument(t mut testing.T) {
+    let start = "f:\n\tin\tr30, 61\n\tin\tr31, 62\n\tsubi\tr30, 8\n\tsbci\tr31, 0\n\tout\t62, r31\n\tout\t61, r30\n\tstd\tZ+1, r10\n"
+    let _, bad = FixAssembly(start + "\tmovw\tr20, r30\n\tcall\tg\n\tret\n")
+    if bad == error.No {
+        t.Errorf("a lost argument is let through")
+    }
+    let _, good = FixAssembly(start + "\tmovw\tr20, r26\n\tcall\tg\n\tmovw\tr24, r30\n\tret\n")
+    if good != error.No {
+        t.Errorf("%v", good)
+    }
+}
+
+func TestAvrManyArguments(t mut testing.T) {
+    if !manyArgs("  call void @f(i32 %a, i64 %b, i64 %c)") || manyArgs("  call void @f(i16 %a, i64 %b, i64 %c)") {
+        t.Errorf("18 bytes fit the registers, 20 do not")
+    }
+    let out = slotsFirst("define void @g(i32 %a, i64 %b) {\n  call void @f(i32 %a, i64 %b, i64 %b)\n  ret void\n}\n")
+    if !strings.Contains(out, "%avr.frame = alloca i8") {
+        t.Errorf("no slot:\n%s", out)
+    }
+}
+
+func TestAvrPlainNames(t mut testing.T) {
+    let out = plainNames("@s = constant [2 x i8] c\"a@\"\n  call void @\"m.f[é, T]\"(ptr @g)\n")
+    if out != "@s = constant [2 x i8] c\"a@\"\n  call void @m.f.05B.0C3.0A9.02C.020T.05D(ptr @g)\n" {
+        t.Errorf("%s", out)
+    }
+}
+
+// The saved flags put back in another block: what is corrected here would not
+// be there.
+func TestAvrPartedFlags(t mut testing.T) {
+    for code in []string{"f:\n\tin\tr0, 63\n\tstd\tY+62, r0\n\trjmp\t.L1\n", "f:\n\tin\tr0, 63\n.L1:\n\tout\t63, r0\n", "f:\n\tout\t63, r0\n"} {
+        let _, err = FixAssembly(code)
+        if err == error.No {
+            t.Errorf("let through:\n%s", code)
+        }
+    }
+}
+
+func TestAvrFarJump(t mut testing.T) {
+    let far, _ = FixAssembly("f:\n\trjmp\t.L1\n" + strings.Repeat("\tnop\n", 3000) + ".L1:\n\tret\n")
+    let near, _ = FixAssembly("f:\n\trjmp\t.L1\n\tnop\n.L1:                  ; a loop\n\tret\n")
+    if !strings.HasPrefix(far, "f:\n\tjmp\t.L1\n") || !strings.HasPrefix(near, "f:\n\trjmp\t.L1\n") {
+        t.Errorf("%s\n%s", far[:20], near)
+    }
+}
+
+// A byte's highest bit: the carry that goes into the first rol does not matter.
+func TestAvrHighestBit(t mut testing.T) {
+    let code = "f:\n.L1:\n\trol\tr24\n\tclr\tr24\n\trol\tr24\n\tret\n"
+    let out, err = FixAssembly(code)
+    if err != error.No || !strings.HasPrefix(out, code) {
+        t.Errorf("%v\n%s", err, out)
+    }
+}
+
+// The ATmega2560's return addresses have 3 bytes: what is above them is one
+// byte further than LLVM has it, near, far or by its address.
+func TestAvrWideReturns(t mut testing.T) {
+    let start = "f:\n\tpush\tr28\n\tpush\tr29\n\tin\tr28, 61\n\tin\tr29, 62\n\tsbiw\tr28, 10\n"
+    // 2 saved, a frame of 10, 2 to return to: the arguments are from Y+15 on
+    let out, err = WideReturns(start + "\tldd\tr24, Y+14\n\tldd\tr24, Y+15\n\tldd\tr25, Y+63\n\tadiw\tr28, 20\n\tstd\tY+62, r2\n\tsbiw\tr28, 20\n" +
+        "\tmovw\tr24, r28\n\tadiw\tr24, 3\n\tmovw\tr22, r28\n\tsubi\tr22, 236\n\tsbci\tr23, 255\n\tret\n")
+    let want = start + "\tldd\tr24, Y+14\n\tldd\tr24, Y+16\n\tpush\tr0\n\tin\tr0, 63\n\tadiw\tr28, 1\n\tldd\tr25, Y+63\n\tsbiw\tr28, 1\n\tout\t63, r0\n\tpop\tr0\n" +
+        "\tadiw\tr28, 20\n\tadiw\tr28, 1\n\tstd\tY+62, r2\n\tsbiw\tr28, 1\n\tsbiw\tr28, 20\n" +
+        "\tmovw\tr24, r28\n\tsubi\tr24, 253\n\tsbci\tr25, 255\n\tmovw\tr22, r28\n\tsubi\tr22, 235\n\tsbci\tr23, 255\n\tret\n"
+    if err != error.No || !strings.HasPrefix(out, want) {
+        t.Errorf("%v\n%s", err, out)
+    }
+}

@@ -1,0 +1,34 @@
+// The serial port of the Arduinos with a second chip for USB (Uno, Nano,
+// Mega): USART 0, at 115200 bits a second.
+module machine
+
+import "volatile"
+
+func serialStart() {
+    volatile.Store8(0xC0, 2)    // UCSR0A: double speed
+    volatile.Store16(0xC4, 16)  // UBRR0: 115200 (2% fast, as Arduino's)
+    volatile.Store8(0xC1, 0x18) // UCSR0B: receive and transmit
+}
+
+// write sends data to the computer (stdout and stderr alike).
+func write(fd i64, data []u8) i64 {
+    for b in data {
+        for volatile.Load8(0xC0) & 0x20 == 0 { // room for a byte
+        }
+        volatile.Store8(0xC6, b)
+    }
+    return len(data)
+}
+
+// read gives the bytes typed, waiting for some. The chip keeps only two that
+// nobody reads.
+func read(fd i64, buf mut []u8) i64 {
+    let mut n = 0
+    for n == 0 && len(buf) > 0 {
+        for n < len(buf) && volatile.Load8(0xC0) & 0x80 != 0 {
+            buf[n] = volatile.Load8(0xC6)
+            n++
+        }
+    }
+    return n
+}

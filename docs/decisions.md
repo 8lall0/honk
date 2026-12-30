@@ -795,6 +795,22 @@ its bits. Measured on the board against RAM: loops, sort and strings within
 2%, fmt 14% slower. A board's functions without a body are boot.S's (nativeDecl).
 docs/boards/esp32s3.md is the guide.
 
+**Arduinos** (2026-12-30, user's call): uno, nano, mega and leonardo,
+experimental, before the ESP32-C3. `avr` is the fifth bare-metal
+architecture: 16-bit pointers, 64-bit lengths kept in 16 bits where the
+compiler sees it (check/avr.hk: a third less code), soft.c's arithmetic,
+functions in an address space of their own. No goroutines: a stack each does
+not fit 2 KB. Panics are always codes. The chips share std/chip/avr (memory,
+time, pins, voltages, SPI, I2C) and std/chip/avr_uart (the serial port of
+those with a second chip for USB); load/boards.hk says who shares what.
+arduino.hk speaks the three bootloaders' languages, so that nothing but honk
+and clang is needed, checks the chip's signature before it writes and reads
+the program back. The buses are the chip's own, on their fixed pins (the
+other boards' I2C is any two pins by software: too slow here).
+docs/boards/arduino.md is the guide. Sorting, maps and an f64's text have
+smaller versions for them under the same names, not packages of their own
+(2026-12-30, user's call: for other small chips too, std/internal/small).
+
 **machine** (2026-12-28, user's call: under each board, not in the common
 library): in a program with a `platform` line, `import "machine"` is that
 board's module, so one program can serve several boards; without one it is an

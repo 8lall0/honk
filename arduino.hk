@@ -1,0 +1,345 @@
+module main
+
+import "errors"
+import "os/exec"
+import "fmt"
+import "load"
+import "os"
+import "path"
+import "slices"
+import "strings"
+import "time"
+
+// writeHex writes the ELF image elf as the Intel HEX file out, which the
+// Arduino tools and avrdude take.
+func writeHex(elf string, out string) error {
+    let ?berr = writeBin(elf, out)
+    let data, ?err = os.ReadFile(out)
+    let mut text = ""
+    for let mut at = 0; at < len(data); at += 16 {
+        if at > 0 && at % 65536 == 0 { // the address's upper half
+            append(mut text, hexLine([]u8{2, 0, 0, 4, 0, u8(at >> 16)}))
+        }
+        let end = min(at + 16, len(data))
+        let mut line = []u8{u8(end - at), u8(at >> 8 & 255), u8(at & 255), 0}
+        append(mut line, data[at:end]...)
+        append(mut text, hexLine(line))
+    }
+    append(mut text, ":00000001FF\n")
+    return os.WriteFile(out, []u8(text))
+}
+
+func hexLine(line []u8) string {
+    let mut sum u8 = 0
+    for b in line {
+        sum = wrapAdd(sum, b)
+    }
+    return fmt.Sprintf(":%X%02X\n", line, wrapSub(0, sum))
+}
+
+// usbNames are the makers of the chips Arduinos have for USB: Arduino, and
+// for the many other makers' boards WCH, FTDI and Silicon Labs.
+let usbNames = [5]string{"2341", "2a03", "1a86", "0403", "10c4"}
+
+// arduinoPorts is the serial ports plugged in that may be an Arduino's;
+// product "" is any but a Leonardo's.
+func arduinoPorts(product string) []string {
+    let mut out []string
+    let names, _ = os.ReadDir("/sys/class/tty")
+    for e in names {
+        let name = e.Name()
+        if !strings.HasPrefix(name, "ttyACM") && !strings.HasPrefix(name, "ttyUSB") {
+            continue
+        }
+        // ttyACM's device is a part of the USB device; ttyUSB's is one below that
+        for up in []string{"/device/../", "/device/../../"} {
+            let vendor = usbField(name, up, "idVendor")
+            if vendor == "" {
+                continue
+            }
+            let id = usbField(name, up, "idProduct")
+            let leonardo = id == "0036" || id == "8036"
+            if slices.Contains(usbNames[:], vendor) && (id == product || product == "" && !leonardo) {
+                append(mut out, path.Join("/dev", name))
+            }
+            break
+        }
+    }
+    return out
+}
+
+func usbField(tty string, up string, field string) string {
+    let data, _ = os.ReadFile("/sys/class/tty/" + tty + up + field)
+    let text, _ = string(data)
+    return clone(strings.TrimSpace(text))
+}
+
+// arduinoPort is the port of the Uno, Nano or Mega plugged in, or $HONK_PORT.
+func arduinoPort() (string, error) {
+    let named = os.Getenv("HONK_PORT")
+    if named != "" {
+        return named, error.No
+    }
+    let ports = arduinoPorts("")
+    if len(ports) == 0 {
+        return "", errors.New("no Arduino found: plug it in")
+    }
+    if len(ports) > 1 {
+        return "", errors.New("more than one board is plugged in: name one, as HONK_PORT=" + ports[0] + " (there are " + strings.Join(ports, ", ") + ")")
+    }
+    return clone(ports[0]), error.No
+}
+
+// flashArduino puts the program in file on the board plugged in, through its
+// bootloader, reads it back, and gives the board's port ("" for a
+// Leonardo, whose port is its program's).
+func flashArduino(board load.Board, file string) (string, error) {
+    let data, ?err = os.ReadFile(file)
+    let mut full = clone(data)
+    let mut page = 128
+    if board.Chip == "atmega2560" {
+        page = 256
+    }
+    for len(full) % page != 0 {
+        append(mut full, 0xFF)
+    }
+    if board.Chip == "atmega32u4" {
+        return "", flashLeonardo(full)
+    }
+    let port, ?perr = arduinoPort()
+    if board.Chip == "atmega2560" {
+        return port, flashMega(port, full)
+    }
+    return port, flashUno(port, full)
+}
+
+// bootloader is a board that waits for a program.
+struct bootloader {
+    port string
+    from os.File
+    to   os.File
+    seq  u8 // of the Mega's messages
+}
+
+// wait sets how long read waits for an answer, in tenths of a second.
+func (b bootloader) wait(tenths i64) {
+    let _ = exec.Command("stty", "-F", b.port, "-drain", "min", "0", "time", str(tenths)).Run()
+}
+
+// read gives the next n bytes.
+func (b mut bootloader) read(n i64) ([]u8, error) {
+    let mut out []u8
+    let mut buf [256]u8
+    for len(out) < n {
+        let k, rerr = b.from.Read(mut buf[:min(n - len(out), 256)])
+        if k == 0 || rerr != error.No {
+            return out, errors.New("the board's bootloader does not answer")
+        }
+        append(mut out, buf[:k]...)
+    }
+    return out, error.No
+}
+
+// ask sends a command and gives the n bytes it answers.
+func (b mut bootloader) ask(command []u8, n i64) ([]u8, error) {
+    let _, ?err = b.to.Write(command)
+    return b.read(n)
+}
+
+// restart opens port, whose board starts anew each time it is opened: its
+// bootloader then waits a moment for a program.
+func restart(port string, baud string, pause i64) (bootloader, error) {
+    let ?serr = exec.Command("stty", "-F", port, "hupcl").Run() // (closed again: the reset line is up)
+    time.Sleep(250 * time.Millisecond)
+    let from, ?rerr = os.Open(port)
+    let to, ?werr = os.OpenAppend(port)
+    let ?terr = exec.Command("stty", "-F", port, "-drain", baud, "raw", "-echo", "min", "0", "time", "1").Run()
+    time.Sleep(time.Duration(pause) * time.Millisecond)
+    let mut b = bootloader{ port: clone(port), from: from, to: to }
+    let mut old [256]u8
+    for { // what the old program still said
+        let n, err = b.from.Read(mut old[:])
+        if n == 0 || err != error.No {
+            break
+        }
+    }
+    b.wait(2)
+    return b, error.No
+}
+
+// uno sends an Uno's bootloader a command (STK500 version 1): its answer is
+// 0x14, n bytes, 0x10.
+func (b mut bootloader) uno(command []u8, n i64) ([]u8, error) {
+    let mut line = clone(command)
+    append(mut line, ' ')
+    let r, ?err = b.ask(line, n + 2)
+    if r[0] != 0x14 || r[n + 1] != 0x10 {
+        return r, errors.New("the board's bootloader refused a command")
+    }
+    return clone(r[1:n + 1]), error.No
+}
+
+func flashUno(port string, data []u8) error {
+    // nothing may be sent while the bootloader blinks its light, 0.3 s; old
+    // Nanos' is slower to talk
+    for pause in []i64{300, 400, 500, 250} {
+        for baud in []string{"115200", "57600"} {
+            let mut b, ?oerr = restart(port, baud, pause)
+            let _, e1 = b.uno([]u8{'0'}, 0)
+            if e1 != error.No {
+                continue
+            }
+            let _, e2 = b.uno([]u8{'0'}, 0)
+            if e2 != error.No {
+                continue
+            }
+            b.wait(20)
+            return b.writeUno(data)
+        }
+    }
+    return errors.New("the bootloader of the board at " + port + " does not answer")
+}
+
+func (b mut bootloader) writeUno(data []u8) error {
+    let chip, ?cerr = b.uno([]u8{'u'}, 3)
+    if chip[0] != 0x1E || chip[1] != 0x95 || chip[2] != 0x0F {
+        return errors.New(fmt.Sprintf("the board has another chip (%x), not the ATmega328P", chip))
+    }
+    for let mut at = 0; at < len(data); at += 128 {
+        let _, ?aerr = b.uno([]u8{'U', u8(at >> 1 & 255), u8(at >> 9)}, 0)
+        let mut line = []u8{'d', 0, 128, 'F'}
+        append(mut line, data[at:at + 128]...)
+        let _, ?werr = b.uno(line, 0)
+    }
+    for let mut at = 0; at < len(data); at += 128 {
+        let _, ?aerr = b.uno([]u8{'U', u8(at >> 1 & 255), u8(at >> 9)}, 0)
+        let back, ?rerr = b.uno([]u8{'t', 0, 128, 'F'}, 128)
+        if !slices.Equal(back, data[at:at + 128]) {
+            return errors.New(readsBack)
+        }
+    }
+    let _, ?qerr = b.uno([]u8{'Q'}, 0)
+    return error.No
+}
+
+let readsBack = "the board's flash reads back different from what was written"
+
+// mega sends a Mega's bootloader a command (STK500 version 2: a message
+// with its number, its length and a sum) and gives what it answers after the
+// command and its status.
+func (b mut bootloader) mega(command []u8) ([]u8, error) {
+    b.seq = wrapAdd(b.seq, 1)
+    let mut line = []u8{0x1B, b.seq, u8(len(command) >> 8), u8(len(command) & 255), 0x0E}
+    append(mut line, command...)
+    let mut sum u8 = 0
+    for x in line {
+        sum = sum ^ x
+    }
+    append(mut line, sum)
+    let head, ?err = b.ask(line, 5)
+    let body, ?berr = b.read(i64(head[2]) << 8 + i64(head[3]) + 1)
+    if head[0] != 0x1B || head[1] != b.seq || len(body) < 3 || body[0] != command[0] || body[1] != 0 {
+        return body, errors.New("the board's bootloader refused a command")
+    }
+    return clone(body[2:len(body) - 1]), error.No
+}
+
+func flashMega(port string, data []u8) error {
+    for pause in []i64{100, 200, 300, 400} {
+        let mut b, ?oerr = restart(port, "115200", pause)
+        let _, err = b.mega([]u8{1})
+        if err != error.No {
+            continue
+        }
+        b.wait(20)
+        return b.writeMega(data)
+    }
+    return errors.New("the bootloader of the board at " + port + " does not answer")
+}
+
+func (b mut bootloader) writeMega(data []u8) error {
+    let _, ?eerr = b.mega([]u8{0x10, 200, 100, 25, 32, 0, 0x53, 3, 0xAC, 0x53, 0, 0})
+    let want = []u8{0x1E, 0x98, 0x01}
+    for i in 0..3 {
+        let r, ?err = b.mega([]u8{0x1B, 4, 0x30, 0, u8(i), 0})
+        if len(r) == 0 || r[0] != want[i] {
+            return errors.New("the board has another chip, not the ATmega2560")
+        }
+    }
+    let start = []u8{6, 0x80, 0, 0, 0} // the address; it goes up by itself
+    let _, ?aerr = b.mega(start)
+    for let mut at = 0; at < len(data); at += 256 {
+        let mut line = []u8{0x13, 1, 0, 0xC1, 10, 0x40, 0x4C, 0x20, 0, 0}
+        append(mut line, data[at:at + 256]...)
+        let _, ?werr = b.mega(line)
+    }
+    let _, ?berr = b.mega(start)
+    for let mut at = 0; at < len(data); at += 256 {
+        let back, ?rerr = b.mega([]u8{0x14, 1, 0, 0x20})
+        if len(back) < 256 || !slices.Equal(back[:256], data[at:at + 256]) {
+            return errors.New(readsBack)
+        }
+    }
+    let _, ?qerr = b.mega([]u8{0x11, 1, 1})
+    return error.No
+}
+
+// leonardo sends a Leonardo's bootloader a command (AVR109) that only says
+// it is done.
+func (b mut bootloader) leonardo(command []u8) error {
+    let r, ?err = b.ask(command, 1)
+    if r[0] != '\r' {
+        return errors.New("the Leonardo's bootloader refused a command")
+    }
+    return error.No
+}
+
+func flashLeonardo(data []u8) error {
+    let mut wait = 10
+    if len(arduinoPorts("0036")) == 0 {
+        let app = arduinoPorts("8036")
+        if len(app) > 0 {
+            let _ = exec.Command("stty", "-F", app[0], "1200", "hupcl").Run() // asks for the bootloader
+        } else {
+            eprintln("honk run: no Leonardo found: plug it in, or press its reset button (I wait a minute)")
+            wait = 60
+        }
+    }
+    let end = time.Now().Add(time.Duration(wait) * time.Second)
+    let mut port = ""
+    for {
+        let ports = arduinoPorts("0036")
+        // read answers nothing after 3 seconds without an answer
+        if len(ports) > 0 && exec.Command("stty", "-F", ports[0], "raw", "-echo", "min", "0", "time", "30").Run() == error.No {
+            port = clone(ports[0])
+            break
+        }
+        if time.Now().After(end) {
+            return errors.New("the Leonardo's bootloader did not start: press the reset button (twice, on some)")
+        }
+        time.Sleep(50 * time.Millisecond)
+    }
+    let from, ?rerr = os.Open(port)
+    let to, ?werr = os.OpenAppend(port)
+    let mut b = bootloader{ port: port, from: from, to: to }
+    let chip, ?cerr = b.ask([]u8{'s'}, 3)
+    if chip[0] != 0x87 || chip[1] != 0x95 || chip[2] != 0x1E {
+        return errors.New("the board has another chip, not the ATmega32U4")
+    }
+    let ?perr = b.leonardo([]u8{'P'})
+    let ?aerr = b.leonardo([]u8{'A', 0, 0})
+    for let mut at = 0; at < len(data); at += 128 {
+        let mut line = []u8{'B', 0, 128, 'F'}
+        append(mut line, data[at:at + 128]...)
+        let ?err = b.leonardo(line)
+    }
+    let ?berr = b.leonardo([]u8{'A', 0, 0})
+    for let mut at = 0; at < len(data); at += 128 {
+        let back, ?err = b.ask([]u8{'g', 0, 128, 'F'}, 128)
+        if !slices.Equal(back, data[at:at + 128]) {
+            return errors.New(readsBack)
+        }
+    }
+    let ?lerr = b.leonardo([]u8{'L'})
+    return b.leonardo([]u8{'E'})
+}

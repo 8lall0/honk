@@ -1,0 +1,132 @@
+module check
+
+import "errors"
+import "strconv"
+import "strings"
+
+// WideReturns corrects the assembly clang -S wrote for a chip with more than
+// 128 KB of flash (the ATmega2560): a call stores 3 bytes there to return to,
+// and LLVM 23 counts 2, so a function would read the arguments that come on
+// the stack one byte below their place. They are what is above its frame, the
+// registers it saved and those 2 bytes.
+func WideReturns(code string) (string, error) {
+    let mut out = ""
+    let mut args = 1 << 40 // the lowest place of the arguments, from r28
+    let mut saved = 0
+    let mut start = 0    // the function's beginning: 1 saves registers, 2 has r28, 3 makes the frame
+    let mut off = 0      // how far r28 is from its place in the frame
+    let mut address = "" // a register that gets r28's value, and a number added next
+    let mut change = 0
+    let mut half = "" // the register whose lower byte got its number, not yet the upper one
+    for line in strings.Split(code, "\n") {
+        let text, _, _ = strings.Cut(line, ";")
+        let f = strings.Fields(strings.ReplaceAll(text, ",", " "))
+        if len(f) == 0 || line[0] == '.' || strings.HasSuffix(f[0], ":") {
+            if len(f) > 0 && strings.HasSuffix(f[0], ":") {
+                off = 0
+                if line[0] != '.' {
+                    args = 1 << 40
+                    saved = 0
+                    start = 1
+                }
+            }
+            append(mut out, line + "\n")
+            continue
+        }
+        if half != "" && f[0] != "sbci" {
+            return "", errors.New("half of an address: " + half)
+        }
+        half = ""
+        // a number added to r28 or to the register that got its value
+        let mut added = 0
+        let mut low = "" // the register of the lower byte
+        if len(f) == 3 && (f[0] == "adiw" || f[0] == "sbiw") {
+            low = clone(f[1])
+            added = number(f[2])
+            if f[0] == "sbiw" {
+                added = -added
+            }
+        } else if len(f) == 3 && f[0] == "subi" && (f[1] == "r28" || f[1] == address) {
+            change = number(f[2])
+            half = clone(f[1])
+            if f[1] == "r28" {
+                append(mut out, line + "\n")
+            }
+            continue
+        } else if len(f) == 3 && f[0] == "sbci" && (f[1] == "r29" || address != "" && f[1] == "r" + str(number(address[1:]) + 1)) {
+            low = "r28"
+            if f[1] != "r29" {
+                low = clone(address)
+            }
+            added = -(number(f[2]) << 8 | change)
+            if added < -32768 {
+                added += 65536
+            }
+        }
+        if low != "" && low == address { // the address of something in the frame
+            address = ""
+            if off + added >= args {
+                added++
+            }
+            let away = -added & 65535
+            append(mut out, sp("\tsubi\t%s, %s\n\tsbci\tr%s, %s\n", low, str(away & 255), str(number(low[1:]) + 1), str(away >> 8)))
+            continue
+        }
+        if low == "r28" {
+            if start == 2 {
+                args = saved + 3 - added
+                start = 0
+            } else {
+                off += added
+            }
+            append(mut out, line + "\n")
+            continue
+        }
+        if start == 1 && f[0] == "push" {
+            saved++
+        } else if start == 1 && f[0] == "in" && f[1] == "r28" {
+            start = 2
+            args = saved + 3
+        } else if start == 1 {
+            start = 0
+        }
+        if start == 2 && f[0] != "in" {
+            start = 0 // (no frame of its own)
+        }
+        if f[0] == "ret" {
+            off = 0
+        }
+        if f[0] == "movw" && f[2] == "r28" {
+            address = clone(f[1])
+        } else if address != "" && len(f) > 1 && (f[1] == address || len(f) == 3 && f[2] == address) || address != "" && strings.HasSuffix(f[0], "call") {
+            address = "" // (used as it is, or gone)
+        }
+        let mut at = -1
+        for k in 1..len(f) {
+            if strings.HasPrefix(f[k], "Y+") {
+                at = k
+            }
+        }
+        if at < 0 || off + number(f[at][2:]) < args {
+            append(mut out, line + "\n")
+            continue
+        }
+        let place = number(f[at][2:])
+        if f[0] == "ldd" && (f[1] == "r28" || f[1] == "r29") {
+            return "", errors.New("an argument in r28: " + strings.TrimSpace(text))
+        }
+        if off == 0 && place < 63 {
+            append(mut out, strings.Replace(strings.TrimRight(text, " \t"), "Y+" + str(place), "Y+" + str(place + 1), 1) + "\n")
+        } else if off == 0 {
+            append(mut out, "\tpush\tr0\n\tin\tr0, 63\n\tadiw\tr28, 1\n" + text + "\n\tsbiw\tr28, 1\n\tout\t63, r0\n\tpop\tr0\n")
+        } else { // (the flags are kept meanwhile)
+            append(mut out, "\tadiw\tr28, 1\n" + text + "\n\tsbiw\tr28, 1\n")
+        }
+    }
+    return out, error.No
+}
+
+func number(s string) i64 {
+    let n, _ = strconv.Atoi(s)
+    return n
+}

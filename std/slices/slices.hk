@@ -9,6 +9,8 @@
 //     let i, found = slices.BinarySearch(names, "honk")
 module slices
 
+import "internal/small"
+
 // compare is the natural order as a cmp function.
 func compare[T ordered](a T, b T) i64 {
     if a < b || (a != a && b == b) {
@@ -25,6 +27,10 @@ func compare[T ordered](a T, b T) i64 {
 // Go's pattern-defeating quicksort, and for numbers in no order a quicksort
 // without branches.
 func Sort[T ordered](xs mut []T) {
+    if small.Chip {
+        shellSort(mut xs, compare[T])
+        return
+    }
     match type T {
         ~i8, ~i16, ~i32, ~i64, ~u8, ~u16, ~u32, ~u64, ~rune, ~f32, ~f64 {
             let n = len(xs)
@@ -49,7 +55,25 @@ func Sort[T ordered](xs mut []T) {
 
 // SortFunc sorts xs by cmp. Not stable.
 func SortFunc[T any](xs mut []T, cmp func(T, T) i64) {
+    if small.Chip {
+        shellSort(mut xs, cmp)
+        return
+    }
     pdqsortFunc(mut xs, 0, len(xs), bitsLen(len(xs)), cmp)
+}
+
+// shellSort is the sort of small chips: a tenth of the others' code, and
+// fast enough for the few hundred elements their memory holds.
+func shellSort[T any](xs mut []T, cmp func(T, T) i64) {
+    let mut gap = len(xs)
+    for gap > 1 {
+        gap = max(gap * 5 / 11, 1)
+        for i in gap..len(xs) {
+            for let mut j = i; j >= gap && cmp(xs[j], xs[j - gap]) < 0; j -= gap {
+                swap(mut xs, j, j - gap)
+            }
+        }
+    }
 }
 
 // SortStableFunc sorts xs by cmp, keeping equal elements in their order.

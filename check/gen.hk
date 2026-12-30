@@ -391,6 +391,8 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             append(mut out, g.vectorAsmX())
             append(mut out, vectorUnhandledIR(g.arch))
             append(mut out, divideWideIR())
+        } else if g.arch == "avr" {
+            append(mut out, divideWideIR())
         } else if g.arch == "armv6m" {
             append(mut out, g.vectorAsmM())
             append(mut out, vectorUnhandledIR(g.arch))
@@ -402,6 +404,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             let mut errs = take(mut g.errs)
             sort.Strings(mut errs)
             return "", errs, false, Checker{}, noLeafs, false
+        }
+        if g.arch == "avr" && g.usesGo {
+            return "", []string{"goroutines and channels do not fit an AVR chip's memory"}, false, Checker{}, noLeafs, false
         }
         if g.onChip() {
             out = forSize(tenByBytes(out), g.arch)
@@ -657,6 +662,9 @@ func startAsm(arch string) string {
     }
     if arch == "wasm64" {
         return "" // honk.js calls honk_start
+    }
+    if arch == "avr" {
+        return "" // the board's boot.S has it
     }
     if arch == "armv6m" {
         // a Cortex-M: the vector table's address told to the processor (a
@@ -1585,7 +1593,7 @@ func isLeaf(body string, pure map[string]bool) bool {
 
 // onChip reports a microcontroller's program: small code, small stacks.
 func (g Gen) onChip() bool {
-    return g.arch == "armv6m" || g.arch == "riscv32" || g.arch == "xtensa"
+    return g.arch == "armv6m" || g.arch == "riscv32" || g.arch == "xtensa" || g.arch == "avr"
 }
 
 // stackCheck ends a function's entry block: no check (a guard area

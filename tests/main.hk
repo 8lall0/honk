@@ -244,7 +244,7 @@ func listJobs(filter string) ([]Job, error) {
             kind = 2
         } else if exists(dir + "/unix") && os.GOOS() == "windows" || exists(dir + "/linux") && os.GOOS() != "linux" {
             continue // (the file says why)
-        } else if name == "pico" || name == "weact_h743" || name == "esp32s3" {
+        } else if name == "pico" || name == "weact_h743" || name == "esp32s3" || name == "uno" {
             continue // needs the board: checkPanics builds it
         }
         append(mut jobs, Job{ kind: kind, name: dir, dir: dir })
@@ -263,6 +263,7 @@ func listJobs(filter string) ([]Job, error) {
     let mut stdTests []string
     testedDirs("std", mut stdTests)
     testedDirs("load", mut stdTests)
+    testedDirs("check", mut stdTests)
     for dir in stdTests {
         if strings.Contains(dir, filter) {
             append(mut jobs, Job{ kind: 3, name: dir, dir: dir })
@@ -381,6 +382,13 @@ func runExample(dir string, honk string, update bool, san string) string {
         }
         let wd, _ = os.Getwd()
         append(mut env, "HONK_EXEC=" + wd + "/scripts/qemu-riscv.sh")
+    } else if exists(dir + "/qemu") && strings.TrimSpace(readText(dir + "/qemu")) == "avr" {
+        let _q, qerr = exec.LookPath("qemu-system-avr")
+        if qerr != error.No || san != "" {
+            return "SKIP " + dir + ": needs QEMU for its board (and no sanitizer)"
+        }
+        let wd, _ = os.Getwd()
+        append(mut env, "HONK_EXEC=" + wd + "/scripts/qemu-avr.py")
     } else if exists(dir + "/qemu") {
         // ("arm" in it: the microbit, a Cortex-M0)
         let small = strings.TrimSpace(readText(dir + "/qemu")) == "arm"
@@ -1002,6 +1010,10 @@ func checkPanics(honk string) string {
         }
         let _ = os.RemoveAll(name + ".d")
     }
+    let arduino = checkArduinos(honk, name)
+    if arduino != "" {
+        return arduino
+    }
     // (only Espressif's clang goes further than the IR)
     let _x, e5, c5 = honkRun(honk, []string{"build", "-emit-llvm", "-o", name + ".txt", "examples/esp32s3"}, "")
     if c5 != 0 || !strings.Contains(readText(name + ".txt"), "rsil") {
@@ -1009,6 +1021,36 @@ func checkPanics(honk string) string {
     }
     for end in []string{"", ".panics", ".txt", ".uf2", ".bin"} {
         let _ = os.Remove(name + end)
+    }
+    return ""
+}
+
+// checkArduinos builds each Arduino's first program, and runs the Uno's and
+// the Mega's on QEMU, which has these two boards.
+func checkArduinos(honk string, name string) string {
+    for board in []string{"uno", "nano", "mega", "leonardo"} {
+        let _i, _e, c = honkRun(honk, []string{"init", "-board", board, name + ".d"}, "")
+        let _o, errs, c2 = honkRun(honk, []string{"build", "-o", name + ".hex", name + ".d"}, "")
+        if c != 0 || c2 != 0 || !strings.HasSuffix(readText(name + ".hex"), ":00000001FF\n") {
+            return "honk init -board " + board + ":\n" + errs
+        }
+        let _b, _f, c3 = honkRun(honk, []string{"build", "-o", name + ".bin", name + ".d"}, "")
+        let _ = os.RemoveAll(name + ".d")
+        let _ = os.Remove(name + ".hex")
+        let mut machine = board
+        if board == "mega" {
+            machine = "mega2560"
+        }
+        let _q, qerr = exec.LookPath("qemu-system-avr")
+        if qerr != error.No || board == "nano" || board == "leonardo" {
+            continue
+        }
+        // (its clock is the real one: the second line comes after a second)
+        let _ = exec.Command("timeout", "4", "qemu-system-avr", "-M", machine, "-display", "none", "-monitor", "none", "-serial", "file:" + name + ".txt", "-bios",
+            name + ".bin").Run()
+        if c3 != 0 || !strings.HasPrefix(readText(name + ".txt"), "blink 1\nblink 2\n") {
+            return "the first program of " + board + " prints:\n" + readText(name + ".txt")
+        }
     }
     return ""
 }

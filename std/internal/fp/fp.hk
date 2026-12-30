@@ -6,6 +6,7 @@
 // built on it. Internal: its API may change.
 module fp
 
+import "internal/small"
 import "math"
 import "math/bits"
 
@@ -399,6 +400,9 @@ func Format(f f64, fmt u8, prec i64, bitSize i64) string {
 // Value is Honk's float text (str(x), %v, Println): the shortest 'g' form,
 // with ".0" when it would read as an integer (2.0, not 2).
 func Value(f f64, bitSize i64) string {
+    if small.Chip {
+        return SmallValue(f, bitSize)
+    }
     let mut s = Format(f, 'g', -1, bitSize)
     for i in 0..len(s) {
         let c = s[i]
@@ -447,6 +451,9 @@ func plain(neg bool, s []u8, dp i64) string {
 // exponent, for most numbers: false, and nothing appended, for zero, NaN,
 // infinities, subnormals and the ones below 1e-4 or from 1e17.
 func AppendShort(out mut string, f f64) bool {
+    if small.Chip {
+        return false // Value does
+    }
     let b = math.Float64bits(f)
     let exp = i64(b >> float64MantBits) & 0x7ff
     let abs = math.Abs(f)

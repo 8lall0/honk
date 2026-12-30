@@ -107,7 +107,7 @@ func shortPanics(ir string) (string, string) {
             continue
         }
         if strings.HasPrefix(line, "define ") {
-            let body = shortBody(line, index, view, vector)
+            let body = shortBody(line, index, view, vector, shortCode(build, 0))
             if body != "" {
                 append(mut out, line + "\n" + body + "}\n")
                 skip = true
@@ -220,8 +220,9 @@ func checkCodes(line string, checks map[string]string) string {
 }
 
 // shortBody is the new body of a runtime function that makes a panic's
-// text ("": the function stays).
-func shortBody(def string, index string, view string, vector string) string {
+// text ("": the function stays). A code that comes as a pointer may have lost
+// its upper half, the build's number (an AVR chip's have 16 bits).
+func shortBody(def string, index string, view string, vector string, build string) string {
     if strings.Contains(def, " @honk_view_fail(") {
         // three numbers: the length after the others
         return "  %buf = alloca [64 x i8]\n  %end = getelementptr i8, ptr %buf, i64 64\n  %last = call ptr @honk_short_hex(ptr %end, i64 %n, i8 32)\n" +
@@ -230,10 +231,10 @@ func shortBody(def string, index string, view string, vector string) string {
             "  call void @honk_panic(%str %t, %str %pos)\n  unreachable\n"
     }
     if strings.Contains(def, " @honk_panic_at(") {
-        return "  %i = ptrtoint ptr %d to i32\n  call void @honk_panic_short(i32 %i, i64 %a, i64 %b, %str zeroinitializer)\n  unreachable\n"
+        return "  %i0 = ptrtoint ptr %d to i32\n  %i = or i32 %i0, " + build + "\n  call void @honk_panic_short(i32 %i, i64 %a, i64 %b, %str zeroinitializer)\n  unreachable\n"
     }
     if strings.Contains(def, " @honk_panic_at_g(") {
-        return "  %i = ptrtoint ptr %d to i32\n  call void @honk_panic_short_g(i32 %i, i64 %a, i64 %b, %str zeroinitializer)\n  call void @honk_unwind(i64 1)\n  ret void\n"
+        return "  %i0 = ptrtoint ptr %d to i32\n  %i = or i32 %i0, " + build + "\n  call void @honk_panic_short_g(i32 %i, i64 %a, i64 %b, %str zeroinitializer)\n  call void @honk_unwind(i64 1)\n  ret void\n"
     }
     if strings.Contains(def, " @honk_panic_index(") {
         return "  call void @honk_panic_short(i32 " + index + ", i64 %i, i64 %n, %str %pos)\n  unreachable\n"

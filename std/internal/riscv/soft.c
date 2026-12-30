@@ -1,8 +1,14 @@
-// What a RISC-V chip without a floating-point unit (rv32imac) computes by
-// calls: f64 and f32 (IEEE 754, rounded to nearest, ties to even) and 64-bit
+// What a chip without a floating-point unit (RISC-V's rv32imac, the ESP32-S3,
+// AVR, whose int is 16 bits) computes by calls: f64 and f32 (IEEE 754, rounded to nearest, ties to even) and 64-bit
 // division. The names are the compiler's; a value travels as its bits.
 // scripts/soft.sh compares every function with the host's processor.
+#ifdef __AVR__
+typedef unsigned long u32;
+typedef long i32;
+#else
 typedef unsigned u32;
+typedef int i32;
+#endif
 typedef unsigned long long u64;
 typedef long long i64;
 
@@ -10,6 +16,8 @@ typedef long long i64;
 #define INF (0x7ffull << 52)
 #define NAN64 (INF | 1ull << 51)
 #define HIDDEN (1ull << 52)
+#define SIGN32 ((u32)1 << 31)
+#define INF32 ((u32)0xff << 23)
 
 static int clz64(u64 x) {
     int n = 0;
@@ -50,7 +58,7 @@ static u32 pack32(u64 sign, int e, u64 m) {
         m = sticky(m, 1 - e);
         e = 1;
     }
-    if (e >= 0xff) return s | 0xffu << 23;
+    if (e >= 0xff) return s | INF32;
     u32 n = (u32)sticky(m, 29);
     if (!(n >> 26)) e = 0;
     u32 r = s | (u32)e << 23 | (n >> 3 & 0x7fffff);
@@ -221,9 +229,9 @@ u64 fminimum(u64 a, u64 b) {
 u64 fmaximum(u64 a, u64 b) { return fminimum(a ^ SIGN, b ^ SIGN) ^ SIGN; }
 
 u64 __extendsfdf2(u32 a) {
-    u64 sign = (u64)(a & 1u << 31) << 32;
+    u64 sign = (u64)(a & SIGN32) << 32;
     u32 x = a << 1 >> 1;
-    if (x >= 0xffu << 23) return sign | INF | (u64)(x & 0x7fffff) << 29 | (u64)(x > 0xffu << 23) << 51;
+    if (x >= INF32) return sign | INF | (u64)(x & 0x7fffff) << 29 | (u64)(x > INF32) << 51;
     if (!x) return sign;
     if (x >> 23) return sign | (((u64)x << 29) + ((1023ull - 127) << 52));
     int n = clz64(x) - 40; // (a subnormal f32 is a normal f64)
@@ -231,8 +239,8 @@ u64 __extendsfdf2(u32 a) {
 }
 u32 __truncdfsf2(u64 a) {
     u64 x = a & ~SIGN, m;
-    if (x > INF) return (u32)(a >> 32 & 1u << 31) | 0x7fc00000 | (u32)(a >> 29 & 0x3fffff);
-    if (x == INF) return (u32)(a >> 32 & 1u << 31) | 0xffu << 23;
+    if (x > INF) return (u32)(a >> 32 & SIGN32) | 0x7fc00000 | (u32)(a >> 29 & 0x3fffff);
+    if (x == INF) return (u32)(a >> 32 & SIGN32) | INF32;
     if (!x) return (u32)(a >> 32);
     int e = split(x, &m);
     return pack32(a & SIGN, e, m << 3);
@@ -243,7 +251,7 @@ u32 __truncdfsf2(u64 a) {
 #define WIDE(name, op) \
     u32 name(u32 a, u32 b) { return __truncdfsf2(op(__extendsfdf2(a), __extendsfdf2(b))); }
 WIDE(__addsf3, __adddf3) WIDE(__subsf3, __subdf3) WIDE(__mulsf3, __muldf3) WIDE(__divsf3, __divdf3)
-u32 __negsf2(u32 a) { return a ^ 1u << 31; }
+u32 __negsf2(u32 a) { return a ^ SIGN32; }
 #define COMPARE(name, op) \
     int name(u32 a, u32 b) { return op(__extendsfdf2(a), __extendsfdf2(b)); }
 COMPARE(__eqsf2, __eqdf2) COMPARE(__nesf2, __nedf2) COMPARE(__ltsf2, __ltdf2) COMPARE(__lesf2, __ledf2)
@@ -262,13 +270,13 @@ static u64 whole(u64 a, u64 most) {
     return m > most ? most : m;
 }
 u64 __fixunsdfdi(u64 a) { return a & SIGN ? 0 : whole(a, ~0ull); }
-u32 __fixunsdfsi(u64 a) { return a & SIGN ? 0 : (u32)whole(a, ~0u); }
+u32 __fixunsdfsi(u64 a) { return a & SIGN ? 0 : (u32)whole(a, (u32)-1); }
 i64 __fixdfdi(u64 a) { return a & SIGN ? (i64)-whole(a, SIGN) : (i64)whole(a, SIGN - 1); }
-int __fixdfsi(u64 a) { return a & SIGN ? (int)-(u32)whole(a, 1u << 31) : (int)whole(a, 0x7fffffff); }
+i32 __fixdfsi(u64 a) { return a & SIGN ? (i32)-(u32)whole(a, SIGN32) : (i32)whole(a, 0x7fffffff); }
 u64 __fixunssfdi(u32 a) { return __fixunsdfdi(__extendsfdf2(a)); }
 u32 __fixunssfsi(u32 a) { return __fixunsdfsi(__extendsfdf2(a)); }
 i64 __fixsfdi(u32 a) { return __fixdfdi(__extendsfdf2(a)); }
-int __fixsfsi(u32 a) { return __fixdfsi(__extendsfdf2(a)); }
+i32 __fixsfsi(u32 a) { return __fixdfsi(__extendsfdf2(a)); }
 
 #define FROM(type, x, sign, packed) \
     if (!(x)) return 0; \
@@ -280,9 +288,10 @@ u64 __floatdidf(i64 v) { u64 x = v < 0 ? -(u64)v : (u64)v; FROM(u64, x, v & SIGN
 u32 __floatdisf(i64 v) { u64 x = v < 0 ? -(u64)v : (u64)v; FROM(u32, x, v & SIGN, pack32) }
 u64 __floatunsidf(u32 x) { return __floatundidf(x); }
 u32 __floatunsisf(u32 x) { return __floatundisf(x); }
-u64 __floatsidf(int x) { return __floatdidf(x); }
-u32 __floatsisf(int x) { return __floatdisf(x); }
+u64 __floatsidf(i32 x) { return __floatdidf(x); }
+u32 __floatsisf(i32 x) { return __floatdisf(x); }
 
+#ifndef __AVR__ // (its rt.c has the rest)
 // n / d, the rest in *rest (the processor divides 32 bits)
 static u64 divide(u64 n, u64 d, u64 *rest) {
     if (!(n >> 32) && !(d >> 32)) {
@@ -339,3 +348,4 @@ i64 __ashrdi3(i64 v, int n) {
     if (!n) return v;
     return (i64)((u64)(u32)(hi >> n) << 32 | ((u32)hi << (32 - n) | lo >> n));
 }
+#endif

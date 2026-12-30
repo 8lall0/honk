@@ -1,0 +1,130 @@
+module main
+
+import "fmt"
+
+// A map against two plain lists that say what it must hold, in which order:
+// random sets, dels, loops that delete, copies. Small enough for an Arduino,
+// whose maps are another implementation (check/gsmall.hk).
+struct Model {
+    keys   []i64
+    values []i64
+}
+
+func (m Model) find(k i64) i64 {
+    for i, key in m.keys {
+        if key == k {
+            return i
+        }
+    }
+    return -1
+}
+
+func (m mut Model) set(k i64, v i64) {
+    let i = m.find(k)
+    if i >= 0 {
+        m.values[i] = v
+        return
+    }
+    append(mut m.keys, k)
+    append(mut m.values, v)
+}
+
+func (m mut Model) del(k i64) {
+    let at = m.find(k)
+    if at < 0 {
+        return
+    }
+    let mut keys []i64
+    let mut values []i64
+    for i in 0..len(m.keys) {
+        if i != at {
+            append(mut keys, m.keys[i])
+            append(mut values, m.values[i])
+        }
+    }
+    m.keys = keys
+    m.values = values
+}
+
+func name(k i64) string {
+    return "k" + str(k)
+}
+
+// same reports whether both maps hold what the model does, in its order.
+func same(m Model, a map[i64]i64, b map[string]string) bool {
+    if len(a) != len(m.keys) || len(b) != len(m.keys) {
+        return false
+    }
+    let mut i = 0
+    for k, v in a {
+        if k != m.keys[i] || v != m.values[i] {
+            return false
+        }
+        i++
+    }
+    let mut j = 0
+    for k, v in b {
+        if k != name(m.keys[j]) || v != str(m.values[j]) {
+            return false
+        }
+        j++
+    }
+    for k in 0..20 {
+        let at = m.find(k)
+        if a.has(k) != (at >= 0) || b.has(name(k)) != (at >= 0) {
+            return false
+        }
+        let v, ok = a.get(k)
+        if ok && v != m.values[at] {
+            return false
+        }
+    }
+    return i == j
+}
+
+func main() {
+    let mut m = Model{}
+    let mut a map[i64]i64
+    let mut b map[string]string
+    let mut s u32 = 2463534242
+    let mut wrong = 0
+    let mut most = 0
+    for step in 0..60 {
+        s = s ^ s << 13
+        s = s ^ s >> 17
+        s = s ^ s << 5
+        let k = i64(s % 20)
+        let what = s >> 8 & 15
+        if what < 7 {
+            m.set(k, step)
+            a.set(k, step)
+            b.set(name(k), str(step))
+        } else if what < 13 {
+            m.del(k)
+            a.del(k)
+            b.del(name(k))
+        } else if what == 13 { // a loop that deletes what it is at
+            for key, _ in a {
+                if key % 3 == k % 3 {
+                    a.del(key)
+                    b.del(name(key))
+                }
+            }
+            for key in 0..20 {
+                if key % 3 == k % 3 {
+                    m.del(key)
+                }
+            }
+        } else if what == 14 { // a copy, dead entries or not
+            let c = clone(a)
+            a = c
+            let d = clone(b)
+            b = d
+        }
+        most = max(most, len(a))
+        if !same(m, a, b) {
+            wrong++
+        }
+    }
+    fmt.Println("steps wrong:", wrong, "most entries:", most, "left:", len(a))
+}

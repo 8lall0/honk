@@ -1,0 +1,2 @@
+module uno
+platform uno

@@ -1,0 +1,259 @@
+// What the Arduinos' chips share (ATmega328P, ATmega2560, ATmega32U4): the
+// memory a program asks for, the time, the pins and the voltages. Only which
+// pins there are, and how the computer is reached, is each chip's.
+module machine
+
+import "volatile"
+
+func heapStart() u64 {
+    return symbolAddr("__heap_start") & 0xFFFF
+}
+
+func heapEnd() u64 {
+    return symbolAddr("__heap_end") & 0xFFFF
+}
+
+// The heap's first 2 bytes are the address of the first free block, 0 for
+// none. A block begins with its size in 2 bytes, these included; a free one
+// goes on with the address of the next, always a higher one. (Addresses are
+// kept in 16 bits here: 64 cost this chip a lot of code.)
+func load(at u16) u16 {
+    return volatile.Load16(u64(at))
+}
+
+func store(at u16, v u16) {
+    volatile.Store16(u64(at), v)
+}
+
+// alloc gives size bytes, the end of the smallest free block that has them,
+// or 0.
+func alloc(size i64) u64 {
+    if size > 32000 {
+        return 0
+    }
+    let need = (max(u16(size), 2) + 3) & 0xFFFE
+    let mut link = u16(heapStart())
+    let mut best u16 = 0 // where the block's address is
+    let mut has u16 = 0xFFFF
+    for load(link) != 0 {
+        let at = load(link)
+        if load(at) >= need && load(at) < has {
+            best = link
+            has = load(at)
+        }
+        link = at + 2
+    }
+    if best == 0 {
+        return 0
+    }
+    let at = load(best)
+    if has < need + 4 {
+        store(best, load(at + 2))
+        return u64(at + 2)
+    }
+    store(at, has - need) // (the rest is a block still)
+    store(at + has - need, need)
+    return u64(at + has - need + 2)
+}
+
+func free(addr u64) {
+    if addr == 0 {
+        return
+    }
+    let b = u16(addr) - 2
+    let first = u16(heapStart())
+    let mut link = first
+    for load(link) != 0 && load(link) < b {
+        link = load(link) + 2
+    }
+    store(b + 2, load(link))
+    store(link, b)
+    join(b)
+    if link != first {
+        join(link - 2)
+    }
+}
+
+// join makes one block of the free block at and the next, if they touch.
+func join(at u16) {
+    let next = load(at + 2)
+    if at + load(at) == next {
+        store(at, load(at) + load(next))
+        store(at + 2, load(next + 2))
+    }
+}
+
+func realloc(addr u64, size i64) u64 {
+    if addr == 0 {
+        return alloc(size)
+    }
+    let has = i64(load(u16(addr) - 2)) - 2
+    if size <= has {
+        return addr
+    }
+    let to = alloc(size)
+    if to != 0 {
+        volatile.Copy(to, addr, has)
+        free(addr)
+    }
+    return to
+}
+
+// start is the board's setup, before main: timer 1 counts every 4
+// microseconds, for now, and the way to the computer.
+func start() {
+    let first = u16(heapStart()) + 2
+    store(first - 2, first)
+    store(first, (u16(heapEnd()) - first) & 0xFFFE)
+    store(first + 2, 0)
+    volatile.Store8(0x61, 0x80) // CLKPR: may be changed now
+    volatile.Store8(0x61, 0)    // the whole 16 MHz
+    volatile.Store8(0x80, 0)    // TCCR1A
+    volatile.Store8(0x81, 3)    // TCCR1B
+    volatile.Store8(0x6F, 1)    // TIMSK1: an interrupt each round (boot.S)
+    serialStart()
+    volatile.Store8(0x5F, 0x80) // SREG: interrupts on
+}
+
+// now is the time since the start, in nanoseconds.
+func now() i64 {
+    let s = mask()
+    let t = volatile.Load16(0x84) // TCNT1
+    let mut rounds = volatile.Load32(symbolAddr("honk_rounds") & 0xFFFF)
+    if volatile.Load8(0x36) & 1 != 0 && t < 0x8000 { // TIFR1: a round not yet counted
+        rounds++
+    }
+    unmask(s)
+    return (i64(rounds) << 16 + i64(t)) * 4000
+}
+
+// mask holds interrupts back; unmask, given its result, undoes it.
+func mask() u8 {
+    let s = volatile.Load8(0x5F) // SREG
+    volatile.Store8(0x5F, s & 0x7F)
+    return s
+}
+
+func unmask(s u8) {
+    volatile.Store8(0x5F, s)
+}
+
+func sleep(ns i64) {
+    let end = now() + ns
+    for now() < end {
+    }
+}
+
+// exit stops; after an error the light blinks fast.
+func exit(code i64) {
+    LED.Configure(PinConfig{ Mode: PinOutput })
+    for code != 0 {
+        LED.High()
+        sleep(60000000)
+        LED.Low()
+        sleep(60000000)
+    }
+    for {
+    }
+}
+
+// Pin is a pin of the chip: 8 times its port's place in ABCDEFGHJKL, and its
+// number there.
+type Pin u8
+
+// PinMode is what a pin does: PinOutput, or PinInput, which reads either
+// when nothing is connected to it and high with PinInputPullup (for a button
+// between the pin and ground). These chips have no pull-down.
+enum PinMode {
+    PinOutput
+    PinInput
+    PinInputPullup
+}
+
+// PinConfig is how Pin.Configure sets a pin up.
+struct PinConfig {
+    Mode PinMode
+}
+
+// place is p's first register (what is read; then its direction, then its
+// output) and its bit there; it panics on a port the chip does not have,
+// whose registers would be something else's.
+func (p Pin) place() (u64, u8) {
+    let port = u8(p) >> 3
+    if port < firstPort || port > lastPort {
+        panic("machine: no such pin")
+    }
+    let bit = u8(1) << (u8(p) & 7)
+    if port < 7 {
+        return 0x20 + u64(port) * 3, bit
+    }
+    return 0x100 + u64(port - 7) * 3, bit
+}
+
+// change sets or clears p's bit in its register n, with interrupts held back.
+func (p Pin) change(n u64, on bool) {
+    let reg, bit = p.place()
+    let s = mask()
+    let v = volatile.Load8(reg + n)
+    if on {
+        volatile.Store8(reg + n, v | bit)
+    } else {
+        volatile.Store8(reg + n, v & ^bit)
+    }
+    unmask(s)
+}
+
+// Configure makes p an output (low until it is set) or an input.
+func (p Pin) Configure(config PinConfig) {
+    p.change(2, config.Mode == PinInputPullup)
+    p.change(1, config.Mode == PinOutput)
+}
+
+// Set makes an output high or low.
+func (p Pin) Set(high bool) {
+    p.change(2, high)
+}
+
+// High makes an output high.
+func (p Pin) High() {
+    p.Set(true)
+}
+
+// Low makes an output low.
+func (p Pin) Low() {
+    p.Set(false)
+}
+
+// Get reports whether p is high.
+func (p Pin) Get() bool {
+    let reg, bit = p.place()
+    return volatile.Load8(reg) & bit != 0
+}
+
+// ADC measures the voltage on a pin that can: ADC{ Pin: machine.A0 }.
+struct ADC {
+    Pin Pin
+}
+
+// Configure makes the pin measure.
+func (a ADC) Configure() {
+    a.Pin.Configure(PinConfig{ Mode: PinInput })
+}
+
+// Get is the voltage: 0 for none, 65535 for the board's own, 5 V.
+func (a ADC) Get() u16 {
+    let port = u8(a.Pin) >> 3
+    let mut more u8 = 0
+    if port == 9 && lastPort > 9 { // port K, the Mega's A8 to A15
+        more = 8
+    } else if port != analogPort {
+        panic("machine: only the A pins measure voltages")
+    }
+    volatile.Store8(0x7B, more)                 // ADCSRB
+    volatile.Store8(0x7C, 0x40 | u8(a.Pin) & 7) // ADMUX: against the board's voltage
+    volatile.Store8(0x7A, 0xC7)                 // ADCSRA: on, start, at 125 kHz
+    for volatile.Load8(0x7A) & 0x40 != 0 {
+    }
+    let v = volatile.Load16(0x78)
+    return v << 6 | v >> 4
+}

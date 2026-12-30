@@ -664,6 +664,14 @@ grow:
   %old = load ptr, ptr @honk_npt
   %bytes = mul i64 %c, 24
   %new = call ptr @honk_sys_realloc(ptr %old, i64 %bytes)
+  %null = icmp eq ptr %new, null
+  br i1 %null, label %oom, label %grown
+oom:
+  %om = call %str @honk_static(ptr @.oom, i64 13)
+  %op = call %str @honk_static(ptr @.empty, i64 0)
+  call void @honk_panic(%str %om, %str %op)
+  unreachable
+grown:
   %from = mul i64 %n, 24
   %tail = getelementptr i8, ptr %new, i64 %from
   %more = sub i64 %bytes, %from

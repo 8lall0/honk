@@ -60,7 +60,11 @@ bare() {
     [ "${PIPESTATUS[0]}" = 0 ] || return 1
     command -v qemu-system-riscv32 >/dev/null || return 0
     scripts/soft.sh 2 >/dev/null && HONK_ARCH=riscv32 python3 scripts/bare.py ./honk | grep -v '^  new'
-    return "${PIPESTATUS[0]}"
+    [ "${PIPESTATUS[0]}" = 0 ] || return 1
+    command -v qemu-system-avr >/dev/null || return 0
+    HONK_ARCH=avr python3 scripts/bare.py ./honk | grep -v '^  new'
+    [ "${PIPESTATUS[0]}" = 0 ] || return 1
+    python3 scripts/avrfuzz.py ./honk 30 $(git rev-list --count HEAD 2>/dev/null || echo 1) # (other programs each time)
 }
 
 wasm() {

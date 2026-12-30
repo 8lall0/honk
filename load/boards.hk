@@ -2,26 +2,34 @@ module load
 
 import "strings"
 
-// Board is a board that comes with honk. Its module is the files of three
-// directories: std/board/<Name>, std/chip/<Chip> and std/chip/common.
+// Board is a board that comes with honk. Its module is the files of
+// std/board/<Name>, std/chip/<Chip> and what the chip shares with others.
 struct Board {
-    Name  string // honk.mod's `platform <name>`
-    Title string
-    Chip  string
-    Arch  string
-    Port  string // in its serial port's name (/dev/serial/by-id)
-    Image string // what its flash.sh takes: the end of the file's name
+    Name   string // honk.mod's `platform <name>`
+    Title  string
+    Chip   string
+    Shared []string // more directories of std/chip
+    Arch   string
+    Port   string // in its serial port's name (/dev/serial/by-id)
+    Image  string // what its flash.sh takes: the end of the file's name
 }
 
-let boardList = [3]Board{
-    Board{ Name: "pico", Title: "a Raspberry Pi Pico", Chip: "rp2040", Arch: "armv6m", Port: "Honk_on_a_Pico", Image: ".uf2" },
-    Board{ Name: "weact_h743", Title: "WeAct's MiniSTM32H743", Chip: "stm32h743", Arch: "armv6m", Port: "Honk_on_a_WeAct", Image: ".bin" },
-    Board{ Name: "esp32s3", Title: "an ESP32-S3", Chip: "esp32s3", Arch: "xtensa", Port: "Espressif_USB_JTAG", Image: ".bin" },
+// boards is the list of them.
+func boards() []Board {
+    return []Board{
+        Board{ Name: "pico", Title: "a Raspberry Pi Pico", Chip: "rp2040", Shared: []string{"common"}, Arch: "armv6m", Port: "Honk_on_a_Pico", Image: ".uf2" },
+        Board{ Name: "weact_h743", Title: "WeAct's MiniSTM32H743", Chip: "stm32h743", Shared: []string{"common"}, Arch: "armv6m", Port: "Honk_on_a_WeAct", Image: ".bin" },
+        Board{ Name: "esp32s3", Title: "an ESP32-S3", Chip: "esp32s3", Shared: []string{"common"}, Arch: "xtensa", Port: "Espressif_USB_JTAG", Image: ".bin" },
+        Board{ Name: "uno", Title: "an Arduino Uno", Chip: "atmega328p", Shared: []string{"avr", "avr_uart"}, Arch: "avr", Image: ".bin" },
+        Board{ Name: "nano", Title: "an Arduino Nano", Chip: "atmega328p", Shared: []string{"avr", "avr_uart"}, Arch: "avr", Image: ".bin" },
+        Board{ Name: "mega", Title: "an Arduino Mega 2560", Chip: "atmega2560", Shared: []string{"avr", "avr_uart"}, Arch: "avr", Image: ".bin" },
+        Board{ Name: "leonardo", Title: "an Arduino Leonardo", Chip: "atmega32u4", Shared: []string{"avr"}, Arch: "avr", Port: "Honk_on_a_Leonardo", Image: ".bin" },
+    }
 }
 
 // BoardNamed is the board name, false if none comes with honk.
 func BoardNamed(name string) (Board, bool) {
-    for b in boardList {
+    for b in boards() {
         if b.Name == name {
             return clone(b), true
         }
@@ -32,24 +40,33 @@ func BoardNamed(name string) (Board, bool) {
 // BoardNames is the boards' names, each with what it is.
 func BoardNames() string {
     let mut out []string
-    for b in boardList {
+    for b in boards() {
         append(mut out, b.Name + " (" + b.Title + ")")
     }
     return strings.Join(out, ", ")
 }
 
-// BoardFile is a file of the board name's: its own, or its chip's.
+// BoardFile is a file of the board name's: its own, its chip's, or one the chip
+// shares. boot.S is all of them, one after the other.
 func BoardFile(name string, file string) string {
     let b, _ = BoardNamed(name)
     let files, _ = stdSources()
-    for dir in []string{"std/board/" + name, "std/chip/" + b.Chip} {
+    let mut dirs = []string{"std/board/" + name, "std/chip/" + b.Chip}
+    for d in b.Shared {
+        append(mut dirs, "std/chip/" + d)
+    }
+    let mut out = ""
+    for dir in dirs {
         for f in files {
             if f.Path == dir + "/" + file {
-                return clone(f.Data)
+                append(mut out, f.Data)
+                if file != "boot.S" {
+                    return out
+                }
             }
         }
     }
-    return ""
+    return out
 }
 
 // boardArch is the architecture of a board that comes with honk (a

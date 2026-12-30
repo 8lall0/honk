@@ -1,0 +1,163 @@
+module check
+
+import "strings"
+
+// small reports a chip with too little room for the fast versions of things,
+// as std/internal/small does for the library.
+func (g Gen) small() bool {
+    return g.arch == "avr"
+}
+
+// smallMaps is the runtime ir with maps for small chips: the same entries, in
+// their order, and dead bits (irtext.hk, "maps"), but no index. A lookup goes
+// from entry to entry, which the few that fit there allow; nslots stays 0, so
+// the dead bits are all that slots points to.
+func smallMaps(ir string) string {
+    let mut out = clone(ir)
+    for def in strings.Split(smallMapsIR(), "\n\n") {
+        let head = def[:strings.Index(def, "(") + 1]
+        let at = strings.Index(out, "\n" + head) + 1
+        if at == 0 {
+            panic("smallMaps: no " + head)
+        }
+        out = out[:at] + strings.TrimSpace(def) + out[at + strings.Index(out[at:], "\n}\n") + 2:]
+    }
+    return out
+}
+
+func smallMapsIR() string {
+    return `define private i64 @honk_map_next(ptr %m, i64 %from) {
+entry:
+  %null = icmp eq ptr %m, null
+  br i1 %null, label %zero, label %have
+zero:
+  ret i64 0
+have:
+  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
+  %n = load i64, ptr %lp
+  %bits = call ptr @honk_map_dead(ptr %m)
+  br label %loop
+loop:
+  %i = phi i64 [ %from, %have ], [ %i1, %dead ]
+  %past = icmp sge i64 %i, %n
+  br i1 %past, label %end, label %in
+in:
+  %w = lshr i64 %i, 3
+  %wp = getelementptr i8, ptr %bits, i64 %w
+  %byte = load i8, ptr %wp
+  %low = trunc i64 %i to i8
+  %b = and i8 %low, 7
+  %sh = lshr i8 %byte, %b
+  %gone = trunc i8 %sh to i1
+  br i1 %gone, label %dead, label %live
+dead:
+  %i1 = add i64 %i, 1
+  br label %loop
+live:
+  ret i64 %i
+end:
+  ret i64 %n
+}
+
+define private i64 @honk_map_find(ptr %m, i64 %ik, %str %sk, i1 %isstr, i64 %es) {
+entry:
+  %null = icmp eq ptr %m, null
+  br i1 %null, label %miss, label %have
+have:
+  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
+  %n = load i64, ptr %lp
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %have ], [ %i1, %other ]
+  %j = call i64 @honk_map_next(ptr %m, i64 %i)
+  %more = icmp slt i64 %j, %n
+  br i1 %more, label %look, label %miss
+look:
+  %e = call ptr @honk_map_entry(ptr %m, i64 %j, i64 %es)
+  %eq = call i1 @honk_map_keyeq(ptr %e, i64 %ik, %str %sk, i1 %isstr)
+  br i1 %eq, label %hit, label %other
+other:
+  %i1 = add i64 %j, 1
+  br label %loop
+hit:
+  ret i64 %j
+miss:
+  ret i64 -1
+}
+
+define private i64 @honk_map_find_near(ptr %m, i64 %i, i64 %ik, %str %sk, i1 %isstr, i64 %es) alwaysinline {
+  %r = call i64 @honk_map_find(ptr %m, i64 %ik, %str %sk, i1 %isstr, i64 %es)
+  ret i64 %r
+}
+
+define private void @honk_map_reindex(ptr %m, i64 %es, i1 %isstr) {
+  %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
+  %old = load ptr, ptr %slp
+  call void @honk_sys_free(ptr %old)
+  %cp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 2
+  %cap = load i64, ptr %cp
+  %up = add i64 %cap, 63
+  %words = lshr i64 %up, 6
+  %bytes = mul i64 %words, 8
+  %bits = call ptr @honk_alloc(i64 %bytes)
+  store ptr %bits, ptr %slp
+  ret void
+}
+
+define private ptr @honk_map_insert(ptr %mp, i64 %ik, %str %sk, i1 %isstr, i64 %es) {
+entry:
+  %m0 = load ptr, ptr %mp
+  %null = icmp eq ptr %m0, null
+  br i1 %null, label %new, label %have
+new:
+  %mn = call ptr @honk_alloc(i64 48)
+  store ptr %mn, ptr %mp
+  br label %have
+have:
+  %m = phi ptr [ %m0, %entry ], [ %mn, %new ]
+  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
+  %n = load i64, ptr %lp
+  %cp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 2
+  %cap = load i64, ptr %cp
+  %full = icmp eq i64 %n, %cap
+  br i1 %full, label %squeeze, label %push
+squeeze:
+  call void @honk_map_compact(ptr %m, i64 %es)
+  br label %push
+push:
+  %e = call ptr @honk_slice_push(ptr %m, i64 %es)
+  br i1 %isstr, label %skey, label %ikey
+skey:
+  store %str %sk, ptr %e
+  br label %stored
+ikey:
+  store i64 %ik, ptr %e
+  br label %stored
+stored:
+  br i1 %full, label %bits, label %done
+bits:
+  ; room for as many entries as there is now, all of them alive
+  call void @honk_map_reindex(ptr %m, i64 %es, i1 %isstr)
+  br label %done
+done:
+  ret ptr %e
+}
+
+define private void @honk_map_remove(ptr %m, i64 %idx, i64 %es, i1 %isstr) {
+  %bits = call ptr @honk_map_dead(ptr %m)
+  %w = lshr i64 %idx, 3
+  %wp = getelementptr i8, ptr %bits, i64 %w
+  %old = load i8, ptr %wp
+  %low = trunc i64 %idx to i8
+  %b = and i8 %low, 7
+  %bit = shl i8 1, %b
+  %new = or i8 %old, %bit
+  store i8 %new, ptr %wp
+  %dp = getelementptr %maphdr, ptr %m, i32 0, i32 3
+  %dead = load i64, ptr %dp
+  %dead1 = add i64 %dead, 1
+  store i64 %dead1, ptr %dp
+  ret void
+}
+`
+}

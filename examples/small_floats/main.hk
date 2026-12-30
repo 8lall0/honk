@@ -1,0 +1,31 @@
+module main
+
+import "fmt"
+import "internal/fp"
+import "math"
+
+// What a small chip prints for a decimal (fp.SmallValue) is what every other
+// one does, to the last digit.
+func main() {
+    let mut xs = []f64{0.0, -0.0, 1.0, -1.0, 10.0, 0.1, 0.3, 100000.0, 999999.0, 1000000.0, 1234567.0, 123456.5, 0.0001, 0.00012, 0.00001, 1e17, 1e21, 1e-7, 5e-324,
+        2.2250738585072014e-308, 2.225073858507201e-308, 1.7976931348623157e308, 9007199254740993.0, 1.0 / 3.0, 100.0 / 7.0, 1e100, 3.4028234663852886e38, 1e-45, 21.5, math.Inf(1),
+        math.Inf(-1), math.NaN()}
+    let mut s u64 = 88172645463325252
+    for i in 0..2000 {
+        s = s ^ s << 13
+        s = s ^ s >> 7
+        s = s ^ s << 17
+        append(mut xs, math.Float64frombits(s), f64(i64(s >> 40)) / 1000.0, f64(i) / 64.0, math.Float64frombits(s >> 12), math.Float64frombits(u64(i % 2047) << 52))
+    }
+    let mut wrong = 0
+    for x in xs {
+        let y = f64(f32(x))
+        if fp.SmallValue(x, 64) != fp.Value(x, 64) || fp.SmallValue(y, 32) != fp.Value(y, 32) {
+            wrong++
+            if wrong < 5 {
+                fmt.Println(fp.Value(x, 64), fp.SmallValue(x, 64), fp.Value(y, 32), fp.SmallValue(y, 32))
+            }
+        }
+    }
+    fmt.Println(len(xs), "decimals,", wrong, "wrong")
+}

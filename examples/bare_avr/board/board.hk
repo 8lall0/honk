@@ -1,0 +1,109 @@
+// Package board is a platform for QEMU's Arduino Mega (an ATmega2560, whose
+// code runs as the Leonardo's does, with 128 KB of flash and 8 KB of RAM):
+// output on its UART, and at the end a byte 4 and the exit code, on which
+// scripts/qemu-avr.py stops QEMU.
+module board
+
+import "volatile"
+
+func heapStart() u64 {
+    return symbolAddr("__heap_start") & 0xFFFF
+}
+
+func heapEnd() u64 {
+    return symbolAddr("__heap_end") & 0xFFFF
+}
+
+// The heap's first 22 bytes: the next unused byte, then a free list per
+// size class (8 << class bytes). A block has its class in the 2 bytes before
+// it. (Addresses are kept in 16 bits here: 64 cost this chip a lot of code.)
+func load(at u16) u16 {
+    return volatile.Load16(u64(at))
+}
+
+func store(at u16, v u16) {
+    volatile.Store16(u64(at), v)
+}
+
+func list(class u16) u16 {
+    return wrapAdd(u16(heapStart()) + 2, wrapMul(class, 2))
+}
+
+// alloc gives size bytes, or 0 when the heap is used up.
+func alloc(size i64) u64 {
+    if size > 4096 {
+        return 0
+    }
+    let mut c u16 = 0
+    let mut room u16 = 8
+    for room < u16(size) {
+        room <<= 1
+        c++
+    }
+    let free = load(list(c))
+    if free != 0 {
+        store(list(c), load(free))
+        return u64(free)
+    }
+    let top = u16(heapStart())
+    let at = load(top)
+    if at + 2 + room > u16(heapEnd()) {
+        return 0
+    }
+    store(top, at + 2 + room)
+    store(at, c)
+    return u64(at + 2)
+}
+
+func free(addr u64) {
+    if addr != 0 {
+        let at = u16(addr)
+        let l = list(load(at - 2))
+        store(at, load(l))
+        store(l, at)
+    }
+}
+
+func realloc(addr u64, size i64) u64 {
+    if addr == 0 {
+        return alloc(size)
+    }
+    let capacity = i64(u16(8) << load(u16(addr) - 2))
+    if size <= capacity {
+        return addr
+    }
+    let to = alloc(size)
+    if to != 0 {
+        volatile.Copy(to, addr, capacity)
+        free(addr)
+    }
+    return to
+}
+
+// start is the board's setup, before main.
+func start() {
+    volatile.Fill(heapStart(), 0, 22)
+    store(u16(heapStart()), u16(heapStart()) + 22)
+    volatile.Store8(0xC1, 8) // UCSR0B: transmit
+}
+
+func put(b u8) {
+    for volatile.Load8(0xC0) & 0x20 == 0 { // UCSR0A: room for a byte
+    }
+    volatile.Store8(0xC6, b)
+}
+
+// write sends data to the UART (stdout and stderr alike).
+func write(fd i64, data []u8) i64 {
+    for b in data {
+        put(b)
+    }
+    return len(data)
+}
+
+func exit(code i64) {
+    put(4)
+    put(u8(code & 255))
+    for {
+    }
+}

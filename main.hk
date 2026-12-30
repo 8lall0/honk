@@ -474,7 +474,7 @@ func build(args []string) i64 {
             append(mut out, ".wasm")
         }
     }
-    let short = fs.GetString("panic") == "short"
+    let short = fs.GetString("panic") == "short" || arch == "avr" // (texts do not fit its memory)
     if fs.GetString("panic") != "full" && !short {
         eprintln("honk build: -panic is full or short")
         return usageError("build")
@@ -539,8 +539,8 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if arch == "wasm64" || arch == "wasm32" {
         return clangWasm(check.SlotResults(check.WithoutMarks(ir), arch), out, arch, cc, opt)
     }
-    if arch != "arm64" && arch != "armv6m" && arch != "riscv32" && arch != "xtensa" {
-        eprintln("honk build: -os none supports arm64, armv6m, riscv32 and xtensa for now")
+    if arch != "arm64" && arch != "armv6m" && arch != "riscv32" && arch != "xtensa" && arch != "avr" {
+        eprintln("honk build: -os none supports arm64, armv6m, riscv32, xtensa and avr for now")
         return 2
     }
     let mut script = path.Join(platDir, "link.ld")
@@ -563,14 +563,17 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         text = check.SizedStacks(text)
     }
     let mut werr error
+    let mut coded = clone(text)
     if short {
         let codes, texts = shortPanics(text)
         werr = os.WriteFile(out + ".panics", []u8(texts))
-        if werr == error.No {
-            werr = os.WriteFile(llPath, []u8(codes))
-        }
-    } else {
-        werr = os.WriteFile(llPath, []u8(text))
+        coded = codes
+    }
+    if arch == "avr" {
+        coded = check.CodeSpace(coded)
+    }
+    if werr == error.No {
+        werr = os.WriteFile(llPath, []u8(coded))
     }
     if arch == "xtensa" && werr == error.No {
         // clang's Xtensa code names a private symbol without its mark, so
@@ -586,6 +589,7 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     let mut elf = clone(out)
     let mut args = []string{"--target=aarch64-none-elf", "-mstrict-align", opt}
     let mut rtPath = ""
+    let mut rt = ""
     let mut extra []string
     if arch != "arm64" {
         // smallest code; division and decimals, which these cores have no
@@ -606,6 +610,16 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
             for f in []string{"windowed", "fp", "loop", "s32c1i", "bool", "mac16"} {
                 append(mut args, []string{"-Xclang", "-target-feature", "-Xclang", "-" + f}...)
             }
+        } else if arch == "avr" {
+            let mut chip = clone(cpu)
+            if known && chip == "" {
+                let b, _ = load.BoardNamed(path.Base(platDir))
+                chip = clone(b.Chip)
+            }
+            if chip == "" { // (what QEMU has for examples/bare_avr)
+                chip = "atmega2560"
+            }
+            args = []string{"--target=avr", "-mmcu=" + chip}
         } else {
             let lib, lerr = exec.Command("arm-none-eabi-gcc", "-mcpu=cortex-m0plus", "-mthumb", "-print-libgcc-file-name").Output()
             if lerr != error.No {
@@ -620,8 +634,10 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
             }
         }
         append(mut args, []string{"-Oz", "-fno-builtin", "-ffunction-sections", "-fdata-sections"}...)
-        let mut rt = embed.File("std/internal/arm/rt.c")
-        if arch != "armv6m" {
+        rt = embed.File("std/internal/arm/rt.c")
+        if arch == "avr" {
+            rt = embed.File("std/internal/riscv/soft.c") + embed.File("std/internal/avr/rt.c")
+        } else if arch != "armv6m" {
             rt += embed.File("std/internal/riscv/soft.c")
         }
         let rerr = os.WriteFile(rtPath, []u8(rt))
@@ -629,7 +645,7 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
             eprintErr(rerr)
             return 1
         }
-        if strings.HasSuffix(out, ".uf2") || strings.HasSuffix(out, ".bin") {
+        if strings.HasSuffix(out, ".uf2") || strings.HasSuffix(out, ".bin") || strings.HasSuffix(out, ".hex") {
             append(mut elf, ".elf")
         }
     }
@@ -647,7 +663,7 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     for l in links {
         append(mut args, "-l" + l)
     }
-    if cpu != "" {
+    if cpu != "" && arch != "avr" {
         append(mut args, "-mcpu=" + cpu)
     }
     // (a library, or a file that a board's own files include, is not in the key)
@@ -661,19 +677,31 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if len(links) == 0 && !strings.Contains(strings.ToLower(scriptText + bootText), "inc") {
         let mut parts = []string{sentText, scriptText, bootText}
         if rtPath != "" {
-            append(mut parts, embed.File("std/internal/arm/rt.c"))
-            append(mut parts, embed.File("std/internal/riscv/soft.c"))
+            append(mut parts, clone(rt))
         }
         for e in extra { // (libgcc)
             if e != rtPath {
                 append(mut parts, fileSig(e))
             }
         }
+        if arch == "avr" { // (honk changes the assembly too)
+            let self, _ = os.Executable()
+            append(mut parts, fileSig(self))
+        }
         kept = imageFile(cc, args, out, parts)
     }
     let hit = takeImage(kept, elf)
     let mut err error
-    if arch != "arm64" && !hit {
+    if arch == "avr" && !hit {
+        // LLVM's code for these chips is put right before it is assembled
+        for i in 0..len(args) {
+            if err == error.No && (args[i] == llPath || args[i] == rtPath) {
+                let code = args[i] + ".s"
+                err = avrAssembly(cc, args[:slices.Index(args, "-ffreestanding")], args[i], code)
+                args[i] = code
+            }
+        }
+    } else if arch != "arm64" && !hit {
         // the program alone first: clang then says what stack its functions
         // use, and (Xtensa) which it fails on
         let from = slices.Index(args, llPath)
@@ -715,6 +743,8 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         }
     }
     let _ = os.Remove(llPath + ".o")
+    let _ = os.Remove(llPath + ".s")
+    let _ = os.Remove(rtPath + ".s")
     let _ = os.Remove(llPath)
     if known {
         let _ = os.Remove(script)
@@ -733,6 +763,8 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
             uerr = writeESP(elf, out)
         } else if strings.HasSuffix(out, ".bin") {
             uerr = writeBin(elf, out)
+        } else if strings.HasSuffix(out, ".hex") {
+            uerr = writeHex(elf, out)
         } else {
             uerr = writeUF2(elf, out)
         }
@@ -790,6 +822,26 @@ func wasmArch(arch string, narrow bool) string {
         return "wasm32"
     }
     return arch
+}
+
+// avrAssembly compiles src, LLVM IR or C, to the assembly out for an AVR
+// chip, with LLVM's known mistakes put right (check.FixAssembly).
+func avrAssembly(cc string, args []string, src string, out string) error {
+    let mut all = clone(args)
+    // (joined ends of blocks would part the flags' saving from their restoring;
+    // a function's large arrays stay out of its callers' frames)
+    append(mut all, []string{"-ffreestanding", "-Wno-override-module", "-mllvm", "-enable-tail-merge=false", "-mllvm", "-inline-max-stacksize=100", "-S", src, "-o", out}...)
+    let mut cmd = exec.Command(cc, all...)
+    cmd.Stderr = os.Stderr()
+    let ?err = cmd.Run()
+    let text, ?rerr = os.ReadFile(out)
+    let mut code, _ = string(text)
+    if slices.Contains(args, "-mmcu=atmega2560") {
+        let wide, ?werr = check.WideReturns(code)
+        code = wide
+    }
+    let fixed, ?ferr = check.FixAssembly(code)
+    return os.WriteFile(out, []u8(fixed))
 }
 
 // clangWasm compiles ir to the WebAssembly module out and writes honk.js,

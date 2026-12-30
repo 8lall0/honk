@@ -89,41 +89,47 @@ func fixed(f f64, prec i64) string {
         m |= 1 << 52
         e = exp - 1075
     }
-    // the whole part and the part after the point, in words of 32 bits: the
-    // point is between words 33 and 34 (1088 bits after it hold any f64)
-    let mut w = make([]u32, 67)
-    let low = e + 1088
+    // f is a whole number, or its whole part fits 64 bits: w has the one's
+    // bits, or those after the point (1088 hold any f64's), never both
+    let mut w = make([]u32, 34)
+    let mut low = e
+    if e < 0 {
+        low += 1088
+    }
     let at = low / 32
     let by = u64(low % 32)
     w[at] = u32(m << by & 0xFFFFFFFF)
-    w[at + 1] = u32(m << by >> 32)
-    if by > 0 {
+    if at < 33 {
+        w[at + 1] = u32(m << by >> 32)
+    }
+    if by > 0 && at < 32 {
         w[at + 2] = u32(m >> (64 - by))
     }
-    let mut digits []u8 // the whole part, backwards
-    let mut top = 66
-    for {
-        for top >= 34 && w[top] == 0 {
-            top--
-        }
-        if top < 34 {
-            break
-        }
-        let mut rest u32 = 0 // by tens, in halves: no division of 64 bits
-        for let mut i = top; i >= 34; i-- {
-            let hi = rest << 16 | w[i] >> 16
-            let lo = hi % 10 << 16 | w[i] & 0xFFFF
-            rest = lo % 10
-            w[i] = hi / 10 << 16 | lo / 10
-        }
-        append(mut digits, '0' + u8(rest))
-    }
-    if len(digits) == 0 {
-        append(mut digits, '0')
-    }
     let mut out = []u8{'0'} // room for a carry
-    for let mut i = len(digits) - 1; i >= 0; i-- {
-        append(mut out, digits[i])
+    if e < 0 {
+        append(mut out, []u8(str(m >> u64(min(-e, 63))))...)
+    } else {
+        let mut digits []u8 // backwards
+        let mut top = 33
+        for {
+            for top >= 0 && w[top] == 0 {
+                top--
+            }
+            if top < 0 {
+                break
+            }
+            let mut rest u32 = 0 // by tens, in halves: no division of 64 bits
+            for let mut i = top; i >= 0; i-- {
+                let hi = rest << 16 | w[i] >> 16
+                let lo = hi % 10 << 16 | w[i] & 0xFFFF
+                rest = lo % 10
+                w[i] = hi / 10 << 16 | lo / 10
+            }
+            append(mut digits, '0' + u8(rest))
+        }
+        for let mut i = len(digits) - 1; i >= 0; i-- {
+            append(mut out, digits[i])
+        }
     }
     if prec > 0 {
         append(mut out, '.')

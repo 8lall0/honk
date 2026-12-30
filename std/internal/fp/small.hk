@@ -1,0 +1,182 @@
+module fp
+
+import "math"
+import "math/bits"
+
+// SmallValue is Value for small chips: the same text with less code, one
+// digit or piece at a time.
+func SmallValue(f f64, bitSize i64) string {
+    if f != f {
+        return "NaN"
+    }
+    let b = math.Float64bits(f)
+    let mut out = ""
+    if b >> 63 != 0 {
+        out = "-"
+    }
+    let mut m = b << 12 >> 1 // the mantissa's highest bit goes to bit 63
+    let mut e = i64(b >> 52) & 0x7ff
+    if e == 0x7ff {
+        if out == "" {
+            out = "+"
+        }
+        return out + "Inf"
+    }
+    if e != 0 {
+        m |= 1 << 63
+        e -= 1086
+    } else if m == 0 {
+        return out + "0.0"
+    } else {
+        let s = bits.LeadingZeros64(m)
+        m = m << s
+        e = -1085 - s
+    }
+    let mut z i32 = 11 // the bits of m below the float's own
+    let mut below = -1085 - i32(e)
+    if bitSize == 32 {
+        z = 40
+        below = -189 - i32(e)
+    }
+    if below > 0 {
+        z += below
+    }
+    let mut d, p = smallShort(m, i32(e), z, below < 0)
+    for d % 10 == 0 {
+        d = d / 10
+        p++
+    }
+    let digits = str(d)
+    let n = len(digits)
+    let point = n + i64(p)
+    if point > -4 && point <= 6 {
+        if point <= 0 {
+            return out + "0.000"[:2 - point] + digits
+        }
+        if point >= n {
+            return out + digits + "00000"[:point - n] + ".0"
+        }
+        return out + digits[:point] + "." + digits[point:]
+    }
+    append(mut out, digits[:1])
+    if n > 1 {
+        append(mut out, ".", digits[1:])
+    }
+    let mut exp = point - 1
+    if exp < 0 {
+        exp = -exp
+        append(mut out, "e-")
+    } else {
+        append(mut out, "e+")
+    }
+    if exp < 10 {
+        append(mut out, "0")
+    }
+    append(mut out, str(exp))
+    return out
+}
+
+// smallShort is shortFloat for m * 2**e, whose lowest z bits are not the
+// float's own; normal: the floats below a power of two are nearer.
+func smallShort(m u64, e i32, z i32, normal bool) (u64, i32) {
+    let half = u64(1) << u32(z - 1)
+    let mut lo = m - half
+    let mut p = (e + z) * 78913 >> 18 // log10Pow2
+    if normal && m == 1 << 63 {
+        lo = m - half / 2
+        p = ((e + z) * 631305 - 261663) >> 21 // skewed
+    }
+    let odd = m >> u32(z) & 1
+    let hi, low = smallPow10(-p)
+    let pre = scaler{ pmHi: hi, pmLo: low, s: i64(-(e + (-p * 108853 >> 15) + 3)) } // log2Pow10
+    let dmin = ceilU(uscale(lo, pre) + odd)
+    let dmax = floorU(uscale(m + half, pre) - odd)
+    let d = dmax / 10
+    if d * 10 >= dmin {
+        return d, p + 1
+    }
+    if dmin < dmax {
+        return roundU(uscale(m, pre)), p
+    }
+    return dmin, p
+}
+
+// smallPow10 is pow10At, a byte at a time.
+func smallPow10(p i32) (u64, u64) {
+    let mut d [103]u8 // 5**|p|, the low byte first; 5**348 has 809 bits
+    d[0] = 1
+    let mut times = p
+    if p < 0 {
+        times = -p
+    }
+    for _ in 0..i64(times) {
+        let mut carry u16 = 0
+        for i in 0..103 {
+            carry += u16(d[i]) * 5
+            d[i] = u8(carry & 255)
+            carry >>= 8
+        }
+    }
+    let mut r [103]u8 // below 0, 2**k / 5**|p| by long division: what is left
+    let mut hi u64 = 0
+    let mut lo u64 = 0
+    if p >= 0 {
+        r = d
+    } else {
+        r[0] = 1
+        for !holds(r, d) {
+            double(mut r)
+        }
+    }
+    let mut left = 128
+    for left > 0 {
+        let mut bit u64 = 0
+        if p >= 0 { // the highest bits, from the first that is 1
+            bit = u64(r[102] >> 7)
+            double(mut r)
+        } else {
+            if holds(r, d) {
+                bit = 1
+                let mut borrow u16 = 0
+                for i in 0..103 {
+                    let x = 256 + u16(r[i]) - u16(d[i]) - borrow
+                    r[i] = u8(x & 255)
+                    borrow = 1 - x >> 8
+                }
+            }
+            double(mut r)
+        }
+        if hi | lo | bit != 0 {
+            hi = hi << 1 | lo >> 63
+            lo = lo << 1 | bit
+            left--
+        }
+    }
+    for b in r {
+        if b != 0 { // something was cut
+            lo = wrapAdd(lo, 1)
+            hi += b64(lo == 0)
+            break
+        }
+    }
+    return hi + b64(lo != 0), wrapSub(0, lo)
+}
+
+func double(r mut [103]u8) {
+    let mut carry u8 = 0
+    for i in 0..103 {
+        let high = r[i] >> 7
+        r[i] = r[i] << 1 | carry
+        carry = high
+    }
+}
+
+// holds reports whether r is at least d.
+func holds(r [103]u8, d [103]u8) bool {
+    for let mut i = 102; i >= 0; i-- {
+        if r[i] != d[i] {
+            return r[i] > d[i]
+        }
+    }
+    return true
+}
