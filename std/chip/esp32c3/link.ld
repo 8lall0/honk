@@ -17,9 +17,10 @@ SECTIONS {
   .bss (NOLOAD) : ALIGN(16) { __bss_start = .; *(.sbss*) *(.bss*) *(COMMON) . = ALIGN(16); __bss_end = .; } :ram
   /DISCARD/ : { *(.eh_frame*) }
   __heap_start = __bss_end;
-  __heap_end = 0x3FCCC000;
   __stack_top = 0x3FCD0000;
+  PROVIDE(__main_stack = 16384); /* (honk build says what main needs, when it can tell) */
+  __heap_end = __stack_top - __main_stack;
   __goroutine_stack = 8192;
 }
-ASSERT(__bss_end < 0x3FCC0000, "the program's variables are larger than the chip's RAM")
 ASSERT(LOADADDR(.data) + SIZEOF(.data) <= 0x400000, "the program is larger than 4 MB of flash")
+ASSERT(__heap_start + 4096 <= __heap_end, "the program's variables and main's stack are larger than the chip's RAM")

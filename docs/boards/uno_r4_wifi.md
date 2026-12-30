@@ -145,8 +145,9 @@ Updater" in its Tools menu.
 
 - UDP, TLS, waiting for connections, PWM, the voltage output on A0, the clock with the battery.
 - A program, what it holds and its stacks must fit in 240 KB of flash and 32 KB
-  of memory; `main` has 8 KB of it, and a goroutine gets what the compiler
-  finds it needs, or 8 KB when that cannot be told: few such goroutines fit.
+  of memory. `main` and each goroutine get the stack the compiler finds they
+  need, or 8 KB when that cannot be told (a function in them calls itself, as
+  `fmt.Printf`'s do): few such goroutines fit.
   With no memory left a program stops with "out of memory".
 - The chip's unit for decimals is not used: they are worked out in software.
 - The Uno R4 Minima has the same chip, but another loader: not supported yet.

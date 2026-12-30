@@ -728,6 +728,12 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         let needs = check.StackNeeds(text, usage)
         for f in needs.keys() {
             let n, _ = needs.get(f)
+            if f == check.MainStart {
+                if n >= 0 { // (else what the board's link.ld says)
+                    slices.Insert(mut args, 0, "-Wl,--defsym=__main_stack=" + str(n)) // (before link.ld uses it)
+                }
+                continue
+            }
             let mut size = str(n)
             if n < 0 && arch == "armv6m" {
                 size = "8192"

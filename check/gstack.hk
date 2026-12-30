@@ -69,8 +69,12 @@ func SizedStacks(ir string) string {
     return out
 }
 
+// MainStart is where a board's program starts: what it and main need is
+// main's stack.
+let MainStart = "honk_start"
+
 // StackNeeds gives the stack for each first function of a goroutine in ir (as
-// SizedStacks left it), -1 when there is no telling. usage is clang's list:
+// SizedStacks left it) and for MainStart, -1 when there is no telling. usage is clang's list:
 // a line "file:function<tab>bytes<tab>static" each.
 func StackNeeds(ir string, usage string) map[string]i64 {
     let mut g = stackGraph{}
@@ -85,7 +89,8 @@ func StackNeeds(ir string, usage string) map[string]i64 {
             g.frames.set(clone(parts[0][colon + 4:]), n)
         }
     }
-    let starts = g.read(ir)
+    let mut starts = g.read(ir)
+    append(mut starts, clone(MainStart))
     // the panics first, each from its start
     for f in g.nodes.keys() {
         if strings.HasPrefix(f, "honk_panic") {

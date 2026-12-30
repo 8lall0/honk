@@ -3620,6 +3620,14 @@ goroutine's stack is as large as its deepest chain of calls, from clang's
 runtime, an interrupt and a panic's text; 8 KB when a function calls itself. The
 linker is told (`honk_stack.NAME`). Functions still check their stack, so a
 wrong answer is a panic. A typical one takes 5 KB, not 8.
+**Main's stack on boards** (2026-12-30, user's call; the same chips): sized the
+same way, from `honk_start` (`__main_stack`, which a board's link.ld gives the
+usual size with PROVIDE and takes from the end of the RAM); what does not fit
+fails to link. Before, main had 8 KB on the Uno R4, and Bluetooth went over. A
+program whose main reaches a function that calls itself (fmt.Printf's does)
+keeps the usual size. Also measured then: marks are on nearly all variables
+already, and values of 32 bytes or more kept in memory save no stack: what is
+left is what 8 registers cannot hold.
 
 ## Native functions
 

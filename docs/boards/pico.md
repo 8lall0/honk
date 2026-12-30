@@ -212,6 +212,6 @@ light and its name, and a line in `load/boards.hk`.
 
 One of the two cores is used. There are no drivers yet for PWM or the PIO,
 and none for sensors or displays. Files, the network and operating
-system threads are compile errors. A goroutine gets the stack the compiler
-finds it needs, or 8 KB when a function in it calls itself; going over
-it is a panic, not a corrupted memory.
+system threads are compile errors. `main` and each goroutine get the stack
+the compiler finds they need, or 24 and 8 KB when a function in them calls
+itself; going over it is a panic, not a corrupted memory.

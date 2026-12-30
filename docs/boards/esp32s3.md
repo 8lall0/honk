@@ -86,8 +86,8 @@ it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.
   variables, its stacks, what it allocates) must fit in 288 KB of memory.
 - One of the two processors, at 160 of its 240 MHz, without its unit for
   decimals: they are worked out in software.
-- `main` has 13 KB of stack; a goroutine gets what the compiler finds it needs,
-  or 8 KB when a function in it calls itself. Parts of the library
+- `main` and each goroutine get the stack the compiler finds they need, or 16
+  and 8 KB when a function in them calls itself. Parts of the library
   (cryptography, compression) can need more than `main` has, and stop the
   program with "stack overflow".
 - No PWM, no extra memory

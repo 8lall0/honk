@@ -1020,6 +1020,16 @@ func checkPanics(honk string) string {
             return "examples/uno_r4_wifi_" + radio + ":\n" + e7
         }
     }
+    // main's stack is what main needs: too much for the chip is an error
+    let _j, _e, c8 = honkRun(honk, []string{"init", "-board", "uno_r4_wifi", name + ".d"}, "")
+    for n in []string{"1200", "4000"} { // (9.6 KB of main's own, more than the usual 8; 32 KB)
+        let _ = os.WriteFile(name + ".d/main.hk", []u8("module main\n\nimport \"fmt\"\n\nfunc main() {\n    let mut a [" + n + "]i64\n    for i in 0..len(a) {\n        a[i] = i * i\n    }\n    let mut sum = 0\n    for x in a {\n        sum += x\n    }\n    fmt.Println(sum, a[7])\n}\n"))
+        let _o, e9, c9 = honkRun(honk, []string{"build", "-o", name + ".bin", name + ".d"}, "")
+        if c8 != 0 || (c9 == 0) != (n == "1200") || c9 != 0 && !strings.Contains(e9, "main's stack are larger") {
+            return "main's stack with [" + n + "]i64 on an uno_r4_wifi:\n" + e9
+        }
+    }
+    let _ = os.RemoveAll(name + ".d")
     let arduino = checkArduinos(honk, name)
     if arduino != "" {
         return arduino
