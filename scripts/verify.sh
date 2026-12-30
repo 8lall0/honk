@@ -139,8 +139,8 @@ neg() { # file: refused by own.hk, so by the verifier
     echo "module test" > "$d/honk.mod"
     HONKROOT=$ROOT "$HONK" check -verify-ir "$d/ir" "$d" > /dev/null 2> "$d/err" && return 0
     [ -s "$d/ir" ] || return 0 # a type error: no ownership pass
-    if grep -qE 'which owns its own copy of it|which cannot be cloned|which it only has a copy of' "$d/err"; then
-        return 0 # rules about what a closure means, not memory safety: not the verifier's
+    if grep -qE 'which owns its own copy of it|which cannot be cloned|which it only has a copy of|a panic could leave it half changed' "$d/err"; then
+        return 0 # rules about what a closure or p.Try means, not memory safety: not the verifier's
     fi
     if grep -q '^bad internal-' "$d/ir"; then
         echo "INTERNAL $f: $(grep -m1 '^bad internal-' "$d/ir")"; return 1 # not a verdict
