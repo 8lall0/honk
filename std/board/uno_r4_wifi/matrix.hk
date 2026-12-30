@@ -1,0 +1,50 @@
+// The board's 96 lights, 8 rows of 12, on 11 pins: a light is on while the
+// first of its two pins is high and the second low, the others off. Timer 1
+// goes from one light to the next, all of them 80 times a second.
+module machine
+
+import "volatile"
+
+let wires = [11]Pin{P003, P004, P011, P012, P013, P015, P204, P205, P206, P212, P213}
+
+// lights is each light's two wires: 16 times the first, and the second.
+let lights = [96]u8{
+    115, 55, 116, 71, 52, 67, 120, 135, 56, 131, 72, 132,
+    112, 7, 48, 3, 64, 4, 128, 8, 118, 103, 54, 99,
+    70, 100, 134, 104, 6, 96, 117, 87, 53, 83, 69, 84,
+    133, 88, 5, 80, 101, 86, 113, 23, 49, 19, 65, 20,
+    129, 24, 1, 16, 97, 22, 81, 21, 114, 39, 50, 35,
+    66, 36, 130, 40, 2, 32, 98, 38, 82, 37, 18, 33,
+    122, 167, 58, 163, 74, 164, 138, 168, 10, 160, 106, 166,
+    90, 165, 26, 161, 42, 162, 121, 151, 57, 147, 73, 148,
+}
+
+// Show lights the matrix: the lower 12 bits of each of the 8 rows, the
+// leftmost light the highest of them.
+func Show(rows [8]u16) {
+    for i in 0..4 {
+        set(320 + u64(i) * 4, u32(rows[i * 2]) | u32(rows[i * 2 + 1]) << 16)
+    }
+    if volatile.Load32(gpt1 + 0x2C) & 1 == 0 {
+        volatile.Store32(gpt1 + 0x30, 1)
+        volatile.Store32(gpt1 + 0x64, 390) // 3 MHz / 391
+        volatile.Store32(gpt1 + 0x48, 0)
+        event(1, 101)
+        volatile.Store32(gpt1 + 0x2C, 2 << 24 | 1)
+    }
+}
+
+// nextLight puts one light out and the next on, if it should be.
+func nextLight() {
+    let n = get(336)
+    let old = lights[n]
+    volatile.Store32(functions + u64(wires[old >> 4]) * 4, 0)
+    volatile.Store32(functions + u64(wires[old & 15]) * 4, 0)
+    let next = (n + 1) % 96
+    set(336, next)
+    if u32(volatile.Load16(heapStart() + 320 + u64(next / 12) * 2)) >> (11 - next % 12) & 1 == 1 {
+        let l = lights[next]
+        volatile.Store32(functions + u64(wires[l & 15]) * 4, 1 << 2)
+        volatile.Store32(functions + u64(wires[l >> 4]) * 4, 1 << 2 | 1)
+    }
+}

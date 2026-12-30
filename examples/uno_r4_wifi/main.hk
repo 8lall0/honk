@@ -1,0 +1,58 @@
+// The first program of an Arduino Uno R4 WiFi: HONK runs over its matrix of
+// lights while the light marked L blinks and main prints.
+module main
+
+import "fmt"
+import "machine"
+import "thread"
+import "time"
+
+// The letters, 7 rows of dots, with the space between them.
+let word = [7]string{
+    "#   #  ###  #   # #   # ",
+    "#   # #   # ##  # #  #  ",
+    "#   # #   # # # # # #   ",
+    "##### #   # # # # ##    ",
+    "#   # #   # #  ## # #   ",
+    "#   # #   # #   # #  #  ",
+    "#   #  ###  #   # #   # ",
+}
+
+// sign runs the word from right to left, with room for it to leave.
+func sign() {
+    let width = len(word[0]) + 12
+    for let mut at = 0; true; at = (at + 1) % width {
+        let mut rows [8]u16
+        for y, line in word {
+            for x in 0..12 {
+                let from = (at + x) % width
+                rows[y] = rows[y] << 1
+                if from >= 12 && line[from - 12] == '#' {
+                    rows[y] |= 1
+                }
+            }
+        }
+        machine.Show(rows)
+        time.Sleep(90 * time.Millisecond)
+    }
+}
+
+func blink() {
+    machine.LED.Configure(machine.PinConfig{ Mode: machine.PinOutput })
+    for {
+        machine.LED.High()
+        time.Sleep(500 * time.Millisecond)
+        machine.LED.Low()
+        time.Sleep(500 * time.Millisecond)
+    }
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    p.Go(sign())
+    p.Go(blink())
+    for let mut i = 0; true; i++ {
+        fmt.Println("hello from the Uno R4:", i, time.Now().UnixMilli())
+        time.Sleep(time.Second)
+    }
+}

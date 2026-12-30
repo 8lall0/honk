@@ -27,7 +27,7 @@ func runBoard(board string, flags []string, dir string) i64 {
     }
     let short, serr = os.ReadFile(file + ".panics")
     let mut port = ""
-    if b.Arch == "avr" {
+    if b.Arch == "avr" || b.Chip == "ra4m1" {
         let at, err = flashArduino(b, file)
         for end in []string{"", ".panics"} {
             let _ = os.Remove(file + end)
@@ -132,6 +132,12 @@ func boardStart(board string) string {
         return embed.File("examples/esp32s3/main.hk")
     }
     let b, _ = load.BoardNamed(board)
+    if b.Chip == "ra4m1" {
+        return embed.File("examples/uno_r4_wifi/main.hk")
+    }
+    if b.Chip == "esp32c3" {
+        return embed.File("examples/esp32c3/main.hk")
+    }
     if b.Arch == "avr" {
         return embed.File("examples/uno/main.hk")
     }

@@ -1,0 +1,262 @@
+// What Espressif's chips share: the serial port over their own USB, the pins
+// and the clock. The chip's file has the addresses.
+module machine
+
+import "volatile"
+
+func set32(addr u64, bits u32) {
+    volatile.Store32(addr, volatile.Load32(addr) | bits)
+}
+
+// now is the time since the start, in nanoseconds.
+func now() i64 {
+    volatile.Store32(clock + 4, 1 << 30) // a copy to read, please
+    for volatile.Load32(clock + 4) & (1 << 29) == 0 {
+    }
+    for {
+        // (an interrupt may take another copy between the halves)
+        let hi = volatile.Load32(clock + 0x40)
+        let lo = volatile.Load32(clock + 0x44)
+        if volatile.Load32(clock + 0x40) == hi {
+            return i64(u64(hi) << 32 | u64(lo)) * 125 / 2
+        }
+    }
+    return 0
+}
+
+// ---------- the serial port ----------
+
+// What is printed waits in a ring of the last 1024 bytes and leaves in packets
+// of up to 63, each kept until the computer has taken it. The first one leaves
+// a fifth of a second after a terminal opens the port, which it has set up by
+// then (Linux sends back what comes before).
+let ringSize u32 = 1024
+let sHead u64 = 244   // bytes ever put in the ring
+let sQuiet u64 = 248  // nobody reads
+let sTail u64 = 252   // bytes ever taken
+let sSent u64 = 256   // bytes of the packet on its way
+let sAsked u64 = 260  // the computer has asked for it
+let sOpen u64 = 264   // ticks since a terminal opened the port, up to 20
+let sMissed u64 = 268 // ticks in which nobody asked for bytes
+
+func get(at u64) u32 {
+    return volatile.Load32(heapStart() + at)
+}
+
+func set(at u64, v u32) {
+    volatile.Store32(heapStart() + at, v)
+}
+
+func ring(n u32) u64 {
+    return heapStart() + 272 + u64(n % ringSize)
+}
+
+// look sees, at each tick, whether a terminal has the port open: the computer
+// then keeps asking for bytes.
+func look() {
+    if volatile.Load32(usb + 8) & (1 << 8) != 0 {
+        volatile.Store32(usb + 0x14, 1 << 8)
+        set(sAsked, 1)
+        set(sMissed, 0)
+        if get(sOpen) < 20 {
+            set(sOpen, get(sOpen) + 1)
+        }
+    } else if get(sMissed) < 5 {
+        set(sMissed, get(sMissed) + 1)
+    } else {
+        set(sOpen, 0)
+    }
+}
+
+// send gives the port the next packet, if it can take one. With interrupts
+// held (hold), or in one.
+func send() {
+    if get(sOpen) < 20 || volatile.Load32(usb + 4) & 2 == 0 {
+        return // nobody there, or the last one is still on its way
+    }
+    // (it can take one also once the cable's connection restarts, the packet
+    // lost: taken only if the computer has asked)
+    if get(sSent) != 0 && (get(sAsked) != 0 || volatile.Load32(usb + 8) & (1 << 8) != 0) {
+        set(sTail, wrapAdd(get(sTail), get(sSent)))
+        set(sQuiet, 0)
+    }
+    set(sAsked, 0)
+    volatile.Store32(usb + 0x14, 1 << 8)
+    let mut n = wrapSub(get(sHead), get(sTail))
+    if n > 63 {
+        n = 63
+    }
+    for i in 0..n {
+        volatile.Store32(usb, u32(volatile.Load8(ring(wrapAdd(get(sTail), i)))))
+    }
+    set(sSent, n)
+    if n > 0 {
+        volatile.Store32(usb + 4, 1)
+    }
+}
+
+// put adds b to the ring. When it is full it waits for the computer, if there
+// is one (it says so each millisecond, bit 1), 2 seconds at most, else half a
+// second; then the oldest byte goes.
+func put(b u8) {
+    let mut start = 0
+    for {
+        let held = hold()
+        let head = get(sHead)
+        if wrapSub(head, get(sTail)) >= ringSize {
+            send()
+        }
+        let full = wrapSub(head, get(sTail)) >= ringSize
+        if full && get(sQuiet) != 0 {
+            set(sTail, wrapAdd(get(sTail), 1))
+            if get(sSent) > 0 {
+                set(sSent, get(sSent) - 1)
+            }
+        }
+        if !full || get(sQuiet) != 0 {
+            volatile.Store8(ring(head), b)
+            set(sHead, wrapAdd(head, 1))
+            release(held)
+            return
+        }
+        release(held)
+        if start == 0 {
+            start = now()
+            volatile.Store32(usb + 0x14, 1 << 1)
+        }
+        let waited = now() - start
+        if waited > 2000000000 || waited > 500000000 && volatile.Load32(usb + 8) & (1 << 1) == 0 {
+            set(sQuiet, 1)
+        }
+    }
+}
+
+// write prints data, for stdout and stderr alike.
+func write(fd i64, data []u8) i64 {
+    for b in data {
+        put(b)
+    }
+    let held = hold()
+    send()
+    release(held)
+    return len(data)
+}
+
+// read gives the bytes typed in the terminal, -1 when there are none yet.
+func read(fd i64, buf mut []u8) i64 {
+    let mut n = 0
+    for n < len(buf) && volatile.Load32(usb + 4) & 4 != 0 {
+        buf[n] = u8(volatile.Load32(usb) & 0xFF)
+        if buf[n] == '\r' { // the Enter key
+            buf[n] = '\n'
+        }
+        n++
+    }
+    if n == 0 && len(buf) > 0 {
+        return -1
+    }
+    return n
+}
+
+// exit stops: there is nothing to go back to. What was printed still leaves.
+func exit(code i64) {
+    let _held = hold()
+    let mut next = now()
+    for {
+        if now() > next {
+            next += 10000000
+            look()
+        }
+        send()
+    }
+}
+
+// ---------- the pins ----------
+
+// Pin is a pin of the chip.
+type Pin u8
+
+// PinMode is what a pin does: PinOutput, or PinInput, which reads either
+// when nothing is connected to it, high with PinInputPullup (for a button
+// between the pin and ground) and low with PinInputPulldown.
+enum PinMode {
+    PinOutput
+    PinInput
+    PinInputPullup
+    PinInputPulldown
+}
+
+// PinConfig is how Pin.Configure sets a pin up.
+struct PinConfig {
+    Mode PinMode
+}
+
+// High makes an output high.
+func (p Pin) High() {
+    p.Set(true)
+}
+
+// Low makes an output low.
+func (p Pin) Low() {
+    p.Set(false)
+}
+
+// Configure makes p an output (low until it is set) or an input.
+func (p Pin) Configure(config PinConfig) {
+    let bit, half = p.place()
+    if config.Mode == PinOutput {
+        p.Set(false)
+        volatile.Store32(gpio + 0x554 + u64(p) * 4, bySet)
+        volatile.Store32(mux + 4 + u64(p) * 4, 1 << 12 | 2 << 10 | 1 << 9)
+        volatile.Store32(gpio + 0x24 + half * 12, bit)
+        return
+    }
+    let mut pull u32 = 0
+    if config.Mode == PinInputPullup {
+        pull = 1 << 8
+    } else if config.Mode == PinInputPulldown {
+        pull = 1 << 7
+    }
+    volatile.Store32(gpio + 0x28 + half * 12, bit)
+    volatile.Store32(mux + 4 + u64(p) * 4, 1 << 12 | 1 << 9 | pull)
+}
+
+// Set makes an output high or low.
+func (p Pin) Set(high bool) {
+    let bit, half = p.place()
+    if high {
+        volatile.Store32(gpio + 0x08 + half * 12, bit)
+    } else {
+        volatile.Store32(gpio + 0x0C + half * 12, bit)
+    }
+}
+
+// Get reports whether p is high.
+func (p Pin) Get() bool {
+    let bit, half = p.place()
+    return volatile.Load32(gpio + 0x3C + half * 4) & bit != 0
+}
+
+// Color shows a color (0xRRGGBB) on a WS2812 light on the output p.
+func Color(p Pin, rgb u32) {
+    let bit, half = p.place()
+    light(u32(gpio + 0x08 + half * 12), bit, (rgb & 0xFF00) << 8 | rgb >> 8 & 0xFF00 | rgb & 0xFF)
+}
+
+let regi2c u64 = 0x6000E000 // the way to their analog part's registers
+
+// fuse is the number in the n bits from at of the chip's second block of
+// fuses.
+func fuse(at u64, n u32) u32 {
+    let w = fuses + at / 32 * 4
+    let both = u64(volatile.Load32(w)) | u64(volatile.Load32(w + 4)) << 32
+    return u32(both >> (at % 32) & (1 << n - 1))
+}
+
+// analog writes a register of the converter's analog part, as the ROM's
+// rom_i2c_writeReg does.
+func analog(r u32, v u32) {
+    volatile.Store32(regi2c, 0x69 | r << 8 | v << 16 | 1 << 24)
+    for volatile.Load32(regi2c) & (1 << 25) != 0 {
+    }
+}

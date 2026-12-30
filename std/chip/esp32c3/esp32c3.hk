@@ -1,0 +1,171 @@
+// The ESP32-C3: its pins, the time since the start, and a serial port over its
+// own USB. No Wi-Fi or Bluetooth.
+module machine
+
+import "volatile"
+
+let gpio u64 = 0x60004000
+let mux u64 = 0x60009000    // IO_MUX: what each pin does
+let rtc u64 = 0x60008000    // RTC_CNTL
+let timers u64 = 0x6001F000 // TIMG0, and TIMG1 after it
+let clock u64 = 0x60023000  // SYSTIMER: counts at 16 MHz
+let sys u64 = 0x600C0000    // SYSTEM: the clocks
+let matrix u64 = 0x600C2000 // which interrupt goes to which of the processor's
+let usb u64 = 0x60043000    // USB_SERIAL_JTAG
+let fuses u64 = 0x6000885C  // the second block of them
+
+let bySet u32 = 0x80      // a pin's output is what Set says
+let fromPin u32 = 1 << 6  // an input signal comes from a pin
+let clockOn u64 = 0x10    // sys's register that turns units on
+let clockReset u64 = 0x18 // and the one that resets them
+
+let stateSize u64 = 1296
+
+// boot.S: the interrupts' table; the processor's count of cycles
+func vectors_on()
+func cycles() u32
+
+// boot.S: no interrupts until release
+func hold() u32
+func release(held u32)
+
+// boot.S: 24 bits to a colour light
+func light(set u32, bit u32, bits u32)
+
+// start is the board's setup, before main.
+func start() {
+    // the watchdogs the ROM leaves on: each has a lock with a key
+    volatile.Store32(rtc + 0xA8, 0x50D83AA1)
+    volatile.Store32(rtc + 0x90, 0)
+    volatile.Store32(rtc + 0xB0, 0x8F1D312A)
+    set32(rtc + 0xAC, 1 << 31) // (this one cannot be off: it feeds itself)
+    for i in 0..u64(2) {       // (no list: there is no memory yet)
+        volatile.Store32(timers + i * 0x1000 + 0x64, 0x50D83AA1)
+        volatile.Store32(timers + i * 0x1000 + 0x48, 0)
+        volatile.Store32(timers + i * 0x1000 + 0x48, 1 << 22) // (it only looks when told)
+    }
+    volatile.Fill(heapStart(), 0, i64(stateSize))
+    // 160 MHz, from the 480 the USB port already needs
+    volatile.Store32(sys + 0x08, volatile.Load32(sys + 0x08) & ^u32(3) | 1 << 2 | 1)
+    volatile.Store32(sys + 0x58, volatile.Load32(sys + 0x58) & ^u32(3 << 10) | 1 << 10)
+    vectors_on()
+    set32(clock, 1 << 30)
+    sleep(1000000) // (its code is in the cache then)
+    let from = cycles()
+    sleep(10000000)
+    volatile.Store32(heapStart() + 240, wrapSub(cycles(), from))
+    // the clock's first alarm, 100 times a second, is interrupt 1
+    volatile.Store32(clock + 0x34, 160000)
+    volatile.Store32(clock + 0x50, 1)
+    volatile.Store32(clock + 0x34, 1 << 30 | 160000) // again and again
+    set32(clock, 1 << 24)
+    volatile.Store32(clock + 0x64, 1)
+    volatile.Store32(matrix + 0x94, 1)
+    volatile.Store32(matrix + 0x118, 1) // its priority
+    volatile.Store32(matrix + 0x194, 1) // the lowest let through
+    set32(matrix + 0x104, 1 << 1)
+}
+
+// Speed is how many times a second the processor steps.
+func Speed() i64 {
+    return i64(volatile.Load32(heapStart() + 240)) * 100
+}
+
+// irq takes the alarm, whose coming gives goroutines their time slices.
+export(vector: "irq") func irq() {
+    volatile.Store32(clock + 0x6C, 1)
+    look()
+    send()
+}
+
+// The pins, as the chip names them. 18 and 19 are the USB port, 11 to 17 the
+// flash.
+let GPIO0 Pin = 0
+let GPIO1 Pin = 1
+let GPIO2 Pin = 2
+let GPIO3 Pin = 3
+let GPIO4 Pin = 4
+let GPIO5 Pin = 5
+let GPIO6 Pin = 6
+let GPIO7 Pin = 7
+let GPIO8 Pin = 8
+let GPIO9 Pin = 9
+let GPIO10 Pin = 10
+let GPIO20 Pin = 20
+let GPIO21 Pin = 21
+
+// place is p's bit, and 0: its half of the registers on larger chips.
+func (p Pin) place() (u32, u64) {
+    if p > 21 || p >= 11 && p <= 19 {
+        panic("machine: no pin " + str(u8(p)) + " to use")
+    }
+    return u32(1) << u32(p), 0
+}
+
+// The buses, and their usual pins.
+let SPI0 = SPI{ bus: 0 } // GPIO8 (SCK), GPIO10 (SDO), GPIO9 (SDI)
+let I2C0 = I2C{ scl: GPIO7, sda: GPIO6, half: 800 }
+
+// pins is the bus's usual SCK, SDO and SDI.
+func (s SPI) pins() (Pin, Pin, Pin) {
+    return GPIO8, GPIO10, GPIO9
+}
+
+// signal is SCK's number among the chip's signals; SDI and SDO follow.
+func (s SPI) signal() u32 {
+    return 63
+}
+
+let saradc u64 = 0x60040000 // the analog converter
+
+// ADC measures the voltage on a pin, GPIO0 to GPIO4.
+struct ADC {
+    Pin Pin
+}
+
+// Configure makes the pin measure.
+func (a ADC) Configure() {
+    let n = u8(a.Pin)
+    if n > 4 {
+        panic("machine: pin " + str(n) + " does not measure voltages (0 to 4 do)")
+    }
+    volatile.Store32(gpio + 0x28, 1 << u32(n))      // not an output
+    volatile.Store32(mux + 4 + u64(n) * 4, 1 << 12) // no input, no pulls
+    set32(sys + clockOn, 1 << 28)
+    // on, its clock a 16th of the 80 MHz
+    volatile.Store32(saradc, volatile.Load32(saradc) | 3 << 27 | 1 << 6)
+    volatile.Store32(saradc + 0x54, 2 << 21 | 1 << 20 | 1 << 8 | 15)
+    volatile.Store32(0x6000E044, volatile.Load32(0x6000E044) & 0xFFFBFFFF)
+    volatile.Store32(0x6000E048, volatile.Load32(0x6000E048) | 1 << 16)
+    // what 0 V reads as, measured in the factory (the upper bits are the
+    // registers' own)
+    let zero = 1000 + fuse(178, 10)
+    analog(2, 0x11)
+    analog(1, 0x60 | zero >> 8)
+    analog(0, zero & 0xFF)
+}
+
+// Get is the voltage: 0 for none, 65535 for 3.3 V. Above 2.5 V it is not
+// exact.
+func (a ADC) Get() u16 {
+    a.Configure()
+    let one u32 = 1 << 31 | u32(a.Pin) << 25 | 3 << 23 // 12 dB less
+    volatile.Store32(saradc + 0x4C, 1 << 31)
+    volatile.Store32(saradc + 0x20, one)
+    let from = now()
+    for now() < from + 2000 {
+    }
+    volatile.Store32(saradc + 0x20, one | 1 << 29)
+    for volatile.Load32(saradc + 0x44) & (1 << 31) == 0 {
+    }
+    let steps = i64(volatile.Load32(saradc + 0x2C) & 0xFFF)
+    volatile.Store32(saradc + 0x20, 0)
+    // the steps at 1370 mV, measured in the factory; then Espressif's curve
+    let mut full = i64(fuse(218, 9))
+    if fuse(227, 1) == 1 {
+        full = -full
+    }
+    let x = steps * 1370 / (2000 + full)
+    let off = (((42046 * x - 179964582) * x + 356391935717) * x - 228549975564099) * x - 14912262772850453
+    return u16(min(max(x - off / 10000000000000000, 0) * 65535 / 3300, 65535))
+}

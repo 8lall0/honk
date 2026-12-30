@@ -1,0 +1,295 @@
+// The RA4M1: its pins, the time since the start and a serial port. It runs at
+// the 48 MHz the Arduino loader leaves it with.
+module machine
+
+import "volatile"
+
+let ports u64 = 0x40040000
+let functions u64 = 0x40040800 // PFS: what each pin is
+let gpt0 u64 = 0x40078000      // a timer: 3 steps a microsecond
+let gpt1 u64 = 0x40078100
+let sci9 u64 = 0x40070120   // the serial port
+let events u64 = 0x40006300 // ICU: which event is which interrupt
+
+let stateSize u64 = 512
+
+func clear32(addr u64, bits u32) {
+    volatile.Store32(addr, volatile.Load32(addr) & ^bits)
+}
+
+// The board's state, after the common one: 240 and 244 count timer 0's
+// rounds, 248 and 252 the bytes typed and read, 256 to 319 those bytes, 320 to
+// 335 the matrix (matrix.hk).
+func get(at u64) u32 {
+    return volatile.Load32(heapStart() + at)
+}
+
+func set(at u64, v u32) {
+    volatile.Store32(heapStart() + at, v)
+}
+
+// event makes the chip's event e the interrupt n.
+func event(n u64, e u32) {
+    volatile.Store32(events + n * 4, e)
+    volatile.Store32(0xE000E100, 1 << u32(n)) // NVIC
+}
+
+// start is the board's setup, before main.
+func start() {
+    volatile.Fill(heapStart(), 0, i64(stateSize))
+    // the loader's interrupts go first: one of its events would not come here
+    volatile.Store32(0xE000E180, 0xFFFFFFFF) // NVIC_ICER
+    for i in 0..32 {
+        volatile.Store32(events + u64(i) * 4, 0)
+    }
+    volatile.Store8(0x4000540C, 0)           // DTCST: nor does the chip copy for it
+    volatile.Store32(0xE000E280, 0xFFFFFFFF) // NVIC_ICPR
+    volatile.Store8(0x40040D03, 0)           // PWPR: what pins are can be changed
+    volatile.Store8(0x40040D03, 0x40)
+    clear32(0x40047008, 1 << 5) // MSTPCRD: timers 0 and 1
+    volatile.Store32(gpt0 + 0x2C, 0)
+    volatile.Store32(gpt0 + 0x30, 1)          // GTUDDTYC: up
+    volatile.Store32(gpt0 + 0x64, 0xFFFFFFFF) // GTPR
+    volatile.Store32(gpt0 + 0x48, 0)
+    volatile.Store32(gpt0 + 0x2C, 2 << 24 | 1) // GTCR: 48 MHz / 16, on
+    // the serial port, to the chip that has the USB plug: 115200 bits a second
+    clear32(0x40047000, 1 << 22)    // MSTPCRB
+    volatile.Store8(sci9 + 2, 0)    // SCR: off
+    volatile.Store8(sci9, 0)        // SMR: 8 bits
+    volatile.Store8(sci9 + 6, 0xF2) // SCMR
+    volatile.Store8(sci9 + 7, 0x50) // SEMR: 8 clocks a bit
+    volatile.Store8(sci9 + 1, 51)   // BRR
+    volatile.Store32(P109.function(), 5 << 24 | 1 << 16)
+    volatile.Store32(P110.function(), 5 << 24 | 1 << 16)
+    pause(100)
+    volatile.Store8(sci9 + 2, 0x70) // sends, receives, with an interrupt
+    event(0, 168)
+    volatile.Store32(0xE000E014, 479999) // SYST_RVR: 100 times a second
+    volatile.Store32(0xE000E018, 0)
+    volatile.Store32(0xE000E010, 7) // SYST_CSR: on, with its interrupt
+}
+
+// irq takes every interrupt: a byte typed, the matrix's next light, and the
+// processor's own timer's ticks, which give goroutines their time slices; it
+// also counts timer 0's rounds (24 minutes each).
+export(vector: "irq") func irq() {
+    let which = volatile.Load32(0xE000ED04) & 0x1FF // ICSR
+    if which >= 16 {
+        clear32(events + u64(which - 16) * 4, 1 << 16)
+        if which == 17 {
+            nextLight()
+            return
+        }
+    }
+    receive()
+    let t = volatile.Load32(gpt0 + 0x48)
+    if t < get(240) {
+        set(244, get(244) + 1)
+    }
+    set(240, t)
+}
+
+// now is the time since the start, in nanoseconds.
+func now() i64 {
+    for {
+        let rounds = get(244)
+        let last = get(240) // (before the time: see irq)
+        let t = volatile.Load32(gpt0 + 0x48)
+        if get(244) == rounds {
+            let mut r = u64(rounds)
+            if t < last {
+                r++
+            }
+            let all = r << 32 | u64(t)
+            return i64(all / 3 * 1000 + all % 3 * 333)
+        }
+    }
+    return 0
+}
+
+// receive keeps the byte typed, if one came and 64 are not waiting already.
+// A byte that came while the last one waited stops the port, and its
+// interrupt, until that is cleared: so the ticks look here too. Only
+// interrupts call it: another caller could be stopped halfway by one, and
+// the byte be kept twice.
+func receive() {
+    let state = volatile.Load8(sci9 + 4) // SSR
+    if state & 0x40 != 0 {
+        let b = volatile.Load8(sci9 + 5)
+        let head = get(248)
+        if wrapSub(head, get(252)) < 64 {
+            volatile.Store8(heapStart() + 256 + u64(head % 64), b)
+            set(248, wrapAdd(head, 1))
+        }
+    }
+    if state & 0x38 != 0 {
+        volatile.Store8(sci9 + 4, 0xC7)
+    }
+}
+
+// write prints data, for stdout and stderr alike.
+func write(fd i64, data []u8) i64 {
+    for b in data {
+        for volatile.Load8(sci9 + 4) & 0x80 == 0 {
+        }
+        volatile.Store8(sci9 + 3, b)
+    }
+    return len(data)
+}
+
+// read gives the bytes typed in the terminal, -1 when there are none yet.
+func read(fd i64, buf mut []u8) i64 {
+    let mut n = 0
+    for n < len(buf) && get(252) != get(248) {
+        buf[n] = volatile.Load8(heapStart() + 256 + u64(get(252) % 64))
+        set(252, wrapAdd(get(252), 1))
+        if buf[n] == '\r' { // the Enter key
+            buf[n] = '\n'
+        }
+        n++
+    }
+    if n == 0 && len(buf) > 0 {
+        return -1
+    }
+    return n
+}
+
+// exit stops: there is nothing to go back to.
+func exit(code i64) {
+    for {
+    }
+}
+
+// The pins, as the chip names them.
+let P000 Pin = 0
+let P001 Pin = 1
+let P002 Pin = 2
+let P003 Pin = 3
+let P004 Pin = 4
+let P005 Pin = 5
+let P006 Pin = 6
+let P007 Pin = 7
+let P008 Pin = 8
+let P009 Pin = 9
+let P010 Pin = 10
+let P011 Pin = 11
+let P012 Pin = 12
+let P013 Pin = 13
+let P014 Pin = 14
+let P015 Pin = 15
+let P100 Pin = 16
+let P101 Pin = 17
+let P102 Pin = 18
+let P103 Pin = 19
+let P104 Pin = 20
+let P105 Pin = 21
+let P106 Pin = 22
+let P107 Pin = 23
+let P108 Pin = 24
+let P109 Pin = 25
+let P110 Pin = 26
+let P111 Pin = 27
+let P112 Pin = 28
+let P113 Pin = 29
+let P114 Pin = 30
+let P115 Pin = 31
+let P200 Pin = 32
+let P201 Pin = 33
+let P204 Pin = 36
+let P205 Pin = 37
+let P206 Pin = 38
+let P212 Pin = 44
+let P213 Pin = 45
+let P300 Pin = 48
+let P301 Pin = 49
+let P302 Pin = 50
+let P303 Pin = 51
+let P304 Pin = 52
+let P305 Pin = 53
+let P306 Pin = 54
+let P307 Pin = 55
+let P400 Pin = 64
+let P401 Pin = 65
+let P402 Pin = 66
+let P403 Pin = 67
+let P404 Pin = 68
+let P405 Pin = 69
+let P406 Pin = 70
+let P407 Pin = 71
+let P408 Pin = 72
+let P409 Pin = 73
+let P410 Pin = 74
+let P411 Pin = 75
+let P412 Pin = 76
+let P413 Pin = 77
+let P414 Pin = 78
+let P415 Pin = 79
+let P500 Pin = 80
+let P501 Pin = 81
+let P502 Pin = 82
+let P503 Pin = 83
+let P504 Pin = 84
+let P505 Pin = 85
+let P914 Pin = 158
+let P915 Pin = 159
+
+// Pin is a pin of the chip.
+type Pin u8
+
+// PinMode is what a pin does: PinOutput, or PinInput, which reads either
+// when nothing is connected to it and high with PinInputPullup (for a button
+// between the pin and ground). This chip has no pull-down.
+enum PinMode {
+    PinOutput
+    PinInput
+    PinInputPullup
+}
+
+// PinConfig is how Pin.Configure sets a pin up.
+struct PinConfig {
+    Mode PinMode
+}
+
+// High makes an output high.
+func (p Pin) High() {
+    p.Set(true)
+}
+
+// Low makes an output low.
+func (p Pin) Low() {
+    p.Set(false)
+}
+
+// function is the register that says what p is.
+func (p Pin) function() u64 {
+    if p > P915 {
+        panic("machine: no pin " + str(u8(p)))
+    }
+    return functions + u64(p) * 4
+}
+
+// Configure makes p an output (low until it is set) or an input.
+func (p Pin) Configure(config PinConfig) {
+    let mut v u32 = 0
+    if config.Mode == PinOutput {
+        v = 1 << 2
+    } else if config.Mode == PinInputPullup {
+        v = 1 << 4
+    }
+    volatile.Store32(p.function(), v)
+}
+
+// Set makes an output high or low.
+func (p Pin) Set(high bool) {
+    let mut at = u32(p) % 16
+    if !high {
+        at += 16
+    }
+    let _ = p.function()
+    volatile.Store32(ports + u64(p / 16) * 0x20 + 8, u32(1) << at) // PCNTR3
+}
+
+// Get reports whether p is high.
+func (p Pin) Get() bool {
+    return volatile.Load32(p.function()) & 2 != 0
+}

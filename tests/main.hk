@@ -244,7 +244,7 @@ func listJobs(filter string) ([]Job, error) {
             kind = 2
         } else if exists(dir + "/unix") && os.GOOS() == "windows" || exists(dir + "/linux") && os.GOOS() != "linux" {
             continue // (the file says why)
-        } else if name == "pico" || name == "weact_h743" || name == "esp32s3" || name == "uno" {
+        } else if name == "pico" || name == "weact_h743" || name == "esp32s3" || name == "esp32c3" || name == "uno_r4_wifi" || name == "uno" {
             continue // needs the board: checkPanics builds it
         }
         append(mut jobs, Job{ kind: kind, name: dir, dir: dir })
@@ -994,12 +994,16 @@ func checkPanics(honk string) string {
     if c2 != 0 || len(uf2) < 512 || uf2[0] != 'U' {
         return "examples/pico:\n" + e2
     }
-    for board in []string{"pico", "weact_h743"} {
+    for board in []string{"pico", "weact_h743", "xiao_esp32c3", "uno_r4_wifi"} {
         let _i, _e, c3 = honkRun(honk, []string{"init", "-board", board, name + ".d"}, "")
         let _c, e4, c4 = honkRun(honk, []string{"build", "-o", name + ".bin", name + ".d"}, "")
         let bytes, _ = os.ReadFile(name + ".bin")
         if c3 != 0 || c4 != 0 || len(bytes) < 512 {
             return fmt.Sprintf("honk init -board %v:\n%v", board, e4)
+        }
+        if board == "xiao_esp32c3" || board == "uno_r4_wifi" { // (their serial ports are parts of the chips)
+            let _ = os.RemoveAll(name + ".d")
+            continue
         }
         // and without its serial port: smaller
         let _ = os.WriteFile(name + ".d/honk.mod", []u8("module blink\nplatform " + board + " noserial\n"))

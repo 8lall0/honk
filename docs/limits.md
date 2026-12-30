@@ -52,6 +52,20 @@ experimental, tried on one board; the Cortex-M7 runs Cortex-M0+ code at 64 of it
 
 experimental, tried on one board; needs Espressif's clang (HONK_CC) and esptool 5; program in the flash (up to 4 MB), 288 KB of RAM for its data; one processor at 160 of 240 MHz, no FPU, no register windows; I2C tried only without a part (none answers) and against a simulated one, SPI with its output as its input; voltages on GPIO1-10 only, tried without a known voltage; no Wi-Fi, Bluetooth, PWM or PSRAM; the example programs have no emulator run for Xtensa, so the suite only checks that the board's program compiles to IR; the 221 examples of riscv-ok.txt were run on the board by hand (2026-12-29): 193 right, the others too large for its memory or stack, too slow for the wait, waiting for input that never ends, or (std_ports) with a function too long for clang's Xtensa code; clang 22 can fail on functions with 256 bytes to 2 KB of stack: main.hk widens those and tries again (widenFrame); no backend validation beyond the common one: soft.c, rt.c and boot.S are trusted; flash.sh and `honk run` are for Linux.
 
+## Uno R4 WiFi (armv6m, std/chip/ra4m1)
+
+Experimental, one board, Linux only. No Wi-Fi, Bluetooth, PWM, DAC, clock with
+battery; the chip's decimals unit, DMA and hardware I2C are not used (I2C is
+worked by the program, about 100000 bits a second). I2C with a part, SPI with a
+part and known voltages were not tried. The loader cannot read the program back, so honk run
+checks only that each block was answered. The shared boards' heap never joins
+freed blocks: with 32 KB, goroutines whose stack cannot be told (8 KB each)
+soon use it up (a panic). The matrix has no brightness.
+
+## ESP32-C3 (riscv32, std/chip/esp32c3)
+
+experimental, tried on one board (a XIAO); revision 3 of the chip or later (older ones do not start a program without a loader); needs esptool; 304 KB of RAM for the program's data; no decimals unit; one core without atomic instructions: rt.c holds interrupts back instead; I2C tried only without a part (none answers), SPI with its output as its input; voltages on GPIO0-4 only, tried without a known voltage; no Wi-Fi, Bluetooth or PWM; the suite builds its program, the examples run on QEMU's riscv32 board, which has atomic instructions.
+
 ## Arduinos (avr, std/chip/avr)
 
 experimental; no goroutines or channels (compile errors: no room for their stacks); constants, texts included, are in the 2 to 8 KB of memory, not read from the flash, so the tables behind `%q` do not fit; printing an f64 with fmt.Println takes 15 KB of an Uno's 30 (5 with %.2f); a map has no index, so one of hundreds of entries is slow; strings and lists of at most 32767 bytes or elements (a list of values without a size could hold more: its length is then wrong, no memory is touched); panics are always codes; a Mega's program has 128 of the 256 KB; no PWM, pin interrupts, further serial ports, or the Nano's A6 and A7; `honk run` is for Linux; the rewrite of the IR for the chip (check/avr.hk) and of its assembly (FixAssembly, and WideReturns, for seven mistakes of LLVM 23: more may be found) come after ValidateIR: the examples on QEMU's Mega (scripts/bare.py with HONK_ARCH=avr) and scripts/avrfuzz.py stand for them; rt.c, soft.c and boot.S are trusted.

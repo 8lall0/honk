@@ -92,4 +92,5 @@ it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.
   program with "stack overflow".
 - No PWM, no extra memory
   (PSRAM).
-- The older ESP32, and the S2, C3 and C6, are other chips.
+- The older ESP32, and the S2 and C6, are other chips; for the C3 see
+  [ESP32-C3](esp32c3.md).

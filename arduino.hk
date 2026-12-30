@@ -106,6 +106,9 @@ func flashArduino(board load.Board, file string) (string, error) {
     if board.Chip == "atmega32u4" {
         return "", flashLeonardo(full)
     }
+    if board.Chip == "ra4m1" {
+        return flashR4(full)
+    }
     let port, ?perr = arduinoPort()
     if board.Chip == "atmega2560" {
         return port, flashMega(port, full)
@@ -342,4 +345,44 @@ func flashLeonardo(data []u8) error {
     }
     let ?lerr = b.leonardo([]u8{'L'})
     return b.leonardo([]u8{'E'})
+}
+
+// flashR4 puts a program on an Uno R4 WiFi: opening its port at 1200 bits a
+// second asks for the loader, whose commands are SAM-BA's, with a number of
+// eight digits or two. It cannot read the flash back; it answers when a block
+// is written.
+func flashR4(data []u8) (string, error) {
+    let ports = arduinoPorts("1002")
+    if len(ports) == 0 {
+        return "", errors.New("no Uno R4 WiFi found: plug it in")
+    }
+    let port = clone(ports[0])
+    let from, ?rerr = os.Open(port)
+    let to, ?werr = os.OpenAppend(port)
+    let ?terr = exec.Command("stty", "-F", port, "-drain", "1200", "raw", "-echo", "min", "0", "time", "2").Run()
+    time.Sleep(1200 * time.Millisecond)
+    let ?berr = exec.Command("stty", "-F", port, "-drain", "230400").Run()
+    let mut b = bootloader{ port: clone(port), from: from, to: to }
+    let mut old [256]u8
+    for {
+        let n, err = b.from.Read(mut old[:])
+        if n == 0 || err != error.No {
+            break
+        }
+    }
+    b.wait(20)
+    let _, ?nerr = b.ask([]u8("N#"), 2)
+    let block = 4096
+    for let mut at = 0; at < len(data); at += block {
+        let part = data[at:min(at + block, len(data))]
+        let _, ?serr = b.to.Write([]u8(fmt.Sprintf("S%08X,%08X#", 0, len(part))))
+        time.Sleep(5 * time.Millisecond) // (it must have read this before what follows)
+        let _, ?derr = b.to.Write(part)
+        time.Sleep(5 * time.Millisecond)
+        let _, ?yerr = b.ask([]u8("Y00000000,0#"), 3)
+        let _, ?ferr = b.ask([]u8(fmt.Sprintf("Y%08X,%08X#", at, len(part))), 3)
+    }
+    let _, ?kerr = b.to.Write([]u8("K#")) // a restart
+    time.Sleep(20 * time.Millisecond)
+    return port, exec.Command("stty", "-F", port, "-drain", "115200").Run()
 }

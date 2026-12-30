@@ -782,7 +782,7 @@ comparisons in a number, so that every map lookup missed; found by running
 the examples on the board. Its USB port says a packet is taken also when the
 connection restarts, so the board keeps each until the computer has asked for
 bytes, and sends nothing until a terminal has had the port open for 0.2 s
-(esp32s3.hk look, send). Only Espressif's clang has a finished
+(std/chip/esp, look and send). Only Espressif's clang has a finished
 Xtensa backend; its private symbols lose their mark, so the IR's are made
 internal (main.hk). The program runs from the flash (2026-12-29, user's
 call; at first all of it was in RAM). The chip's ROM copies only the
@@ -794,6 +794,24 @@ The colour light's code is in RAM too: a wait for the flash would change
 its bits. Measured on the board against RAM: loops, sort and strings within
 2%, fmt 14% slower. A board's functions without a body are boot.S's (nativeDecl).
 docs/boards/esp32s3.md is the guide.
+
+**ESP32-C3** (2026-12-30, user's call: they have a XIAO): esp32c3 and
+xiao_esp32c3 (the same with the board's names for the pins), experimental,
+tried on the real board. It is riscv32 as it was, without atomic instructions
+(main.hk: rv32imc, rt.c's), and the usual clang compiles it. The ROM of
+revision 3 and later starts a program that begins with two words of
+0xaedb041d, with the flash mapped already: no loader. Its watchdog looks at
+its settings only when told (bit 22), else it restarts the chip after a
+second. The serial port, pins and buses are the S3's, in std/chip/esp.
+docs/boards/esp32c3.md is the guide.
+
+**Arduino Uno R4 WiFi** (2026-12-30, user's call: they have one): uno_r4_wifi,
+experimental, chip `ra4m1`, built as the STM32's and the Pico's (`armv6m`: no
+use of the Cortex-M4's own instructions). honk run speaks the loader's
+protocol itself (arduino.hk, flashR4). `machine.Show([8]u16)` is the matrix:
+rows of bits, one light on at a time from a timer's interrupt. The loader
+leaves its interrupts routed: start clears them, or the serial port's would go
+to one of its slots. docs/boards/uno_r4_wifi.md is the guide.
 
 **Arduinos** (2026-12-30, user's call): uno, nano, mega and leonardo,
 experimental, before the ESP32-C3. `avr` is the fifth bare-metal

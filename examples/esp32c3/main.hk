@@ -1,0 +1,35 @@
+// The first program of an ESP32-C3: SOS on pin 8, the light of most small boards
+// (a XIAO has none), while main prints.
+module main
+
+import "fmt"
+import "machine"
+import "thread"
+import "time"
+
+func light() {
+    let led = machine.GPIO8
+    led.Configure(machine.PinConfig{ Mode: machine.PinOutput })
+    for {
+        for mark in "...---..." {
+            led.Low() // (on: these lights are connected the other way round)
+            if mark == '.' {
+                time.Sleep(200 * time.Millisecond)
+            } else {
+                time.Sleep(600 * time.Millisecond)
+            }
+            led.High()
+            time.Sleep(200 * time.Millisecond)
+        }
+        time.Sleep(1400 * time.Millisecond)
+    }
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    p.Go(light())
+    for let mut i = 0; true; i++ {
+        fmt.Println("hello from the ESP32-C3 at", machine.Speed() / 1000000, "MHz:", i, time.Now().UnixMilli())
+        time.Sleep(time.Second)
+    }
+}

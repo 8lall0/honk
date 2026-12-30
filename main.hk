@@ -599,6 +599,10 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         append(mut extra, clone(rtPath)) // before libgcc: its memcpy and the like come first
         if arch == "riscv32" {
             args = []string{"--target=riscv32-unknown-elf", "-march=rv32imac_zicsr", "-mabi=ilp32", "-mcmodel=medany"}
+            let b, _ = load.BoardNamed(path.Base(platDir))
+            if known && b.Chip == "esp32c3" { // (no atomic instructions: rt.c's)
+                args[1] = "-march=rv32imc_zicsr"
+            }
         } else if arch == "xtensa" {
             if !hasXtensa(cc) {
                 eprintln("honk build: " + cc + " cannot compile for the ESP32-S3: get Espressif's clang (github.com/espressif/llvm-project, Releases) and name it with HONK_CC")

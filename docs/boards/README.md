@@ -9,6 +9,8 @@ standard library: a board's functions exist only in programs for that board.
 | `pico` | RP2040, 264 KB of memory, 2 MB of flash | [Raspberry Pi Pico](pico.md) |
 | `weact_h743` | STM32H743, 512 KB of memory used, 2 MB of flash | [WeAct MiniSTM32H743](weact_h743.md) |
 | `esp32s3` | ESP32-S3, 288 KB of memory used | [ESP32-S3](esp32s3.md) |
+| `esp32c3`, `xiao_esp32c3` | ESP32-C3, 304 KB of memory used | [ESP32-C3](esp32c3.md) |
+| `uno_r4_wifi` | Arduino Uno R4 WiFi (RA4M1), 32 KB of memory | [Uno R4 WiFi](uno_r4_wifi.md) |
 | `uno`, `nano`, `leonardo`, `mega` | ATmega, 2 to 8 KB of memory, no goroutines | [Arduino](arduino.md) |
 
 ```
