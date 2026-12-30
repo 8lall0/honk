@@ -348,13 +348,23 @@ func flashLeonardo(data []u8) error {
 }
 
 // flashR4 puts a program on an Uno R4 WiFi: opening its port at 1200 bits a
-// second asks for the loader, whose commands are SAM-BA's, with a number of
-// eight digits or two. It cannot read the flash back; it answers when a block
-// is written.
+// second asks for the loader (now and then it takes asking twice), whose
+// commands are SAM-BA's, with a number of eight digits or two. It cannot read
+// the flash back; it answers when a block is written.
 func flashR4(data []u8) (string, error) {
+    let first, err = loaderR4()
+    if err == error.No {
+        return writeR4(first, data)
+    }
+    let again, ?aerr = loaderR4()
+    return writeR4(again, data)
+}
+
+// loaderR4 is the board's loader, started.
+func loaderR4() (bootloader, error) {
     let ports = arduinoPorts("1002")
     if len(ports) == 0 {
-        return "", errors.New("no Uno R4 WiFi found: plug it in")
+        return bootloader{}, errors.New("no Uno R4 WiFi found: plug it in")
     }
     let port = clone(ports[0])
     let from, ?rerr = os.Open(port)
@@ -362,7 +372,7 @@ func flashR4(data []u8) (string, error) {
     let ?terr = exec.Command("stty", "-F", port, "-drain", "1200", "raw", "-echo", "min", "0", "time", "2").Run()
     time.Sleep(1200 * time.Millisecond)
     let ?berr = exec.Command("stty", "-F", port, "-drain", "230400").Run()
-    let mut b = bootloader{ port: clone(port), from: from, to: to }
+    let mut b = bootloader{ port: port, from: from, to: to }
     let mut old [256]u8
     for {
         let n, err = b.from.Read(mut old[:])
@@ -372,6 +382,11 @@ func flashR4(data []u8) (string, error) {
     }
     b.wait(20)
     let _, ?nerr = b.ask([]u8("N#"), 2)
+    return b, error.No
+}
+
+func writeR4(loader own bootloader, data []u8) (string, error) {
+    let mut b = loader
     let block = 4096
     for let mut at = 0; at < len(data); at += block {
         let part = data[at:min(at + block, len(data))]
@@ -384,5 +399,6 @@ func flashR4(data []u8) (string, error) {
     }
     let _, ?kerr = b.to.Write([]u8("K#")) // a restart
     time.Sleep(20 * time.Millisecond)
+    let port = clone(b.port)
     return port, exec.Command("stty", "-F", port, "-drain", "115200").Run()
 }

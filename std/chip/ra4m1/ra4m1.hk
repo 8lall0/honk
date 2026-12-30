@@ -44,7 +44,14 @@ func start() {
     }
     volatile.Store8(0x4000540C, 0)           // DTCST: nor does the chip copy for it
     volatile.Store32(0xE000E280, 0xFFFFFFFF) // NVIC_ICPR
-    volatile.Store8(0x40040D03, 0)           // PWPR: what pins are can be changed
+    // nor may an interrupt stop another halfway, the clock's say: the loader
+    // left the processor's timer below the others
+    volatile.Store32(0xE000ED1C, 0) // SHPR2, SHPR3
+    volatile.Store32(0xE000ED20, 0)
+    for i in 0..8 {
+        volatile.Store32(0xE000E400 + u64(i) * 4, 0) // NVIC_IPR
+    }
+    volatile.Store8(0x40040D03, 0) // PWPR: what pins are can be changed
     volatile.Store8(0x40040D03, 0x40)
     clear32(0x40047008, 1 << 5) // MSTPCRD: timers 0 and 1
     volatile.Store32(gpt0 + 0x2C, 0)
