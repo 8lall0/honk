@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uno R4 WiFi - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/">Library</a><a href="../../docs/boards/" aria-current=page>Boards</a><a href="../../benchmarks/">Benchmarks</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/">Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/" aria-current=page>Boards</a><ul><li><a href="#the-first-program">The first program</a></li><li><a href="#the-matrix">The matrix</a></li><li><a href="#the-board-s-functions">The board&#39;s functions</a></li><li><a href="#voltages">Voltages</a></li><li><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></li><li><a href="#what-is-not-there">What is not there</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>Honk on an Arduino Uno R4 WiFi</h1>
+<p>Honk programs run on the board's main chip, a Renesas RA4M1 (32 bits, 48 MHz),
+with no operating system. Experimental: tried on one board, on Linux. No Wi-Fi
+and no Bluetooth: they are on the board's other chip. For the Uno before it
+(R3), and other 8-bit Arduinos, see <a href="../boards/arduino.html">Arduinos</a>.</p>
+<h2 id="the-first-program"><a href="#the-first-program">The first program</a></h2>
+<p>You need <code>honk</code> and <code>clang</code>; <code>honk run</code> puts the program on the board itself.</p>
+<pre><code>honk init -board uno_r4_wifi sign
+honk run sign
+</code></pre>
+<p>HONK runs over the board's lights and the light marked L blinks. No buttons:
+<code>honk run</code> asks the board for its loader. It replaces the program that was
+there, never the loader, so the Arduino IDE can still put its own programs on
+the board. The loader says when a block is written, but does not let <code>honk run</code> read the program back to compare it.</p>
+<p><code>honk run</code> shows what the program prints, and sends it what you type; Ctrl-C
+stops watching, not the program. <code>-panic=short</code> makes a smaller program: a
+blink of 3.3 KB instead of 11 (see <a href="../boards/pico.html">Honk on a Raspberry Pi Pico</a>,
+which applies here too).</p>
+<h2 id="the-matrix"><a href="#the-matrix">The matrix</a></h2>
+<p><code>machine.Show</code> lights the 12 by 8 lights, from 8 rows. The lower 12 bits of a
+row are its lights, the leftmost the highest:</p>
+<pre><code>machine.Show([<span class="n">8</span>]u16{
+    <span class="n">0b000000000000</span>,
+    <span class="n">0b000110011000</span>,
+    <span class="n">0b001111111100</span>,
+    <span class="n">0b001111111100</span>,
+    <span class="n">0b000111111000</span>,
+    <span class="n">0b000011110000</span>,
+    <span class="n">0b000001100000</span>,
+    <span class="n">0b000000000000</span>,
+})
+</code></pre>
+<p>They stay so until the next <code>Show</code>, whatever the program does meanwhile.</p>
+<h2 id="the-board-s-functions"><a href="#the-board-s-functions">The board's functions</a></h2>
+<p><code>import &quot;machine&quot;</code> (or <code>import &quot;board/uno_r4_wifi&quot;</code>, to use only this board).</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pin.Configure(machine.PinConfig{ Mode: mode })</code></td>
+<td>sets a pin up: <code>machine.PinOutput</code>, or <code>machine.PinInput</code>, <code>PinInputPullup</code>: what it reads with nothing connected (either, high); the chip has no pull-down</td>
+</tr>
+<tr>
+<td><code>pin.High()</code>, <code>pin.Low()</code>, <code>pin.Set(high)</code></td>
+<td>set an output</td>
+</tr>
+<tr>
+<td><code>pin.Get()</code></td>
+<td>reads a pin</td>
+</tr>
+<tr>
+<td><code>machine.Show(rows)</code></td>
+<td>lights the matrix</td>
+</tr>
+</tbody>
+</table></div>
+<p>A pin is <code>machine.D0</code> to <code>D13</code>, <code>A0</code> to <code>A5</code>, or <code>LED</code> (D13); <code>machine.P102</code>
+is the same pin by the chip's name. <strong>The pins give 5 V</strong>: a part for 3.3 V
+needs a level converter, or the small white plug (<code>machine.I2C1</code>), which is
+3.3 V. The names are those of TinyGo's <code>machine</code> package, the same on every
+board.</p>
+<h2 id="voltages"><a href="#voltages">Voltages</a></h2>
+<p><code>machine.ADC{ Pin: machine.A0 }.Get()</code> is the voltage on a pin, 0 to 65535 for
+0 to 5 V, on A0 to A5.</p>
+<h2 id="parts-on-a-bus-spi-and-i2c"><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></h2>
+<p><code>machine.SPI0</code> is SCK D13, SDO D11, SDI D12, up to 24000000 bits a second;
+<code>machine.I2C0</code> is SDA A4, SCL A5, and <code>machine.I2C1</code> the small white plug.
+Their functions are those of the <a href="../boards/pico.html">Pico</a>. The light L is on D13 too: it
+flickers while SPI is used. I2C lines need a resistor each to the part's
+voltage: most parts' boards have them.</p>
+<h2 id="what-is-not-there"><a href="#what-is-not-there">What is not there</a></h2>
+<ul>
+<li>Wi-Fi, Bluetooth, PWM, the voltage output on A0, the clock with the battery.</li>
+<li>A program, what it holds and its stacks must fit in 240 KB of flash and 32 KB
+of memory; <code>main</code> has 8 KB of it, and a goroutine gets what the compiler
+finds it needs, or 8 KB when that cannot be told: few such goroutines fit.
+With no memory left a program stops with &quot;out of memory&quot;.</li>
+<li>The chip's unit for decimals is not used: they are worked out in software.</li>
+<li>The Uno R4 Minima has the same chip, but another loader: not supported yet.</li>
+</ul>
+<h2 id="all"><a href="#all">Every function</a></h2><p><a href="uno_r4_wifi_functions.html">What <code>honk doc board/uno_r4_wifi</code> shows</a>.</p>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.6.9, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

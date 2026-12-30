@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arduino - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/">Library</a><a href="../../docs/boards/" aria-current=page>Boards</a><a href="../../benchmarks/">Benchmarks</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/">Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/" aria-current=page>Boards</a><ul><li><a href="#the-first-program">The first program</a></li><li><a href="#the-board-s-functions">The board&#39;s functions</a></li><li><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></li><li><a href="#what-fits">What fits</a></li><li><a href="#what-is-missing">What is missing</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>Honk on an Arduino</h1>
+<p>Honk programs run on the Arduino Uno, Nano, Mega 2560 and Leonardo with no
+operating system and every memory check. <strong>This is experimental</strong>, and these
+chips are small: 8 bits, 2 to 8 KB of memory. Goroutines and channels do not
+fit them (using one is a compile error), nor does a good part of the standard
+library. For more room, take a <a href="../boards/pico.html">Raspberry Pi Pico</a>.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Board</th>
+<th>Chip</th>
+<th>For your program</th>
+<th>Memory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>uno</code></td>
+<td>ATmega328P</td>
+<td>30 KB</td>
+<td>2 KB</td>
+</tr>
+<tr>
+<td><code>nano</code></td>
+<td>ATmega328P</td>
+<td>30 KB</td>
+<td>2 KB</td>
+</tr>
+<tr>
+<td><code>leonardo</code></td>
+<td>ATmega32U4</td>
+<td>28 KB</td>
+<td>2.5 KB</td>
+</tr>
+<tr>
+<td><code>mega</code></td>
+<td>ATmega2560</td>
+<td>128 of its 256 KB</td>
+<td>8 KB</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="the-first-program"><a href="#the-first-program">The first program</a></h2>
+<p>You need <code>honk</code>, clang with <code>ld.lld</code>, and Linux to put programs on the board.</p>
+<pre><code>honk init -board uno blink
+honk run blink
+</code></pre>
+<p>makes a project, builds it, puts it on the Arduino plugged in and shows what
+it prints; what you type goes to the program. With more than one plugged in,
+name its port: <code>HONK_PORT=/dev/ttyUSB0 honk run blink</code>. If a Leonardo does not
+answer, press its reset button when honk asks. <code>honk.mod</code> says which board it
+is for:</p>
+<pre><code>module blink
+platform uno
+</code></pre>
+<p>and <code>main.hk</code> blinks the light and counts over the USB cable:</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+<span class="k">import</span> <span class="s">&#34;machine&#34;</span>
+<span class="k">import</span> <span class="s">&#34;time&#34;</span>
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> led = machine.LED
+    led.Configure(machine.PinConfig{ Mode: machine.PinOutput })
+    <span class="k">let</span> <span class="k">mut</span> n = <span class="n">0</span>
+    <span class="k">for</span> {
+        n++
+        fmt.Println(<span class="s">&#34;blink&#34;</span>, n)
+        led.High()
+        time.Sleep(<span class="n">200</span> * time.Millisecond)
+        led.Low()
+        time.Sleep(<span class="n">800</span> * time.Millisecond)
+    }
+}
+</code></pre>
+<p><code>honk build -o blink.hex blink</code> only makes the file, for <code>avrdude</code> or the
+Arduino tools.</p>
+<h2 id="the-board-s-functions"><a href="#the-board-s-functions">The board's functions</a></h2>
+<p><code>machine</code> is the board <code>honk.mod</code> names. The names are those of TinyGo's
+<code>machine</code> package, and the same on every board, so a program for a Pico runs
+here too if it uses only what both have.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pin.Configure(machine.PinConfig{ Mode: mode })</code></td>
+<td>sets a pin up: <code>machine.PinOutput</code>, <code>PinInput</code>, or <code>PinInputPullup</code>, which reads high with nothing connected (these chips have no pull-down)</td>
+</tr>
+<tr>
+<td><code>pin.High()</code>, <code>pin.Low()</code>, <code>pin.Set(high)</code></td>
+<td>set an output</td>
+</tr>
+<tr>
+<td><code>pin.Get()</code></td>
+<td>reads a pin</td>
+</tr>
+<tr>
+<td><code>machine.ADC{ Pin: machine.A0 }.Get()</code></td>
+<td>the voltage on an A pin, 0 to 65535 for 0 to 5 V</td>
+</tr>
+<tr>
+<td><code>machine.LED</code></td>
+<td>the pin of the light on the board (<code>D13</code>)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Pins have the names written on the board: <code>machine.D2</code>, <code>machine.A0</code>. The
+chip's own, <code>machine.PD2</code>, work too.</p>
+<h2 id="parts-on-a-bus-spi-and-i2c"><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></h2>
+<pre><code><span class="k">let</span> <span class="k">mut</span> bus = machine.I2C0
+bus.Configure(machine.I2CConfig{ Frequency: <span class="n">400000</span> })
+<span class="k">let</span> <span class="k">mut</span> data [<span class="n">2</span>]u8
+<span class="k">let</span> err = bus.ReadRegister(<span class="n">0x48</span>, <span class="n">0x00</span>, <span class="k">mut</span> data[:]) <span class="c">// part 0x48, from its register 0 on</span>
+</code></pre>
+<pre><code><span class="k">let</span> screen = machine.SPI0
+<span class="k">let</span> err = screen.Configure(machine.SPIConfig{ Frequency: <span class="n">8000000</span> })
+<span class="k">let</span> err2 = screen.Write([]u8{<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>})
+</code></pre>
+<p>Each board has one of each, on fixed pins:</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Board</th>
+<th>I2C: SDA, SCL</th>
+<th>SPI: SDO, SDI, SCK</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>uno</code>, <code>nano</code></td>
+<td>A4, A5</td>
+<td>D11, D12, D13</td>
+</tr>
+<tr>
+<td><code>mega</code></td>
+<td>D20, D21</td>
+<td>D51, D50, D52</td>
+</tr>
+<tr>
+<td><code>leonardo</code></td>
+<td>D2, D3</td>
+<td>the 6-pin connector</td>
+</tr>
+</tbody>
+</table></div>
+<p>The functions are those of <a href="../boards/pico.html">the Pico</a>. An SPI part has one more pin,
+which your program holds low while it talks to it. The boards run at 5 V: a
+3.3 V part needs its lines adapted.</p>
+<h2 id="what-fits"><a href="#what-fits">What fits</a></h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Program for the Uno</th>
+<th>Size</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Blinks</td>
+<td>3 KB</td>
+</tr>
+<tr>
+<td>Prints a text with <code>fmt.Println</code></td>
+<td>4 KB</td>
+</tr>
+<tr>
+<td>Prints whole numbers with <code>fmt.Println</code> or <code>fmt.Printf</code></td>
+<td>8 KB</td>
+</tr>
+<tr>
+<td>Sorts a list and prints from it</td>
+<td>10 KB</td>
+</tr>
+<tr>
+<td>Has a map and prints from it</td>
+<td>12 KB</td>
+</tr>
+<tr>
+<td>Prints a decimal (<code>f64</code>) with <code>%.2f</code></td>
+<td>13 KB</td>
+</tr>
+<tr>
+<td>Prints one with <code>fmt.Println</code></td>
+<td>23 KB</td>
+</tr>
+</tbody>
+</table></div>
+<p>A program too big is an error of the build. Whole numbers are much smaller and
+faster than decimals here: 21.5 degrees is better kept as 215. Smaller types
+(<code>u8</code>, <code>i16</code>) help as well.</p>
+<p>Memory is the other limit: 2 KB on an Uno or Nano, of which 768 bytes are the
+stack's. A text takes 18 bytes more than its letters, however short, so keep a
+number in a list rather than its name. A program that runs out stops with a
+panic.</p>
+<p>Panics are codes, as with <code>-panic=short</code>: <code>honk run</code> writes them out, and
+<code>honk explain</code> those you saw elsewhere. The light blinks fast after one.</p>
+<h2 id="what-is-missing"><a href="#what-is-missing">What is missing</a></h2>
+<ul>
+<li>Goroutines, channels and <code>select</code>.</li>
+<li><code>%q</code> and other uses of the tables of all the world's letters, which are
+larger than these chips' memory.</li>
+<li>PWM (<code>analogWrite</code>), pins that interrupt, the Mega's other serial ports, the
+Nano's A6 and A7.</li>
+<li><code>honk run</code> from Windows or macOS (a <code>.hex</code> and <code>avrdude</code> should do there;
+nobody has tried).</li>
+</ul>
+<h2 id="all"><a href="#all">Every function</a></h2><p><a href="arduino_functions.html">What <code>honk doc board/uno</code> shows</a>.</p>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.6.9, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>
