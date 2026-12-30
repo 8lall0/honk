@@ -1,0 +1,33 @@
+// Joins a Wi-Fi network (put yours in) and shows a web page's text.
+module main
+
+import "errors"
+import "fmt"
+import "io"
+import "machine"
+
+func page() error {
+    let net, ?err = machine.WiFi("network", "password")
+    let ip, ?ierr = net.IP()
+    fmt.Println("on the network as", ip)
+    let mut c, ?derr = net.Dial("example.com", 80)
+    let _, ?werr = c.Write([]u8("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n"))
+    let mut buf = make([]u8, 128)
+    for {
+        let n, rerr = c.Read(mut buf)
+        for b in buf[:n] {
+            fmt.Printf("%c", i32(b))
+        }
+        if errors.Is(rerr, io.EOF) {
+            return error.No
+        }
+        if rerr != error.No {
+            return rerr
+        }
+    }
+    return error.No
+}
+
+func main() {
+    fmt.Println("done:", page())
+}

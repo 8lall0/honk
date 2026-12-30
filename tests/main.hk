@@ -244,7 +244,7 @@ func listJobs(filter string) ([]Job, error) {
             kind = 2
         } else if exists(dir + "/unix") && os.GOOS() == "windows" || exists(dir + "/linux") && os.GOOS() != "linux" {
             continue // (the file says why)
-        } else if name == "pico" || name == "weact_h743" || name == "esp32s3" || name == "esp32c3" || name == "uno_r4_wifi" || name == "uno" {
+        } else if name == "pico" || name == "weact_h743" || name == "esp32s3" || name == "esp32c3" || strings.HasPrefix(name, "uno") {
             continue // needs the board: checkPanics builds it
         }
         append(mut jobs, Job{ kind: kind, name: dir, dir: dir })
@@ -1013,6 +1013,12 @@ func checkPanics(honk string) string {
             return fmt.Sprintf("platform %v noserial: %v bytes, %v with it\n%v", board, len(less), len(bytes), e6)
         }
         let _ = os.RemoveAll(name + ".d")
+    }
+    for radio in []string{"net", "ble"} {
+        let _o, e7, c7 = honkRun(honk, []string{"build", "-o", name + ".bin", "examples/uno_r4_wifi_" + radio}, "")
+        if c7 != 0 {
+            return "examples/uno_r4_wifi_" + radio + ":\n" + e7
+        }
     }
     let arduino = checkArduinos(honk, name)
     if arduino != "" {

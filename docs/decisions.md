@@ -811,7 +811,14 @@ use of the Cortex-M4's own instructions). honk run speaks the loader's
 protocol itself (arduino.hk, flashR4). `machine.Show([8]u16)` is the matrix:
 rows of bits, one light on at a time from a timer's interrupt. The loader
 leaves its interrupts routed: start clears them, or the serial port's would go
-to one of its slots. docs/boards/uno_r4_wifi.md is the guide.
+to one of its slots, and an interrupt could stop the clock's halfway.
+docs/boards/uno_r4_wifi.md is the guide. Wi-Fi and Bluetooth (user's call) go
+through the second chip's program, Arduino's, by its text commands:
+`machine.WiFi(name, password)` gives a `Network` to `Dial` from;
+`machine.NewBluetooth(name, service, values)` a device whose `Wait` answers.
+Bluetooth above the radio's packets is Honk's own, std/internal/ble, for other
+boards too: what strangers send is refused or left out, tested with random
+packets.
 
 **Arduinos** (2026-12-30, user's call): uno, nano, mega and leonardo,
 experimental, before the ESP32-C3. `avr` is the fifth bare-metal

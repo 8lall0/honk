@@ -1,0 +1,163 @@
+module ble
+
+import "bytes"
+import "testing"
+
+func device() Server {
+    let s, err = New("Honk", "1815", []Value{
+        Value{ ID: "2A56", Bytes: []u8{0}, Write: true },
+        Value{ ID: "19b10001-e8f2-537e-4f6c-d104768a1214", Bytes: []u8{7, 8}, Follow: true },
+    })
+    if err != error.No {
+        panic(str(err))
+    }
+    return s
+}
+
+// says is what the device answers to a message on a channel.
+func says(s mut Server, channel i64, data []u8) []u8 {
+    let mut p = []u8{2, 1, 0x20}
+    append(mut p, u16s(len(data) + 4)...)
+    append(mut p, u16s(len(data))...)
+    append(mut p, u16s(channel)...)
+    append(mut p, data...)
+    s.Take(p)
+    s.Take([]u8{4, 0x13, 5, 1, 1, 0, 1, 0}) // it is sent
+    let out = s.Next()
+    if len(out) < 9 {
+        return []u8{}
+    }
+    return clone(out[9:])
+}
+
+func connected() Server {
+    let mut s = device()
+    s.Start()
+    for len(s.Next()) > 0 {
+    }
+    s.Take([]u8{4, 0x3E, 19, 1, 0, 1, 0, 1, 0, 1, 2, 3, 4, 5, 6, 6, 0, 0, 0, 0, 1, 0})
+    return s
+}
+
+func TestPhone(t mut testing.T) {
+    let mut s = connected()
+    if !s.Connected() {
+        t.Fatal("not connected")
+    }
+    let steps = [][2][]u8{
+        [2][]u8{[]u8{2, 0, 1}, []u8{3, 128, 0}}, // the longest message
+        [2][]u8{[]u8{0x10, 1, 0, 0xFF, 0xFF, 0, 0x28}, []u8{0x11, 6, 1, 0, 5, 0, 0, 0x18, 6, 0, 11, 0, 0x15, 0x18}},
+        [2][]u8{[]u8{0x10, 12, 0, 0xFF, 0xFF, 0, 0x28}, []u8{1, 0x10, 12, 0, 0x0A}},
+        [2][]u8{[]u8{0x06, 1, 0, 0xFF, 0xFF, 0, 0x28, 0x15, 0x18}, []u8{7, 6, 0, 11, 0}},
+        [2][]u8{[]u8{0x08, 6, 0, 11, 0, 3, 0x28}, []u8{9, 7, 7, 0, 0x0E, 8, 0, 0x56, 0x2A}},
+        [2][]u8{[]u8{0x08, 8, 0, 11, 0, 3, 0x28}, []u8{9, 21, 9, 0, 0x12, 10, 0, 0x14, 0x12, 0x8A, 0x76, 0x04, 0xD1, 0x6C, 0x4F, 0x7E, 0x53, 0xF2, 0xE8, 1, 0, 0xB1, 0x19}},
+        [2][]u8{[]u8{0x04, 11, 0, 11, 0}, []u8{5, 1, 11, 0, 2, 0x29}},
+        [2][]u8{[]u8{0x0A, 3, 0}, []u8{0x0B, 'H', 'o', 'n', 'k'}},
+        [2][]u8{[]u8{0x0C, 3, 0, 2, 0}, []u8{0x0D, 'n', 'k'}},
+        [2][]u8{[]u8{0x0C, 3, 0, 9, 0}, []u8{1, 0x0C, 3, 0, 7}},
+        [2][]u8{[]u8{0x12, 8, 0, 1}, []u8{0x13}},
+        [2][]u8{[]u8{0x12, 10, 0, 1}, []u8{1, 0x12, 10, 0, 3}}, // only read
+        [2][]u8{[]u8{0x12, 3, 0, 1}, []u8{1, 0x12, 3, 0, 3}},
+        [2][]u8{[]u8{0x12, 99, 0, 1}, []u8{1, 0x12, 99, 0, 1}},
+        [2][]u8{[]u8{0x12, 11, 0, 1, 0}, []u8{0x13}}, // follow
+        [2][]u8{[]u8{0x0E, 1, 0, 2, 0}, []u8{1, 0x0E, 0, 0, 6}},
+    }
+    for step in steps {
+        let got = says(mut s, 4, step[0])
+        if !bytes.Equal(got, step[1]) {
+            t.Errorf("%v: %v, not %v", step[0], got, step[1])
+        }
+    }
+    if s.Wrote() != 0 || s.Wrote() != -1 || !bytes.Equal(s.Get(0), []u8{1}) {
+        t.Error("the write is not told")
+    }
+    s.Set(1, []u8{9})
+    if !bytes.Equal(s.Next()[9:], []u8{0x1B, 10, 0, 9}) {
+        t.Error("the follower is not told")
+    }
+    if !bytes.Equal(says(mut s, 6, []u8{1, 0, 0, 0, 0, 0, 0}), []u8{5, 5}) {
+        t.Error("pairing is not refused")
+    }
+    s.Take([]u8{4, 5, 4, 0, 1, 0, 0x13})
+    if s.Connected() || !bytes.Equal(s.Next(), []u8{1, 0x0A, 0x20, 1, 1}) {
+        t.Error("not known again after the connection ended")
+    }
+    s.Set(1, []u8{3})
+    if len(s.Next()) != 0 {
+        t.Error("told someone who left")
+    }
+}
+
+// A message in two parts, in bytes that come one at a time.
+func TestParts(t mut testing.T) {
+    let mut s = connected()
+    for b in []u8{2, 1, 0x20, 5, 0, 3, 0, 4, 0, 0x0A, 2, 1, 0x10, 2, 0, 3, 0} {
+        s.Take([]u8{b})
+    }
+    if !bytes.Equal(s.Next()[9:], []u8{0x0B, 'H', 'o', 'n', 'k'}) {
+        t.Error("no answer")
+    }
+}
+
+// Whatever comes, the device goes on, and keeps little.
+func TestStrangers(t mut testing.T) {
+    let mut x u32 = 12345
+    let mut s = connected()
+    for i in 0..40000 {
+        let mut data []u8
+        x = wrapMul(x, 1664525) ^ x >> 7 ^ 1013904223
+        let n = i64(x >> 9 % 40)
+        for _ in 0..n {
+            x = wrapMul(x, 1664525) ^ x >> 7 ^ 1013904223
+            if x & 0x300 == 0 {
+                append(mut data, u8(x >> 12 & 255))
+            } else {
+                append(mut data, u8(x >> 12 & 15))
+            }
+        }
+        if i % 5 == 0 {
+            s.Take(data)
+        } else if i % 5 == 1 && s.Connected() {
+            let ops = []u8{2, 4, 6, 8, 10, 12, 16, 18, 0x52, 0x1E}
+            let mut p = []u8{ops[i / 5 % 10]}
+            append(mut p, data...)
+            let _ = says(mut s, 4, p)
+        } else {
+            let _ = says(mut s, i64(x & 7), data)
+        }
+        s.Set(i % 2, data)
+        for len(s.Next()) > 0 {
+        }
+        if len(s.stream) > 1100 || len(s.partial) > 1100 || len(s.out) > 40 || len(s.wrote) > 16 {
+            t.Fatalf("it keeps too much after %d: %d %d %d %d", i, len(s.stream), len(s.partial), len(s.out), len(s.wrote))
+        }
+        if !s.Connected() || i % 50 == 0 {
+            s = connected()
+        }
+    }
+}
+
+// Before a longer message is agreed on, 23 bytes hold just one long id.
+func TestShort(t mut testing.T) {
+    let mut s = connected()
+    let got = says(mut s, 4, []u8{0x08, 8, 0, 11, 0, 3, 0x28})
+    if len(got) != 23 || got[1] != 21 || got[22] != 0x19 {
+        t.Errorf("%v", got)
+    }
+}
+
+// Messages longer than agreed on, or than they say, are left out.
+func TestLong(t mut testing.T) {
+    let mut s = connected()
+    let mut p = []u8{0x12, 8, 0}
+    for _ in 0..200 {
+        append(mut p, 1)
+    }
+    if len(says(mut s, 4, p)) != 0 || s.Wrote() != -1 {
+        t.Error("a message of 203 bytes is taken")
+    }
+    s.Take([]u8{2, 1, 0x20, 8, 0, 3, 0, 4, 0, 0x0A, 3, 0, 9})
+    if len(s.Next()) != 0 {
+        t.Error("a message with more than it says is taken")
+    }
+}

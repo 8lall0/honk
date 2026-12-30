@@ -1,0 +1,37 @@
+// A Bluetooth device, "Honk R4": from a phone (the app nRF Connect), write 01
+// or 00 to the first value to switch the light L, and follow the second.
+module main
+
+import "fmt"
+import "machine"
+import "time"
+
+func run() error {
+    machine.LED.Configure(machine.PinConfig{ Mode: machine.PinOutput })
+    let mut b, ?err = machine.NewBluetooth("Honk R4", "19b10000-e8f2-537e-4f6c-d104768a1214", []machine.BLEValue{
+        machine.BLEValue{ ID: "19b10001-e8f2-537e-4f6c-d104768a1214", Bytes: []u8{0}, Write: true },
+        machine.BLEValue{ ID: "19b10002-e8f2-537e-4f6c-d104768a1214", Bytes: []u8{0}, Follow: true },
+    })
+    fmt.Println("known as Honk R4")
+    let mut n u8 = 0
+    let mut was = false
+    for {
+        let i, ?werr = b.Wait(500 * time.Millisecond)
+        if i == 0 {
+            let v = b.Get(0)
+            fmt.Println("light:", v)
+            machine.LED.Set(len(v) > 0 && v[0] != 0)
+        }
+        if b.Connected() != was {
+            was = !was
+            fmt.Println("connected:", was)
+        }
+        n = wrapAdd(n, 1)
+        b.Set(1, []u8{n})
+    }
+    return error.No
+}
+
+func main() {
+    fmt.Println("result:", run())
+}

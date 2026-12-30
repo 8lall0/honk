@@ -11,7 +11,7 @@ let gpt1 u64 = 0x40078100
 let sci9 u64 = 0x40070120   // the serial port
 let events u64 = 0x40006300 // ICU: which event is which interrupt
 
-let stateSize u64 = 512
+let stateSize u64 = 640
 
 func clear32(addr u64, bits u32) {
     volatile.Store32(addr, volatile.Load32(addr) & ^bits)
@@ -19,7 +19,7 @@ func clear32(addr u64, bits u32) {
 
 // The board's state, after the common one: 240 and 244 count timer 0's
 // rounds, 248 and 252 the bytes typed and read, 256 to 319 those bytes, 320 to
-// 335 the matrix (matrix.hk).
+// 339 the matrix (matrix.hk), 344 to 607 the Wi-Fi chip's bytes (wifi.hk).
 func get(at u64) u32 {
     return volatile.Load32(heapStart() + at)
 }
@@ -85,6 +85,10 @@ export(vector: "irq") func irq() {
         clear32(events + u64(which - 16) * 4, 1 << 16)
         if which == 17 {
             nextLight()
+            return
+        }
+        if which == 18 {
+            fromRadio()
             return
         }
     }

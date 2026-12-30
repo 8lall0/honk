@@ -54,7 +54,10 @@ experimental, tried on one board; needs Espressif's clang (HONK_CC) and esptool 
 
 ## Uno R4 WiFi (armv6m, std/chip/ra4m1)
 
-Experimental, one board, Linux only. No Wi-Fi, Bluetooth, PWM, DAC, clock with
+Experimental, one board, Linux only. Wi-Fi: TCP out only (no TLS, UDP, server),
+one network a program; after a missing answer the radio is lost until a reset.
+Bluetooth: a device only, one connection, no pairing, not with Wi-Fi; tried
+with a PC and a phone, on the second chip's program 0.6.1 only. No PWM, DAC, clock with
 battery; the chip's decimals unit, DMA and hardware I2C are not used (I2C is
 worked by the program, about 100000 bits a second). I2C with a part, SPI with a
 part and known voltages were not tried. The loader cannot read the program back, so honk run

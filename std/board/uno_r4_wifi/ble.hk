@@ -1,0 +1,106 @@
+module machine
+
+import "internal/ble"
+import "time"
+
+// BLEValue is something a phone or a computer can read over Bluetooth.
+struct BLEValue {
+    ID     string // four hexadecimal digits of the Bluetooth list ("2A6E", a temperature), or 32 of your own with hyphens
+    Bytes  []u8   // best at most 20
+    Write  bool   // it can be changed from outside
+    Follow bool   // who wants to is told when it changes
+}
+
+// Bluetooth is the board as a Bluetooth Low Energy device: others find it by
+// its name, connect, one at a time, and use its values. There is no pairing:
+// anyone near can read and write them. A program has either Bluetooth or
+// Wi-Fi.
+struct Bluetooth {
+    on *device // (on the heap: each function that has it on its stack has copies)
+}
+
+struct device {
+    radio  radio
+    server ble.Server
+}
+
+// NewBluetooth makes the board known by name (at most 26 bytes), with one
+// service: an id, as a value's.
+func NewBluetooth(name string, service string, values []BLEValue) (Bluetooth, error) {
+    let mut all []ble.Value
+    for v in values {
+        append(mut all, ble.Value{ ID: clone(v.ID), Bytes: clone(v.Bytes), Write: v.Write, Follow: v.Follow })
+    }
+    let mut server, ?err = ble.New(name, service, all)
+    let ?cerr = claim(2)
+    server.Start()
+    let mut b = Bluetooth{ on: new(device{ radio: radio{}, server: server }) }
+    let serr = b.on.start()
+    if serr != error.No {
+        set(340, 0)
+        return Bluetooth{ on: new(device{}) }, serr
+    }
+    return b, error.No
+}
+
+func (d mut device) start() error {
+    let mut r, ?rerr = startRadio()
+    let _, ?berr = r.ask("HCIBEGIN", 5 * time.Second)
+    d.radio = r
+    return d.carry()
+}
+
+// carry takes packets between the radio and the server, as many as there are.
+func (d mut device) carry() error {
+    for {
+        let p = d.server.Next()
+        if len(p) > 0 {
+            let ?err = d.give(p)
+            continue
+        }
+        let came, ?err = d.radio.data("HCIREAD", 4096)
+        if len(came) == 0 {
+            return error.No
+        }
+        d.server.Take(came)
+    }
+    return error.No
+}
+
+func (d mut device) give(p []u8) error {
+    let ?err = d.radio.begin("HCIWRITE=" + str(len(p)))
+    d.radio.send(p)
+    let _, werr = d.radio.end(time.Now().Add(6 * time.Second))
+    return werr
+}
+
+// Wait answers other devices for d, and returns early with the number of a
+// value (0 for the first) when one is changed from outside; -1 is none. Call
+// it often: nothing is answered between calls.
+func (b mut Bluetooth) Wait(d time.Duration) (i64, error) {
+    let until = time.Now().Add(d)
+    for {
+        let ?err = b.on.carry()
+        let i = b.on.server.Wrote()
+        if i >= 0 || time.Now().After(until) {
+            return i, error.No
+        }
+        time.Sleep(10 * time.Millisecond)
+    }
+    return -1, error.No
+}
+
+// Get is value i's bytes.
+func (b Bluetooth) Get(i i64) []u8 {
+    return b.on.server.Get(i)
+}
+
+// Set changes value i; who follows it is told in the next Wait.
+func (b mut Bluetooth) Set(i i64, bytes []u8) {
+    b.on.server.Set(i, bytes)
+}
+
+// Connected reports whether a phone or a computer is connected.
+func (b Bluetooth) Connected() bool {
+    return b.on.server.Connected()
+}

@@ -1,0 +1,333 @@
+// Wi-Fi: the board's other chip, an ESP32-S3 with Arduino's program, has the
+// radio. It takes commands as text over a serial port of its own, and answers
+// each with OK or ERROR.
+module machine
+
+import "io"
+import "strconv"
+import "strings"
+import "sync"
+import "time"
+import "volatile"
+
+let sci1 u64 = 0x40070020
+let kept u64 = 256 // bytes of the radio's not yet read, at most
+
+// openRadio sets the serial port up: P501 to the radio, P502 from it.
+func openRadio() {
+    clear32(0x40047000, 1 << 30) // MSTPCRB: its power
+    volatile.Store8(sci1 + 2, 0) // the registers as in start
+    volatile.Store8(sci1, 0)
+    volatile.Store8(sci1 + 6, 0xF2)
+    volatile.Store8(sci1 + 7, 0x50)
+    volatile.Store8(sci1 + 1, 51)
+    volatile.Store16(sci1 + 0x14, 0xF107) // FCR: its own queues of 16 bytes, empty,
+    volatile.Store16(sci1 + 0x14, 0xF101) // an interrupt from the first byte on
+    volatile.Store32(P501.function(), 5 << 24 | 1 << 16)
+    volatile.Store32(P502.function(), 5 << 24 | 1 << 16)
+    pause(100)
+    volatile.Store8(sci1 + 2, 0x70)
+    event(2, 158)
+}
+
+// fromRadio keeps the bytes the radio sent; only interrupts call it. The
+// port's queue gives it 1.4 ms: goroutines keep interrupts off for longer
+// than the 87 us a byte takes.
+func fromRadio() {
+    for volatile.Load16(sci1 + 0x16) & 0x1F != 0 { // FDR
+        for volatile.Load16(sci1 + 0x16) & 0x1F != 0 {
+            let b = u8(volatile.Load16(sci1 + 0x10) & 0xFF)
+            let head = get(344)
+            if u64(wrapSub(head, get(348))) < kept {
+                volatile.Store8(heapStart() + 352 + u64(head) % kept, b)
+                set(344, wrapAdd(head, 1))
+            }
+        }
+        let _ = volatile.Load8(sci1 + 4)
+        volatile.Store8(sci1 + 4, 0x84) // SSR: all taken, no error
+    }
+}
+
+// radio is the other chip; lost once it did not answer in time: its answer
+// could come later, and be taken for that of another command.
+struct radio {
+    lost bool
+}
+
+func (r radio) send(data []u8) {
+    for b in data {
+        for volatile.Load16(sci1 + 0x16) >> 8 & 0x1F == 16 {
+        }
+        volatile.Store16(sci1 + 0x0E, 0xFE00 | u16(b))
+    }
+}
+
+// next is the radio's next byte.
+func (r mut radio) next(until time.Time) (u8, error) {
+    for get(344) == get(348) {
+        if time.Now().After(until) {
+            r.lost = true
+            return 0, error("machine: the Wi-Fi chip does not answer")
+        }
+        time.Sleep(time.Millisecond)
+    }
+    let b = volatile.Load8(heapStart() + 352 + u64(get(348)) % kept)
+    set(348, wrapAdd(get(348), 1))
+    return b, error.No
+}
+
+// begin sends a command: what the radio had still to say is of an old one.
+func (r mut radio) begin(command string) error {
+    if r.lost {
+        return error("machine: the Wi-Fi chip stopped answering")
+    }
+    set(348, get(344))
+    r.send([]u8("AT+" + command + "\r\n"))
+    return error.No
+}
+
+// end reads up to the answer's OK or ERROR, and gives what was said before.
+func (r mut radio) end(until time.Time) (string, error) {
+    let mut said = ""
+    let mut line []u8
+    for {
+        let b, ?err = r.next(until)
+        if b != '\n' {
+            if b != '\r' && len(line) < 200 {
+                append(mut line, b)
+            }
+            continue
+        }
+        let text, _ = string(line)
+        line = []u8{}
+        if text == "OK" || strings.HasPrefix(text, "+HCI") && strings.HasSuffix(text, ": OK") {
+            return said, error.No
+        }
+        if text == "ERROR" {
+            return "", error("machine: the Wi-Fi chip refuses")
+        }
+        let at = strings.Index(text, ": ")
+        if at >= 0 && strings.HasPrefix(text, "+") {
+            said = clone(text[at + 2:])
+        }
+    }
+    return said, error.No
+}
+
+func (r mut radio) ask(command string, wait time.Duration) (string, error) {
+    let ?err = r.begin(command)
+    return r.end(time.Now().Add(wait))
+}
+
+// receive is what came on connection id, at most room bytes: a small part
+// at a time, which kept has room for.
+func (r mut radio) receive(id string, room i64) ([]u8, error) {
+    return r.data("CLIENTRECEIVE=" + id + "," + str(min(room, 192)), room)
+}
+
+// data is a command's answer of bytes, at most room of them.
+func (r mut radio) data(command string, room i64) ([]u8, error) {
+    let ?err = r.begin(command)
+    let until = time.Now().Add(5 * time.Second)
+    let mut head []u8
+    for {
+        let b, ?nerr = r.next(until)
+        if b == '\n' { // ERROR: no such connection
+            return []u8{}, io.EOF
+        }
+        if b == '|' {
+            break
+        }
+        append(mut head, b)
+    }
+    let text, _ = string(head)
+    let n, nerr = strconv.Atoi(strings.TrimSpace(text[strings.Index(text, ":") + 1:]))
+    if nerr != error.No || n < 0 || n > room {
+        r.lost = true
+        return []u8{}, error("machine: the Wi-Fi chip's answer makes no sense")
+    }
+    let mut came = make([]u8, n)
+    for i in 0..n {
+        let b, ?berr = r.next(until)
+        came[i] = b
+    }
+    let _, ?eerr = r.end(until)
+    return came, error.No
+}
+
+// startRadio is the other chip, started anew. The first command can fail:
+// setting the port up may look like a byte to it.
+func startRadio() (radio, error) {
+    openRadio()
+    let mut r = radio{}
+    for _ in 0..3 {
+        let _, err = r.ask("SOFTRESETWIFI", time.Second)
+        if err == error.No {
+            return r, error.No
+        }
+        r.lost = false
+    }
+    return r, error("machine: the Wi-Fi chip does not answer")
+}
+
+// quoted is s as a command takes it, whatever is in it but a new line.
+func quoted(s string) (string, error) {
+    if len(s) == 0 || strings.ContainsAny(s, "\r\n\0") {
+        return "", error("machine: an empty name or password, or a new line in one")
+    }
+    return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`, error.No
+}
+
+// Network is the Wi-Fi network the board is on. Its clones are the same one.
+struct Network {
+    radio sync.Mutex[radio]
+}
+
+// WiFi joins a network, once in a program; "" as the password is for one
+// without. It waits up to 20 seconds.
+func WiFi(name string, password string) (Network, error) {
+    let mut command, ?err = quoted(name)
+    if password != "" {
+        let p, ?perr = quoted(password)
+        command += "," + p
+    }
+    let ?cerr = claim(1)
+    let r, jerr = join(command)
+    if jerr != error.No {
+        set(340, 0)
+        return Network{}, jerr
+    }
+    return Network{ radio: sync.NewMutex(r) }, error.No
+}
+
+// claim takes the radio for Wi-Fi (1) or Bluetooth (2), before it is started:
+// that takes seconds, in which other goroutines run. None runs between the
+// look and the mark: a board's functions do not stop for others.
+func claim(use u32) error {
+    let now = get(340)
+    if now == 1 {
+        return error("machine: the radio is in use for Wi-Fi")
+    }
+    if now == 2 {
+        return error("machine: the radio is in use for Bluetooth")
+    }
+    set(340, use)
+    return error.No
+}
+
+func join(command string) (radio, error) {
+    let mut r, ?rerr = startRadio()
+    let _, ?merr = r.ask("WIFIMODE=1", 5 * time.Second)
+    let _, ?berr = r.ask("BEGINSTA=" + command, 20 * time.Second)
+    let until = time.Now().Add(20 * time.Second)
+    for {
+        let state, ?serr = r.ask("GETSTATUS?", 5 * time.Second)
+        let ip, ?ierr = r.ask("IPSTA=0", 5 * time.Second)
+        if state == "3" && ip != "0.0.0.0" {
+            break
+        }
+        if state == "1" {
+            return radio{}, error("machine: no Wi-Fi network of that name")
+        }
+        if state == "4" || time.Now().After(until) {
+            return radio{}, error("machine: cannot join the Wi-Fi network: no such network, or a wrong password")
+        }
+        time.Sleep(200 * time.Millisecond)
+    }
+    return r, error.No
+}
+
+// IP is the board's address on the network.
+func (n Network) IP() (string, error) {
+    return n.ask("IPSTA=0", 5 * time.Second)
+}
+
+// ask sends a command, one goroutine's at a time.
+func (n Network) ask(command string, wait time.Duration) (string, error) {
+    let mut said = ""
+    let mut err = error("machine: not on a Wi-Fi network")
+    n.radio.Lock(func(r mut radio) {
+        said, err = r.ask(command, wait)
+    })
+    return said, err
+}
+
+// Dial connects to a port of a computer, by its name or address (TCP).
+func (n Network) Dial(host string, port u16) (Conn, error) {
+    let to, ?err = quoted(host)
+    let id, ?berr = n.ask("BEGINCLIENT", 5 * time.Second)
+    let _, cerr = n.ask("CLIENTCONNECTNAME=" + id + "," + to + "," + str(port), 25 * time.Second)
+    if cerr != error.No {
+        let _, _ = n.ask("CLIENTCLOSE=" + id, 5 * time.Second)
+        return Conn{}, error("machine: cannot connect to " + host)
+    }
+    return Conn{ on: clone(n), id: id }, error.No
+}
+
+// Conn is a connection: an io.Reader and io.Writer. Dropping it closes it.
+struct Conn {
+    on Network
+    id string // "" once closed
+}
+
+// Read waits for something to come; io.EOF is the other end's close.
+func (c mut Conn) Read(buf mut []u8) (i64, error) {
+    if len(buf) == 0 {
+        return 0, error.No
+    }
+    for c.id != "" {
+        let open, ?err = c.on.ask("CLIENTCONNECTED=" + c.id, 5 * time.Second)
+        let mut came []u8
+        let mut rerr = error("machine: not on a Wi-Fi network")
+        c.on.radio.Lock(func(r mut radio) {
+            came, rerr = r.receive(c.id, len(buf))
+        })
+        if len(came) > 0 || rerr != error.No {
+            return copy(mut buf, came), rerr
+        }
+        if open != "1" {
+            break
+        }
+        time.Sleep(10 * time.Millisecond)
+    }
+    return 0, io.EOF
+}
+
+// Write sends data.
+func (c mut Conn) Write(data []u8) (i64, error) {
+    if c.id == "" {
+        return 0, error("machine: the connection is closed")
+    }
+    let mut sent = 0
+    for sent < len(data) {
+        let part = data[sent:min(sent + 1024, len(data))]
+        let mut err = error("machine: not on a Wi-Fi network")
+        c.on.radio.Lock(func(r mut radio) {
+            err = r.begin("CLIENTSEND=" + c.id + "," + str(len(part)))
+            if err == error.No {
+                r.send(part)
+                let _, e = r.end(time.Now().Add(15 * time.Second))
+                err = e
+            }
+        })
+        if err != error.No {
+            return sent, err
+        }
+        sent += len(part)
+    }
+    return sent, error.No
+}
+
+// Close ends the connection.
+func (c mut Conn) Close() error {
+    if c.id == "" {
+        return error.No
+    }
+    let _, err = c.on.ask("CLIENTCLOSE=" + c.id, 5 * time.Second)
+    c.id = ""
+    return err
+}
+
+func (c mut Conn) drop() {
+    let _ = c.Close()
+}

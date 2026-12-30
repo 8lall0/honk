@@ -1,8 +1,9 @@
 # Honk on an Arduino Uno R4 WiFi
 
 Honk programs run on the board's main chip, a Renesas RA4M1 (32 bits, 48 MHz),
-with no operating system. Experimental: tried on one board, on Linux. No Wi-Fi
-and no Bluetooth: they are on the board's other chip. For the Uno before it
+with no operating system. Experimental: tried on one board, on Linux. Wi-Fi and
+Bluetooth work through the board's other chip and the program Arduino put on
+it. For the Uno before it
 (R3), and other 8-bit Arduinos, see [Arduinos](arduino.md).
 
 ## The first program
@@ -75,9 +76,74 @@ Their functions are those of the [Pico](pico.md). The light L is on D13 too: it
 flickers while SPI is used. I2C lines need a resistor each to the part's
 voltage: most parts' boards have them.
 
+## Wi-Fi
+
+```go
+let net, ?err = machine.WiFi("network", "password")
+let mut c, ?derr = net.Dial("example.com", 80)
+```
+
+| Function | What it does |
+| --- | --- |
+| `machine.WiFi(name, password)` | joins a network, `""` for one without a password; up to 20 seconds, then an error that says why |
+| `net.IP()` | the board's address |
+| `net.Dial(host, port)` | connects (TCP) to a name or an address |
+| `c.Read(mut buf)`, `c.Write(data)`, `c.Close()` | as any `io.Reader` and `io.Writer`; at the end `Read` gives `io.EOF` |
+
+Several goroutines can use the network at once. About 7 to 10 KB a second go
+through. `examples/uno_r4_wifi_net` shows a web page.
+
+- **What you send can be read on the way**: there is no TLS yet, so no `https`.
+- **The board remembers the password.** The other chip's program keeps the last
+  network's name and password in its own memory, whatever language yours is
+  written in, and they stay there when you put on another program. Think of it
+  before you give the board away.
+- The password is in your program too: keep it out of what you publish.
+
+## Bluetooth
+
+The board can be a Bluetooth Low Energy device: a phone or a computer finds it
+by name, connects, and reads, changes and follows its values.
+
+```go
+let mut b, ?err = machine.NewBluetooth("Honk R4", "19b10000-e8f2-537e-4f6c-d104768a1214", []machine.BLEValue{
+    machine.BLEValue{ ID: "19b10001-e8f2-537e-4f6c-d104768a1214", Bytes: []u8{0}, Write: true },
+    machine.BLEValue{ ID: "2A6E", Bytes: []u8{0, 0}, Follow: true },
+})
+for {
+    let i, ?werr = b.Wait(500 * time.Millisecond)
+    if i == 0 {
+        let v = b.Get(0)
+        machine.LED.Set(len(v) > 0 && v[0] != 0)
+    }
+}
+```
+
+| Function | What it does |
+| --- | --- |
+| `machine.NewBluetooth(name, service, values)` | makes the board known; ids have 4 digits (from the Bluetooth list) or 32 (your own) |
+| `b.Wait(d)` | answers for `d`; returns early with the number of a value changed from outside, else -1. Nothing is answered between calls |
+| `b.Get(i)`, `b.Set(i, bytes)` | a value; who follows it is told of a `Set` in the next `Wait` |
+| `b.Connected()` | whether someone is connected |
+
+`examples/uno_r4_wifi_ble` is a light to switch from a phone; the free app nRF
+Connect can do it.
+
+- **Anyone near can read the values, and change those with `Write`**: there is no
+  pairing. Check what comes in: it may be empty, or longer than
+  you expect.
+- One connection at a time; the board cannot connect to other devices.
+- A program has either Wi-Fi or Bluetooth.
+
+## The other chip's program
+
+Wi-Fi was tried with Arduino's versions 0.1.0 and 0.6.1, Bluetooth with 0.6.1.
+If the board does not answer, update it: the Arduino IDE has a "Firmware
+Updater" in its Tools menu.
+
 ## What is not there
 
-- Wi-Fi, Bluetooth, PWM, the voltage output on A0, the clock with the battery.
+- UDP, TLS, waiting for connections, PWM, the voltage output on A0, the clock with the battery.
 - A program, what it holds and its stacks must fit in 240 KB of flash and 32 KB
   of memory; `main` has 8 KB of it, and a goroutine gets what the compiler
   finds it needs, or 8 KB when that cannot be told: few such goroutines fit.

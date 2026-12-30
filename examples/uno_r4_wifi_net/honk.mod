@@ -1,0 +1,2 @@
+module uno_r4_wifi_net
+platform uno_r4_wifi
