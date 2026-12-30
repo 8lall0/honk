@@ -1,0 +1,60 @@
+module load
+
+import "strings"
+
+// Board is a board that comes with honk. Its module is the files of three
+// directories: std/board/<Name>, std/chip/<Chip> and std/chip/common.
+struct Board {
+    Name  string // honk.mod's `platform <name>`
+    Title string
+    Chip  string
+    Arch  string
+    Port  string // in its serial port's name (/dev/serial/by-id)
+    Image string // what its flash.sh takes: the end of the file's name
+}
+
+let boardList = [3]Board{
+    Board{ Name: "pico", Title: "a Raspberry Pi Pico", Chip: "rp2040", Arch: "armv6m", Port: "Honk_on_a_Pico", Image: ".uf2" },
+    Board{ Name: "weact_h743", Title: "WeAct's MiniSTM32H743", Chip: "stm32h743", Arch: "armv6m", Port: "Honk_on_a_WeAct", Image: ".bin" },
+    Board{ Name: "esp32s3", Title: "an ESP32-S3", Chip: "esp32s3", Arch: "xtensa", Port: "Espressif_USB_JTAG", Image: ".bin" },
+}
+
+// BoardNamed is the board name, false if none comes with honk.
+func BoardNamed(name string) (Board, bool) {
+    for b in boardList {
+        if b.Name == name {
+            return clone(b), true
+        }
+    }
+    return Board{}, false
+}
+
+// BoardNames is the boards' names, each with what it is.
+func BoardNames() string {
+    let mut out []string
+    for b in boardList {
+        append(mut out, b.Name + " (" + b.Title + ")")
+    }
+    return strings.Join(out, ", ")
+}
+
+// BoardFile is a file of the board name's: its own, or its chip's.
+func BoardFile(name string, file string) string {
+    let b, _ = BoardNamed(name)
+    let files, _ = stdSources()
+    for dir in []string{"std/board/" + name, "std/chip/" + b.Chip} {
+        for f in files {
+            if f.Path == dir + "/" + file {
+                return clone(f.Data)
+            }
+        }
+    }
+    return ""
+}
+
+// boardArch is the architecture of a board that comes with honk (a
+// project's own is a path, "./board"), else "".
+func boardArch(name string) string {
+    let b, _ = BoardNamed(name)
+    return clone(b.Arch)
+}

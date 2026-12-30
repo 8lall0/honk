@@ -99,12 +99,6 @@ Tests: `examples/bare_virt`, `examples/interrupt_raise`
 | `std/interrupt.listen` | `func listen(line u64, size i64) chan u64` | AC |  |
 | `std/interrupt.raise` | `func raise(line u64, value u64) bool` | C |  |
 
-## std/board/pico
-
-| Native | Signature | Argument | Notes |
-| --- | --- | --- | --- |
-| `std/board/pico.bootsel` | `func bootsel()` | V | restarts the chip into its ROM's USB mode (boot.S); never returns, reads and writes no value of the program |
-
 ## std/volatile
 
 Tests: `examples/bare_virt` (its board module, under QEMU: scripts/bare.py)

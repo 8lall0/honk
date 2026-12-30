@@ -4265,3 +4265,15 @@ slept with its lock held, which masks them, so a Pico with goroutines in a
 long `time.Sleep` did not answer USB, nor any pin. Now it sleeps 100
 microseconds at a time without the lock and looks again: what an interrupt
 wakes runs within that time.
+
+**`platform pico noserial`** in honk.mod is the board without its serial
+port: its usb_noserial.hk in usb.hk's place (the Pico and the WeAct board; a
+blink is 2 KB). In honk.mod and not a flag, so that build, run, check and
+the editor agree; never the default, as panics are not seen.
+
+**A board is its chip and a few lines.** std/chip/<chip> has a chip's pins,
+buses, clock, serial port, start code and linker script, std/chip/common the
+allocator, std/board/<board> only what is the board's own: its light, its
+name, its display. The three are one module, `machine` to a program
+(load/boards.hk lists the boards). Refused: chips as modules a board imports,
+which would need a way to hand their types on.

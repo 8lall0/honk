@@ -78,6 +78,12 @@ let err2 = screen.Write([]u8{1, 2, 3})
 An SPI part has one more pin, which your program holds low while it talks to
 it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.
 
+## Without the serial port
+
+`platform weact_h743 noserial` in `honk.mod` leaves the USB code out, 5 KB
+less. Nothing the program prints is seen then, not even a panic, and a new
+program needs the BOOT0 button.
+
 ## What is not there
 
 - The chip runs at 64 of its 480 MHz, without its unit for decimals: they are

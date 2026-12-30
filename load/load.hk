@@ -294,6 +294,13 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
         platDir = platform
     }
     l.platform = clone(platform)
+    if l.mod.NoSerial > 0 {
+        let files, _ = l.stdFiles(platform)
+        if !slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, "_noserial.hk") }) {
+            l.errorf(syntax.Pos{ File: l.fileIndex("honk.mod"), Line: l.mod.NoSerial, Col: 1 }, fmt.Sprintf("%v has no version without its serial port", path.Base(platform)))
+            return l.failed()
+        }
+    }
     if platform != "" {
         l.trusted.set(platform, true)
         l.load(platform, platDir, syntax.Pos{ File: mainFile })
@@ -402,16 +409,17 @@ func relSlash(root string, p string) string {
 
 // Links returns the libraries honk.mod above dir names for C functions:
 // its 'link <name>' lines (passed to clang as -l<name>).
-// boardArch is the architecture of one of the boards that come with honk
-// (std/board/<name>; a project's own is a path, "./board"), else "".
-func boardArch(name string) string {
-    if name == "pico" || name == "weact_h743" {
-        return "armv6m"
+// NoSerial reports whether dir's program leaves its board's serial port out
+// (honk.mod's `platform pico noserial`).
+func NoSerial(dir string) bool {
+    let root, err = FindRoot(dir)
+    if err != error.No {
+        return false
     }
-    if name == "esp32s3" {
-        return "xtensa"
-    }
-    return ""
+    let data, _ = os.ReadFile(path.Join(root, "honk.mod"))
+    let src, _ = string(data)
+    let m, _, _ = ParseMod(src)
+    return m.NoSerial > 0
 }
 
 // PlatformOf is the board of dir's program: honk.mod's `platform <dir>
@@ -787,7 +795,7 @@ func stdModules(boards bool) []string {
             continue
         }
         let mod = clone(p[4:slash])
-        if !seen.has(mod) && strings.HasPrefix(mod, "board/") == boards {
+        if !seen.has(mod) && !strings.HasPrefix(mod, "chip/") && strings.HasPrefix(mod, "board/") == boards {
             seen.set(mod, true)
             append(mut out, mod)
         }
@@ -811,7 +819,8 @@ func readStd(dir string, rel string, files mut []embed.Entry) string {
             if why != "" {
                 return why
             }
-        } else if strings.HasSuffix(name, ".hk") {
+        } else if strings.HasSuffix(name, ".hk") || strings.HasPrefix(rel, "std/chip/") {
+            // (a chip's start code and linker script too: BoardFile)
             let data, rerr = os.ReadFile(full)
             if rerr != error.No {
                 return fmt.Sprint(rerr)
@@ -834,6 +843,18 @@ func (l loader) stdHas(p string) bool {
 func (l loader) stdFiles(dir string) ([]string, bool) {
     let prefix = dir + "/"
     let mut names []string
+    if strings.HasPrefix(dir, "std/board/") {
+        // a board's module has its chip's files too
+        let b, known = BoardNamed(dir[len("std/board/"):])
+        if known {
+            for chip in []string{b.Chip, "common"} {
+                let more, _ = l.stdFiles("std/chip/" + chip)
+                for f in more {
+                    append(mut names, "../../chip/" + chip + "/" + f)
+                }
+            }
+        }
+    }
     for i in 0..len(l.std) {
         let p = l.std[i].Path
         if strings.HasPrefix(p, prefix) && strings.HasSuffix(p, ".hk") && !strings.Contains(clone(p[len(prefix):len(p)]), "/") {
@@ -951,6 +972,14 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
                 continue
             }
         }
+        if importPath == l.platform && std {
+            let noSerial = l.mod.NoSerial > 0
+            // a board's x.hk is x_noserial.hk without its serial port
+            if strings.HasSuffix(names[i], "_noserial.hk") != noSerial &&
+                (!noSerial || slices.Contains(names, strings.TrimSuffix(names[i], ".hk") + "_noserial.hk")) {
+                continue
+            }
+        }
         if a == "" || a == l.arch {
             append(mut kept, names[i])
         }
@@ -1025,7 +1054,10 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
     if importPath != "" {
         // the import path's last segment (a required module's root lives
         // in a path@version directory)
-        let want = path.Base(importPath)
+        let mut want = path.Base(importPath)
+        if strings.HasPrefix(importPath, "std/board/") {
+            want = "machine"
+        }
         if l.mods[idx].Name != want {
             l.errorf(l.mods[idx].Files[0].ModulePos, fmt.Sprintf("module %v must be named %v (the last segment of its directory)", l.mods[idx].Name, want))
         }

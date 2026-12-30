@@ -24,12 +24,19 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
     if spec != "" && spec != "." && !strings.HasPrefix(spec, "./") && !IsDepPath(spec) {
         let std, why = stdSourcesIn(os.Getenv("HONKROOT"))
         if why == "" {
-            let prefix = "std/" + spec + "/"
-            for e in std {
-                let rest = strings.TrimPrefix(e.Path, prefix)
-                if strings.HasPrefix(e.Path, prefix) && strings.HasSuffix(rest, ".hk") && !strings.Contains(rest, "/") && keepFile(rest, arch) &&
-                    !(strings.HasSuffix(rest, "_portable.hk") && (arch == "amd64" || arch == "arm64")) {
-                    append(mut files, Source{ Name: e.Path, Text: e.Data })
+            let mut dirs = []string{"std/" + spec + "/"}
+            let b, isBoard = BoardNamed(strings.TrimPrefix(spec, "board/"))
+            if isBoard && strings.HasPrefix(spec, "board/") {
+                append(mut dirs, "std/chip/" + b.Chip + "/")
+                append(mut dirs, "std/chip/common/")
+            }
+            for prefix in dirs {
+                for e in std {
+                    let rest = strings.TrimPrefix(e.Path, prefix)
+                    if strings.HasPrefix(e.Path, prefix) && strings.HasSuffix(rest, ".hk") && !strings.Contains(rest, "/") && keepFile(rest, arch) &&
+                        !(strings.HasSuffix(rest, "_portable.hk") && (arch == "amd64" || arch == "arm64")) && !strings.HasSuffix(rest, "_noserial.hk") {
+                        append(mut files, Source{ Name: e.Path, Text: e.Data })
+                    }
                 }
             }
             if len(files) > 0 {

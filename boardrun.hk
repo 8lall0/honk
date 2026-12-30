@@ -3,6 +3,7 @@ module main
 import "embed"
 import "os/exec"
 import "fmt"
+import "load"
 import "os"
 import "path"
 import "strings"
@@ -16,17 +17,8 @@ let portNames = "/dev/serial/by-id"
 // (its flash.sh) and shows what it prints, until the board goes or honk is
 // stopped (the program goes on). What is typed goes to the program.
 func runBoard(board string, flags []string, dir string) i64 {
-    let mut file = fmt.Sprintf("%v/honk-%v-%v", os.TempDir(), board, os.Getpid())
-    let mut name = "Honk_on_a_WeAct"
-    if board == "pico" {
-        append(mut file, ".uf2")
-        name = "Honk_on_a_Pico"
-    } else {
-        append(mut file, ".bin")
-        if board == "esp32s3" {
-            name = "Espressif_USB_JTAG"
-        }
-    }
+    let b, _ = load.BoardNamed(board)
+    let file = fmt.Sprintf("%v/honk-%v-%v%v", os.TempDir(), board, os.Getpid(), b.Image)
     let mut args = clone(flags)
     append(mut args, []string{"-o", file, dir}...)
     let code = build(args)
@@ -35,7 +27,7 @@ func runBoard(board string, flags []string, dir string) i64 {
     }
     let short, serr = os.ReadFile(file + ".panics")
     let script = file + ".sh"
-    let _ = os.WriteFile(script, []u8(boardFile(board, "flash.sh")))
+    let _ = os.WriteFile(script, []u8(load.BoardFile(board, "flash.sh")))
     let mut flash = exec.Command("sh", script, file)
     flash.Stdout = os.Stderr()
     flash.Stderr = os.Stderr()
@@ -46,7 +38,11 @@ func runBoard(board string, flags []string, dir string) i64 {
     if ferr != error.No {
         return 1
     }
-    let port = boardPort(name)
+    if load.NoSerial(dir) {
+        fmt.Println("the program is on the board; it has no serial port, so nothing it prints is shown")
+        return 0
+    }
+    let port = boardPort(b.Port)
     if port == "" {
         eprintln("honk run: the program is on the board, but its serial port did not appear")
         return 1
@@ -109,40 +105,9 @@ func typed(to own os.File) {
     }
 }
 
-// boardFile is a file of a board that comes with honk (main.hk: its first
-// program), from the compiler.
-func boardFile(board string, name string) string {
-    let pico = board == "pico"
-    match name {
-        "link.ld" {
-            if pico {
-                return embed.File("std/board/pico/link.ld")
-            }
-            if board == "esp32s3" {
-                return embed.File("std/board/esp32s3/link.ld")
-            }
-            return embed.File("std/board/weact_h743/link.ld")
-        }
-        "boot.S" {
-            if pico {
-                return embed.File("std/board/pico/boot.S")
-            }
-            if board == "esp32s3" {
-                return embed.File("std/board/esp32s3/boot.S")
-            }
-            return embed.File("std/board/weact_h743/boot.S")
-        }
-        "flash.sh" {
-            if pico {
-                return embed.File("std/board/pico/flash.sh")
-            }
-            if board == "esp32s3" {
-                return embed.File("std/board/esp32s3/flash.sh")
-            }
-            return embed.File("std/board/weact_h743/flash.sh")
-        }
-    }
-    if pico {
+// boardStart is a board's first program (honk init).
+func boardStart(board string) string {
+    if board == "pico" {
         return embed.File("examples/pico/main.hk")
     }
     if board == "esp32s3" {

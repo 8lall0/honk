@@ -42,6 +42,7 @@ struct ModFile {
     Replaces []Replace
     Links    []string
     Trusted  []string // modules that may use asm and C functions; only the root's count
+    NoSerial i64      // the line `platform pico noserial`, the board without its serial port (0: with it)
     Lines    []string // the text, for rewriting it
 }
 
@@ -144,6 +145,12 @@ func ParseMod(src string) (ModFile, i64, string) {
                 // platform <dir> [arch]: a freestanding program's board module
                 if len(fields) != 2 && len(fields) != 3 {
                     return m, i + 1, "expected 'platform <dir> [arch]'"
+                }
+                if len(fields) == 3 && boardArch(fields[1]) != "" {
+                    if fields[2] != "noserial" {
+                        return m, i + 1, fmt.Sprintf("expected 'platform %v' or 'platform %v noserial'", fields[1], fields[1])
+                    }
+                    m.NoSerial = i + 1
                 }
             }
             else {

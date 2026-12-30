@@ -993,6 +993,13 @@ func checkPanics(honk string) string {
         if c3 != 0 || c4 != 0 || len(bytes) < 512 {
             return fmt.Sprintf("honk init -board %v:\n%v", board, e4)
         }
+        // and without its serial port: smaller
+        let _ = os.WriteFile(name + ".d/honk.mod", []u8("module blink\nplatform " + board + " noserial\n"))
+        let _n, e6, c6 = honkRun(honk, []string{"build", "-o", name + ".bin", name + ".d"}, "")
+        let less, _ = os.ReadFile(name + ".bin")
+        if c6 != 0 || len(less) < 512 || len(less) > len(bytes) - 2000 {
+            return fmt.Sprintf("platform %v noserial: %v bytes, %v with it\n%v", board, len(less), len(bytes), e6)
+        }
         let _ = os.RemoveAll(name + ".d")
     }
     // (only Espressif's clang goes further than the IR)

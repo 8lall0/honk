@@ -549,8 +549,8 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if known { // a board that comes with honk: its files are in the compiler
         script = out + ".honk.ld"
         boot = out + ".honk.S"
-        let _ = os.WriteFile(script, []u8(boardFile(path.Base(platDir), "link.ld")))
-        let _ = os.WriteFile(boot, []u8(boardFile(path.Base(platDir), "boot.S")))
+        let _ = os.WriteFile(script, []u8(load.BoardFile(path.Base(platDir), "link.ld")))
+        let _ = os.WriteFile(boot, []u8(load.BoardFile(path.Base(platDir), "boot.S")))
     }
     let _st, serr = os.Stat(script)
     if serr != error.No {
@@ -1533,7 +1533,7 @@ func profileEnv(file string, goos string, notrace bool) (string, string) {
 func initCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("init")
     fs.String("name", "", "the project's name (default: the directory's name)")
-    fs.String("board", "", "a program for this board, with no operating system: pico (a Raspberry Pi Pico), weact_h743 (WeAct's MiniSTM32H743) or esp32s3 (an ESP32-S3)")
+    fs.String("board", "", "a program for this board, with no operating system: " + load.BoardNames())
     let pe = parseFlags("init", mut fs, args)
     if pe >= 0 {
         return pe
@@ -1555,8 +1555,9 @@ func initCmd(args []string) i64 {
         return 2
     }
     let board = fs.GetString("board")
-    if board != "" && board != "pico" && board != "weact_h743" && board != "esp32s3" {
-        eprintln(fmt.Sprintf("honk init: no board %v (there are pico, weact_h743 and esp32s3)", strconv.Quote(board)))
+    let _, known = load.BoardNamed(board)
+    if board != "" && !known {
+        eprintln(fmt.Sprintf("honk init: no board %v (there are %v)", strconv.Quote(board), load.BoardNames()))
         return 2
     }
     let modFile = path.Join(dir, "honk.mod")
@@ -1586,7 +1587,7 @@ func initCmd(args []string) i64 {
         let mainFile = path.Join(dir, "main.hk")
         let mut src = fmt.Sprintf("module main\n\nimport \"fmt\"\n\nfunc main() {\n    fmt.Println(\"hello from %v\")\n}\n", name)
         if board != "" {
-            src = boardFile(board, "main.hk")
+            src = boardStart(board)
         }
         let err = os.WriteFile(mainFile, []u8(src))
         if err != error.No {

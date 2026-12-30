@@ -190,11 +190,23 @@ Flash used, with printing over USB, against TinyGo 0.45:
 A format that is not written in the call itself, or `%v` of a struct, a slice
 or an error, brings in the rest of `fmt`: 5 KB or more.
 
+Without the serial port the blink takes 2 KB: `platform pico noserial` in
+`honk.mod` leaves the USB code out. Nothing the program prints is seen then,
+not even a panic, and a new program goes on the Pico only with the BOOTSEL
+button held. For a program that is finished.
+
 ## Another board
 
-A board is a module of your own project too: `platform ./board armv6m` in
-`honk.mod`, with a linker script beside its code. Start from
-[std/board/pico](https://github.com/8lall0/honk/tree/main/std/board/pico).
+A board can be a directory of your own project: `platform ./machine armv6m` in
+`honk.mod`. For one with the Pico's chip, copy into `machine` the files of
+[std/board/pico](https://github.com/8lall0/honk/tree/main/std/board/pico),
+[std/chip/rp2040](https://github.com/8lall0/honk/tree/main/std/chip/rp2040)
+(not `usb_noserial.hk`) and
+[std/chip/common](https://github.com/8lall0/honk/tree/main/std/chip/common),
+then change what your board has different.
+
+To add it to `honk` itself takes less: a file in `std/board/<name>` with its
+light and its name, and a line in `load/boards.hk`.
 
 ## What is missing
 

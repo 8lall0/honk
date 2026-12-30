@@ -40,15 +40,15 @@ Linux only; a program has at most 4 GB of memory, one allocation 2 GB, a gorouti
 
 Experimental: run on QEMU's virt board only, no chip's board comes with honk yet (ESP32-C3 and the like: a board of your own, as examples/bare_riscv/board); floating point in software; one core; no `asm` (code in the board's boot.S); the limits of freestanding programs apply.
 
-## Raspberry Pi Pico (armv6m, std/board/pico)
+## Raspberry Pi Pico (armv6m, std/chip/rp2040)
 
 one core; no PWM or PIO drivers; SPI was tried only with its output joined to its input inside the chip, I2C only without a part (it runs at about 15000 bits a second at most, whatever is asked); the Pico W's radio and the Pico 2 (another chip) not supported; interrupts reach the board's one irq handler only; memory natives with a size over 2 GB are refused; needs arm-none-eabi-gcc's libgcc; flash is read one bit at a time (the way every chip knows: slow code outside the 16 KB cache); no backend validation beyond the common one: libgcc, rt.c and boot.S are trusted; flash.sh and `honk run` on a Pico are for Linux; the USB identity is Raspberry Pi's for a Pico's serial port; `-panic=short` keeps the texts the program or the runtime makes itself (slice bounds, panic(msg) with a message built when running).
 
-## WeAct MiniSTM32H743 (armv6m, std/board/weact_h743)
+## WeAct MiniSTM32H743 (armv6m, std/chip/stm32h743)
 
 experimental, tried on one board; the Cortex-M7 runs Cortex-M0+ code at 64 of its 480 MHz: no FPU, no caches; SPI and I2C were tried only without a part (SPI1 sends the right bits, SPI2 receives what a pull resistor gives); no PWM, SD card, second flash or camera; the H750 version (128 KB of flash) untried; one goroutine at a time may use the display; about 1 restart in 6 the chip's loader does not appear on USB, and a new program needs the BOOT0 button; flash.sh and `honk run` are for Linux and need dfu-util; the USB identity is ST's for a serial port.
 
-## ESP32-S3 (xtensa, std/board/esp32s3)
+## ESP32-S3 (xtensa, std/chip/esp32s3)
 
 experimental, tried on one board; needs Espressif's clang (HONK_CC) and esptool 5; program in the flash (up to 4 MB), 288 KB of RAM for its data; one processor at 160 of 240 MHz, no FPU, no register windows; I2C tried only without a part (none answers) and against a simulated one, SPI with its output as its input; voltages on GPIO1-10 only, tried without a known voltage; no Wi-Fi, Bluetooth, PWM or PSRAM; the example programs have no emulator run for Xtensa, so the suite only checks that the board's program compiles to IR; the 221 examples of riscv-ok.txt were run on the board by hand (2026-12-29): 193 right, the others too large for its memory or stack, too slow for the wait, waiting for input that never ends, or (std_ports) with a function too long for clang's Xtensa code; clang 22 can fail on functions with 256 bytes to 2 KB of stack: main.hk widens those and tries again (widenFrame); no backend validation beyond the common one: soft.c, rt.c and boot.S are trusted; flash.sh and `honk run` are for Linux.
 
