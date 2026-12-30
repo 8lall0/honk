@@ -1378,7 +1378,9 @@ programs with goroutines: a stop point is an inline monotonic load of
 `@honk_attention` (bumped by the monitor's preempt and by shutdown,
 2^32) with `honk_should_stop` cold, and `Generate` runs a second pass
 with the first's leaves (`knownLeafs`: no stop check after calling
-them); copy-type read parameters over 32 bytes go by pointer
+them), unless the last build's, remembered in the build cache, were right
+about every function asked for (2026-12-30: `leafsAsKnown`; whether a
+function is a leaf depends on its own code only, so the IR is the same); copy-type read parameters over 32 bytes go by pointer
 (`byPtr`), to the original unless the call has a mut or func argument
 (`callMayAlias`: else a private copy; natives load it back). std:
 `math/bits` (natives over i128/intrinsics, no markCall/stop check),
@@ -1689,11 +1691,18 @@ std every time"): builds keep compiled code in `~/.cache/honk/build`
   link (2026-12-23): linked in place, another build's prune could remove
   it first (parallel test runs failed with a missing .o); a failed copy
   is a miss.
+- `-noopt` builds: units are plain objects, only joined by lld.
 - `lto/`: lld's ThinLTO cache (`--thinlto-cache-dir`, pruned by lld: a
   week, 2 GB), which reuses a unit's optimized code when its bitcode and
   what it imports are unchanged. A cached link takes ~0.1 s.
 
+- `leafs-<hash>`: a goroutine program's leaf functions (`knownLeafs`): a
+  guess for its next build, checked there.
 - `cc-<sha256>`: a clang's major version, by its path, size and time.
+
+Loading: the std modules a module imports, and all they import, are parsed
+at once (`loader.parseAhead`, 2026-12-30: from the files' import lines; the
+parser still decides), so file and node numbers do not depend on timing.
 
 The verifier judges a program while its units compile; its verdict is awaited
 right before the link (`waitVerify` in `clang`/`clangUnits`; at once for

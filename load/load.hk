@@ -105,6 +105,7 @@ struct loader {
     depSeen   map[string]bool      // modules whose own requirements were checked
     depReqs   map[string][]Require // ... and those requirements (by module path)
     overlay   map[string]string    // absolute path → the text to use instead of the file's (an editor's unsaved buffer)
+    ahead     map[string]parsed    // std files parsed before their modules' turn (parseAhead), by path
 }
 
 func (l mut loader) errorf(pos syntax.Pos, msg own string) {
@@ -919,6 +920,106 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) i64 {
     return idx
 }
 
+// keptFiles returns those of a module's files that are for this target and
+// this command, sorted.
+func (l loader) keptFiles(importPath string, names []string) []string {
+    let std = isStd(importPath)
+    let mut kept []string
+    for let mut i = 0; i < len(names); i++ {
+        let a = archOf(names[i])
+        // tests belong to honk test (and check) of their own module
+        let mine = importPath == "" || l.stdTest != "" && importPath == l.stdTest
+        if strings.HasSuffix(names[i], "_test.hk") && (!mine || !l.tests) {
+            continue
+        }
+        if std && a == "" && strings.HasSuffix(names[i], "_portable.hk") {
+            // std only: for the processors its asm has no file for
+            if slices.Contains(names, strings.TrimSuffix(names[i], "portable.hk") + l.arch + ".hk") {
+                continue
+            }
+        }
+        if importPath == l.platform && std {
+            let noSerial = l.mod.NoSerial > 0
+            // a board's x.hk is x_noserial.hk without its serial port
+            if strings.HasSuffix(names[i], "_noserial.hk") != noSerial &&
+                (!noSerial || slices.Contains(names, strings.TrimSuffix(names[i], ".hk") + "_noserial.hk")) {
+                continue
+            }
+        }
+        if a == "" || a == l.arch {
+            append(mut kept, names[i])
+        }
+    }
+    sort.Strings(mut kept)
+    return kept
+}
+
+// headerImports returns the paths src's import lines name: what comes
+// before its first declaration. A guess for parseAhead: the parser decides.
+func headerImports(src string) []string {
+    let mut out []string
+    let mut at = 0
+    for at < len(src) {
+        let mut end = at
+        for end < len(src) && src[end] != '\n' {
+            end++
+        }
+        let line = src[at:end]
+        if strings.HasPrefix(line, "import ") {
+            let _, quoted, _ = strings.Cut(line, "\"")
+            let p, _, _ = strings.Cut(quoted, "\"")
+            append(mut out, clone(p))
+        } else if line != "" && !strings.HasPrefix(line, "//") && !strings.HasPrefix(line, "module ") {
+            break
+        }
+        at = end + 1
+    }
+    return out
+}
+
+// parseAhead parses the files of the std modules dirs (std/x) and of all
+// they import at once: one module at a time, each with a file or two, would
+// use one processor. fill takes the results from l.ahead when a module's
+// turn comes. (Not in an editor: its unsaved buffers may be std's files.)
+func (l mut loader) parseAhead(dirs own []string) {
+    if len(l.overlay) > 0 {
+        return
+    }
+    let mut todo = dirs
+    let mut seen map[string]bool
+    let mut jobs []parseJob
+    for let mut i = 0; i < len(todo); i++ { // it grows on the way
+        let dir = clone(todo[i])
+        if seen.has(dir) || l.byPath.has(dir) || strings.HasPrefix(dir, "std/board/") {
+            continue
+        }
+        seen.set(dir, true)
+        let names, _ = l.stdFiles(dir)
+        for name in l.keptFiles(dir, names) {
+            let full = path.Join(dir, name)
+            if l.ahead.has(full) {
+                continue
+            }
+            let src = l.stdSource(full)
+            for p in headerImports(src) {
+                append(mut todo, "std/" + p)
+            }
+            append(mut jobs, parseJob{ k: len(jobs), file: l.fileIndex(full), path: full, src: src })
+        }
+    }
+    if len(jobs) == 0 {
+        return
+    }
+    let mut paths []string
+    for j in jobs {
+        append(mut paths, clone(j.path))
+    }
+    let mut results = parseAll(jobs, mut l.nextId)
+    for k in 0..len(results) {
+        l.ahead.set(paths[k], take(mut results[k]))
+    }
+}
+
 // fill reads, parses and checks the files of module idx, then loads its
 // imports.
 func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Pos) {
@@ -960,33 +1061,7 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
             }
         }
     }
-    let mut kept []string
-    for let mut i = 0; i < len(names); i++ {
-        let a = archOf(names[i])
-        // tests belong to honk test (and check) of their own module
-        let mine = importPath == "" || l.stdTest != "" && importPath == l.stdTest
-        if strings.HasSuffix(names[i], "_test.hk") && (!mine || !l.tests) {
-            continue
-        }
-        if std && a == "" && strings.HasSuffix(names[i], "_portable.hk") {
-            // std only: for the processors its asm has no file for
-            if slices.Contains(names, strings.TrimSuffix(names[i], "portable.hk") + l.arch + ".hk") {
-                continue
-            }
-        }
-        if importPath == l.platform && std {
-            let noSerial = l.mod.NoSerial > 0
-            // a board's x.hk is x_noserial.hk without its serial port
-            if strings.HasSuffix(names[i], "_noserial.hk") != noSerial &&
-                (!noSerial || slices.Contains(names, strings.TrimSuffix(names[i], ".hk") + "_noserial.hk")) {
-                continue
-            }
-        }
-        if a == "" || a == l.arch {
-            append(mut kept, names[i])
-        }
-    }
-    sort.Strings(mut kept)
+    let kept = l.keptFiles(importPath, names)
     if len(kept) == 0 {
         let mut shown = dir
         if IsDepPath(importPath) {
@@ -997,9 +1072,19 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
         l.errorf(from, fmt.Sprintf("no .hk files for %v in %v", l.arch, shown))
         return
     }
+    if std {
+        l.parseAhead([]string{clone(dir)})
+    }
     let mut jobs []parseJob
+    let mut results []parsed
     for i in 0..len(kept) {
         let full = path.Join(dir, kept[i])
+        if std && l.ahead.has(full) {
+            let r, _ = l.ahead.getMut(full)
+            append(mut results, take(mut r))
+            l.ahead.del(full)
+            continue
+        }
         let mut display = full
         let mut src = ""
         let mut abs = full
@@ -1035,7 +1120,10 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
         let fi = l.fileIndex(display)
         append(mut jobs, parseJob{ k: len(jobs), file: fi, path: display, src: src })
     }
-    let mut results = parseAll(jobs, mut l.nextId)
+    let mut now = parseAll(jobs, mut l.nextId)
+    for k in 0..len(now) {
+        append(mut results, take(mut now[k]))
+    }
     for k in 0..len(results) {
         if !results[k].ok {
             append(mut l.errs, clone(results[k].diag))
@@ -1063,6 +1151,15 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
         if l.mods[idx].Name != want {
             l.errorf(l.mods[idx].Files[0].ModulePos, fmt.Sprintf("module %v must be named %v (the last segment of its directory)", l.mods[idx].Name, want))
         }
+    }
+    if !std {
+        let mut wanted []string
+        for f in l.mods[idx].Files {
+            for im in f.Imports {
+                append(mut wanted, "std/" + im.Path)
+            }
+        }
+        l.parseAhead(wanted)
     }
     for let mut i = 0; i < len(l.mods[idx].Files); i++ {
         for let mut j = 0; j < len(l.mods[idx].Files[i].Imports); j++ {
@@ -1166,7 +1263,7 @@ struct parsed {
     ok   bool
 }
 
-// parseAll parses a module's files, in parallel when there are several:
+// parseAll parses files, in parallel when there are several:
 // file k's node ids start at a bound past file k-1's (each file makes
 // fewer nodes than 4 per byte), so they do not depend on the order the
 // files finish in. nextId moves past them all.

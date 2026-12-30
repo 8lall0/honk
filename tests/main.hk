@@ -103,6 +103,11 @@ func main() error {
         failed++
     }
 
+    let guessed = checkLeafs(honk)
+    if guessed != "" {
+        fmt.Println(fmt.Sprintf("FAIL leafs: %v", guessed))
+        failed++
+    }
     let old = checkEmbedded(honk)
     if old != "" {
         fmt.Println(fmt.Sprintf("FAIL embedded: %v", old))
@@ -1073,6 +1078,50 @@ func checkArduinos(honk string, name string) string {
         }
     }
     return ""
+}
+
+// checkLeafs checks that the leaf functions a build remembers for the next
+// (the cache's leafs-...) change nothing in its code, also when the file
+// is wrong ("" if so).
+func checkLeafs(honk string) string {
+    let dir = fmt.Sprintf("%v/honk-leafs-%v", tempDir(), os.Getpid())
+    let _ = os.MkdirAll(dir)
+    let ll = dir + "/out.ll"
+    let build = []string{"build", "-emit-llvm", "-o", ll, "examples/http_basic"}
+    let mut bad = ""
+    let mut first = ""
+    for round in []string{"no file", "a right file", "a wrong file"} {
+        let _, errs, code = honkRunEnv(honk, build, "", ".", []string{"HONK_CACHE=" + dir})
+        let ir = readText(ll)
+        if first == "" {
+            first = clone(ir)
+        }
+        if code != 0 || ir == "" || ir != first {
+            bad = fmt.Sprintf("with %v: exit %v, or other code than the first build's\n%v", round, code, errs)
+            break
+        }
+        if round == "a right file" {
+            // every function a leaf, and every leaf a short one
+            bad = "the build remembered no leafs"
+            let entries, _ = os.ReadDir(dir)
+            for e in entries {
+                if strings.HasPrefix(e.Name(), "leafs-") {
+                    bad = ""
+                    let mut wrong = ""
+                    for line in strings.Split(ir, "\n") {
+                        if strings.HasPrefix(line, "define ") {
+                            let _, at, _ = strings.Cut(line, "@")
+                            let name, _, _ = strings.Cut(at, "(")
+                            append(mut wrong, "1@" + name + "\n")
+                        }
+                    }
+                    let _ = os.WriteFile(dir + "/" + e.Name(), []u8(wrong))
+                }
+            }
+        }
+    }
+    let _ = os.RemoveAll(dir)
+    return bad
 }
 
 // checkEmbedded checks that a program is built again when a file it embeds

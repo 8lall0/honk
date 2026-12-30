@@ -168,7 +168,7 @@ func (g mut Gen) smallCall(name string, args string, pos syntax.Pos) string {
     g.markCall(pos)
     let v = g.newTmp()
     g.emit(sp("%s = call %%str %s(%s)", v, callee, args))
-    if !g.knownLeafs.has(callee) {
+    if !g.knownLeaf(callee) {
         g.stopCheckResult(v, "%str", rs)
     }
     return g.spill(v, TString, true, pos)
@@ -210,7 +210,7 @@ func (g mut Gen) textCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     let callee = g.symbol(fd)
     g.markCall(call.Pos)
     g.emit(sp("call void %s(ptr %s)", callee, addr))
-    if !g.knownLeafs.has(callee) {
+    if !g.knownLeaf(callee) {
         g.stopCheckResult("", "void", ci.Results)
     }
     return "", true

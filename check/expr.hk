@@ -5,7 +5,6 @@ import "fmt"
 import "math/big"
 import "load"
 import "slices"
-import "sort"
 import "strconv"
 import "strings"
 import "syntax"
@@ -1285,18 +1284,15 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) i64 {
     // loop over a function in it is rewritten with new ids (rangeFunc), made
     // while its body was checked
     let madeEnd = c.nextId
-    let mut ids = c.info.Uses.keys()
-    sort.Ints(mut ids)
     let mut caps []i64
     let mut seen map[i64]bool
-    for let mut i = 0; i < len(ids); i++ {
-        if (ids[i] <= fl.Id || ids[i] > fl.End) && (ids[i] < made || ids[i] >= madeEnd) {
-            continue
-        }
-        let s, _ = c.info.Uses.get(ids[i])
-        if s < symStart && c.syms[s].Kind == SymVar && c.syms[s].Mod < 0 && !seen.has(s) {
-            seen.set(s, true)
-            append(mut caps, s)
+    for r in [][2]i64{[2]i64{fl.Id + 1, fl.End + 1}, [2]i64{max(made, fl.End + 1), madeEnd}} {
+        for id in r[0]..r[1] {
+            let s, used = c.info.Uses.get(id)
+            if used && s < symStart && c.syms[s].Kind == SymVar && c.syms[s].Mod < 0 && !seen.has(s) {
+                seen.set(s, true)
+                append(mut caps, s)
+            }
         }
     }
     c.info.Captures.set(fl.Id, caps)

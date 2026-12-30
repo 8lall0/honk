@@ -66,8 +66,10 @@ func (c mut Checker) writeSummaries(p load.Program) {
             }
         }
         for k in 0..len(c.insts) {
-            let fd = clone(c.insts[k])
-            c.wRun(p, fd)
+            if c.wDirty.has(c.insts[k].Id) {
+                let fd = clone(c.insts[k])
+                c.wRun(p, fd)
+            }
         }
         c.dropErrs(mark)
         if !c.wChanged {
@@ -79,6 +81,10 @@ func (c mut Checker) writeSummaries(p load.Program) {
     c.wReady = !c.wChanged // not converged (never seen): no refinement at all
 }
 
+// wRun walks fd if a summary it read has grown. Every function is walked
+// once, also one with no parameter to note: the walk leaves what the real
+// pass knows of closures (examples/errors/borrow_closure_changes_holder_source
+// is accepted without it).
 func (c mut Checker) wRun(p load.Program, fd syntax.FuncDecl) {
     if !c.wDirty.has(fd.Id) {
         return

@@ -201,7 +201,7 @@ func compileProgram(dir string, arch string, goos string, gen bool, trace bool, 
         return "", true, p, verdict
     }
     verdict = startVerify(p, mut c, buildVerifier())
-    let ir, unsupported = check.Generate(p, c, goos, trace, debug)
+    let ir, unsupported = generate(p, c, goos, trace, debug)
     if len(unsupported) > 0 {
         for i in 0..len(unsupported) {
             eprintln(unsupported[i])
@@ -209,6 +209,45 @@ func compileProgram(dir string, arch string, goos string, gen bool, trace bool, 
         return "", false, p, verdict
     }
     return ir, true, p, verdict
+}
+
+// generate is check.GenerateGuessing with the leaf functions the last build of the
+// program found (<cache>/leafs-<hash>), which saves a program with
+// goroutines a second pass; the file only saves time, whatever it holds.
+func generate(p load.Program, c own check.Checker, goos string, trace bool, debug bool) (string, []string) {
+    let dir = buildCache()
+    let mut guess map[string]bool
+    let mut old = ""
+    let mut file = ""
+    if dir != "" {
+        let sum = sha256.Sum256([]u8(p.Root + "\0" + p.Entry + "\0" + p.Arch + "\0" + goos))
+        file = fmt.Sprintf("%v/leafs-%x", dir, sum[:16])
+        let data, _ = os.ReadFile(file)
+        old, _ = string(data)
+        for line in strings.Split(old, "\n") {
+            if len(line) > 1 {
+                guess.set(clone(line[1:]), line[0] == '1')
+            }
+        }
+    }
+    let ir, unsupported, leafs = check.GenerateGuessing(p, c, goos, trace, debug, guess)
+    if file != "" && len(unsupported) == 0 {
+        let mut text = ""
+        for name, short in leafs {
+            let mut mark = "0"
+            if short {
+                mark = "1"
+            }
+            append(mut text, mark + name + "\n")
+        }
+        if text != old {
+            let tmp = fmt.Sprintf("%v.%v", file, os.Getpid())
+            if os.WriteFile(tmp, []u8(text)) == error.No {
+                let _ = os.Rename(tmp, file)
+            }
+        }
+    }
+    return ir, unsupported
 }
 
 // targetOS is the default target operating system: $HONK_OS, else the
@@ -1071,7 +1110,9 @@ func clangTo(ir string, out string, goos string, arch string, explicit string, l
         if lerr == error.No {
             let mut parts []string
             let mut flags = clone(target)
-            if san == "" {
+            if san == "" && opt == "-O0" {
+                parts = check.SplitIR(check.WithoutMarks(ir)) // plain objects: joined, not optimized together
+            } else if san == "" {
                 parts = check.SplitIR(check.WithoutMarks(ir))
                 append(mut flags, "-flto=thin")
                 // a function given a function (its inlinehint) goes into
@@ -1194,7 +1235,7 @@ func buildCache() string {
 }
 
 // clangUnits compiles the units of a split module (check.SplitIR) in
-// parallel, as ThinLTO bitcode (objects in sanitizer builds), and links
+// parallel, as ThinLTO bitcode (objects in sanitizer and -noopt builds), and links
 // them with lld, which optimizes them in parallel too, inlining across them.
 func clangUnits(parts []string, out string, arch string, cc string, target []string, linkFlags []string, libs []string, verdict chan string) i64 {
     let gp = thread.NewPool(routine.NumCPU())

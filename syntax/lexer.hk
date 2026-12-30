@@ -364,11 +364,11 @@ func (l mut lexer) asmText(open Pos) bool {
     let mut lines []string
     for l.off < len(l.src) {
         let start = l.off
-        let end = strings.IndexByte(clone(l.src[start:len(l.src)]), '\n')
-        let mut line = clone(l.src[start:len(l.src)])
-        if end >= 0 {
-            line = clone(l.src[start:start + end])
+        let mut end = start
+        for end < len(l.src) && l.src[end] != '\n' {
+            end++
         }
+        let line = clone(l.src[start:end])
         if strings.TrimSpace(line) == "}" {
             for l.peek() != '}' {
                 l.next()

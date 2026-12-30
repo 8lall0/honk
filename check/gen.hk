@@ -86,7 +86,8 @@ struct Gen {
     fnTable       []string        // { code, name } of each function value's code, for honk_fn_name
     fnLookup      bool            // honk_fn_name is used (go through a function value)
     leafs         map[string]bool // the leaf functions compiled (by symbol), and whether they are short (isShort)
-    knownLeafs    map[string]bool // those of an earlier pass: no stop check after calling them
+    knownLeafs    map[string]bool // those of an earlier pass or build: no stop check after calling them
+    askedLeafs    map[string]bool // the names looked up in knownLeafs (leafsAsKnown)
     noAlias       bool            // the next arg needs no copy of a large copy value (callMayAlias)
     mutRoots      map[i64]bool    // the call being compiled: variables its mut arguments (or mut receiver) name
     aliasAll      bool            // ... or it passes a function, or a mut argument through a borrow: anything may change
@@ -198,11 +199,25 @@ struct Gen {
 // Generate returns the LLVM IR of a checked program, or what it does not
 // support yet.
 func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool) (string, []string) {
+    let mut nothing map[string]bool
+    let ir, errs, _leafs = GenerateGuessing(p, c, goos, trace, debug, nothing)
+    return ir, errs
+}
+
+// GenerateGuessing is Generate, with the program's leaf functions as a
+// third result. With goroutines the code depends on
+// which functions are leafs, known only once all are compiled; guess is
+// what an earlier build found (or nothing): right, one pass is enough,
+// wrong, it costs another. The IR is the same whatever it says.
+func GenerateGuessing(p load.Program, c own Checker, goos string, trace bool, debug bool, guess own map[string]bool) (string, []string, map[string]bool) {
     let mut chk = c
     let mut force = false
     let mut known map[string]bool
+    if goos != "none" { // a board's goroutines switch only where they wait
+        known = guess
+    }
     for _ in 0..3 {
-        let ir, errs, again, c2, leafs, used = generate(p, chk, goos, trace, debug, force, known)
+        let ir, errs, again, c2, leafs, right = generate(p, chk, goos, trace, debug, force, known)
         chk = c2
         if again {
             // a std function that starts goroutines was compiled: every
@@ -210,20 +225,21 @@ func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             force = true
             continue
         }
-        if len(errs) > 0 || !used || len(known) > 0 || len(leafs) == 0 {
-            return ir, errs
+        if len(errs) > 0 || right {
+            return ir, errs, leafs
         }
         // with goroutines, once more: no stop check after calling a leaf
         // (it cannot block), which keeps small callers inlinable
         known = leafs
     }
-    let mut none []string
-    return "", none
+    // (never seen: a function's being a leaf does not depend on known)
+    return "", []string{"internal: the leaf functions changed between two passes"}, known
 }
 
 // generate is Generate, with the goroutine support on if forceGo; it
 // reports whether a go turned up without it (then the checker is given
-// back, to generate again).
+// back, to generate again). The last result: known was right about every
+// function it was asked about.
 func generate(p load.Program, c own Checker, goos string, trace bool, debug bool, forceGo bool, known map[string]bool) (string, []string, bool, Checker,
     map[string]bool, bool) {
     let mut g = Gen{ c: c, goos: goos, arch: p.Arch, fd: -1, trace: trace, debug: debug, knownLeafs: clone(known),
@@ -287,14 +303,8 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             g.traceProfile = g.traceFunc(p, "Profile")
         }
     }
-    for len(g.stdQueue) > 0 {
-        let fd = g.stdQueue[0]
-        let mut rest []i64
-        for i in 1..len(g.stdQueue) {
-            append(mut rest, g.stdQueue[i])
-        }
-        g.stdQueue = rest
-        let decl = g.c.declOf(p, fd)
+    for let mut k = 0; k < len(g.stdQueue) && !g.sawGo; k++ { // it grows on the way
+        let decl = g.c.declOf(p, g.stdQueue[k])
         append(mut funcs, g.unrolled(p, decl))
     }
     if g.sawGo {
@@ -415,7 +425,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             out = g.dbgAttach(out)
             append(mut out, g.dbgModule())
         }
-        return out, none, false, take(mut g.c), take(mut g.leafs), false
+        return out, none, false, take(mut g.c), noLeafs, true
     }
     let mut setup = "  store i32 %argc, ptr @honk_argc\n  store ptr %argv, ptr @honk_argv\n  call void @honk_mono_init()\n" + seed
     if goos == "windows" {
@@ -465,8 +475,8 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         out = narrowC(out)
     }
     let mut none []string
-    let used = g.usesGo
-    return out, none, false, take(mut g.c), take(mut g.leafs), used
+    let right = g.leafsAsKnown()
+    return out, none, false, take(mut g.c), take(mut g.leafs), right
 }
 
 // signExtended is ir with the i32 parameters and results of the C functions it
@@ -2931,6 +2941,33 @@ func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
 // two looks at @honk_attention (some microseconds; a slice is 10 ms).
 let stopEvery = 1024
 
+// knownLeaf reports whether name was a leaf in an earlier pass or build.
+func (g mut Gen) knownLeaf(name string) bool {
+    if !g.usesGo {
+        return false // nothing depends on it
+    }
+    g.askedLeafs.set(clone(name), true)
+    return g.knownLeafs.has(name)
+}
+
+func (g Gen) shortLeaf(name string) bool {
+    let short, _ = g.knownLeafs.get(name)
+    return short
+}
+
+// leafsAsKnown reports whether every answer of knownLeaf is what this pass
+// found: another one would give the same code.
+func (g Gen) leafsAsKnown() bool {
+    for name, _ in g.askedLeafs {
+        let was, wasLeaf = g.knownLeafs.get(name)
+        let now, isLeafNow = g.leafs.get(name)
+        if wasLeaf != isLeafNow || was != now {
+            return false
+        }
+    }
+    return true
+}
+
 // isShort reports whether a leaf takes no time to speak of: it has no loop
 // and copies no memory.
 func isShort(body string) bool {
@@ -2942,10 +2979,11 @@ func isShort(body string) bool {
     return len(body) < 8000
 }
 
-// runsNothing reports whether a loop's code has no loop inside and no call
-// but LLVM's on values, the panics, short leafs (known: isShort) and pure
+// runsNothing reports whether a loop's code (the body from there on) has no loop inside and no call
+// but LLVM's on values, the panics, short leafs (isShort) and pure
 // functions: its iterations are short.
-func runsNothing(code string, known map[string]bool, pure map[string]bool) bool {
+func (g mut Gen) runsNothing(from i64) bool {
+    let code = clone(g.body[from:])
     if strings.Contains(code, "\nfor.head") {
         let _, inner, _ = strings.Cut(code, "\nfor.head")
         if strings.Contains(inner, "\nfor.head") {
@@ -2965,8 +3003,8 @@ func runsNothing(code string, known map[string]bool, pure map[string]bool) bool 
             return false
         }
         let name = f[at:]
-        let short, _ = known.get(name)
-        if !short && !pure.has(name) && !isBitsNative(name) && !strings.HasPrefix(name, "@honk_panic") && name != "@honk_unwind" &&
+        let short = g.knownLeaf(name) && g.shortLeaf(name)
+        if !short && !g.pureNames.has(name) && !isBitsNative(name) && !strings.HasPrefix(name, "@honk_panic") && name != "@honk_unwind" &&
             (!strings.HasPrefix(name, "@llvm.") || strings.HasPrefix(name, "@llvm.mem")) {
             return false
         }
@@ -3021,7 +3059,7 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     if !isNoStmt(s.Post) {
         g.stmt(p, s.Post)
     }
-    if checks && runsNothing(g.body[from:], g.knownLeafs, g.pureNames) {
+    if checks && g.runsNothing(from) {
         let n = g.newTmp()
         let n1 = g.newTmp()
         let more = g.newTmp()
