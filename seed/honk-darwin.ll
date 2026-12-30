@@ -15505,7 +15505,7 @@
 @.str.6545 = private unnamed_addr constant [7 x i8] c"version"
 @.str.6546 = private unnamed_addr constant [8 x i8] c"-version"
 @.str.6547 = private unnamed_addr constant [9 x i8] c"--version"
-@.str.6548 = private unnamed_addr constant [5 x i8] c"0.6.7"
+@.str.6548 = private unnamed_addr constant [5 x i8] c"0.6.8"
 @.chk.7605672 = private unnamed_addr constant <{ i16, i16, i16, i16, [14 x i8] }> <{ i16 256, i16 0, i16 0, i16 14, [14 x i8] c"main.hk:51:106" }>, align 2
 @.chk.7605828 = private unnamed_addr constant <{ i16, i16, i16, i16, [14 x i8] }> <{ i16 256, i16 0, i16 0, i16 14, [14 x i8] c"main.hk:51:125" }>, align 2
 @.chk.7605984 = private unnamed_addr constant <{ i16, i16, i16, i16, [14 x i8] }> <{ i16 256, i16 0, i16 0, i16 14, [14 x i8] c"main.hk:51:147" }>, align 2
