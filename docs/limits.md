@@ -46,7 +46,7 @@ one core; no PWM or PIO drivers; SPI was tried only with its output joined to it
 
 ## WeAct MiniSTM32H743 (armv6m, std/board/weact_h743)
 
-experimental, tried on one board; the Cortex-M7 runs Cortex-M0+ code at 64 of its 480 MHz: no FPU, no caches; SPI and I2C were tried only without a part (SPI1 sends the right bits, SPI2 receives what a pull resistor gives); no ADC, PWM, SD card, second flash or camera; the H750 version (128 KB of flash) untried; one goroutine at a time may use the display; about 1 restart in 6 the chip's loader does not appear on USB, and a new program needs the BOOT0 button; flash.sh and `honk run` are for Linux and need dfu-util; the USB identity is ST's for a serial port.
+experimental, tried on one board; the Cortex-M7 runs Cortex-M0+ code at 64 of its 480 MHz: no FPU, no caches; SPI and I2C were tried only without a part (SPI1 sends the right bits, SPI2 receives what a pull resistor gives); no PWM, SD card, second flash or camera; the H750 version (128 KB of flash) untried; one goroutine at a time may use the display; about 1 restart in 6 the chip's loader does not appear on USB, and a new program needs the BOOT0 button; flash.sh and `honk run` are for Linux and need dfu-util; the USB identity is ST's for a serial port.
 
 ## ESP32-S3 (xtensa, std/board/esp32s3)
 
@@ -362,7 +362,7 @@ The whole-program composition (each call running its callee) is argued in proof/
   one call the others may stop early, at their next stop check. A
   program that ends while one of the calls is in native code (a blocking
   read) waits for it.
-- p.Try: the same calls as p.All's; it cannot change the caller's variables; each panic it catches leaks its message when the program made it up (`"bad " + name`), as many bytes as it has;
+- p.Try: the same calls as p.All's; it cannot change the caller's variables;
   a program with no other goroutine gets the scheduler with it. Its
   error's text under `-panic short` (boards) has not been looked at.
 - No test looks at the time a leftover preemption mark costs (honk_unmark):

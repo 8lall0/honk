@@ -1,0 +1,141 @@
+// The text of fmt's print functions, verb by verb. On boards the compiler
+// makes it in place (check/gtext.hk): it must be what fmt writes.
+module main
+import "errors"
+import "fmt"
+import "math"
+import "thread"
+
+type Id i64
+type Name string
+type Flag bool
+
+type Deg i64
+
+func (d Deg) String() string {
+    return str(i64(d)) + " degrees"
+}
+
+enum Side {
+    L
+    R(i64)
+}
+
+struct P {
+    X i64
+    S string
+}
+
+func next(n mut i64) i64 {
+    n++
+    fmt.Println("in next", n)
+    return n
+}
+
+func named() string {
+    return "made " + str(3)
+}
+
+func fails(k i64) string {
+    if k == 2 {
+        panic("no text for " + str(k))
+    }
+    return "ok" + str(k)
+}
+
+func job(k i64) i64 {
+    fmt.Println("job", named(), fails(k), k)
+    fmt.Printf("%s and %s %d\n", named(), fails(k), k)
+    return i64(len(fmt.Sprint(named(), k, k, "z", fails(k))))
+}
+
+func values() {
+    let s = "text"
+    let r = 'é'
+    let id = Id(7)
+    let nm = Name("nm")
+    fmt.Println()
+    fmt.Print()
+    fmt.Println("")
+    fmt.Println("a", 1, true, r, 'x', id, nm, Flag(false), Deg(3))
+    fmt.Print("a", 1, 2, true, r, "b", "c", id, id, nm, nm, 5, "\n")
+    fmt.Print(1, 2, "\n")
+    fmt.Printf("100%% %d%% %v %s|%t|%v\n", 5, id, s, id > 3, nm)
+    fmt.Printf("%s %v\n", nm, r)
+    fmt.Printf("no verbs\n")
+    fmt.Printf("%%d %%\n")
+    fmt.Println(u8(255), i8(-128), u64(18446744073709551615), i64(-9223372036854775808), u32(4000000000))
+    fmt.Printf("%d %d %d\n", u64(18446744073709551615), i8(-128), u16(65535))
+    let mut n = 0
+    fmt.Println("n", next(mut n), next(mut n))
+    fmt.Printf("%d %d %s\n", next(mut n), next(mut n), named())
+    let t = fmt.Sprintln("x", s, n) + fmt.Sprintf("%s-%d", s, n) + fmt.Sprint(n, n)
+    fmt.Println(t, len(t))
+    fmt.Println(errors.New("bad"), 1.5, f32(2.0), P{ X: 1, S: "q" }, []i64{1, 2}, Side.R(3), Side.L)
+    fmt.Printf("%v %s %d %x\n", errors.New("bad"), errors.New("worse"), i64(Deg(4)), 255)
+    fmt.Printf("%v %s\n", Deg(4), Deg(5))
+    fmt.Println("nested", fmt.Sprint("in", fmt.Sprintf("%d", 5)), fmt.Sprintf("%v", Deg(9)))
+    let xs = []string{"p", "q"}
+    for i, x in xs {
+        fmt.Println(i, x, xs[i], xs[i][0], len(xs))
+    }
+    let p = thread.NewPool(2)
+    for k in 0..4 {
+        let l, err = p.Try(job(k))
+        fmt.Println("tried", k, l, err != error.No)
+    }
+    fmt.Println("done")
+}
+
+func main() {
+    values()
+    let z = 0.0
+    let inf = math.Inf(1)
+    let nan = math.NaN()
+    for n in []i64{0, 7, -7, 255, -255, 1234567, 9223372036854775807, -9223372036854775807 - 1} {
+        fmt.Printf("[%d] [%x] [%X]\n", n, n, n)
+        fmt.Printf("[%1d] [%1x] [%1X]\n", n, n, n)
+        fmt.Printf("[%2d] [%2x] [%2X]\n", n, n, n)
+        fmt.Printf("[%5d] [%5x] [%5X]\n", n, n, n)
+        fmt.Printf("[%08d] [%08x] [%08X]\n", n, n, n)
+        fmt.Printf("[%12d] [%12x] [%12X]\n", n, n, n)
+        fmt.Printf("[%-9d] [%-9x] [%-9X]\n", n, n, n)
+        fmt.Printf("[%+d] [%+x] [%+X]\n", n, n, n)
+        fmt.Printf("[%+7d] [%+7x] [%+7X]\n", n, n, n)
+        fmt.Printf("[%-+6d] [%-+6x] [%-+6X]\n", n, n, n)
+        fmt.Printf("[%+010d] [%+010x] [%+010X]\n", n, n, n)
+        fmt.Printf("[%025d] [%025x] [%025X]\n", n, n, n)
+    }
+    for f in []f64{0.0, -z, 1.0, 0.5, 1.5, 2.5, 0.05, 0.15, 0.25, 0.35, 1.005, 2.675, 99.95, 999.999, 9.5, -0.04, -1.5, 1e10, 1e21, 1e22, 1.7976931348623157e308, 5e-324, 2.2250738585072014e-308, 123456789.123456789, 0.1, 0.3, 1e-7, -1234.5678, 4503599627370497.5, 9007199254740993.0, inf, -inf, nan} {
+        fmt.Printf("[%f]\n", f)
+        fmt.Printf("[%.0f]\n", f)
+        fmt.Printf("[%.1f]\n", f)
+        fmt.Printf("[%.3f]\n", f)
+        fmt.Printf("[%.17f]\n", f)
+        fmt.Printf("[%1.0f]\n", f)
+        fmt.Printf("[%2.0f]\n", f)
+        fmt.Printf("[%5.1f]\n", f)
+        fmt.Printf("[%08.3f]\n", f)
+        fmt.Printf("[%12.0f]\n", f)
+        fmt.Printf("[%-9.1f]\n", f)
+        fmt.Printf("[%+.1f]\n", f)
+        fmt.Printf("[%+7.3f]\n", f)
+        fmt.Printf("[%-+6.1f]\n", f)
+        fmt.Printf("[%+010.1f]\n", f)
+        fmt.Printf("[%025.17f]\n", f)
+        fmt.Printf("[%.2f] [%8.3f]\n", f32(f), f32(f))
+    }
+    for s in []string{"", "a", "héé", "a long text here"} {
+        fmt.Printf("[%s] [%v]\n", s, s)
+        fmt.Printf("[%1s] [%1v]\n", s, s)
+        fmt.Printf("[%5s] [%5v]\n", s, s)
+        fmt.Printf("[%-5s] [%-5v]\n", s, s)
+        fmt.Printf("[%12s] [%12v]\n", s, s)
+        fmt.Printf("[%-12s] [%-12v]\n", s, s)
+    }
+    fmt.Printf("[%1v] [%1t] [%1c] [%1v]\n", true, false, 'é', 'x')
+    fmt.Printf("[%5v] [%5t] [%5c] [%5v]\n", true, false, 'é', 'x')
+    fmt.Printf("[%-7v] [%-7t] [%-7c] [%-7v]\n", true, false, 'é', 'x')
+    fmt.Printf("[%5d] [%x] [%04x] [%d]\n", u8(200), u64(18446744073709551615), u16(48879), u64(18446744073709551615))
+    fmt.Printf("[%x] [%4d] [%.2f] [%5v]\n", i8(-128), i8(-128), 3.14159, 12)
+}

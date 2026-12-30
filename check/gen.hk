@@ -132,6 +132,8 @@ struct Gen {
     templates     map[i64]bool      // fmt's functions of a template: Printf, Sprintf, Fprintf, Errorf
     boxed         map[string]bool   // the types put in interface values (typeDesc)
     tested        map[string]bool   // -os none: the types interface values are tested for (isType)
+    printers      map[i64]string    // fmt's print functions, their text made in place (gtext.hk)
+    fmtSmall      map[string]i64    // fmt.write, hex, fit and fixed
     verbs         u64               // the verbs templates have, bit r - 'A' (fmt's verb_used)
     fpValue       i64               // std/internal/fp's Value (float text: str(x), %v), compiled once used
     platformFns   map[string]string // -os none: the board's sys functions (alloc, write...) → LLVM names
@@ -229,6 +231,12 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     g.fpValue = stdFuncId(p, "std/internal/fp", "Value")
     for name in []string{"Printf", "Sprintf", "Fprintf", "Errorf"} {
         g.templates.set(stdFuncId(p, "std/fmt", name), true)
+    }
+    for name in []string{"Print", "Println", "Printf", "Sprint", "Sprintln", "Sprintf"} {
+        g.printers.set(stdFuncId(p, "std/fmt", name), name)
+    }
+    for name in []string{"write", "hex", "fit", "fixed"} {
+        g.fmtSmall.set(name, stdFuncId(p, "std/fmt", name))
     }
     if goos == "none" {
         g.platformSetup(p)
@@ -396,7 +404,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             return "", errs, false, Checker{}, noLeafs, false
         }
         if g.onChip() {
-            out = forSize(out, g.arch)
+            out = forSize(tenByBytes(out), g.arch)
         }
         if debug {
             out = g.dbgAttach(out)

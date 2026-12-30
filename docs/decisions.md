@@ -4244,3 +4244,24 @@ own. Templates wait for a design of Honk's.
 - **docs/api.txt** has every exported declaration; the suite fails when one
   changes, until somebody runs it with -update: from then on it is a
   decision, not an accident.
+
+## Small programs on boards (2026-12-30)
+
+On the 32-bit chips the text of fmt.Print, Println, Printf and Sprintf is made
+by the compiler in place (check/gtext.hk) when the format is written in the
+call and the arguments are strings, bools, whole numbers, runes or decimals
+with `%f`; std/fmt/small.hk has the little it calls. Anything else goes to fmt
+as before, and the text is the same (examples/print_verbs). Only there: on a
+PC a program with many prints grew by 6%. With `-panic=short` a view out of
+its bounds is a code too, with its three numbers, and whole numbers become
+text without a 64-bit division (1 KB of code). A blink on the Pico went from 8 to 6
+KB, one with Printf from 17 to 8. Refused: a second, smaller fmt to choose.
+
+**p.Try** no longer leaks the message of the panic it catches: `panic(text)`
+drops its text as any other temporary once the panic has its copy.
+
+**A sleep of every goroutine** on a board lets interrupts in: the scheduler
+slept with its lock held, which masks them, so a Pico with goroutines in a
+long `time.Sleep` did not answer USB, nor any pin. Now it sleeps 100
+microseconds at a time without the lock and looks again: what an interrupt
+wakes runs within that time.

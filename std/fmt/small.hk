@@ -1,0 +1,172 @@
+// What the compiler calls for a verb whose type it knows, on boards
+// (check/gtext.hk): the same text as formatArg's, from much less code.
+module fmt
+
+import "math"
+
+// hex is mag in hexadecimal.
+func hex(neg bool, mag u64, upper bool) string {
+    let mut buf [17]u8
+    let mut at = 17
+    let mut left = mag
+    for {
+        let d = u8(left & 15)
+        left = left >> 4
+        at--
+        if d < 10 {
+            buf[at] = '0' + d
+        } else if upper {
+            buf[at] = 'A' + d - 10
+        } else {
+            buf[at] = 'a' + d - 10
+        }
+        if left == 0 {
+            break
+        }
+    }
+    if neg {
+        at--
+        buf[at] = '-'
+    }
+    let s, _ = string(buf[at:17])
+    return s
+}
+
+// fit is s with a verb's flags: a sign, then at least width runes, filled
+// with zeros after the sign, or with spaces on either side.
+func fit(s string, width i64, plus bool, zero bool, minus bool) string {
+    let mut n = 0
+    for _ in s {
+        n++
+    }
+    let signed = s != "" && (s[0] == '-' || s[0] == '+')
+    let mut out = ""
+    let mut body = 0
+    if plus && !signed {
+        out = "+"
+        n++
+    }
+    if zero && !minus && s != "" {
+        if signed {
+            out = clone(s[0:1])
+            body = 1
+        }
+        if s[body] != 'I' && s[body] != 'N' { // (Inf, NaN)
+            for n < width {
+                out += "0"
+                n++
+            }
+        }
+    }
+    let mut fill = ""
+    for n < width {
+        fill += " "
+        n++
+    }
+    if minus {
+        return out + s + fill
+    }
+    return fill + out + s[body:len(s)]
+}
+
+// fixed is f with prec digits after the point, all of them right: the last
+// is rounded as Go's %.2f, by the exact value of f.
+func fixed(f f64, prec i64) string {
+    let bits = math.Float64bits(f)
+    let exp = i64(bits >> 52 & 2047)
+    let mut m = bits & (1 << 52 - 1)
+    if exp == 2047 {
+        if m != 0 {
+            return "NaN"
+        }
+        if bits >> 63 == 1 {
+            return "-Inf"
+        }
+        return "+Inf"
+    }
+    let mut e = -1074 // f is m * 2^e
+    if exp > 0 {
+        m |= 1 << 52
+        e = exp - 1075
+    }
+    // the whole part and the part after the point, in words of 32 bits: the
+    // point is between words 33 and 34 (1088 bits after it hold any f64)
+    let mut w = make([]u32, 67)
+    let low = e + 1088
+    let at = low / 32
+    let by = u64(low % 32)
+    w[at] = u32(m << by & 0xFFFFFFFF)
+    w[at + 1] = u32(m << by >> 32)
+    if by > 0 {
+        w[at + 2] = u32(m >> (64 - by))
+    }
+    let mut digits []u8 // the whole part, backwards
+    let mut top = 66
+    for {
+        for top >= 34 && w[top] == 0 {
+            top--
+        }
+        if top < 34 {
+            break
+        }
+        let mut rest u32 = 0 // by tens, in halves: no division of 64 bits
+        for let mut i = top; i >= 34; i-- {
+            let hi = rest << 16 | w[i] >> 16
+            let lo = hi % 10 << 16 | w[i] & 0xFFFF
+            rest = lo % 10
+            w[i] = hi / 10 << 16 | lo / 10
+        }
+        append(mut digits, '0' + u8(rest))
+    }
+    if len(digits) == 0 {
+        append(mut digits, '0')
+    }
+    let mut out = []u8{'0'} // room for a carry
+    for let mut i = len(digits) - 1; i >= 0; i-- {
+        append(mut out, digits[i])
+    }
+    if prec > 0 {
+        append(mut out, '.')
+    }
+    for _ in 0..prec {
+        append(mut out, '0' + u8(times10(mut w)))
+    }
+    // what is left, against a half; a tie goes to the even digit
+    let mut up = w[33] >> 31 == 1
+    if up && out[len(out) - 1] % 2 == 0 {
+        up = w[33] != 1 << 31
+        for i in 0..33 {
+            up = up || w[i] != 0
+        }
+    }
+    for let mut i = len(out) - 1; up; i-- {
+        if out[i] == '9' {
+            out[i] = '0'
+        } else if out[i] != '.' {
+            out[i]++
+            up = false
+        }
+    }
+    let mut from = 0
+    if out[0] == '0' {
+        from = 1
+    }
+    let s, _ = string(out[from:len(out)])
+    if bits >> 63 == 1 {
+        return "-" + s
+    }
+    return s
+}
+
+// times10 multiplies the part after the point by ten and gives what
+// passes the point.
+func times10(w mut []u32) u32 {
+    let mut carry u32 = 0
+    for i in 0..34 {
+        let lo = (w[i] & 0xFFFF) * 10 + carry
+        let hi = (w[i] >> 16) * 10 + lo >> 16
+        w[i] = hi << 16 | lo & 0xFFFF
+        carry = hi >> 16
+    }
+    return carry
+}

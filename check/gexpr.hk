@@ -1916,6 +1916,12 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []i64) {
         return g.embedDir(call, ci), clone(ci.Results)
     }
     let k = ci.Kind
+    if k == CallFunc {
+        let v, made = g.textCall(p, call, ci)
+        if made {
+            return v, clone(ci.Results)
+        }
+    }
     if k == CallFunc || k == CallMethod || k == CallTypeMethod || k == CallValue {
         return g.userCall(p, call, ci)
     } else if k == CallVariant {

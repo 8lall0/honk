@@ -170,9 +170,11 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     if name == "send" || name == "recv" || name == "close" {
         return g.chanBuiltin(p, call, ci)
     } else if name == "panic" {
-        // the message is not freed (when the panic ends the program,
-        // nothing runs after it; a goroutine's keeps a copy)
-        let v, _, _ = g.expr(p, call.Args[0].X)
+        // (a goroutine's panic keeps a copy of the message)
+        let v, _, owned = g.expr(p, call.Args[0].X)
+        if owned && g.usesGo {
+            g.spill(v, TString, true, pos)
+        }
         g.markCall(pos)
         g.panicCall(sp("call void @%s(%%str %s, %%str %s)", g.panicFn("honk_panic"), v, g.strConst(g.c.posText(pos))))
         return "", noTypes()

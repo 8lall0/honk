@@ -71,6 +71,7 @@ let err2 = screen.Write([]u8{1, 2, 3})
 | `bus.ReadRegister(address, register, mut data)`, `bus.WriteRegister(address, register, data)` | I2C: reads or writes a part's registers |
 | `screen.Tx(w, mut r)` | SPI: sends `w`, and puts what comes back in `r` |
 | `screen.Write(w)`, `screen.Transfer(b)` | SPI: only sends; one byte each way |
+| `machine.ADC{ Pin: machine.PA0 }.Get()` | the voltage on a pin, 0 to 65535 for 0 to 3.3 V: PA0 to PA7, PB0, PB1, PC0, PC1, PC4 and PC5 |
 
 `SCL` and `SDA` in the `I2CConfig` choose any other two pins; `SPI1` and `SPI2`
 (PB13, PB15, PB14) have only theirs.
@@ -81,7 +82,6 @@ it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.
 
 - The chip runs at 64 of its 480 MHz, without its unit for decimals: they are
   worked out in software.
-- No voltages, no PWM, no SD card, no second
-  flash chip, no camera.
+- No PWM, no SD card, no second flash chip, no camera.
 - The STM32H750 version of the board has only 128 KB of flash: smaller programs
   should work there, but nobody has tried.

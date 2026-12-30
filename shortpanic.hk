@@ -96,6 +96,7 @@ func shortPanics(ir string) (string, string) {
         }
     }
     let index = codeOf(entry("index", "", "", ""), build, mut table, mut codes)
+    let view = codeOf(entry("view", "", "", ""), build, mut table, mut codes)
     let vector = codeOf(entry("vector", strings.Join(vectors, "|"), "", "the exception vector table"), build, mut table, mut codes)
     let mut out = ""
     let mut skip = false // in the body of a function written anew
@@ -106,7 +107,7 @@ func shortPanics(ir string) (string, string) {
             continue
         }
         if strings.HasPrefix(line, "define ") {
-            let body = shortBody(line, index, vector)
+            let body = shortBody(line, index, view, vector)
             if body != "" {
                 append(mut out, line + "\n" + body + "}\n")
                 skip = true
@@ -220,7 +221,14 @@ func checkCodes(line string, checks map[string]string) string {
 
 // shortBody is the new body of a runtime function that makes a panic's
 // text ("": the function stays).
-func shortBody(def string, index string, vector string) string {
+func shortBody(def string, index string, view string, vector string) string {
+    if strings.Contains(def, " @honk_view_fail(") {
+        // three numbers: the length after the others
+        return "  %buf = alloca [64 x i8]\n  %end = getelementptr i8, ptr %buf, i64 64\n  %last = call ptr @honk_short_hex(ptr %end, i64 %n, i8 32)\n" +
+            "  %m = call %str @honk_short_text(ptr %last, i32 " + view + ", i64 %i, i64 %j)\n  %p = extractvalue %str %m, 0\n" +
+            "  %a = ptrtoint ptr %p to i64\n  %z = ptrtoint ptr %end to i64\n  %len = sub i64 %z, %a\n  %t = insertvalue %str %m, i64 %len, 1\n" +
+            "  call void @honk_panic(%str %t, %str %pos)\n  unreachable\n"
+    }
     if strings.Contains(def, " @honk_panic_at(") {
         return "  %i = ptrtoint ptr %d to i32\n  call void @honk_panic_short(i32 %i, i64 %a, i64 %b, %str zeroinitializer)\n  unreachable\n"
     }
@@ -339,12 +347,12 @@ func explainAll(from own os.File, table []string) {
     }
 }
 
-// explain is the message and position of a code and its two values,
-// "#3f2a0012 5 2"; the code itself if the table does not have it.
+// explain is the message and position of a code and its two values (a
+// view's: three), "#3f2a0012 5 2"; the code itself if the table does not have it.
 func explain(code string, table []string) (string, string) {
     let f = strings.Fields(code)
-    let mut v = []u64{0, 0, 0}
-    if len(f) < 1 || len(f) > 3 {
+    let mut v = []u64{0, 0, 0, 0}
+    if len(f) < 1 || len(f) > 4 {
         return code + " (not a panic's code)", ""
     }
     for i in 0..len(f) {
@@ -368,6 +376,9 @@ func explain(code string, table []string) (string, string) {
     }
     if e[0] == "index" {
         return fmt.Sprintf("index out of range: %d with length %d", wrapI64(v[1]), wrapI64(v[2])), pos
+    }
+    if e[0] == "view" {
+        return fmt.Sprintf("slice bounds out of range [%d:%d] with length %d", wrapI64(v[1]), wrapI64(v[2]), wrapI64(v[3])), pos
     }
     if e[0] == "vector" {
         return fmt.Sprintf("unexpected exception: %v (at 0x%x)", strings.Split(text, "|")[i64(v[1] & 15)], v[2]), pos

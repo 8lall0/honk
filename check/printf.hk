@@ -13,6 +13,8 @@ struct FVerb {
     wstar  bool // width *: takes an i64 argument
     pstar  bool // precision *
     simple bool // no flags, width or precision
+    width  i64
+    prec   i64 // -1: none
 }
 
 // parseVerbs reads a Go-style template: its verbs, or an error.
@@ -25,7 +27,7 @@ func parseVerbs(t string) ([]FVerb, string) {
             continue
         }
         i++
-        let mut v = FVerb{ simple: true }
+        let mut v = FVerb{ simple: true, prec: -1 }
         for i < len(t) && (t[i] == '-' || t[i] == '+' || t[i] == '#' || t[i] == '0' || t[i] == ' ') {
             append(mut v.flags, str(rune(t[i])))
             v.simple = false
@@ -38,17 +40,20 @@ func parseVerbs(t string) ([]FVerb, string) {
         } else {
             for i < len(t) && t[i] >= '0' && t[i] <= '9' {
                 v.simple = false
+                v.width = min(v.width * 10 + i64(t[i] - '0'), 1 << 30)
                 i++
             }
         }
         if i < len(t) && t[i] == '.' {
             v.simple = false
+            v.prec = 0
             i++
             if i < len(t) && t[i] == '*' {
                 v.pstar = true
                 i++
             } else {
                 for i < len(t) && t[i] >= '0' && t[i] <= '9' {
+                    v.prec = min(v.prec * 10 + i64(t[i] - '0'), 1 << 30)
                     i++
                 }
             }

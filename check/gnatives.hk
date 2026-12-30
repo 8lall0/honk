@@ -3294,7 +3294,15 @@ nap:
   %slept = call i1 @honk_net_idle(i64 %left)
   br i1 %slept, label %due, label %doze
 doze:
-  call void @honk_sys_sleep_ns(i64 %left)
+  ; interrupts as they were before the lock, 100 us at a time: what one
+  ; wakes runs next (masked for the whole sleep, a Pico's USB went dead)
+  %slice = call i64 @llvm.smin.i64(i64 %left, i64 100000)
+  %held = load i64, ptr @honk_mask_depth
+  store i64 1, ptr @honk_mask_depth
+  call void @honk_unlock()
+  call void @honk_sys_sleep_ns(i64 %slice)
+  call void @honk_lock()
+  store i64 %held, ptr @honk_mask_depth
   br label %due
 due:
   call void @honk_wake_due()

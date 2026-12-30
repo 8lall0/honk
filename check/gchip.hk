@@ -260,3 +260,67 @@ func typeRegs(t string, types map[string]string) i64 {
     }
     return n
 }
+
+// tenByBytes gives ir a honk_int_digits that divides by ten a byte at a
+// time: a chip without 64-bit division takes a KB of code for one.
+func tenByBytes(ir string) string {
+    let from = strings.Index(ir, "define private i64 @honk_int_digits(")
+    if from < 0 {
+        return ir
+    }
+    let end = from + strings.Index(ir[from:], "\n}\n") + 3
+    return ir[:from] + digitsByBytes + ir[end:]
+}
+
+let digitsByBytes = `define private i64 @honk_int_digits(ptr %buf, i64 %v, i1 %unsigned) {
+entry:
+  %left = alloca i64
+  %isneg = icmp slt i64 %v, 0
+  %signed = xor i1 %unsigned, true
+  %neg = and i1 %signed, %isneg
+  %abs = sub i64 0, %v
+  %u = select i1 %neg, i64 %abs, i64 %v
+  store i64 %u, ptr %left
+  br label %loop
+loop:
+  %at = phi i64 [ 24, %entry ], [ %at1, %digit ]
+  br label %byte
+byte: ; left / 10, from the highest byte
+  %i = phi i32 [ 7, %loop ], [ %i1, %byte ]
+  %rest = phi i32 [ 0, %loop ], [ %r, %byte ]
+  %any = phi i32 [ 0, %loop ], [ %any1, %byte ]
+  %bp = getelementptr i8, ptr %left, i32 %i
+  %b = load i8, ptr %bp
+  %low = zext i8 %b to i32
+  %high = shl i32 %rest, 8
+  %x = or i32 %high, %low
+  %m = mul i32 %x, 6554
+  %q = lshr i32 %m, 16 ; x / 10, as x < 2560
+  %q10 = mul i32 %q, 10
+  %r = sub i32 %x, %q10
+  %qb = trunc i32 %q to i8
+  store i8 %qb, ptr %bp
+  %any1 = or i32 %any, %q
+  %i1 = sub i32 %i, 1
+  %more = icmp ne i32 %i, 0
+  br i1 %more, label %byte, label %digit
+digit:
+  %at1 = sub i64 %at, 1
+  %dp = getelementptr i8, ptr %buf, i64 %at1
+  %d = trunc i32 %r to i8
+  %c = add i8 %d, 48
+  store i8 %c, ptr %dp
+  %again = icmp ne i32 %any1, 0
+  br i1 %again, label %loop, label %sign
+sign:
+  br i1 %neg, label %minus, label %out
+minus:
+  %at2 = sub i64 %at1, 1
+  %mp = getelementptr i8, ptr %buf, i64 %at2
+  store i8 45, ptr %mp
+  br label %out
+out:
+  %start = phi i64 [ %at1, %sign ], [ %at2, %minus ]
+  ret i64 %start
+}
+`

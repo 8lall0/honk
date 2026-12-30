@@ -14,6 +14,7 @@ import "math"
 import "os"
 import "strings"
 import "sync"
+import "thread"
 import "time"
 
 struct Point {
@@ -27,6 +28,11 @@ func sum[T number](xs []T) T {
         s += x
     }
     return s
+}
+
+// yield is a goroutine: from then on the scheduler waits, not the board.
+func yield() {
+    time.Sleep(time.Millisecond)
 }
 
 func main() {
@@ -67,6 +73,12 @@ func main() {
         board.Wait()
     }
     fmt.Println("ticks:", board.Ticks() >= 10, "wave:", wave > -10.0 && wave < 10.0)
+    // interrupts come while every goroutine sleeps
+    let mut pool = thread.NewPool(1)
+    let _ = pool.Try(yield())
+    let before = board.Ticks()
+    time.Sleep(20 * time.Millisecond)
+    fmt.Println("ticks in a sleep:", board.Ticks() - before >= 5)
     // the timer's interrupts as events on a channel (the board raises line
     // 27): main waits in recv, the core idles until each comes
     let events = interrupt.Listen(27, 4)

@@ -163,8 +163,13 @@ func (b I2C) Data() bool {
 
 // Wait waits half of a bit.
 func (b I2C) Wait() {
+    pause(b.half)
+}
+
+// pause waits some microseconds.
+func pause(us u32) {
     let from = volatile.Load32(tim2 + 0x24)
-    for wrapSub(volatile.Load32(tim2 + 0x24), from) < b.half {
+    for wrapSub(volatile.Load32(tim2 + 0x24), from) < us {
     }
 }
 
@@ -205,4 +210,59 @@ func (b mut I2C) WriteRegister(addr u8, register u8, data []u8) error {
     let mut w = []u8{register}
     append(mut w, data...)
     return b.Write(u16(addr), w)
+}
+
+// ADC measures the voltage on a pin: one of the 14 analogInput knows.
+struct ADC {
+    Pin Pin
+}
+
+let adc1 u64 = 0x40022000
+
+// analogInput is the converter's number for p.
+func analogInput(p Pin) u32 {
+    let pins = []Pin{PA0, PA1, PA2, PA3, PA4, PA5, PA6, PA7, PB0, PB1, PC0, PC1, PC4, PC5}
+    let inputs = []u32{16, 17, 14, 15, 18, 19, 3, 7, 9, 5, 10, 11, 4, 8}
+    for i, q in pins {
+        if q == p {
+            return inputs[i]
+        }
+    }
+    panic("weact_h743: this pin does not measure voltages (PA0 to PA7, PB0, PB1, PC0, PC1, PC4 and PC5 do)")
+}
+
+// Configure makes the pin measure.
+func (a ADC) Configure() {
+    let input = analogInput(a.Pin)
+    let port, bit = a.Pin.place()
+    volatile.Store32(port + 0x0C, volatile.Load32(port + 0x0C) & ^(u32(3) << (bit * 2))) // no pulls
+    a.Pin.mode(3)
+    if volatile.Load32(adc1 + 0x08) & 1 == 0 {
+        set32(rcc + 0xD8, 1 << 5) // AHB1ENR
+        let _ = volatile.Load32(rcc + 0xD8)
+        volatile.Store32(adc1 + 0x308, 3 << 16)         // CCR: the bus's 64 MHz / 4
+        volatile.Store32(adc1 + 0x08, 1 << 28 | 2 << 8) // CR: its regulator on, for up to 25 MHz
+        pause(20)
+        set32(adc1 + 0x08, 1 << 31 | 1 << 16) // it measures its own errors
+        for volatile.Load32(adc1 + 0x08) & (1 << 31) != 0 {
+        }
+        volatile.Store32(adc1, 1) // ISR
+        set32(adc1 + 0x08, 1)     // on
+        for volatile.Load32(adc1) & 1 == 0 {
+        }
+    }
+    volatile.Store32(adc1 + 0x1C, 1 << input) // PCSEL
+    // 64.5 clocks for the voltage to settle
+    volatile.Store32(adc1 + 0x14, 0x2DB6DB6D) // SMPR1
+    volatile.Store32(adc1 + 0x18, 0x2DB6DB6D) // SMPR2
+    volatile.Store32(adc1 + 0x30, input << 6) // SQR1: this one alone
+}
+
+// Get is the voltage: 0 for none, 65535 for 3.3 V.
+func (a ADC) Get() u16 {
+    a.Configure()
+    set32(adc1 + 0x08, 1 << 2) // start
+    for volatile.Load32(adc1) & 4 == 0 {
+    }
+    return u16(volatile.Load32(adc1 + 0x40) & 0xFFFF)
 }

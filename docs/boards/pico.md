@@ -184,8 +184,11 @@ Flash used, with printing over USB, against TinyGo 0.45:
 
 | Program | Honk | Honk, `-panic=short` | TinyGo |
 | --- | --- | --- | --- |
-| Blinks a light | 16 KB | 8 KB | 9 KB |
-| Also uses `fmt.Printf` | 27 KB | 17 KB | 61 KB |
+| Blinks a light | 16 KB | 6 KB | 9 KB |
+| Also uses `fmt.Printf` | 18 KB | 8 KB | 61 KB |
+
+A format that is not written in the call itself, or `%v` of a struct, a slice
+or an error, brings in the rest of `fmt`: 5 KB or more.
 
 ## Another board
 

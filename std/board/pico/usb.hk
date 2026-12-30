@@ -233,9 +233,11 @@ func setup() {
     }
 }
 
-// millis is the time in milliseconds, around again every 49 days.
+// millis is the time in milliseconds (of 1024 us, so that it takes no
+// division), around again every 50 days.
 func millis() u32 {
-    return u32(now() / 1000000 % (1 << 32))
+    let low = volatile.Load32(timer + 0x0C) // TIMELR latches TIMEHR
+    return volatile.Load32(timer + 0x08) << 22 | low >> 10
 }
 
 // send gives the controller the next printed bytes, if a terminal is there
