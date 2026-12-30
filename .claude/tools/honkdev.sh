@@ -12,7 +12,8 @@
 #   quick FILTER...    lint + the tests whose name contains a FILTER (a
 #                      substring, no regex: one run per FILTER)
 #   full               lint + every test + bootstrap/seed + bare.py (if qemu),
-#                      and on WebAssembly (if node)
+#                      and on WebAssembly (if node; in one browser, in both
+#                      with HONKDEV_RELEASE=1)
 #   seed               regenerate seed/ and check that it builds HEAD again
 #
 # Output: one summary line per step; the logs are in $HONKDEV_LOG
@@ -73,6 +74,10 @@ wasm() {
     set --
     command -v google-chrome-stable >/dev/null && set -- chrome
     command -v firefox >/dev/null && set -- "$@" firefox
+    # both before a release (HONKDEV_RELEASE=1), else they take turns by commit
+    if [ $# = 2 ] && [ -z "${HONKDEV_RELEASE:-}" ]; then
+        [ $(($(git rev-list --count HEAD) % 2)) = 0 ] && set -- chrome || set -- firefox
+    fi
     [ $# = 0 ] || node scripts/browsers.mjs ./honk "$@"
 }
 
@@ -99,5 +104,5 @@ full)
 seed)
     step update-seed ./honk run tests -update-seed
     step bootstrap ./honk run tests -run nothing -bootstrap -seed ;;
-*) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

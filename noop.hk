@@ -238,3 +238,46 @@ func ccName(explicit string) string {
     }
     return "clang"
 }
+
+// imageFile is where the build cache keeps a program that clang compiles
+// whole (WebAssembly and -os none; the others go by units): named by all it is
+// made of, which is its parts (IR, linker script, start code...), clang, the
+// linker, wasm-opt (clang starts it) and the flags. The flags that name out's
+// own files are left out. "" with the cache off.
+func imageFile(cc string, args []string, out string, parts []string) string {
+    let cache = buildCache()
+    if cache == "" || os.MkdirAll(cache + "/images") != error.No {
+        return ""
+    }
+    let mut key = "image"
+    for tool in []string{cc, "ld.lld", "wasm-ld", "wasm-opt"} {
+        key += "\n" + ccStamp(tool, []string{})
+    }
+    for a in args {
+        if !strings.HasPrefix(a, out) && !strings.HasPrefix(a, "-Wl,-T,") {
+            key += "\narg " + a
+        }
+    }
+    for p in parts {
+        key += "\npart " + str(len(p))
+    }
+    return cache + "/images/" + unitHash(key, strings.Join(parts, "")) + ".o"
+}
+
+// takeImage copies the program kept at from to out, and says whether there
+// was one.
+func takeImage(from string, out string) bool {
+    if from == "" {
+        return false
+    }
+    let data, err = os.ReadFile(from)
+    return err == error.No && len(data) > 0 && os.WriteFile(out, data) == error.No
+}
+
+// keepImage keeps the program at out for takeImage.
+func keepImage(out string, to string) {
+    if to != "" {
+        keepUnit(out, to, out)
+        pruneUnits(path.Dir(to))
+    }
+}

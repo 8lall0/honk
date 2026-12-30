@@ -4040,8 +4040,15 @@ define private ptr @honk_pool(i64 %id) {
 
 define private i64 @honk_pool_add(i64 %n) {
 entry:
+  ; on a cache line of its own (never freed): where malloc put it by chance,
+  ; 48 bytes into a line, ping-pong on a pool took 285 ns a round, not 230
   %sz = ptrtoint ptr getelementptr (%pool, ptr null, i64 1) to i64
-  %p = call ptr @honk_alloc(i64 %sz)
+  %szl = add i64 %sz, 63
+  %raw = call ptr @honk_alloc(i64 %szl)
+  %at = ptrtoint ptr %raw to i64
+  %neg = sub i64 0, %at
+  %pad = and i64 %neg, 63
+  %p = getelementptr i8, ptr %raw, i64 %pad
   store i64 %n, ptr %p
   %c = getelementptr %pool, ptr %p, i32 0, i32 2
   call void @honk_cond_init(ptr %c)

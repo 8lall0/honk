@@ -439,6 +439,13 @@ channel a fifth of their time; freestanding: as `honk_mx_lock`).
 goroutines100k ~43 -> ~25 ms standalone, 18 ms in bench/runtime (Go 35),
 poolpingpong ~275 -> ~245 ns, http1rps level.
 
+**The pool's record on a cache line** (2026-12-30): poolpingpong went from 233 to
+285 ns in 0.6.7 and nothing it runs had changed. p.Try's field made the
+goroutine record 8 bytes larger, so malloc put the pool's record 48 bytes into
+a line instead of 0 to 32. honk_pool_add aligns it now: 295 -> 242 ns. Found by
+moving one kind of record at a time in the program's IR (goroutines, channels,
+code, queues and workers make no difference).
+
 ## sync
 
 **sync** (decided 2026-10-30, pure Honk on generics + closures): `Mutex[T]` is a
@@ -1733,6 +1740,16 @@ file finishes first (honk check of the compiler 1.23 -> 1.14 s).
 `SplitIR` builds the units' texts in parallel: its tables in an `rc`
 (readers at once, no copies), one worker per CPU (rebuild of the
 compiler after an edit 3.45 -> 3.1 s, web 1.9 -> 1.6 s).
+
+**Whole programs** (2026-12-30): WebAssembly and `-os none` programs are
+compiled by clang in one piece, so no unit of theirs was ever reused: a new
+compiler that wrote the same IR compiled them all again, and the browser part
+of the full check what the Node part had just built. `images/<sha256>` keeps
+them (noop.hk, imageFile), named by all they are made of: the IR, the board's
+link.ld and boot.S, rt.c, clang, lld, wasm-opt, libgcc and the flags. A
+program with honk.mod link lines, or whose board files include others, is not
+kept. The WebAssembly examples a second time: 189 -> 45 s; the arm64 ones
+52 s, from 113 to 127 s when their IR changed.
 
 ## Sanitizers and fuzzing
 

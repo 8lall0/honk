@@ -650,8 +650,30 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     if cpu != "" {
         append(mut args, "-mcpu=" + cpu)
     }
+    // (a library, or a file that a board's own files include, is not in the key)
+    let sent, _ = os.ReadFile(llPath)
+    let sentText, _ = string(sent)
+    let scriptData, _ = os.ReadFile(script)
+    let scriptText, _ = string(scriptData)
+    let bootData, _ = os.ReadFile(boot)
+    let bootText, _ = string(bootData)
+    let mut kept = ""
+    if len(links) == 0 && !strings.Contains(strings.ToLower(scriptText + bootText), "inc") {
+        let mut parts = []string{sentText, scriptText, bootText}
+        if rtPath != "" {
+            append(mut parts, embed.File("std/internal/arm/rt.c"))
+            append(mut parts, embed.File("std/internal/riscv/soft.c"))
+        }
+        for e in extra { // (libgcc)
+            if e != rtPath {
+                append(mut parts, fileSig(e))
+            }
+        }
+        kept = imageFile(cc, args, out, parts)
+    }
+    let hit = takeImage(kept, elf)
     let mut err error
-    if arch != "arm64" {
+    if arch != "arm64" && !hit {
         // the program alone first: clang then says what stack its functions
         // use, and (Xtensa) which it fails on
         let from = slices.Index(args, llPath)
@@ -683,11 +705,14 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
             append(mut args, "-Wl,--defsym=honk_stack." + f + "=" + size)
         }
     }
-    if err == error.No {
+    if err == error.No && !hit {
         let mut cmd = exec.Command(cc, args...)
         cmd.Stdout = os.Stdout()
         cmd.Stderr = os.Stderr()
         err = cmd.Run()
+        if err == error.No {
+            keepImage(elf, kept)
+        }
     }
     let _ = os.Remove(llPath + ".o")
     let _ = os.Remove(llPath)
@@ -802,10 +827,17 @@ func clangWasm(ir string, out string, arch string, cc string, opt string) i64 {
         append(mut args, "-mllvm")
         append(mut args, unswitch)
     }
-    let mut cmd = exec.Command(cc, args...)
-    cmd.Stdout = os.Stdout()
-    cmd.Stderr = os.Stderr()
-    let err = cmd.Run()
+    let kept = imageFile(cc, args, out, []string{clone(ir), embed.File("std/internal/wasm/int128.c"), embed.File("std/internal/wasm/os.c")})
+    let mut err error
+    if !takeImage(kept, out) {
+        let mut cmd = exec.Command(cc, args...)
+        cmd.Stdout = os.Stdout()
+        cmd.Stderr = os.Stderr()
+        err = cmd.Run()
+        if err == error.No {
+            keepImage(out, kept)
+        }
+    }
     let _ = os.Remove(wide)
     let _ = os.Remove(llPath)
     if err != error.No {
