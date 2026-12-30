@@ -155,8 +155,7 @@ func (c mut Checker) ConstValue(p load.Program, k i64) CVal {
         let mut v, _ = c.constVals.getClone(k)
         return v
     }
-    let loc, _ = c.constLoc.get(k)
-    let mut v = c.evalConst(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value)
+    let mut v = c.evalConst(p, c.constInit(p, k))
     if v.Kind == CError && !v.Nil && len(v.Kinds) == 0 {
         append(mut v.Kinds, k)
     }
@@ -195,14 +194,17 @@ func (c mut Checker) constStructOf(p load.Program, e syntax.Expr) syntax.Expr {
         }
     }
     if sym >= 0 && c.syms[sym].Kind == SymConst {
-        let loc, _ = c.constLoc.get(c.syms[sym].Const)
-        return c.constStructOf(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value)
+        return c.constStructOf(p, c.constInit(p, c.syms[sym].Const))
     }
     return syntax.ENone
 }
 
 // evalConst evaluates a constant expression (the checker accepted it).
 func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
+    if c.runVals.has(exprId(e)) {
+        let v, _ = c.runVals.getClone(exprId(e))
+        return v
+    }
     let lv, isLit = c.litVal(e)
     if isLit {
         return lv

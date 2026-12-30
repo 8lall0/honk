@@ -34,6 +34,8 @@
 #     which the translation validator must refuse;
 #   - scripts/chansweep.py: random channel programs on pools and threads,
 #     every outcome one that a model of the channels allows;
+#   - scripts/construn.py: random functions run while compiling and again in
+#     the program: the same value, or a panic both ways;
 #   - scripts/rangesweep.py: borrows through a range or a box, then what
 #     they borrow changed: refused, or clean under ASan
 #   - scripts/selfsweep.py: a value made to hold a borrow of itself, then
@@ -241,9 +243,11 @@ HONK_VERIFIER=$V python3 scripts/holdsweep.py "$HONK" "$W/hold" > "$W/hold.out" 
 HONK_VERIFIER=$V python3 scripts/selfsweep.py "$HONK" "$W/self" > "$W/self.out" & self=$!
 HONK_VERIFIER=$V python3 scripts/rangesweep.py "$HONK" "$W/range" > "$W/range.out" & range=$!
 python3 scripts/gensweep.py "$HONK" 150 "$(date +%j)" > "$W/gensweep.out" & gens=$!
+python3 scripts/construn.py "$HONK" 300 "$(date +%j)" > "$W/construn.out" & crun=$!
 wait $race || { fail=1; grep -v "^  clean\|lean gap" "$W/race.out"; }
 wait $hold || { fail=1; grep -v "^holdsweep" "$W/hold.out" | head -40; }
 wait $gens || { fail=1; grep -v "^gensweep" "$W/gensweep.out" | head -40; }
+wait $crun || { fail=1; cat "$W/construn.out"; }
 wait $range || { fail=1; grep -v "^rangesweep" "$W/range.out" | head -40; }
 wait $self || { fail=1; grep -v "^selfsweep" "$W/self.out" | head -40; }
 wait $all || { fail=1; cat "$W/all.out"; }
@@ -273,6 +277,7 @@ grep "^holdsweep" "$W/hold.out"
 grep "^selfsweep" "$W/self.out"
 grep "^rangesweep" "$W/range.out"
 grep "^gensweep" "$W/gensweep.out"
+grep "^construn" "$W/construn.out"
 # holds left out where a call or a closure stores a borrow: the links (VerifyLink) miss them
 for m in flows cloflows; do
     ex=examples/closure_writes_through

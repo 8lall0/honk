@@ -78,7 +78,6 @@ declare i64 @llvm.umin.i64(i64, i64)
 @.fnbusy = private unnamed_addr constant [152 x i8] c"a closure that changes what it captured is called or cloned while it runs, by another goroutine or by itself (goroutines sharing it: a sync.Mutex waits)"
 @.rc2 = private unnamed_addr constant [99 x i8] c"rc value is being updated, so it cannot be borrowed now (goroutines sharing it: a sync.Mutex waits)"
 @.rc3 = private unnamed_addr constant [100 x i8] c"rc value is borrowed, so it cannot be updated or set now (goroutines sharing it: a sync.Mutex waits)"
-@.badrune = private unnamed_addr constant [30 x i8] c"rune: not a valid code point: "
 
 !0 = !{!"branch_weights", i32 1, i32 1000000}
 {{TBAA}}
@@ -736,6 +735,64 @@ done:
   ret void
 }
 
+; in a program with goroutines a hold that cannot be had is the goroutine's
+; panic: try_read and try_write say whether it was taken, rc_fail_g why not
+define private i1 @honk_rc_try_read(ptr %p) {
+entry:
+  %z = icmp eq ptr %p, null
+  br i1 %z, label %no, label %some
+some:
+  %st = getelementptr i64, ptr %p, i64 1
+  br label %loop
+loop:
+  %cur = load atomic i64, ptr %st acquire, align 8
+  %w = icmp slt i64 %cur, 0
+  br i1 %w, label %no, label %try
+try:
+  %n = add i64 %cur, 1
+  %r = cmpxchg ptr %st, i64 %cur, i64 %n acq_rel acquire
+  %ok = extractvalue { i64, i1 } %r, 1
+  br i1 %ok, label %yes, label %loop
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
+define private i1 @honk_rc_try_write(ptr %p) {
+entry:
+  %z = icmp eq ptr %p, null
+  br i1 %z, label %no, label %some
+some:
+  %st = getelementptr i64, ptr %p, i64 1
+  %r = cmpxchg ptr %st, i64 0, i64 -1 acq_rel acquire
+  %ok = extractvalue { i64, i1 } %r, 1
+  ret i1 %ok
+no:
+  ret i1 false
+}
+
+define private void @honk_rc_fail_g(ptr %p, i1 %write, %str %pos) cold noinline {
+entry:
+  %z = icmp eq ptr %p, null
+  br i1 %z, label %zero, label %busy
+zero:
+  %m1 = call %str @honk_static(ptr @.rc1, i64 38)
+  br label %say
+busy:
+  br i1 %write, label %writing, label %reading
+reading:
+  %m2 = call %str @honk_static(ptr @.rc2, i64 99)
+  br label %say
+writing:
+  %m3 = call %str @honk_static(ptr @.rc3, i64 100)
+  br label %say
+say:
+  %m = phi %str [ %m1, %zero ], [ %m2, %reading ], [ %m3, %writing ]
+  call void @honk_panic_g(%str %m, %str %pos)
+  ret void
+}
+
 define private void @honk_rc_unread(ptr %p) {
   %st = getelementptr i64, ptr %p, i64 1
   %o = atomicrmw sub ptr %st, i64 1 release
@@ -783,6 +840,56 @@ ok:
 }
 
 define private void @honk_view_fail(i64 %i, i64 %j, i64 %n, %str %pos) noreturn cold noinline {
+  %m = call %str @honk_view_msg(i64 %i, i64 %j, i64 %n)
+  call void @honk_panic(%str %m, %str %pos)
+  unreachable
+}
+
+; in a program with goroutines a bad cut is the goroutine's panic (Gen.view):
+; view_ok and str_view_ok are the checks' tests, asked before them, and
+; view_fail_g says what was wrong
+define private i1 @honk_view_ok(i64 %i, i64 %j, i64 %n) {
+  %neg = icmp slt i64 %i, 0
+  %past = icmp sgt i64 %j, %n
+  %back = icmp sgt i64 %i, %j
+  %b1 = or i1 %neg, %past
+  %bad = or i1 %b1, %back
+  %ok = xor i1 %bad, true
+  ret i1 %ok
+}
+
+define private i1 @honk_str_view_ok(ptr %p, i64 %i, i64 %j, i64 %n) {
+entry:
+  %in = call i1 @honk_view_ok(i64 %i, i64 %j, i64 %n)
+  br i1 %in, label %cut, label %no
+cut:
+  %ci = call i1 @honk_continuation(ptr %p, i64 %n, i64 %i)
+  %cj = call i1 @honk_continuation(ptr %p, i64 %n, i64 %j)
+  %split = or i1 %ci, %cj
+  %ok = xor i1 %split, true
+  ret i1 %ok
+no:
+  ret i1 false
+}
+
+define private void @honk_view_fail_g(i64 %i, i64 %j, i64 %n, %str %pos) cold noinline {
+entry:
+  %in = call i1 @honk_view_ok(i64 %i, i64 %j, i64 %n)
+  br i1 %in, label %mid, label %oob
+mid:
+  %m1 = call %str @honk_static(ptr @.view4, i64 49)
+  br label %say
+oob:
+  %m2 = call %str @honk_view_msg(i64 %i, i64 %j, i64 %n)
+  br label %say
+say:
+  %m = phi %str [ %m1, %mid ], [ %m2, %oob ]
+  call void @honk_panic_g(%str %m, %str %pos)
+  call void @honk_str_free_val(%str %m)
+  ret void
+}
+
+define private %str @honk_view_msg(i64 %i, i64 %j, i64 %n) cold noinline {
   %m1 = call %str @honk_static(ptr @.view1, i64 27)
   %is = call %str @honk_int_str(i64 %i, i1 false)
   %m2 = call %str @honk_str_concat(%str %m1, %str %is)
@@ -794,8 +901,14 @@ define private void @honk_view_fail(i64 %i, i64 %j, i64 %n, %str %pos) noreturn 
   %m5 = call %str @honk_str_concat(%str %m4, %str %wl)
   %ns = call %str @honk_int_str(i64 %n, i1 false)
   %m6 = call %str @honk_str_concat(%str %m5, %str %ns)
-  call void @honk_panic(%str %m6, %str %pos)
-  unreachable
+  call void @honk_str_free_val(%str %is)
+  call void @honk_str_free_val(%str %m2)
+  call void @honk_str_free_val(%str %m3)
+  call void @honk_str_free_val(%str %js)
+  call void @honk_str_free_val(%str %m4)
+  call void @honk_str_free_val(%str %m5)
+  call void @honk_str_free_val(%str %ns)
+  ret %str %m6
 }
 
 ; honk_str_view_check is honk_view_check for a string's bytes p[0:n],
@@ -834,8 +947,10 @@ oob:
   %m1 = call %str @honk_static(ptr @.substr1, i64 35)
   %is = call %str @honk_int_str(i64 %i, i1 false)
   %m2 = call %str @honk_str_concat(%str %m1, %str %is)
-  call void @honk_panic(%str %m2, %str %pos)
-  unreachable
+  call void @honk_panic_g(%str %m2, %str %pos)
+  call void @honk_str_free_val(%str %is)
+  call void @honk_str_free_val(%str %m2)
+  ret %str zeroinitializer
 bounds:
   %ci = call i1 @honk_continuation(ptr %p, i64 %n, i64 %i)
   %cj = call i1 @honk_continuation(ptr %p, i64 %n, i64 %j)
@@ -843,8 +958,8 @@ bounds:
   br i1 %split, label %mid, label %ok
 mid:
   %m3 = call %str @honk_static(ptr @.substr2, i64 51)
-  call void @honk_panic(%str %m3, %str %pos)
-  unreachable
+  call void @honk_panic_g(%str %m3, %str %pos)
+  ret %str zeroinitializer
 ok:
   %from = getelementptr i8, ptr %p, i64 %i
   %len = sub i64 %j, %i
@@ -997,26 +1112,6 @@ e4:
 done:
   %n = phi i64 [ 1, %e1 ], [ 2, %e2 ], [ 3, %e3 ], [ 4, %e4 ]
   ret i64 %n
-}
-
-define private i32 @honk_rune_check(i64 %v, %str %pos) {
-  %neg = icmp slt i64 %v, 0
-  %big = icmp sgt i64 %v, 1114111
-  %lo = icmp sge i64 %v, 55296
-  %hi = icmp sle i64 %v, 57343
-  %sur = and i1 %lo, %hi
-  %b1 = or i1 %neg, %big
-  %bad = or i1 %b1, %sur
-  br i1 %bad, label %fail, label %ok
-fail:
-  %m1 = call %str @honk_static(ptr @.badrune, i64 30)
-  %vs = call %str @honk_int_str(i64 %v, i1 false)
-  %m2 = call %str @honk_str_concat(%str %m1, %str %vs)
-  call void @honk_panic(%str %m2, %str %pos)
-  unreachable
-ok:
-  %r = trunc i64 %v to i32
-  ret i32 %r
 }
 
 define private %slice @honk_bytes(%str %s) {
@@ -1348,8 +1443,8 @@ entry:
   br i1 %bad, label %oob, label %ok
 oob:
   %msg = call %str @honk_static(ptr @.decode_oob, i64 31)
-  call void @honk_panic(%str %msg, %str %pos)
-  unreachable
+  call void @honk_panic_g(%str %msg, %str %pos)
+  ret { i32, i64 } { i32 65533, i64 1 }
 ok:
   %at = getelementptr i8, ptr %p, i64 %i
   %left = sub i64 %n, %i
@@ -1508,8 +1603,8 @@ entry:
   br i1 %badb, label %bad, label %ok
 bad:
   %msg = call %str @honk_static(ptr @.badbase, i64 39)
-  call void @honk_panic(%str %msg, %str %pos)
-  unreachable
+  call void @honk_panic_g(%str %msg, %str %pos)
+  ret %str zeroinitializer
 ok:
   %negv = icmp slt i64 %v, 0
   %notu = xor i1 %isu64, true
@@ -1717,8 +1812,8 @@ entry:
   br i1 %neg, label %negative, label %sized
 negative:
   %m1 = call %str @honk_static(ptr @.repeat_neg, i64 30)
-  call void @honk_panic(%str %m1, %str zeroinitializer)
-  unreachable
+  call void @honk_panic_g(%str %m1, %str zeroinitializer)
+  ret %str zeroinitializer
 sized:
   %p = extractvalue %str %s, 0
   %len = extractvalue %str %s, 1
@@ -1730,8 +1825,8 @@ sized:
   br i1 %bad, label %overflow, label %build
 overflow:
   %m2 = call %str @honk_static(ptr @.repeat_big, i64 38)
-  call void @honk_panic(%str %m2, %str zeroinitializer)
-  unreachable
+  call void @honk_panic_g(%str %m2, %str zeroinitializer)
+  ret %str zeroinitializer
 build:
   %total = mul i64 %len, %n
   %buf = call ptr @honk_str_buf(i64 %total)
@@ -8166,10 +8261,11 @@ notready:
   ret i64 0
 }
 
-define private void @honk_send_closed(%str %pos) noreturn {
+; (no lock held: a goroutine's panic returns, and the value is dropped)
+define private void @honk_send_closed(%str %pos) {
   %msg = load %str, ptr @.s.sendclosed
-  call void @honk_panic(%str %msg, %str %pos)
-  unreachable
+  call void @honk_panic_g(%str %msg, %str %pos)
+  ret void
 }
 
 ; send moves the value at val into the channel; if the program ends while
@@ -8192,8 +8288,11 @@ open:
   %isc = icmp ne i64 %closed, 0
   br i1 %isc, label %bad, label %try
 bad:
+  call void @honk_mx_unlock(ptr %cm)
+  br label %refused
+refused:
   call void @honk_send_closed(%str %pos)
-  unreachable
+  br label %stop
 try:
   %sent = call i1 @honk_try_send(ptr %c, ptr %val)
   br i1 %sent, label %done, label %block
@@ -8233,7 +8332,7 @@ woke:
   %scp = getelementptr %selst, ptr %st, i32 0, i32 3
   %sc = load i64, ptr %scp
   %wasc = icmp ne i64 %sc, 0
-  br i1 %wasc, label %bad, label %out
+  br i1 %wasc, label %refused, label %out
 out:
   ret void
 }
@@ -8295,8 +8394,8 @@ entry:
   br i1 %null, label %zero, label %open
 zero:
   %zm = load %str, ptr @.s.closezero
-  call void @honk_panic(%str %zm, %str %pos)
-  unreachable
+  call void @honk_panic_g(%str %zm, %str %pos)
+  ret void
 open:
   %cm = call ptr @honk_cmx(ptr %c)
   call void @honk_mx_lock_spin(ptr %cm)
@@ -8307,8 +8406,8 @@ open:
 twice:
   call void @honk_mx_unlock(ptr %cm)
   %tm = load %str, ptr @.s.closeclosed
-  call void @honk_panic(%str %tm, %str %pos)
-  unreachable
+  call void @honk_panic_g(%str %tm, %str %pos)
+  ret void
 close:
   store i64 1, ptr %cp
   %esize = call i64 @honk_esize(ptr %c)
@@ -8509,8 +8608,11 @@ runsend:
   %isc = icmp ne i64 %closed, 0
   br i1 %isc, label %bad, label %dosend
 bad:
+  call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
+  br label %refused
+refused:
   call void @honk_send_closed(%str %pos)
-  unreachable
+  ret i64 -2
 dosend:
   ; the arm looked ready through a waiter another channel's waker may
   ; have claimed since: then the select looks again
@@ -8628,7 +8730,7 @@ woke:
   %scp = getelementptr %selst, ptr %st, i32 0, i32 3
   %sc = load i64, ptr %scp
   %wasc = icmp ne i64 %sc, 0
-  br i1 %wasc, label %bad, label %fine
+  br i1 %wasc, label %refused, label %fine
 fine:
   %sop = getelementptr %selst, ptr %st, i32 0, i32 2
   %so = load i64, ptr %sop

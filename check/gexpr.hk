@@ -625,6 +625,15 @@ func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, i64, bool) {
         hi = g.indexInt(p, x.Hi)
     }
     let pos = g.strConst(g.c.posText(x.Pos))
+    if g.usesGo {
+        let test = g.newTmp()
+        if g.c.ts.u(bt) == TString {
+            g.emit(sp("%s = call i1 @honk_str_view_ok(ptr %s, i64 %s, i64 %s, i64 %s)", test, buf, lo, hi, n))
+        } else {
+            g.emit(sp("%s = call i1 @honk_view_ok(i64 %s, i64 %s, i64 %s)", test, lo, hi, n))
+        }
+        g.panicUnless(test, sp("call void @honk_view_fail_g(i64 %s, i64 %s, i64 %s, %%str %s)", lo, hi, n, pos), "", 0)
+    }
     if g.c.ts.u(bt) == TString {
         g.emit(sp("call void @honk_str_view_check(ptr %s, i64 %s, i64 %s, i64 %s, %%str %s)", buf, lo, hi, n, pos))
     } else {
@@ -1526,8 +1535,7 @@ func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string
                 k = "mul"
             }
             g.emit(sp("%s = %s i64 %s, %s", w, k, a64, b64))
-            g.emit(sp("%s = call i32 @honk_rune_check(i64 %s, %%str %s)", v, w, g.strConst(g.c.posText(e.Pos))))
-            return v, t
+            return g.runeOf(w, e.Pos), t
         }
         let mut kind = "add"
         match op {
@@ -1779,7 +1787,8 @@ func (g mut Gen) arithPanicIf(cond string, l string, op string, r string, lt str
 
 // checkPanic ends the block label (a failed check) with its panic: a
 // static descriptor of flags (bit 0 signed, bits 1-2 the operation, 256 an
-// index out of range, 512 a fixed message in op: panicIf), the lengths of op,
+// index out of range, 512 a fixed message in op: panicIf, 1024 one that a
+// ends: runeOf), the lengths of op,
 // kind and position, and their texts one after the other (honk_chk_text: a
 // program has hundreds), then a branch to the
 // function's chk.panic block (emitExits), or with no temporaries to drop
@@ -1867,6 +1876,27 @@ func (g mut Gen) panicIf(cond string, msg string, pos syntax.Pos) {
     g.startBlock(ok)
 }
 
+// runeOf is the i64 v as a rune, or a panic: no code point.
+func (g mut Gen) runeOf(v string, pos syntax.Pos) string {
+    let big = g.newTmp()
+    let top = g.newTmp()
+    let half = g.newTmp()
+    let cond = g.newTmp()
+    g.emit(sp("%s = icmp ugt i64 %s, 1114111", big, v))
+    g.emit(sp("%s = and i64 %s, -2048", top, v))
+    g.emit(sp("%s = icmp eq i64 %s, 55296", half, top)) // (half of a UTF-16 pair)
+    g.emit(sp("%s = or i1 %s, %s", cond, big, half))
+    let bad = g.newLabel("panic")
+    let ok = g.newLabel("ok")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", cond, bad, ok))
+    g.startBlock(bad)
+    g.checkPanic(bad, v, "0", "rune: not a valid code point: ", "", pos, 1024)
+    g.startBlock(ok)
+    let r = g.newTmp()
+    g.emit(sp("%s = trunc i64 %s to i32", r, v))
+    return r
+}
+
 // panicCall ends a panic site with call, a panic helper that returns when
 // the panic stops only its goroutine (honk_panic_g and the ones over it).
 // In a program with goroutines the unwinding path follows, as a stop
@@ -1882,12 +1912,32 @@ func (g Gen) panicFn(name string) string {
 }
 
 func (g mut Gen) panicCall(call string) {
+    g.panicCallDrop(call, "", 0)
+}
+
+// panicUnless is panicCall where ok is false.
+func (g mut Gen) panicUnless(ok string, call string, spare string, t i64) {
+    let bad = g.newLabel("panic")
+    let on = g.newLabel("ok")
+    let no = g.newTmp()
+    g.emit(sp("%s = xor i1 %s, true", no, ok))
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", no, bad, on))
+    g.startBlock(bad)
+    g.panicCallDrop(call, spare, t)
+    g.startBlock(on)
+}
+
+// panicCallDrop is panicCall that also drops the value at spare, of type t.
+func (g mut Gen) panicCallDrop(call string, spare string, t i64) {
     if !g.usesGo {
         g.terminate(call + " nomerge\n  unreachable")
         return
     }
     g.emit(call + " nomerge")
     g.emit("call void @honk_unwind(i64 1)")
+    if spare != "" {
+        g.emitDrop(spare, t)
+    }
     g.dropTemps(0)
     g.leaveStopped()
 }
@@ -2742,6 +2792,11 @@ func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         return b, rs
     }
     if name == "count" {
+        if g.usesGo {
+            let some = g.newTmp()
+            g.emit(sp("%s = icmp ne ptr %s, null", some, q))
+            g.panicUnless(some, sp("call void @honk_rc_fail_g(ptr %s, i1 false, %%str %s)", q, at), "", 0)
+        }
         g.emit(sp("call void @honk_rc_live(ptr %s, %%str %s)", q, at))
         let n = g.newTmp()
         g.emit(sp("%s = load atomic i64, ptr %s monotonic, align 8", n, q))
@@ -2749,11 +2804,7 @@ func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         return n, rs
     }
     if name == "read" || name == "update" || name == "get" {
-        if name == "update" {
-            g.emit(sp("call void @honk_rc_write(ptr %s, %%str %s)", q, at))
-        } else {
-            g.emit(sp("call void @honk_rc_read(ptr %s, %%str %s)", q, at))
-        }
+        g.rcHold(q, name == "update", at, "", 0)
         let vp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 3", vp, g.rcBlock(rt), q))
         let mut v = ""
@@ -2788,17 +2839,39 @@ func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         if name == "get" {
             return v, rs
         }
+        g.stopCheck() // (the function given may have panicked)
         return "", rs
     }
     // set: replace the value (dropping the old one) while no one borrows it
     let nv, _ = g.moveTo(p, call.Args[0].X, elem)
-    g.emit(sp("call void @honk_rc_write(ptr %s, %%str %s)", q, at))
+    let mut spare = ""
+    if g.usesGo && g.needsDrop(elem) {
+        spare = g.alloca(et)
+        g.emit(sp("store %s %s, ptr %s", et, nv, spare))
+    }
+    g.rcHold(q, true, at, spare, elem)
     let vp = g.newTmp()
     g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 3", vp, g.rcBlock(rt), q))
     g.emitDrop(vp, elem)
     g.emit(sp("store %s %s, ptr %s", et, nv, vp))
     g.emit(sp("call void @honk_rc_unwrite(ptr %s)", q))
     return "", rs
+}
+
+// rcHold takes rc q to read or to write, or panics; the value at spare (of
+// type t; "": none) is dropped then.
+func (g mut Gen) rcHold(q string, write bool, at string, spare string, t i64) {
+    let mut how = "read"
+    if write {
+        how = "write"
+    }
+    if !g.usesGo {
+        g.emit(sp("call void @honk_rc_%s(ptr %s, %%str %s)", how, q, at))
+        return
+    }
+    let held = g.newTmp()
+    g.emit(sp("%s = call i1 @honk_rc_try_%s(ptr %s)", held, how, q))
+    g.panicUnless(held, sp("call void @honk_rc_fail_g(ptr %s, i1 %t, %%str %s)", q, boolStr(write), at), spare, t)
 }
 
 // mapSet stores key keyX and value valX (moved) in the map at addr of

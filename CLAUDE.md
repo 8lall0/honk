@@ -58,7 +58,8 @@ a line here, the spec in step.
 - **Integers**: i8..u64, no int/byte; lengths and untyped constants i64;
   no implicit conversions; **overflow panics** (`wrapAdd`...); f64/f32;
   `s[i]` is a byte, `for i, r in s` runes.
-- **Constants**: top-level `let` only; no global mutable state.
+- **Constants**: top-level `let` only; no global mutable state; functions that
+  only compute run while compiling (check/run.hk, scripts/construn.py).
 - **Unused names** are errors (`_x` binds and lives to block end);
   **Shadowing** only in nested blocks.
 - **Control flow**: one `for` (C-style, while, `for x in xs`, `lo..hi`,

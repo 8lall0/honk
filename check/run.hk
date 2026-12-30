@@ -1,0 +1,1691 @@
+module check
+
+import "fmt"
+import "load"
+import "math"
+import "syntax"
+
+// Functions run while compiling: let Table = crcTable(0xEDB88320). Once the
+// whole program is accepted, each constant whose value calls a function is
+// worked out here, by walking the checked functions; the result takes the
+// call's place (runVals, runLits). What it computes must be what the program
+// would: the same overflow panics, shifts, conversions and rounding (tests:
+// scripts/construn.py runs functions both ways).
+
+// what an rval is
+let RInt = 0   // an integer's, rune's or bool's bits, as in CVal.I
+let RFloat = 1 // f; an f32 is rounded already
+let RStr = 2
+let RList = 3 // an array, a slice, a struct (its fields), an enum (its payload; i is the variant)
+let RErr = 4  // i: 0 for error.No, else 1
+
+struct rval {
+    k i64
+    i i64
+    f f64
+    s string
+    l []rval
+}
+
+// cell is a variable: a value, or (let x = mut place) another name for a
+// part of one.
+struct cell {
+    v     rval
+    alias bool
+    at    spot
+}
+
+// spot is a place: a variable's symbol, or a constant's declaration, and the
+// way to a part of it.
+struct spot {
+    ok    bool
+    konst bool
+    root  i64
+    path  []i64
+    part  bool // only the elements lo to hi of the list there: f(mut xs[1:3])
+    lo    i64
+    hi    i64
+}
+
+// a statement's end
+let (
+    goOn = iota
+    goBreak
+    goContinue
+    goReturn
+)
+
+struct runner {
+    frames []map[i64]cell
+    consts map[i64]rval // ConstDecl → its value
+    lits   map[i64]rval // literals, by node
+    busy   map[i64]bool
+    ret    []rval
+    label  string // of a break or continue on its way
+    steps  i64
+    cells  i64
+    msg    string // why it stopped ("" while it goes on)
+    pos    syntax.Pos
+}
+
+let runSteps = 20000000 // about 10 seconds
+let runCells = 2000000  // elements made
+let runDepth = 200      // calls in calls
+
+// runConsts works out the constants that call functions.
+func (c mut Checker) runConsts(p load.Program) {
+    let mut r = runner{}
+    let mut calls map[i64]bool // constant → its value calls a function, or uses one that does
+    let mut todo []i64
+    for m in p.Modules {
+        for f in m.Files {
+            for d in f.Consts {
+                if c.usesCall(p, d.Id, mut calls) {
+                    append(mut todo, d.Id)
+                }
+            }
+        }
+    }
+    for k in todo {
+        r.steps = 0
+        r.cells = 0
+        r.msg = ""
+        r.frames = []map[i64]cell{}
+        r.busy = map[i64]bool{}
+        let loc, _ = c.constLoc.get(k)
+        let d &syntax.ConstDecl = p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx]
+        let v = r.constant(c, p, k, d.Pos)
+        if r.msg != "" {
+            let mut where = ""
+            if r.pos.File != d.Pos.File || r.pos.Line != d.Pos.Line {
+                where = " (at " + c.posText(r.pos) + ")"
+            }
+            c.errorf(d.Pos, fmt.Sprintf("constant %v cannot be worked out while compiling: %v%v", d.Name, r.msg, where))
+            continue
+        }
+        let t, _ = c.info.ConstTypes.get(k)
+        let lit = c.runLit(v, t)
+        c.runLits.set(k, lit)
+    }
+}
+
+func (c Checker) usesCall(p load.Program, k i64, calls mut map[i64]bool) bool {
+    if !calls.has(k) {
+        calls.set(k, false) // (one that needs itself: constType's error)
+        let loc, _ = c.constLoc.get(k)
+        calls.set(k, c.hasCall(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value, mut calls))
+    }
+    let v, _ = calls.get(k)
+    return v
+}
+
+func (c Checker) hasCall(p load.Program, e syntax.Expr, calls mut map[i64]bool) bool {
+    let mut sym = -1
+    match e {
+        syntax.EIdent(id) {
+            sym = c.useOf(id.Id)
+        }
+        syntax.ESelector(s) {
+            if !c.info.Sels.has(s.Id) {
+                return c.hasCall(p, s.X, mut calls)
+            }
+            let x, _ = c.info.Sels.get(s.Id)
+            sym = x
+        }
+        syntax.EUnary(u) {
+            return c.hasCall(p, u.X, mut calls)
+        }
+        syntax.EBinary(b) {
+            return c.hasCall(p, b.L, mut calls) || c.hasCall(p, b.R, mut calls)
+        }
+        syntax.ECall(call) {
+            let ci, ok = c.info.Calls.get(call.Id)
+            if ok && ci.Kind != CallBuiltin {
+                return true
+            }
+            for a in call.Args {
+                if c.hasCall(p, a.X, mut calls) {
+                    return true
+                }
+            }
+        }
+        syntax.EStructLit(s) {
+            for f in s.Fields {
+                if c.hasCall(p, f.Value, mut calls) {
+                    return true
+                }
+            }
+        }
+        syntax.EArrayLit(a) {
+            for x in a.Elems {
+                if c.hasCall(p, x, mut calls) {
+                    return true
+                }
+            }
+        }
+        else {
+        }
+    }
+    return sym >= 0 && c.syms[sym].Kind == SymConst && c.usesCall(p, c.syms[sym].Const, mut calls)
+}
+
+// constInit is the expression that constant k is: its declaration's, or what
+// running that gave.
+func (c Checker) constInit(p load.Program, k i64) syntax.Expr {
+    if c.runLits.has(k) {
+        let e, _ = c.runLits.getClone(k)
+        return e
+    }
+    let loc, _ = c.constLoc.get(k)
+    return clone(p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value)
+}
+
+// runLit is v, of type t, as a literal.
+func (c mut Checker) runLit(v rval, t i64) syntax.Expr {
+    let id = c.freshId()
+    if v.k == RList && c.ts.kind(t) == KArray {
+        let mut elems []syntax.Expr
+        for x in v.l {
+            append(mut elems, c.runLit(x, c.ts.elem(t)))
+        }
+        return syntax.EArrayLit(syntax.ArrayLit{ Id: id, Elem: new(syntax.TNone), Elems: elems, Fixed: true, Len: new(syntax.ENone) })
+    }
+    if v.k == RList {
+        let n = c.ts.namedOf(t)
+        let mut fields []syntax.FieldInit
+        for i in 0..len(v.l) {
+            let ft = c.ts.named[n].Fields[i]
+            let name = clone(c.ts.named[n].FieldNames[i])
+            append(mut fields, syntax.FieldInit{ Id: c.freshId(), Name: name, Value: c.runLit(v.l[i], ft), Val: syntax.ENone })
+        }
+        return syntax.EStructLit(syntax.StructLit{ Id: id, Fields: fields })
+    }
+    let u = c.ts.u(t)
+    let mut x = CVal{ Kind: CInt, I: v.i, IK: IKInt }
+    if v.k == RStr {
+        x = CVal{ Kind: CString, S: clone(v.s) }
+    } else if v.k == RFloat {
+        x = CVal{ Kind: CFloat, F: v.f, F32: u == TF32 }
+    } else if u == TBool {
+        x = CVal{ Kind: CBool, B: v.i != 0 }
+    } else if u == TRune {
+        x = CVal{ Kind: CRune, I: v.i }
+    } else if c.ts.list[u].IsInt {
+        x.IK = c.ts.list[u].Int
+    }
+    c.runVals.set(id, x)
+    return syntax.EBool(syntax.BoolLit{ Id: id })
+}
+
+// ---------- the walk ----------
+
+func num(i i64) rval {
+    return rval{ k: RInt, i: i }
+}
+
+func yes(b bool) rval {
+    if b {
+        return num(1)
+    }
+    return num(0)
+}
+
+func list(l own []rval) rval {
+    return rval{ k: RList, l: l }
+}
+
+// stop ends the run: everything returns once msg is set.
+func (r mut runner) stop(pos syntax.Pos, msg string) rval {
+    if r.msg == "" {
+        r.msg = clone(msg)
+        r.pos = pos
+    }
+    return rval{}
+}
+
+func (r mut runner) cannot(pos syntax.Pos, what string) rval {
+    return r.stop(pos, what + " cannot be used there")
+}
+
+func (r mut runner) step(pos syntax.Pos, n i64) bool {
+    r.steps += n + 1
+    if r.steps > runSteps {
+        let _ = r.stop(pos, "it takes too long: more than 20 million steps")
+    }
+    return r.msg == ""
+}
+
+// made counts n elements made.
+func (r mut runner) made(pos syntax.Pos, n i64) bool {
+    if n < 0 || n > runCells || r.cells + n > runCells {
+        let _ = r.stop(pos, "it needs too much memory: more than 2 million elements")
+        return false
+    }
+    r.cells += n
+    return true
+}
+
+// constant is the value of constant k.
+func (r mut runner) constant(c Checker, p load.Program, k i64, pos syntax.Pos) rval {
+    if r.consts.has(k) {
+        let v, _ = r.consts.getClone(k)
+        return v
+    }
+    if r.busy.has(k) || len(r.frames) >= runDepth {
+        return r.stop(pos, "it needs its own value")
+    }
+    r.busy.set(k, true)
+    let loc, _ = c.constLoc.get(k)
+    append(mut r.frames, map[i64]cell{})
+    let v = r.eval(c, p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value)
+    truncate(mut r.frames, len(r.frames) - 1)
+    r.busy.del(k)
+    if r.msg == "" {
+        r.consts.set(k, clone(v))
+    }
+    return v
+}
+
+func (r mut runner) zero(c Checker, t i64, pos syntax.Pos) rval {
+    let k = c.ts.kind(t)
+    let u = c.ts.u(t)
+    if k == KSlice {
+        return list([]rval{})
+    }
+    if k == KArray {
+        let n = c.ts.list[t].Len
+        if !r.made(pos, n) {
+            return rval{}
+        }
+        let one = r.zero(c, c.ts.elem(t), pos)
+        let mut l []rval
+        for _ in 0..n {
+            append(mut l, clone(one))
+        }
+        return list(l)
+    }
+    if u == TString {
+        return rval{ k: RStr }
+    }
+    if u == TFloat || u == TF32 {
+        return rval{ k: RFloat }
+    }
+    if t == TError {
+        return rval{ k: RErr }
+    }
+    let n = c.ts.namedOf(t)
+    if n >= 0 && c.ts.named[n].Kind == NStruct && !c.userDrop(t) {
+        let mut l []rval
+        for ft in c.ts.named[n].Fields {
+            append(mut l, r.zero(c, ft, pos))
+        }
+        return list(l)
+    }
+    if u == TBool || u == TRune || c.ts.kind(u) == KBasic && c.ts.list[u].IsInt {
+        return num(0)
+    }
+    return r.cannot(pos, "a value of type " + c.ts.str(t))
+}
+
+// ---------- places ----------
+
+func partOf(v rval, path []i64, at i64) rval {
+    if at == len(path) {
+        return clone(v)
+    }
+    return partOf(v.l[path[at]], path, at + 1)
+}
+
+// sizeAt is the length of the list or string there.
+func sizeAt(v rval, path []i64, at i64) i64 {
+    if at < len(path) {
+        return sizeAt(v.l[path[at]], path, at + 1)
+    }
+    if v.k == RStr {
+        return len(v.s)
+    }
+    return len(v.l)
+}
+
+func byteAt(v rval, path []i64, at i64, i i64) i64 {
+    if at < len(path) {
+        return byteAt(v.l[path[at]], path, at + 1, i)
+    }
+    return i64(v.s[i])
+}
+
+func putAt(v mut rval, path []i64, at i64, x own rval) {
+    if at == len(path) {
+        v = x
+        return
+    }
+    putAt(mut v.l[path[at]], path, at + 1, x)
+}
+
+func takeAt(v mut rval, path []i64, at i64) rval {
+    if at == len(path) {
+        return take(mut v)
+    }
+    return takeAt(mut v.l[path[at]], path, at + 1)
+}
+
+func addAt(v mut rval, path []i64, at i64, x own rval) {
+    if at < len(path) {
+        addAt(mut v.l[path[at]], path, at + 1, x)
+    } else if v.k == RStr {
+        append(mut v.s, x.s)
+    } else {
+        append(mut v.l, x)
+    }
+}
+
+func (r runner) sizeOf(s spot) i64 {
+    if s.konst {
+        let v, _ = r.consts.get(s.root)
+        return sizeAt(v, s.path, 0)
+    }
+    let v, _ = r.frames[len(r.frames) - 1].get(s.root)
+    return sizeAt(v.v, s.path, 0)
+}
+
+func (r runner) read(s spot) rval {
+    if s.konst {
+        let v, _ = r.consts.get(s.root)
+        return partOf(v, s.path, 0)
+    }
+    let v, _ = r.frames[len(r.frames) - 1].get(s.root)
+    return partOf(v.v, s.path, 0)
+}
+
+func (r runner) byteOf(s spot, i i64) i64 {
+    if s.konst {
+        let v, _ = r.consts.get(s.root)
+        return byteAt(v, s.path, 0, i)
+    }
+    let v, _ = r.frames[len(r.frames) - 1].get(s.root)
+    return byteAt(v.v, s.path, 0, i)
+}
+
+func (r mut runner) write(s spot, x own rval) {
+    let top = len(r.frames) - 1
+    if s.part {
+        let mut l = take(mut x.l)
+        let mut at = clone(s)
+        at.part = false
+        append(mut at.path, 0)
+        for i in s.lo..s.hi {
+            at.path[len(at.path) - 1] = i
+            r.write(at, take(mut l[i - s.lo]))
+        }
+        return
+    }
+    let v, ok = r.frames[top].getMut(s.root)
+    if ok {
+        putAt(mut v.v, s.path, 0, x)
+    }
+}
+
+func (r mut runner) takeFrom(s spot) rval {
+    let top = len(r.frames) - 1
+    if s.part {
+        let mut l []rval
+        let mut at = clone(s)
+        at.part = false
+        append(mut at.path, 0)
+        for i in s.lo..s.hi {
+            at.path[len(at.path) - 1] = i
+            append(mut l, r.takeFrom(at))
+        }
+        return list(l)
+    }
+    let v, ok = r.frames[top].getMut(s.root)
+    if ok {
+        return takeAt(mut v.v, s.path, 0)
+    }
+    return rval{}
+}
+
+func (r mut runner) add(s spot, x own rval) {
+    let top = len(r.frames) - 1
+    let v, ok = r.frames[top].getMut(s.root)
+    if ok {
+        addAt(mut v.v, s.path, 0, x)
+    }
+}
+
+func (r mut runner) symSpot(c Checker, p load.Program, sym i64, pos syntax.Pos) spot {
+    if sym < 0 {
+        return spot{}
+    }
+    if c.syms[sym].Kind == SymConst {
+        let k = c.syms[sym].Const
+        let _ = r.constant(c, p, k, pos)
+        return spot{ ok: r.msg == "", konst: true, root: k }
+    }
+    let v, ok = r.frames[len(r.frames) - 1].get(sym)
+    if !ok {
+        return spot{}
+    }
+    if v.alias {
+        return clone(v.at)
+    }
+    return spot{ ok: true, root: sym }
+}
+
+// place finds the variable or constant e is, or a part of one; not ok: e is
+// a value of its own.
+func (r mut runner) place(c Checker, p load.Program, e syntax.Expr) spot {
+    match e {
+        syntax.EIdent(id) {
+            return r.symSpot(c, p, c.useOf(id.Id), id.Pos)
+        }
+        syntax.ESelector(s) {
+            if c.info.Sels.has(s.Id) {
+                let sym, _ = c.info.Sels.get(s.Id)
+                return r.symSpot(c, p, sym, s.Pos)
+            }
+            let mut b = r.place(c, p, s.X)
+            if b.ok {
+                append(mut b.path, r.field(c, s))
+            }
+            return b
+        }
+        syntax.EIndex(x) {
+            let t = c.ts.derefAll(c.typeOf(x.X))
+            if x.Slice || c.ts.kind(t) != KSlice && c.ts.kind(t) != KArray {
+                return spot{}
+            }
+            let mut b = r.place(c, p, x.X)
+            if !b.ok {
+                return b
+            }
+            let i = r.eval(c, p, x.Index)
+            if r.msg != "" || !r.inside(i.i, r.sizeOf(b), x.Pos) {
+                return spot{}
+            }
+            append(mut b.path, i.i)
+            return b
+        }
+        else {
+            return spot{}
+        }
+    }
+}
+
+// mutPlace is place, or a part of a list there.
+func (r mut runner) mutPlace(c Checker, p load.Program, e syntax.Expr) spot {
+    if e is syntax.EIndex(x) {
+        if x.Slice && c.ts.u(c.ts.derefAll(c.typeOf(x.X))) != TString {
+            let mut s = r.place(c, p, x.X)
+            if !s.ok {
+                return s
+            }
+            s.hi = r.sizeOf(s)
+            s.part = true
+            let n = s.hi
+            if !isNone(x.Index) {
+                s.lo = r.eval(c, p, x.Index).i
+            }
+            if !isNone(x.Hi) {
+                s.hi = r.eval(c, p, x.Hi).i
+            }
+            if r.msg == "" {
+                let _ = r.within(s.lo, s.hi, n, x.Pos)
+            }
+            return s
+        }
+    }
+    return r.place(c, p, e)
+}
+
+func (r mut runner) within(lo i64, hi i64, n i64, pos syntax.Pos) bool {
+    if lo < 0 || hi < lo || hi > n {
+        let _ = r.stop(pos, fmt.Sprintf("slice bounds out of range [%v:%v] with length %v", lo, hi, n))
+        return false
+    }
+    return true
+}
+
+func (r mut runner) inside(i i64, n i64, pos syntax.Pos) bool {
+    if i < 0 || i >= n {
+        let _ = r.stop(pos, fmt.Sprintf("index out of range: %v with length %v", i, n))
+        return false
+    }
+    return true
+}
+
+func (r mut runner) field(c Checker, s syntax.SelectorExpr) i64 {
+    let n = c.ts.namedOf(c.ts.derefAll(c.typeOf(s.X)))
+    if n >= 0 {
+        for i in 0..len(c.ts.named[n].FieldNames) {
+            if c.ts.named[n].FieldNames[i] == s.Name {
+                return i
+            }
+        }
+    }
+    let _ = r.cannot(s.Pos, exprString(syntax.ESelector(clone(s))))
+    return 0
+}
+
+// ---------- expressions ----------
+
+func (r mut runner) literal(c Checker, v CVal) rval {
+    match v.Kind {
+        CFloat {
+            return rval{ k: RFloat, f: v.F }
+        }
+        CBool {
+            return yes(v.B)
+        }
+        CString {
+            return rval{ k: RStr, s: clone(v.S) }
+        }
+    }
+    return num(v.I)
+}
+
+func (r mut runner) eval(c Checker, p load.Program, e syntax.Expr) rval {
+    let pos = exprPos(e)
+    if !r.step(pos, 0) {
+        return rval{}
+    }
+    let id = exprId(e)
+    if r.lits.has(id) {
+        let v, _ = r.lits.getClone(id)
+        return v
+    }
+    let lv, isLit = c.litVal(e)
+    if isLit {
+        let v = r.literal(c, lv)
+        r.lits.set(id, clone(v))
+        return v
+    }
+    match e {
+        syntax.EString(s) {
+            return rval{ k: RStr, s: clone(s.Val) }
+        }
+        syntax.EBool(b) {
+            return yes(b.Val)
+        }
+        syntax.ENil(_) {
+            return rval{ k: RErr }
+        }
+        syntax.EIdent(_) {
+            return r.named(c, p, e, c.useOf(id))
+        }
+        syntax.ESelector(s) {
+            if c.info.Sels.has(s.Id) {
+                let sym, _ = c.info.Sels.get(s.Id)
+                return r.named(c, p, e, sym)
+            }
+            let b = r.place(c, p, e)
+            if r.msg != "" {
+                return rval{}
+            }
+            if b.ok {
+                return r.readStep(b, pos)
+            }
+            let mut v = r.eval(c, p, s.X)
+            let i = r.field(c, s)
+            if r.msg != "" {
+                return rval{}
+            }
+            return take(mut v.l[i])
+        }
+        syntax.EIndex(x) {
+            return r.index(c, p, x)
+        }
+        syntax.EUnary(u) {
+            let x = r.eval(c, p, u.X)
+            if r.msg != "" {
+                return rval{}
+            }
+            if u.Op == "!" {
+                return yes(x.i == 0)
+            }
+            if x.k == RFloat {
+                return rval{ k: RFloat, f: -x.f }
+            }
+            let k = c.intKind(c.typeOf(u.X))
+            if u.Op == "-" {
+                return r.arith("-", 0, x.i, k, pos)
+            }
+            return num(normInt(^x.i, k).I)
+        }
+        syntax.EBinary(b) {
+            return r.binary(c, p, b)
+        }
+        syntax.ECall(call) {
+            let mut rs = r.call(c, p, call)
+            if r.msg != "" {
+                return rval{}
+            }
+            if len(rs) != 1 {
+                return r.cannot(pos, exprString(e))
+            }
+            return take(mut rs[0])
+        }
+        syntax.EStructLit(s) {
+            let t, ok = c.info.StructLits.get(s.Id)
+            if c.info.LitArrays.has(s.Id) || !ok {
+                return r.cannot(pos, exprString(e))
+            }
+            let mut v = r.zero(c, t, pos)
+            let n = c.ts.namedOf(t)
+            for f in s.Fields {
+                let x = r.eval(c, p, f.Value)
+                if r.msg != "" {
+                    return rval{}
+                }
+                for i in 0..len(v.l) {
+                    if c.ts.named[n].FieldNames[i] == f.Name {
+                        v.l[i] = x
+                        break
+                    }
+                }
+            }
+            return v
+        }
+        syntax.EArrayLit(a) {
+            let mut l []rval
+            if !r.made(pos, len(a.Elems)) {
+                return rval{}
+            }
+            for x in a.Elems {
+                append(mut l, r.eval(c, p, x))
+                if r.msg != "" {
+                    return rval{}
+                }
+            }
+            if a.Fixed {
+                let t = c.typeOf(e)
+                let mut v = r.zero(c, t, pos)
+                if r.msg != "" {
+                    return rval{}
+                }
+                for i in 0..len(l) {
+                    v.l[i] = take(mut l[i])
+                }
+                return v
+            }
+            return list(l)
+        }
+        syntax.EIs(x) {
+            return r.isVariant(c, p, x)
+        }
+        else {
+            return r.cannot(pos, exprString(e))
+        }
+    }
+}
+
+// readStep reads a place; a large one takes longer.
+func (r mut runner) readStep(s spot, pos syntax.Pos) rval {
+    let v = r.read(s)
+    if !r.step(pos, len(v.l) + len(v.s) / 16) {
+        return rval{}
+    }
+    return v
+}
+
+func (r mut runner) named(c Checker, p load.Program, e syntax.Expr, sym i64) rval {
+    let pos = exprPos(e)
+    if sym >= 0 && c.syms[sym].Kind == SymVariant && !c.info.GenVariants.has(exprId(e)) {
+        return rval{ k: RList, i: c.syms[sym].VIndex }
+    }
+    let s = r.symSpot(c, p, sym, pos)
+    if r.msg != "" {
+        return rval{}
+    }
+    if !s.ok {
+        return r.cannot(pos, exprString(e))
+    }
+    return r.readStep(s, pos)
+}
+
+func (r mut runner) index(c Checker, p load.Program, x syntax.IndexExpr) rval {
+    let t = c.ts.derefAll(c.typeOf(x.X))
+    let isStr = c.ts.u(t) == TString
+    if !isStr && c.ts.kind(t) != KSlice && c.ts.kind(t) != KArray {
+        return r.cannot(x.Pos, exprString(syntax.EIndex(clone(x))))
+    }
+    let mut b = r.place(c, p, x.X)
+    let mut v = rval{}
+    if r.msg == "" && !b.ok {
+        v = r.eval(c, p, x.X)
+    }
+    if r.msg != "" {
+        return rval{}
+    }
+    let mut n = sizeAt(v, []i64{}, 0)
+    if b.ok {
+        n = r.sizeOf(b)
+    }
+    if x.Slice {
+        let mut lo = 0
+        let mut hi = n
+        if !isNone(x.Index) {
+            lo = r.eval(c, p, x.Index).i
+        }
+        if !isNone(x.Hi) {
+            hi = r.eval(c, p, x.Hi).i
+        }
+        if r.msg != "" {
+            return rval{}
+        }
+        if !r.within(lo, hi, n, x.Pos) {
+            return rval{}
+        }
+        if b.ok {
+            v = r.readStep(b, x.Pos)
+        }
+        if r.msg != "" {
+            return rval{}
+        }
+        if isStr {
+            return rval{ k: RStr, s: clone(v.s[lo:hi]) }
+        }
+        return list(clone(v.l[lo:hi]))
+    }
+    let i = r.eval(c, p, x.Index).i
+    if r.msg != "" || !r.inside(i, n, x.Pos) {
+        return rval{}
+    }
+    if isStr && b.ok {
+        return num(r.byteOf(b, i))
+    }
+    if isStr {
+        return num(i64(v.s[i]))
+    }
+    if b.ok {
+        append(mut b.path, i)
+        return r.readStep(b, x.Pos)
+    }
+    return take(mut v.l[i])
+}
+
+func (r mut runner) isVariant(c Checker, p load.Program, x syntax.IsExpr) rval {
+    let want, ok = c.info.IsVariants.get(x.Id)
+    if !ok || c.ts.isIface(c.ts.derefAll(c.typeOf(x.X))) {
+        return r.cannot(x.Pos, exprString(syntax.EIs(clone(x))))
+    }
+    let v = r.eval(c, p, x.X)
+    if r.msg != "" || v.i != want.Index {
+        return num(0)
+    }
+    for i in 0..len(x.Bindings) {
+        if x.Bindings[i].Name != "_" {
+            r.bind(c, x.Bindings[i], clone(v.l[i]))
+        }
+    }
+    return num(1)
+}
+
+func (r mut runner) bind(c Checker, b syntax.Binding, v own rval) {
+    let sym, ok = c.info.Defs.get(b.Id)
+    if ok && b.Name != "_" {
+        r.frames[len(r.frames) - 1].set(sym, cell{ v: v })
+    }
+}
+
+// intKind is the kind of integer type t; a rune counts as an i32.
+func (c Checker) intKind(t i64) i64 {
+    let u = c.ts.u(c.ts.derefAll(t))
+    if u == TRune || u == TUntypedRune {
+        return IKI32
+    }
+    if c.ts.kind(u) == KBasic && c.ts.list[u].IsInt && c.ts.isTypedInt(u) {
+        return c.ts.list[u].Int
+    }
+    return IKInt
+}
+
+func sameVal(a rval, b rval) bool {
+    if a.k == RFloat {
+        return a.f == b.f
+    }
+    if a.k == RStr {
+        return a.s == b.s
+    }
+    if a.k != RList {
+        return a.i == b.i
+    }
+    if a.i != b.i || len(a.l) != len(b.l) {
+        return false
+    }
+    for i in 0..len(a.l) {
+        if !sameVal(a.l[i], b.l[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+func (r mut runner) binary(c Checker, p load.Program, b syntax.BinaryExpr) rval {
+    let l = r.eval(c, p, b.L)
+    if r.msg != "" {
+        return rval{}
+    }
+    if b.Op == "&&" && l.i == 0 || b.Op == "||" && l.i != 0 {
+        return l
+    }
+    let x = r.eval(c, p, b.R)
+    if r.msg != "" {
+        return rval{}
+    }
+    let op = b.Op
+    let mut t = c.ts.strRead(c.typeOf(b.L))
+    if c.ts.isUntyped(t) {
+        t = c.ts.strRead(c.typeOf(b.R))
+    }
+    let k = c.intKind(t)
+    match op {
+        "&&", "||" {
+            return x
+        }
+        "==" {
+            return yes(sameVal(l, x))
+        }
+        "!=" {
+            return yes(!sameVal(l, x))
+        }
+        "<", "<=", ">", ">=" {
+            if l.k == RList {
+                return r.cannot(b.Pos, "comparing the order of such values")
+            }
+            let mut less = l.i < x.i
+            let mut more = l.i > x.i
+            if l.k == RFloat {
+                less = l.f < x.f
+                more = l.f > x.f
+                if !less && !more && l.f != x.f { // (a NaN)
+                    return num(0)
+                }
+            } else if l.k == RStr {
+                less = l.s < x.s
+                more = l.s > x.s
+            } else if k == IKU64 {
+                less = toU(l.i) < toU(x.i)
+                more = toU(l.i) > toU(x.i)
+            }
+            return yes(op == "<" && less || op == "<=" && !more || op == ">" && more || op == ">=" && !less)
+        }
+    }
+    if l.k == RStr {
+        if !r.step(b.Pos, (len(l.s) + len(x.s)) / 16) || !r.made(b.Pos, (len(l.s) + len(x.s)) / 64) {
+            return rval{}
+        }
+        return rval{ k: RStr, s: l.s + x.s }
+    }
+    if l.k == RFloat {
+        let mut f = 0.0
+        match op {
+            "+" {
+                f = l.f + x.f
+            }
+            "-" {
+                f = l.f - x.f
+            }
+            "*" {
+                f = l.f * x.f
+            }
+            "/" {
+                f = l.f / x.f
+            }
+            else {
+                return r.cannot(b.Pos, op + " of decimals")
+            }
+        }
+        if c.ts.u(t) == TF32 {
+            f = f64(f32(f))
+        }
+        return rval{ k: RFloat, f: f }
+    }
+    if l.k != RInt {
+        return r.cannot(b.Pos, op + " of such values")
+    }
+    if op == "<<" || op == ">>" {
+        let ck = c.intKind(c.typeOf(b.R))
+        if intSigned(ck) && x.i < 0 {
+            return r.stop(b.Pos, "negative shift count")
+        }
+        let w = intBits(k)
+        let big = x.i < 0 || x.i >= w // (< 0: a u64 of 2^63 or more)
+        if op == "<<" {
+            if big {
+                return num(0)
+            }
+            return num(normInt(l.i << x.i, k).I)
+        }
+        if intSigned(k) {
+            if big {
+                return num(l.i >> 63)
+            }
+            return num(l.i >> x.i)
+        }
+        if big {
+            return num(0)
+        }
+        return num(toI(toU(l.i) >> x.i))
+    }
+    if c.ts.u(t) == TRune {
+        let mut v = l.i + x.i // (two code points: 64 bits are plenty)
+        match op {
+            "+" {
+            }
+            "-" {
+                v = l.i - x.i
+            }
+            "*" {
+                v = l.i * x.i
+            }
+            else {
+                return r.arith(op, l.i, x.i, k, b.Pos)
+            }
+        }
+        return r.runeOf(v, b.Pos)
+    }
+    return r.arith(op, l.i, x.i, k, b.Pos)
+}
+
+func (r mut runner) runeOf(v i64, pos syntax.Pos) rval {
+    if v < 0 || v > 0x10FFFF || v >= 0xD800 && v <= 0xDFFF {
+        return r.stop(pos, fmt.Sprintf("%v is not a code point", v))
+    }
+    return num(v)
+}
+
+// arith is a op b in the integer kind k (their bits), or its panic.
+func (r mut runner) arith(op string, a i64, b i64, k i64, pos syntax.Pos) rval {
+    let ua = toU(a)
+    let ub = toU(b)
+    let mut v = 0
+    let mut bad = false
+    match op {
+        "&" {
+            return num(a & b)
+        }
+        "|" {
+            return num(a | b)
+        }
+        "^" {
+            return num(a ^ b)
+        }
+        "+" {
+            v = wrapAdd(a, b)
+            bad = (a ^ v) & (b ^ v) < 0
+            if k == IKU64 {
+                bad = toU(v) < ua
+            }
+        }
+        "-" {
+            v = wrapSub(a, b)
+            bad = (a ^ b) & (a ^ v) < 0
+            if k == IKU64 {
+                bad = ua < ub
+            }
+        }
+        "*" {
+            v = wrapMul(a, b)
+            if k == IKU64 {
+                bad = ua != 0 && toU(v) / ua != ub
+            } else {
+                bad = a == -1 && b == math.MinInt64 || b == -1 && a == math.MinInt64 || a != 0 && a != -1 && v / a != b
+            }
+        }
+        "/", "%" {
+            if b == 0 {
+                return r.stop(pos, "integer division by zero")
+            }
+            if k == IKU64 {
+                if op == "/" {
+                    return num(toI(ua / ub))
+                }
+                return num(toI(ua % ub))
+            }
+            if b == -1 { // (the least number divided by -1 does not fit)
+                if op == "%" {
+                    return num(0)
+                }
+                return r.arith("-", 0, a, k, pos)
+            }
+            if op == "/" {
+                return num(a / b)
+            }
+            return num(a % b)
+        }
+        else {
+            return r.cannot(pos, op)
+        }
+    }
+    if bad || normInt(v, k).I != v {
+        return r.stop(pos, fmt.Sprintf("integer overflow: %v %v %v does not fit in %v", intText(a, k), op, intText(b, k), kindName(k)))
+    }
+    return num(v)
+}
+
+// toU and toI keep the 64 bits.
+func toU(v i64) u64 {
+    if v >= 0 {
+        return u64(v)
+    }
+    return u64(v & math.MaxInt64) | 1 << 63
+}
+
+func toI(v u64) i64 {
+    if v >> 63 == 0 {
+        return i64(v)
+    }
+    return i64(v & (1 << 63 - 1)) | math.MinInt64
+}
+
+func intText(v i64, k i64) string {
+    if k == IKU64 {
+        return str(toU(v))
+    }
+    return str(v)
+}
+
+func kindName(k i64) string {
+    let mut letter = "u"
+    if intSigned(k) {
+        letter = "i"
+    }
+    return letter + str(intBits(k))
+}
+
+// ---------- calls ----------
+
+func (r mut runner) call(c Checker, p load.Program, call syntax.CallExpr) []rval {
+    let pos = call.Pos
+    let mut none []rval
+    if c.info.Embeds.has(call.Id) {
+        let text, _ = c.info.Embeds.getClone(call.Id)
+        return []rval{rval{ k: RStr, s: text }}
+    }
+    let ci, ok = c.info.Calls.get(call.Id)
+    if !ok {
+        let _ = r.cannot(pos, exprString(call.Fun))
+        return none
+    }
+    if ci.Kind == CallBuiltin {
+        return []rval{r.builtin(c, p, call, ci)}
+    }
+    if ci.Kind == CallVariant {
+        let mut v = rval{ k: RList, i: ci.VIndex }
+        for a in call.Args {
+            append(mut v.l, r.eval(c, p, a.X))
+        }
+        return []rval{v}
+    }
+    if ci.Kind != CallFunc && ci.Kind != CallMethod && ci.Kind != CallTypeMethod {
+        let _ = r.cannot(pos, exprString(call.Fun))
+        return none
+    }
+    // the arguments: what is read or moved first, then the mut ones, which
+    // leave their places for the time of the call
+    let mut exprs []syntax.Expr
+    let mut modes []i64
+    if ci.Kind == CallMethod {
+        let rf = recvFun(call.Fun)
+        if rf is syntax.ESelector(sel) {
+            append(mut exprs, unbox(clone(sel.X)))
+            append(mut modes, ci.Recv.Mode)
+        }
+    }
+    let base = len(exprs)
+    for i in 0..len(call.Args) {
+        append(mut exprs, clone(call.Args[i].X))
+        if i < len(ci.Params) {
+            append(mut modes, ci.Params[i].Mode)
+        } else {
+            append(mut modes, ci.VarMode)
+        }
+    }
+    let mut args []rval
+    let mut spots []spot
+    for i in 0..len(exprs) {
+        if modes[i] == syntax.ModeMut {
+            append(mut args, rval{})
+        } else {
+            append(mut args, r.eval(c, p, exprs[i]))
+        }
+        append(mut spots, spot{})
+        if r.msg != "" {
+            return none
+        }
+    }
+    for i in 0..len(exprs) {
+        if modes[i] == syntax.ModeMut {
+            let s = r.mutPlace(c, p, exprs[i])
+            if r.msg == "" && (!s.ok || s.konst) {
+                let _ = r.cannot(exprPos(exprs[i]), "mut " + exprString(exprs[i]))
+            }
+            if r.msg != "" {
+                return none
+            }
+            spots[i] = s
+        }
+    }
+    for i in 0..len(exprs) {
+        if modes[i] == syntax.ModeMut {
+            args[i] = r.takeFrom(spots[i])
+        }
+    }
+    if ci.Variadic && !ci.Spread {
+        let mut rest []rval
+        let from = base + ci.VarStart
+        for i in from..len(args) {
+            if modes[i] == syntax.ModeMut {
+                let _ = r.cannot(pos, exprString(call.Fun))
+                return none
+            }
+            append(mut rest, take(mut args[i]))
+        }
+        truncate(mut args, from)
+        append(mut args, list(rest))
+    }
+    let mut rs = r.invoke(c, p, ci.Func, mut args, exprString(call.Fun), pos)
+    for i in 0..len(exprs) {
+        if modes[i] == syntax.ModeMut && r.msg == "" {
+            r.write(spots[i], take(mut args[i]))
+        }
+    }
+    return rs
+}
+
+// invoke runs function f; args keeps what its mut parameters are at the end.
+func (r mut runner) invoke(c Checker, p load.Program, f i64, args mut []rval, name string, pos syntax.Pos) []rval {
+    let mut none []rval
+    let loc, ok = c.funcLoc.get(f)
+    if !ok {
+        let _ = r.cannot(pos, name)
+        return none
+    }
+    if len(r.frames) >= runDepth {
+        let _ = r.stop(pos, "its calls go too deep: more than 200 in each other")
+        return none
+    }
+    if c.modPaths[loc.Mod] == "std/math" && len(args) == 1 && loc.Idx >= 0 && !p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].HasBody {
+        let v, known = mathOf(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].Name, args[0])
+        if known {
+            return []rval{v}
+        }
+    }
+    let syms, _ = c.info.Params.get(f)
+    let mut vars map[i64]cell
+    for i in 0..min(len(syms), len(args)) {
+        vars.set(syms[i], cell{ v: take(mut args[i]) })
+    }
+    append(mut r.frames, vars)
+    let mut how = goOn
+    if loc.Idx < 0 {
+        how = r.body(c, p, c.insts[-1 - loc.Idx], name, pos)
+    } else {
+        how = r.body(c, p, p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx], name, pos)
+    }
+    for i in 0..min(len(syms), len(args)) {
+        let v, had = r.frames[len(r.frames) - 1].getMut(syms[i])
+        if had {
+            args[i] = take(mut v.v)
+        }
+    }
+    truncate(mut r.frames, len(r.frames) - 1)
+    if how != goReturn {
+        return none
+    }
+    return take(mut r.ret)
+}
+
+// mathOf is a function of std/math that is not written in Honk: those whose
+// result IEEE 754 settles to the last bit, on every computer and board. (Not
+// Sin or Exp: a target's own may round another way.)
+func mathOf(name string, x rval) (rval, bool) {
+    let mut f = 0.0
+    match name {
+        "Sqrt" {
+            f = math.Sqrt(x.f)
+        }
+        "Floor" {
+            f = math.Floor(x.f)
+        }
+        "Ceil" {
+            f = math.Ceil(x.f)
+        }
+        "Trunc" {
+            f = math.Trunc(x.f)
+        }
+        "Round" {
+            f = math.Round(x.f)
+        }
+        "Abs" {
+            f = math.Abs(x.f)
+        }
+        "Float64bits" {
+            return num(toI(math.Float64bits(x.f))), true
+        }
+        "Float64frombits" {
+            f = math.Float64frombits(toU(x.i))
+        }
+        else {
+            return rval{}, false
+        }
+    }
+    return rval{ k: RFloat, f: f }, true
+}
+
+func (r mut runner) body(c Checker, p load.Program, fd syntax.FuncDecl, name string, pos syntax.Pos) i64 {
+    if !fd.HasBody {
+        let _ = r.cannot(pos, name + " (it is not written in Honk)")
+        return goOn
+    }
+    r.ret = []rval{}
+    return r.block(c, p, fd.Body)
+}
+
+func (r mut runner) builtin(c Checker, p load.Program, call syntax.CallExpr, ci CallInfo) rval {
+    let pos = call.Pos
+    let name = ci.Name
+    match name {
+        "len" {
+            let s = r.place(c, p, call.Args[0].X)
+            if r.msg != "" {
+                return rval{}
+            }
+            if s.ok {
+                return num(r.sizeOf(s))
+            }
+            return num(sizeAt(r.eval(c, p, call.Args[0].X), []i64{}, 0))
+        }
+        "append" {
+            return r.appendTo(c, p, call)
+        }
+        "make" {
+            let t = ci.Results[0]
+            if c.ts.kind(t) != KSlice || len(call.Args) < 2 {
+                return r.cannot(pos, "make of a " + c.ts.str(t))
+            }
+            let n = r.eval(c, p, call.Args[1].X).i
+            if r.msg != "" || !r.made(pos, n) {
+                return rval{}
+            }
+            let one = r.zero(c, c.ts.elem(t), pos)
+            let mut l []rval
+            for _ in 0..n {
+                append(mut l, clone(one))
+            }
+            return list(l)
+        }
+        "min", "max" {
+            let mut best = r.eval(c, p, call.Args[0].X)
+            let k = c.intKind(c.typeOf(call.Args[0].X))
+            for i in 1..len(call.Args) {
+                let x = r.eval(c, p, call.Args[i].X)
+                if r.msg != "" {
+                    return rval{}
+                }
+                if x.k != RInt {
+                    return r.cannot(pos, name + " of such values")
+                }
+                let mut less = x.i < best.i
+                if k == IKU64 {
+                    less = toU(x.i) < toU(best.i)
+                }
+                if less == (name == "min") && x.i != best.i {
+                    best = x
+                }
+            }
+            return best
+        }
+        "wrapAdd", "wrapSub", "wrapMul" {
+            let a = r.eval(c, p, call.Args[0].X).i
+            let b = r.eval(c, p, call.Args[1].X).i
+            let mut v = wrapAdd(a, b)
+            if name == "wrapSub" {
+                v = wrapSub(a, b)
+            } else if name == "wrapMul" {
+                v = wrapMul(a, b)
+            }
+            return num(normInt(v, c.intKind(ci.Results[0])).I)
+        }
+        "clone", ".same" {
+            return r.eval(c, p, call.Args[0].X)
+        }
+        "take" {
+            let s = r.place(c, p, call.Args[0].X)
+            if r.msg != "" || !s.ok || s.konst {
+                return r.cannot(pos, "take")
+            }
+            let z = r.zero(c, ci.Results[0], pos)
+            if r.msg != "" {
+                return rval{}
+            }
+            let v = r.takeFrom(s)
+            r.write(s, z)
+            return v
+        }
+        "swap" {
+            let mut a = r.mutPlace(c, p, call.Args[0].X)
+            let i = r.eval(c, p, call.Args[1].X).i
+            let j = r.eval(c, p, call.Args[2].X).i
+            if r.msg != "" || !a.ok || a.konst || a.part {
+                return r.cannot(pos, "swap")
+            }
+            let n = r.sizeOf(a)
+            if !r.inside(i, n, pos) || !r.inside(j, n, pos) {
+                return rval{}
+            }
+            if i == j {
+                return rval{}
+            }
+            append(mut a.path, i)
+            let x = r.takeFrom(a)
+            let mut b = clone(a)
+            b.path[len(b.path) - 1] = j
+            let y = r.takeFrom(b)
+            r.write(b, x)
+            r.write(a, y)
+            return rval{}
+        }
+        "panic" {
+            let v = r.eval(c, p, call.Args[0].X)
+            return r.stop(pos, "panic: " + v.s)
+        }
+        ".zero" {
+            return r.zero(c, ci.Results[0], pos)
+        }
+        "error" {
+            return rval{ k: RErr, i: 1, s: r.eval(c, p, call.Args[0].X).s }
+        }
+        ".decode_rune" {
+            return r.cannot(pos, "a loop over a string's runes")
+        }
+    }
+    if len(call.Args) == 1 && len(ci.Results) == 1 && !(call.Args[0].X is syntax.ETypeArg(_)) {
+        let to = c.ts.u(ci.Results[0])
+        if to == TBool || to == TRune || to == TFloat || to == TF32 || c.ts.kind(to) == KBasic && c.ts.list[to].IsInt {
+            let v = r.eval(c, p, call.Args[0].X)
+            if r.msg != "" {
+                return rval{}
+            }
+            return r.convert(c, v, c.typeOf(call.Args[0].X), to, pos)
+        }
+        if to == TString && c.ts.u(c.ts.derefAll(c.typeOf(call.Args[0].X))) == TString {
+            return r.eval(c, p, call.Args[0].X)
+        }
+    }
+    return r.cannot(pos, exprString(call.Fun))
+}
+
+func (r mut runner) appendTo(c Checker, p load.Program, call syntax.CallExpr) rval {
+    let mut xs []rval
+    for i in 1..len(call.Args) {
+        let mut v = r.eval(c, p, call.Args[i].X)
+        if r.msg != "" {
+            return rval{}
+        }
+        if call.Args[i].Spread && v.k == RList {
+            for j in 0..len(v.l) {
+                append(mut xs, take(mut v.l[j]))
+            }
+        } else {
+            append(mut xs, v)
+        }
+    }
+    let s = r.place(c, p, call.Args[0].X)
+    if r.msg != "" || !r.made(call.Pos, len(xs)) {
+        return rval{}
+    }
+    let isStr = c.ts.u(c.ts.derefAll(c.typeOf(call.Args[0].X))) == TString
+    if !s.ok || s.konst || isStr && len(xs) > 0 && xs[0].k != RStr {
+        return r.cannot(call.Pos, "this append")
+    }
+    for i in 0..len(xs) {
+        r.add(s, take(mut xs[i]))
+    }
+    return rval{}
+}
+
+// convert is T(v), of a value of type from.
+func (r mut runner) convert(c Checker, v rval, from i64, to i64, pos syntax.Pos) rval {
+    let k = c.intKind(from)
+    if to == TFloat || to == TF32 {
+        let mut f = v.f
+        if v.k == RInt && to == TF32 {
+            if k == IKU64 {
+                f = f64(f32(toU(v.i)))
+            } else {
+                f = f64(f32(v.i))
+            }
+        } else if v.k == RInt && k == IKU64 {
+            f = f64(toU(v.i))
+        } else if v.k == RInt {
+            f = f64(v.i)
+        } else if to == TF32 {
+            f = f64(f32(f))
+        }
+        return rval{ k: RFloat, f: f }
+    }
+    if v.k != RInt && v.k != RFloat {
+        return r.cannot(pos, "this conversion")
+    }
+    if to == TBool {
+        return clone(v)
+    }
+    let tk = c.intKind(to)
+    if v.k == RFloat {
+        let f = math.Trunc(v.f)
+        let mut hi = 9223372036854775808.0
+        let mut lo = -hi
+        if tk == IKU64 {
+            lo = 0.0
+            hi = 18446744073709551616.0
+        }
+        if !(f >= lo && f < hi) {
+            return r.stop(pos, "cannot convert a decimal to " + kindName(tk) + ": out of range")
+        }
+        if tk == IKU64 {
+            return num(toI(u64(f)))
+        }
+        if to == TRune {
+            return r.runeOf(i64(f), pos)
+        }
+        let i = i64(f)
+        if normInt(i, tk).I != i {
+            return r.stop(pos, "cannot convert a decimal to " + kindName(tk) + ": out of range")
+        }
+        return num(i)
+    }
+    if to == TRune {
+        if k == IKU64 && v.i < 0 {
+            return r.runeOf(-1, pos)
+        }
+        return r.runeOf(v.i, pos)
+    }
+    // the same bits, if the number is one of the new kind too
+    if normInt(v.i, tk).I != v.i || v.i < 0 && (k == IKU64) != (tk == IKU64) {
+        return r.stop(pos, fmt.Sprintf("integer overflow: %v does not fit in %v", intText(v.i, k), kindName(tk)))
+    }
+    return num(v.i)
+}
+
+// ---------- statements ----------
+
+func (r mut runner) block(c Checker, p load.Program, b syntax.Block) i64 {
+    for s in b.Stmts {
+        let how = r.stmt(c, p, s)
+        if how != goOn || r.msg != "" {
+            return how
+        }
+    }
+    return goOn
+}
+
+func (r mut runner) stmt(c Checker, p load.Program, s syntax.Stmt) i64 {
+    let pos = stmtPos(s)
+    if !r.step(pos, 0) {
+        return goOn
+    }
+    if !(s is syntax.SBlock(_)) && c.info.Ranges.has(stmtId(s)) {
+        // a loop over something, a match, x += 1: what the checker made of it
+        let x, _ = c.info.Ranges.get(stmtId(s))
+        return r.stmt(c, p, x)
+    }
+    match s {
+        syntax.SNone {
+        }
+        syntax.SBlock(b) {
+            return r.block(c, p, b)
+        }
+        syntax.SLet(l) {
+            return r.let_(c, p, l)
+        }
+        syntax.SAssign(a) {
+            r.assign(c, p, a.Target, r.eval(c, p, a.Value))
+        }
+        syntax.SMultiAssign(m) {
+            let mut vs []rval
+            if len(m.Values) == 1 && m.Values[0] is syntax.ECall(call) {
+                vs = r.call(c, p, call)
+            } else {
+                for v in m.Values {
+                    append(mut vs, r.eval(c, p, v))
+                }
+            }
+            for i in 0..len(m.Targets) {
+                if r.msg == "" {
+                    r.assign(c, p, m.Targets[i], take(mut vs[i]))
+                }
+            }
+        }
+        syntax.SIf(x) {
+            let v = r.eval(c, p, x.Cond)
+            if r.msg != "" {
+                return goOn
+            }
+            if v.i != 0 {
+                return r.block(c, p, x.Then)
+            }
+            return r.stmt(c, p, x.Else)
+        }
+        syntax.SFor(f) {
+            return r.loop(c, p, f)
+        }
+        syntax.SBreak(b) {
+            r.label = clone(b.Label)
+            return goBreak
+        }
+        syntax.SContinue(b) {
+            r.label = clone(b.Label)
+            return goContinue
+        }
+        syntax.SReturn(x) {
+            let mut vs []rval
+            if len(x.Values) == 1 && x.Values[0] is syntax.ECall(call) {
+                vs = r.call(c, p, call)
+            } else {
+                for v in x.Values {
+                    append(mut vs, r.eval(c, p, v))
+                }
+            }
+            r.ret = vs
+            return goReturn
+        }
+        syntax.SExpr(x) {
+            if x.X is syntax.ECall(call) {
+                let _ = r.call(c, p, call)
+            } else {
+                let _ = r.eval(c, p, x.X)
+            }
+        }
+        else {
+            let _ = r.cannot(pos, "this statement")
+        }
+    }
+    return goOn
+}
+
+func (r mut runner) loop(c Checker, p load.Program, f syntax.ForStmt) i64 {
+    if f.HasInit {
+        let _ = r.let_(c, p, f.Init)
+    }
+    for r.msg == "" {
+        if !isNone(f.Cond) && r.eval(c, p, f.Cond).i == 0 || r.msg != "" {
+            break
+        }
+        let how = r.block(c, p, f.Body)
+        if how == goReturn {
+            return how
+        }
+        if how != goOn {
+            if r.label != "" && r.label != f.Label {
+                return how // an outer loop's
+            }
+            r.label = ""
+            if how == goBreak {
+                break
+            }
+        }
+        if r.msg == "" {
+            let _ = r.stmt(c, p, f.Post)
+        }
+    }
+    return goOn
+}
+
+func (r mut runner) assign(c Checker, p load.Program, target syntax.Expr, v own rval) {
+    if r.msg != "" || isBlank(target) {
+        return
+    }
+    let s = r.place(c, p, target)
+    if r.msg != "" {
+        return
+    }
+    if !s.ok || s.konst {
+        let _ = r.cannot(exprPos(target), "assigning to " + exprString(target))
+        return
+    }
+    r.write(s, v)
+}
+
+func (r mut runner) let_(c Checker, p load.Program, l syntax.LetStmt) i64 {
+    if l.MutBorrow {
+        let s = r.place(c, p, l.Value)
+        if r.msg == "" && (!s.ok || s.konst) {
+            let _ = r.cannot(l.Pos, "mut " + exprString(l.Value))
+        }
+        let sym, ok = c.info.Defs.get(l.Names[0].Id)
+        if r.msg == "" && ok {
+            r.frames[len(r.frames) - 1].set(sym, cell{ alias: true, at: s })
+        }
+        return goOn
+    }
+    if isNone(l.Value) {
+        let t, _ = c.info.LetTypes.get(l.Id)
+        for b in l.Names {
+            r.bind(c, b, r.zero(c, t, l.Pos))
+        }
+        return goOn
+    }
+    let mut vs []rval
+    if len(l.Names) == 1 && !l.Names[0].Check {
+        append(mut vs, r.eval(c, p, l.Value))
+    } else if l.Value is syntax.ECall(call) {
+        vs = r.call(c, p, call)
+    }
+    if r.msg != "" {
+        return goOn
+    }
+    if len(vs) != len(l.Names) {
+        let _ = r.cannot(l.Pos, "this let")
+        return goOn
+    }
+    for i in 0..len(vs) {
+        if l.Names[i].Check && vs[i].i != 0 {
+            let _ = r.stop(l.Pos, "an error: " + vs[i].s)
+            return goOn
+        }
+        r.bind(c, l.Names[i], take(mut vs[i]))
+    }
+    return goOn
+}

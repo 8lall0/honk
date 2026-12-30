@@ -843,7 +843,9 @@ func (v vFn) nonneg(x string, at i64, d i64) bool {
     if issub {
         let di = v.defIndex(x)
         // le takes its count to be no negative number: hi has to be shown so
-        return v.viewHas(lo, hi, di) || (v.nonneg(hi, di, d + 1) && v.le(lo, v.bound(hi), di, d + 1))
+        if v.viewHas(lo, hi, di) || (v.nonneg(hi, di, d + 1) && v.le(lo, v.bound(hi), di, d + 1)) {
+            return true
+        }
     }
     for f in v.facts(at) {
         let ct = v.defOf(f.c)
@@ -1234,15 +1236,15 @@ let vPlain = " br ret unreachable switch load store cmpxchg alloca getelementptr
 // one is refused until it is added here: does it free, or take a length?
 let vRuntime = " honk_alloc honk_append_bytes honk_bool_str honk_bytes honk_bytes_str honk_chan_close honk_chan_len" +
     " honk_chan_new honk_chan_recv honk_chan_release honk_chan_retain honk_chan_send honk_decode_rune honk_env_free" +
-    " honk_all_err honk_all_wait honk_post honk_try honk_try_err honk_err_clone_at honk_err_free honk_error_new honk_error_text honk_fn_clone honk_fn_enter honk_fn_leave honk_fn_name honk_fn_release honk_go honk_go_env honk_go_g honk_go_rec honk_has_method" +
+    " honk_all_err honk_all_wait honk_post honk_try honk_try_err honk_err_clone_at honk_err_free honk_error_new honk_error_text honk_fn_clone honk_fn_enter honk_fn_try_enter honk_fn_busy_g honk_fn_leave honk_fn_name honk_fn_release honk_go honk_go_env honk_go_g honk_go_rec honk_has_method" +
     " honk_iface_drop honk_int_base honk_int_str honk_map_compact honk_map_copy honk_map_entry honk_map_find honk_map_find_near honk_map_free honk_map_insert" +
     " honk_map_len honk_map_next honk_map_remove honk_method honk_panic honk_panic_at honk_panic_at_g honk_panic_conv honk_panic_conv_g" +
     " honk_panic_err honk_panic_g honk_panic_neg honk_panic_neg_g honk_print honk_quote honk_rc_read honk_rc_release honk_rc_retain honk_rc_unread" +
     " honk_rc_live honk_rc_unweak honk_rc_unwrite honk_rc_upgrade honk_rc_weak_retain honk_rc_write honk_cb_enter honk_cb_leave" +
-    " honk_rune_check honk_smul honk_umul honk_rune_str honk_select honk_should_stop honk_slice_copy honk_slice_extend honk_slice_push honk_slice_reserve honk_slice_rotate honk_spawn" +
+    " honk_smul honk_umul honk_rune_str honk_select honk_should_stop honk_slice_copy honk_slice_extend honk_slice_push honk_slice_reserve honk_slice_rotate honk_spawn" +
     " honk_str_append honk_str_append_rune honk_str_reserve honk_str_end honk_str_close honk_put honk_put_int honk_put_rune honk_str_clone_at honk_str_cmp honk_str_concat honk_str_concat_n honk_str_eq" +
     " honk_str_free honk_str_free_val honk_str_index honk_str_new_from honk_str_view_check honk_sys_free honk_unwind" +
-    " honk_view_check honk_wrap llvm.memcpy.p0.p0.i64 llvm.memmove.p0.p0.i64 llvm.memset.p0.i64 "
+    " honk_rc_try_read honk_rc_try_write honk_rc_fail_g honk_view_ok honk_str_view_ok honk_view_fail_g honk_view_check honk_wrap llvm.memcpy.p0.p0.i64 llvm.memmove.p0.p0.i64 llvm.memset.p0.i64 "
 
 // vCallee is the function a call names: @"mod.f", @honk_x, or %f for a
 // function value; "asm" for inline asm.

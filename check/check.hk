@@ -181,6 +181,8 @@ struct Checker {
     fileImports [][]map[string]i64
     constLoc    map[i64]Loc
     funcLoc     map[i64]Loc
+    runLits     map[i64]syntax.Expr // constants that call functions → what they came to (run.hk)
+    runVals     map[i64]CVal        // the values in those
     constBusy   map[i64]bool
     constVals   map[i64]CVal // the backend's constant values
     goExprs     map[i64]bool // the ids of go expressions → in a std module (compiled only if used)
@@ -534,6 +536,9 @@ func Check(p load.Program) Checker {
         c.checkViewArgs()
         c.checkLitCaptures()
         c.kReport()
+        if len(c.errs) == 0 {
+            c.runConsts(p)
+        }
     }
     c.sortErrors()
     return c
@@ -1871,7 +1876,16 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
                 }
             }
         }
-        c.errorf(call.Pos, "constants must be computable at compile time: no function calls (conversions, error(\"literal\") and embed.File(\"path\") are fine)")
+        if c.namesFunc(call.Fun) {
+            for i in 0..len(call.Args) {
+                c.constExprOK(call.Args[i].X)
+            }
+            return
+        }
+        c.errorf(call.Pos, "constants must be computable at compile time: conversions, error(\"literal\"), embed.File(\"path\") and functions that only compute")
+        return // (a function's is run once the program is checked: run.hk)
+    } else if e is syntax.ESelector(s) {
+        c.constExprOK(s.X)
     } else if e is syntax.EBinary(b) {
         c.constExprOK(b.L)
         c.constExprOK(b.R)
@@ -1893,6 +1907,35 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
         }
     } else if isAggregate(e) {
         c.errorf(exprPos(e), "constants must be a copy type or string built from literals and other constants")
+    }
+}
+
+// namesFunc reports whether e is a function's name: f, mod.F or f[T].
+func (c Checker) namesFunc(e syntax.Expr) bool {
+    match e {
+        syntax.EIdent(id) {
+            let s = c.lookup(id.Name, false)
+            return s >= 0 && c.syms[s].Kind == SymFunc
+        }
+        syntax.ESelector(sel) {
+            if sel.X is syntax.EIdent(m) {
+                let s = c.lookup(m.Name, false)
+                if s >= 0 && c.syms[s].Kind == SymModule {
+                    let f = c.scopeSym(c.syms[s].Import, sel.Name)
+                    return f >= 0 && c.syms[f].Kind == SymFunc
+                }
+            }
+            return false
+        }
+        syntax.EInst(i) {
+            return c.namesFunc(i.X)
+        }
+        syntax.EIndex(x) {
+            return !x.Slice && c.namesFunc(x.X)
+        }
+        else {
+            return false
+        }
     }
 }
 

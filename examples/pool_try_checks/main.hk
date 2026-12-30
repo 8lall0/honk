@@ -1,0 +1,105 @@
+// Every check that can fail stops only the call p.Try was given: its variables
+// are dropped, and the program goes on.
+module main
+
+import "fmt"
+import "strconv"
+import "strings"
+import "thread"
+
+struct Res {
+    name string
+}
+
+func (r mut Res) drop() {
+    fmt.Println("dropped", r.name)
+}
+
+func one(k i64, n i64) i64 {
+    let s = "honk\u{e9}x" + str(n)
+    let _r = Res{ name: str(k) }
+    let xs = []string{s, s}
+    match k {
+        0 {
+            fmt.Println(s[n:])
+        }
+        1 {
+            fmt.Println(strings.Repeat(s, -n))
+        }
+        2 {
+            let c = make(chan i64, 1)
+            close(c)
+            close(c)
+        }
+        3 {
+            let c = make(chan string, 1)
+            close(c)
+            send(c, s)
+        }
+        4 {
+            fmt.Println(strconv.FormatInt(n, n))
+        }
+        5 {
+            fmt.Println(make([]i64, -n))
+        }
+        6 {
+            fmt.Println(s[1:5])
+        }
+        7 {
+            fmt.Println(rune(n * 100000))
+        }
+        8 {
+            fmt.Println(1 << -n)
+        }
+        9 {
+            fmt.Println(xs[n:])
+        }
+        10 {
+            let r = rc(s)
+            r.update(func(_x mut string) { r.set("b" + str(n)) })
+        }
+        11 {
+            let r = rc(s)
+            r.update(func(_x mut string) { fmt.Println(r.get()) })
+        }
+        12 {
+            let c = make(chan string)
+            close(c)
+            select {
+                send(c, s) {
+                }
+            }
+        }
+        13 {
+            let mut ys = []string{"a" + s, "b" + s, "c" + s}
+            slicesRev(mut ys[1:n])
+        }
+        14 {
+            let r = rc(1)
+            let mut i = n
+            let f = func() i64 {
+                i += 1
+                return r.get() + i
+            }
+            fmt.Println(f(), n / (n - 99))
+        }
+        else {
+        }
+    }
+    return n
+}
+
+func slicesRev(xs mut []string) {
+    let n = len(xs)
+    for i in 0..n / 2 {
+        swap(mut xs, i, n - 1 - i)
+    }
+}
+
+func main() {
+    let p = thread.NewPool(1)
+    for i in 0..15 {
+        let v, err = p.Try(one(i, 99))
+        fmt.Println(i, v, err)
+    }
+}

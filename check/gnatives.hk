@@ -1210,7 +1210,8 @@ define private void @honk_panic_ov_g(i64 %a, i64 %b, ptr %d) cold noinline {
 }
 
 ; panic_at is a failed check's panic (checkPanic): an index out of range
-; (flags 256: a index, b length) or an overflow (honk_panic_ov)
+; (flags 256: a index, b length), a number that will not do (1024: a) or
+; an overflow (honk_panic_ov)
 define private void @honk_panic_at(i64 %a, i64 %b, ptr %d) noreturn cold noinline {
   %f16 = load i16, ptr %d
   %f = zext i16 %f16 to i64
@@ -1223,10 +1224,20 @@ fixed:
   unreachable
 other:
   %ix = icmp eq i64 %f, 256
-  br i1 %ix, label %index, label %ov
+  br i1 %ix, label %index, label %rest
 index:
   %pos = call %str @honk_chk_text(ptr %d, i64 2)
   call void @honk_panic_index(i64 %a, i64 %b, %str %pos)
+  unreachable
+rest:
+  %num = icmp eq i64 %f, 1024
+  br i1 %num, label %number, label %ov
+number:
+  %nm = call %str @honk_chk_text(ptr %d, i64 0)
+  %nv = call %str @honk_int_str(i64 %a, i1 false)
+  %nt = call %str @honk_str_concat(%str %nm, %str %nv)
+  %npos = call %str @honk_chk_text(ptr %d, i64 2)
+  call void @honk_panic(%str %nt, %str %npos)
   unreachable
 ov:
   call void @honk_panic_ov(i64 %a, i64 %b, ptr %d)
@@ -1247,10 +1258,22 @@ fixed:
   br label %out
 other:
   %ix = icmp eq i64 %f, 256
-  br i1 %ix, label %index, label %ov
+  br i1 %ix, label %index, label %rest
 index:
   %pos = call %str @honk_chk_text(ptr %d, i64 2)
   call void @honk_panic_index_g(i64 %a, i64 %b, %str %pos)
+  br label %out
+rest:
+  %num = icmp eq i64 %f, 1024
+  br i1 %num, label %number, label %ov
+number:
+  %nm = call %str @honk_chk_text(ptr %d, i64 0)
+  %nv = call %str @honk_int_str(i64 %a, i1 false)
+  %nt = call %str @honk_str_concat(%str %nm, %str %nv)
+  %npos = call %str @honk_chk_text(ptr %d, i64 2)
+  call void @honk_panic_g(%str %nt, %str %npos)
+  call void @honk_str_free_val(%str %nv)
+  call void @honk_str_free_val(%str %nt)
   br label %out
 ov:
   call void @honk_panic_ov_g(i64 %a, i64 %b, ptr %d)
@@ -2223,6 +2246,17 @@ busy:
   %m = call %str @honk_static(ptr @.fnbusy, i64 152)
   call void @honk_panic(%str %m, %str %pos)
   unreachable
+}
+
+define private i1 @honk_fn_try_enter(ptr %p) {
+entry:
+` + enter + `  ret i1 %ok
+}
+
+define private void @honk_fn_busy_g(%str %pos) cold noinline {
+  %m = call %str @honk_static(ptr @.fnbusy, i64 152)
+  call void @honk_panic_g(%str %m, %str %pos)
+  ret void
 }
 
 define private void @honk_fn_leave(ptr %p) {

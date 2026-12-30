@@ -22,7 +22,7 @@ is dropped when its owner goes. There are no lifetimes to write.
 | `defer` | not needed for memory: values are dropped by themselves |
 | `for i := 0; i < n; i++` | `for i in 0..n` |
 | overflow wraps | overflow panics; `wrapAdd` and the like wrap |
-| package variables | constants only |
+| package variables | constants only; a function that only computes may give one: `let Table = makeTable(7)` |
 
 ## If you know Rust
 

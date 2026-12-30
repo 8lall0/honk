@@ -704,6 +704,7 @@ func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) 
         "close" {
             let ch = g.value(p, call.Args[0].X)
             g.emit(sp("call void @honk_chan_close(ptr %s, %%str %s)", ch, ps))
+            g.stopCheck() // (a second close panics)
             return "", noTypes()
         }
     }

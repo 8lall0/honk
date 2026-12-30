@@ -605,6 +605,7 @@ let mask = 0xFF << 8                 // private
 let K = [4]u32{0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5}   // a table
 let Origin = Point{ x: 0, y: 0 }      // a struct of copy fields
 let Width = Screen.max.x - Screen.min.x   // fields of struct constants fold
+let Crc = crcTable(0xEDB88320)       // a function run by the compiler
 
 let (                                 // a group: iota counts its lines
     FlagRead u8 = 1 << iota           // 1
@@ -613,7 +614,8 @@ let (                                 // a group: iota counts its lines
 )
 ```
 
-- The initializer must be a **constant expression**: literals, other constants, arithmetic, bitwise and comparison operators, conversions, fixed array literals `[N]T{...}` and struct literals `T{...}` of constant elements and fields (nested too: `[2][3]i8{...}`, `[2]Point{...}`), fields of struct constants, and `embed.File("path")` (a file of the project, read when compiling; see *Standard library*). No other function calls, no `new`, `make` or `clone`, and no slices.
+- The initializer must be a **constant expression**: literals, other constants, arithmetic, bitwise and comparison operators, conversions, fixed array literals `[N]T{...}` and struct literals `T{...}` of constant elements and fields (nested too: `[2][3]i8{...}`, `[2]Point{...}`), fields of struct constants, and `embed.File("path")` (a file of the project, read when compiling; see *Standard library*), and calls of functions. No `new`, `make` or `clone` in the expression itself, and no slices.
+- **Functions run while compiling** (0.7). A constant may be what a function gives: `let Table = crcTable(0xEDB88320)`. It is an ordinary function, with nothing to mark it, and may be called when the program runs too, with the same answer. It may use variables, loops, `if`, `match`, slices, strings, structs, enums, `mut` parameters, methods, generic functions and other constants; `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round` and `Abs` of `math`. It must only compute: files, the clock, random numbers, printing, goroutines, channels, closures, interfaces, boxes, maps, C functions and `asm` are refused, naming the line. A panic in it (an overflow, an index out of range) is an error of the build. So is taking too long (20 million steps), too much memory (2 million elements) or more than 200 calls in each other. The constant is written in the program as its value: the function itself is there only if the program calls it. Such a constant cannot be an array's length.
 - An **array or struct constant** is kept once in the program, read in place: `K[i]` and `Origin.x` read it without copying it, and `let k = K` copies it like any value.
 - A **group** `let ( ... )` declares one constant per line. A line with only a name (and maybe a type) repeats the previous line's expression and type; `iota` is the line's index in the group (0 first).
 - The type must be made of copy types and strings (a copy type, `string`, or a fixed array or struct of those, without a `drop` method: `let StdEncoding = Encoding{ alphabet: "ABC...", pad: true }`), or `error` made with `error("literal")`: a **sentinel error** (see Errors). A string in a constant is static, so taking a constant's value costs no allocation. No `let mut` at module level: there is **no global mutable state**, which is what keeps goroutines race-free.
@@ -1362,7 +1364,7 @@ let serial = thread.NewPool(1)         // one thread: its goroutines take turns
 - After a panic the other results are zero values, and everything the call owned is dropped.
 - The call may borrow the caller's variables **to read them only**: no `mut` argument, `mut` receiver, or closure that changes what it captures, as a panic could leave a value half changed. What it shares by a `sync.Mutex`, an `rc` or a channel is as the panic left it.
 - The call always runs on the pool, also when `main` makes it. Apart from that, it takes what `p.All` takes.
-- Not caught: a stack overflow, no memory left, and a second panic in a drop while the first unwinds. They end the program, as everywhere.
+- Not caught: a stack overflow, no memory left, and a second panic in a drop while the first unwinds, cloning a closure that cannot be cloned, and a pool or a thread count that is out of range. They end the program, as everywhere.
 
 ### Threads: `thread.Spawn`
 

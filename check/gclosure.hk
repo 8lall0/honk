@@ -449,7 +449,21 @@ func (g mut Gen) runAlone(name string, code string, rt string, params []string, 
     h.put(sp("define private %s %s(%s) {\nentry:\n%s", rt, name, strings.Join(params, ", "), marks))
     let fp = h.t()
     h.line(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 1", fp, allT))
-    h.line(sp("call void @honk_fn_enter(ptr %s, %%str %s)", fp, g.strConst(g.c.posText(pos))))
+    if g.usesGo {
+        // the goroutine's panic: the caller's stop check unwinds it
+        let ok = h.t()
+        h.line(sp("%s = call i1 @honk_fn_try_enter(ptr %s)", ok, fp))
+        h.put(sp("  br i1 %s, label %%in, label %%busy\nbusy:\n", ok))
+        h.line(sp("call void @honk_fn_busy_g(%%str %s)", g.strConst(g.c.posText(pos))))
+        if rt == "void" {
+            h.line("ret void")
+        } else {
+            h.line(sp("ret %s zeroinitializer", rt))
+        }
+        h.put("in:\n")
+    } else {
+        h.line(sp("call void @honk_fn_enter(ptr %s, %%str %s)", fp, g.strConst(g.c.posText(pos))))
+    }
     if rt == "void" {
         h.line(sp("call void %s(%s)", code, strings.Join(runParams, ", ")))
         h.line(sp("call void @honk_fn_leave(ptr %s)", fp))

@@ -1236,8 +1236,7 @@ func (g mut Gen) constArray(p load.Program, k i64) (string, i64) {
     }
     let name = sp("@const.%d", str(k))
     g.constArrays.set(k, name)
-    let loc, _ = g.c.constLoc.get(k)
-    let text = g.constArrayText(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value, t)
+    let text = g.constArrayText(p, g.c.constInit(p, k), t)
     append(mut g.globals, sp("%s = private unnamed_addr constant %s %s\n", name, g.llType(t), text))
     return name, t
 }
@@ -1262,8 +1261,7 @@ func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t i64) string {
         }
     }
     if sym >= 0 && g.c.syms[sym].Kind == SymConst {
-        let loc, _ = g.c.constLoc.get(g.c.syms[sym].Const)
-        return g.constArrayText(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value, t)
+        return g.constArrayText(p, g.c.constInit(p, g.c.syms[sym].Const), t)
     }
     if e is syntax.EArrayLit(a) {
         let et = g.c.ts.elem(t)

@@ -38,6 +38,20 @@ Since 2026-11-12 (user's call) also with string fields and elements
 (`constData`: copy types and strings, no drop method; strings static,
 so a value taken out owns nothing: gexpr's `isConstRef` lets it move);
 base64.StdEncoding & co. and time.UTC/Local became constants.
+**Functions run while compiling** (2026-12-30, 0.7; the user's yes to the
+plan): a constant's value may call functions, `let Table = crcTable(0xEDB)`.
+No keyword and no second kind of function (C++'s constexpr, Rust's const fn
+colour every function they may call): any function that only computes will
+do, and one that does not is refused at the line that does more.
+check/run.hk walks the checked functions once the whole program is accepted
+(ownership too, so it needs no checks of its own), and the result becomes a
+literal (`runLits`, `constInit`); the backend sees no difference. Values are
+copied, not shared; a `mut` argument leaves its place for the call and is put
+back. It must give what the program would: scripts/construn.py runs random
+functions both ways. Of math only what IEEE 754 settles to the last bit
+(not Sin: a board's may round another way). Left out: maps, closures, boxes,
+interfaces, a constant as an array length (lengths are needed before the
+functions are checked), enum results.
 **Groups**: `let ( A = iota; B; C )` (parser `constGroup`: a bare
 name repeats the previous expression and type, renumbered with
 `RenumberExprWith` replacing iota by the line's index). **Constants are never moved** (decided 2026-10-30):
@@ -3837,6 +3851,14 @@ may fail.
 - **Nothing is printed** for a caught panic, nor for one in a p.All inside
   the call (%gr field 32, passed on by `honk_post_quiet`). A goroutine that
   the call starts with p.Go is on its own: its panic is printed.
+- **Every failed check is caught** (2026-12-30): a cut out of range
+  (`s[2:]` of a short text), a bad code point, a second close, a send on a
+  closed channel, an rc in use, a closure run twice at once used to end the
+  whole program, as their checks were runtime calls that did not return. In a
+  program with goroutines the compiler now asks first (`honk_view_ok`,
+  `honk_rc_try_read`...: Gen.panicUnless) and unwinds as for an overflow; the
+  old check stays behind it, which is what gvalidate relies on.
+  examples/pool_try_checks.
 - 0.47 us a call, 0.65 when it panics. examples/pool_try, pool_try_stops,
   errors/pool_try_*.
 
