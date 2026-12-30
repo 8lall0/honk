@@ -57,8 +57,8 @@ func (s SPI) Configure(config SPIConfig) error {
         return error("machine: too slow for SPI")
     }
     let m = (steps + n - 1) / n
-    release(1 << (16 + u32(s.bus)))
     volatile.Store32(clocks + 0x48, 0x800) // CLK_PERI_CTRL: on, from the processor's
+    release(1 << (16 + u32(s.bus)))        // (without its clock it would stay in reset)
     let regs = s.regs()
     volatile.Store32(regs + 0x04, 0) // CR1: off
     volatile.Store32(regs + 0x10, n * 2)

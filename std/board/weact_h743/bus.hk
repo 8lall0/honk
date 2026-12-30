@@ -85,7 +85,7 @@ func (s SPI) Tx(w []u8, r mut []u8) error {
             sent++
         }
         if volatile.Load32(regs + 0x14) & 1 != 0 {
-            let b = u8(volatile.Load32(regs + 0x30) & 0xFF)
+            let b = volatile.Load8(regs + 0x30) // (a wider read takes several bytes)
             if len(r) > 0 {
                 r[back] = b
             }
