@@ -7,9 +7,20 @@ import "sort"
 import "strings"
 import "syntax"
 
-// methodKey identifies a method by name and signature (without receiver).
+// methodKey identifies a method by name and signature, without the receiver
+// but with its mode apart (honk_method): by the types themselves, since two
+// modules may each have a util.T. As sameMethod compares them.
 func (g Gen) methodKey(name string, sig i64) string {
-    return name + g.c.ts.funcString(sig, 1)
+    let f = g.c.ts.list[sig]
+    let mut key = name + "("
+    for i in 1..len(f.Params) {
+        append(mut key, sp("%d %d,", str(f.Params[i].Mode), str(f.Params[i].T)))
+    }
+    append(mut key, sp("%t)", boolStr(f.Variadic)))
+    for r in f.Results {
+        append(mut key, sp("%d,", str(r)))
+    }
+    return key
 }
 
 func (g mut Gen) methodID(key string) i64 {
@@ -43,13 +54,13 @@ func (g mut Gen) ifaceKeysHas(key string) bool {
 // typeDesc returns the descriptor of concrete type t, for an interface
 // value that holds one.
 func (g mut Gen) typeDesc(t i64, pos syntax.Pos) string {
-    g.boxed.set(mangle(g.c.ts.str(t)), true)
+    g.boxed.set(g.typeTag(t), true)
     return g.descOf(t, pos)
 }
 
 // descOf returns the descriptor of concrete type t, emitting it once.
 func (g mut Gen) descOf(t i64, pos syntax.Pos) string {
-    let name = sp("@\"desc.%s\"", mangle(g.c.ts.str(t)))
+    let name = sp("@\"desc.%s\"", g.typeTag(t))
     if g.helpers.has(name) {
         return name
     }
@@ -83,7 +94,7 @@ func (g mut Gen) descOf(t i64, pos syntax.Pos) string {
     }
     let mut table = "null"
     if len(entries) > 0 {
-        table = sp("@\"mtab.%s\"", mangle(g.c.ts.str(t)))
+        table = sp("@\"mtab.%s\"", g.typeTag(t))
         append(mut g.globals, sp("%s = private constant [%d x { i64, i64, ptr }] [ %s ]\n", table, str(len(entries)), strings.Join(entries, ", ")))
     }
     let text = g.textFn(t)
@@ -96,7 +107,7 @@ func (g mut Gen) descOf(t i64, pos syntax.Pos) string {
     // the fifth field: the type's name, for %T ("- <type>", as dbgDescType's
     // "honk_type_N <type>" under -g)
     let tn = sp("- %s", g.c.ts.str(t))
-    let tg = sp("@\"tname.%s\"", mangle(g.c.ts.str(t)))
+    let tg = sp("@\"tname.%s\"", g.typeTag(t))
     append(mut g.globals, sp("%s = private constant [%d x i8] c\"%s\\00\"\n", tg, str(len(tn) + 1), irBytes(tn)))
     append(mut g.globals, sp("%s = private constant { ptr, ptr, i64, ptr, ptr } { ptr %s, ptr %s, i64 %d, ptr %s, ptr %s }\n",
         name, drop, table, str(len(entries)), text, tg))
@@ -106,8 +117,7 @@ func (g mut Gen) descOf(t i64, pos syntax.Pos) string {
 // thunk returns a function that calls method fd of t with the receiver
 // passed as a ptr, whatever fd's receiver mode.
 func (g mut Gen) thunk(t i64, fd i64, mname string, sig i64, pos syntax.Pos) string {
-    let fname, _ = g.fnNames.get(fd)
-    let name = sp("@\"thunk.%s.%s\"", mangle(g.c.ts.str(t)), fname)
+    let name = sp("@\"thunk.%s.%s\"", g.typeTag(t), mname)
     if g.helpers.has(name) {
         return name
     }
@@ -303,7 +313,7 @@ func (g mut Gen) isType(p load.Program, e syntax.IsExpr, target i64) string {
         if g.goos == "none" {
             // a type no value of the program is made from: false when
             // compiling, so what it guards is left out (fmt's floats)
-            let name = mangle(g.c.ts.str(target))
+            let name = g.typeTag(target)
             g.tested.set(name, true)
             let may = g.newTmp()
             let both = g.newTmp()
@@ -332,7 +342,7 @@ func (g mut Gen) isType(p load.Program, e syntax.IsExpr, target i64) string {
 // stored at its second argument to the string at its first. Strings and
 // runes are quoted when the third argument (nested) is true.
 func (g mut Gen) textFn(t i64) string {
-    let name = sp("@\"text.%s\"", mangle(g.c.ts.str(t)))
+    let name = sp("@\"text.%s\"", g.typeTag(t))
     if g.helpers.has(name) {
         return name
     }

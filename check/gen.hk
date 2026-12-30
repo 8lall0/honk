@@ -108,6 +108,10 @@ struct Gen {
     helpers       map[string]bool
     mutate        string // HONK_GEN_MUTATE (debug, verify.sh): a planted backend bug ValidateIR must refuse
     dropMemo      map[i64]bool
+    typeTags      map[i64]string // typeTag's answers
+    tagsUsed      map[string]bool
+    symbols       map[i64]string // symbol's: FuncDecl id → LLVM name
+    symbolsUsed   map[string]bool
     zeroStatics   map[i64]string // zeroStatic: a type → its static zero value
     errs          []string
     intrinsics    map[string]bool
@@ -1122,12 +1126,23 @@ func (g mut Gen) symbol(fd i64) string {
     if inst && !g.fnNames.has(fd) {
         g.fnNames.set(fd, g.c.instName(fd))
     }
+    let known, ok = g.symbols.getClone(fd)
+    if ok {
+        return known
+    }
     let mut mod = strings.ReplaceAll(path, "/", ".")
     if path == "" {
         mod = "main"
     }
     let name, _ = g.fnNames.get(fd)
-    return sp("@\"%s.%s\"", mod, name)
+    let mut sym = sp("%s.%s", mod, name)
+    for g.symbolsUsed.has(sym) {
+        append(mut sym, "#2") // Box[util.T].Get for another util.T
+    }
+    g.symbolsUsed.set(sym, true)
+    let r = sp("@\"%s\"", sym)
+    g.symbols.set(fd, clone(r))
+    return r
 }
 func (g mut Gen) useIntrinsic(decl string) {
     g.intrinsics.set(decl, true)

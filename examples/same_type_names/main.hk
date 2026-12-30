@@ -1,0 +1,73 @@
+// Two modules of the same name, each with a type T: two types, whatever
+// they print as (their helpers, method tables and instances are apart).
+module main
+
+import a "a/util"
+import b "b/util"
+import "fmt"
+
+interface Shower {
+    Show() string
+}
+
+interface TakesA {
+    Take(v a.T) string
+}
+
+interface TakesB {
+    Take(v b.T) string
+}
+
+struct ForB {
+    n i64
+}
+
+func (f ForB) Take(v b.T) string {
+    return "took " + v.Show()
+}
+
+struct Box[T any] {
+    V T
+}
+
+func (x Box[T]) Get() T {
+    return clone(x.V)
+}
+
+func which(v any) string {
+    if v is a.T(t) {
+        return "a's " + t.Name
+    }
+    if v is b.T(t) {
+        return "b's " + t.Name
+    }
+    return "neither"
+}
+
+func taker(v any) string {
+    if v is TakesA(_t) {
+        return "takes a's"
+    }
+    if v is TakesB(t) {
+        return "takes b's: " + t.Take(b.Make())
+    }
+    return "takes nothing"
+}
+
+func show(s Shower) {
+    fmt.Println(s.Show())
+}
+
+func main() {
+    let xs = []a.T{a.Make(), a.Make()}
+    let ys = []b.T{b.Make(), b.Make()}
+    show(clone(xs[0]))
+    show(clone(ys[0]))
+    fmt.Println(xs, ys)
+    let p = Box[a.T]{ V: a.Make() }
+    let q = Box[b.T]{ V: b.Make() }
+    fmt.Println(p.Get(), q.Get())
+    fmt.Println(which(p.Get()), which(q.Get()))
+    fmt.Println(taker(ForB{ n: 1 }))
+    fmt.Println(xs[0] == a.Make(), ys[0].L[0])
+}

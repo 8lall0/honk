@@ -301,6 +301,22 @@ func (g Gen) hasUserDrop(t i64) bool {
     return false
 }
 
+// typeTag is type t's name in the names of its helpers (drop.T, desc.T...).
+// Two types of the same name (util.T of a/util and of b/util) get two.
+func (g mut Gen) typeTag(t i64) string {
+    let known, ok = g.typeTags.getClone(t)
+    if ok {
+        return known
+    }
+    let mut name = mangle(g.c.ts.str(t))
+    for g.tagsUsed.has(name) {
+        append(mut name, "_2")
+    }
+    g.tagsUsed.set(name, true)
+    g.typeTags.set(t, clone(name))
+    return name
+}
+
 func mangle(s string) string {
     let _hex = "0123456789abcdef"
     let mut out = ""
@@ -472,7 +488,7 @@ func (g mut Gen) dropFn(t i64) string {
     if t == TError {
         return "@honk_err_free"
     }
-    let name = sp("@\"drop.%s\"", mangle(g.c.ts.str(t)))
+    let name = sp("@\"drop.%s\"", g.typeTag(t))
     if g.helpers.has(name) {
         return name
     }
@@ -674,7 +690,7 @@ func (g mut Gen) dropNamed(h mut Helper, t i64) {
 // stored at its arguments: field by field; for enums the variant, then its
 // payload. Floats compare as IEEE (NaN != NaN).
 func (g mut Gen) eqFn(t i64) string {
-    let name = sp("@\"eq.%s\"", mangle(g.c.ts.str(t)))
+    let name = sp("@\"eq.%s\"", g.typeTag(t))
     if g.helpers.has(name) {
         return name
     }
@@ -776,7 +792,7 @@ func (g mut Gen) eqFn(t i64) string {
 // integers, runes, strings or such structs and enums (the checker's
 // unordered).
 func (g mut Gen) cmpFn(t i64) string {
-    let name = sp("@\"cmp.%s\"", mangle(g.c.ts.str(t)))
+    let name = sp("@\"cmp.%s\"", g.typeTag(t))
     if g.helpers.has(name) {
         return name
     }
@@ -970,7 +986,7 @@ func (g mut Gen) eqOne(h mut Helper, ft i64, ap string, bp string, no string) {
 // variant's fields. Two keys are == exactly when their encodings are
 // equal (keys hold no floats).
 func (g mut Gen) keyEncFn(t i64) string {
-    let name = sp("@\"key.%s\"", mangle(g.c.ts.str(t)))
+    let name = sp("@\"key.%s\"", g.typeTag(t))
     if g.helpers.has(name) {
         return name
     }
@@ -1080,7 +1096,7 @@ func (g mut Gen) cloneFn(t i64) string {
     if t == TError {
         return "@honk_err_clone_at"
     }
-    let name = sp("@\"clone.%s\"", mangle(g.c.ts.str(t)))
+    let name = sp("@\"clone.%s\"", g.typeTag(t))
     if g.helpers.has(name) {
         return name
     }
@@ -1339,7 +1355,7 @@ func (g mut Gen) cloneNamed(h mut Helper, t i64, lt string) {
 // structs and arrays field by field (private fields too), enums their
 // first variant with a zero payload.
 func (g mut Gen) zeroFn(t i64) string {
-    let name = sp("@\"zero.%s\"", mangle(g.c.ts.str(t)))
+    let name = sp("@\"zero.%s\"", g.typeTag(t))
     if g.helpers.has(name) {
         return name
     }

@@ -1584,6 +1584,18 @@ compares the rest only there (a memcmp at every position before);
 SplitN and SplitSeq find each separator with it. splitseq1M 16.4 -> 10.8
 ms (Go 9.2), strings1M 71 -> 62 ms (Go 49; a loaded machine).
 
+## Names of helpers
+
+A type's helpers (`drop.T`, `clone.T`, `desc.T`, `text.T`, `mtab.T`...) are
+named by `Gen.typeTag`, a function by `Gen.symbol`: the printed name, or one
+of its own when another type or function has it (`util.T` of `a/util` and of
+`b/util`; `Box[util.T].Get`). A method's id at run time (`methodKey`) is made
+of the types themselves. Until 2026-12-30 these were the printed names: two
+such types shared their drop, clone and descriptor, and the methods of a
+generic type reached only through an interface shared one thunk (both read
+one type as another, in programs the checker accepts). Never name a helper
+by `ts.str`. Tests: examples/same_type_names, generic_method_tables.
+
 ## Bounds checks and aliasing
 
 **Bounds checks and aliasing** (2026-11-11, zero-cost phase): clang

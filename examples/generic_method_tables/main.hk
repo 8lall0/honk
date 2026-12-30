@@ -1,0 +1,38 @@
+// The methods of a generic type called only through an interface: each has
+// its own place in the interface's method table.
+module main
+
+import "fmt"
+
+interface Entry {
+    Count() i64
+    Label() string
+    Add(n i64) i64
+}
+
+struct Tally[T any] {
+    last T
+    label string
+    n i64
+}
+
+func (t Tally[T]) Count() i64 {
+    return t.n
+}
+
+func (t Tally[T]) Label() string {
+    return clone(t.label)
+}
+
+func (t Tally[T]) Add(n i64) i64 {
+    return t.n + n
+}
+
+func show(e Entry) {
+    fmt.Println(e.Label(), e.Count(), e.Add(100))
+}
+
+func main() {
+    show(Tally[string]{ last: "x", label: "strings", n: 7 })
+    show(Tally[i64]{ last: 1, label: "numbers", n: 9 })
+}

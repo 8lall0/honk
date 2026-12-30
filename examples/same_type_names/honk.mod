@@ -1,0 +1,1 @@
+module same_type_names
