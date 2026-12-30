@@ -222,21 +222,33 @@ index out of range: 5 with length 2
 <tr>
 <td>Blinks a light</td>
 <td>16 KB</td>
-<td>8 KB</td>
+<td>6 KB</td>
 <td>9 KB</td>
 </tr>
 <tr>
 <td>Also uses <code>fmt.Printf</code></td>
-<td>27 KB</td>
-<td>17 KB</td>
+<td>18 KB</td>
+<td>8 KB</td>
 <td>61 KB</td>
 </tr>
 </tbody>
 </table></div>
+<p>A format that is not written in the call itself, or <code>%v</code> of a struct, a slice
+or an error, brings in the rest of <code>fmt</code>: 5 KB or more.</p>
+<p>Without the serial port the blink takes 2 KB: <code>platform pico noserial</code> in
+<code>honk.mod</code> leaves the USB code out. Nothing the program prints is seen then,
+not even a panic, and a new program goes on the Pico only with the BOOTSEL
+button held. For a program that is finished.</p>
 <h2 id="another-board"><a href="#another-board">Another board</a></h2>
-<p>A board is a module of your own project too: <code>platform ./board armv6m</code> in
-<code>honk.mod</code>, with a linker script beside its code. Start from
-<a href="https://github.com/8lall0/honk/tree/main/std/board/pico">std/board/pico</a>.</p>
+<p>A board can be a directory of your own project: <code>platform ./machine armv6m</code> in
+<code>honk.mod</code>. For one with the Pico's chip, copy into <code>machine</code> the files of
+<a href="https://github.com/8lall0/honk/tree/main/std/board/pico">std/board/pico</a>,
+<a href="https://github.com/8lall0/honk/tree/main/std/chip/rp2040">std/chip/rp2040</a>
+(not <code>usb_noserial.hk</code>) and
+<a href="https://github.com/8lall0/honk/tree/main/std/chip/common">std/chip/common</a>,
+then change what your board has different.</p>
+<p>To add it to <code>honk</code> itself takes less: a file in <code>std/board/&lt;name&gt;</code> with its
+light and its name, and a line in <code>load/boards.hk</code>.</p>
 <h2 id="what-is-missing"><a href="#what-is-missing">What is missing</a></h2>
 <p>One of the two cores is used. There are no drivers yet for PWM or the PIO,
 and none for sensors or displays. Files, the network and operating
@@ -246,7 +258,7 @@ it is a panic, not a corrupted memory.</p>
 <h2 id="all"><a href="#all">Every function</a></h2><p><a href="pico_functions.html">What <code>honk doc board/pico</code> shows</a>.</p>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.7, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.8, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>
