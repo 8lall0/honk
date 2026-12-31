@@ -37,7 +37,8 @@ if [ ! -f "$L/src/runtime/object.cpp" ]; then
 fi
 [ -f "$M/src/static.c" ] && [ -f "$U/src/uv-common.c" ] || git submodule update --init --depth 1 vendor/mimalloc vendor/libuv
 
-B=$(mktemp -d "${TMPDIR:-/var/tmp}/honkverify-build.XXXXXX")
+T=${TMPDIR:-/var/tmp}; [ -d "$T" ] || T=/tmp # MSYS2 has no /var/tmp
+B=$(mktemp -d "$T/honkverify-build.XXXXXX")
 trap 'rm -rf "$B"' EXIT
 mkdir -p "$B/include/lean" "$B/o"
 
