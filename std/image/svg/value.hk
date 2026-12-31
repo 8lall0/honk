@@ -1,0 +1,390 @@
+module svg
+
+import "image/vector"
+import "math"
+import "strconv"
+import "strings"
+
+func skip(s string, from i64) i64 {
+    let mut i = from
+    for i < len(s) && space(s[i]) {
+        i++
+    }
+    return i
+}
+
+// comma skips spaces with a comma among them.
+func comma(s string, from i64) i64 {
+    let mut i = skip(s, from)
+    if i < len(s) && s[i] == ',' {
+        i = skip(s, i + 1)
+    }
+    return i
+}
+
+// number reads one at i, and gives where it ends.
+func number(s string, from i64) (f64, i64, bool) {
+    let start = skip(s, from)
+    let mut i = start
+    if i < len(s) && (s[i] == '+' || s[i] == '-') {
+        i++
+    }
+    let mut digits = 0
+    for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+        i++
+        digits++
+    }
+    if i < len(s) && s[i] == '.' {
+        i++
+        for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+            i++
+            digits++
+        }
+    }
+    if digits == 0 {
+        return 0.0, from, false
+    }
+    // (2em is a 2 and not a power)
+    if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+        let mut k = i + 1
+        if k < len(s) && (s[k] == '+' || s[k] == '-') {
+            k++
+        }
+        if k < len(s) && s[k] >= '0' && s[k] <= '9' {
+            for k < len(s) && s[k] >= '0' && s[k] <= '9' {
+                k++
+            }
+            i = k
+        }
+    }
+    let v, err = strconv.ParseFloat(s[start:i])
+    if err != error.No || v - v != 0.0 {
+        return 0.0, from, false
+    }
+    return v, i, true
+}
+
+// numbers reads all there are, until something else.
+func numbers(s string) []f64 {
+    let mut out []f64
+    let mut i = 0
+    for {
+        let v, to, ok = number(s, i)
+        if !ok {
+            return out
+        }
+        append(mut out, v)
+        i = comma(s, to)
+    }
+}
+
+// length is a number and its unit.
+struct length {
+    v    f64
+    unit string
+}
+
+func lengthAt(s string, from i64) (length, i64, bool) {
+    let v, to, ok = number(s, from)
+    if !ok {
+        return length{}, from, false
+    }
+    let mut end = to
+    for end < len(s) && (s[end] == '%' || s[end] >= 'a' && s[end] <= 'z' || s[end] >= 'A' && s[end] <= 'Z') {
+        end++
+    }
+    return length{ v: v, unit: strings.ToLower(s[to:end]) }, end, true
+}
+
+func parseLength(s string) (length, bool) {
+    let l, to, ok = lengthAt(s, 0)
+    if !ok || skip(s, to) != len(s) {
+        return length{}, false
+    }
+    return l, true
+}
+
+// in is the length in user units, where a percent is of that much and an em is
+// that large.
+func (l length) in(all f64, em f64) f64 {
+    match l.unit {
+        "%" {
+            return l.v * all / 100.0
+        }
+        "em" {
+            return l.v * em
+        }
+        "ex" {
+            return l.v * em / 2.0
+        }
+        "in" {
+            return l.v * 96.0
+        }
+        "cm" {
+            return l.v * 96.0 / 2.54
+        }
+        "mm" {
+            return l.v * 96.0 / 25.4
+        }
+        "q" {
+            return l.v * 96.0 / 101.6
+        }
+        "pt" {
+            return l.v * 4.0 / 3.0
+        }
+        "pc" {
+            return l.v * 16.0
+        }
+        else {
+            return l.v
+        }
+    }
+}
+
+// transform reads a list such as translate(1 2) rotate(30); false when it is
+// wrong, and then nothing of it counts.
+func transform(s string) (vector.Matrix, bool) {
+    let mut m = vector.Same
+    let mut i = comma(s, 0)
+    for i < len(s) {
+        let open = strings.IndexByte(s[i:], '(')
+        let close = strings.IndexByte(s[i:], ')')
+        if open < 0 || close < open {
+            return vector.Same, false
+        }
+        let what = strings.TrimSpace(s[i:i + open])
+        let inside = s[i + open + 1:i + close]
+        let mut v []f64
+        let mut at = 0
+        for {
+            let l, to, ok = lengthAt(inside, at)
+            if !ok {
+                break
+            }
+            // CSS has units
+            let mut x = l.in(0.0, 0.0)
+            if l.unit == "rad" {
+                x *= 180.0 / math.Pi
+            } else if l.unit == "turn" {
+                x *= 360.0
+            } else if l.unit == "grad" {
+                x *= 0.9
+            }
+            append(mut v, x)
+            at = comma(inside, to)
+        }
+        if at != len(inside) {
+            return vector.Same, false
+        }
+        let n = len(v)
+        let mut one = vector.Same
+        if what == "matrix" && n == 6 {
+            one = vector.Matrix{ A: v[0], B: v[1], C: v[2], D: v[3], E: v[4], F: v[5] }
+        } else if what == "translate" && (n == 1 || n == 2) {
+            one.E = v[0]
+            if n == 2 {
+                one.F = v[1]
+            }
+        } else if what == "translateX" && n == 1 {
+            one.E = v[0]
+        } else if what == "translateY" && n == 1 {
+            one.F = v[0]
+        } else if what == "scale" && (n == 1 || n == 2) {
+            one = vector.Zoom(v[0], v[n - 1])
+        } else if what == "scaleX" && n == 1 {
+            one.A = v[0]
+        } else if what == "scaleY" && n == 1 {
+            one.D = v[0]
+        } else if what == "rotate" && (n == 1 || n == 3) {
+            one = vector.Rotate(v[0] * math.Pi / 180.0)
+            if n == 3 {
+                one = vector.Move(-v[1], -v[2]).Then(one).Then(vector.Move(v[1], v[2]))
+            }
+        } else if what == "skewX" && n == 1 {
+            one.C = math.Tan(v[0] * math.Pi / 180.0)
+        } else if what == "skewY" && n == 1 {
+            one.B = math.Tan(v[0] * math.Pi / 180.0)
+        } else {
+            return vector.Same, false
+        }
+        m = one.Then(m)
+        i = comma(s, i + close + 1)
+    }
+    return m, true
+}
+
+// outline reads a path's d; what is wrong ends it there.
+func outline(s string) vector.Path {
+    let mut p vector.Path
+    let mut i = skip(s, 0)
+    let mut c = u8(0)
+    let mut last = u8(0) // the one before, for S and T
+    let mut pull = [2]f64{0.0, 0.0}
+    let mut v [7]f64
+    for i < len(s) {
+        let was = i
+        if s[i] >= 'A' && s[i] <= 'Z' || s[i] >= 'a' && s[i] <= 'z' {
+            c = s[i]
+            i = skip(s, i + 1)
+        } else if c == 'z' || c == 'Z' || c == 0 {
+            return p
+        } else if c == 'm' {
+            c = 'l'
+        } else if c == 'M' {
+            c = 'L'
+        }
+        if p.Empty() && c != 'm' && c != 'M' {
+            return p
+        }
+        let small = c >= 'a'
+        let mut big = c
+        if small {
+            big = c - 32
+        }
+        let mut n = 0
+        match big {
+            'M', 'L', 'T' {
+                n = 2
+            }
+            'H', 'V' {
+                n = 1
+            }
+            'C' {
+                n = 6
+            }
+            'S', 'Q' {
+                n = 4
+            }
+            'A' {
+                n = 7
+            }
+            'Z' {
+            }
+            else {
+                return p
+            }
+        }
+        for k in 0..n {
+            if big == 'A' && (k == 3 || k == 4) {
+                // a flag is one letter, and the next may touch it
+                i = skip(s, i)
+                if i >= len(s) || s[i] != '0' && s[i] != '1' {
+                    return p
+                }
+                v[k] = f64(s[i] - '0')
+                i = comma(s, i + 1)
+                continue
+            }
+            let x, to, ok = number(s, i)
+            if !ok {
+                return p
+            }
+            v[k] = x
+            i = comma(s, to)
+        }
+        let x, y = p.Last()
+        if small {
+            if big == 'H' {
+                v[0] += x
+            } else if big == 'V' {
+                v[0] += y
+            } else if big == 'A' {
+                v[5] += x
+                v[6] += y
+            } else {
+                for let mut k = 0; k + 1 < n; k += 2 {
+                    v[k] += x
+                    v[k + 1] += y
+                }
+            }
+        }
+        match big {
+            'M' {
+                p.MoveTo(v[0], v[1])
+            }
+            'L' {
+                p.LineTo(v[0], v[1])
+            }
+            'H' {
+                p.LineTo(v[0], y)
+            }
+            'V' {
+                p.LineTo(x, v[0])
+            }
+            'C' {
+                p.CubicTo(v[0], v[1], v[2], v[3], v[4], v[5])
+                pull = [2]f64{v[2], v[3]}
+            }
+            'S' {
+                let mut a = [2]f64{x, y}
+                if last == 'C' || last == 'S' {
+                    a = [2]f64{2.0 * x - pull[0], 2.0 * y - pull[1]}
+                }
+                p.CubicTo(a[0], a[1], v[0], v[1], v[2], v[3])
+                pull = [2]f64{v[0], v[1]}
+            }
+            'Q' {
+                p.QuadTo(v[0], v[1], v[2], v[3])
+                pull = [2]f64{v[0], v[1]}
+            }
+            'T' {
+                if last == 'Q' || last == 'T' {
+                    pull = [2]f64{2.0 * x - pull[0], 2.0 * y - pull[1]}
+                } else {
+                    pull = [2]f64{x, y}
+                }
+                p.QuadTo(pull[0], pull[1], v[0], v[1])
+            }
+            'A' {
+                p.ArcTo(v[0], v[1], v[2] * math.Pi / 180.0, v[3] == 1.0, v[4] == 1.0, v[5], v[6])
+            }
+            else {
+                p.Close()
+            }
+        }
+        last = big
+        if i == was {
+            return p
+        }
+    }
+    return p
+}
+
+// fit is how a box of w x h, seen from x, y on, is put in another one: SVG's
+// preserveAspectRatio.
+func fit(how string, x f64, y f64, w f64, h f64, inW f64, inH f64) (vector.Matrix, bool) {
+    let mut sx = inW / w
+    let mut sy = inH / h
+    let mut align = "xMidYMid"
+    let mut slice = false
+    let words = strings.Fields(how)
+    for k in words {
+        if k == "slice" {
+            slice = true
+        } else if k != "meet" && k != "defer" {
+            align = k
+        }
+    }
+    if align == "none" {
+        return vector.Move(-x, -y).Then(vector.Zoom(sx, sy)), false
+    }
+    if slice {
+        sx = max(sx, sy)
+    } else {
+        sx = min(sx, sy)
+    }
+    sy = sx
+    let mut dx = (inW - w * sx) / 2.0
+    let mut dy = (inH - h * sy) / 2.0
+    if strings.HasPrefix(align, "xMin") {
+        dx = 0.0
+    } else if strings.HasPrefix(align, "xMax") {
+        dx *= 2.0
+    }
+    if strings.HasSuffix(align, "YMin") {
+        dy = 0.0
+    } else if strings.HasSuffix(align, "YMax") {
+        dy *= 2.0
+    }
+    return vector.Move(-x, -y).Then(vector.Zoom(sx, sy)).Then(vector.Move(dx, dy)), slice
+}

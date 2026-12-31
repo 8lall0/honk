@@ -1,0 +1,454 @@
+module svg
+
+import "slices"
+import "strings"
+
+// one is what an element must be: its name, id, classes and attributes.
+struct one {
+    name  string
+    id    string
+    class []string
+    attrs [][3]string // the name, the sign (none, =, ~=, |=, ^=, $=, *=) and the value
+    first bool        // the first in its parent
+    last  bool
+    never bool // what is not known fits nothing
+    how   u8   // to the one before: ' ' within, '>' right within, '+' next to, '~' after
+}
+
+struct rule {
+    want   []one
+    weight i64
+    says   [][2]string
+}
+
+func space(c u8) bool {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12
+}
+
+func inName(c u8) bool {
+    return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c >= 128
+}
+
+// bare is a style sheet without its comments.
+func bare(s string) string {
+    let mut out = ""
+    let mut rest = s
+    for {
+        let before, after, found = strings.Cut(rest, "/*")
+        out += before
+        if !found {
+            break
+        }
+        let _, more, ends = strings.Cut(after, "*/")
+        if !ends {
+            break
+        }
+        rest = more
+    }
+    return strings.ReplaceAll(strings.ReplaceAll(out, "<!--", ""), "-->", "")
+}
+
+// block is where the { at i ends.
+func block(s string, i i64) i64 {
+    let mut deep = 0
+    let mut quote = u8(0)
+    for k in i..len(s) {
+        let c = s[k]
+        if quote != 0 {
+            if c == quote {
+                quote = 0
+            }
+        } else if c == '"' || c == '\'' {
+            quote = c
+        } else if c == '{' {
+            deep++
+        } else if c == '}' {
+            deep--
+            if deep == 0 {
+                return k
+            }
+        }
+    }
+    return len(s)
+}
+
+func sheet(text string, rules mut []rule) {
+    let s = bare(text)
+    let mut i = 0
+    for i < len(s) {
+        if space(s[i]) || s[i] == '}' || s[i] == ';' {
+            i++
+            continue
+        }
+        if s[i] == '@' {
+            let end = strings.IndexAny(s[i:], ";{")
+            if end < 0 {
+                return
+            }
+            if s[i + end] == '{' {
+                i = block(s, i + end) + 1
+            } else {
+                i += end + 1
+            }
+            continue
+        }
+        let open = strings.IndexByte(s[i:], '{')
+        if open < 0 {
+            return
+        }
+        let to = block(s, i + open)
+        let says = declarations(s[i + open + 1:to])
+        for sel in strings.Split(s[i:i + open], ",") {
+            let want, weight, ok = selector(sel)
+            if ok {
+                append(mut rules, rule{ want: want, weight: weight, says: clone(says) })
+            }
+        }
+        i = to + 1
+    }
+}
+
+// declarations are the names and values of a: b; c: d.
+func declarations(s string) [][2]string {
+    let mut out [][2]string
+    let mut from = 0
+    let mut quote = u8(0)
+    let mut deep = 0
+    for i in 0..len(s) + 1 {
+        if i < len(s) {
+            let c = s[i]
+            if quote != 0 {
+                if c == quote {
+                    quote = 0
+                }
+                continue
+            }
+            if c == '"' || c == '\'' {
+                quote = c
+            } else if c == '(' {
+                deep++
+            } else if c == ')' {
+                deep--
+            }
+            if c != ';' || deep > 0 {
+                continue
+            }
+        }
+        let name, value, found = strings.Cut(s[from:i], ":")
+        from = i + 1
+        if found {
+            append(mut out, [2]string{strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(value)})
+        }
+    }
+    return out
+}
+
+func selector(given string) ([]one, i64, bool) {
+    let s = strings.TrimSpace(given)
+    let mut out []one
+    let mut now = one{ how: ' ' }
+    let mut weight = 0
+    let mut some = false
+    let mut i = 0
+    let word = func(from i64) string {
+        let mut to = from
+        for to < len(s) && inName(s[to]) {
+            to++
+        }
+        return clone(s[from:to])
+    }
+    for i < len(s) {
+        let c = s[i]
+        if space(c) || c == '>' || c == '+' || c == '~' {
+            let mut how = u8(' ')
+            for i < len(s) && (space(s[i]) || s[i] == '>' || s[i] == '+' || s[i] == '~') {
+                if !space(s[i]) {
+                    how = s[i]
+                }
+                i++
+            }
+            if !some {
+                return out, 0, false
+            }
+            append(mut out, take(mut now))
+            now.how = how
+            some = false
+            continue
+        }
+        some = true
+        if c == '*' {
+            i++
+        } else if c == '.' || c == '#' {
+            let w = word(i + 1)
+            if w == "" {
+                return out, 0, false
+            }
+            i += 1 + len(w)
+            if c == '.' {
+                append(mut now.class, w)
+                weight += 1000
+            } else {
+                now.id = w
+                weight += 1000000
+            }
+        } else if c == ':' {
+            let w = word(i + 1)
+            i += 1 + len(w)
+            if i < len(s) && s[i] == '(' {
+                let end = strings.IndexByte(s[i:], ')')
+                if end < 0 {
+                    return out, 0, false
+                }
+                i += end + 1
+            }
+            if w == "first-child" {
+                now.first = true
+            } else if w == "last-child" {
+                now.last = true
+            } else {
+                now.never = true
+                if w == "" {
+                    i++
+                }
+            }
+            weight += 1000
+        } else if c == '[' {
+            let end = strings.IndexByte(s[i:], ']')
+            if end < 0 {
+                return out, 0, false
+            }
+            let inside = s[i + 1:i + end]
+            i += end + 1
+            let eq = strings.IndexByte(inside, '=')
+            if eq < 0 {
+                append(mut now.attrs, [3]string{strings.TrimSpace(inside), "", ""})
+            } else {
+                let mut to = eq
+                let mut sign = "="
+                if eq > 0 && strings.IndexByte("~|^$*", inside[eq - 1]) >= 0 {
+                    to--
+                    sign = clone(inside[to:eq + 1])
+                }
+                append(mut now.attrs, [3]string{strings.TrimSpace(inside[:to]), sign, strings.Trim(strings.TrimSpace(inside[eq + 1:]), "\"'")})
+            }
+            weight += 1000
+        } else if inName(c) {
+            now.name = word(i)
+            i += len(now.name)
+            weight++
+        } else {
+            return out, 0, false
+        }
+    }
+    if !some {
+        return out, 0, false
+    }
+    append(mut out, now)
+    return out, weight, true
+}
+
+// before is the element next to n on its left, or -1.
+func (t tree) before(n i64) i64 {
+    let up = t.nodes[n].up
+    let mut last = -1
+    if up >= 0 {
+        for k in t.nodes[up].in {
+            if k == n {
+                return last
+            }
+            if t.nodes[k].name != "" {
+                last = k
+            }
+        }
+    }
+    return -1
+}
+
+func (t tree) after(n i64) i64 {
+    let up = t.nodes[n].up
+    let mut seen = false
+    if up >= 0 {
+        for k in t.nodes[up].in {
+            if seen && t.nodes[k].name != "" {
+                return k
+            }
+            seen = seen || k == n
+        }
+    }
+    return -1
+}
+
+func (t tree) suits(n i64, w one) bool {
+    if w.never || w.name != "" && t.nodes[n].name != w.name || w.id != "" && t.nodes[n].get("id") != w.id {
+        return false
+    }
+    if len(w.class) > 0 {
+        let has = strings.Fields(t.nodes[n].get("class"))
+        for c in w.class {
+            if !slices.Contains(has, c) {
+                return false
+            }
+        }
+    }
+    for a in w.attrs {
+        if !t.nodes[n].attrs.has(a[0]) {
+            return false
+        }
+        let v = t.nodes[n].get(a[0])
+        let mut ok = true
+        match a[1] {
+            "=" {
+                ok = v == a[2]
+            }
+            "~=" {
+                ok = slices.Contains(strings.Fields(v), a[2])
+            }
+            "|=" {
+                ok = v == a[2] || strings.HasPrefix(v, a[2] + "-")
+            }
+            "^=" {
+                ok = a[2] != "" && strings.HasPrefix(v, a[2])
+            }
+            "$=" {
+                ok = a[2] != "" && strings.HasSuffix(v, a[2])
+            }
+            "*=" {
+                ok = a[2] != "" && strings.Contains(v, a[2])
+            }
+            else {
+            }
+        }
+        if !ok {
+            return false
+        }
+    }
+    if w.first && t.before(n) >= 0 || w.last && t.after(n) >= 0 {
+        return false
+    }
+    return true
+}
+
+// fits reports whether the first k + 1 of want lead to n.
+func (t tree) fits(n i64, want []one, k i64) bool {
+    if !t.suits(n, want[k]) {
+        return false
+    }
+    if k == 0 {
+        return true
+    }
+    match want[k].how {
+        '>' {
+            return t.nodes[n].up >= 0 && t.fits(t.nodes[n].up, want, k - 1)
+        }
+        '+' {
+            let b = t.before(n)
+            return b >= 0 && t.fits(b, want, k - 1)
+        }
+        '~' {
+            let mut b = t.before(n)
+            for b >= 0 {
+                if t.fits(b, want, k - 1) {
+                    return true
+                }
+                b = t.before(b)
+            }
+            return false
+        }
+        else {
+            let mut u = t.nodes[n].up
+            for u >= 0 {
+                if t.fits(u, want, k - 1) {
+                    return true
+                }
+                u = t.nodes[u].up
+            }
+            return false
+        }
+    }
+}
+
+// dress puts what the style sheets and style attributes say in the attributes, so
+// that there is one place to look.
+func (t mut tree) dress() {
+    // the lighter first, those as heavy in their order
+    let mut turn []i64
+    for i in 0..len(t.rules) {
+        append(mut turn, i)
+    }
+    slices.SortStableFunc(mut turn, func(a i64, b i64) i64 { return t.rules[a].weight - t.rules[b].weight })
+    for n in 0..len(t.nodes) {
+        if t.nodes[n].name == "" {
+            continue
+        }
+        let mut heavy [][2]string // !important
+        let mut plain [][2]string
+        let add = func(says [][2]string) {
+            for s in says {
+                let mut v = s[1]
+                let at = strings.LastIndexByte(v, '!')
+                if at >= 0 && strings.EqualFold(strings.TrimSpace(v[at + 1:]), "important") {
+                    v = strings.TrimSpace(v[:at])
+                    append(mut heavy, [2]string{s[0], v})
+                } else {
+                    append(mut plain, [2]string{s[0], v})
+                }
+            }
+        }
+        for r in turn {
+            if t.fits(n, t.rules[r].want, len(t.rules[r].want) - 1) {
+                add(t.rules[r].says)
+            }
+        }
+        if t.nodes[n].attrs.has("style") {
+            add(declarations(bare(t.nodes[n].get("style"))))
+        }
+        for s in plain {
+            t.nodes[n].say(s)
+        }
+        for s in heavy {
+            t.nodes[n].say(s)
+        }
+    }
+}
+
+func (n mut node) say(s [2]string) {
+    if s[0] == "marker" {
+        for k in [3]string{"marker-start", "marker-mid", "marker-end"} {
+            n.attrs.set(k, s[1])
+        }
+        return
+    }
+    if s[0] == "font" {
+        n.shorthand(s[1])
+        return
+    }
+    // what only attributes say
+    if s[0] == "id" || s[0] == "class" || s[0] == "href" || s[0] == "viewbox" {
+        return
+    }
+    n.attrs.set(s[0], s[1])
+}
+
+// shorthand is font: italic bold 12px/1.2 A, B.
+func (n mut node) shorthand(v string) {
+    let words = strings.Fields(v)
+    for i, w in words {
+        if w[0] >= '0' && w[0] <= '9' && !isWeight(w) || w[0] == '.' {
+            let size, _, _ = strings.Cut(w, "/")
+            n.attrs.set("font-size", clone(size))
+            n.attrs.set("font-family", strings.Join(words[i + 1:], " "))
+            return
+        }
+        if w == "italic" || w == "oblique" {
+            n.attrs.set("font-style", w)
+        } else if w == "small-caps" {
+            n.attrs.set("font-variant", w)
+        } else if isWeight(w) {
+            n.attrs.set("font-weight", w)
+        }
+    }
+}
+
+func isWeight(w string) bool {
+    return w == "bold" || w == "bolder" || w == "lighter" || len(w) == 3 && w[1:] == "00"
+}

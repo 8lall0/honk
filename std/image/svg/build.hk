@@ -1,0 +1,559 @@
+module svg
+
+import "encoding/base64"
+import "image/vector"
+import "math"
+import "net/url"
+import "strings"
+
+// what a picture may be made of, for one that holds itself in itself again and
+// again to end
+let mostThings = 1000000
+
+// thing is what is drawn: a group, a path or a picture. An element that is used
+// many times is as many of them.
+struct thing {
+    n       i64 // its element
+    matrix  vector.Matrix
+    opacity f64
+    blend   string
+    apart   bool // from what is below, for its parts not to blend with it
+    clip    i64  // the elements, or -1
+    mask    i64
+    filter  string
+    cut     bool // only what is in box is seen
+    box     [4]f64
+    in      []thing
+    path    vector.Path
+    look    look
+    view    [2]f64
+    kind    i64
+    file    []u8   // of a picture
+    text    [4]f64 // the box of a text, when it has one
+    letters bool
+}
+
+let (
+    aGroup = iota
+    aPath
+    aPicture
+)
+
+struct builder {
+    size  [2]f64
+    count i64
+    busy  []i64 // the elements being used, for one not to use itself
+    deep  i64
+}
+
+func (b mut builder) more() bool {
+    b.count++
+    return b.count <= mostThings && b.deep < 200
+}
+
+func group(n i64, l look, view [2]f64) thing {
+    return thing{ n: n, matrix: vector.Same, opacity: 1.0, clip: -1, mask: -1, look: clone(l), view: view }
+}
+
+func (b mut builder) root(t tree, p mut painter) thing {
+    let l = t.looks(0, first(), b.size)
+    let mut g = group(0, l, b.size)
+    b.dress(t, 0, mut g)
+    b.viewed(t, 0, l, 0.0, 0.0, b.size[0], b.size[1], true, mut g, mut p)
+    return g
+}
+
+// viewed puts the children of an element with a viewBox in a box.
+func (b mut builder) viewed(t tree, n i64, l look, x f64, y f64, w f64, h f64, root bool, g mut thing, p mut painter) {
+    let mut inside = group(n, l, [2]f64{w, h})
+    let v = numbers(t.nodes[n].get("viewBox"))
+    let mut cut = !root
+    if t.nodes[n].attrs.has("viewBox") && len(v) == 4 {
+        if !(v[2] > 0.0 && v[3] > 0.0) {
+            return
+        }
+        let m, _ = fit(t.nodes[n].get("preserveAspectRatio"), v[0], v[1], v[2], v[3], w, h)
+        inside.matrix = m.Then(vector.Move(x, y))
+        inside.view = [2]f64{v[2], v[3]}
+    } else {
+        inside.matrix = vector.Move(x, y)
+    }
+    let over = t.says(n, "overflow")
+    if over == "visible" || over == "auto" {
+        cut = false
+    }
+    if cut {
+        g.cut = true
+        g.box = [4]f64{x, y, x + w, y + h}
+    }
+    b.children(t, n, mut inside, mut p)
+    append(mut g.in, inside)
+}
+
+func (b mut builder) children(t tree, n i64, g mut thing, p mut painter) {
+    let l = clone(g.look)
+    let view = g.view
+    for k in t.nodes[n].in {
+        if t.nodes[k].name != "" {
+            b.element(t, k, l, view, mut g, mut p)
+        }
+    }
+}
+
+// allowed is what a switch, or any element, asks of who sees it.
+func (t tree) allowed(n i64) bool {
+    let e = t.nodes[n]
+    if e.attrs.has("systemLanguage") {
+        let mut ok = false
+        for s in strings.Split(e.get("systemLanguage"), ",") {
+            let w = strings.TrimSpace(s)
+            ok = ok || w == "en" || strings.HasPrefix(w, "en-")
+        }
+        if !ok {
+            return false
+        }
+    }
+    return !e.attrs.has("requiredExtensions") || strings.TrimSpace(e.get("requiredExtensions")) == ""
+}
+
+// dress puts in g what changes all of an element at once.
+func (b mut builder) dress(t tree, n i64, g mut thing) {
+    let m, _ = transform(t.nodes[n].get("transform"))
+    let mut at = m
+    let origin = t.says(n, "transform-origin")
+    if origin != "" && m != vector.Same {
+        let mut o [2]f64
+        for i, w in strings.Fields(origin) {
+            if i < 2 {
+                match w {
+                    "left", "top" {
+                    }
+                    "right", "bottom" {
+                        o[i] = g.view[i]
+                    }
+                    "center" {
+                        o[i] = g.view[i] / 2.0
+                    }
+                    else {
+                        let v, _ = parseLength(w)
+                        o[i] = v.in(g.view[i], g.look.size)
+                    }
+                }
+            }
+        }
+        at = vector.Move(-o[0], -o[1]).Then(m).Then(vector.Move(o[0], o[1]))
+    }
+    g.matrix = at
+    g.opacity = share(t.says(n, "opacity"), 1.0)
+    let blend = t.says(n, "mix-blend-mode")
+    if blend != "normal" {
+        g.blend = blend
+    }
+    g.apart = t.says(n, "isolation") == "isolate"
+    let filter = t.says(n, "filter")
+    if filter != "none" {
+        g.filter = filter
+    }
+    for i, name in [2]string{"clip-path", "mask"} {
+        let id, _, linked = url(t.says(n, name))
+        let k = t.id(id)
+        let want = [2]string{"clipPath", "mask"}[i]
+        if linked && k >= 0 && t.nodes[k].name == want {
+            if i == 0 {
+                g.clip = k
+            } else {
+                g.mask = k
+            }
+        }
+    }
+}
+
+// lengths gives an attribute in user units, other when it says nothing.
+func (t tree) length(n i64, name string, all f64, l look, other f64) f64 {
+    let v, ok = parseLength(t.nodes[n].get(name))
+    if !ok {
+        return other
+    }
+    return v.in(all, l.size)
+}
+
+func (b mut builder) element(t tree, n i64, was look, view [2]f64, into mut thing, p mut painter) {
+    if !b.more() || t.says(n, "display") == "none" || !t.allowed(n) {
+        return
+    }
+    let name = clone(t.nodes[n].name)
+    let mut l = t.looks(n, was, view)
+    let mut g = group(n, l, view)
+    b.dress(t, n, mut g)
+    b.deep++
+    match name {
+        "g", "a" {
+            b.children(t, n, mut g, mut p)
+        }
+        "switch" {
+            for k in t.nodes[n].in {
+                let other = t.nodes[k].name
+                if t.allowed(k) && (other == "g" || other == "a" || other == "svg" || other == "use" || other == "text" || other == "image" || other == "switch" || shapes(other)) {
+                    b.element(t, k, l, view, mut g, mut p)
+                    break
+                }
+            }
+        }
+        "svg" {
+            let w = t.length(n, "width", view[0], l, view[0])
+            let h = t.length(n, "height", view[1], l, view[1])
+            if w > 0.0 && h > 0.0 {
+                b.viewed(t, n, l, t.length(n, "x", view[0], l, 0.0), t.length(n, "y", view[1], l, 0.0), w, h, false, mut g, mut p)
+            }
+        }
+        "use" {
+            b.use(t, n, l, view, mut g, mut p)
+        }
+        "image" {
+            b.picture(t, n, l, view, mut g)
+        }
+        "text" {
+            b.text(t, n, l, view, mut g, mut p)
+        }
+        else {
+            if shapes(name) {
+                let path = t.shape(n, l, view)
+                b.drawn(t, n, path, l, view, mut g, mut p)
+            } else {
+                b.deep--
+                return
+            }
+        }
+    }
+    b.deep--
+    if len(g.in) > 0 || g.filter != "" {
+        append(mut into.in, g)
+    }
+}
+
+func shapes(name string) bool {
+    return name == "path" || name == "rect" || name == "circle" || name == "ellipse" || name == "line" || name == "polyline" || name == "polygon"
+}
+
+func (b mut builder) use(t tree, n i64, l look, view [2]f64, g mut thing, p mut painter) {
+    let k = t.link(n)
+    if k < 0 {
+        return
+    }
+    for o in b.busy {
+        if o == k {
+            return
+        }
+    }
+    // one that holds the use holds itself
+    let mut up = n
+    for up >= 0 {
+        if up == k {
+            return
+        }
+        up = t.nodes[up].up
+    }
+    append(mut b.busy, k)
+    let mut inside = group(n, l, view)
+    inside.matrix = vector.Move(t.length(n, "x", view[0], l, 0.0), t.length(n, "y", view[1], l, 0.0))
+    inside.look.context = [2]ink{l.fill, l.stroke}
+    let name = clone(t.nodes[k].name)
+    if name == "symbol" || name == "svg" {
+        if t.says(k, "display") != "none" || name == "symbol" {
+            let kl = t.looks(k, inside.look, view)
+            let mut s = group(k, kl, view)
+            b.dress(t, k, mut s)
+            let mut from = n
+            let mut w = view[0]
+            let mut h = view[1]
+            if name == "svg" {
+                w = t.length(k, "width", view[0], l, view[0])
+                h = t.length(k, "height", view[1], l, view[1])
+            }
+            w = t.length(n, "width", view[0], l, w)
+            h = t.length(n, "height", view[1], l, h)
+            let mut x = 0.0
+            let mut y = 0.0
+            if name == "svg" {
+                x = t.length(k, "x", view[0], l, 0.0)
+                y = t.length(k, "y", view[1], l, 0.0)
+            }
+            from = k
+            if w > 0.0 && h > 0.0 && b.more() {
+                b.viewed(t, from, kl, x, y, w, h, false, mut s, mut p)
+                append(mut inside.in, s)
+            }
+        }
+    } else {
+        let il = clone(inside.look)
+        b.element(t, k, il, view, mut inside, mut p)
+    }
+    truncate(mut b.busy, len(b.busy) - 1)
+    append(mut g.in, inside)
+}
+
+// shape is the outline of a basic shape.
+func (t tree) shape(n i64, l look, view [2]f64) vector.Path {
+    let mut p vector.Path
+    let get = func(name string, all f64) f64 { return t.length(n, name, all, l, 0.0) }
+    match t.nodes[n].name {
+        "path" {
+            return outline(t.nodes[n].get("d"))
+        }
+        "rect" {
+            let w = get("width", view[0])
+            let h = get("height", view[1])
+            if !(w > 0.0 && h > 0.0) {
+                return p
+            }
+            // one radius is for both
+            let mut rx = t.length(n, "rx", view[0], l, -1.0)
+            let mut ry = t.length(n, "ry", view[1], l, -1.0)
+            if rx < 0.0 {
+                rx = ry
+            }
+            if ry < 0.0 {
+                ry = rx
+            }
+            p.RoundRect(get("x", view[0]), get("y", view[1]), w, h, rx, ry)
+        }
+        "circle" {
+            let r = get("r", diagonal(view))
+            if r > 0.0 {
+                p.Ellipse(get("cx", view[0]), get("cy", view[1]), r, r)
+            }
+        }
+        "ellipse" {
+            let mut rx = t.length(n, "rx", view[0], l, -1.0)
+            let mut ry = t.length(n, "ry", view[1], l, -1.0)
+            if !t.nodes[n].attrs.has("rx") || t.nodes[n].get("rx") == "auto" {
+                rx = ry
+            }
+            if !t.nodes[n].attrs.has("ry") || t.nodes[n].get("ry") == "auto" {
+                ry = rx
+            }
+            if rx > 0.0 && ry > 0.0 {
+                p.Ellipse(get("cx", view[0]), get("cy", view[1]), rx, ry)
+            }
+        }
+        "line" {
+            p.MoveTo(get("x1", view[0]), get("y1", view[1]))
+            p.LineTo(get("x2", view[0]), get("y2", view[1]))
+        }
+        else {
+            let v = numbers(t.nodes[n].get("points"))
+            for let mut i = 0; i + 1 < len(v); i += 2 {
+                if i == 0 {
+                    p.MoveTo(v[0], v[1])
+                } else {
+                    p.LineTo(v[i], v[i + 1])
+                }
+            }
+            if t.nodes[n].name == "polygon" {
+                p.Close()
+            }
+        }
+    }
+    return p
+}
+
+// drawn puts a path in g, and its markers.
+func (b mut builder) drawn(t tree, n i64, path vector.Path, l look, view [2]f64, g mut thing, p mut painter) {
+    if path.Empty() {
+        return
+    }
+    let mut one = group(n, l, view)
+    one.kind = aPath
+    one.path = clone(path)
+    let name = t.nodes[n].name
+    let marked = (name == "path" || name == "line" || name == "polyline" || name == "polygon") && (l.marks[0] != "" || l.marks[1] != "" || l.marks[2] != "")
+    let mut marks = group(n, l, view)
+    if marked && b.marking(t, n) {
+        b.markers(t, path, l, view, mut marks, mut p)
+    }
+    if len(marks.in) > 0 && strings.HasPrefix(l.order, "markers") {
+        append(mut g.in, take(mut marks))
+        append(mut g.in, one)
+        return
+    }
+    append(mut g.in, one)
+    if len(marks.in) > 0 {
+        append(mut g.in, marks)
+    }
+}
+
+// marking is false within a marker: those there have none.
+func (b builder) marking(t tree, n i64) bool {
+    for k in b.busy {
+        if t.nodes[k].name == "marker" {
+            return false
+        }
+    }
+    return true
+}
+
+func (b mut builder) markers(t tree, path vector.Path, l look, view [2]f64, g mut thing, p mut painter) {
+    let at = path.Corners()
+    for i, c in at {
+        for which in 0..3 {
+            if which == 0 && i != 0 || which == 2 && i != len(at) - 1 || which == 1 && (i == 0 || i == len(at) - 1) || l.marks[which] == "" {
+                continue
+            }
+            let k = t.id(l.marks[which])
+            if k < 0 || t.nodes[k].name != "marker" || !b.more() {
+                continue
+            }
+            let ml = t.looks(k, t.above(k), view)
+            let w = t.length(k, "markerWidth", view[0], ml, 3.0)
+            let h = t.length(k, "markerHeight", view[1], ml, 3.0)
+            if !(w > 0.0 && h > 0.0) {
+                continue
+            }
+            // halfway between the ways it comes and goes
+            let mut a = c[3]
+            if a - a != 0.0 {
+                a = c[2]
+            } else if c[2] - c[2] == 0.0 {
+                a = math.Atan2(math.Sin(c[2]) + math.Sin(c[3]), math.Cos(c[2]) + math.Cos(c[3]))
+            }
+            if a - a != 0.0 {
+                a = 0.0
+            }
+            let orient = strings.TrimSpace(t.nodes[k].get("orient"))
+            if orient == "auto-start-reverse" {
+                if which == 0 {
+                    a += math.Pi
+                }
+            } else if orient != "auto" {
+                let v, _ = transform("rotate(" + orient + ")")
+                a = math.Atan2(v.B, v.A)
+            }
+            let mut m = vector.Same
+            let box = numbers(t.nodes[k].get("viewBox"))
+            let mut seen = [4]f64{0.0, 0.0, w, h}
+            if len(box) == 4 {
+                if !(box[2] > 0.0 && box[3] > 0.0) {
+                    continue
+                }
+                let f, _ = fit(t.nodes[k].get("preserveAspectRatio"), box[0], box[1], box[2], box[3], w, h)
+                m = f
+                seen = [4]f64{box[0], box[1], box[2], box[3]}
+            }
+            let ref = func(name string, from f64, all f64) f64 {
+                match t.nodes[k].get(name) {
+                    "left", "top" {
+                        return from
+                    }
+                    "center" {
+                        return from + all / 2.0
+                    }
+                    "right", "bottom" {
+                        return from + all
+                    }
+                    else {
+                        return t.length(k, name, all, ml, 0.0)
+                    }
+                }
+            }
+            let rx, ry = m.At(ref("refX", seen[0], seen[2]), ref("refY", seen[1], seen[3]))
+            let mut scale = l.line.Width
+            if t.nodes[k].get("markerUnits") == "userSpaceOnUse" {
+                scale = 1.0
+            }
+            let mut outer = group(k, ml, view)
+            outer.look.context = [2]ink{l.fill, l.stroke}
+            outer.matrix = vector.Move(-rx, -ry).Then(vector.Rotate(a)).Then(vector.Zoom(scale, scale)).Then(vector.Move(c[0], c[1]))
+            outer.opacity = share(t.says(k, "opacity"), 1.0)
+            let over = t.says(k, "overflow")
+            if over != "visible" && over != "auto" {
+                outer.cut = true
+                outer.box = [4]f64{0.0, 0.0, w, h}
+            }
+            let il = clone(outer.look)
+            let mut inside = group(k, il, [2]f64{seen[2], seen[3]})
+            inside.matrix = m
+            append(mut b.busy, k)
+            b.deep++
+            b.children(t, k, mut inside, mut p)
+            b.deep--
+            truncate(mut b.busy, len(b.busy) - 1)
+            append(mut outer.in, inside)
+            append(mut g.in, outer)
+        }
+    }
+}
+
+// above is the look of what an element is in.
+func (t tree) above(n i64) look {
+    let up = t.nodes[n].up
+    if up < 0 {
+        return first()
+    }
+    return t.looks(up, t.above(up), [2]f64{100.0, 100.0})
+}
+
+// inFile is what a data: address holds.
+func inFile(given string) []u8 {
+    let s = strings.TrimSpace(given)
+    if !strings.HasPrefix(s, "data:") {
+        return []u8{}
+    }
+    let head, body, found = strings.Cut(s[5:], ",")
+    if !found {
+        return []u8{}
+    }
+    if strings.HasSuffix(strings.TrimSpace(head), "base64") {
+        let mut plain []u8
+        for i in 0..len(body) {
+            if !space(body[i]) && body[i] != '=' {
+                append(mut plain, body[i])
+            }
+        }
+        let text, _ = string(plain)
+        let out, _ = base64.RawStdEncoding.DecodeString(text)
+        return out
+    }
+    let out, err = url.PathUnescape(body)
+    if err != error.No {
+        return clone([]u8(body))
+    }
+    return clone([]u8(out))
+}
+
+func (b mut builder) picture(t tree, n i64, l look, view [2]f64, g mut thing) {
+    let data = inFile(t.nodes[n].get("href"))
+    if len(data) == 0 {
+        return
+    }
+    let mut one = group(n, l, view)
+    one.kind = aPicture
+    one.file = data
+    let w, h, ok = pictureSize(one.file)
+    if !ok {
+        return
+    }
+    // one that is not said follows from the other
+    let mut iw = t.length(n, "width", view[0], l, -1.0)
+    let mut ih = t.length(n, "height", view[1], l, -1.0)
+    if iw < 0.0 && ih < 0.0 {
+        iw = w
+        ih = h
+    } else if iw < 0.0 {
+        iw = w * ih / h
+    } else if ih < 0.0 {
+        ih = h * iw / w
+    }
+    if !(iw > 0.0 && ih > 0.0) {
+        return
+    }
+    let x = t.length(n, "x", view[0], l, 0.0)
+    let y = t.length(n, "y", view[1], l, 0.0)
+    let m, slice = fit(t.nodes[n].get("preserveAspectRatio"), 0.0, 0.0, w, h, iw, ih)
+    one.matrix = m.Then(vector.Move(x, y))
+    one.box = [4]f64{0.0, 0.0, w, h}
+    if slice {
+        g.cut = true
+        g.box = [4]f64{x, y, x + iw, y + ih}
+    }
+    append(mut g.in, one)
+}

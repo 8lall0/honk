@@ -1,0 +1,110 @@
+// Package svg draws SVG pictures, at any size, and writes them.
+//
+//	let d, ?err = svg.Parse(data)
+//	let m, ?derr = d.Draw(640, 480)
+//
+// It draws all of SVG 1.1 that does not move, and much of SVG 2: shapes, text,
+// gradients, patterns, markers, clips, masks, filters, blending and style sheets.
+// Scripts and animations are not run, and files outside of the picture are not
+// read: only what is in it (data:) is.
+module svg
+
+import "image"
+import "image/font"
+import "image/vector"
+import "math"
+
+let ErrFormat = error("svg: not an SVG file")
+let ErrLarge = error("svg: more in it than is drawn: its parts hold one another too many times, or it is too large")
+
+// Drawing is a picture that was read, to be drawn at any size.
+struct Drawing {
+    // Fonts are those its text can use. When there are none, those of the
+    // computer are looked for, if it has text.
+    Fonts []font.Face
+    tree  tree
+    w     f64
+    h     f64
+}
+
+// Parse reads a file.
+func Parse(data []u8) (Drawing, error) {
+    let t, ?err = parse(data)
+    let mut d = Drawing{ tree: t }
+    let w, h = d.tree.size()
+    d.w = w
+    d.h = h
+    if !(w > 0.0 && h > 0.0) || w > 1000000000.0 || h > 1000000000.0 {
+        return d, error("svg: a picture of no size")
+    }
+    return d, error.No
+}
+
+// size is what the file says of its size.
+func (t tree) size() (f64, f64) {
+    let n = t.nodes[0]
+    let box = numbers(n.get("viewBox"))
+    let boxed = len(box) == 4 && box[2] > 0.0 && box[3] > 0.0
+    let w, wok = parseLength(n.get("width"))
+    let h, hok = parseLength(n.get("height"))
+    let mut all = [2]f64{300.0, 150.0}
+    if boxed {
+        all = [2]f64{box[2], box[3]}
+    }
+    let em = 16.0
+    if wok && hok {
+        return w.in(all[0], em), h.in(all[1], em)
+    }
+    if wok {
+        let v = w.in(all[0], em)
+        if boxed {
+            return v, v * box[3] / box[2]
+        }
+        return v, all[1]
+    }
+    if hok {
+        let v = h.in(all[1], em)
+        if boxed {
+            return v * box[2] / box[3], v
+        }
+        return all[0], v
+    }
+    return all[0], all[1]
+}
+
+// Size is how large the picture says it is, in pixels.
+func (d Drawing) Size() (f64, f64) {
+    return d.w, d.h
+}
+
+// Draw draws it w pixels wide and h high, on nothing.
+func (d Drawing) Draw(w i64, h i64) (image.Image, error) {
+    if w < 1 || h < 1 || w > image.MaxPixels / h {
+        return image.Image{}, error("svg: a picture of no size, or too large")
+    }
+    let mut p = painter{ canvas: vector.New(w, h) }
+    p.faces = clone(d.Fonts)
+    let mut b = builder{ size: [2]f64{d.w, d.h} }
+    let all = b.root(d.tree, mut p)
+    p.paint(d.tree, all, vector.Zoom(f64(w) / d.w, f64(h) / d.h))
+    if b.count > mostThings || p.work > mostWork {
+        return image.Image{}, ErrLarge
+    }
+    return take(mut p.canvas.Image), error.No
+}
+
+// Decode draws a file at the size it says.
+func Decode(data []u8) (image.Image, error) {
+    let d, ?err = Parse(data)
+    return d.Draw(pixels(d.w), pixels(d.h))
+}
+
+func pixels(v f64) i64 {
+    return max(i64(math.Round(min(v, 1000000.0))), 1)
+}
+
+// Size is how wide and high the file says its picture is.
+func Size(data []u8) (i64, i64, error) {
+    let d, err = Parse(data)
+    return pixels(d.w), pixels(d.h), err
+}

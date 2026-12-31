@@ -1,0 +1,370 @@
+module svg
+
+import "image"
+import "image/vector"
+import "math"
+import "strings"
+
+// ink is what a shape is filled or drawn with.
+struct ink {
+    kind  i64 // none, a color, or what an element (a gradient, a pattern) says
+    color image.Color
+    id    i64
+    from  i64 // for context-fill and context-stroke: 1 or 2
+}
+
+let (
+    inkNone = iota
+    inkColor
+    inkLink
+)
+
+// look is what elements have from those they are in.
+struct look {
+    color    image.Color
+    fill     ink
+    stroke   ink
+    fillA    f64
+    strokeA  f64
+    odd      bool
+    clipOdd  bool
+    line     vector.Line
+    hidden   bool
+    sharp    bool
+    order    string
+    marks    [3]string
+    family   string
+    size     f64
+    weight   i64
+    italic   bool
+    anchor   string
+    letter   f64
+    word     f64
+    keep     bool // xml:space
+    baseline string
+    fast     bool   // pictures: the nearest pixel
+    linear   bool   // filters count in light
+    down     bool   // text from the top down
+    context  [2]ink // of what a marker or a use is for
+}
+
+func first() look {
+    let black = image.RGB(0, 0, 0)
+    return look{ color: black, fill: ink{ kind: inkColor, color: black }, fillA: 1.0, strokeA: 1.0, line: vector.Line{ Width: 1.0, Miter: 4.0 }, size: 16.0, weight: 400, linear: true }
+}
+
+// says is what the element says of a property; "" for nothing. What it says to
+// take from the one it is in is what that one says.
+func (t tree) says(n i64, name string) string {
+    let mut k = n
+    for k >= 0 {
+        let v, ok = t.nodes[k].attrs.get(name)
+        if !ok {
+            return ""
+        }
+        if v != "inherit" {
+            return strings.TrimSpace(v)
+        }
+        k = t.nodes[k].up
+    }
+    return ""
+}
+
+// share reads an opacity: a number or a percentage.
+func share(s string, other f64) f64 {
+    let l, ok = parseLength(s)
+    if !ok || l.unit != "" && l.unit != "%" {
+        return other
+    }
+    return min(max(l.in(1.0, 0.0), 0.0), 1.0)
+}
+
+// url is the id in url(#id), and what follows it.
+func url(s string) (string, string, bool) {
+    if !strings.HasPrefix(s, "url(") {
+        return "", s, false
+    }
+    let close = strings.IndexByte(s, ')')
+    if close < 0 {
+        return "", "", false
+    }
+    let mut v = strings.Trim(strings.TrimSpace(s[4:close]), "\"'")
+    v = strings.TrimSpace(v)
+    if !strings.HasPrefix(v, "#") {
+        return "", strings.TrimSpace(s[close + 1:]), true
+    }
+    return clone(v[1:]), strings.TrimSpace(s[close + 1:]), true
+}
+
+func (t tree) ink(s string, l look, was ink) ink {
+    match s {
+        "" {
+            return was
+        }
+        "none" {
+            return ink{}
+        }
+        "context-fill" {
+            let mut i = l.context[0]
+            i.from = 1
+            return i
+        }
+        "context-stroke" {
+            let mut i = l.context[1]
+            i.from = 2
+            return i
+        }
+        else {
+        }
+    }
+    if strings.EqualFold(s, "currentColor") {
+        return ink{ kind: inkColor, color: l.color }
+    }
+    let id, rest, linked = url(s)
+    if linked {
+        let at = t.id(id)
+        if at >= 0 && (t.nodes[at].name == "linearGradient" || t.nodes[at].name == "radialGradient" || t.nodes[at].name == "pattern") {
+            let mut other ink
+            if rest != "" && rest != "none" {
+                other = t.ink(rest, l, ink{})
+            }
+            return ink{ kind: inkLink, id: at, color: other.color }
+        }
+        if rest == "" {
+            return ink{}
+        }
+        return t.ink(rest, l, ink{})
+    }
+    // (an icc color comes after one in RGB)
+    let mut plain = s
+    let icc = strings.Index(s, "icc-color")
+    if icc > 0 {
+        plain = strings.TrimSpace(s[:icc])
+    }
+    let c, ok = parseColor(plain)
+    if !ok {
+        return was
+    }
+    return ink{ kind: inkColor, color: c }
+}
+
+// diagonal is what a percentage is of when it is neither across nor down.
+func diagonal(view [2]f64) f64 {
+    return math.Sqrt((view[0] * view[0] + view[1] * view[1]) / 2.0)
+}
+
+// looks is what element n has, in one that has was.
+func (t tree) looks(n i64, was look, view [2]f64) look {
+    let mut l = clone(was)
+    // the size of text first: others are given in it
+    let size = t.says(n, "font-size")
+    if size != "" {
+        l.size = textSize(size, was.size)
+    }
+    let color = t.says(n, "color")
+    if color != "" {
+        let c, ok = parseColor(color)
+        if ok {
+            l.color = c
+        }
+    }
+    let fill = t.says(n, "fill")
+    let stroke = t.says(n, "stroke")
+    let f = t.ink(fill, l, was.fill)
+    let s = t.ink(stroke, l, was.stroke)
+    l.fill = f
+    l.stroke = s
+    l.fillA = share(t.says(n, "fill-opacity"), was.fillA)
+    l.strokeA = share(t.says(n, "stroke-opacity"), was.strokeA)
+    let odd = t.says(n, "fill-rule")
+    if odd != "" {
+        l.odd = odd == "evenodd"
+    }
+    let clip = t.says(n, "clip-rule")
+    if clip != "" {
+        l.clipOdd = clip == "evenodd"
+    }
+    let get = func(name string, other f64) f64 {
+        let v, ok = parseLength(t.says(n, name))
+        if !ok {
+            return other
+        }
+        return v.in(diagonal(view), l.size)
+    }
+    l.line.Width = get("stroke-width", was.line.Width)
+    l.line.Skip = get("stroke-dashoffset", was.line.Skip)
+    let miter = t.says(n, "stroke-miterlimit")
+    if miter != "" {
+        let v, _, ok = number(miter, 0)
+        if ok {
+            l.line.Miter = v
+        }
+    }
+    match t.says(n, "stroke-linecap") {
+        "round" {
+            l.line.Cap = vector.RoundCap
+        }
+        "square" {
+            l.line.Cap = vector.SquareCap
+        }
+        "butt" {
+            l.line.Cap = vector.Butt
+        }
+        else {
+        }
+    }
+    match t.says(n, "stroke-linejoin") {
+        "round" {
+            l.line.Join = vector.RoundJoin
+        }
+        "bevel" {
+            l.line.Join = vector.Bevel
+        }
+        "miter", "miter-clip", "arcs" {
+            l.line.Join = vector.Miter
+        }
+        else {
+        }
+    }
+    let dash = t.says(n, "stroke-dasharray")
+    if dash == "none" {
+        l.line.Dash = []f64{}
+    } else if dash != "" {
+        let mut list []f64
+        let mut i = comma(dash, 0)
+        let mut ok = true
+        for i < len(dash) && ok {
+            let v, to, good = lengthAt(dash, i)
+            ok = good && v.v >= 0.0
+            append(mut list, v.in(diagonal(view), l.size))
+            i = comma(dash, to)
+        }
+        if ok {
+            l.line.Dash = list
+        } else {
+            l.line.Dash = []f64{}
+        }
+    }
+    let seen = t.says(n, "visibility")
+    if seen != "" {
+        l.hidden = seen != "visible"
+    }
+    let how = t.says(n, "shape-rendering")
+    if how != "" {
+        l.sharp = how == "optimizeSpeed" || how == "crispEdges"
+    }
+    let order = t.says(n, "paint-order")
+    if order != "" {
+        l.order = order
+    }
+    for i, name in [3]string{"marker-start", "marker-mid", "marker-end"} {
+        let v = t.says(n, name)
+        if v == "none" {
+            l.marks[i] = ""
+        } else if v != "" {
+            let id, _, _ = url(v)
+            l.marks[i] = id
+        }
+    }
+    let family = t.says(n, "font-family")
+    if family != "" {
+        l.family = family
+    }
+    let weight = t.says(n, "font-weight")
+    match weight {
+        "" {
+        }
+        "normal" {
+            l.weight = 400
+        }
+        "bold" {
+            l.weight = 700
+        }
+        "bolder" {
+            if was.weight < 350 {
+                l.weight = 400
+            } else if was.weight < 550 {
+                l.weight = 700
+            } else {
+                l.weight = 900
+            }
+        }
+        "lighter" {
+            if was.weight < 550 {
+                l.weight = 100
+            } else if was.weight < 750 {
+                l.weight = 400
+            } else {
+                l.weight = 700
+            }
+        }
+        else {
+            let v, _, ok = number(weight, 0)
+            if ok && v >= 1.0 && v <= 1000.0 {
+                l.weight = i64(v)
+            }
+        }
+    }
+    let slant = t.says(n, "font-style")
+    if slant != "" {
+        l.italic = slant != "normal"
+    }
+    let anchor = t.says(n, "text-anchor")
+    if anchor != "" {
+        l.anchor = anchor
+    }
+    if t.says(n, "letter-spacing") == "normal" {
+        l.letter = 0.0
+    }
+    if t.says(n, "word-spacing") == "normal" {
+        l.word = 0.0
+    }
+    l.letter = get("letter-spacing", l.letter)
+    l.word = get("word-spacing", l.word)
+    let keep = t.says(n, "xml:space")
+    if keep != "" {
+        l.keep = keep == "preserve"
+    }
+    let white = t.says(n, "white-space")
+    if white != "" {
+        l.keep = white == "pre" || white == "pre-wrap" || white == "break-spaces"
+    }
+    let base = t.says(n, "dominant-baseline")
+    if base != "" {
+        l.baseline = base
+    }
+    let image_ = t.says(n, "image-rendering")
+    if image_ != "" {
+        l.fast = image_ == "optimizeSpeed" || image_ == "pixelated" || image_ == "crisp-edges"
+    }
+    let light = t.says(n, "color-interpolation-filters")
+    if light != "" {
+        l.linear = light != "sRGB"
+    }
+    let mode = t.says(n, "writing-mode")
+    if mode != "" {
+        l.down = mode == "tb" || mode == "tb-rl" || mode == "vertical-rl" || mode == "vertical-lr"
+    }
+    return l
+}
+
+func textSize(s string, was f64) f64 {
+    let names = [7]string{"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large"}
+    let sizes = [7]f64{9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0}
+    for i in 0..7 {
+        if s == names[i] {
+            return sizes[i]
+        }
+    }
+    if s == "larger" {
+        return was * 1.2
+    }
+    if s == "smaller" {
+        return was / 1.2
+    }
+    let l, ok = parseLength(s)
+    if !ok {
+        return was
+    }
+    return l.in(was, was)
+}

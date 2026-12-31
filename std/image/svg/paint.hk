@@ -1,0 +1,785 @@
+module svg
+
+import "image"
+import "image/bmp"
+import "image/draw"
+import "image/font"
+import "image/gif"
+import "image/jpeg"
+import "image/png"
+import "image/vector"
+import "image/webp"
+import "math"
+import "strings"
+
+// how many pixels all layers may have together
+let mostWork = 1 << 35
+
+struct painter {
+    canvas vector.Canvas
+    busy   []i64 // the masks, patterns and clips being drawn
+    work   i64
+    faces  []font.Face
+    looked bool // for the computer's fonts
+    fonts  []font.Font
+    known  map[string]i64 // which of fonts a family, weight and slant is, -1 for none
+    inside i64            // how many pictures it is in
+}
+
+// bounds is the box of a thing in the places of what holds it; false for one that
+// has none.
+func (x thing) bounds(m vector.Matrix) ([4]f64, bool) {
+    let to = x.matrix.Then(m)
+    let mut out [4]f64
+    let mut any = false
+    if x.kind == aPath {
+        if x.path.Empty() {
+            return out, false
+        }
+        let mut p = clone(x.path)
+        if x.letters {
+            p = vector.Path{}
+            p.Rect(x.text[0], x.text[1], x.text[2] - x.text[0], x.text[3] - x.text[1])
+        }
+        let a, b, c, d = p.Under(to).Box()
+        return [4]f64{a, b, c, d}, true
+    }
+    if x.kind == aPicture {
+        let mut p vector.Path
+        p.Rect(x.box[0], x.box[1], x.box[2] - x.box[0], x.box[3] - x.box[1])
+        let a, b, c, d = p.Under(to).Box()
+        return [4]f64{a, b, c, d}, true
+    }
+    for k in x.in {
+        let b, ok = k.bounds(to)
+        if ok {
+            if !any {
+                out = b
+            } else {
+                out = [4]f64{min(out[0], b[0]), min(out[1], b[1]), max(out[2], b[2]), max(out[3], b[3])}
+            }
+            any = true
+        }
+    }
+    return out, any
+}
+
+// own is the box of a thing in its own places.
+func (x thing) own () ([4]f64, bool) {
+    let mut y = clone(x)
+    y.matrix = vector.Same
+    return y.bounds(vector.Same)
+}
+
+func (p mut painter) busyWith(k i64) bool {
+    for o in p.busy {
+        if o == k {
+            return true
+        }
+    }
+    return false
+}
+
+// layer starts a clear picture, and gives the one before.
+func (p mut painter) layer() image.Image {
+    let w = p.canvas.Image.W
+    let h = p.canvas.Image.H
+    p.work += w * h
+    let old = take(mut p.canvas.Image)
+    p.canvas.Image = image.New(w, h, image.RGBA)
+    return old
+}
+
+func (p mut painter) paint(t tree, x thing, m vector.Matrix) {
+    if p.work > mostWork {
+        return
+    }
+    let to = x.matrix.Then(m)
+    if x.opacity <= 0.0 {
+        return
+    }
+    let plain = x.clip < 0 && x.mask < 0 && x.filter == "" && x.blend == "" && !x.apart && !x.cut
+    if plain && x.opacity >= 1.0 {
+        p.content(t, x, to, 1.0)
+        return
+    }
+    if plain && len(x.in) == 1 && x.in[0].kind == aPath && (x.in[0].look.fill.kind == inkNone || x.in[0].look.stroke.kind == inkNone) && x.in[0].opacity >= 1.0 {
+        p.content(t, x.in[0], x.in[0].matrix.Then(to), x.opacity)
+        return
+    }
+    if len(p.busy) > 100 {
+        return
+    }
+    let mut old = p.layer()
+    p.content(t, x, to, 1.0)
+    let mut ok = true
+    if x.filter != "" {
+        ok = p.filter(t, x, to)
+    }
+    if ok && x.cut {
+        let mut r vector.Path
+        r.Rect(x.box[0], x.box[1], x.box[2] - x.box[0], x.box[3] - x.box[1])
+        let c = vector.Cover(r.Under(to), old.W, old.H, false)
+        dim(mut p.canvas.Image, c)
+    }
+    if ok && x.clip >= 0 {
+        let c, good = p.clip(t, x.clip, x, to)
+        ok = good
+        if good {
+            dim(mut p.canvas.Image, c)
+        }
+    }
+    if ok && x.mask >= 0 {
+        let c, good = p.mask(t, x.mask, x, to)
+        ok = good
+        if good {
+            dim(mut p.canvas.Image, c)
+        }
+    }
+    if ok {
+        merge(mut old, p.canvas.Image, x.blend, x.opacity)
+    }
+    p.canvas.Image = old
+}
+
+// dim makes each pixel as clear as the mask says.
+func dim(m mut image.Image, mask image.Image) {
+    for i in 0..len(mask.Pix) {
+        let v = i64(mask.Pix[i])
+        if v != 255 {
+            m.Pix[i * 4 + 3] = u8((i64(m.Pix[i * 4 + 3]) * v + 127) / 255)
+        }
+    }
+}
+
+func (p mut painter) content(t tree, x thing, m vector.Matrix, opacity f64) {
+    if x.kind == aPath {
+        p.shape(t, x, m, opacity)
+        return
+    }
+    if x.kind == aPicture {
+        p.picture(x, m)
+        return
+    }
+    for k in x.in {
+        p.paint(t, k, m)
+    }
+}
+
+func (p mut painter) shape(t tree, x thing, m vector.Matrix, opacity f64) {
+    let l = x.look
+    if l.hidden {
+        return
+    }
+    p.canvas.Matrix = m
+    p.canvas.Sharp = l.sharp
+    let strokeFirst = strings.Contains(l.order, "stroke") && (!strings.Contains(l.order, "fill") || strings.Index(l.order, "stroke") < strings.Index(l.order, "fill"))
+    for turn in 0..2 {
+        let filling = (turn == 0) != strokeFirst
+        let mut i = l.stroke
+        let mut a = l.strokeA
+        if filling {
+            i = l.fill
+            a = l.fillA
+        }
+        if i.kind == inkNone || !filling && !(l.line.Width > 0.0) {
+            continue
+        }
+        let mut c = vector.Solid(i.color)
+        if i.kind == inkLink {
+            let made, ok = p.linked(t, i, x, m)
+            if !ok {
+                continue
+            }
+            c = made
+        }
+        p.canvas.Matrix = m
+        p.canvas.Opacity = opacity * a
+        if filling {
+            p.canvas.EvenOdd = l.odd
+            p.canvas.Fill(x.path, c)
+            p.canvas.EvenOdd = false
+        } else if t.says(x.n, "vector-effect") == "non-scaling-stroke" {
+            p.canvas.Matrix = vector.Same
+            p.canvas.Stroke(x.path.Under(m), l.line, c)
+        } else {
+            p.canvas.Stroke(x.path, l.line, c)
+        }
+        p.canvas.Opacity = 1.0
+    }
+    p.canvas.Sharp = false
+}
+
+// chain is an element and those it takes from with href, of the same kinds.
+func (t tree) chain(n i64) []i64 {
+    let mut out = []i64{n}
+    let gradient = strings.HasSuffix(t.nodes[n].name, "Gradient")
+    for len(out) < 50 {
+        let k = t.link(out[len(out) - 1])
+        if k < 0 {
+            break
+        }
+        let mut again = false
+        for o in out {
+            again = again || o == k
+        }
+        if again || strings.HasSuffix(t.nodes[k].name, "Gradient") != gradient || !gradient && t.nodes[k].name != t.nodes[n].name {
+            break
+        }
+        append(mut out, k)
+    }
+    return out
+}
+
+// from is the first of the chain that says name, or -1.
+func (t tree) from(chain []i64, name string) i64 {
+    for k in chain {
+        if t.nodes[k].attrs.has(name) {
+            return k
+        }
+    }
+    return -1
+}
+
+func (t tree) currentColor(n i64) image.Color {
+    let mut k = n
+    for k >= 0 {
+        let v = t.says(k, "color")
+        if v != "" {
+            let c, ok = parseColor(v)
+            if ok {
+                return c
+            }
+        }
+        k = t.nodes[k].up
+    }
+    return image.RGB(0, 0, 0)
+}
+
+// linked makes the paint of a gradient or a pattern for x.
+func (p mut painter) linked(t tree, i ink, x thing, m vector.Matrix) (vector.Paint, bool) {
+    let none = vector.Solid(i.color)
+    let other = i.color.A != 0 // a color for when it cannot be done
+    let chain = t.chain(i.id)
+    let name = clone(t.nodes[i.id].name)
+    let mut units = "gradientUnits"
+    let mut moved = "gradientTransform"
+    if name == "pattern" {
+        units = "patternUnits"
+        moved = "patternTransform"
+    }
+    let u = t.from(chain, units)
+    let user = u >= 0 && t.nodes[u].get(units) == "userSpaceOnUse"
+    let mut matrix = vector.Same
+    let tr = t.from(chain, moved)
+    if tr >= 0 {
+        let v, ok = transform(t.nodes[tr].get(moved))
+        if ok {
+            matrix = v
+            let _, can = v.Back()
+            if !can {
+                return none, false
+            }
+        }
+    }
+    let box, boxed = x.own ()
+    let bw = box[2] - box[0]
+    let bh = box[3] - box[1]
+    if name == "pattern" {
+        return p.pattern(t, i, chain, x, m, matrix, user, box, boxed)
+    }
+    if !user {
+        if !boxed || !(bw > 0.0) || !(bh > 0.0) {
+            return none, other
+        }
+        matrix = matrix.Then(vector.Matrix{ A: bw, D: bh, E: box[0], F: box[1] })
+    }
+    let mut g = vector.Gradient{ Matrix: matrix }
+    for k in chain {
+        for s in t.nodes[k].in {
+            if t.nodes[s].name != "stop" {
+                continue
+            }
+            let mut at = share(t.nodes[s].get("offset"), 0.0)
+            if len(g.Stops) > 0 {
+                at = max(at, g.Stops[len(g.Stops) - 1].At)
+            }
+            let said = t.says(s, "stop-color")
+            let mut c = image.RGB(0, 0, 0)
+            if strings.EqualFold(said, "currentColor") {
+                c = t.currentColor(s)
+            } else if said != "" {
+                let v, ok = parseColor(said)
+                if ok {
+                    c = v
+                }
+            }
+            c.A = u16(f64(c.A) * share(t.says(s, "stop-opacity"), 1.0) + 0.5)
+            append(mut g.Stops, vector.Stop{ At: at, Color: c })
+        }
+        if len(g.Stops) > 0 {
+            break
+        }
+    }
+    if len(g.Stops) == 0 {
+        return none, other
+    }
+    let end = vector.Solid(g.Stops[len(g.Stops) - 1].Color)
+    if len(g.Stops) == 1 {
+        return end, true
+    }
+    let sp = t.from(chain, "spreadMethod")
+    if sp >= 0 {
+        let how = t.nodes[sp].get("spreadMethod")
+        if how == "reflect" {
+            g.Spread = vector.Reflect
+        } else if how == "repeat" {
+            g.Spread = vector.Repeat
+        }
+    }
+    let get = func(what string, other f64, all f64) f64 {
+        let k = t.from(chain, what)
+        if k < 0 {
+            return other
+        }
+        let l, ok = parseLength(t.nodes[k].get(what))
+        if !ok {
+            return other
+        }
+        if !user {
+            return l.in(1.0, 1.0)
+        }
+        return l.in(all, x.look.size)
+    }
+    let mut vw = 1.0
+    let mut vh = 1.0
+    if user {
+        vw = x.view[0]
+        vh = x.view[1]
+    }
+    if name == "linearGradient" {
+        let at = [4]f64{get("x1", 0.0, vw), get("y1", 0.0, vh), get("x2", vw, vw), get("y2", 0.0, vh)}
+        if at[0] == at[2] && at[1] == at[3] {
+            return end, true
+        }
+        return vector.Linear(g, at), true
+    }
+    let dg = diagonal([2]f64{vw, vh})
+    let cx = get("cx", vw / 2.0, vw)
+    let cy = get("cy", vh / 2.0, vh)
+    let r = get("r", dg / 2.0, dg)
+    let mut fx = get("fx", cx, vw)
+    let mut fy = get("fy", cy, vh)
+    let fr = get("fr", 0.0, dg)
+    if !(r > 0.0) {
+        return end, true
+    }
+    if fr < 0.0 {
+        return none, other
+    }
+    // a middle outside of the circle is put at its edge
+    let far = math.Hypot(fx - cx, fy - cy)
+    if far > r * 0.999 && fr == 0.0 {
+        fx = cx + (fx - cx) * r * 0.999 / far
+        fy = cy + (fy - cy) * r * 0.999 / far
+    }
+    return vector.Radial(g, [6]f64{fx, fy, fr, cx, cy, r}), true
+}
+
+func (p mut painter) pattern(t tree, i ink, chain []i64, x thing, m vector.Matrix, moved vector.Matrix, user bool, box [4]f64, boxed bool) (vector.Paint, bool) {
+    let none = vector.Solid(i.color)
+    let other = i.color.A != 0
+    let mut from = -1
+    for k in chain {
+        for c in t.nodes[k].in {
+            if from < 0 && t.nodes[c].name != "" {
+                from = k
+            }
+        }
+    }
+    if from < 0 || p.busyWith(from) {
+        return none, other
+    }
+    let bw = box[2] - box[0]
+    let bh = box[3] - box[1]
+    let get = func(what string, all f64) f64 {
+        let k = t.from(chain, what)
+        if k < 0 {
+            return 0.0
+        }
+        let l, _ = parseLength(t.nodes[k].get(what))
+        if !user {
+            return l.in(1.0, 1.0)
+        }
+        return l.in(all, x.look.size)
+    }
+    let mut at = [4]f64{get("x", x.view[0]), get("y", x.view[1]), get("width", x.view[0]), get("height", x.view[1])}
+    if !user {
+        if !boxed || !(bw > 0.0) || !(bh > 0.0) {
+            return none, other
+        }
+        at = [4]f64{box[0] + at[0] * bw, box[1] + at[1] * bh, at[2] * bw, at[3] * bh}
+    }
+    if !(at[2] > 0.0 && at[3] > 0.0) {
+        return none, other
+    }
+    // a tile as large as it is seen
+    let all = moved.Then(m)
+    let sx = math.Hypot(all.A, all.B)
+    let sy = math.Hypot(all.C, all.D)
+    let w = max(min(math.Ceil(at[2] * sx), 4096.0), 1.0)
+    let h = max(min(math.Ceil(at[3] * sy), 4096.0), 1.0)
+    if !(w - w == 0.0 && h - h == 0.0) {
+        return none, other
+    }
+    p.work += i64(w) * i64(h)
+    let vb = t.from(chain, "viewBox")
+    let cu = t.from(chain, "patternContentUnits")
+    let mut inside = vector.Zoom(w / at[2], h / at[3])
+    let mut view = x.view
+    let mut boxOf []f64
+    if vb >= 0 {
+        boxOf = numbers(t.nodes[vb].get("viewBox"))
+    }
+    if len(boxOf) == 4 && boxOf[2] > 0.0 && boxOf[3] > 0.0 {
+        let mut how = ""
+        let pa = t.from(chain, "preserveAspectRatio")
+        if pa >= 0 {
+            how = t.nodes[pa].get("preserveAspectRatio")
+        }
+        let f, _ = fit(how, boxOf[0], boxOf[1], boxOf[2], boxOf[3], at[2], at[3])
+        inside = f.Then(inside)
+        view = [2]f64{boxOf[2], boxOf[3]}
+    } else if cu >= 0 && t.nodes[cu].get("patternContentUnits") == "objectBoundingBox" {
+        if !boxed {
+            return none, other
+        }
+        inside = vector.Zoom(bw, bh).Then(inside)
+    } else {
+        inside = vector.Move(-at[0], -at[1]).Then(inside)
+        if !user {
+            inside = vector.Move(box[0], box[1]).Then(vector.Move(-at[0], -at[1])).Then(vector.Zoom(w / at[2], h / at[3]))
+            inside = vector.Move(-at[0], -at[1]).Then(vector.Zoom(w / at[2], h / at[3]))
+        }
+    }
+    let l = t.looks(from, t.above(from), view)
+    let mut b builder
+    let mut g = group(from, l, view)
+    append(mut p.busy, from)
+    b.children(t, from, mut g, mut p)
+    let old = take(mut p.canvas)
+    p.canvas = vector.New(i64(w), i64(h))
+    p.paint(t, g, inside)
+    let tile = take(mut p.canvas.Image)
+    p.canvas = old
+    truncate(mut p.busy, len(p.busy) - 1)
+    return vector.Picture(tile, vector.Zoom(at[2] / w, at[3] / h).Then(vector.Move(at[0], at[1])).Then(moved), true), true
+}
+
+// clip is where a clipPath lets x be seen; false when it is wrong, and x is not
+// drawn.
+func (p mut painter) clip(t tree, k i64, x thing, m vector.Matrix) (image.Image, bool) {
+    let w = p.canvas.Image.W
+    let h = p.canvas.Image.H
+    let mut out = image.New(w, h, image.Gray)
+    if p.busyWith(k) {
+        return out, false
+    }
+    let mut to = m
+    let moved, valid = transform(t.nodes[k].get("transform"))
+    if valid {
+        let _, can = moved.Back()
+        if !can {
+            return out, false
+        }
+    }
+    if t.nodes[k].get("clipPathUnits") == "objectBoundingBox" {
+        let b, ok = x.own ()
+        if !ok {
+            return out, false
+        }
+        to = vector.Matrix{ A: b[2] - b[0], D: b[3] - b[1], E: b[0], F: b[1] }.Then(to)
+    }
+    to = moved.Then(to)
+    append(mut p.busy, k)
+    let l = t.looks(k, t.above(k), x.view)
+    for c in t.nodes[k].in {
+        let name = t.nodes[c].name
+        if !shapes(name) && name != "text" && name != "use" {
+            continue
+        }
+        if name == "use" {
+            // only of a shape or a text, right away
+            let o = t.link(c)
+            if o < 0 || !shapes(t.nodes[o].name) && t.nodes[o].name != "text" {
+                continue
+            }
+        }
+        let mut b builder
+        let mut g = group(k, l, x.view)
+        b.element(t, c, l, x.view, mut g, mut p)
+        for one in g.in {
+            p.cover(t, one, to, mut out)
+        }
+    }
+    let mut ok = true
+    let id, _, linked = url(t.says(k, "clip-path"))
+    let more = t.id(id)
+    if linked && more >= 0 && t.nodes[more].name == "clipPath" {
+        let c, good = p.clip(t, more, x, m)
+        ok = good
+        if good {
+            both(mut out, c)
+        }
+    }
+    truncate(mut p.busy, len(p.busy) - 1)
+    return out, ok
+}
+
+func both(a mut image.Image, b image.Image) {
+    for i in 0..len(a.Pix) {
+        a.Pix[i] = u8((i64(a.Pix[i]) * i64(b.Pix[i]) + 127) / 255)
+    }
+}
+
+// cover adds the shapes of x to a mask.
+func (p mut painter) cover(t tree, x thing, m vector.Matrix, out mut image.Image) {
+    let to = x.matrix.Then(m)
+    let mut mine = image.New(out.W, out.H, image.Gray)
+    if x.kind == aPath {
+        if !x.look.hidden {
+            mine = vector.Cover(x.path.Under(to), out.W, out.H, x.look.clipOdd)
+        }
+    } else {
+        for k in x.in {
+            p.cover(t, k, to, mut mine)
+        }
+    }
+    p.work += out.W * out.H
+    if x.clip >= 0 {
+        let c, ok = p.clip(t, x.clip, x, to)
+        if !ok {
+            return
+        }
+        both(mut mine, c)
+    }
+    for i in 0..len(out.Pix) {
+        let a = i64(out.Pix[i])
+        let b = i64(mine.Pix[i])
+        out.Pix[i] = u8(a + b - (a * b + 127) / 255)
+    }
+}
+
+func (p mut painter) mask(t tree, k i64, x thing, m vector.Matrix) (image.Image, bool) {
+    let w = p.canvas.Image.W
+    let h = p.canvas.Image.H
+    let mut out = image.New(w, h, image.Gray)
+    if p.busyWith(k) {
+        return out, false
+    }
+    let b, boxed = x.own ()
+    let user = t.nodes[k].get("maskUnits") == "userSpaceOnUse"
+    let inner = t.nodes[k].get("maskContentUnits") == "objectBoundingBox"
+    if (!user || inner) && (!boxed || !(b[2] > b[0]) || !(b[3] > b[1])) {
+        return out, !user && false
+    }
+    let l = t.looks(k, t.above(k), x.view)
+    let get = func(what string, other length, all f64) f64 {
+        let v, ok = parseLength(t.nodes[k].get(what))
+        let mut one = v
+        if !ok {
+            one = other
+        }
+        if !user {
+            return one.in(1.0, 1.0)
+        }
+        return one.in(all, l.size)
+    }
+    let less = length{ v: -10.0, unit: "%" }
+    let more = length{ v: 120.0, unit: "%" }
+    let mut r = [4]f64{get("x", less, x.view[0]), get("y", less, x.view[1]), get("width", more, x.view[0]), get("height", more, x.view[1])}
+    if !(r[2] > 0.0 && r[3] > 0.0) {
+        return out, false
+    }
+    if !user {
+        r = [4]f64{b[0] + r[0] * (b[2] - b[0]), b[1] + r[1] * (b[3] - b[1]), r[2] * (b[2] - b[0]), r[3] * (b[3] - b[1])}
+    }
+    let mut to = m
+    if inner {
+        to = vector.Matrix{ A: b[2] - b[0], D: b[3] - b[1], E: b[0], F: b[1] }.Then(m)
+    }
+    append(mut p.busy, k)
+    let mut bl builder
+    let mut g = group(k, l, x.view)
+    bl.children(t, k, mut g, mut p)
+    let old = p.layer()
+    p.paint(t, g, to)
+    let alpha = t.says(k, "mask-type") == "alpha"
+    let light = t.says(k, "color-interpolation") == "linearRGB"
+    let table = lights()
+    for i in 0..w * h {
+        let a = f64(p.canvas.Image.Pix[i * 4 + 3])
+        if a == 0.0 {
+            continue
+        }
+        if alpha {
+            out.Pix[i] = u8(a)
+            continue
+        }
+        let mut c [3]f64
+        for j in 0..3 {
+            c[j] = f64(p.canvas.Image.Pix[i * 4 + j]) / 255.0
+            if light {
+                c[j] = table[i64(p.canvas.Image.Pix[i * 4 + j])]
+            }
+        }
+        out.Pix[i] = u8(min((c[0] * 0.2125 + c[1] * 0.7154 + c[2] * 0.0721) * a + 0.5, 255.0))
+    }
+    p.canvas.Image = old
+    let mut rect vector.Path
+    rect.Rect(r[0], r[1], r[2], r[3])
+    both(mut out, vector.Cover(rect.Under(m), w, h, false))
+    let mut ok = true
+    let id, _, linked = url(t.says(k, "mask"))
+    let next = t.id(id)
+    if linked && next >= 0 && t.nodes[next].name == "mask" {
+        let c, good = p.mask(t, next, x, m)
+        ok = good
+        if good {
+            both(mut out, c)
+        }
+    }
+    truncate(mut p.busy, len(p.busy) - 1)
+    return out, ok
+}
+
+// pictureSize is how large the picture in a file is.
+func pictureSize(b []u8) (f64, f64, bool) {
+    let mut w = 0
+    let mut h = 0
+    let mut err = ErrFormat
+    match kindOf(b) {
+        "png" {
+            w, h, err = png.Size(b)
+        }
+        "jpeg" {
+            w, h, err = jpeg.Size(b)
+        }
+        "gif" {
+            w, h, err = gif.Size(b)
+        }
+        "webp" {
+            w, h, err = webp.Size(b)
+        }
+        "bmp" {
+            w, h, err = bmp.Size(b)
+        }
+        else {
+            let d, derr = Parse(b)
+            return d.w, d.h, derr == error.No
+        }
+    }
+    if w > 0 && h > 0 && w > image.MaxPixels / h {
+        return 0.0, 0.0, false
+    }
+    return f64(w), f64(h), err == error.No && w > 0 && h > 0
+}
+
+func kindOf(b []u8) string {
+    if len(b) < 12 {
+        return ""
+    }
+    if b[0] == 137 && b[1] == 'P' {
+        return "png"
+    }
+    if b[0] == 0xff && b[1] == 0xd8 {
+        return "jpeg"
+    }
+    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' {
+        return "gif"
+    }
+    if b[0] == 'R' && b[1] == 'I' && b[8] == 'W' && b[9] == 'E' {
+        return "webp"
+    }
+    if b[0] == 'B' && b[1] == 'M' {
+        return "bmp"
+    }
+    return "svg"
+}
+
+func (p mut painter) picture(x thing, m vector.Matrix) {
+    if x.look.hidden {
+        return
+    }
+    let w = x.box[2]
+    let h = x.box[3]
+    // the size it is seen at
+    let sw = math.Hypot(m.A, m.B) * w
+    let sh = math.Hypot(m.C, m.D) * h
+    if !(sw - sw == 0.0 && sh - sh == 0.0) || sw < 0.001 || sh < 0.001 {
+        return
+    }
+    let mut pic image.Image
+    let mut err = error.No
+    match kindOf(x.file) {
+        "png" {
+            pic, err = png.Decode(x.file)
+        }
+        "jpeg" {
+            pic, err = jpeg.Decode(x.file)
+        }
+        "gif" {
+            pic, err = gif.Decode(x.file)
+        }
+        "webp" {
+            pic, err = webp.Decode(x.file)
+        }
+        "bmp" {
+            pic, err = bmp.Decode(x.file)
+        }
+        else {
+            // a drawing in a drawing: what it links to is not looked for again
+            if p.inside >= 4 {
+                return
+            }
+            let d, derr = Parse(x.file)
+            if derr != error.No {
+                return
+            }
+            let mut q = painter{ canvas: vector.New(i64(max(min(math.Ceil(sw), 4096.0), 1.0)), i64(max(min(math.Ceil(sh), 4096.0), 1.0))), inside: p.inside + 1 }
+            q.faces = clone(p.faces)
+            q.work = p.work
+            let mut b = builder{ size: [2]f64{d.w, d.h} }
+            let all = b.root(d.tree, mut q)
+            let mm = vector.Zoom(f64(q.canvas.Image.W) / d.w, f64(q.canvas.Image.H) / d.h)
+            q.paint(d.tree, all, mm)
+            p.work = q.work
+            pic = take(mut q.canvas.Image)
+        }
+    }
+    if err != error.No {
+        return
+    }
+    pic = pic.Upright()
+    p.work += pic.W * pic.H
+    if x.look.fast {
+        // each pixel a square
+        let k = i64(max(min(math.Ceil(max(sw / f64(pic.W), sh / f64(pic.H))), 16.0), 1.0))
+        pic = draw.Scale(pic, pic.W * k, pic.H * k, draw.Nearest)
+    } else {
+        let nw = i64(max(min(math.Round(sw), 8192.0), 1.0))
+        let nh = i64(max(min(math.Round(sh), 8192.0), 1.0))
+        if nw < pic.W || nh < pic.H {
+            pic = draw.Scale(pic, min(nw, pic.W), min(nh, pic.H), draw.Smooth)
+        }
+        if nw > pic.W && nw <= 4096 && nh <= 4096 {
+            pic = draw.Scale(pic, nw, nh, draw.Smooth)
+        }
+    }
+    let mut r vector.Path
+    r.Rect(0.0, 0.0, w, h)
+    p.canvas.Matrix = m
+    p.canvas.Opacity = 1.0
+    let zoom = vector.Zoom(w / f64(pic.W), h / f64(pic.H))
+    p.canvas.Fill(r, vector.Picture(pic, zoom, false))
+}

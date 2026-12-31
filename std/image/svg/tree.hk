@@ -1,0 +1,182 @@
+module svg
+
+import "bytes"
+import "encoding/xml"
+import "errors"
+import "io"
+import "strings"
+
+let svgSpace = "http://www.w3.org/2000/svg"
+let linkSpace = "http://www.w3.org/1999/xlink"
+let xmlSpace = "http://www.w3.org/XML/1998/namespace"
+
+// how much a file may hold, for one that is made to fill the memory
+let mostNodes = 1000000
+let mostDeep = 512
+
+// node is an element, or a text between them (its name is empty).
+struct node {
+    name  string
+    text  string
+    attrs map[string]string // href without its xlink, xml:space with its xml
+    up    i64               // the one it is in, -1 for the first
+    in    []i64
+}
+
+struct tree {
+    nodes []node
+    ids   map[string]i64
+    rules []rule
+}
+
+// entities are the names a DOCTYPE gives to texts; those made of others are left
+// out, for none to grow without end.
+func entities(directive string) map[string]string {
+    let mut out = map[string]string{}
+    let mut rest = directive
+    for {
+        let _, after, found = strings.Cut(rest, "<!ENTITY")
+        if !found {
+            return out
+        }
+        rest = after
+        let s = strings.TrimLeft(after, " \t\r\n")
+        let at = strings.IndexAny(s, " \t\r\n")
+        if at < 1 {
+            continue
+        }
+        let name = clone(s[:at])
+        let v = strings.TrimLeft(s[at:], " \t\r\n")
+        if v == "" || v[0] != '"' && v[0] != '\'' {
+            continue
+        }
+        let end = strings.IndexByte(v[1:], v[0])
+        if end < 0 || end > 10000 || len(out) > 1000 {
+            continue
+        }
+        out.set(name, clone(v[1:end + 1]))
+    }
+}
+
+func parse(data []u8) (tree, error) {
+    let mut t tree
+    let mut d = xml.NewDecoder(bytes.NewReader(clone(data)))
+    d.Strict = false
+    let mut open []i64 // the elements it is in
+    let mut styles []string
+    let mut grown = 0
+    for {
+        let kind, err = d.Next()
+        if err != error.No {
+            if errors.Is(err, io.EOF) {
+                break
+            }
+            return t, err
+        }
+        if kind == xml.KindDirective {
+            let s, _ = string(d.Text())
+            d.Entity = entities(s)
+        } else if kind == xml.KindStart {
+            let mut n = node{ up: -1 }
+            if d.Name().Space == svgSpace || d.Name().Space == "" {
+                n.name = clone(d.Name().Local)
+            } else {
+                n.name = d.Name().Space + " " + d.Name().Local
+            }
+            for i in 0..d.AttrLen() {
+                let v, _ = string(d.AttrValue(i))
+                let space = clone(d.AttrName(i).Space)
+                let local = clone(d.AttrName(i).Local)
+                grown += len(v)
+                if space == "" || space == svgSpace {
+                    n.attrs.set(local, v)
+                } else if space == linkSpace || space == "xlink" {
+                    if !n.attrs.has(local) {
+                        n.attrs.set(local, v)
+                    }
+                } else if space == xmlSpace || space == "xml" {
+                    n.attrs.set("xml:" + local, v)
+                }
+            }
+            let at = len(t.nodes)
+            if at >= mostNodes || len(open) >= mostDeep {
+                return t, error("svg: too many elements")
+            }
+            if len(open) > 0 {
+                n.up = open[len(open) - 1]
+                append(mut t.nodes[n.up].in, at)
+            } else if at > 0 {
+                return t, error("svg: more than one element holds all")
+            }
+            if n.attrs.has("id") {
+                let id, _ = n.attrs.get("id")
+                if !t.ids.has(id) {
+                    t.ids.set(id, at)
+                }
+            }
+            append(mut t.nodes, n)
+            append(mut open, at)
+        } else if kind == xml.KindEnd {
+            if len(open) > 0 {
+                let last = open[len(open) - 1]
+                if t.nodes[last].name == "style" {
+                    let mut all = ""
+                    for k in t.nodes[last].in {
+                        all += t.nodes[k].text
+                    }
+                    let kind_ = t.nodes[last].get("type")
+                    if kind_ == "" || kind_ == "text/css" {
+                        append(mut styles, all)
+                    }
+                }
+                truncate(mut open, len(open) - 1)
+            }
+        } else if kind == xml.KindText {
+            if len(open) == 0 {
+                continue
+            }
+            let s, _ = string(d.Text())
+            grown += len(s)
+            if len(t.nodes) >= mostNodes {
+                return t, error("svg: too many elements")
+            }
+            let up = open[len(open) - 1]
+            append(mut t.nodes[up].in, len(t.nodes))
+            append(mut t.nodes, node{ text: s, up: up })
+        }
+        if grown > 1 << 28 {
+            return t, error("svg: too much text")
+        }
+    }
+    if len(t.nodes) == 0 || t.nodes[0].name != "svg" {
+        return t, ErrFormat
+    }
+    for s in styles {
+        sheet(s, mut t.rules)
+    }
+    t.dress()
+    return t, error.No
+}
+
+// get is an attribute, "" when it is not there.
+func (n node) get(name string) string {
+    let v, _ = n.attrs.get(name)
+    return v
+}
+
+// link is the element an attribute names as #id, or -1.
+func (t tree) link(n i64) i64 {
+    let v = strings.TrimSpace(t.nodes[n].get("href"))
+    if len(v) < 2 || v[0] != '#' {
+        return -1
+    }
+    return t.id(v[1:])
+}
+
+func (t tree) id(name string) i64 {
+    let v, ok = t.ids.get(name)
+    if !ok {
+        return -1
+    }
+    return v
+}

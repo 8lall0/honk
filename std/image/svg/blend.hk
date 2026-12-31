@@ -1,0 +1,177 @@
+module svg
+
+import "image"
+import "math"
+
+// merge draws m on dst, blended as CSS names it.
+func merge(dst mut image.Image, m image.Image, how string, opacity f64) {
+    let o = f32(opacity)
+    for i in 0..len(m.Pix) / 4 {
+        let k = i * 4
+        let a = f32(m.Pix[k + 3]) * o / 255.0
+        if a <= 0.0 {
+            continue
+        }
+        let b = f32(dst.Pix[k + 3]) / 255.0
+        if b == 0.0 || how == "" && a >= 0.999 {
+            for j in 0..3 {
+                dst.Pix[k + j] = m.Pix[k + j]
+            }
+            dst.Pix[k + 3] = u8(a * 255.0 + 0.5)
+            continue
+        }
+        let all = a + b - a * b
+        let mut s = [3]f32{f32(m.Pix[k]) / 255.0, f32(m.Pix[k + 1]) / 255.0, f32(m.Pix[k + 2]) / 255.0}
+        let d = [3]f32{f32(dst.Pix[k]) / 255.0, f32(dst.Pix[k + 1]) / 255.0, f32(dst.Pix[k + 2]) / 255.0}
+        if how != "" {
+            let mixed = blend(how, s, d)
+            for j in 0..3 {
+                s[j] = s[j] * (1.0 - b) + mixed[j] * b
+            }
+        }
+        for j in 0..3 {
+            dst.Pix[k + j] = u8(min(max((s[j] * a + d[j] * b * (1.0 - a)) / all, 0.0), 1.0) * 255.0 + 0.5)
+        }
+        dst.Pix[k + 3] = u8(all * 255.0 + 0.5)
+    }
+}
+
+func light(c [3]f32) f32 {
+    return c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11
+}
+
+func withLight(c [3]f32, l f32) [3]f32 {
+    let d = l - light(c)
+    let mut v = [3]f32{c[0] + d, c[1] + d, c[2] + d}
+    let y = light(v)
+    let n = min(v[0], v[1], v[2])
+    let x = max(v[0], v[1], v[2])
+    for j in 0..3 {
+        if n < 0.0 {
+            v[j] = y + (v[j] - y) * y / (y - n)
+        }
+        if x > 1.0 {
+            v[j] = y + (v[j] - y) * (1.0 - y) / (x - y)
+        }
+    }
+    return v
+}
+
+func strong(c [3]f32) f32 {
+    return max(c[0], c[1], c[2]) - min(c[0], c[1], c[2])
+}
+
+func withStrong(c [3]f32, s f32) [3]f32 {
+    let n = min(c[0], c[1], c[2])
+    let x = max(c[0], c[1], c[2])
+    let mut v [3]f32
+    if x > n {
+        for j in 0..3 {
+            v[j] = (c[j] - n) * s / (x - n)
+        }
+    }
+    return v
+}
+
+// blend is what color s makes of the color b below it.
+func blend(how string, s [3]f32, b [3]f32) [3]f32 {
+    match how {
+        "hue" {
+            return withLight(withStrong(s, strong(b)), light(b))
+        }
+        "saturation" {
+            return withLight(withStrong(b, strong(s)), light(b))
+        }
+        "color" {
+            return withLight(s, light(b))
+        }
+        "luminosity" {
+            return withLight(b, light(s))
+        }
+        else {
+        }
+    }
+    let mut out [3]f32
+    for j in 0..3 {
+        out[j] = mix(how, s[j], b[j])
+    }
+    return out
+}
+
+func mix(how string, s f32, b f32) f32 {
+    match how {
+        "multiply" {
+            return s * b
+        }
+        "screen" {
+            return s + b - s * b
+        }
+        "overlay" {
+            return mix("hard-light", b, s)
+        }
+        "darken" {
+            return min(s, b)
+        }
+        "lighten" {
+            return max(s, b)
+        }
+        "color-dodge" {
+            if b <= 0.0 {
+                return 0.0
+            }
+            if s >= 1.0 {
+                return 1.0
+            }
+            return min(b / (1.0 - s), 1.0)
+        }
+        "color-burn" {
+            if b >= 1.0 {
+                return 1.0
+            }
+            if s <= 0.0 {
+                return 0.0
+            }
+            return 1.0 - min((1.0 - b) / s, 1.0)
+        }
+        "hard-light" {
+            if s <= 0.5 {
+                return b * 2.0 * s
+            }
+            let t = 2.0 * s - 1.0
+            return b + t - b * t
+        }
+        "soft-light" {
+            if s <= 0.5 {
+                return b - (1.0 - 2.0 * s) * b * (1.0 - b)
+            }
+            let mut d = f32(math.Sqrt(f64(b)))
+            if b <= 0.25 {
+                d = ((16.0 * b - 12.0) * b + 4.0) * b
+            }
+            return b + (2.0 * s - 1.0) * (d - b)
+        }
+        "difference" {
+            return max(s - b, b - s)
+        }
+        "exclusion" {
+            return s + b - 2.0 * s * b
+        }
+        else {
+            return s
+        }
+    }
+}
+
+// lights is how much light each of the 256 levels of a color is.
+func lights() []f64 {
+    let mut out []f64
+    for i in 0..256 {
+        let v = f64(i) / 255.0
+        if v <= 0.04045 {
+            append(mut out, v / 12.92)
+        } else {
+            append(mut out, math.Pow((v + 0.055) / 1.055, 2.4))
+        }
+    }
+    return out
+}
