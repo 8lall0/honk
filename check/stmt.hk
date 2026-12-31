@@ -168,7 +168,7 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
     if isRewritable(s) || s is syntax.SFor || s is syntax.SMatch || s is syntax.SAssign {
         let s2, ok = c.promoStmt(p, s)
         if ok {
-            c.info.Ranges.set(stmtId(s), clone(s2))
+            c.info.Ranges.set(stmtId(s), rc(clone(s2)))
             c.stmt(p, s2)
             if s is syntax.SMatch(m0) {
                 if s2 is syntax.SMatch(m1) {
@@ -183,7 +183,7 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
     if isSimpleStmt(s) || s is syntax.SAssign {
         let s2, ok = c.methodValueStmt(p, s)
         if ok {
-            c.info.Ranges.set(stmtId(s), clone(s2))
+            c.info.Ranges.set(stmtId(s), rc(clone(s2)))
             c.stmt(p, s2)
             return
         }
@@ -582,7 +582,7 @@ func (c mut Checker) compoundAssign(p load.Program, s syntax.AssignStmt, v synta
     append(mut stmts, syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(name, pos), Value: c.rBin(op, c.rId(name, pos),
         c.rCopy(v), pos), Compound: s.Compound }))
     let x = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts })
-    c.info.Ranges.set(s.Id, clone(x))
+    c.info.Ranges.set(s.Id, rc(clone(x)))
     c.stmt(p, x)
 }
 
@@ -979,7 +979,11 @@ func labelIn(labels []string, l string) bool {
 func (c Checker) stmtReturns(s syntax.Stmt) bool {
     if (s is syntax.SIf || s is syntax.SSelect) && c.info.Ranges.has(stmtId(s)) {
         let x, _ = c.info.Ranges.get(stmtId(s))
-        return c.stmtReturns(x)
+        let mut yes = false
+        x.read(func(it syntax.Stmt) {
+            yes = c.stmtReturns(it)
+        })
+        return yes
     }
     match s {
         syntax.SReturn(_) {
@@ -1014,7 +1018,11 @@ func (c Checker) stmtReturns(s syntax.Stmt) bool {
                     return false
                 }
                 let e, _ = c.info.Ranges.get(x.Id)
-                return c.stmtReturns(e)
+                let mut yes = false
+                e.read(func(it syntax.Stmt) {
+                    yes = c.stmtReturns(it)
+                })
+                return yes
             }
             for arm in x.Arms {
                 if !c.alwaysReturns(arm.Body) {
@@ -1073,13 +1081,21 @@ func (c Checker) hasBreak(b syntax.Block) bool {
 func (c Checker) stmtBreaks(s syntax.Stmt) bool {
     if (s is syntax.SIf || s is syntax.SSelect) && c.info.Ranges.has(stmtId(s)) {
         let x, _ = c.info.Ranges.get(stmtId(s))
-        return c.stmtBreaks(x)
+        let mut yes = false
+        x.read(func(it syntax.Stmt) {
+            yes = c.stmtBreaks(it)
+        })
+        return yes
     }
     if s is syntax.SMatch(m) {
         if (m.IsType || m.IsVariant) && c.info.Ranges.has(m.Id) {
             // the arm the instance kept, or the chain it made
             let x, _ = c.info.Ranges.get(m.Id)
-            return c.stmtBreaks(x)
+            let mut yes = false
+            x.read(func(it syntax.Stmt) {
+                yes = c.stmtBreaks(it)
+            })
+            return yes
         }
     }
     match s {
@@ -1131,12 +1147,20 @@ func (c Checker) labeledBreak(b syntax.Block, mine string) bool {
 func (c Checker) stmtLabeledBreak(s syntax.Stmt, mine string) bool {
     if (s is syntax.SIf || s is syntax.SSelect) && c.info.Ranges.has(stmtId(s)) {
         let x, _ = c.info.Ranges.get(stmtId(s))
-        return c.stmtLabeledBreak(x, mine)
+        let mut yes = false
+        x.read(func(it syntax.Stmt) {
+            yes = c.stmtLabeledBreak(it, mine)
+        })
+        return yes
     }
     if s is syntax.SMatch(m) {
         if (m.IsType || m.IsVariant) && c.info.Ranges.has(m.Id) {
             let x, _ = c.info.Ranges.get(m.Id)
-            return c.stmtLabeledBreak(x, mine)
+            let mut yes = false
+            x.read(func(it syntax.Stmt) {
+                yes = c.stmtLabeledBreak(it, mine)
+            })
+            return yes
         }
     }
     match s {

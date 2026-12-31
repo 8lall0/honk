@@ -297,6 +297,10 @@ func tsanOrders(lines []string) string {
     let mut out []string
     let mut gives = false // in a function that starts or wakes goroutine %g
     for l in lines {
+        if strings.HasPrefix(l, "@") {
+            append(mut out, clone(l)) // a constant: its text may be code (the compiler's own)
+            continue
+        }
         let mut before = ""
         let mut after = ""
         let k = strings.Index(l, " = call i32 @pthread_")

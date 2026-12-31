@@ -3,17 +3,15 @@
 // The ownership pass records them as it goes (wNote: every change it
 // resolves to a mut parameter of the function being checked, including
 // the parts nested calls change, through their own summaries), run to a
-// fixed point before the real pass (writeSummaries); the real pass then
+// fixed point before the real pass (ownRounds); the real pass then
 // changes, for a mut argument, only what the callee may change (oarg), so
 // `let ps = c.ts.list[sig].Params` survives `c.errorf(...)` when errorf
 // writes only c.errs. Interface methods, function values, built-ins,
 // natives and C functions change all of a mut argument, as before.
 // On by default since 2026-12-03 (the verifier judges them);
-// $HONK_WRITESETS=0 turns them off (writeSummaries).
+// $HONK_WRITESETS=0 turns them off (ownAll).
 module check
 
-import "load"
-import "os"
 import "sort"
 import "strings"
 import "syntax"
@@ -21,111 +19,11 @@ import "syntax"
 // at most this many paths per parameter (more: the whole parameter)
 let wMaxPaths = 12
 
-// writeSummaries computes every function's write sets: passes of the
-// ownership walk with no speculation and no errors kept, from "changes
-// nothing" up to a fixed point (the least one, so recursion works). After
-// the first pass only a function that read a summary grown since is walked
-// again: another walk of the others would add nothing.
-// $HONK_WRITESETS=0 turns them off (every mut argument changes all of
-// itself, as before 2026-12-03).
-func (c mut Checker) writeSummaries(p load.Program) {
-    if os.Getenv("HONK_WRITESETS") == "0" {
-        c.kAll = true // no summary passes: any interface parameter may be kept (keeps.hk)
-        return
-    }
-    c.wPass = true
-    // every body first: a callee not walked yet would count as unknown, and
-    // a write set never shrinks
-    for m in p.Modules {
-        for f in m.Files {
-            for fd in f.Funcs {
-                if fd.HasBody && !c.isGeneric(fd.Id) {
-                    c.wBodies.set(fd.Id, true)
-                }
-            }
-        }
-    }
-    for k in 0..len(c.insts) {
-        let inst = clone(c.insts[k])
-        inst.read(func(fd syntax.FuncDecl) {
-            if fd.HasBody {
-                c.wBodies.set(fd.Id, true)
-            }
-        })
-    }
-    let mark = len(c.errs)
-    for id in c.wBodies.keys() {
-        c.wDirty.set(id, true)
-    }
-    for _ in 0..16 {
-        c.wChanged = false
-        for m in p.Modules {
-            for f in m.Files {
-                for fd in f.Funcs {
-                    if !c.isGeneric(fd.Id) {
-                        c.wRun(p, fd)
-                    }
-                }
-            }
-        }
-        for k in 0..len(c.insts) {
-            let inst = clone(c.insts[k])
-            inst.read(func(fd syntax.FuncDecl) {
-                c.wRun(p, fd)
-            })
-        }
-        c.dropErrs(mark)
-        if !c.wChanged {
-            break
-        }
-    }
-    c.wPass = false
-    c.kAll = c.wChanged
-    c.wReady = !c.wChanged // not converged (never seen): no refinement at all
-}
-
-// wRun walks fd if a summary it read has grown. Every function is walked
-// once, also one with no parameter to note: the walk leaves what the real
-// pass knows of closures (examples/errors/borrow_closure_changes_holder_source
-// is accepted without it).
-func (c mut Checker) wRun(p load.Program, fd syntax.FuncDecl) {
-    if !c.wDirty.has(fd.Id) {
-        return
-    }
-    c.wDirty.del(fd.Id) // before the walk: it may call itself
-    c.fn = fd.Id
-    c.specOff = true
-    c.specReset()
-    c.ownFunc(p, fd)
-    c.specOff = false
-    c.specReset()
-}
-
 // wReads: the function being walked reads callee's summary (-1: which
 // parameters any interface method keeps).
 func (c mut Checker) wReads(callee i64) {
-    if !c.wPass {
-        return
-    }
-    if !c.wCallers.has(callee) {
-        c.wCallers.set(callee, []i64{})
-    }
-    let by, _ = c.wCallers.getMut(callee)
-    if len(by) == 0 || by[len(by) - 1] != c.fn { // once per walk
-        append(mut by, c.fn)
-    }
-}
-
-// wGrew: the summary of the function being walked grew.
-func (c mut Checker) wGrew() {
-    c.wChanged = true
-    c.wAgain(c.fn)
-}
-
-func (c mut Checker) wAgain(callee i64) {
-    let by, _ = c.wCallers.getClone(callee)
-    for id in by {
-        c.wDirty.set(id, true)
+    if c.wPass {
+        append(mut c.wRead, wEdge{ callee: callee, caller: c.fn })
     }
 }
 
@@ -158,30 +56,62 @@ func (c mut Checker) wNote(root i64, path string) {
     }
     let idx, _ = c.wParams.get(root)
     let key = sp("%d|%d", str(c.fn), str(idx))
-    let mut paths, _ = c.writes.getClone(key)
-    if len(paths) == 1 && paths[0] == "" {
-        return // all of it already
+    let mut paths, grown = c.wGrown.getClone(key)
+    if !grown {
+        paths, _ = c.writes.getClone(key)
     }
     let np = wNormal(path)
     for q in paths {
-        if strings.HasPrefix(np, q) && (len(np) == len(q) || np[len(q)] == '.' || np[len(q)] == '[') {
+        if wWithin(np, q) {
             return // within a path already there
         }
     }
-    // the new path, without the ones it contains
-    let mut kept []string
-    for q in paths {
-        if !(strings.HasPrefix(q, np) && (len(q) == len(np) || q[len(np)] == '.' || q[len(np)] == '[')) {
-            append(mut kept, clone(q))
+    let mut kept = wAdd(paths, np)
+    // too many: the deepest ones each a step shorter, until they are few (a
+    // round may note parts of what a later one finds changed as a whole)
+    for len(kept) > wMaxPaths {
+        let mut deepest = 0
+        for q in kept {
+            deepest = max(deepest, wSteps(q))
         }
-    }
-    append(mut kept, np)
-    if np == "" || len(kept) > wMaxPaths {
-        kept = []string{""}
+        let mut next []string
+        for q in kept {
+            let mut end = len(q)
+            if wSteps(q) == deepest {
+                end = max(strings.LastIndex(q, "."), strings.LastIndex(q, "["))
+            }
+            next = wAdd(next, q[:end])
+        }
+        kept = next
     }
     sort.Strings(mut kept)
-    c.writes.set(key, kept)
-    c.wGrew()
+    c.wGrown.set(key, kept)
+    c.wGrew.set(c.fn, true)
+}
+
+// wWithin: path p is q or a part of it.
+func wWithin(p string, q string) bool {
+    return strings.HasPrefix(p, q) && (len(p) == len(q) || p[len(q)] == '.' || p[len(q)] == '[')
+}
+
+// wAdd is paths and p, without those within another.
+func wAdd(paths []string, p string) []string {
+    let mut out []string
+    for q in paths {
+        if wWithin(p, q) {
+            return clone(paths)
+        }
+        if !wWithin(q, p) {
+            append(mut out, clone(q))
+        }
+    }
+    append(mut out, clone(p))
+    return out
+}
+
+// wSteps is how many fields and elements path q goes through.
+func wSteps(q string) i64 {
+    return strings.Count(q, ".") + strings.Count(q, "[")
 }
 
 // wNormal: a path as the caller sees it: index groups and constant

@@ -1596,6 +1596,29 @@ generic type reached only through an interface shared one thunk (both read
 one type as another, in programs the checker accepts). Never name a helper
 by `ts.str`. Tests: examples/same_type_names, generic_method_tables.
 
+## The ownership pass on every processor
+
+`Checker.ownAll` (check/ownall.hk) walks the functions on up to six
+workers, each with a copy of the checker (~16 ms for a program of 4500
+functions, so small programs use fewer): the walk changes the checker as it
+goes, and stays the code it was with one. First the summaries (write sets,
+kept parameters) in rounds: a walk sees only what the rounds before it
+found, and after each round the functions that read a summary grown since
+are walked again, by the worker that has them (a walk leaves what the next
+one of that function knows of its closures). Then the real walk; `ownJoin`
+puts what it left into the checker: maps whose keys are of one function
+each, and the errors in the order of the program. **A map the walk writes
+and later code reads must be joined there** (closureSyms, forgotten at
+first, made the verifier refuse a good program). The answer is the same for
+any number of workers (checkLeafs, `HONK_GEN_WORKERS`).
+
+A write set holds at most 12 paths; past that the deepest are each cut a
+step shorter until they are few (before, the whole parameter counted as
+changed, which depended on the order of the walks).
+
+`Info.Types`, `Uses` and `Defs` are `IdMap`s, pages of an array by id:
+copying a map of them cost more than the walk.
+
 ## Code generation on every processor
 
 `Gen.functions` compiles the functions on as many `Gen`s as there are

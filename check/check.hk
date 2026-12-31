@@ -98,10 +98,10 @@ struct VRef {
 
 // Info is what the checker records, keyed by syntax node ids.
 struct Info {
-    Types         map[i64]i64
-    Uses          map[i64]i64   // Ident → symbol
+    Types         IdMap         // expression → its type
+    Uses          IdMap         // Ident → symbol
     Sels          map[i64]i64   // SelectorExpr → symbol
-    Defs          map[i64]i64   // Binding → symbol
+    Defs          IdMap         // Binding → symbol
     Params        map[i64][]i64 // FuncDecl → parameter symbols, receiver first
     Externs       map[i64]bool  // FuncDecl → a C function (ffi.hk)
     CVarArgs      map[i64][]i64 // call of a variadic C function → the types its extra arguments travel as
@@ -110,33 +110,33 @@ struct Info {
     StructLits    map[i64]i64 // StructLit → its type
     IsVariants    map[i64]VRef
     LetTypes      map[i64]i64
-    LetBorrows    map[i64]bool        // LetStmt → its single name borrows the value's place
-    Sources       map[i64][]BorrowSrc // FuncDecl with a borrowed result (&T) → where it borrows from
-    CallLets      map[i64]i64         // let x = f() where f returns &T (LetStmt → the call): x is that borrow
-    RetBorrows    map[i64]bool        // a returned place for a &T result: its address is returned
-    AbsentRets    map[i64]bool        // return _ for a &T result (the Ident): not found
-    AbsentSlots   map[i64]bool        // FuncDecl returning _ for a &mut T (or boxed) result: a hidden slot parameter
-    FwdCalls      map[i64]i64         // a borrowing call returned as it is (return f(), return m.get(k)) → the function returning it
-    SlotCalls     map[i64]i64         // a call given a slot of the caller's frame for its not-found result → the slot's pseudo-symbol
-    BorrowLits    map[i64]i64         // FuncLit returned for a &func result (a borrowing closure) → the FuncDecl returning it
-    EnvSlots      map[i64]i64         // FuncDecl returning a &func → the most captures of its literals and forwarded callees' (its caller's env slot)
-    EnvFwds       map[i64]i64         // a call of a &func function returned as it is → the FuncDecl returning it (the slot passed on)
-    KeptOperands  map[i64]bool        // an operand of a counted copy type the rest of its expression changes: read as a counted copy
-    TakeBorrows   map[i64]i64         // a place (or borrowing call) where a &T is expected → that &T: its address is the value
-    BoxBorrows    map[i64]bool        // a *T place taken (or returned) as a &T: what the box holds is borrowed
-    GetMutZeros   map[i64]syntax.Expr // m.entry(k) → the zero value (.zero()) inserted when k is absent
-    PartialMoves  map[i64]bool        // a field moved out of an owned local (left zeroed)
-    SpecMoves     map[i64]bool        // a counted copy moved at its last use (no count, the drop flag cleared)
-    AutoOwn       map[i64]bool        // a func literal that owns its captures without being written own func (it escapes)
-    Embeds        map[i64]string      // embed.File call → the file's contents
-    Captures      map[i64][]i64       // FuncLit → the outer variables it uses, in order
-    Insts         map[i64]i64         // f[T] (EInst or EIndex) → the instance's FuncDecl id
-    Ranges        map[i64]syntax.Stmt // a range loop, match or compound assignment → its expansion (range.hk, match.hk, stmt.hk)
-    TypeNames     map[i64]string      // a typeName(T) call → T as text
-    LitArrays     map[i64]syntax.Expr // Name{a, b} of a defined slice or array type → its array literal
-    GenVariants   map[i64]VRef        // a generic enum's variant used as a value (None, None[i64]) → its instance's variant
-    MutCaptures   map[i64][]i64       // FuncLit → those it changes (from the ownership pass)
-    EmbedDirs     map[i64][]EmbedFile // embed.Dir call → the files
+    LetBorrows    map[i64]bool           // LetStmt → its single name borrows the value's place
+    Sources       map[i64][]BorrowSrc    // FuncDecl with a borrowed result (&T) → where it borrows from
+    CallLets      map[i64]i64            // let x = f() where f returns &T (LetStmt → the call): x is that borrow
+    RetBorrows    map[i64]bool           // a returned place for a &T result: its address is returned
+    AbsentRets    map[i64]bool           // return _ for a &T result (the Ident): not found
+    AbsentSlots   map[i64]bool           // FuncDecl returning _ for a &mut T (or boxed) result: a hidden slot parameter
+    FwdCalls      map[i64]i64            // a borrowing call returned as it is (return f(), return m.get(k)) → the function returning it
+    SlotCalls     map[i64]i64            // a call given a slot of the caller's frame for its not-found result → the slot's pseudo-symbol
+    BorrowLits    map[i64]i64            // FuncLit returned for a &func result (a borrowing closure) → the FuncDecl returning it
+    EnvSlots      map[i64]i64            // FuncDecl returning a &func → the most captures of its literals and forwarded callees' (its caller's env slot)
+    EnvFwds       map[i64]i64            // a call of a &func function returned as it is → the FuncDecl returning it (the slot passed on)
+    KeptOperands  map[i64]bool           // an operand of a counted copy type the rest of its expression changes: read as a counted copy
+    TakeBorrows   map[i64]i64            // a place (or borrowing call) where a &T is expected → that &T: its address is the value
+    BoxBorrows    map[i64]bool           // a *T place taken (or returned) as a &T: what the box holds is borrowed
+    GetMutZeros   map[i64]syntax.Expr    // m.entry(k) → the zero value (.zero()) inserted when k is absent
+    PartialMoves  map[i64]bool           // a field moved out of an owned local (left zeroed)
+    SpecMoves     map[i64]bool           // a counted copy moved at its last use (no count, the drop flag cleared)
+    AutoOwn       map[i64]bool           // a func literal that owns its captures without being written own func (it escapes)
+    Embeds        map[i64]string         // embed.File call → the file's contents
+    Captures      map[i64][]i64          // FuncLit → the outer variables it uses, in order
+    Insts         map[i64]i64            // f[T] (EInst or EIndex) → the instance's FuncDecl id
+    Ranges        map[i64]rc syntax.Stmt // a range loop, match or compound assignment → its expansion (range.hk, match.hk, stmt.hk; a handle, to walk one while c changes)
+    TypeNames     map[i64]string         // a typeName(T) call → T as text
+    LitArrays     map[i64]syntax.Expr    // Name{a, b} of a defined slice or array type → its array literal
+    GenVariants   map[i64]VRef           // a generic enum's variant used as a value (None, None[i64]) → its instance's variant
+    MutCaptures   map[i64][]i64          // FuncLit → those it changes (from the ownership pass)
+    EmbedDirs     map[i64][]EmbedFile    // embed.Dir call → the files
     TypeArgs      map[i64]i64
     Sigs          map[i64]i64 // FuncDecl → its func type, receiver first
     ConstTypes    map[i64]i64
@@ -204,14 +204,16 @@ struct Checker {
     writes          map[string][]string // "fd|param" → the paths of that mut parameter the function may change ("" = all of it; writes.hk)
     wParams         map[i64]i64         // the function being checked: its mut parameters' symbols → their index (-1: the receiver)
     wPass           bool                // a summary pass: record writes, report nothing
-    wChanged        bool                // a summary grew in this pass
-    wCallers        map[i64][]i64       // function → those whose summary read its (-1: read what interface methods keep)
-    wDirty          map[i64]bool        // functions to walk again: a summary they read grew
+    wGrown          map[string][]string // ... what it was found to change in this round, more than writes says (ownall.hk)
+    distOf          map[i64]i64         // function → its groups of checked indexes so far (distinct.hk), so that they do not depend on the other functions
+    kGrown          map[string]bool     // ... the same of keeps
+    wGrew           map[i64]bool        // the functions with a summary that grew in this round (-1: one of keeps did)
+    wRead           []wEdge             // the summaries read in this round
     wReady          bool                // the summaries are complete: calls use them
     wBodies         map[i64]bool        // the functions with a body (the others: natives, C)
     keeps           map[string]bool     // "fd|param" → that read interface parameter may be kept past the call (keeps.hk)
     kParams         map[i64]i64         // the function being checked: its read interface parameters' symbols → their index
-    kAll            bool                // the keep summaries did not converge: every parameter may be kept
+    kAll            bool                // no summaries (HONK_WRITESETS=0): every parameter may be kept
     borrowIfaces    map[i64]string      // conversions of values holding borrows to an interface: expr id → what (keeps.hk)
     borrowIfacePos  map[i64]syntax.Pos  // ... and where
     ifaceOK         map[i64]bool        // ... the ones that are read arguments of calls not keeping them
@@ -275,6 +277,7 @@ struct Checker {
     promoted        []Promoted           // closures this function's ownership runs made own (undone by the fallback)
     specMovedSym    map[i64]bool         // variables some speculative move kept (verify.hk: owned)
     specBorrowSym   map[i64]bool         // speculative borrow bindings kept (verify.hk: borrows)
+    specBorrowLets  map[i64]bool         // ... and their lets (ownJoin)
     redundant       []RedundantAt        // clone(s) and own s of strings (copies): RedundantText
     callBorrows     []BRec               // what the last call walked borrowed (ocallAll)
     callReads       []map[i64]bool       // the calls being walked: the roots their read arguments name
@@ -504,26 +507,9 @@ func Check(p load.Program) Checker {
             }
         }
         c.fillCopies()
-        c.absentSlots(p)    // which functions pass a not-found slot on, which calls get one of their caller (borrows.hk)
-        c.envSlots()        // env slot sizes through forwarded &func calls (borrows.hk)
-        c.writeSummaries(p) // what each function may change of its mut parameters (writes.hk)
-        for let mut m = 0; m < len(p.Modules); m++ {
-            for let mut f = 0; f < len(p.Modules[m].Files); f++ {
-                for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
-                    if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
-                        c.fn = p.Modules[m].Files[f].Funcs[i].Id
-                        c.ownFuncSpec(p, p.Modules[m].Files[f].Funcs[i])
-                    }
-                }
-            }
-        }
-        for let mut k = 0; k < len(c.insts); k++ {
-            let inst = clone(c.insts[k])
-            inst.read(func(fd syntax.FuncDecl) {
-                c.fn = fd.Id
-                c.ownFuncSpec(p, fd)
-            })
-        }
+        c.absentSlots(p) // which functions pass a not-found slot on, which calls get one of their caller (borrows.hk)
+        c.envSlots()     // env slot sizes through forwarded &func calls (borrows.hk)
+        c.ownAll(p)      // the ownership rules (ownall.hk)
         c.checkViewArgs()
         c.checkLitCaptures()
         c.kReport()
@@ -542,9 +528,10 @@ func Check(p load.Program) Checker {
 // (its instances repeat them).
 func (c mut Checker) reportUnused(p load.Program) {
     let mut used map[i64]bool
-    for id in c.info.Uses.keys() {
-        let s, _ = c.info.Uses.get(id)
-        used.set(s, true)
+    for page in c.info.Uses.pages {
+        for s in page {
+            used.set(s, true)
+        }
     }
     // copies of one declaration (generic instances, the bodies of fields
     // loops and match variant arms, match type arms) share its position:

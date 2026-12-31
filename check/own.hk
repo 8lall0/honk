@@ -215,6 +215,7 @@ func (c mut Checker) ownFuncSpec(p load.Program, fd syntax.FuncDecl) {
     for sym in c.specLetSym.keys() {
         let id, _ = c.specLetSym.get(sym)
         c.info.LetBorrows.set(id, true)
+        c.specBorrowLets.set(id, true)
         c.specBorrowSym.set(sym, true)
     }
     for sym in c.specMoveSyms.keys() {
@@ -249,15 +250,23 @@ func (c mut Checker) promoteClosure(sym i64) bool {
         return false
     }
     let let_, _ = c.closureLets.get(lit)
-    c.info.AutoOwn.set(lit, true)
-    let _, _ = c.info.LetBorrows.del(let_)
-    c.syms[sym].Borrow = false
-    c.syms[sym].Owned = true
-    c.syms[sym].Slot = false
-    append(mut c.promoted, Promoted{ lit: lit, letId: let_, sym: sym })
+    let pr = Promoted{ lit: lit, letId: let_, sym: sym }
+    c.promote(pr)
+    append(mut c.promoted, pr)
     c.specChanged = true
     c.specSeen = true
     return true
+}
+
+func (c mut Checker) promote(pr Promoted) {
+    c.info.AutoOwn.set(pr.lit, true)
+    if pr.letId < 0 {
+        return
+    }
+    let _, _ = c.info.LetBorrows.del(pr.letId)
+    c.syms[pr.sym].Borrow = false
+    c.syms[pr.sym].Owned = true
+    c.syms[pr.sym].Slot = false
 }
 
 // unpromote undoes this function's promotions (the fallback run checks
@@ -366,11 +375,20 @@ func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OSta
     return st
 }
 
+// oexpanded walks what the checker made of statement id (Info.Ranges).
+func (c mut Checker) oexpanded(p load.Program, id i64, st0 own OState) OState {
+    let mut st = st0
+    let x, _ = c.info.Ranges.getClone(id)
+    x.read(func(e syntax.Stmt) {
+        st = c.ostmt(p, e, take(mut st))
+    })
+    return st
+}
+
 func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState {
     let mut st = st0
     if isRewritable(s) && c.info.Ranges.has(stmtId(s)) {
-        let mut x, _ = c.info.Ranges.getClone(stmtId(s))
-        return c.ostmt(p, x, st)
+        return c.oexpanded(p, stmtId(s), st)
     }
     match s {
         syntax.SBlock(b) {
@@ -381,8 +399,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
         }
         syntax.SAssign(a) {
             if c.info.Ranges.has(a.Id) {
-                let mut x, _ = c.info.Ranges.getClone(a.Id)
-                return c.ostmt(p, x, st)
+                return c.oexpanded(p, a.Id, st)
             }
             c.omove(p, a.Value, mut st)
             c.oassignTo(p, a.Target, a.Pos, mut st)
@@ -424,8 +441,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
                 if !c.info.Ranges.has(f.Id) {
                     return st
                 }
-                let mut x, _ = c.info.Ranges.getClone(f.Id)
-                return c.ostmt(p, x, st)
+                return c.oexpanded(p, f.Id, st)
             }
             return c.ofor(p, f, st)
         }
@@ -433,8 +449,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             if !c.info.Ranges.has(m.Id) {
                 return st
             }
-            let mut x, _ = c.info.Ranges.getClone(m.Id)
-            return c.ostmt(p, x, st)
+            return c.oexpanded(p, m.Id, st)
         }
         syntax.SBreak(b) {
             let n = c.ownLoopOf(b.Label)
@@ -682,11 +697,16 @@ func (c mut Checker) findHandler(p load.Program, b syntax.Block, h i64, st own O
     return false
 }
 
-func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h i64, st own OState) bool {
+func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h i64, st0 own OState) bool {
+    let mut st = st0
     let sid = stmtId(s)
     if sid >= 0 && c.info.Ranges.has(sid) {
-        let mut x, _ = c.info.Ranges.getClone(sid)
-        return c.handlerIn(p, x, h, st)
+        let x, _ = c.info.Ranges.getClone(sid)
+        let mut found = false
+        x.read(func(e syntax.Stmt) {
+            found = c.handlerIn(p, e, h, take(mut st))
+        })
+        return found
     }
     match s {
         syntax.SHandler(x) {

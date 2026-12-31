@@ -18,7 +18,7 @@ import "syntax"
 func (c mut Checker) typeMatch(p load.Program, m syntax.MatchStmt) {
     let t = c.resolveType(p, m.Type, c.mod, c.file)
     if t == TInvalid {
-        c.info.Ranges.set(m.Id, syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: m.Pos }))
+        c.info.Ranges.set(m.Id, rc(syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: m.Pos })))
         return
     }
     for arm in m.Arms {
@@ -36,7 +36,7 @@ func (c mut Checker) typeMatch(p load.Program, m syntax.MatchStmt) {
         return
     }
     c.errorf(m.Pos, fmt.Sprintf("match type: no arm fits %v (add an arm or an else)", c.ts.str(t)))
-    c.info.Ranges.set(m.Id, syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: m.Pos }))
+    c.info.Ranges.set(m.Id, rc(syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: m.Pos })))
 }
 
 // typeArm checks the chosen arm with its pattern's names bound.
@@ -63,7 +63,7 @@ func (c mut Checker) typeArm(p load.Program, m syntax.MatchStmt, body syntax.Blo
         }
     }
     let s = syntax.SBlock(b)
-    c.info.Ranges.set(m.Id, clone(s))
+    c.info.Ranges.set(m.Id, rc(clone(s)))
     append(mut c.binds, binds)
     c.stmt(p, s)
     truncate(mut c.binds, len(c.binds) - 1)

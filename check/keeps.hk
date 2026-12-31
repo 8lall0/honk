@@ -3,7 +3,7 @@
 // argument of a function that does not keep that parameter, for the call.
 // Keep summaries say which read interface parameters a function may keep:
 // recorded by the ownership walk (kNote, in ocall's argument loop) during
-// writeSummaries' passes, to the same fixed point (closed world). A
+// ownRounds' walks, to the same fixed point (closed world). A
 // parameter is kept when something rooted in it, still an interface (or a
 // slice of them: a variadic ...any), is cloned, passed own, passed to a
 // function value or interface method, to a native or C function (but the
@@ -166,10 +166,10 @@ func (c mut Checker) kNote(p load.Program, call syntax.CallExpr, ci CallInfo, i 
     }
     let idx, _ = c.kParams.get(root)
     let key = fmt.Sprintf("%v|%v", c.fn, idx)
-    if !c.keeps.has(key) {
-        c.keeps.set(key, true)
-        c.wGrew()
-        c.wAgain(-1)
+    if !c.keeps.has(key) && !c.kGrown.has(key) {
+        c.kGrown.set(key, true)
+        c.wGrew.set(c.fn, true)
+        c.wGrew.set(-1, true)
     }
 }
 

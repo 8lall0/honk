@@ -234,7 +234,7 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
     if len(names) == 0 {
         // nothing to walk: the body never runs (and is not checked)
         let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: prefix })
-        c.info.Ranges.set(f.Id, clone(s))
+        c.info.Ranges.set(f.Id, rc(clone(s)))
         c.stmt(p, s)
         return
     }
@@ -336,7 +336,7 @@ func (c mut Checker) onceWalk(p load.Program, f syntax.ForStmt, call syntax.Call
     let mut outer []syntax.Stmt
     append(mut outer, loop)
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
-    c.info.Ranges.set(f.Id, clone(s))
+    c.info.Ranges.set(f.Id, rc(clone(s)))
     c.stmt(p, s)
 }
 
@@ -506,7 +506,7 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
     }
     append(mut prefix, tail)
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: prefix })
-    c.info.Ranges.set(m.Id, clone(s))
+    c.info.Ranges.set(m.Id, rc(clone(s)))
     c.stmt(p, s)
 }
 
@@ -575,7 +575,7 @@ func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k i64) {
     let vname = c.ts.named[pc.named].VariantNames[pc.index]
     if nf == 0 {
         let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos })
-        c.info.Ranges.set(f.Id, clone(s))
+        c.info.Ranges.set(f.Id, rc(clone(s)))
         c.stmt(p, s)
         return
     }
@@ -636,7 +636,7 @@ func (c mut Checker) countedLoop(p load.Program, f syntax.ForStmt, n i64, chain 
     let mut outer = prefix
     append(mut outer, loop)
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
-    c.info.Ranges.set(f.Id, clone(s))
+    c.info.Ranges.set(f.Id, rc(clone(s)))
     c.stmt(p, s)
 }
 

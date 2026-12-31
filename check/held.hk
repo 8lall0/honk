@@ -82,7 +82,7 @@ func (c mut Checker) heldMatch(p load.Program, m syntax.MatchStmt) {
     append(mut c.heldPending, heldCtx{ iface: c.ts.derefAll(t), m: clone(m), mod: c.mod, file: c.file, fn: c.fn, results: clone(c.results), lastIsError: c.lastIsError,
         inHandler: c.inHandler, loops: clone(c.loops), handlers: clone(c.handlers), scopes: clone(c.scopes), binds: binds,
         payloads: clone(c.payloads), tagStack: clone(c.tagStack) })
-    c.info.Ranges.set(m.Id, c.heldChain(m, []syntax.Stmt{}))
+    c.info.Ranges.set(m.Id, rc(c.heldChain(m, []syntax.Stmt{})))
 }
 
 // heldChain links the arms into one chain ending in the else block.
@@ -131,7 +131,7 @@ func (c mut Checker) expandHeld(p load.Program) {
     for k in 0..len(c.heldPending) {
         let m = clone(c.heldPending[k].m)
         let arms = clone(c.heldPending[k].arms)
-        c.info.Ranges.set(m.Id, c.heldChain(m, arms))
+        c.info.Ranges.set(m.Id, rc(c.heldChain(m, arms)))
     }
 }
 

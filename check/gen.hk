@@ -750,7 +750,7 @@ func (g mut Gen) absorb(o mut Gen) {
     g.fuzzUsed = g.fuzzUsed || o.fuzzUsed
 }
 
-func addAll(to mut map[string]bool, from map[string]bool) {
+func addAll[K comparable](to mut map[K]bool, from map[K]bool) {
     for k, v in from {
         to.set(clone(k), v)
     }
@@ -2692,8 +2692,10 @@ func (g mut Gen) stmt(ck Checker, p load.Program, s syntax.Stmt) {
 
 func (g mut Gen) stmt0(ck Checker, p load.Program, s syntax.Stmt) {
     if isRewritable(s) && ck.info.Ranges.has(stmtId(s)) {
-        let mut x, _ = ck.info.Ranges.getClone(stmtId(s))
-        g.stmt(ck, p, x)
+        let x, _ = ck.info.Ranges.get(stmtId(s))
+        x.read(func(e syntax.Stmt) {
+            g.stmt(ck, p, e)
+        })
         return
     }
     match s {
@@ -2705,8 +2707,10 @@ func (g mut Gen) stmt0(ck Checker, p load.Program, s syntax.Stmt) {
         }
         syntax.SAssign(a) {
             if ck.info.Ranges.has(a.Id) {
-                let mut x, _ = ck.info.Ranges.getClone(a.Id)
-                g.stmt(ck, p, x)
+                let x, _ = ck.info.Ranges.get(a.Id)
+                x.read(func(e syntax.Stmt) {
+                    g.stmt(ck, p, e)
+                })
                 return
             }
             g.assign(ck, p, a)
@@ -2720,19 +2724,23 @@ func (g mut Gen) stmt0(ck Checker, p load.Program, s syntax.Stmt) {
         syntax.SFor(f) {
             // a range loop's expansion, or a loop with promoted fields made explicit
             if f.IsRange || ck.info.Ranges.has(f.Id) {
-                let mut x, _ = ck.info.Ranges.getClone(f.Id)
-                g.stmt(ck, p, x)
+                let x, _ = ck.info.Ranges.get(f.Id)
+                x.read(func(e syntax.Stmt) {
+                    g.stmt(ck, p, e)
+                })
                 return
             }
             g.forStmt(ck, p, f)
         }
         syntax.SMatch(m) {
-            let mut x, _ = ck.info.Ranges.getClone(m.Id)
-            if x is syntax.SBlock(b) && len(b.Stmts) > 1 && isMatchLet(b.Stmts[0]) {
-                g.matchBlock(ck, p, b)
-                return
-            }
-            g.stmt(ck, p, x)
+            let x, _ = ck.info.Ranges.get(m.Id)
+            x.read(func(e syntax.Stmt) {
+                if e is syntax.SBlock(b) && len(b.Stmts) > 1 && isMatchLet(b.Stmts[0]) {
+                    g.matchBlock(ck, p, b)
+                } else {
+                    g.stmt(ck, p, e)
+                }
+            })
         }
         syntax.SBreak(b) {
             let n = g.loopOf(b.Label)

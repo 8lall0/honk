@@ -36,7 +36,7 @@ func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
             if s is syntax.SNone {
                 return
             }
-            c.info.Ranges.set(f.Id, clone(s))
+            c.info.Ranges.set(f.Id, rc(clone(s)))
             c.stmt(p, s)
             return
         }
@@ -76,7 +76,7 @@ func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
         c.errorf(exprPos(f.Range), fmt.Sprintf("cannot range over %v (%v): only slices, strings, maps, channels and functions func(yield func(K[, V]) bool)", exprString(f.Range), c.ts.str(t)))
         return
     }
-    c.info.Ranges.set(f.Id, clone(s))
+    c.info.Ranges.set(f.Id, rc(clone(s)))
     c.stmt(p, s)
 }
 
@@ -170,7 +170,7 @@ func (c mut Checker) rangeCount(p load.Program, f syntax.ForStmt) {
     append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: f.Label, HasInit: true, Init: init, Cond: cond, Post: new(post),
         Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
-    c.info.Ranges.set(f.Id, clone(s))
+    c.info.Ranges.set(f.Id, rc(clone(s)))
     c.stmt(p, s)
 }
 

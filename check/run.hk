@@ -1531,7 +1531,11 @@ func (r mut runner) stmt(c Checker, p load.Program, s syntax.Stmt) i64 {
     if !(s is syntax.SBlock(_)) && c.info.Ranges.has(stmtId(s)) {
         // a loop over something, a match, x += 1: what the checker made of it
         let x, _ = c.info.Ranges.get(stmtId(s))
-        return r.stmt(c, p, x)
+        let mut end = goOn
+        x.read(func(e syntax.Stmt) {
+            end = r.stmt(c, p, e)
+        })
+        return end
     }
     match s {
         syntax.SNone {

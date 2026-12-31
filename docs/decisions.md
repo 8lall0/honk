@@ -1324,7 +1324,10 @@ honk check of the compiler 8.7 -> 3.9 s of CPU on a busy machine, small
 programs about 25% less; the skipped walks added nothing, so the sets come
 in the same order (677 programs, the same IR and messages). On by default the same day (user's call,
 knowing the cost): `HONK_WRITESETS=0` turns them off, for ownmatrix's
-oracle too.
+oracle too. Since 2026-12-31 the walks run in rounds on several processors
+(`ownAll`, implementation.md "The ownership pass on every processor"), and a
+set of more than 12 paths has its deepest cut shorter instead of becoming
+all of the parameter.
 
 ## Unused handlers refused; getMut renamed entry
 

@@ -81,19 +81,7 @@ struct vUnit {
 // VerifyIR writes the IR of every function own.hk checked, in their order,
 // whatever the number of processors.
 func (c mut Checker) VerifyIR(p load.Program) []string {
-    let mut units []vUnit
-    for m in 0..len(p.Modules) {
-        for f in 0..len(p.Modules[m].Files) {
-            for i in 0..len(p.Modules[m].Files[f].Funcs) {
-                if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
-                    append(mut units, vUnit{ m: m, f: f, i: i, inst: -1 })
-                }
-            }
-        }
-    }
-    for k in 0..len(c.insts) {
-        append(mut units, vUnit{ inst: k })
-    }
+    let units = c.programUnits(p)
     // what the functions share is made first: the numbers of the interface
     // methods called, and a symbol of each type (temp)
     let mut calls []CallInfo
@@ -710,8 +698,10 @@ func (w mut VWriter) vtempPlace(c Checker, x syntax.Expr) PlaceInfo {
 
 func (w mut VWriter) vstmt0(c Checker, p load.Program, s syntax.Stmt) {
     if isRewritable(s) && c.info.Ranges.has(stmtId(s)) {
-        let mut x, _ = c.info.Ranges.getClone(stmtId(s))
-        w.vstmt(c, p, x)
+        let x, _ = c.info.Ranges.get(stmtId(s))
+        x.read(func(e syntax.Stmt) {
+            w.vstmt(c, p, e)
+        })
         return
     }
     match s {
@@ -723,8 +713,10 @@ func (w mut VWriter) vstmt0(c Checker, p load.Program, s syntax.Stmt) {
         }
         syntax.SAssign(a) {
             if c.info.Ranges.has(a.Id) {
-                let mut x, _ = c.info.Ranges.getClone(a.Id)
-                w.vstmt(c, p, x)
+                let x, _ = c.info.Ranges.get(a.Id)
+                x.read(func(e syntax.Stmt) {
+                    w.vstmt(c, p, e)
+                })
                 return
             }
             w.vmove(c, p, a.Value)
@@ -762,8 +754,10 @@ func (w mut VWriter) vstmt0(c Checker, p load.Program, s syntax.Stmt) {
             // a range loop's expansion, or a loop with promoted fields made explicit
             if f.IsRange || c.info.Ranges.has(f.Id) {
                 if c.info.Ranges.has(f.Id) {
-                    let mut x, _ = c.info.Ranges.getClone(f.Id)
-                    w.vstmt(c, p, x)
+                    let x, _ = c.info.Ranges.get(f.Id)
+                    x.read(func(e syntax.Stmt) {
+                        w.vstmt(c, p, e)
+                    })
                 }
                 return
             }
@@ -771,8 +765,10 @@ func (w mut VWriter) vstmt0(c Checker, p load.Program, s syntax.Stmt) {
         }
         syntax.SMatch(m) {
             if c.info.Ranges.has(m.Id) {
-                let mut x, _ = c.info.Ranges.getClone(m.Id)
-                w.vstmt(c, p, x)
+                let x, _ = c.info.Ranges.get(m.Id)
+                x.read(func(e syntax.Stmt) {
+                    w.vstmt(c, p, e)
+                })
             }
         }
         syntax.SBreak(b) {
@@ -1320,7 +1316,12 @@ func (c Checker) vhandlerIn(s syntax.Stmt, h i64) (syntax.Block, bool) {
     if sid >= 0 && c.info.Ranges.has(sid) {
         // an expansion (range loop, match, fields): its statements
         let x, _ = c.info.Ranges.get(sid)
-        return c.vhandlerIn(x, h)
+        let mut body = syntax.Block{}
+        let mut found = false
+        x.read(func(e syntax.Stmt) {
+            body, found = c.vhandlerIn(e, h)
+        })
+        return body, found
     }
     match s {
         syntax.SHandler(x) {

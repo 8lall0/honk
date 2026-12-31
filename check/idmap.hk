@@ -1,0 +1,43 @@
+module check
+
+// IdMap is a map from the ids of expressions, bindings and names to types or
+// symbols: pages of an array, faster to read and to copy than a map. Ids are
+// given one after the other within a file, with gaps between files
+// (load.parseAll): a page nobody writes to is empty.
+struct IdMap {
+    pages [][]i64 // of idPage values each, or none; noId: none
+}
+
+let idPage = 512
+let noId = -9223372036854775807
+
+func (m IdMap) get(id i64) (i64, bool) {
+    let p = id / idPage
+    if id < 0 || p >= len(m.pages) || len(m.pages[p]) == 0 {
+        return 0, false
+    }
+    let v = m.pages[p][id % idPage]
+    if v == noId {
+        return 0, false
+    }
+    return v, true
+}
+
+func (m IdMap) has(id i64) bool {
+    let _, ok = m.get(id)
+    return ok
+}
+
+func (m mut IdMap) set(id i64, v i64) {
+    let p = id / idPage
+    for len(m.pages) <= p {
+        append(mut m.pages, []i64{})
+    }
+    if len(m.pages[p]) == 0 {
+        m.pages[p] = make([]i64, idPage)
+        for i in 0..idPage {
+            m.pages[p][i] = noId
+        }
+    }
+    m.pages[p][id % idPage] = v
+}

@@ -163,7 +163,7 @@ no b.Fatal (benchmarks run on main: t.FailNow there, and in fuzz inputs under li
 
 ## Write sets
 
-the summary passes add ~50% to honk check of the compiler (1.04 s → 1.58 s; a worklist was slower); no HONK_REDUNDANT listing of the clones they free.
+no HONK_REDUNDANT listing of the clones they free.
 
 ## min/max
 

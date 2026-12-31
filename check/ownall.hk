@@ -1,0 +1,324 @@
+module check
+
+import "load"
+import "os"
+import "syntax"
+import "thread"
+
+// The ownership pass over a whole program, on every processor. Each worker
+// has a copy of the checker of its own (an ownWalker) and walks some of the
+// functions with it, always the same ones: a walk leaves what the next walk
+// of that function knows of its closures. What the walks find is joined in
+// the order of the program, and no walk sees what another one of its round
+// found, so the number of workers changes nothing.
+
+// a summary of callee read by caller
+struct wEdge {
+    callee i64
+    caller i64
+}
+
+struct ownWalker {
+    c     Checker
+    units []i64     // the functions it walks (indexes)
+    done  []ownDone // the last walk of each
+}
+
+// ownDone is what the last walk of a function leaves outside the maps.
+struct ownDone {
+    unit     i64
+    errs     []syntax.Diag
+    promoted []Promoted
+}
+
+// ownAll computes every function's write sets and kept parameters, then
+// checks every function.
+//
+// The summaries: rounds of the ownership walk with no speculation and no
+// errors kept, from "changes nothing" up to a fixed point (the least one,
+// so recursion works). After the first round only a function that read a
+// summary grown since is walked again: another walk of the others would
+// add nothing. $HONK_WRITESETS=0 turns them off (every mut argument changes
+// all of itself, as before 2026-12-03).
+func (c mut Checker) ownAll(p load.Program) {
+    let units = c.programUnits(p)
+    let mut ids []i64
+    for u in units {
+        append(mut ids, c.unitId(p, u))
+    }
+    let off = os.Getenv("HONK_WRITESETS") == "0"
+    c.kAll = off // no summaries: any interface parameter may be kept (keeps.hk)
+    c.wPass = !off
+    if !off {
+        // every body first: a callee not walked yet would count as
+        // unknown, and a write set never shrinks
+        for k in 0..len(units) {
+            if c.unitHasBody(p, units[k]) {
+                c.wBodies.set(ids[k], true)
+            }
+        }
+    }
+    let vals = take(mut c.info.ConstVals) // (no rule reads them: not to be copied)
+    let queue = make(chan i64, len(units))
+    for k in 0..len(units) {
+        send(queue, k)
+    }
+    close(queue)
+    // a copy of the checker costs as much as walking hundreds of functions,
+    // and more at once wait for memory (measured: 4 to 6 are the fastest)
+    let n = max(1, min(generators(), 6, len(units) / 400))
+    let mut ws []ownWalker
+    for _ in 0..n {
+        append(mut ws, ownWalker{})
+    }
+    let pool = thread.NewPool(n)
+    ownFirst(pool, c, p, units, queue, mut ws)
+    if !off {
+        c.ownRounds(pool, p, units, ids, mut ws)
+    }
+    ownEach(pool, mut ws, func(w mut ownWalker) {
+        w.last(p, units)
+    })
+    c.info.ConstVals = vals
+    c.ownJoin(units, mut ws)
+    ownEach(pool, mut ws, func(w mut ownWalker) {
+        w = ownWalker{} // freed at once too
+    })
+}
+
+// ownFirst makes the walkers; each takes functions from queue, and walks
+// them for the first round of the summaries (Checker.wPass).
+func ownFirst(pool thread.Pool, c Checker, p load.Program, units []vUnit, queue chan i64, ws mut []ownWalker) {
+    let n = len(ws)
+    if n > 1 {
+        pool.All(ownFirst(pool, c, p, units, queue, mut ws[:n / 2]), ownFirst(pool, c, p, units, queue, mut ws[n / 2:]))
+        return
+    }
+    ws[0].c = clone(c)
+    for k in queue {
+        append(mut ws[0].units, k)
+        if c.wPass {
+            ws[0].c.wWalk(p, units[k])
+        }
+    }
+}
+
+// ownEach runs f on every walker at once.
+func ownEach(pool thread.Pool, ws mut []ownWalker, f func(mut ownWalker)) {
+    let n = len(ws)
+    if n == 1 {
+        f(mut ws[0])
+        return
+    }
+    pool.All(ownEach(pool, mut ws[:n / 2], f), ownEach(pool, mut ws[n / 2:], f))
+}
+
+// ownRounds joins what each round found and walks again the functions that
+// read it, until no summary grows.
+func (c mut Checker) ownRounds(pool thread.Pool, p load.Program, units []vUnit, ids []i64, ws mut []ownWalker) {
+    let mut callers map[i64]map[i64]bool
+    for {
+        let mut grew map[i64]bool
+        let mut writes map[string][]string
+        let mut keeps map[string]bool
+        for i in 0..len(ws) {
+            for e in take(mut ws[i].c.wRead) {
+                if !callers.has(e.callee) {
+                    callers.set(e.callee, map[i64]bool{})
+                }
+                let by, _ = callers.getMut(e.callee)
+                by.set(e.caller, true)
+            }
+            for id, _ in take(mut ws[i].c.wGrew) {
+                grew.set(id, true)
+            }
+            for key, paths in take(mut ws[i].c.wGrown) {
+                writes.set(clone(key), clone(paths))
+            }
+            for key, _ in take(mut ws[i].c.kGrown) {
+                keeps.set(clone(key), true)
+            }
+        }
+        if len(grew) == 0 {
+            break
+        }
+        let mut again map[i64]bool
+        for id, _ in grew {
+            if callers.has(id) {
+                let by, _ = callers.get(id)
+                for f, _ in by {
+                    again.set(f, true)
+                }
+            }
+        }
+        c.wLearn(writes, keeps)
+        ownEach(pool, mut ws, func(w mut ownWalker) {
+            w.c.wLearn(writes, keeps)
+            for k in w.units {
+                if again.has(ids[k]) {
+                    w.c.wWalk(p, units[k])
+                }
+            }
+        })
+    }
+    c.wPass = false
+    c.wReady = true
+    for i in 0..len(ws) {
+        ws[i].c.wPass = false
+        ws[i].c.wReady = true
+    }
+}
+
+func (c mut Checker) wLearn(writes map[string][]string, keeps map[string]bool) {
+    for key, paths in writes {
+        c.writes.set(clone(key), clone(paths))
+    }
+    for key, _ in keeps {
+        c.keeps.set(clone(key), true)
+    }
+}
+
+// wWalk is a walk of the summaries: no speculation, no errors. Every
+// function is walked once, also one with no parameter to note: the walk
+// leaves what the last one knows of closures
+// (examples/errors/borrow_closure_changes_holder_source is accepted
+// without it).
+func (c mut Checker) wWalk(p load.Program, u vUnit) {
+    c.specOff = true
+    c.specReset()
+    c.withUnit(p, u, func(c mut Checker, fd syntax.FuncDecl) {
+        c.ownFunc(p, fd)
+    })
+    c.specOff = false
+    c.specReset()
+    c.dropErrs(0)
+}
+
+// last is the walk of each function that counts.
+func (w mut ownWalker) last(p load.Program, units []vUnit) {
+    for k in w.units {
+        w.c.withUnit(p, units[k], func(c mut Checker, fd syntax.FuncDecl) {
+            c.ownFuncSpec(p, fd)
+        })
+        // (none stays: a function's errors do not depend on those before it)
+        let errs = clone(w.c.errs)
+        w.c.dropErrs(0)
+        append(mut w.done, ownDone{ unit: k, errs: errs, promoted: take(mut w.c.promoted) })
+    }
+}
+
+// ownJoin puts what the walks found into c: their keys are of one function
+// each (expressions, statements, variables), so only the order of the
+// functions matters.
+func (c mut Checker) ownJoin(units []vUnit, ws mut []ownWalker) {
+    let mut from []i64
+    let mut at []i64
+    for _ in units {
+        append(mut from, 0)
+        append(mut at, 0)
+    }
+    for i in 0..len(ws) {
+        for j in 0..len(ws[i].done) {
+            from[ws[i].done[j].unit] = i
+            at[ws[i].done[j].unit] = j
+        }
+    }
+    for k in 0..len(units) {
+        for e in ws[from[k]].done[at[k]].errs {
+            c.errorf(e.Pos, clone(e.Msg))
+        }
+        for pr in ws[from[k]].done[at[k]].promoted {
+            c.promote(pr)
+        }
+    }
+    for i in 0..len(ws) {
+        addAll(mut c.info.SpecMoves, ws[i].c.info.SpecMoves)
+        addAll(mut c.info.PartialMoves, ws[i].c.info.PartialMoves)
+        addAll(mut c.info.KeptOperands, ws[i].c.info.KeptOperands)
+        addAll(mut c.info.AutoOwn, ws[i].c.info.AutoOwn)
+        addAll(mut c.specMovedSym, ws[i].c.specMovedSym)
+        addAll(mut c.specBorrowSym, ws[i].c.specBorrowSym)
+        addAll(mut c.ifaceOK, ws[i].c.ifaceOK)
+        for id in ws[i].c.info.LetBorrows.keys() {
+            if ws[i].c.specBorrowLets.has(id) {
+                c.info.LetBorrows.set(id, true)
+            }
+        }
+        // (the verifier's IR asks what a call of a variable runs: closureLit)
+        for sym, lit in ws[i].c.closureSyms {
+            c.closureSyms.set(sym, lit)
+        }
+        for sym, ls in ws[i].c.closureBorrows {
+            c.closureBorrows.set(sym, clone(ls))
+        }
+        for id, why in ws[i].c.kWhy {
+            c.kWhy.set(id, clone(why))
+        }
+        for id, syms in ws[i].c.info.MutCaptures {
+            c.info.MutCaptures.set(id, clone(syms))
+        }
+        for id, path in ws[i].c.info.DistPaths {
+            c.info.DistPaths.set(id, clone(path))
+        }
+        for id, checks in ws[i].c.info.DistChecks {
+            c.info.DistChecks.set(id, clone(checks))
+        }
+    }
+}
+
+// withUnit calls f with c, about to walk function u, and u.
+func (c mut Checker) withUnit(p load.Program, u vUnit, f func(mut Checker, syntax.FuncDecl)) {
+    let id = c.unitId(p, u)
+    c.fn = id
+    c.distGroups, _ = c.distOf.get(id)
+    if u.inst < 0 {
+        f(mut c, p.Modules[u.m].Files[u.f].Funcs[u.i])
+    } else {
+        let inst = clone(c.insts[u.inst])
+        inst.read(func(fd syntax.FuncDecl) {
+            f(mut c, fd)
+        })
+    }
+    c.distOf.set(id, c.distGroups)
+}
+
+func (c Checker) unitId(p load.Program, u vUnit) i64 {
+    if u.inst < 0 {
+        return p.Modules[u.m].Files[u.f].Funcs[u.i].Id
+    }
+    let mut id = 0
+    c.insts[u.inst].read(func(fd syntax.FuncDecl) {
+        id = fd.Id
+    })
+    return id
+}
+
+func (c Checker) unitHasBody(p load.Program, u vUnit) bool {
+    if u.inst < 0 {
+        return p.Modules[u.m].Files[u.f].Funcs[u.i].HasBody
+    }
+    let mut has = false
+    c.insts[u.inst].read(func(fd syntax.FuncDecl) {
+        has = fd.HasBody
+    })
+    return has
+}
+
+// programUnits is every function to judge and compile: the declarations
+// that are not generic, then the instances.
+func (c Checker) programUnits(p load.Program) []vUnit {
+    let mut units []vUnit
+    for m in 0..len(p.Modules) {
+        for f in 0..len(p.Modules[m].Files) {
+            for i in 0..len(p.Modules[m].Files[f].Funcs) {
+                if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
+                    append(mut units, vUnit{ m: m, f: f, i: i, inst: -1 })
+                }
+            }
+        }
+    }
+    for k in 0..len(c.insts) {
+        append(mut units, vUnit{ inst: k })
+    }
+    return units
+}

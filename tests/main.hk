@@ -1082,8 +1082,8 @@ func checkArduinos(honk string, name string) string {
 
 // checkLeafs checks that the leaf functions a build remembers for the next
 // (the cache's leafs-...) and the number of processors that generate it change
-// nothing in its code, also when the file
-// is wrong ("" if so).
+// nothing in its code or its ownership IR, also when the file is wrong
+// ("" if so).
 func checkLeafs(honk string) string {
     let dir = fmt.Sprintf("%v/honk-leafs-%v", tempDir(), os.Getpid())
     let _ = os.MkdirAll(dir)
@@ -1120,6 +1120,20 @@ func checkLeafs(honk string) string {
                     }
                     let _ = os.WriteFile(dir + "/" + e.Name(), []u8(wrong))
                 }
+            }
+        }
+    }
+    // what the ownership walks and the verifier's IR say (check/ownall.hk)
+    for example in []string{"closure_writes_through", "write_sets_order"} {
+        first = ""
+        for n in workers {
+            let _, errs, code = honkRunEnv(honk, []string{"check", "-verify-ir", ll, "examples/" + example}, "", ".", []string{"HONK_GEN_WORKERS=" + n})
+            let ir = readText(ll)
+            if first == "" {
+                first = clone(ir)
+            }
+            if code != 0 || ir == "" || ir != first {
+                bad += fmt.Sprintf("the ownership IR of %v with %v workers: exit %v, or another than with one\n%v", example, n, code, errs)
             }
         }
     }
