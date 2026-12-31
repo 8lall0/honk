@@ -12,12 +12,24 @@ your project names in its `honk.mod` may use them:
 ```
 module myprogram
 
-trusted fast
+dir fast {
+    allow asm
+}
 ```
 
 `fast` is a directory of the project; `.` is the one `honk.mod` is in. Only
 your own `honk.mod` counts: a package you download cannot trust itself. If
-you want one that uses assembly, name it: `trusted github.com/user/fast`.
+you want one that uses assembly, say so where you require it:
+
+```
+require github.com/user/fast v1.2.0 {
+    allow asm
+}
+```
+
+C functions are allowed on their own, with `allow c`. (Until 0.6 a line
+`trusted fast` allowed both. It still works, and `honk fmt -w honk.mod`
+rewrites it.)
 
 In VS Code and Zed you are asked the first time a module uses `asm`, and
 there is a quick fix that adds the line.
@@ -67,7 +79,7 @@ plain Honk.
 
 ## C functions
 
-In a trusted module, a function with no body is the C function of that name:
+In a module with `allow c`, a function with no body is the C function of that name:
 
 ```go
 module clib

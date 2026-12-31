@@ -126,11 +126,12 @@ struct Server {
     questions []Trust           // question k has the id "trust-k"
 }
 
-// Trust is a module to be trusted: the document using asm, and its name in
-// honk.mod's trusted lines.
+// Trust is a module to be trusted: the document using asm or C functions,
+// its name in honk.mod, and which of the two ("asm", "c").
 struct Trust {
     uri  string
     name string
+    what string
 }
 
 let trustIt = "Trust it"
@@ -381,12 +382,12 @@ func Serve(arch string) i64 {
             }
             "workspace/executeCommand" {
                 let mut c Command
-                if json.Unmarshal(clone(m.Params), mut c) != error.No || c.Command != "honk.trust" || len(c.Arguments) != 2 {
+                if json.Unmarshal(clone(m.Params), mut c) != error.No || c.Command != "honk.trust" || len(c.Arguments) != 3 {
                     s.replyError(id, -32602, "invalid params")
                     continue
                 }
                 s.reply(id, "null")
-                s.trust(c.Arguments[0], c.Arguments[1])
+                s.trust(c.Arguments[0], c.Arguments[1], c.Arguments[2])
             }
             "workspace/symbol" {
                 let mut qp = QueryParams{}
@@ -510,34 +511,45 @@ func (s mut Server) checkFile(uri string) {
     s.published = now
 }
 
-// trustName is the module that msg, an error of the checker's, says to name
-// in honk.mod's trusted lines ("": none).
-func trustName(msg string) string {
-    let _, rest, found = strings.Cut(msg, "add the line `trusted ")
-    if !found {
-        return ""
+// trustName is the module that msg, an error of the checker's, says to allow
+// something in honk.mod, and what: "asm" or "c" ("", "": none).
+func trustName(msg string) (string, string) {
+    let _, own_, mine = strings.Cut(msg, "add `dir ")
+    if mine {
+        let name, rest, _ = strings.Cut(own_, " { allow ")
+        let what, _, _ = strings.Cut(rest, " ")
+        return name, what
     }
+    let _, dep, found = strings.Cut(msg, "add `allow ")
+    if !found {
+        return "", ""
+    }
+    let what, rest, _ = strings.Cut(dep, "` to the block of `require ")
     let name, _, _ = strings.Cut(rest, "`")
-    return clone(name)
+    return name, what
 }
 
 // ask asks, once for each module, whether to trust the one msg is about.
 func (s mut Server) ask(uri string, root string, msg string) {
-    let name = trustName(msg)
-    let key = root + "\n" + name
+    let name, what = trustName(msg)
+    let key = root + "\n" + name + " " + what
     if name == "" || !s.asks || s.asked.has(key) {
         return
     }
     s.asked.set(key, true)
-    let mut what = "Module " + name
+    let mut who = "Module " + name
     if name == "." {
-        what = "This module"
+        who = "This module"
     }
-    let q = ShowMessageParams{ Type: 2, Message: what + " uses asm or C functions, whose memory safety Honk cannot check. Trust it? (This adds `trusted " + name + "` to honk.mod.)",
+    let mut uses = "assembly"
+    if what == "c" {
+        uses = "C functions"
+    }
+    let q = ShowMessageParams{ Type: 2, Message: who + " uses " + uses + ", whose memory safety Honk cannot check. Trust it? (This writes `allow " + what + "` for it in honk.mod.)",
         Actions: []MessageAction{MessageAction{ Title: trustIt }, MessageAction{ Title: "Not now" }} }
     let b, _ = json.Marshal(q)
     s.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":"trust-%v","method":"window/showMessageRequest","params":%v}`, len(s.questions), text(b)))
-    append(mut s.questions, Trust{ uri: clone(uri), name: name })
+    append(mut s.questions, Trust{ uri: clone(uri), name: name, what: what })
 }
 
 // answer takes the client's answer to question id.
@@ -549,7 +561,7 @@ func (s mut Server) answer(id string, result json.RawMessage) {
     for i in 0..len(s.questions) {
         if id == `"trust-` + str(i) + `"` {
             let t = clone(s.questions[i])
-            s.trust(t.uri, t.name)
+            s.trust(t.uri, t.name, t.what)
             return
         }
     }
@@ -557,11 +569,11 @@ func (s mut Server) answer(id string, result json.RawMessage) {
 
 // trust names a module in the honk.mod above the document uri, and checks
 // the document again.
-func (s mut Server) trust(uri string, name string) {
+func (s mut Server) trust(uri string, name string, what string) {
     let root, ferr = load.FindRoot(path.Dir(uriPath(uri)))
     let mut err = clone(ferr)
     if err == error.No {
-        err = load.AddTrusted(root, name)
+        err = load.AddAllow(root, name, what)
     }
     if err != error.No {
         let m, _ = json.Marshal(fmt.Sprintf("honk.mod is not changed: %v", err))
@@ -575,13 +587,13 @@ func (s mut Server) trust(uri string, name string) {
 func trustActions(p CodeActionParams) []CodeAction {
     let mut out []CodeAction
     for d in p.Context.Diagnostics {
-        let name = trustName(d.Message)
+        let name, what = trustName(d.Message)
         if name == "" {
             continue
         }
-        let title = "Trust this module: add `trusted " + name + "` to honk.mod"
+        let title = "Trust this module: allow " + what + " for " + name + " in honk.mod"
         append(mut out, CodeAction{ Title: title, Kind: "quickfix", Diagnostics: []Diagnostic{clone(d)},
-            Command: Command{ Title: title, Command: "honk.trust", Arguments: []string{clone(p.TextDocument.Uri), name} } })
+            Command: Command{ Title: title, Command: "honk.trust", Arguments: []string{clone(p.TextDocument.Uri), name, what} } })
     }
     return out
 }

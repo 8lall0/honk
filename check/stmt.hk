@@ -90,8 +90,8 @@ func (c mut Checker) addParam(name string, pos syntax.Pos, pt PType) i64 {
 // modules may rely on native code.
 func (c mut Checker) nativeDecl(fd syntax.FuncDecl, m i64) {
     let key = fmt.Sprintf("%v.%v", c.modPaths[m], fd.Name)
-    if !c.trusted[m] {
-        c.errorf(fd.Pos, fmt.Sprintf("%v has no body: only trusted modules can declare native functions", funcName(fd)))
+    if !c.mayC[m] {
+        c.errorf(fd.Pos, fmt.Sprintf("%v has no body: only trusted modules can declare native functions: %v", funcName(fd), c.trustHint(m, "c")))
     } else if fd.HasRecv {
         c.errorf(fd.Pos, fmt.Sprintf("method %v needs a body: only plain functions can be native", funcName(fd)))
     } else if !c.natives.has(key) && (!isStdPath(c.modPaths[m]) || c.modPaths[m] == "std/internal/wasm" || strings.HasPrefix(key, "std/board/")) {
@@ -1244,8 +1244,8 @@ func numbered(r string, prefix string, lo i64, hi i64, suffix string) bool {
 // operands are copy-type locals (out ones mutable) and its registers exist
 // on the target.
 func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
-    if !c.trusted[c.mod] {
-        c.errorf(s.Pos, "asm is only allowed in trusted modules: " + c.trustHint(c.mod))
+    if !c.mayAsm[c.mod] {
+        c.errorf(s.Pos, "asm is only allowed in trusted modules: " + c.trustHint(c.mod, "asm"))
     }
     // the registers holding a slice, array, struct or string's address: whether
     // the text may write through them (mut operands)
@@ -1301,12 +1301,16 @@ func (c Checker) asmMemType(t i64) bool {
     return !c.ffiScalar(t) && c.ffiPlain(t)
 }
 
-// trustHint says how module m becomes trusted (lsp.hk finds the line in it).
-func (c Checker) trustHint(m i64) string {
-    return fmt.Sprintf("add the line `trusted %v` to honk.mod", c.trustName(m))
+// trustHint says how module m is allowed asm or C functions (lsp.hk finds the
+// name and the word in it).
+func (c Checker) trustHint(m i64, what string) string {
+    if c.owners[m] != "" {
+        return fmt.Sprintf("add `allow %v` to the block of `require %v` in honk.mod", what, c.owners[m])
+    }
+    return fmt.Sprintf("add `dir %v { allow %v }` to honk.mod", c.trustName(m), what)
 }
 
-// trustName is how module m is written in honk.mod's trusted lines.
+// trustName is how module m is written in honk.mod's dir lines.
 func (c Checker) trustName(m i64) string {
     if c.modPaths[m] != "" {
         return c.modPaths[m]

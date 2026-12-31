@@ -1,4 +1,6 @@
 module example.com/dep
 
-trusted .
+dir . {
+    allow asm c
+}
 trusted example.com/dep

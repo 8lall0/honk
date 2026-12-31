@@ -1,3 +1,7 @@
 module sdldemo
-trusted sdl
+
+dir sdl {
+    allow c
+}
+
 link SDL3

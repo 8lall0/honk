@@ -5,6 +5,7 @@
 // honk.sum their tree hashes. Only these commands use the network.
 module main
 
+import "encoding/json"
 import "fmt"
 import "load"
 import "os"
@@ -264,7 +265,74 @@ func isDirectory(p string) bool {
     return err == error.No && st.IsDir()
 }
 
-// modCmd: honk mod download | verify | vendor.
+// modJSON and its parts are honk.mod as honk mod json prints it, for other
+// tools.
+struct modJSON {
+    Module   string         `json:"module"`
+    Honk     string         `json:"honk,omitempty"`
+    Require  []requireJSON  `json:"require"`
+    Replace  []replaceJSON  `json:"replace,omitempty"`
+    Dir      []dirJSON      `json:"dir,omitempty"`
+    Link     []string       `json:"link,omitempty"`
+    Platform []platformJSON `json:"platform,omitempty"`
+}
+
+struct requireJSON {
+    Path     string   `json:"path"`
+    Version  string   `json:"version"`
+    Indirect bool     `json:"indirect,omitempty"`
+    Allow    []string `json:"allow,omitempty"`
+}
+
+struct replaceJSON {
+    Path string `json:"path"`
+    Dir  string `json:"dir"`
+}
+
+struct dirJSON {
+    Path  string   `json:"path"`
+    Allow []string `json:"allow"`
+}
+
+struct platformJSON {
+    Name     string `json:"name"`
+    Arch     string `json:"arch,omitempty"`
+    NoSerial bool   `json:"noserial,omitempty"`
+}
+
+func modInfo(m load.ModFile) modJSON {
+    let mut j = modJSON{ Module: clone(m.Name), Honk: clone(m.Honk), Link: clone(m.Links), Require: []requireJSON{} }
+    for r in m.Requires {
+        append(mut j.Require, requireJSON{ Path: clone(r.Path), Version: clone(r.Version), Indirect: r.Indirect, Allow: allowOf(m, r.Path) })
+    }
+    for r in m.Replaces {
+        append(mut j.Replace, replaceJSON{ Path: clone(r.Path), Dir: clone(r.Dir) })
+    }
+    for d in m.Dirs {
+        append(mut j.Dir, dirJSON{ Path: clone(d.Path), Allow: allowOf(m, d.Path) })
+    }
+    for t in m.Trusted {
+        append(mut j.Dir, dirJSON{ Path: clone(t), Allow: allowOf(m, t) })
+    }
+    if m.Platform != "" {
+        append(mut j.Platform, platformJSON{ Name: clone(m.Platform), Arch: clone(m.Arch), NoSerial: m.NoSerial > 0 })
+    }
+    return j
+}
+
+func allowOf(m load.ModFile, p string) []string {
+    let hasAsm, hasC = m.Allowed(p)
+    let mut out []string
+    if hasAsm {
+        append(mut out, "asm")
+    }
+    if hasC {
+        append(mut out, "c")
+    }
+    return out
+}
+
+// modCmd: honk mod download | verify | tidy | vendor | json.
 func modCmd(args []string) i64 {
     if len(args) != 1 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" {
         fmt.Print(helpMod)
@@ -289,6 +357,12 @@ func modCmd(args []string) i64 {
         return 1
     }
     match args[0] {
+        "json" {
+            let text, _ = json.MarshalIndent(modInfo(m), "", "    ")
+            let s, _ = string(text)
+            fmt.Println(s)
+            return 0
+        }
         "download" {
             for r in m.Requires {
                 let _, replaced = load.ReplaceDir(m, root, r.Path)

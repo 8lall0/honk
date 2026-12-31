@@ -176,7 +176,9 @@ struct Checker {
     modNames    []string
     modPaths    []string
     modDirs     []string
-    trusted     []bool
+    mayAsm      []bool   // honk.mod's allow asm, by module
+    mayC        []bool   // ... allow c
+    owners      []string // the required module each is part of, or ""
 
     byPath      map[string]i64 // module path → index
     modScopes   []map[string]i64
@@ -422,7 +424,9 @@ func Check(p load.Program) Checker {
         append(mut c.modNames, p.Modules[m].Name)
         append(mut c.modPaths, clone(p.Modules[m].Path))
         append(mut c.modDirs, clone(p.Modules[m].Dir))
-        append(mut c.trusted, p.Modules[m].Trusted)
+        append(mut c.mayAsm, p.Modules[m].Asm)
+        append(mut c.mayC, p.Modules[m].C)
+        append(mut c.owners, p.Modules[m].Owner)
     }
     c.ts.modNames = clone(c.modNames)
     if p.Platform != "" && c.byPath.has(p.Platform) {

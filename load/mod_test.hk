@@ -4,35 +4,147 @@ import "os"
 import "path"
 import "testing"
 
-func TestAddTrusted(t mut testing.T) {
+func TestAddAllow(t mut testing.T) {
     let dir = t.TempDir()
     let file = path.Join(dir, "honk.mod")
-    let _ = os.WriteFile(file, []u8("module p\n\nlink m\n"))
-    for name in []string{"cpu", ".", "cpu", "example.com/x/y"} {
-        if AddTrusted(dir, name) != error.No {
-            t.Errorf("AddTrusted %v failed", name)
+    let _ = os.WriteFile(file, []u8("module p\n\nlink m\nrequire example.com/x v1.0.0 // indirect\nrequire example.com/z v1.0.0 { allow c }\n"))
+    for name in []string{"cpu", ".", "cpu", "example.com/x/y", "example.com/z"} {
+        if AddAllow(dir, name, "asm") != error.No {
+            t.Errorf("AddAllow %v failed", name)
         }
     }
-    if AddTrusted(dir, "../out") == error.No {
-        t.Errorf("a path out of the project was taken")
+    if AddAllow(dir, "cpu", "c") != error.No {
+        t.Errorf("AddAllow c failed")
     }
-    if AddTrusted(dir, "a\nlink evil") == error.No {
-        t.Errorf("a name of two lines was taken")
+    for name in []string{"../out", "a\nlink evil", "a { allow c }", "a//b", "example.com/other"} {
+        if AddAllow(dir, name, "asm") == error.No {
+            t.Errorf("%q was taken", name)
+        }
+    }
+    if AddAllow(dir, "cpu", "network") == error.No {
+        t.Errorf("network was taken")
     }
     let b, _ = os.ReadFile(file)
     let s, _ = string(b)
-    if s != "module p\ntrusted cpu\ntrusted .\ntrusted example.com/x/y\n\nlink m\n" {
-        t.Errorf("honk.mod is %q", s)
+    let want = `module p
+
+link m
+require example.com/x v1.0.0 { // indirect
+    allow asm
+}
+require example.com/z v1.0.0 {
+    allow c
+    allow asm
+}
+
+dir cpu {
+    allow c
+    allow asm
+}
+
+dir . {
+    allow asm
+}
+`
+    if s != want {
+        t.Errorf("honk.mod is\n%v", s)
     }
-    let m, line, _ = ParseMod(s)
-    if line != 0 {
-        t.Errorf("line %v does not parse", line)
+    let m, line, msg = ParseMod(s)
+    if line != 0 || !m.Requires[0].Indirect {
+        t.Errorf("line %v does not parse: %v", line, msg)
     }
-    if len(m.Trusted) != 3 {
-        t.Errorf("trusted: %v", m.Trusted)
+    let a1, c1 = m.Allowed("example.com/x/y")
+    let a2, c2 = m.Allowed("cpu")
+    let a3, c3 = m.Allowed("cpu/sub")
+    if !a1 || c1 || !a2 || !c2 || a3 || c3 {
+        t.Errorf("allowed: %v %v %v %v %v %v", a1, c1, a2, c2, a3, c3)
     }
-    // honk get and honk mod keep the lines
-    if FormatMod(m, m.Requires) != s {
-        t.Errorf("FormatMod: %q", FormatMod(m, m.Requires))
+    // honk get and honk mod keep the blocks, and drop one with its require
+    let kept = FormatMod(m, []Require{Require{ Path: "example.com/x", Version: "v1.1.0" }})
+    let want2 = `module p
+
+link m
+
+dir cpu {
+    allow c
+    allow asm
+}
+
+dir . {
+    allow asm
+}
+
+require example.com/x v1.1.0 {
+    allow asm
+}
+`
+    if kept != want2 {
+        t.Errorf("FormatMod:\n%v", kept)
+    }
+}
+
+func TestFormatModText(t mut testing.T) {
+    let old = `module p // the project
+trusted cpu
+trusted cpu
+trusted example.com/dep/sub
+// for the light
+platform  pico noserial
+
+
+require example.com/dep v1.0.0 // indirect
+require example.com/b v1.0.0 { allow asm }
+link m
+`
+    let want = `module p // the project
+
+dir cpu {
+    allow asm c
+}
+
+// for the light
+platform pico {
+    noserial
+}
+
+require example.com/dep v1.0.0 { // indirect
+    allow asm c
+}
+
+require example.com/b v1.0.0 {
+    allow asm
+}
+
+link m
+`
+    let got, line, msg = FormatModText(old)
+    if line != 0 || got != want {
+        t.Errorf("line %v %v:\n%v", line, msg, got)
+    }
+    let again, _, _ = FormatModText(got)
+    if again != got {
+        t.Errorf("not the same the second time:\n%v", again)
+    }
+}
+
+func TestModErrors(t mut testing.T) {
+    let cases = [][]string{
+        {"module p\nhonk 99.0", "2: this needs Honk 99.0 or later, and this is Honk " + Version},
+        {"module p\nhonk x", "2: expected 'honk <version>', like honk 0.7"},
+        {"module p\ndir a {\n    allow network\n}", "3: allow network: Honk does not check yet what a module does with the network, so nothing has to be allowed"},
+        {"module p\ndir a {\n    allow all\n}", `3: allow "all": only asm and c can be allowed`},
+        {"module p\ndir a {\n    allow asm\n", "2: this block has no }"},
+        {"module p\n}", "2: a brace with nothing before it"},
+        {"module p\nlink m { allow c }", "2: link has no block"},
+        {"module p\ndir example.com/a { allow c }", "2: example.com/a is not a directory of the project: allow it in the block of its require line"},
+        {"module p\nplatform pico {\n    fast\n}", `3: unknown option "fast" (a board of Honk's has noserial)`},
+        {"module p\nplatform pico {\n    noserial }", "3: one line of a block at a time, and } on a line of its own"},
+    }
+    for c in cases {
+        let _, line, msg = ParseMod(c[0])
+        let got = str(line) + ": " + msg
+        if got != c[1] {
+            t.Errorf("%q\n got %v\nwant %v", c[0], got, c[1])
+        }
     }
 }

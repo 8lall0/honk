@@ -1,3 +1,7 @@
 module sqlitedemo
-trusted sqlite
+
+dir sqlite {
+    allow c
+}
+
 link sqlite3

@@ -23,7 +23,7 @@ import "thread"
 import "time"
 
 // Version is this release of honk.
-let Version = "0.6.12"
+let Version = load.Version
 
 func main() {
     let args = os.Args()
@@ -1771,9 +1771,9 @@ func initCmd(args []string) i64 {
         eprintErr(merr)
         return 1
     }
-    let mut text = fmt.Sprintf("module %v\n", name)
+    let mut text = fmt.Sprintf("module %v\nhonk %v\n", name, Version[:strings.LastIndex(Version, ".")])
     if board != "" {
-        append(mut text, "platform " + board + "\n")
+        append(mut text, "\nplatform " + board + "\n")
     }
     let werr = os.WriteFile(modFile, []u8(text))
     if werr != error.No {
@@ -1879,6 +1879,7 @@ func fmtCmd(args []string) i64 {
         }
         if info.IsDir() {
             hkFiles(p, mut files)
+            modFiles(p, mut files)
         } else {
             append(mut files, p)
         }
@@ -1894,7 +1895,18 @@ func fmtCmd(args []string) i64 {
             continue
         }
         let src, _ = string(data)
-        let out, diag, ok = syntax.Format(src)
+        let mut out, diag, ok = syntax.Format("")
+        if path.Base(files[i]) == "honk.mod" {
+            let text, line, msg = load.FormatModText(src)
+            if line != 0 {
+                eprintln(fmt.Sprintf("%v:%v: %v", files[i], line, msg))
+                code = 1
+                continue
+            }
+            out = text
+        } else {
+            out, diag, ok = syntax.Format(src)
+        }
         if !ok {
             eprintln(fmt.Sprintf("%v:%v:%v: %v", files[i], diag.Pos.Line, diag.Pos.Col, diag.Msg))
             code = 1
@@ -1915,6 +1927,21 @@ func fmtCmd(args []string) i64 {
         }
     }
     return code
+}
+
+// modFiles appends the honk.mod files under dir.
+func modFiles(dir string, files mut []string) {
+    let entries, err = os.ReadDir(dir)
+    if err != error.No {
+        return
+    }
+    for e in entries {
+        if e.IsDir() {
+            modFiles(dir + "/" + e.Name(), mut files)
+        } else if e.Name() == "honk.mod" {
+            append(mut files, dir + "/honk.mod")
+        }
+    }
 }
 
 // hkFiles appends the .hk files under dir.

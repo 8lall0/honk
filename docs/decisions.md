@@ -3331,6 +3331,20 @@ VerifySimple.lean decides SimpleL (`simpleL_ok`); honkverify counts
 the functions outside it ("N outside checkFn_sound") and verify.sh
 requires 0: all 63323 are inside.
 
+## honk.mod blocks
+
+**honk.mod blocks** (2026-12-31, the user's decision, 0.7): a line may open a
+block, `require path version { allow asm }`, `dir cpu { allow c }`, `platform
+pico { noserial }`; one option a line, or a single one inside `{ }`. `allow asm`
+and `allow c` (C functions, exports, linker symbols) replace `trusted`, which
+still allows both; a require's block is for the whole module from elsewhere, a
+dir's for that directory. `honk 0.7` is the version a project is written for:
+an older Honk refuses it. `allow network`, `files`, `run` and `env` are
+refused until Honk checks them (planned before the freeze): accepting them
+would promise what is not done. `honk fmt` rewrites old files, `honk get`
+keeps the blocks, `honk mod json` prints the file. Not TOML (a second syntax),
+not a build file in Honk (building would run a stranger's code first).
+
 ## asm
 
 **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim

@@ -1,3 +1,7 @@
 module ffidemo
-trusted clib
+
+dir clib {
+    allow c
+}
+
 link m

@@ -1,3 +1,5 @@
 module asmdemo
 
-trusted cpu
+dir cpu {
+    allow asm
+}

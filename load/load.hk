@@ -22,7 +22,10 @@ struct Module {
     Path    string // import path relative to the root ("" for the main module)
     Dir     string
     Files   []syntax.File
-    Trusted bool // may use asm: named by the root's honk.mod (or its trusted file), or std
+    Trusted bool   // may use asm or C functions: the root's honk.mod allows it, or std
+    Asm     bool   // ... asm
+    C       bool   // ... C functions, exported ones and linker symbols
+    Owner   string // the required module it is part of ("": the project or std)
 }
 
 // Program is a loaded set of modules, dependencies first.
@@ -406,10 +409,8 @@ func relSlash(root string, p string) string {
     return p
 }
 
-// ---------- honk.mod and trusted ----------
+// ---------- honk.mod ----------
 
-// Links returns the libraries honk.mod above dir names for C functions:
-// its 'link <name>' lines (passed to clang as -l<name>).
 // NoSerial reports whether dir's program leaves its board's serial port out
 // (honk.mod's `platform pico noserial`).
 func NoSerial(dir string) bool {
@@ -435,22 +436,19 @@ func PlatformOf(dir string) (string, string, string) {
         let data, err = os.ReadFile(path.Join(d, "honk.mod"))
         if err == error.No {
             let src, _ = string(data)
-            for line in strings.Split(src, "\n") {
-                let fields = strings.Fields(line)
-                if len(fields) >= 2 && fields[0] == "platform" {
-                    let rel = strings.TrimPrefix(path.Clean(fields[1]), "./")
-                    let known = boardArch(fields[1])
-                    if known != "" {
-                        return "std/board/" + rel, "std/board/" + rel, known
-                    }
-                    let mut arch = "arm64"
-                    if len(fields) >= 3 {
-                        arch = clone(fields[2])
-                    }
-                    return rel, path.Join(d, rel), arch
-                }
+            let m, _, _ = ParseMod(src)
+            if m.Platform == "" {
+                break
             }
-            break
+            let rel = strings.TrimPrefix(path.Clean(m.Platform), "./")
+            let known = boardArch(m.Platform)
+            if known != "" {
+                return "std/board/" + rel, "std/board/" + rel, known
+            }
+            if m.Arch != "" {
+                return rel, path.Join(d, rel), m.Arch
+            }
+            return rel, path.Join(d, rel), "arm64"
         }
         let up = parent(d)
         if up == d {
@@ -473,28 +471,19 @@ func PlatformOf(dir string) (string, string, string) {
     return path.Base(path.Clean(env)), path.Clean(env), arch
 }
 
+// Links returns the libraries honk.mod above dir names for C functions:
+// its 'link <name>' lines (passed to clang as -l<name>).
 func Links(dir string) []string {
-    let mut out []string
-    let mut d = dir
-    for {
-        let data, err = os.ReadFile(path.Join(d, "honk.mod"))
-        if err == error.No {
-            let src, _ = string(data)
-            let lines = strings.Split(src, "\n")
-            for i in 0..len(lines) {
-                let fields = strings.Fields(lines[i])
-                if len(fields) == 2 && fields[0] == "link" {
-                    append(mut out, fields[1])
-                }
-            }
-            return out
-        }
-        let up = parent(d)
-        if up == d {
-            return out
-        }
-        d = up
+    let mut none []string
+    let root, err = FindRoot(dir)
+    if err != error.No {
+        return none
     }
+    let m, merr = ReadMod(root)
+    if merr != error.No {
+        return none
+    }
+    return m.Links
 }
 
 func (l mut loader) findRoot(dir string) (string, string, bool) {
@@ -531,8 +520,8 @@ func (l mut loader) findRoot(dir string) (string, string, bool) {
     }
 }
 
-// readTrusted reads the root's trusted file, which came before honk.mod's
-// trusted lines (readMod) and still counts: one module path per line,
+// readTrusted reads the root's trusted file, the way until 0.6.2, which still
+// counts: one module path per line,
 // relative to the root ("." for a module in the root directory itself).
 func (l mut loader) readTrusted() bool {
     let data, err = os.ReadFile(path.Join(l.root, "trusted"))
@@ -580,9 +569,6 @@ func (l mut loader) readMod() bool {
         return false
     }
     l.mod = m
-    for t in l.mod.Trusted {
-        l.trusted.set(t, true)
-    }
     if len(l.mod.Requires) == 0 {
         return true
     }
@@ -707,27 +693,18 @@ func (l loader) depDisplay(importPath string, file string) string {
 // constructors, symbols it interposes), which, like declaring a C
 // function, is for trusted modules only.
 func (l mut loader) checkLinks() bool {
-    let data, err = os.ReadFile(path.Join(l.root, "honk.mod"))
-    if err != error.No {
+    if len(l.mod.Links) == 0 {
         return true
     }
     for i in 0..len(l.mods) {
-        if l.mods[i].Trusted && !isStd(l.mods[i].Path) {
+        if l.mods[i].C && !isStd(l.mods[i].Path) {
             return true
         }
     }
-    let src, _ = string(data)
-    let lines = strings.Split(src, "\n")
-    for i in 0..len(lines) {
-        let fields = strings.Fields(lines[i])
-        if len(fields) == 2 && fields[0] == "link" {
-            let f = l.fileIndex("honk.mod")
-            l.errorf(syntax.Pos{ File: f, Line: i + 1, Col: 1 },
-                fmt.Sprintf("link %v: linking a C library needs a trusted module in the program (name the module that declares its C functions in a line `trusted <directory>` of honk.mod)", fields[1]))
-            return false
-        }
-    }
-    return true
+    let f = l.fileIndex("honk.mod")
+    l.errorf(syntax.Pos{ File: f, Line: l.mod.LinkLine, Col: 1 },
+        fmt.Sprintf("link %v: linking a C library needs a trusted module in the program: allow the one that declares its C functions, with `dir <directory> { allow c }` in honk.mod", l.mod.Links[0]))
+    return false
 }
 
 // archOf returns the target a file name is restricted to, or "".
@@ -909,8 +886,14 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) i64 {
         let name = importPath[len("std/board/"):]
         l.errorf(from, fmt.Sprintf("%v is for programs that run on that board: honk.mod needs the line `platform %v`", displayPath(importPath), name))
     }
-    let trusted = listed || isStd
-    append(mut l.mods, Module{ Path: importPath, Dir: dir, Trusted: trusted })
+    let allowAsm, allowC = l.mod.Allowed(trustPath)
+    let all = listed || isStd
+    let mut owner = ""
+    let k = ownerOf(l.mod.Requires, importPath)
+    if k >= 0 {
+        owner = clone(l.mod.Requires[k].Path)
+    }
+    append(mut l.mods, Module{ Path: importPath, Dir: dir, Trusted: all || allowAsm || allowC, Asm: all || allowAsm, C: all || allowC, Owner: owner })
     l.byPath.set(importPath, idx)
     l.state.set(importPath, 1)
     append(mut l.stack, displayPath(importPath))

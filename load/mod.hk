@@ -17,12 +17,26 @@ import "sort"
 import "strconv"
 import "strings"
 
-// Require is a 'require <path> <version>' line of honk.mod.
+// Version is this Honk's.
+let Version = "0.7.0"
+
+// Require is a 'require <path> <version>' line of honk.mod, and its block.
 struct Require {
     Path     string
     Version  string
-    Indirect bool // '// indirect': needed by a dependency, not imported
+    Indirect bool     // '// indirect': needed by a dependency, not imported
+    Allow    []string // "asm", "c": what the module may use besides checked Honk
     Line     i64
+    End      i64 // the line of its block's }, or Line
+}
+
+// DirAllow is a 'dir <directory> { allow ... }' of honk.mod: a directory of
+// the project itself, and what it may use.
+struct DirAllow {
+    Path  string
+    Allow []string
+    Line  i64
+    End   i64
 }
 
 // Replace is a 'replace <path> => <dir>' line of honk.mod: the required
@@ -38,12 +52,17 @@ struct Replace {
 // ModFile is a parsed honk.mod.
 struct ModFile {
     Name     string
+    Honk     string // the version the project is written for ("": not said)
     Requires []Require
     Replaces []Replace
     Links    []string
-    Trusted  []string // modules that may use asm and C functions; only the root's count
-    NoSerial i64      // the line `platform pico noserial`, the board without its serial port (0: with it)
-    Lines    []string // the text, for rewriting it
+    LinkLine i64        // the first link line (0: none)
+    Dirs     []DirAllow // only the root's count, as with its requires' Allow
+    Trusted  []string   // `trusted <module>`, the way until 0.7: allow asm c
+    Platform string     // the board: one honk has, or a directory
+    Arch     string     // the board directory's processor
+    NoSerial i64        // the line of the board's `noserial`, without its serial port (0: with it)
+    Lines    []string   // the text, for rewriting it
 }
 
 // ReplaceDir is the directory replacing module modPath (absolute, from
@@ -60,103 +79,283 @@ func ReplaceDir(m ModFile, root string, modPath string) (string, bool) {
     return "", false
 }
 
-// ParseMod reads honk.mod's text: 'module <name>' first, then 'require
-// <path> <version>' (optionally '// indirect'), 'replace <path> => <dir>',
-// 'link <library>', 'trusted <directory or module>', blank lines and // comments. An error comes with its
-// line (0: none).
-func ParseMod(src string) (ModFile, i64, string) {
-    let mut m ModFile
-    let lines = strings.Split(src, "\n")
-    m.Lines = clone(lines)
-    for i in 0..len(lines) {
-        let mut text = strings.TrimSpace(lines[i])
-        let mut indirect = false
+// modItem is one line of honk.mod: its words, its comment, and for one that
+// opens a block the lines inside.
+struct modItem {
+    words   []string
+    comment string // with its //
+    line    i64
+    end     i64 // the line of the block's }, or line
+    block   bool
+    body    []modLine
+}
+
+struct modLine {
+    words   []string
+    comment string
+    line    i64
+}
+
+// scanMod splits honk.mod's text into its lines and blocks. An error comes
+// with its line (0: none).
+func scanMod(src string) ([]modItem, i64, string) {
+    let mut out []modItem
+    let mut open = false
+    for i, raw in strings.Split(src, "\n") {
+        let mut text = strings.TrimSpace(raw)
+        let mut comment = ""
         let c = strings.Index(text, "//")
         if c >= 0 {
-            indirect = strings.TrimSpace(clone(text[c + 2:])) == "indirect"
-            text = strings.TrimSpace(clone(text[:c]))
+            comment = clone(text[c:])
+            text = clone(text[:c])
         }
-        if text == "" {
-            continue
-        }
-        let fields = strings.Fields(text)
-        if m.Name == "" {
-            if len(fields) != 2 || fields[0] != "module" {
-                return m, i + 1, "expected 'module <name>'"
+        let mut words = strings.Fields(strings.ReplaceAll(strings.ReplaceAll(text, "{", " { "), "}", " } "))
+        if open {
+            let last = len(out) - 1
+            if len(words) == 1 && words[0] == "}" {
+                open = false
+                out[last].end = i + 1
+                if comment != "" {
+                    append(mut out[last].body, modLine{ comment: comment, line: i + 1 })
+                }
+            } else if slices.Contains(words, "{") || slices.Contains(words, "}") {
+                return out, i + 1, "one line of a block at a time, and } on a line of its own"
+            } else {
+                append(mut out[last].body, modLine{ words: words, comment: comment, line: i + 1 })
             }
-            m.Name = fields[1]
             continue
         }
-        match fields[0] {
+        let mut it = modItem{ line: i + 1, end: i + 1, comment: comment }
+        let at = slices.Index(words, "{")
+        if at == 0 || at < 0 && slices.Contains(words, "}") {
+            return out, i + 1, "a brace with nothing before it"
+        }
+        if at > 0 {
+            it.block = true
+            let inside = clone(words[at + 1:])
+            truncate(mut words, at)
+            if len(inside) == 0 {
+                open = true
+            } else {
+                // { allow asm } on one line
+                if slices.Contains(inside, "{") || slices.Index(inside, "}") != len(inside) - 1 {
+                    return out, i + 1, "a block on one line ends with }"
+                }
+                if len(inside) > 1 {
+                    append(mut it.body, modLine{ words: clone(inside[:len(inside) - 1]), line: i + 1 })
+                }
+            }
+        }
+        it.words = words
+        append(mut out, it)
+    }
+    if open {
+        let at = out[len(out) - 1].line
+        return out, at, "this block has no }"
+    }
+    return out, 0, ""
+}
+
+// parseAllow reads the `allow` lines of a block.
+func parseAllow(body []modLine) ([]string, i64, string) {
+    let mut out []string
+    for l in body {
+        if len(l.words) == 0 {
+            continue
+        }
+        if l.words[0] != "allow" || len(l.words) == 1 {
+            return out, l.line, "expected 'allow asm', 'allow c' or both, 'allow asm c'"
+        }
+        for w in l.words[1:] {
+            match w {
+                "asm", "c" {
+                    if !slices.Contains(out, w) {
+                        append(mut out, w)
+                    }
+                }
+                "network", "files", "run", "env" {
+                    return out, l.line, fmt.Sprintf("allow %v: Honk does not check yet what a module does with the %v, so nothing has to be allowed", w, allowWhat(w))
+                }
+                else {
+                    return out, l.line, fmt.Sprintf("allow %v: only asm and c can be allowed", strconv.Quote(w))
+                }
+            }
+        }
+    }
+    return out, 0, ""
+}
+
+func allowWhat(w string) string {
+    match w {
+        "run" {
+            return "programs it runs"
+        }
+        "env" {
+            return "environment"
+        }
+        else {
+            return clone(w)
+        }
+    }
+}
+
+// ParseMod reads honk.mod's text: 'module <name>' first, then 'honk
+// <version>', 'require <path> <version>' (optionally '// indirect'),
+// 'replace <path> => <dir>', 'dir <directory>', 'link <library>', 'platform
+// <board>', blank lines and // comments. A require and a dir can have a
+// block of allow lines, a platform one of its options:
+//
+//	require github.com/user/fast v1.2.0 {
+//	    allow asm
+//	}
+//
+// An error comes with its line (0: none).
+func ParseMod(src string) (ModFile, i64, string) {
+    let mut m ModFile
+    m.Lines = strings.Split(src, "\n")
+    let items, bad, why = scanMod(src)
+    for it in items {
+        let f = it.words
+        if len(f) == 0 {
+            continue
+        }
+        if m.Name == "" {
+            if len(f) != 2 || f[0] != "module" || it.block {
+                return m, it.line, "expected 'module <name>'"
+            }
+            m.Name = clone(f[1])
+            continue
+        }
+        if it.block && f[0] != "require" && f[0] != "dir" && f[0] != "platform" {
+            return m, it.line, fmt.Sprintf("%v has no block", f[0])
+        }
+        match f[0] {
+            "honk" {
+                if len(f) != 2 || !ValidVersion(fullVersion(f[1])) {
+                    return m, it.line, "expected 'honk <version>', like honk 0.7"
+                }
+                if m.Honk != "" {
+                    return m, it.line, "honk's version is said twice"
+                }
+                if CompareVersions(fullVersion(f[1]), "v" + Version) > 0 {
+                    return m, it.line, fmt.Sprintf("this needs Honk %v or later, and this is Honk %v", f[1], Version)
+                }
+                m.Honk = clone(f[1])
+            }
             "require" {
-                if len(fields) != 3 {
-                    return m, i + 1, "expected 'require <path> <version>'"
+                if len(f) != 3 {
+                    return m, it.line, "expected 'require <path> <version>'"
                 }
-                if !IsDepPath(fields[1]) || strings.Contains(fields[1], "..") || strings.HasSuffix(fields[1], "/") {
-                    return m, i + 1, fmt.Sprintf("invalid module path %v: a host and a path, like github.com/user/repo",
-                        strconv.Quote(fields[1]))
+                if !IsDepPath(f[1]) || strings.Contains(f[1], "..") || strings.HasSuffix(f[1], "/") {
+                    return m, it.line, fmt.Sprintf("invalid module path %v: a host and a path, like github.com/user/repo", strconv.Quote(f[1]))
                 }
-                if !ValidVersion(fields[2]) {
-                    return m, i + 1, fmt.Sprintf("invalid version %v: a semantic version tag, like v1.2.3", strconv.Quote(fields[2]))
+                if !ValidVersion(f[2]) {
+                    return m, it.line, fmt.Sprintf("invalid version %v: a semantic version tag, like v1.2.3", strconv.Quote(f[2]))
                 }
                 for r in m.Requires {
-                    if r.Path == fields[1] {
-                        return m, i + 1, fmt.Sprintf("%v is required twice", fields[1])
+                    if r.Path == f[1] {
+                        return m, it.line, fmt.Sprintf("%v is required twice", f[1])
                     }
                 }
-                append(mut m.Requires, Require{ Path: fields[1], Version: fields[2], Indirect: indirect, Line: i + 1 })
+                let allow, line, msg = parseAllow(it.body)
+                if line != 0 {
+                    return m, line, msg
+                }
+                append(mut m.Requires, Require{ Path: clone(f[1]), Version: clone(f[2]), Indirect: isIndirect(it.comment), Allow: allow, Line: it.line, End: it.end })
             }
             "replace" {
-                if len(fields) != 4 || fields[2] != "=>" {
-                    return m, i + 1, "expected 'replace <path> => <directory>'"
+                if len(f) != 4 || f[2] != "=>" {
+                    return m, it.line, "expected 'replace <path> => <directory>'"
                 }
-                if !IsDepPath(fields[1]) {
-                    return m, i + 1, fmt.Sprintf("invalid module path %v: a host and a path, like github.com/user/repo",
-                        strconv.Quote(fields[1]))
+                if !IsDepPath(f[1]) {
+                    return m, it.line, fmt.Sprintf("invalid module path %v: a host and a path, like github.com/user/repo", strconv.Quote(f[1]))
                 }
-                let d = fields[3]
+                let d = clone(f[3])
                 if !path.IsAbs(d) && !strings.HasPrefix(d, "./") && !strings.HasPrefix(d, "../") && d != "." && d != ".." {
-                    return m, i + 1, fmt.Sprintf("replace %v: the replacement is a local directory, written ./dir, ../dir or absolute",
-                        fields[1])
+                    return m, it.line, fmt.Sprintf("replace %v: the replacement is a local directory, written ./dir, ../dir or absolute", f[1])
                 }
                 for r in m.Replaces {
-                    if r.Path == fields[1] {
-                        return m, i + 1, fmt.Sprintf("%v is replaced twice", fields[1])
+                    if r.Path == f[1] {
+                        return m, it.line, fmt.Sprintf("%v is replaced twice", f[1])
                     }
                 }
-                append(mut m.Replaces, Replace{ Path: fields[1], Dir: d, Line: i + 1 })
+                append(mut m.Replaces, Replace{ Path: clone(f[1]), Dir: d, Line: it.line })
+            }
+            "dir" {
+                if len(f) != 2 || !it.block {
+                    return m, it.line, "expected 'dir <directory> { allow asm }'"
+                }
+                if !validTrust(f[1]) {
+                    return m, it.line, fmt.Sprintf("invalid directory %v: relative to honk.mod, like cpu or util/text (. is honk.mod's own directory)", strconv.Quote(f[1]))
+                }
+                if IsDepPath(f[1]) && f[1] != "." {
+                    return m, it.line, fmt.Sprintf("%v is not a directory of the project: allow it in the block of its require line", f[1])
+                }
+                let dir = strings.TrimSuffix(f[1], "/")
+                for d in m.Dirs {
+                    if d.Path == dir {
+                        return m, it.line, fmt.Sprintf("dir %v is there twice", dir)
+                    }
+                }
+                let allow, line, msg = parseAllow(it.body)
+                if line != 0 {
+                    return m, line, msg
+                }
+                append(mut m.Dirs, DirAllow{ Path: dir, Allow: allow, Line: it.line, End: it.end })
             }
             "link" {
-                if len(fields) != 2 {
-                    return m, i + 1, "expected 'link <library>'"
+                if len(f) != 2 {
+                    return m, it.line, "expected 'link <library>'"
                 }
-                append(mut m.Links, fields[1])
+                append(mut m.Links, clone(f[1]))
+                if m.LinkLine == 0 {
+                    m.LinkLine = it.line
+                }
             }
             "trusted" {
-                if len(fields) != 2 {
-                    return m, i + 1, "expected 'trusted <directory or module>'"
+                if len(f) != 2 {
+                    return m, it.line, "expected 'trusted <directory or module>'"
                 }
-                if !validTrust(fields[1]) {
-                    return m, i + 1, fmt.Sprintf("invalid module path %v: relative to honk.mod, like cpu or util/text (. is honk.mod's own directory)", strconv.Quote(fields[1]))
+                if !validTrust(f[1]) {
+                    return m, it.line, fmt.Sprintf("invalid module path %v: relative to honk.mod, like cpu or util/text (. is honk.mod's own directory)", strconv.Quote(f[1]))
                 }
-                append(mut m.Trusted, strings.TrimSuffix(fields[1], "/"))
+                append(mut m.Trusted, strings.TrimSuffix(f[1], "/"))
             }
             "platform" {
-                // platform <dir> [arch]: a freestanding program's board module
-                if len(fields) != 2 && len(fields) != 3 {
-                    return m, i + 1, "expected 'platform <dir> [arch]'"
+                // platform <board>, or <dir> [arch]: a freestanding program's board module
+                if len(f) != 2 && len(f) != 3 {
+                    return m, it.line, "expected 'platform <board>' or 'platform <dir> [arch]'"
                 }
-                if len(fields) == 3 && boardArch(fields[1]) != "" {
-                    if fields[2] != "noserial" {
-                        return m, i + 1, fmt.Sprintf("expected 'platform %v' or 'platform %v noserial'", fields[1], fields[1])
+                if m.Platform != "" {
+                    return m, it.line, "a program has one platform"
+                }
+                m.Platform = clone(f[1])
+                let known = boardArch(f[1]) != ""
+                if len(f) == 3 && known {
+                    if f[2] != "noserial" {
+                        return m, it.line, fmt.Sprintf("expected 'platform %v' or 'platform %v { noserial }'", f[1], f[1])
                     }
-                    m.NoSerial = i + 1
+                    m.NoSerial = it.line
+                } else if len(f) == 3 {
+                    m.Arch = clone(f[2])
+                }
+                for l in it.body {
+                    if len(l.words) == 0 {
+                        continue
+                    }
+                    if !known || len(l.words) != 1 || l.words[0] != "noserial" {
+                        return m, l.line, fmt.Sprintf("unknown option %v (a board of Honk's has noserial)", strconv.Quote(strings.Join(l.words, " ")))
+                    }
+                    m.NoSerial = l.line
                 }
             }
             else {
-                return m, i + 1, fmt.Sprintf("unknown directive %v (module, require, replace, link, trusted, platform)", strconv.Quote(fields[0]))
+                return m, it.line, fmt.Sprintf("unknown directive %v (module, honk, require, replace, dir, link, platform)", strconv.Quote(f[0]))
             }
         }
+    }
+    if bad != 0 {
+        return m, bad, why
     }
     if m.Name == "" {
         return m, 1, "honk.mod must contain 'module <name>'"
@@ -164,15 +363,46 @@ func ParseMod(src string) (ModFile, i64, string) {
     return m, 0, ""
 }
 
+func isIndirect(comment string) bool {
+    return strings.TrimSpace(strings.TrimPrefix(comment, "//")) == "indirect"
+}
+
+// fullVersion is honk.mod's version of Honk as a tag: 0.7 is v0.7.0.
+func fullVersion(v string) string {
+    if strings.Count(v, ".") == 1 {
+        return "v" + v + ".0"
+    }
+    return "v" + v
+}
+
+// Allowed reports what module p may use: asm, and C functions. p is an
+// import path, or a directory relative to the root.
+func (m ModFile) Allowed(p string) (bool, bool) {
+    if slices.Contains(m.Trusted, p) {
+        return true, true
+    }
+    let k = ownerOf(m.Requires, p)
+    if k >= 0 {
+        return slices.Contains(m.Requires[k].Allow, "asm"), slices.Contains(m.Requires[k].Allow, "c")
+    }
+    for d in m.Dirs {
+        if d.Path == p {
+            return slices.Contains(d.Allow, "asm"), slices.Contains(d.Allow, "c")
+        }
+    }
+    return false, false
+}
+
 // validTrust reports whether name can be a trusted module's: a path
 // relative to the root, or a required module's.
 func validTrust(name string) bool {
-    return name != "" && !strings.ContainsAny(name, " \t\r\n\\") && !strings.HasPrefix(name, "/") && !strings.Contains(name, "..")
+    return name != "" && !strings.ContainsAny(name, " \t\r\n\\{}") && !strings.Contains(name, "//") && !strings.HasPrefix(name, "/") && !strings.Contains(name, "..")
 }
 
-// AddTrusted writes the line `trusted name` into the honk.mod of root (for
-// the editors), after the trusted lines there, else after the module line.
-func AddTrusted(root string, name string) error {
+// AddAllow lets module name use what ("asm" or "c"), in the honk.mod of root
+// (for the editors): in its require's block if it is from elsewhere, else in
+// its directory's.
+func AddAllow(root string, name string, what string) error {
     let file = path.Join(root, "honk.mod")
     let data, ?err = os.ReadFile(file)
     let src, ?serr = string(data)
@@ -180,42 +410,76 @@ func AddTrusted(root string, name string) error {
     if line != 0 {
         return error(fmt.Sprintf("honk.mod:%v: %v", line, msg))
     }
-    if !validTrust(name) {
+    if !validTrust(name) || what != "asm" && what != "c" {
         return error(fmt.Sprintf("invalid module path %v", strconv.Quote(name)))
     }
-    if slices.Contains(m.Trusted, name) {
+    let hasAsm, hasC = m.Allowed(name)
+    if what == "asm" && hasAsm || what == "c" && hasC {
         return error.No
     }
-    let mut out []string
-    let mut at = 0
-    for i, l in m.Lines {
-        let f = strings.Fields(l)
-        if len(f) > 0 && (f[0] == "module" || f[0] == "trusted") {
-            at = i + 1
+    let mut lines = clone(m.Lines)
+    let k = ownerOf(m.Requires, name)
+    let d = slices.IndexFunc(m.Dirs, func(x DirAllow) bool { return x.Path == name })
+    if k >= 0 {
+        allowIn(mut lines, m.Requires[k].Line, m.Requires[k].End, what)
+    } else if d >= 0 {
+        allowIn(mut lines, m.Dirs[d].Line, m.Dirs[d].End, what)
+    } else if IsDepPath(name) && name != "." {
+        return error(fmt.Sprintf("honk.mod does not require %v", name))
+    } else {
+        for len(lines) > 0 && strings.TrimSpace(lines[len(lines) - 1]) == "" {
+            truncate(mut lines, len(lines) - 1)
         }
+        append(mut lines, "", "dir " + name + " {", "    allow " + what, "}", "")
     }
-    append(mut out, m.Lines[:at]...)
-    append(mut out, "trusted " + name)
-    append(mut out, m.Lines[at:]...)
-    return os.WriteFile(file, []u8(strings.Join(out, "\n")))
+    return os.WriteFile(file, []u8(strings.Join(lines, "\n")))
+}
+
+// allowIn adds `allow what` to the directive on lines first to last.
+func allowIn(lines mut []string, first i64, last i64, what string) {
+    if last > first {
+        slices.Insert(mut lines, first, "    allow " + what)
+        return
+    }
+    let mut head = clone(lines[first - 1])
+    let mut comment = ""
+    let c = strings.Index(head, "//")
+    if c >= 0 {
+        comment = " " + head[c:]
+        head = clone(head[:c])
+    }
+    let text, inside, _ = strings.Cut(head, "{")
+    lines[first - 1] = strings.TrimSpace(text) + " {" + comment
+    let mut more []string
+    let was = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(inside), "}"))
+    if was != "" {
+        append(mut more, "    " + was)
+    }
+    append(mut more, "    allow " + what, "}")
+    for i, l in more {
+        slices.Insert(mut lines, first + i, l)
+    }
 }
 
 // FormatMod is m's text with requires set to reqs: the lines that are not
-// require lines kept in order, then the requires, direct ones first, each
-// group sorted by path.
+// require lines kept in order, then the requires with their blocks, direct
+// ones first, each group sorted by path.
 func FormatMod(m ModFile, reqs []Require) string {
     let mut out = ""
     let mut kept []string
-    for l in m.Lines {
-        let t = strings.TrimSpace(l)
-        if !strings.HasPrefix(t, "require ") && !strings.HasPrefix(t, "require\t") {
+    for i, l in m.Lines {
+        if !slices.ContainsFunc(m.Requires, func(r Require) bool { return r.Line <= i + 1 && i + 1 <= r.End }) {
             append(mut kept, l)
         }
     }
     for len(kept) > 0 && strings.TrimSpace(kept[len(kept) - 1]) == "" {
         truncate(mut kept, len(kept) - 1)
     }
-    for l in kept {
+    for i, l in kept {
+        // (no second blank line where a require was)
+        if i > 0 && strings.TrimSpace(l) == "" && strings.TrimSpace(kept[i - 1]) == "" {
+            continue
+        }
         out += l + "\n"
     }
     for pass in 0..2 {
@@ -223,21 +487,112 @@ func FormatMod(m ModFile, reqs []Require) string {
         for r in reqs {
             if r.Indirect == (pass == 1) {
                 let mut line = "require " + r.Path + " " + r.Version
+                let k = slices.IndexFunc(m.Requires, func(x Require) bool { return x.Path == r.Path })
+                let mut rest []string
+                if k >= 0 {
+                    let head, _, _ = strings.Cut(m.Lines[m.Requires[k].Line - 1], "//")
+                    let _, inside, block = strings.Cut(head, "{")
+                    if block {
+                        line += strings.TrimRight(" {" + inside, " \t\r")
+                    }
+                    rest = clone(m.Lines[m.Requires[k].Line:m.Requires[k].End])
+                }
                 if r.Indirect {
                     line += " // indirect"
+                }
+                for l in rest {
+                    line += "\n" + l
                 }
                 append(mut group, line)
             }
         }
         sort.Strings(mut group)
-        if len(group) > 0 {
-            out += "\n"
-        }
+        let mut apart = true
         for g in group {
+            let block = strings.Contains(g, "\n")
+            if apart || block {
+                out += "\n"
+            }
             out += g + "\n"
+            apart = block
         }
     }
     return out
+}
+
+// FormatModText is honk.mod's text as honk fmt writes it: one form for each
+// thing, and what was written until 0.6 in today's (`trusted x` is `dir x {
+// allow asm c }`, or goes in x's require). An error comes with its line.
+func FormatModText(src string) (string, i64, string) {
+    let m, line, msg = ParseMod(src)
+    if line != 0 {
+        return "", line, msg
+    }
+    let items, _, _ = scanMod(src)
+    let mut out []string
+    let mut apart = false // a blank line comes before the next thing
+    for it in items {
+        let mut head = strings.Join(it.words, " ")
+        let mut body []string
+        for l in it.body {
+            let text = strings.TrimSpace(strings.Join(l.words, " ") + " " + l.comment)
+            if text != "" {
+                append(mut body, "    " + text)
+            }
+        }
+        if len(it.words) == 0 && it.comment == "" {
+            apart = true
+            continue
+        }
+        if len(it.words) > 0 {
+            if it.words[0] == "trusted" {
+                let name = strings.TrimSuffix(it.words[1], "/")
+                if ownerOf(m.Requires, name) >= 0 || slices.Contains(out, "dir " + name + " {") {
+                    if it.comment != "" {
+                        append(mut out, it.comment)
+                    }
+                    continue // in its require's block, or written twice
+                }
+                if IsDepPath(name) && name != "." || slices.ContainsFunc(m.Dirs, func(d DirAllow) bool { return d.Path == name }) {
+                    append(mut out, head)
+                    continue
+                }
+                head = "dir " + name
+                append(mut body, "    allow asm c")
+            } else if it.words[0] == "require" {
+                for t in m.Trusted {
+                    let k = ownerOf(m.Requires, t)
+                    if k >= 0 && m.Requires[k].Path == it.words[1] && !slices.Contains(body, "    allow asm c") {
+                        append(mut body, "    allow asm c")
+                    }
+                }
+            } else if it.words[0] == "platform" && len(it.words) == 3 && it.words[2] == "noserial" {
+                head = "platform " + it.words[1]
+                append(mut body, "    noserial")
+            }
+        }
+        if len(body) > 0 {
+            head += " {"
+        }
+        if apart && len(out) > 0 {
+            append(mut out, "")
+        } else if len(body) > 0 {
+            let mut at = len(out) // above the comments on it
+            for at > 0 && strings.HasPrefix(out[at - 1], "//") {
+                at--
+            }
+            if at > 0 && out[at - 1] != "" {
+                slices.Insert(mut out, at, "")
+            }
+        }
+        append(mut out, strings.TrimSpace(head + " " + it.comment))
+        apart = len(body) > 0
+        if len(body) > 0 {
+            append(mut out, body...)
+            append(mut out, "}")
+        }
+    }
+    return strings.Join(out, "\n") + "\n", 0, ""
 }
 
 // IsDepPath reports whether an import path names a module from elsewhere:

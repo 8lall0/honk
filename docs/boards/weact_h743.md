@@ -80,7 +80,7 @@ it. I2C lines need a resistor each to 3.3 V: most parts' boards have them.
 
 ## Without the serial port
 
-`platform weact_h743 noserial` in `honk.mod` leaves the USB code out, 5 KB
+`platform weact_h743 { noserial }` in `honk.mod` leaves the USB code out, 5 KB
 less. Nothing the program prints is seen then, not even a panic, and a new
 program needs the BOOT0 button.
 

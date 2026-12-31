@@ -190,8 +190,15 @@ Flash used, with printing over USB, against TinyGo 0.45:
 A format that is not written in the call itself, or `%v` of a struct, a slice
 or an error, brings in the rest of `fmt`: 5 KB or more.
 
-Without the serial port the blink takes 2 KB: `platform pico noserial` in
-`honk.mod` leaves the USB code out. Nothing the program prints is seen then,
+Without the serial port the blink takes 2 KB: write in `honk.mod`
+
+```
+platform pico {
+    noserial
+}
+```
+
+to leave the USB code out. Nothing the program prints is seen then,
 not even a panic, and a new program goes on the Pico only with the BOOTSEL
 button held. For a program that is finished.
 
