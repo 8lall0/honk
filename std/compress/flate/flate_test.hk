@@ -1,0 +1,85 @@
+module flate
+
+import "bytes"
+import "testing"
+
+// drained reads all of b's stream, at most n bytes at a time.
+func drained(b []u8, n i64) ([]u8, string) {
+    let mut r = NewReader(bytes.NewReader(clone(b)))
+    let mut out []u8
+    let mut part = make([]u8, n)
+    for len(out) < 1 << 22 {
+        let k, err = r.Read(mut part)
+        append(mut out, part[:k]...)
+        if err != error.No {
+            return out, str(err)
+        }
+    }
+    return out, "long"
+}
+
+// alike checks that the loops for many bytes do what is done for few, which take
+// none of them.
+func alike(b []u8) bool {
+    let few, a = drained(b, 100)
+    let many, c = drained(b, 70000)
+    return bytes.Equal(few, many) && a == c
+}
+
+func sample(kind i64, n i64) []u8 {
+    let mut out = make([]u8, n)
+    let mut x = u32(kind + 1)
+    for i in 0..n {
+        x = wrapAdd(wrapMul(x, 1664525), 1013904223)
+        let v = i64(x >> 24)
+        match kind {
+            0 {
+                out[i] = u8(v % 7 * (v % 5))
+            }
+            1 {
+                out[i] = u8(v)
+            }
+            2 {
+                out[i] = u8(i % 251 & 0xf0 | v & 3)
+            }
+            else {
+                // copies from near and far
+                let far = 1 + i64(x >> 9 & 0x7fff)
+                if v > 40 && i > far && i > 40 {
+                    out[i] = out[i - 1 - v % 37]
+                } else {
+                    out[i] = u8(v & 31)
+                }
+            }
+        }
+    }
+    return out
+}
+
+func TestLoops(t mut testing.T) error {
+    for kind in 0..4 {
+        for n in [4]i64{0, 300, 5000, 200000} {
+            let data = sample(kind, n)
+            for level in [4]i64{HuffmanOnly, 1, 6, 9} {
+                let packed, ?err = Compress(data, level)
+                let back, _ = drained(packed, 70000)
+                if !bytes.Equal(back, data) || !alike(packed) || !alike(packed[:len(packed) / 2]) {
+                    t.Fatal(kind, n, level)
+                }
+            }
+        }
+    }
+    return error.No
+}
+
+func FuzzLoops(f mut testing.F) {
+    for kind in 0..4 {
+        let packed, _ = Compress(sample(kind, 20000), 6)
+        f.Add(packed)
+    }
+    f.Fuzz(func(t mut testing.T, b []u8) {
+        if !alike(b) {
+            t.Fatal("not alike")
+        }
+    })
+}
