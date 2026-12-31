@@ -52,3 +52,20 @@ func TestKnown(t mut testing.T) {
         t.Error(Of(1.0, -2.0).String() + Inf().String())
     }
 }
+
+// Quotients whose products are too small or too large on the way.
+func TestDivEnds(t mut testing.T) {
+    let cases = [][3]Complex{
+        [3]Complex{Of(1.0, 1e-300), Of(1e-14, 0.0), Of(1e14, 1e-286)},
+        [3]Complex{Of(1e-300, 1e-300), Of(1e-14, 0.0), Of(1e-286, 1e-286)},
+        [3]Complex{Of(1e300, 1e300), Of(1e14, 1e14), Of(1e286, 0.0)},
+        [3]Complex{Of(1e-200, 0.0), Of(1e-200, 0.0), Of(1.0, 0.0)},
+        [3]Complex{Of(6.0, 8.0), Of(1.0, 2.0), Of(4.4, -0.8)},
+    }
+    for c in cases {
+        let r = c[0].Div(c[1])
+        if math.Abs(r.Re - c[2].Re) > 1e-14 * math.Abs(c[2].Re) || math.Abs(r.Im - c[2].Im) > 1e-14 * math.Abs(c[2].Im) {
+            t.Errorf("%v / %v = %v, not %v", c[0], c[1], r, c[2])
+        }
+    }
+}

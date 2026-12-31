@@ -39,38 +39,72 @@ struct Header {
 // "Content-Type"); keys with spaces or other odd bytes are kept as they
 // are (textproto.CanonicalMIMEHeaderKey).
 func canonical(key string) string {
-    for i in 0..len(key) {
-        let c = key[i]
-        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
-            strings.IndexByte("!#$%&'*+.^_`|~", c) >= 0
-        if !ok {
+    if isCanonical(key) {
+        return key
+    }
+    let mut b = []u8(clone(key))
+    let mut upper = true
+    for i in 0..len(b) {
+        let c = b[i]
+        if !inToken[c] {
             return key
         }
-    }
-    let mut b []u8
-    let mut upper = true
-    for i in 0..len(key) {
-        let mut c = key[i]
         if upper && c >= 'a' && c <= 'z' {
-            c -= 32
+            b[i] = c - 32
         } else if !upper && c >= 'A' && c <= 'Z' {
-            c += 32
+            b[i] = c + 32
         }
-        append(mut b, c)
         upper = c == '-'
     }
     let s, _ = string(b)
     return s
 }
 
-func (h Header) index(key string) i64 {
-    let k = canonical(key)
+// inToken is which bytes a header's name may have.
+let inToken = tokenBytes()
+
+func tokenBytes() [256]bool {
+    let mut t [256]bool
+    let marks = "!#$%&'*+-.^_`|~"
+    for i in 0..len(marks) {
+        t[marks[i]] = true
+    }
+    for i in 0..26 {
+        t['a' + i] = true
+        t['A' + i] = true
+    }
+    for i in 0..10 {
+        t['0' + i] = true
+    }
+    return t
+}
+
+func isCanonical(key string) bool {
+    let mut start = true
+    for i in 0..len(key) {
+        let c = key[i]
+        if start && c >= 'a' && c <= 'z' || !start && c >= 'A' && c <= 'Z' || !inToken[c] {
+            return false
+        }
+        start = c == '-'
+    }
+    return true
+}
+
+func (h Header) find(k string) i64 {
     for i in 0..len(h.keys) {
         if h.keys[i] == k {
             return i
         }
     }
     return -1
+}
+
+func (h Header) index(key string) i64 {
+    if isCanonical(key) {
+        return h.find(key)
+    }
+    return h.find(canonical(key))
 }
 
 // Get is key's first value, or "".
@@ -91,9 +125,18 @@ func (h Header) Values(key string) []string {
 }
 
 func (h mut Header) Add(key string, value string) {
-    let i = h.index(key)
+    h.add(key, value)
+}
+
+// add is Add for texts that are given away.
+func (h mut Header) add(key own string, value own string) {
+    let mut k = key
+    if !isCanonical(k) {
+        k = canonical(k)
+    }
+    let i = h.find(k)
     if i < 0 {
-        append(mut h.keys, canonical(key))
+        append(mut h.keys, k)
         append(mut h.vals, []string{value})
         return
     }

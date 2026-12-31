@@ -8,6 +8,7 @@
 //     }
 module scanner
 
+import "strings"
 import "unicode"
 
 // Kind is what a token is.
@@ -51,10 +52,9 @@ struct Scanner {
     // first letters, _, and digits after the first.
     Names func(rune, i64) bool
 
-    // Space reports whether r is between tokens; at first ' ', \t, \r and \n. A
-    // language that ends statements at the line's end leaves out \n, which then is
-    // an Other.
-    Space func(rune) bool
+    // Space is the characters between tokens; at first " \t\r\n". A language that
+    // ends statements at the line's end leaves out \n, which then is an Other.
+    Space string
 
     // which of these are not tokens: then their characters come one by one
     NoNumbers  bool
@@ -79,8 +79,13 @@ func New(text string) Scanner {
     let mut s = Scanner{
         text: text,
         pos: Pos{ Line: 1, Column: 1 },
-        Names: func(r rune, i i64) bool { return r == '_' || unicode.IsLetter(r) || i > 0 && unicode.IsDigit(r) },
-        Space: func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' },
+        Names: func(r rune, i i64) bool {
+            if r < '\u{80}' {
+                return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_' || i > 0 && r >= '0' && r <= '9'
+            }
+            return unicode.IsLetter(r) || i > 0 && unicode.IsDigit(r)
+        },
+        Space: " \t\r\n",
     }
     s.load()
     if s.ch == '\u{FEFF}' {
@@ -99,6 +104,12 @@ func (s mut Scanner) load() {
     if s.pos.Offset >= len(s.text) {
         s.ch = '\u{0}'
         s.width = 0
+        return
+    }
+    let c = s.text[s.pos.Offset]
+    if c < 0x80 {
+        s.ch = rune(c)
+        s.width = 1
         return
     }
     s.ch, s.width = decode_rune(s.text, s.pos.Offset)
@@ -141,8 +152,19 @@ func (s mut Scanner) All(yield func(Token) bool) {
 
 // Next is the next token, an End when there are no more.
 func (s mut Scanner) Next() Token {
+    let mut space [2]u64 // the ASCII ones, a bit each
+    for i in 0..len(s.Space) {
+        let c = u64(s.Space[i])
+        if c < 128 {
+            space[i64(c >> 6)] |= 1 << (c & 63)
+        }
+    }
     for {
-        for !s.over() && s.Space(s.ch) {
+        for !s.over() {
+            let c = u64(s.ch)
+            if c < 128 && space[i64(c >> 6)] >> (c & 63) & 1 == 0 || c >= 128 && strings.IndexRune(s.Space, s.ch) < 0 {
+                break
+            }
             s.next()
         }
         let start = s.pos
@@ -160,11 +182,27 @@ func (s mut Scanner) scan() Kind {
         return End
     }
     if s.name(0) {
-        s.next()
-        for let mut i = 1; s.name(i); i++ {
+        let mut i = 0
+        for {
+            // here most of the characters are ASCII and no new lines
+            let from = s.pos.Offset + s.width
+            let mut at = from
+            i++
+            for at < len(s.text) && s.text[at] < 0x80 && s.text[at] != '\n' && s.Names(rune(s.text[at]), i) {
+                at++
+                i++
+            }
+            s.pos.Column += at - from
+            if at > from {
+                s.pos.Offset = at - 1
+                s.width = 1
+                s.ch = 'a' // (any but a new line)
+            }
             s.next()
+            if s.over() || s.ch < '\u{80}' && s.ch != '\n' || !s.Names(s.ch, i) {
+                return Ident
+            }
         }
-        return Ident
     }
     let first = s.ch
     if decimal(first) && !s.NoNumbers {
@@ -219,6 +257,13 @@ func lower(c rune) rune {
 func (s mut Scanner) comment() {
     if s.ch == '/' {
         for !s.over() && s.ch != '\n' {
+            // up to the end or to what is not ASCII
+            let mut at = s.pos.Offset + s.width
+            for at < len(s.text) && s.text[at] < 0x80 && s.text[at] != '\n' {
+                at++
+            }
+            s.pos.Column += at - s.pos.Offset - s.width
+            s.pos.Offset = at - s.width
             s.next()
         }
         return

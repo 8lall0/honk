@@ -42,8 +42,11 @@ func (a Complex) Scale(by f64) Complex {
 // Div is a / b, also where the squares of b's parts would not fit.
 func (a Complex) Div(b Complex) Complex {
     let size = b.Re * b.Re + b.Im * b.Im
-    if size > 1e-100 && size < 1e100 && math.Abs(a.Re) + math.Abs(a.Im) < 1e100 {
-        return Of((a.Re * b.Re + a.Im * b.Im) / size, (a.Im * b.Re - a.Re * b.Im) / size)
+    let re = a.Re * b.Re + a.Im * b.Im
+    let im = a.Im * b.Re - a.Re * b.Im
+    // when nothing in it was too large or too small (a 0 may be what was too small)
+    if size > 1e-30 && size < 1e30 && math.Abs(re) > 1e-270 && math.Abs(im) > 1e-270 && math.Abs(re) < 1e270 && math.Abs(im) < 1e270 {
+        return Of(re / size, im / size)
     }
     // (R. L. Smith)
     if math.Abs(b.Re) >= math.Abs(b.Im) {
@@ -108,7 +111,7 @@ func IsNaN(x Complex) bool {
 
 // Abs is how far x is from 0.
 func Abs(x Complex) f64 {
-    return math.Hypot(x.Re, x.Im)
+    return far(x.Re, x.Im)
 }
 
 // Phase is the angle of x, from -Pi to Pi.
@@ -146,7 +149,7 @@ func Sqrt(x Complex) Complex {
         b = x.Im * 18014398509481984.0
         scale = 0.000000007450580596923828125 // 2^-27
     }
-    let t = math.Sqrt(0.5 * math.Hypot(a, b) + 0.5 * math.Abs(a))
+    let t = math.Sqrt(0.5 * far(a, b) + 0.5 * math.Abs(a))
     let u = scale * math.Abs(0.5 * b / t)
     if a >= 0.0 {
         return Of(scale * t, math.Copysign(u, x.Im))
@@ -171,7 +174,7 @@ func Exp(x Complex) Complex {
 func Log(x Complex) Complex {
     let a = max(math.Abs(x.Re), math.Abs(x.Im))
     let b = min(math.Abs(x.Re), math.Abs(x.Im))
-    let r = math.Hypot(a, b)
+    let r = far(a, b)
     if r > 0.5 && r < 2.0 {
         // close to 1 the logarithm is what is left of 1
         return Of(0.5 * math.Log1p(less(a, b)), Phase(x))
@@ -222,6 +225,26 @@ func Pow(x Complex, y Complex) Complex {
     return Rect(size, turn)
 }
 
+// both is Sinh and Cosh of x.
+func both(x f64) (f64, f64) {
+    let a = math.Abs(x)
+    if a <= 0.5 || a > 21.0 {
+        return math.Sinh(x), math.Cosh(x)
+    }
+    let e = math.Exp(x) * 0.5
+    let f = 0.25 / e
+    return e - f, e + f
+}
+
+// far is math.Hypot, quicker for numbers whose squares are far from the ends.
+func far(a f64, b f64) f64 {
+    let s = a * a + b * b
+    if s > 1e-280 && s < 1e280 {
+        return math.Sqrt(s)
+    }
+    return math.Hypot(a, b)
+}
+
 func Sinh(x Complex) Complex {
     if x.Im == 0.0 {
         return Of(math.Sinh(x.Re), x.Im)
@@ -231,7 +254,8 @@ func Sinh(x Complex) Complex {
         let half = math.Exp(math.Abs(x.Re) * 0.5)
         return Of(math.Copysign(half * 0.5, x.Re) * c * half, half * 0.5 * s * half)
     }
-    return Of(math.Sinh(x.Re) * c, math.Cosh(x.Re) * s)
+    let sh, ch = both(x.Re)
+    return Of(sh * c, ch * s)
 }
 
 func Cosh(x Complex) Complex {
@@ -243,7 +267,8 @@ func Cosh(x Complex) Complex {
         let half = math.Exp(math.Abs(x.Re) * 0.5)
         return Of(half * 0.5 * c * half, math.Copysign(half * 0.5, x.Re) * s * half)
     }
-    return Of(math.Cosh(x.Re) * c, math.Sinh(x.Re) * s)
+    let sh, ch = both(x.Re)
+    return Of(ch * c, sh * s)
 }
 
 func Tanh(x Complex) Complex {

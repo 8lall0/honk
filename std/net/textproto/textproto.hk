@@ -102,6 +102,12 @@ func (r mut Reader) Read(p mut []u8) (i64, error) {
 
 // line is the next line with at most max bytes.
 func (r mut Reader) line(max i64) ([]u8, error) {
+    let from, to, ?err = r.find(max)
+    return clone(r.buf[from:to]), error.No
+}
+
+// find reads a line, and says where in buf it is.
+func (r mut Reader) find(max i64) (i64, i64, error) {
     let mut seen = 0
     for {
         let i = bytes.IndexByte(r.buf[r.at + seen:], '\n')
@@ -112,22 +118,22 @@ func (r mut Reader) line(max i64) ([]u8, error) {
                 end--
             }
             if end - r.at > max {
-                return []u8{}, clone(ErrTooLong)
+                return 0, 0, clone(ErrTooLong)
             }
-            let l = clone(r.buf[r.at:end])
+            let from = r.at
             r.at = next
-            return l, error.No
+            return from, end, error.No
         }
         seen = len(r.buf) - r.at
         if seen > max + 1 {
-            return []u8{}, clone(ErrTooLong)
+            return 0, 0, clone(ErrTooLong)
         }
         let err = r.fill()
         if err != error.No {
             if seen > 0 && errors.Is(err, io.EOF) {
-                return []u8{}, clone(io.ErrUnexpectedEOF)
+                return 0, 0, clone(io.ErrUnexpectedEOF)
             }
-            return []u8{}, err
+            return 0, 0, err
         }
     }
 }
@@ -160,39 +166,60 @@ func (r mut Reader) Header() (multipart.Header, error) {
     let mut left = r.Max
     let mut lines = 0
     for {
-        let l, ?err = r.line(left)
+        let from, to, ?err = r.find(left)
         lines++
         if lines > maxLines {
             return h, clone(ErrTooLong)
         }
-        left -= len(l) + 2
+        left -= to - from + 2
         if left < 0 {
             return h, clone(ErrTooLong)
         }
-        let s, ?terr = text(l)
-        if s != "" && blank(s[0]) {
+        if from < to && blank(r.buf[from]) {
             if key == "" {
                 return h, error("textproto: a header that starts with a space")
             }
-            value += " " + strings.Trim(s, " \t")
+            let more, ?terr = trimmed(r.buf[from:to])
+            value += " " + more
             continue
         }
         if key != "" {
-            h.Add(key, strings.Trim(value, " \t"))
+            if value != "" && (blank(value[0]) || blank(value[len(value) - 1])) {
+                value = strings.Trim(value, " \t")
+            }
+            h.add(take(mut key), take(mut value))
         }
-        if s == "" {
+        if from == to {
             return h, error.No
         }
-        let k, v, ok = strings.Cut(s, ":")
-        if !ok || !token(k) {
+        let mut colon = from
+        for colon < to && multipart.inToken[r.buf[colon]] {
+            colon++
+        }
+        if colon == from || colon == to || r.buf[colon] != ':' {
+            let s, ?terr = text(clone(r.buf[from:to]))
             return h, error(format("textproto: not a line of a header: %v", str(shown(s))))
         }
-        key = k
+        key, _ = string(clone(r.buf[from:colon]))
+        let v, ?verr = trimmed(r.buf[colon + 1:to])
         value = v
     }
 }
 
 // shown is what an error shows of a line.
+// trimmed is l without the blanks around it.
+func trimmed(l []u8) (string, error) {
+    let mut from = 0
+    let mut to = len(l)
+    for from < to && blank(l[from]) {
+        from++
+    }
+    for from < to && blank(l[to - 1]) {
+        to--
+    }
+    return text(clone(l[from:to]))
+}
+
 func shown(s string) string {
     if len(s) <= 60 {
         return clone(s)
@@ -202,17 +229,6 @@ func shown(s string) string {
         n--
     }
     return s[:n] + "..."
-}
-
-// token reports whether k can be a header's key.
-func token(k string) bool {
-    for i in 0..len(k) {
-        let c = k[i]
-        if c <= ' ' || c >= 127 || strings.IndexByte("()<>@,;:\\\"/[]?={}", c) >= 0 {
-            return false
-        }
-    }
-    return k != ""
 }
 
 // Answer reads an answer, "250 done", or of several lines "250-one", "250 two",
