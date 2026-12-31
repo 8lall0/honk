@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What is proven, tested and trusted - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../">Honk</a><a href="../docs/" aria-current=page>Docs</a><a href="../docs/std/">Library</a><a href="../docs/boards/">Boards</a><a href="../benchmarks/">Benchmarks</a><a href="../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="guide.html">Coming from Go or Rust</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="safety.html" aria-current=page>What is proven, tested, trusted</a><ul><li><a href="#what-the-claim-does-not-say">What the claim does not say</a></li><li><a href="#proven">Proven</a></li><li><a href="#checked-on-every-build">Checked on every build</a></li><li><a href="#tested">Tested</a></li><li><a href="#trusted">Trusted</a></li><li><a href="#has-it-ever-been-wrong">Has it ever been wrong?</a></li><li><a href="#look-for-yourself">Look for yourself</a></li></ul></li><li><a href="spec.html">The language</a></li><li><a href="asm.html">Assembly and C</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html">Commands</a></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>What is proven, tested and trusted</h1>
+<p>Honk says: <strong>a program that <code>honk build</code> accepts is memory-safe and has no data
+races.</strong> No use of freed memory, no double free, no read outside an allocation
+or of memory nobody set, no two threads at one place at once with one writing.</p>
+<p>This page says what stands behind that sentence, and what does not. In short:
+the ownership rules are proven, every build is judged by a checker made from
+that proof, the machine code is tested, and the runtime is trusted.
+<strong>Honk as a whole is not proven</strong>, and we still find mistakes.</p>
+<h2 id="what-the-claim-does-not-say"><a href="#what-the-claim-does-not-say">What the claim does not say</a></h2>
+<ul>
+<li>That a program is right, or never stops. An index out of range, an integer
+that overflows, or no memory left stop it, with a message and a place. That
+is defined behaviour, and no memory is damaged.</li>
+<li>That nothing leaks. A ring of <code>rc</code> values is never freed.</li>
+<li>That goroutines never wait for each other for ever, or work in a wrong order.</li>
+<li>Anything about assembly and C functions that you let in with <code>allow asm</code> and
+<code>allow c</code>, or a build with <code>HONK_VERIFY=0</code>.</li>
+</ul>
+<h2 id="proven"><a href="#proven">Proven</a></h2>
+<p><strong>The ownership rules.</strong> A proof in Lean 4 shows that programs which follow the
+rules for moves, borrows, drops and views never use freed memory or free twice.
+It is about a small core language, not about all of Honk.
+(<a href="https://github.com/8lall0/honk/blob/main/proof/README.md">proof/README.md</a> lists what it covers.)</p>
+<p><strong>The second checker.</strong> Honk's compiler checks ownership in ordinary code, which
+could be wrong. So each build writes down what every
+function does with its values, and a second program, <code>honkverify</code>, judges that
+again. <code>honkverify</code> is written in Lean, and its judgement is proven right. If it
+refuses a function, there is no program.</p>
+<p>This leaves one gap that matters: the compiler could write down something else
+than what the function does. That step is trusted.</p>
+<h2 id="checked-on-every-build"><a href="#checked-on-every-build">Checked on every build</a></h2>
+<p><strong>The generated code.</strong> Before the compiler hands its code to LLVM, it looks at it
+again: every index inside its buffer, every value dropped at most once and not
+used afterwards, every borrowed result pointing into an argument. This catches
+many mistakes of the code generator, not all.</p>
+<h2 id="tested"><a href="#tested">Tested</a></h2>
+<ul>
+<li><strong>Must-fail programs.</strong> Hundreds of small programs that have to be refused, each
+with its message.</li>
+<li><strong>Every combination.</strong> Scripts write thousands of programs that cross every way
+to borrow a value with every way to change it, in one function, in one call, at
+the same time in goroutines, and compare the compiler's answer with a separate
+statement of the rules. The ones that are accepted run under AddressSanitizer
+or ThreadSanitizer.</li>
+<li><strong>Two answers.</strong> Random programs are judged by both checkers, and run both as
+machine code and by an interpreter written in Lean.</li>
+<li><strong>Broken on purpose.</strong> We plant mistakes in the checker and in the generated code,
+and see that the tests notice.</li>
+<li><strong>The runtime's protocols.</strong> The rules by which goroutines wait, wake and stop are
+modelled in TLA+, and all states of small cases are tried. The model is not
+the code.</li>
+<li><strong>Real machines.</strong> The whole suite runs on Linux, and before a release on Windows and
+macOS too. Boards are tried on the real board when we have it.</li>
+</ul>
+<h2 id="trusted"><a href="#trusted">Trusted</a></h2>
+<p>If one of these is wrong, a program can be unsafe although Honk accepted it:</p>
+<ul>
+<li>the step that turns checked code into LLVM's language, where the check of the
+generated code does not see it;</li>
+<li>the runtime, written by hand: memory, the scheduler, channels, <code>rc</code>;</li>
+<li>the library's assembly (mostly cryptography) and its calls to the system. Each
+has its reason in <a href="https://github.com/8lall0/honk/blob/main/docs/natives.md">natives.md</a>, and <code>honk check -verify</code>
+lists the ones your program uses;</li>
+<li>Lean, LLVM and clang, the C library, the operating system, the processor.</li>
+</ul>
+<p><strong>Boards are experimental</strong> and rest on more: the start-up code, the drivers, and
+on the 8-bit Arduinos a step that repairs LLVM's mistakes after everything was
+checked.</p>
+<h2 id="has-it-ever-been-wrong"><a href="#has-it-ever-been-wrong">Has it ever been wrong?</a></h2>
+<p>Yes. Honk is young, and most of the work on safety is finding where the claim
+does not hold yet. For example, up to 0.6.9 two types with the same name in
+different modules could share code that was right for only one of them, and one
+could be read as the other. We found it ourselves and fixed it in 0.6.10. When
+we find such a hole, the fix goes out at once, and the release notes say so.</p>
+<p>So: Honk is more careful about memory than C, C++ or Go with <code>unsafe</code>, and it can
+show its reasons. It does not have the years and the many users that Rust has.
+Do not put it yet where a mistake costs a life or a fortune.</p>
+<p>If you make Honk accept a program that damages memory, please
+<a href="https://github.com/8lall0/honk/issues">tell us</a>: that is the most useful report
+there is.</p>
+<h2 id="look-for-yourself"><a href="#look-for-yourself">Look for yourself</a></h2>
+<pre><code class="language-sh">honk check -verify dir       # judge a program, and list the trusted code it uses
+honk check -func name dir    # what the second checker sees of a function
+</code></pre>
+<p>In a copy of the repository, <code>scripts/verify.sh</code> runs the proof's side of the tests, and
+<code>honk run tests</code> the suite.</p>
+
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../search.js"></script>
+</body>
+</html>

@@ -15,7 +15,7 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../guide.html">Coming from Go or Rust</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../safety.html">What is proven, tested, trusted</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>reflect</h1><pre><code><span class="k">import</span> <span class="s">&#34;reflect&#34;</span></code></pre><p>Package reflect is Honk&#39;s reflection, done at compile time: walks over a
@@ -30,11 +30,18 @@ reflection, and nothing here costs anything at run time).</p><pre><code><span cl
 reflect.Tag(f, <span class="s">&#34;json&#34;</span>)      <span class="c">// inside a Fields walk: f&#39;s tag for a key (a constant)</span>
 reflect.Embedded(f)         <span class="c">// inside a Fields walk: whether f is embedded (a constant)</span>
 reflect.TypeName(T)         <span class="c">// T as text, a constant</span>
-reflect.IsZero(v)           <span class="c">// whether v is its type&#39;s zero value</span></code></pre><p>`match type T { ... }` (the type switch) is a statement, not here. The
-names were built-ins (fields, tag, typeName...) until 2026-11-30.</p>
+reflect.IsZero(v)           <span class="c">// whether v is its type&#39;s zero value</span>
+reflect.DeepEqual(a, b)     <span class="c">// Go&#39;s: equal all the way down</span></code></pre><p>`match type T { ... }` (the type switch) is a statement, not here. The
+names were built-ins (fields, tag, typeName...) until 2026-11-30.</p><div class="decl" id="DeepEqual"><pre><code><span class="k">func</span> DeepEqual[T any](x T, y T) bool</code></pre><p>DeepEqual reports whether x and y are deeply equal, as Go&#39;s: numbers, strings and booleans by == (a NaN is not
+equal to itself); arrays, slices and maps element by element (maps by
+key); structs field by field, private fields included; enums by
+variant and payload; a box by what it holds; an interface by the type
+and value it holds; functions only when both are absent; rc handles
+when they are the same one or hold deeply equal values. Channels are
+equal only when both are absent (Honk has no identity test on them).</p></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.12, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>

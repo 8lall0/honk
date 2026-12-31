@@ -15,7 +15,7 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>crypto/aes</h1><pre><code><span class="k">import</span> <span class="s">&#34;crypto/aes&#34;</span></code></pre><p>Package aes is the AES block cipher (FIPS 197): the processor&#39;s AES
@@ -24,20 +24,10 @@ generic code: table lookups (as Go does without AES instructions, so
 not constant time against cache-timing attacks on shared hardware).</p><div class="decl" id="BlockSize"><pre><code><span class="k">let</span> BlockSize = <span class="n">16</span></code></pre></div><div class="decl" id="NewCipher"><pre><code><span class="k">func</span> NewCipher(key []u8) (Block, error)</code></pre><p>NewCipher is AES-128, AES-192 or AES-256, by the key&#39;s length (16, 24
 or 32 bytes).</p></div><div class="decl" id="Block"><pre><code><span class="k">struct</span> Block {
     <span class="c">// has unexported fields</span>
-}</code></pre><p>Block is AES with an expanded key (a cipher.Block).</p><div class="decl" id="Block.BlockSize"><pre><code><span class="k">func</span> (b Block) BlockSize() i64</code></pre></div><div class="decl" id="Block.Encrypt"><pre><code><span class="k">func</span> (b Block) Encrypt(dst <span class="k">mut</span> []u8, src []u8)</code></pre><p>Encrypt encrypts the 16 bytes of src into dst.</p></div><div class="decl" id="Block.Decrypt"><pre><code><span class="k">func</span> (b Block) Decrypt(dst <span class="k">mut</span> []u8, src []u8)</code></pre><p>Decrypt decrypts the 16 bytes of src into dst.</p></div><div class="decl" id="Block.CTR32GHASH"><pre><code><span class="k">func</span> (b Block) CTR32GHASH(out <span class="k">mut</span> []u8, at i64, src []u8, ctr <span class="k">mut</span> [<span class="n">16</span>]u8, hpr []u8, y <span class="k">mut</span> [<span class="n">16</span>]u8, seal bool) i64</code></pre><p>CTR32GHASH is CTR32 on the whole 128-byte chunks at the start of src,
-folding the ciphertext (out&#39;s when seal, else src&#39;s) into the GHASH
-state y; hpr holds H, H², ... H⁸, each byte-reversed. It returns how many
-bytes it did: 0 without the AES and carry-less multiplication
-instructions. From byte 128, hpr holds each power&#39;s halves XORed (the
-low 8 bytes of each 16). crypto/cipher&#39;s GCM uses it when its Block has
-it.</p></div><div class="decl" id="Block.CTR32"><pre><code><span class="k">func</span> (b Block) CTR32(out <span class="k">mut</span> []u8, at i64, src []u8, ctr <span class="k">mut</span> [<span class="n">16</span>]u8)</code></pre><p>CTR32 XORs src with the key stream E(ctr), E(ctr + 1)... into out from
-at (out must hold at + len(src) bytes); the counter is ctr&#39;s last 4
-bytes, big-endian, wrapping (GCM&#39;s inc32), left after the last block
-used. crypto/cipher&#39;s GCM uses it when its Block has it.</p></div><div class="decl" id="Block.CBC"><pre><code><span class="k">func</span> (b Block) CBC(data <span class="k">mut</span> []u8, iv <span class="k">mut</span> []u8, seal bool)</code></pre><p>CBC encrypts (seal) or decrypts whole blocks where they are, in cipher
-block chaining: cipher.CBC&#39;s, without a call through an interface for each.</p></div></div>
+}</code></pre><p>Block is AES with an expanded key (a cipher.Block).</p><div class="decl" id="Block.BlockSize"><pre><code><span class="k">func</span> (b Block) BlockSize() i64</code></pre></div><div class="decl" id="Block.Encrypt"><pre><code><span class="k">func</span> (b Block) Encrypt(dst <span class="k">mut</span> []u8, src []u8)</code></pre><p>Encrypt encrypts the 16 bytes of src into dst.</p></div><div class="decl" id="Block.Decrypt"><pre><code><span class="k">func</span> (b Block) Decrypt(dst <span class="k">mut</span> []u8, src []u8)</code></pre><p>Decrypt decrypts the 16 bytes of src into dst.</p></div></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.12, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../../search.js"></script>
 </body>

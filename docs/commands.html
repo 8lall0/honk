@@ -15,14 +15,14 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="spec.html">The language</a></li><li><a href="asm.html">Assembly and C</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#explain">honk explain</a></li><li><a href="#mcp">honk mcp</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="guide.html">Coming from Go or Rust</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="safety.html">What is proven, tested, trusted</a></li><li><a href="spec.html">The language</a></li><li><a href="asm.html">Assembly and C</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#explain">honk explain</a></li><li><a href="#mcp">honk mcp</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>Commands</h1><p>What <code>honk help</code> says of each command.</p><h2 id="init"><a href="#init">honk init</a></h2><pre>Usage: honk init [-name n] [-board b] [dir]
 
 Init starts a project in dir (default: the current directory; made if it
-does not exist): it writes honk.mod, &#34;module &lt;name&gt;&#34;, which marks the
-project&#39;s root, and, if dir holds no .hk file yet, a main.hk that prints a
+does not exist): it writes honk.mod, with the project&#39;s name and
+this version of honk, which marks the project&#39;s root, and, if dir holds no .hk file yet, a main.hk that prints a
 greeting, so that &#34;honk run dir&#34; works at once. The name defaults to the
 directory&#39;s name. Init does nothing if honk.mod exists.
 
@@ -347,7 +347,7 @@ Only the project&#39;s honk.mod replaces.
 Examples:
 
     honk get github.com/user/geo@v1.2.0
-    honk get github.com/user/geo        the latest release</pre><h2 id="mod"><a href="#mod">honk mod</a></h2><pre>Usage: honk mod download | verify | tidy | vendor
+    honk get github.com/user/geo        the latest release</pre><h2 id="mod"><a href="#mod">honk mod</a></h2><pre>Usage: honk mod download | verify | tidy | vendor | json | compare version
 
     download   fetch every module honk.mod requires into the module cache,
                checking the hashes honk.sum has and adding the missing ones
@@ -358,10 +358,24 @@ Examples:
                and indirect ones are marked again
     vendor     copy every required module into vendor/&lt;path&gt;, listed in
                vendor/modules.txt: builds then use vendor/ and need no cache
+    json       print honk.mod as JSON, for other tools
+    compare    list what changed in the exported declarations: with a version
+               (v1.2.0), since that tag of this repository, and which version
+               comes next; with a required module and a version
+               (github.com/user/geo@v1.3.0; @latest or none, the newest),
+               what that update would change here. Changes that can stop a
+               program from compiling come first, and make the exit status 1.
+               It reads declarations, not what functions do
 
-A module is trusted (asm, C functions) only if the project&#39;s honk.mod
-names it (its import path), and only the project&#39;s honk.mod links C
-libraries.</pre><h2 id="explain"><a href="#explain">honk explain</a></h2><pre>Usage: honk explain file [code values...]
+A module from elsewhere uses asm or C functions only if the project&#39;s
+honk.mod allows it, in the block of its require line:
+
+    require github.com/user/fast v1.2.0 {
+        allow asm
+    }
+
+A directory of the project is allowed them with dir cpu { allow asm }. Only
+the project&#39;s honk.mod counts, and only it links C libraries.</pre><h2 id="explain"><a href="#explain">honk explain</a></h2><pre>Usage: honk explain file [code values...]
 
 Explain gives the text of the panics of a program built with -panic=short,
 from file.panics, which honk build wrote beside it:
@@ -426,7 +440,7 @@ lldb reads it with command script import, from a file named honk_lldb.py:
     lldb app -o &#34;command script import honk_lldb.py&#34;</pre>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.12, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>

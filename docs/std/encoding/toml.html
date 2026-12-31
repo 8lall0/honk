@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>encoding/toml - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>encoding/toml</h1><pre><code><span class="k">import</span> <span class="s">&#34;encoding/toml&#34;</span></code></pre><p>Package toml reads and writes TOML 1.1 (which 1.0 is a part of): the
+files programs are configured with.</p><pre><code><span class="k">struct</span> Config {
+Port  i64
+Hosts []string <span class="s">`toml:&#34;hosts&#34;`</span>
+}</code></pre><pre><code><span class="k">let</span> <span class="k">mut</span> c = Config{ Port: <span class="n">80</span> }
+<span class="k">let</span> ?err = toml.Unmarshal(data, <span class="k">mut</span> c)</code></pre><p>Unmarshal fills a value, Marshal writes one; Parse builds a tree, a
+Value, for a file whose names are not known. Tables keep their order.</p><div class="decl" id="Parse"><pre><code><span class="k">func</span> Parse(s string) (Value, error)</code></pre><p>Parse reads a TOML text into a tree: always a Table.</p></div><div class="decl" id="Unmarshal"><pre><code><span class="k">func</span> Unmarshal[T any](data []u8, v <span class="k">mut</span> T) error</code></pre><p>Unmarshal reads a TOML text into v, a struct or a map: keys go into the
+fields of their name or of their `toml:&#34;name&#34;` tag, else into one equal
+but for the case; what v holds already and the text does not mention stays.
+Integers must fit; a float field takes an integer too. A time.Time takes a
+date and time (in UTC if it says no offset) and a string any date or time
+as written. Enums are as in encoding/json.</p></div><div class="decl" id="Marshal"><pre><code><span class="k">func</span> Marshal[T any](v T) ([]u8, error)</code></pre><p>Marshal is v, a struct or a map, as TOML: a key for each exported field
+(its name, or its tag&#39;s: `toml:&#34;name,omitempty,omitzero&#34;`, &#34;-&#34; for none),
+and a [table] for each struct or map inside. A map&#39;s keys are sorted.</p></div><div class="decl" id="MarshalValue"><pre><code><span class="k">func</span> MarshalValue(v Value) (string, error)</code></pre><p>MarshalValue is a Table as TOML.</p></div><div class="decl" id="Member"><pre><code><span class="k">struct</span> Member {
+    Key string
+    Val Value
+}</code></pre><p>Member is one key and value of a table.</p></div><div class="decl" id="SyntaxError"><pre><code><span class="k">struct</span> SyntaxError {
+    Line   i64
+    Column i64
+    Msg    string
+}</code></pre><p>SyntaxError is a text that is not TOML; Line and Column start at 1.</p><div class="decl" id="SyntaxError.Error"><pre><code><span class="k">func</span> (e SyntaxError) Error() string</code></pre></div></div><div class="decl" id="Value"><pre><code><span class="k">enum</span> Value {
+    String(string)
+    Int(i64)
+    Float(f64)
+    Bool(bool)
+    Time(string) <span class="c">// a date, a time or both, as RFC 3339 writes them: 2026-12-31T23:59:59Z, 2026-12-31, 07:30:00</span>
+    Array([]Value)
+    Table([]Member) <span class="c">// in the file&#39;s order; a key is there once</span>
+}</code></pre><p>Value is a TOML value.</p><div class="decl" id="Value.Get"><pre><code><span class="k">func</span> (v Value) Get(key string) (Value, bool)</code></pre><p>Get is the value of key in a table; it reports whether it is there.</p></div><div class="decl" id="Value.Decode"><pre><code><span class="k">func</span> (val Value) Decode[T any](v <span class="k">mut</span> T) error</code></pre><p>Decode fills v from a value, as Unmarshal does from a text.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

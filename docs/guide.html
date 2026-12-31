@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Honk for people who know Go or Rust - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../">Honk</a><a href="../docs/" aria-current=page>Docs</a><a href="../docs/std/">Library</a><a href="../docs/boards/">Boards</a><a href="../benchmarks/">Benchmarks</a><a href="../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="guide.html" aria-current=page>Coming from Go or Rust</a><ul><li><a href="#the-one-new-idea">The one new idea</a></li><li><a href="#passing-values-to-functions">Passing values to functions</a></li><li><a href="#what-the-compiler-says-and-what-to-do">What the compiler says, and what to do</a></li><li><a href="#borrowing-without-lifetimes">Borrowing without lifetimes</a></li><li><a href="#trees-graphs-and-shared-values">Trees, graphs and shared values</a></li><li><a href="#errors">Errors</a></li><li><a href="#doing-things-at-the-same-time">Doing things at the same time</a></li><li><a href="#generics-and-interfaces">Generics and interfaces</a></li><li><a href="#coming-from-go-what-else-is-different">Coming from Go: what else is different</a></li><li><a href="#coming-from-rust-what-else-is-different">Coming from Rust: what else is different</a></li><li><a href="#good-to-know-before-you-start">Good to know before you start</a></li></ul></li><li><a href="card.html">Honk on one page</a></li><li><a href="safety.html">What is proven, tested, trusted</a></li><li><a href="spec.html">The language</a></li><li><a href="asm.html">Assembly and C</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html">Commands</a></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>Honk for people who know Go or Rust</h1>
+<p>Honk looks like Go and frees memory like Rust: no garbage collector, no
+lifetimes to write. This guide shows what is new if you come from either one.
+<a href="card.html">Honk on one page</a> has the tables of what is called what; the
+<a href="spec.html">language</a> has every rule.</p>
+<p>Every program here is run by Honk's own tests, and the messages are the
+compiler's own.</p>
+<h2 id="the-one-new-idea"><a href="#the-one-new-idea">The one new idea</a></h2>
+<p>Every value has one owner: a variable, a field, an element. When the owner
+goes, the value is dropped, at once. Handing a value to a new owner <strong>moves</strong>
+it, and the old name cannot be used any more.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> a = []string{<span class="s">&#34;goose&#34;</span>, <span class="s">&#34;swan&#34;</span>}
+    <span class="k">let</span> b = a <span class="c">// b owns the list now</span>
+    fmt.Println(b)
+    fmt.Println(a)
+}
+</code></pre>
+<pre><code class="language-text">main.hk:9:17: use of moved value a (moved at 7:13): write clone(a) there to keep a
+        fmt.Println(a)
+                    ^
+</code></pre>
+<p>If you know Go: there, <code>a</code> and <code>b</code> would share the list, and changing one
+could change the other. Here that cannot happen. If you know Rust: this is
+what you expect, but for strings, which are copied.</p>
+<p><strong>Copied</strong> instead of moved: numbers, bools, strings, channels, <code>rc</code> values, and
+structs, enums and arrays made only of these. A string is never changed in
+place, so its copies share the text, and copying is cheap. Slices, maps, boxes
+(<code>*T</code>), closures, errors and interface values move.</p>
+<h2 id="passing-values-to-functions"><a href="#passing-values-to-functions">Passing values to functions</a></h2>
+<p>A function says what it does with each argument, and the call shows it when
+the argument may change.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">struct</span> Flock {
+    names []string
+}
+
+<span class="c">// reads f</span>
+<span class="k">func</span> size(f Flock) i64 {
+    <span class="k">return</span> len(f.names)
+}
+
+<span class="c">// changes f</span>
+<span class="k">func</span> join(f <span class="k">mut</span> Flock, name string) {
+    append(<span class="k">mut</span> f.names, name)
+}
+
+<span class="c">// takes f</span>
+<span class="k">func</span> names(f <span class="k">own</span> Flock) []string {
+    <span class="k">return</span> f.names
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> f = Flock{}
+    join(<span class="k">mut</span> f, <span class="s">&#34;goose&#34;</span>)
+    join(<span class="k">mut</span> f, <span class="s">&#34;swan&#34;</span>)
+    fmt.Println(size(f))
+    <span class="k">let</span> all = names(f) <span class="c">// f is gone from here on</span>
+    fmt.Println(all)
+}
+</code></pre>
+<pre><code class="language-text">2
+[&quot;goose&quot; &quot;swan&quot;]
+</code></pre>
+<div class="wide"><table>
+<thead>
+<tr>
+<th></th>
+<th>the function</th>
+<th>the call</th>
+<th>Go</th>
+<th>Rust</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>f T</code></td>
+<td>reads it</td>
+<td><code>size(f)</code></td>
+<td><code>f *T</code>, by agreement</td>
+<td><code>f: &amp;T</code></td>
+</tr>
+<tr>
+<td><code>f mut T</code></td>
+<td>changes it</td>
+<td><code>join(mut f)</code></td>
+<td><code>f *T</code></td>
+<td><code>f: &amp;mut T</code></td>
+</tr>
+<tr>
+<td><code>f own T</code></td>
+<td>keeps or ends it</td>
+<td><code>names(f)</code></td>
+<td>no word for it</td>
+<td><code>f: T</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Reading and changing copy nothing, however large the value is. So the plain
+form is the right first choice; write <code>own</code> when the function stores the value
+or gives it on.</p>
+<p>Methods are the same: <code>func (f Flock) Size()</code>, <code>func (f mut Flock) Join(...)</code>,
+<code>func (f own Flock) Names()</code>. A call of a method that changes its receiver
+needs no <code>mut</code>: <code>f.Join(&quot;goose&quot;)</code>.</p>
+<h2 id="what-the-compiler-says-and-what-to-do"><a href="#what-the-compiler-says-and-what-to-do">What the compiler says, and what to do</a></h2>
+<p>These are the errors everybody meets in the first days.</p>
+<h3 id="a-value-was-moved"><a href="#a-value-was-moved">A value was moved</a></h3>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">func</span> keep(all <span class="k">mut</span> [][]string, names <span class="k">own</span> []string) {
+    append(<span class="k">mut</span> all, names)
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> all [][]string
+    <span class="k">let</span> names = []string{<span class="s">&#34;goose&#34;</span>}
+    keep(<span class="k">mut</span> all, names)
+    fmt.Println(len(names))
+}
+</code></pre>
+<pre><code class="language-text">main.hk:13:21: use of moved value names (moved at 12:19): write clone(names) there to keep names
+        fmt.Println(len(names))
+                        ^
+</code></pre>
+<p>Three ways out: use the value first and give it away last; let the function
+read it instead of owning it; or <code>clone(names)</code> where two values are really
+needed. Try them in that order.</p>
+<h3 id="taking-something-out-of-a-place"><a href="#taking-something-out-of-a-place">Taking something out of a place</a></h3>
+<p><code>let row = rows[0]</code> moves nothing: <code>row</code> is another name for the element, to
+read it where it is. Giving the element to a new owner is refused, since it
+would leave a hole in the slice.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> rows = [][]i64{[]i64{<span class="n">1</span>, <span class="n">2</span>}, []i64{<span class="n">3</span>}}
+    <span class="k">let</span> row = rows[<span class="n">0</span>]
+    fmt.Println(row)
+    <span class="k">let</span> <span class="k">mut</span> picked [][]i64
+    append(<span class="k">mut</span> picked, rows[<span class="n">0</span>])
+    fmt.Println(picked)
+}
+</code></pre>
+<pre><code class="language-text">main.hk:10:28: cannot move out of rows[0] (a field or element); use take(mut rows[0]) or clone(rows[0])
+        append(mut picked, rows[0])
+                               ^
+</code></pre>
+<p><code>take</code> moves the value out and leaves an empty one in its place.
+<code>slices.Delete</code> closes the gap, and <code>swap(mut rows, i, j)</code> exchanges two elements.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> rows = [][]i64{[]i64{<span class="n">1</span>, <span class="n">2</span>}, []i64{<span class="n">3</span>}}
+    <span class="k">let</span> <span class="k">mut</span> picked [][]i64
+    append(<span class="k">mut</span> picked, take(<span class="k">mut</span> rows[<span class="n">0</span>]))
+    fmt.Println(picked, rows)
+}
+</code></pre>
+<pre><code class="language-text">[[1 2]] [[] [3]]
+</code></pre>
+<h3 id="changing-what-is-being-read"><a href="#changing-what-is-being-read">Changing what is being read</a></h3>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> rows = [][]i64{[]i64{<span class="n">1</span>, <span class="n">2</span>}, []i64{<span class="n">3</span>}}
+    <span class="k">let</span> row = rows[<span class="n">0</span>]
+    append(<span class="k">mut</span> rows, []i64{<span class="n">4</span>})
+    fmt.Println(row)
+}
+</code></pre>
+<pre><code class="language-text">main.hk:9:17: row borrows rows[0], which was changed at 8:16 (the change may have dropped what row points to): use row before the change, or keep a clone of it
+        fmt.Println(row)
+                    ^
+</code></pre>
+<p><code>append</code> may move the elements to a larger place, and <code>row</code> would point to the
+old one. Go keeps the old list alive for <code>row</code>, and the two quietly go apart.
+Here: finish with <code>row</code> first, or look the element up again afterwards. The same
+holds in a loop, <code>for row in rows</code>: after a change to <code>rows</code>, <code>row</code> cannot be
+used until the next turn. The loop visits as many elements as there were at the
+start.</p>
+<h3 id="two-arguments-at-once"><a href="#two-arguments-at-once">Two arguments at once</a></h3>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">func</span> move(from <span class="k">mut</span> []i64, to <span class="k">mut</span> []i64) {
+    append(<span class="k">mut</span> to, from...)
+    truncate(<span class="k">mut</span> from, <span class="n">0</span>)
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> xs = []i64{<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>}
+    move(<span class="k">mut</span> xs, <span class="k">mut</span> xs)
+    fmt.Println(xs)
+}
+</code></pre>
+<pre><code class="language-text">main.hk:12:22: move: cannot borrow xs as mut while xs is also borrowed in the same call (one mut borrow, or many read borrows): pass a clone of one, or read what the call needs before it
+        move(mut xs, mut xs)
+                         ^
+</code></pre>
+<p>What a call changes, no other argument of the call may touch. Different fields
+of one struct are fine: <code>move(mut s.a, mut s.b)</code>. So are parts of a slice that
+do not overlap: <code>f(mut xs[:n], mut xs[n:])</code>.</p>
+<h2 id="borrowing-without-lifetimes"><a href="#borrowing-without-lifetimes">Borrowing without lifetimes</a></h2>
+<p>A borrow is a name for a value that somebody else owns. Honk has it in a few
+places only, which is why there are no lifetimes to write.</p>
+<p><strong>As a parameter</strong>: that was <code>f T</code> and <code>f mut T</code>.</p>
+<p><strong>As a name</strong> for a place that is long to write:</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">struct</span> Bird {
+    name string
+    age  i64
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> birds = []Bird{Bird{ name: <span class="s">&#34;goose&#34;</span>, age: <span class="n">3</span> }, Bird{ name: <span class="s">&#34;swan&#34;</span>, age: <span class="n">5</span> }}
+    <span class="k">let</span> b = <span class="k">mut</span> birds[<span class="n">1</span>]
+    b.age++
+    b.name += <span class="s">&#34;!&#34;</span>
+    fmt.Println(birds[<span class="n">1</span>].name, birds[<span class="n">1</span>].age)
+}
+</code></pre>
+<pre><code class="language-text">swan! 6
+</code></pre>
+<p>Without <code>mut</code> it is a name for reading. While <code>b</code> is in use, <code>birds</code> cannot
+change in another way; after its last use it can again.</p>
+<p><strong>As a result</strong>: <code>&amp;T</code> says that a function gives a part of an argument, not a
+new value.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">struct</span> Bird {
+    name string
+    age  i64
+}
+
+<span class="k">func</span> oldest(birds []Bird) &amp;Bird {
+    <span class="k">let</span> <span class="k">mut</span> best = <span class="n">0</span>
+    <span class="k">for</span> i, b <span class="k">in</span> birds {
+        <span class="k">if</span> b.age &gt; birds[best].age {
+            best = i
+        }
+    }
+    <span class="k">return</span> birds[best]
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> birds = []Bird{Bird{ name: <span class="s">&#34;goose&#34;</span>, age: <span class="n">3</span> }, Bird{ name: <span class="s">&#34;swan&#34;</span>, age: <span class="n">5</span> }}
+    <span class="k">let</span> b = oldest(birds)
+    fmt.Println(b.name)
+}
+</code></pre>
+<pre><code class="language-text">swan
+</code></pre>
+<p>With several parameters, <code>from</code> says which one it comes from:
+<code>func pick(a []Bird, b []Bird) &amp;Bird from a</code>.</p>
+<p>A borrow cannot be stored for good or sent to another goroutine. A struct that
+holds borrows (<code>struct Token { text &amp;string }</code>) lives in local variables, for
+parsers and the like. When a value has to outlive its owner, own it, <code>clone</code>
+it, or share it with <code>rc</code>.</p>
+<h2 id="trees-graphs-and-shared-values"><a href="#trees-graphs-and-shared-values">Trees, graphs and shared values</a></h2>
+<p>A <strong>tree</strong> owns its children, in a slice or in boxes: <code>*T</code> is a value on the heap
+with one owner, and <code>new</code> makes one. The whole tree is dropped with its root.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">enum</span> Tree {
+    Leaf
+    Node(*Tree, i64, *Tree)
+}
+
+<span class="k">func</span> insert(t <span class="k">mut</span> Tree, v i64) {
+    <span class="k">if</span> t <span class="k">is</span> Node(l, x, r) {
+        <span class="k">if</span> v &lt; x {
+            insert(<span class="k">mut</span> l, v)
+        } <span class="k">else</span> {
+            insert(<span class="k">mut</span> r, v)
+        }
+    } <span class="k">else</span> {
+        t = Node(new(Tree.Leaf), v, new(Tree.Leaf))
+    }
+}
+
+<span class="k">func</span> walk(t Tree, out <span class="k">mut</span> []i64) {
+    <span class="k">if</span> t <span class="k">is</span> Node(l, x, r) {
+        walk(l, <span class="k">mut</span> out)
+        append(<span class="k">mut</span> out, x)
+        walk(r, <span class="k">mut</span> out)
+    }
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> <span class="k">mut</span> t = Tree.Leaf
+    <span class="k">for</span> v <span class="k">in</span> []i64{<span class="n">5</span>, <span class="n">2</span>, <span class="n">8</span>, <span class="n">1</span>} {
+        insert(<span class="k">mut</span> t, v)
+    }
+    <span class="k">let</span> <span class="k">mut</span> sorted []i64
+    walk(t, <span class="k">mut</span> sorted)
+    fmt.Println(sorted)
+}
+</code></pre>
+<pre><code class="language-text">[1 2 5 8]
+</code></pre>
+<p>A <strong>graph</strong> has no single owner for a node. Keep the nodes in one slice, and let
+them name each other by index. It is what one often does in Rust, and it is
+fast: the nodes lie next to each other.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">struct</span> Node {
+    name string
+    next []i64 <span class="c">// indexes into the graph&#39;s nodes</span>
+}
+
+<span class="k">func</span> reach(nodes []Node, from i64) []string {
+    <span class="k">let</span> <span class="k">mut</span> seen = make([]bool, len(nodes))
+    <span class="k">let</span> <span class="k">mut</span> todo = []i64{from}
+    <span class="k">let</span> <span class="k">mut</span> out []string
+    <span class="k">for</span> len(todo) &gt; <span class="n">0</span> {
+        <span class="k">let</span> i = todo[len(todo) - <span class="n">1</span>]
+        truncate(<span class="k">mut</span> todo, len(todo) - <span class="n">1</span>)
+        <span class="k">if</span> seen[i] {
+            <span class="k">continue</span>
+        }
+        seen[i] = true
+        append(<span class="k">mut</span> out, nodes[i].name)
+        <span class="k">for</span> n <span class="k">in</span> nodes[i].next {
+            append(<span class="k">mut</span> todo, n)
+        }
+    }
+    <span class="k">return</span> out
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> nodes = []Node{
+        Node{ name: <span class="s">&#34;pond&#34;</span>, next: []i64{<span class="n">1</span>} },
+        Node{ name: <span class="s">&#34;field&#34;</span>, next: []i64{<span class="n">0</span>, <span class="n">2</span>} },
+        Node{ name: <span class="s">&#34;barn&#34;</span> },
+    }
+    fmt.Println(reach(nodes, <span class="n">0</span>))
+}
+</code></pre>
+<pre><code class="language-text">[&quot;pond&quot; &quot;field&quot; &quot;barn&quot;]
+</code></pre>
+<p>A <strong>shared</strong> value, with several owners, is an <code>rc T</code>: a copy of it is one more
+owner, and the last one drops the value. It can go to other goroutines. To
+change what is inside, <code>update</code> lends it for the length of a call; a second change
+at the same moment stops the program. With <code>sync.Mutex</code> it waits instead.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> count = rc(<span class="n">0</span>)
+    <span class="k">let</span> same = count <span class="c">// one more owner, not a copy of the number</span>
+    same.update(<span class="k">func</span>(n <span class="k">mut</span> i64) { n += <span class="n">5</span> })
+    fmt.Println(count.get())
+}
+</code></pre>
+<pre><code class="language-text">5
+</code></pre>
+<h2 id="errors"><a href="#errors">Errors</a></h2>
+<p>Errors are values, as in Go. <code>?err</code> returns early, as Rust's <code>?</code> does.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;errors&#34;</span>
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+<span class="k">import</span> <span class="s">&#34;strconv&#34;</span>
+
+<span class="k">let</span> ErrNegative = errors.New(<span class="s">&#34;negative&#34;</span>)
+
+<span class="k">func</span> root(text string) (i64, error) {
+    <span class="k">let</span> n, ?err = strconv.Atoi(text)
+    <span class="k">if</span> n &lt; <span class="n">0</span> {
+        <span class="k">return</span> <span class="n">0</span>, errors.Wrap(ErrNegative, text)
+    }
+    <span class="k">let</span> <span class="k">mut</span> r = <span class="n">0</span>
+    <span class="k">for</span> (r + <span class="n">1</span>) * (r + <span class="n">1</span>) &lt;= n {
+        r++
+    }
+    <span class="k">return</span> r, error.No
+}
+
+<span class="k">func</span> main() {
+    <span class="k">for</span> text <span class="k">in</span> []string{<span class="s">&#34;50&#34;</span>, <span class="s">&#34;-4&#34;</span>, <span class="s">&#34;goose&#34;</span>} {
+        <span class="k">let</span> r, err = root(text)
+        <span class="k">if</span> errors.Is(err, ErrNegative) {
+            fmt.Println(<span class="s">&#34;no root of&#34;</span>, text)
+        } <span class="k">else</span> <span class="k">if</span> err != error.No {
+            fmt.Println(err)
+        } <span class="k">else</span> {
+            fmt.Println(r)
+        }
+    }
+}
+</code></pre>
+<pre><code class="language-text">7
+no root of -4
+strconv.Atoi: parsing &quot;goose&quot;: invalid syntax
+</code></pre>
+<p>An error that nobody looks at does not compile. <code>let _ = f()</code> says that it was
+meant. <code>panic</code> is for mistakes in the program, and ends it.</p>
+<p>Nothing is ever <code>nil</code>. A value that may be missing is a second <code>bool</code> result, as
+with a map's <code>get</code>, or an enum with a variant for it.</p>
+<h2 id="doing-things-at-the-same-time"><a href="#doing-things-at-the-same-time">Doing things at the same time</a></h2>
+<p>Goroutines run on a pool, which you make, with as many threads as you want.
+A goroutine takes what it uses: what it is given moves to it.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+<span class="k">import</span> <span class="s">&#34;thread&#34;</span>
+
+<span class="k">func</span> count(words <span class="k">own</span> []string, letter u8, out chan i64) {
+    <span class="k">let</span> <span class="k">mut</span> n = <span class="n">0</span>
+    <span class="k">for</span> w <span class="k">in</span> words {
+        <span class="k">for</span> i <span class="k">in</span> <span class="n">0..len</span>(w) {
+            <span class="k">if</span> w[i] == letter {
+                n++
+            }
+        }
+    }
+    send(out, n)
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> p = thread.NewPool(<span class="n">4</span>)
+    <span class="k">let</span> out = make(chan i64, <span class="n">2</span>)
+    p.Go(count([]string{<span class="s">&#34;goose&#34;</span>, <span class="s">&#34;swan&#34;</span>}, <span class="s">&#39;o&#39;</span>, out))
+    p.Go(count([]string{<span class="s">&#34;duck&#34;</span>, <span class="s">&#34;loon&#34;</span>}, <span class="s">&#39;o&#39;</span>, out))
+    <span class="k">let</span> <span class="k">mut</span> total = <span class="n">0</span>
+    <span class="k">for</span> _ <span class="k">in</span> <span class="n">0..2</span> {
+        <span class="k">let</span> n, _ = recv(out)
+        total += n
+    }
+    fmt.Println(total)
+}
+</code></pre>
+<pre><code class="language-text">4
+</code></pre>
+<p>When all you want is to split work and wait, <code>p.All</code> runs its calls at once
+and returns when all are done. Since it waits, its calls may borrow. The
+compiler sees that these two change different halves:</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+<span class="k">import</span> <span class="s">&#34;thread&#34;</span>
+
+<span class="k">func</span> square(xs <span class="k">mut</span> []i64) {
+    <span class="k">for</span> i <span class="k">in</span> <span class="n">0..len</span>(xs) {
+        xs[i] = xs[i] * xs[i]
+    }
+}
+
+<span class="k">func</span> main() {
+    <span class="k">let</span> p = thread.NewPool(<span class="n">2</span>)
+    <span class="k">let</span> <span class="k">mut</span> xs = []i64{<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>, <span class="n">4</span>, <span class="n">5</span>}
+    <span class="k">let</span> half = len(xs) / <span class="n">2</span>
+    p.All(square(<span class="k">mut</span> xs[:half]), square(<span class="k">mut</span> xs[half:]))
+    fmt.Println(xs)
+}
+</code></pre>
+<pre><code class="language-text">[1 4 9 16 25]
+</code></pre>
+<p>A program with a data race does not compile. A deadlock, or steps in the wrong
+order, are still yours to avoid: when every goroutine waits for another, the
+program stops and says so.</p>
+<h2 id="generics-and-interfaces"><a href="#generics-and-interfaces">Generics and interfaces</a></h2>
+<p>Both read like Go's. A type satisfies an interface by having its methods. A
+generic function is compiled for each type it is used with, as in Rust and
+C++, so it costs nothing when it runs.</p>
+<pre><code><span class="k">module</span> main
+
+<span class="k">import</span> <span class="s">&#34;fmt&#34;</span>
+
+<span class="k">interface</span> Speaker {
+    Speak() string
+}
+
+<span class="k">struct</span> Goose {
+    name string
+}
+
+<span class="k">func</span> (g Goose) Speak() string {
+    <span class="k">return</span> g.name + <span class="s">&#34; honks&#34;</span>
+}
+
+<span class="c">// any type with Speak, decided when compiling</span>
+<span class="k">func</span> twice[T Speaker](s T) string {
+    <span class="k">return</span> s.Speak() + <span class="s">&#34;, &#34;</span> + s.Speak()
+}
+
+<span class="k">func</span> most[T ordered](xs []T) T {
+    <span class="k">let</span> <span class="k">mut</span> m = xs[<span class="n">0</span>]
+    <span class="k">for</span> x <span class="k">in</span> xs {
+        <span class="k">if</span> x &gt; m {
+            m = x
+        }
+    }
+    <span class="k">return</span> m
+}
+
+<span class="k">func</span> main() {
+    fmt.Println(twice(Goose{ name: <span class="s">&#34;Ada&#34;</span> }))
+    <span class="k">let</span> all = []Speaker{Goose{ name: <span class="s">&#34;Bob&#34;</span> }} <span class="c">// any type with Speak, decided when running</span>
+    <span class="k">for</span> s <span class="k">in</span> all {
+        fmt.Println(s.Speak())
+    }
+    fmt.Println(most([]i64{<span class="n">3</span>, <span class="n">9</span>, <span class="n">4</span>}), most([]string{<span class="s">&#34;goose&#34;</span>, <span class="s">&#34;swan&#34;</span>}))
+}
+</code></pre>
+<pre><code class="language-text">Ada honks, Ada honks
+Bob honks
+9 swan
+</code></pre>
+<h2 id="coming-from-go-what-else-is-different"><a href="#coming-from-go-what-else-is-different">Coming from Go: what else is different</a></h2>
+<ul>
+<li>An integer that overflows stops the program instead of wrapping. Where
+wrapping is meant (a hash), write <code>wrapAdd</code>, <code>wrapMul</code>.</li>
+<li><code>i64</code> and <code>i32</code> do not mix without a conversion, <code>i64(n)</code>, as in Go; a
+conversion that loses digits stops the program too.</li>
+<li>Global variables are constants. What changes is passed to who needs it.</li>
+<li>There is no <code>defer</code>: a file is closed when its variable goes. Close it
+yourself when you want to see the error.</li>
+<li>When <code>main</code> returns, goroutines stop, as in Go.</li>
+<li>There is no reflection while running. <code>encoding/json</code> and the like work the
+types out while compiling, with the same tags.</li>
+</ul>
+<h2 id="coming-from-rust-what-else-is-different"><a href="#coming-from-rust-what-else-is-different">Coming from Rust: what else is different</a></h2>
+<ul>
+<li>A borrow in a struct or a list stays in the function's local variables, or
+comes back from it; there is no <code>'a</code> to say more. A few programs that Rust
+can write with lifetimes need an index, a <code>clone</code> or an <code>rc</code> here.</li>
+<li>There is no <code>unsafe</code> in ordinary code. Assembly and C functions are possible
+in modules that <code>honk.mod</code> names, with <code>allow asm</code> and <code>allow c</code>.</li>
+<li>There are no macros. Functions that only compute may run while compiling:
+<code>let Table = makeTable(7)</code>.</li>
+<li>Interfaces have no default methods.</li>
+<li>There is one way to be asynchronous: goroutines, and calls that wait. No
+<code>async</code>, no choice of runtime.</li>
+</ul>
+<h2 id="good-to-know-before-you-start"><a href="#good-to-know-before-you-start">Good to know before you start</a></h2>
+<p>Honk is young, and one person and an AI make it. The language still changes
+between versions, until 0.9. It has a large standard library, and few packages
+by others. <code>honk mod compare</code> shows what an update would break. The memory
+safety is checked by many tests and in part proved; that is said in detail in the
+<a href="spec.html">specification</a>.</p>
+<p>Next: <code>honk init hello</code>, <code>honk run hello</code>, and <code>honk doc strings</code> for any module
+of the library.</p>
+
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.0, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../search.js"></script>
+</body>
+</html>
