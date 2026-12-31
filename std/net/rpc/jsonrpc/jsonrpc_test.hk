@@ -1,0 +1,93 @@
+module jsonrpc
+
+import "errors"
+import "io"
+import "net"
+import "net/rpc"
+import "strings"
+import "testing"
+import "thread"
+
+struct Args {
+    A i64
+    B i64
+}
+
+struct Quotient {
+    Quo i64
+    Rem i64
+    Say []string
+}
+
+func server() Server {
+    let mut s = NewServer()
+    s.Handle("Arith.Multiply", func(a Args) (i64, error) { return a.A * a.B, error.No })
+    s.Handle("Arith.Divide", func(a Args) (Quotient, error) {
+        if a.B == 0 {
+            return Quotient{}, error("divide by zero")
+        }
+        return Quotient{ Quo: a.A / a.B, Rem: a.A % a.B, Say: []string{"a", "é"} }, error.No
+    })
+    return s
+}
+
+func serve(l own net.Listener, s own Server) {
+    let mut l2 = l
+    let c, err = l2.Accept()
+    if err == error.No {
+        let _ = s.ServeConn(c)
+    }
+}
+
+func calls(c own Client, n i64) i64 {
+    let mut sum = 0
+    for i in 0..100 {
+        let v, err = c.Call[Args, i64]("Arith.Multiply", Args{ A: n, B: i })
+        if err == error.No {
+            sum += v
+        }
+    }
+    return sum
+}
+
+func TestCalls(t mut testing.T) error {
+    let l, ?err = net.Listen("tcp", "127.0.0.1:0")
+    let at = l.Addr()
+    let p = thread.NewPool(4)
+    p.Go(serve(l, server()))
+    let c, ?cerr = Dial("tcp", at)
+    let v, e1 = c.Call[Args, i64]("Arith.Multiply", Args{ A: 7, B: 6 })
+    let q, e2 = c.Call[Args, Quotient]("Arith.Divide", Args{ A: 7, B: 2 })
+    let _, e3 = c.Call[Args, Quotient]("Arith.Divide", Args{ A: 7, B: 0 })
+    let _, e4 = c.Call[Args, i64]("Arith.Add", Args{ A: 7, B: 0 })
+    let _, e5 = c.Call[string, i64]("Arith.Multiply", "seven")
+    if v != 42 || q.Quo != 3 || q.Rem != 1 || str(q.Say) != str([]string{"a", "é"}) || e1 != error.No || e2 != error.No {
+        t.Errorf("%v %v %v %v", v, q, e1, e2)
+    }
+    let s, ok = errors.As[rpc.ServerError](e3)
+    if !ok || s.Text != "divide by zero" || str(e4) != "rpc: can't find method Arith.Add" || !strings.Contains(str(e5), "string") {
+        t.Errorf("%v; %v; %v", e3, e4, e5)
+    }
+    let a, b = p.All(calls(clone(c), 1), calls(clone(c), 2))
+    if a != 4950 || b != 9900 {
+        t.Errorf("%v %v", a, b)
+    }
+    return error.No
+}
+
+// a server that goes, and one that says something else
+func TestBroken(t mut testing.T) {
+    for said in []string{"", "[3]", strings.Repeat("x", 300)} {
+        let c = NewClient(strings.NewReader(said), io.Discard{})
+        let _, e1 = c.Call[i64, i64]("F", 1)
+        let _, e2 = c.Call[i64, i64]("F", 1)
+        let _, ok = errors.As[rpc.ServerError](e1)
+        if e1 == error.No || ok || str(e1) != str(e2) {
+            t.Errorf("%q: %v; %v", said, e1, e2)
+        }
+        let err = server().Serve(strings.NewReader(said), io.Discard{})
+        if (err == error.No) != (said == "") {
+            t.Errorf("%q: %v", said, err)
+        }
+    }
+}

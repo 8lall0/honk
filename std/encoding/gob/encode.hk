@@ -343,14 +343,16 @@ func (e mut Encoder) define[T any](out mut []u8) (i64, error) {
                 let z T
                 let mut names []string
                 let mut fids []i64
+                let mut some = false
                 for name, f in reflect.Fields(z) {
+                    some = true
                     if isSendable(f) {
                         let fid, ?ferr = e.defineOf(mut out, f)
                         append(mut names, clone(name))
                         append(mut fids, fid)
                     }
                 }
-                if len(names) == 0 {
+                if some && len(names) == 0 {
                     let _x, _ = e.ids.del(key)
                     return 0, error("gob: type " + goName(key) + " has no exported fields")
                 }

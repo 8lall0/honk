@@ -1,0 +1,204 @@
+// Package rpc calls functions of another program over a connection, as Go's
+// net/rpc: a program in Go can be on the other side.
+//
+//     let mut s = rpc.NewServer()
+//     s.Handle("Arith.Multiply", func(a Args) (i64, error) { return a.A * a.B, error.No })
+//     let ?err = s.ServeConn(conn)                     // until the client goes
+//
+//     let c, ?err = rpc.Dial("tcp", "localhost:1234")
+//     let n, ?err2 = c.Call[Args, i64]("Arith.Multiply", Args{ A: 7, B: 6 })
+//
+// Values go as gob: of fields with a capital, those of the same name are the same.
+// A connection does one call at a time, in order: for several at once, open
+// several. Nothing says who the other side is, nor hides what is said: for that
+// give Serve and NewClient the two halves of a TLS connection.
+module rpc
+
+import "encoding/gob"
+import "errors"
+import "io"
+import "net"
+import "sync"
+
+// ServerError is what the function called gave as its error (errors.As finds it);
+// any other error is of the connection, which is then of no more use.
+struct ServerError {
+    Text string
+}
+
+func (e ServerError) Error() string {
+    return clone(e.Text)
+}
+
+// (what goes before each value: names as in Go)
+struct request {
+    ServiceMethod string
+    Seq           u64
+}
+
+struct response {
+    ServiceMethod string
+    Seq           u64
+    Error         string
+}
+
+struct nothing {
+}
+
+// parcel gathers what goes in one write.
+struct parcel {
+    b rc []u8
+}
+
+func (p mut parcel) Write(b []u8) (i64, error) {
+    p.b.update(func(all mut []u8) { append(mut all, b...) })
+    return len(b), error.No
+}
+
+func (p parcel) send(w mut io.Writer) error {
+    let mut all []u8
+    p.b.update(func(b mut []u8) { all = take(mut b) })
+    let _, ?err = w.Write(all)
+    return error.No
+}
+
+// Server has the functions that may be called, by name.
+struct Server {
+    all map[string]func(mut gob.Decoder, mut gob.Encoder, request) error
+}
+
+func NewServer() Server {
+    return Server{}
+}
+
+// Handle lets f be called as name. A Go client wants a name with a dot:
+// "Type.Method".
+func (s mut Server) Handle[A any, R any](name string, f own func(A) (R, error)) {
+    s.all.set(name, func(d mut gob.Decoder, e mut gob.Encoder, r request) error {
+        let mut a A
+        let derr = d.Decode(mut a)
+        if derr != error.No {
+            // (of another type: the next call may be fine)
+            return refuse(mut e, r, "rpc: " + str(derr))
+        }
+        let v, ferr = f(a)
+        if ferr != error.No {
+            return refuse(mut e, r, str(ferr))
+        }
+        let ?herr = e.Encode(response{ ServiceMethod: r.ServiceMethod, Seq: r.Seq })
+        return e.Encode(v)
+    })
+}
+
+func refuse(e mut gob.Encoder, r request, why string) error {
+    let mut text = clone(why)
+    if text == "" {
+        text = "error" // (an empty one is none)
+    }
+    let ?err = e.Encode(response{ ServiceMethod: r.ServiceMethod, Seq: r.Seq, Error: text })
+    return e.Encode(nothing{})
+}
+
+// Serve answers the calls that come from r, on w, until r ends.
+func (s Server) Serve(r own io.Reader, w own io.Writer) error {
+    let mut out = w
+    let p = parcel{ b: rc([]u8{}) }
+    let mut d = gob.NewDecoder(r)
+    let mut e = gob.NewEncoder(clone(p))
+    for {
+        let mut q request
+        let err = d.Decode(mut q)
+        if err != error.No {
+            if errors.Is(err, io.EOF) {
+                return error.No
+            }
+            return err
+        }
+        let f, ok = s.all.getClone(q.ServiceMethod)
+        if ok {
+            let ?ferr = f(mut d, mut e, q)
+        } else {
+            let ?serr = d.Skip()
+            let ?rerr = refuse(mut e, q, "rpc: can't find method " + q.ServiceMethod)
+        }
+        let ?werr = p.send(mut out)
+    }
+}
+
+// ServeConn is Serve on a connection.
+func (s Server) ServeConn(conn own net.Conn) error {
+    let mut c = conn
+    let r, w, ?err = c.Split()
+    return s.Serve(r, w)
+}
+
+struct line {
+    d   gob.Decoder
+    e   gob.Encoder
+    p   parcel
+    w   io.Writer
+    seq u64
+    bad error // the connection's, if it has gone
+}
+
+// Client calls the functions of a Server. It is a handle: goroutines can share one,
+// their calls wait for each other.
+struct Client {
+    c sync.Mutex[line]
+}
+
+// NewClient is a Client over a connection already made: r gives what the server says,
+// w takes what is said to it.
+func NewClient(r own io.Reader, w own io.Writer) Client {
+    let p = parcel{ b: rc([]u8{}) }
+    return Client{ c: sync.NewMutex(line{ d: gob.NewDecoder(r), e: gob.NewEncoder(clone(p)), p: p, w: w }) }
+}
+
+// Dial connects to a server ("tcp", "host:port").
+func Dial(network string, address string) (Client, error) {
+    let mut c, ?err = net.Dial(network, address)
+    let r, w, ?serr = c.Split()
+    return NewClient(r, w), error.No
+}
+
+// Call calls the function name with a, and waits for its result.
+func (c Client) Call[A any, R any](name string, a A) (R, error) {
+    let mut out R
+    let mut err error
+    c.c.Lock(func(l mut line) {
+        if l.bad != error.No {
+            err = clone(l.bad)
+            return
+        }
+        let mut other = ""
+        other, err = l.call(name, a, mut out)
+        if err != error.No {
+            l.bad = clone(err)
+        } else if other != "" {
+            err = errors.From(ServerError{ Text: other })
+        }
+    })
+    return out, err
+}
+
+func (l mut line) call[A any, R any](name string, a A, out mut R) (string, error) {
+    l.seq++
+    let ?err = l.e.Encode(request{ ServiceMethod: name, Seq: l.seq })
+    let ?aerr = l.e.Encode(a)
+    let ?werr = l.p.send(mut l.w)
+    let mut r response
+    let rerr = l.d.Decode(mut r)
+    if rerr != error.No {
+        if errors.Is(rerr, io.EOF) {
+            return "", clone(io.ErrUnexpectedEOF)
+        }
+        return "", rerr
+    }
+    if r.Seq != l.seq {
+        return "", error("rpc: the answer to another call")
+    }
+    if r.Error != "" {
+        return r.Error, l.d.Skip()
+    }
+    return "", l.d.Decode(mut out)
+}

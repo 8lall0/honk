@@ -1,0 +1,181 @@
+// Package jsonrpc is net/rpc with JSON in place of gob (JSON-RPC 1.0, as Go's
+// net/rpc/jsonrpc): programs in any language can be on the other side.
+//
+//     let mut s = jsonrpc.NewServer()
+//     s.Handle("Arith.Multiply", func(a Args) (i64, error) { return a.A * a.B, error.No })
+//     let ?err = s.ServeConn(conn)
+//
+//     let c, ?err = jsonrpc.Dial("tcp", "localhost:1234")
+//     let n, ?err2 = c.Call[Args, i64]("Arith.Multiply", Args{ A: 7, B: 6 })
+//
+// It is not JSON over HTTP: the values follow one another on the connection.
+module jsonrpc
+
+import "encoding/json"
+import "errors"
+import "io"
+import "net"
+import "net/rpc"
+import "sync"
+
+struct request {
+    Method string          `json:"method"`
+    Params json.RawMessage `json:"params"`
+    Id     json.RawMessage `json:"id"`
+}
+
+struct response {
+    Id     json.RawMessage `json:"id"`
+    Result json.RawMessage `json:"result"`
+    Error  json.Value      `json:"error"`
+}
+
+let null = "null"
+
+// Server has the functions that may be called, by name.
+struct Server {
+    all map[string]func([]u8) ([]u8, error)
+}
+
+func NewServer() Server {
+    return Server{}
+}
+
+// Handle lets f be called as name.
+func (s mut Server) Handle[A any, R any](name string, f own func(A) (R, error)) {
+    s.all.set(name, func(params []u8) ([]u8, error) {
+        let mut a []A
+        let ?err = json.Unmarshal(params, mut a)
+        if len(a) != 1 {
+            return []u8{}, error("jsonrpc: params must be an array of one value")
+        }
+        let v, ?ferr = f(a[0])
+        return json.Marshal(v)
+    })
+}
+
+// Serve answers the calls that come from r, on w, until r ends.
+func (s Server) Serve(r own io.Reader, w own io.Writer) error {
+    let mut d = json.NewDecoder(r)
+    let mut out = w
+    for {
+        let mut q request
+        let err = d.Decode(mut q)
+        if err != error.No {
+            if errors.Is(err, io.EOF) {
+                return error.No
+            }
+            return err
+        }
+        let mut a = response{ Id: clone(q.Id), Result: json.RawMessage([]u8(null)), Error: json.Null }
+        if len(a.Id) == 0 {
+            a.Id = json.RawMessage([]u8(null))
+        }
+        let mut why = error("rpc: can't find method " + q.Method)
+        let mut result []u8
+        let f, ok = s.all.getClone(q.Method)
+        if ok {
+            result, why = f(q.Params)
+        }
+        if why == error.No {
+            a.Result = json.RawMessage(result)
+        } else {
+            a.Error = json.String(str(why))
+        }
+        let mut b, ?merr = json.Marshal(a)
+        append(mut b, '\n')
+        let _, ?werr = out.Write(b)
+    }
+}
+
+// ServeConn is Serve on a connection.
+func (s Server) ServeConn(conn own net.Conn) error {
+    let mut c = conn
+    let r, w, ?err = c.Split()
+    return s.Serve(r, w)
+}
+
+struct line {
+    d   json.Decoder
+    w   io.Writer
+    seq u64
+    bad error // the connection's, if it has gone
+}
+
+// Client calls the functions of a Server. It is a handle: goroutines can share one,
+// their calls wait for each other.
+struct Client {
+    c sync.Mutex[line]
+}
+
+// NewClient is a Client over a connection already made: r gives what the server says,
+// w takes what is said to it.
+func NewClient(r own io.Reader, w own io.Writer) Client {
+    return Client{ c: sync.NewMutex(line{ d: json.NewDecoder(r), w: w }) }
+}
+
+// Dial connects to a server ("tcp", "host:port").
+func Dial(network string, address string) (Client, error) {
+    let mut c, ?err = net.Dial(network, address)
+    let r, w, ?serr = c.Split()
+    return NewClient(r, w), error.No
+}
+
+// Call calls the function name with a, and waits for its result. What the function
+// gave as its error is an rpc.ServerError.
+func (c Client) Call[A any, R any](name string, a A) (R, error) {
+    let mut out R
+    let mut err error
+    let param, ?perr = json.Marshal(a)
+    let mut result json.RawMessage
+    c.c.Lock(func(l mut line) {
+        if l.bad != error.No {
+            err = clone(l.bad)
+            return
+        }
+        let mut other = ""
+        other, err = l.call(name, param, mut result)
+        if err != error.No {
+            l.bad = clone(err)
+        } else if other != "" {
+            err = errors.From(rpc.ServerError{ Text: other })
+        }
+    })
+    if err != error.No {
+        return out, err
+    }
+    let ?uerr = json.Unmarshal(result, mut out)
+    return out, error.No
+}
+
+func (l mut line) call(name string, param []u8, out mut json.RawMessage) (string, error) {
+    l.seq++
+    let mut params = []u8{'['}
+    append(mut params, param...)
+    append(mut params, ']')
+    let id = str(l.seq)
+    let mut b, ?err = json.Marshal(request{ Method: name, Params: json.RawMessage(params), Id: json.RawMessage([]u8(id)) })
+    append(mut b, '\n')
+    let _, ?werr = l.w.Write(b)
+    let mut r response
+    let rerr = l.d.Decode(mut r)
+    if rerr != error.No {
+        if errors.Is(rerr, io.EOF) {
+            return "", clone(io.ErrUnexpectedEOF)
+        }
+        return "", rerr
+    }
+    let got, _ = string(clone(r.Id))
+    if got != id {
+        return "", error("jsonrpc: the answer to another call")
+    }
+    if !r.Error.IsNull() {
+        let s, ok = r.Error.AsString()
+        if !ok || s == "" {
+            return "jsonrpc: " + str(r.Error), error.No
+        }
+        return s, error.No
+    }
+    out = r.Result
+    return "", error.No
+}
