@@ -149,8 +149,16 @@ func Scale(m image.Image, w i64, h i64, f Filter) image.Image {
 }
 
 func add(sum mut []f32, row []f32, v f32) {
-    for i in 0..min(len(sum), len(row)) {
+    let n = min(len(sum), len(row))
+    let by = simd.SplatF32x4(v)
+    let mut i = 0
+    for i + 4 <= n {
+        simd.LoadF32x4(sum, i).Add(simd.LoadF32x4(row, i).Mul(by)).Store(mut sum, i)
+        i += 4
+    }
+    for i < n {
         sum[i] += row[i] * v
+        i++
     }
 }
 
@@ -187,7 +195,34 @@ func read(m image.Image, y i64, n i64, deep bool, clear bool, line mut []f32) {
 // narrow makes a row as wide as across is long.
 func narrow(line []f32, across []share, n i64) []f32 {
     let mut out = make([]f32, len(across) * n)
-    for x, s in across {
+    let mut done = 0
+    if n == 4 {
+        // two at a time, neither of which waits for the other
+        for done + 2 <= len(across) {
+            let from = across[done].from
+            let other = across[done + 1].from
+            let a = across[done].parts[:]
+            let b = across[done + 1].parts[:]
+            let both = min(len(a), len(b))
+            let mut one = simd.SplatF32x4(0.0)
+            let mut two = one
+            for k in 0..both {
+                one = one.Add(simd.LoadF32x4(line, (from + k) * 4).Mul(simd.SplatF32x4(a[k])))
+                two = two.Add(simd.LoadF32x4(line, (other + k) * 4).Mul(simd.SplatF32x4(b[k])))
+            }
+            for k in both..len(a) {
+                one = one.Add(simd.LoadF32x4(line, (from + k) * 4).Mul(simd.SplatF32x4(a[k])))
+            }
+            for k in both..len(b) {
+                two = two.Add(simd.LoadF32x4(line, (other + k) * 4).Mul(simd.SplatF32x4(b[k])))
+            }
+            one.Store(mut out, done * 4)
+            two.Store(mut out, done * 4 + 4)
+            done += 2
+        }
+    }
+    for x in done..len(across) {
+        let s = across[x]
         if n == 4 {
             let mut all = simd.SplatF32x4(0.0)
             for k, v in s.parts {
