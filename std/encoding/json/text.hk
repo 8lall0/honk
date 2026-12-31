@@ -61,42 +61,40 @@ func compactInto(out mut string, src []u8, html bool, what string) error {
         }
         return error("json: error calling MarshalJSON for type " + what + ": " + str(err))
     }
-    let mut inStr = false
+    let mut kept = ""
+    let mut from = 0 // not appended yet
     let mut i = 0
-    let start = len(out)
     for i < len(text) {
         let c = text[i]
-        if inStr {
-            if c == '\\' {
-                append(mut out, text[i:i + 2])
-                i += 2
-                continue
-            }
-            if c == '"' {
-                inStr = false
-            }
-        } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-            i++
+        if c == '"' {
+            i = stringEnd(text, i)
             continue
-        } else if c == '"' {
-            inStr = true
         }
-        append_rune(mut out, rune(c))
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            append(mut kept, text[from:i])
+            from = i + 1
+        }
         i++
     }
+    append(mut kept, text[from:])
     if html {
-        let mut esc = ""
-        escapeHTML(mut esc, out[start:])
-        truncateStr(mut out, start)
-        append(mut out, esc)
+        escapeHTML(mut out, kept)
+    } else {
+        append(mut out, kept)
     }
     return error.No
 }
 
-// truncateStr keeps s's first n bytes.
-func truncateStr(s mut string, n i64) {
-    let kept = clone(s[0:n])
-    s = kept
+// stringEnd is just after the string that starts at i of a checked text.
+func stringEnd(s string, i i64) i64 {
+    let mut j = i + 1
+    for s[j] != '"' {
+        if s[j] == '\\' {
+            j++
+        }
+        j++
+    }
+    return j + 1
 }
 
 // escapeHTML appends s with < > & U+2028 U+2029 written as \u escapes.
@@ -123,23 +121,9 @@ func indentText(out mut string, src string, prefix string, indent string) error 
     let _, ?err = Parse(src)
     let mut needIndent = false
     let mut depth = 0
-    let mut inStr = false
     let mut i = 0
     for i < len(src) {
         let c = src[i]
-        if inStr {
-            if c == '\\' {
-                append(mut out, src[i:i + 2])
-                i += 2
-                continue
-            }
-            if c == '"' {
-                inStr = false
-            }
-            append_rune(mut out, rune(c))
-            i++
-            continue
-        }
         if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
             i++
             continue
@@ -150,8 +134,10 @@ func indentText(out mut string, src string, prefix string, indent string) error 
             newline(mut out, prefix, indent, depth)
         }
         if c == '"' {
-            inStr = true
-            append_rune(mut out, rune(c))
+            let end = stringEnd(src, i)
+            append(mut out, src[i:end])
+            i = end
+            continue
         } else if c == '{' || c == '[' {
             needIndent = true
             append_rune(mut out, rune(c))

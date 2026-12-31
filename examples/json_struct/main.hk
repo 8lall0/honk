@@ -209,6 +209,13 @@ func streamDemo() {
     fmt.Println(cmp.String(), json.Valid([]u8(`{}`)), json.Valid([]u8(`{`)))
     let mut x any
     fmt.Println(json.Unmarshal([]u8(`[1, {"k": "v"}]`), mut x), x)
+    // text kept as it is, letters of more than a byte too
+    let mut raw map[string]json.RawMessage
+    fmt.Println(json.Unmarshal([]u8(`{"é": ["日 本", "a\\\"é"], "n": 1.50}`), mut raw))
+    show(raw)
+    let mut deep bytes.Buffer
+    let _ = json.Indent(mut deep, []u8(`{"é":["日 本","a\\\"é"]}`), "", " ")
+    fmt.Println(deep.String())
 }
 
 struct Person {

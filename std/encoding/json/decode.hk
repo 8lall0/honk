@@ -728,7 +728,10 @@ func decodeText[T any](s string, p mut parser, v mut T, d mut decState) error {
             return decodeTree(s, mut p, mut v, mut d)
         }
         RawMessage {
-            return decodeTree(s, mut p, mut v, mut d)
+            let from = p.i
+            let ?err = p.skip(s)
+            v = []u8(s[from:p.i])
+            return error.No
         }
         implements Unmarshaler {
             return decodeTree(s, mut p, mut v, mut d)
