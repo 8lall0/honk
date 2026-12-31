@@ -1,0 +1,80 @@
+module syslog
+
+import "log/slog"
+import "net"
+import "os"
+import "path/filepath"
+import "strings"
+import "testing"
+import "time"
+
+func TestText(t mut testing.T) {
+    let w = Writer{ priority: LOG_MAIL | LOG_INFO, tag: "me" }
+    let at = time.Unix(0, 0).UTC()
+    let id = str(os.Getpid())
+    let a = w.text(LOG_ERR, "one\ntwo\t\u{1b}[0m\n", at)
+    if a != "<19>Jan  1 00:00:00 me[" + id + "]: one#012two\t#033[0m\n" {
+        t.Errorf("%q", a)
+    }
+    let far = Writer{ priority: LOG_LOCAL7, tag: "me", network: "udp", host: "here" }
+    let b = far.text(LOG_DEBUG, "", at)
+    if b != "<191>1970-01-01T00:00:00Z here me[" + id + "]: \n" {
+        t.Errorf("%q", b)
+    }
+    let _, err = New(Priority(-1), "x")
+    if err == error.No {
+        t.Error("a negative priority")
+    }
+}
+
+func TestUDP(t mut testing.T) error {
+    let mut to, ?err = net.ListenUDP("udp", "127.0.0.1:0")
+    let _ = to.SetDeadline(time.Now().Add(5 * time.Second))
+    let mut w, ?werr = Dial("udp", to.LocalAddr(), LOG_USER | LOG_NOTICE, "")
+    let ?e1 = w.Crit("bad")
+    let l = slog.New(w, slog.Options{})
+    l.Info("served", slog.KV("path", "/a"))
+    let mut buf = make([]u8, 1000)
+    for part in [2]string{"]: bad\n", "msg=served path=/a\n"} {
+        let n, ?rerr = to.Read(mut buf)
+        let s, _ = string(buf[:n])
+        if !strings.HasSuffix(s, part) || !strings.HasPrefix(s, "<1") || strings.Contains(s, "/syslog") {
+            t.Errorf("%q", s)
+        }
+    }
+    return error.No
+}
+
+// a system's log, that starts again
+func TestAgain(t mut testing.T) error {
+    if os.GOOS() == "windows" {
+        t.Skip("no Unix sockets")
+        return error.No
+    }
+    let path = filepath.Join(t.TempDir(), "log")
+    let mut buf = make([]u8, 1000)
+    let mut w = Writer{ priority: LOG_USER, tag: "me" }
+    for round in 0..2 {
+        let _ = os.Remove(path)
+        let mut to, ?err = net.ListenUnixgram(path)
+        let _ = to.SetDeadline(time.Now().Add(5 * time.Second))
+        if round == 0 {
+            let c, ?cerr = net.Dial("unixgram", path)
+            w.conn = link.stream(c)
+        } else {
+            let gone = w.put([]u8("x"))
+            if gone == error.No {
+                t.Error("the log had gone")
+            }
+            let c, ?cerr = net.Dial("unixgram", path)
+            w.conn = link.stream(c)
+        }
+        let ?e1 = w.Info("hello")
+        let n, ?rerr = to.Read(mut buf)
+        let s, _ = string(buf[:n])
+        if !strings.HasSuffix(s, "]: hello\n") {
+            t.Errorf("%q", s)
+        }
+    }
+    return error.No
+}

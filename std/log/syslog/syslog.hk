@@ -1,0 +1,211 @@
+// Package syslog sends messages to the system's log (syslog, or journald), or to
+// one elsewhere. Its Writer is an io.Writer, so log and slog can write to it.
+//
+//     let mut w, ?err = syslog.New(syslog.LOG_INFO | syslog.LOG_DAEMON, "myserver")
+//     let ?err2 = w.Warning("disk almost full")
+//     let l = slog.New(w, slog.Options{})
+//
+// Windows has no such log: New is an error there.
+module syslog
+
+import "net"
+import "os"
+import "strings"
+import "time"
+
+// Priority is how bad it is, and what part of the system says so: one of each,
+// LOG_ERR | LOG_MAIL.
+type Priority i64
+
+// How bad it is.
+let LOG_EMERG = Priority(0)
+let LOG_ALERT = Priority(1)
+let LOG_CRIT = Priority(2)
+let LOG_ERR = Priority(3)
+let LOG_WARNING = Priority(4)
+let LOG_NOTICE = Priority(5)
+let LOG_INFO = Priority(6)
+let LOG_DEBUG = Priority(7)
+
+// Who says so.
+let LOG_KERN = Priority(0 << 3)
+let LOG_USER = Priority(1 << 3)
+let LOG_MAIL = Priority(2 << 3)
+let LOG_DAEMON = Priority(3 << 3)
+let LOG_AUTH = Priority(4 << 3)
+let LOG_SYSLOG = Priority(5 << 3)
+let LOG_LPR = Priority(6 << 3)
+let LOG_NEWS = Priority(7 << 3)
+let LOG_UUCP = Priority(8 << 3)
+let LOG_CRON = Priority(9 << 3)
+let LOG_AUTHPRIV = Priority(10 << 3)
+let LOG_FTP = Priority(11 << 3)
+let LOG_LOCAL0 = Priority(16 << 3)
+let LOG_LOCAL1 = Priority(17 << 3)
+let LOG_LOCAL2 = Priority(18 << 3)
+let LOG_LOCAL3 = Priority(19 << 3)
+let LOG_LOCAL4 = Priority(20 << 3)
+let LOG_LOCAL5 = Priority(21 << 3)
+let LOG_LOCAL6 = Priority(22 << 3)
+let LOG_LOCAL7 = Priority(23 << 3)
+
+// Writer is a connection to a log. If it breaks, the next message makes another.
+struct Writer {
+    priority Priority
+    tag      string
+    network  string // empty: this computer's log
+    address  string
+    host     string
+    conn     link
+}
+
+enum link {
+    none
+    stream(net.Conn)
+    udp(net.UDPConn)
+}
+
+// New is a Writer to this computer's log. What is written has the given priority
+// unless a method says another; tag is the program's name (its file's, if empty).
+func New(priority Priority, tag string) (Writer, error) {
+    return Dial("", "", priority, tag)
+}
+
+// Dial is a Writer to the log at address, by "udp" or "tcp":
+// "logs.example.com:514". Messages go as they are: whoever sees the network reads
+// them.
+func Dial(network string, address string, priority Priority, tag string) (Writer, error) {
+    let mut w = Writer{ priority: priority, tag: tag, network: network, address: address }
+    if priority < 0 || priority > LOG_LOCAL7 | LOG_DEBUG {
+        return w, error("syslog: no such priority")
+    }
+    if tag == "" {
+        let name = os.Args()[0]
+        w.tag = clone(name[max(strings.LastIndexByte(name, '/'), strings.LastIndexByte(name, '\\')) + 1:])
+    }
+    if network != "" {
+        let host, ?herr = os.Hostname()
+        w.host = host
+    }
+    let ?err = w.connect()
+    return w, error.No
+}
+
+// where a system's own log listens
+let places = [3]string{"/dev/log", "/var/run/syslog", "/var/run/log"}
+
+func (w mut Writer) connect() error {
+    if w.network == "udp" {
+        let c, ?err = net.DialUDP("udp", w.address)
+        w.conn = link.udp(c)
+        return error.No
+    }
+    if w.network != "" {
+        let c, ?err = net.Dial(w.network, w.address)
+        w.conn = link.stream(c)
+        return error.No
+    }
+    for place in places {
+        for kind in [2]string{"unixgram", "unix"} {
+            let c, err = net.Dial(kind, place)
+            if err == error.No {
+                w.conn = link.stream(c)
+                return error.No
+            }
+        }
+    }
+    return error("syslog: this computer's log does not answer")
+}
+
+// text is a message as it is sent.
+func (w Writer) text(severity Priority, message string, now time.Time) string {
+    let p = w.priority / 8 * 8 | severity & 7
+    let m = plain(strings.TrimRight(message, "\n"))
+    let id = os.Getpid()
+    if w.network == "" {
+        return format("<%v>%v %v[%v]: %v\n", i64(p), now.Format(time.Stamp), w.tag, id, m)
+    }
+    return format("<%v>%v %v %v[%v]: %v\n", i64(p), now.Format(time.RFC3339), w.host, w.tag, id, m)
+}
+
+// plain writes control characters as #012, so that a message cannot look like two.
+func plain(s string) string {
+    let mut b []u8
+    for i in 0..len(s) {
+        let c = s[i]
+        if c < 32 && c != '\t' || c == 127 {
+            append(mut b, '#', '0' + c / 64, '0' + c / 8 % 8, '0' + c % 8)
+        } else {
+            append(mut b, c)
+        }
+    }
+    let out, _ = string(b)
+    return out
+}
+
+func (w mut Writer) send(severity Priority, message string) error {
+    let data = []u8(w.text(severity, message, time.Now()))
+    let first = w.put(data)
+    if first == error.No {
+        return first
+    }
+    let ?err = w.connect()
+    return w.put(data)
+}
+
+func (w mut Writer) put(data []u8) error {
+    match w.conn {
+        link.stream(c) {
+            let _, ?err = c.Write(data)
+        }
+        link.udp(c) {
+            let _, ?err = c.Write(data)
+        }
+        link.none {
+            return error("syslog: not connected")
+        }
+    }
+    return error.No
+}
+
+// Write sends p as a message (io.Writer).
+func (w mut Writer) Write(p []u8) (i64, error) {
+    let s, serr = string(p)
+    if serr != error.No {
+        return 0, error("syslog: a message that is not UTF-8")
+    }
+    let ?err = w.send(w.priority, s)
+    return len(p), error.No
+}
+
+func (w mut Writer) Emerg(message string) error {
+    return w.send(LOG_EMERG, message)
+}
+
+func (w mut Writer) Alert(message string) error {
+    return w.send(LOG_ALERT, message)
+}
+
+func (w mut Writer) Crit(message string) error {
+    return w.send(LOG_CRIT, message)
+}
+
+func (w mut Writer) Err(message string) error {
+    return w.send(LOG_ERR, message)
+}
+
+func (w mut Writer) Warning(message string) error {
+    return w.send(LOG_WARNING, message)
+}
+
+func (w mut Writer) Notice(message string) error {
+    return w.send(LOG_NOTICE, message)
+}
+
+func (w mut Writer) Info(message string) error {
+    return w.send(LOG_INFO, message)
+}
+
+func (w mut Writer) Debug(message string) error {
+    return w.send(LOG_DEBUG, message)
+}

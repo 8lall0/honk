@@ -249,7 +249,7 @@ Tests: `examples/bare_refused`, `examples/h2_client`, `examples/h2_server`
 | `std/net.sock_name` | `func sock_name(fd i64, peer i64, ip mut []u8) (i64, i64)` | HW | writes 16 bytes of address; a shorter ip buffer gets none (2026-12-23: it trusted the caller's [16]u8) |
 | `std/net.sock_open` | `func sock_open(mode i64) (i64, i64)` | S |  |
 | `std/net.sock_open_udp` | `func sock_open_udp(mode i64) (i64, i64)` | S |  |
-| `std/net.sock_open_unix` | `func sock_open_unix() (i64, i64)` | S |  |
+| `std/net.sock_open_unix` | `func sock_open_unix(datagram i64) (i64, i64)` | S |  |
 | `std/net.sock_recv` | `func sock_recv(fd i64, buf mut []u8) (i64, i64)` | HW |  |
 | `std/net.sock_send` | `func sock_send(fd i64, data []u8) (i64, i64)` | HR |  |
 | `std/net.sock_recvfrom` | `func sock_recvfrom(fd i64, buf mut []u8, from mut []u8) (i64, i64)` | HW | buf bounded by len; the 19-byte from record is not written into a shorter slice (2026-12-23) |

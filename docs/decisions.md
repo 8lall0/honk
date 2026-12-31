@@ -4452,6 +4452,18 @@ own. Templates wait for a design of Honk's.
   memory (`fs.Memory`, Go's fstest.MapFS); `http.FileServerFS` serves any.
   fstest.Check is Go's TestFS. ReadDir gives FileInfos (Go: DirEntries, which
   one then asks). **testing/synctest** is `t.FakeTime`.
+- **net/textproto**: a Reader and a Conn (Go: five types), each thing read of at
+  most Max bytes, a line to send without a line's end in it. **text/scanner**
+  cuts a string, not a stream; tokens carry their error; an unfinished string does
+  not take the line's end with it. **index/suffixarray**: SA-IS, texts below 2 GB;
+  no regular expressions, no saved index. **log/syslog**: control characters go as
+  #012, so that no message can look like two (Go sends them); datagrams on Unix
+  sockets (`net.ListenUnixgram`) are new for it. **expvar**: a Vars one
+  makes (there are no global ones), without Go's cmdline, which may hold a
+  password, and memstats. **testing/quick**: one parameter (a struct for
+  several), small values first. **testing/iotest**: CheckReader is TestReader.
+  Refused: testing/slogtest (slog has no handlers to test: a Logger writes to an
+  io.Writer).
 - **math/cmplx**: a struct Complex with methods (the language has no complex
   numbers), by Kahan's formulas. **container/list**: elements live in the list
   and a handle names one, so one of another list, or removed, is caught.

@@ -22,7 +22,8 @@
 // room before each chunk the system takes, so one large write can pass
 // its deadline; unlike Go, a deadline already passed still lets a Read
 // take data that has arrived (deadline now: read without waiting). UDP: DialUDP (connected) and ListenUDP (ReadFrom,
-// WriteTo). Unix sockets: Listen and Dial with "unix" (not on Windows).
+// WriteTo). Unix sockets: Listen and Dial with "unix", Dial with "unixgram" and
+// ListenUnixgram (not on Windows).
 // Deviation from Go: addresses are strings (no net.Addr).
 module net
 
@@ -48,7 +49,7 @@ func sock_listen(fd i64) i64
 func sock_connect(fd i64, ip []u8, port i64, ms i64) i64 // ms < 0: no limit; -1 on timeout
 func sock_wait(fd i64, write i64, ms i64) (i64, i64)     // 1 ready, 0 timed out
 func sock_accept(fd i64) (i64, i64)
-func sock_open_unix() (i64, i64) // a Unix domain stream socket
+func sock_open_unix(datagram i64) (i64, i64) // a Unix domain socket: 0 a stream, 1 of datagrams
 func sock_bind_unix(fd i64, path string) i64
 func sock_connect_unix(fd i64, path string) i64
 func sock_name(fd i64, peer i64, ip mut []u8) (i64, i64) // the ip's length, port
@@ -804,7 +805,7 @@ func wait(fd i64, write i64, dl time.Time) (bool, i64) {
 // listenUnix listens on a Unix domain socket at path (Linux, macOS): the
 // file is made by the listen and removed by Close or the drop.
 func listenUnix(path string) (Listener, error) {
-    let fd, code = sock_open_unix()
+    let fd, code = sock_open_unix(0)
     if code != 0 {
         return Listener{}, opError("listen", "unix", "", path, sysError("socket", code))
     }
@@ -823,17 +824,36 @@ func listenUnix(path string) (Listener, error) {
 }
 
 // dialUnix connects to the Unix domain socket at path.
-func dialUnix(path string) (Conn, error) {
-    let fd, code = sock_open_unix()
+func dialUnix(network string, path string) (Conn, error) {
+    let mut kind = 0
+    if network == "unixgram" {
+        kind = 1
+    }
+    let fd, code = sock_open_unix(kind)
     if code != 0 {
-        return Conn{}, opError("dial", "unix", "", path, sysError("socket", code))
+        return Conn{}, opError("dial", network, "", path, sysError("socket", code))
     }
     let cc = sock_connect_unix(fd, path)
     if cc != 0 {
         let _ = sock_close(fd)
-        return Conn{}, opError("dial", "unix", "", path, sysError("connect", cc))
+        return Conn{}, opError("dial", network, "", path, sysError("connect", cc))
     }
-    return Conn{ fd: fd, open: true, net: "unix", remote: path }, error.No
+    return Conn{ fd: fd, open: true, net: network, remote: path }, error.No
+}
+
+// ListenUnixgram receives datagrams at path: each Read gives one, cut if it is
+// longer than what it is read into. The file is made here and stays.
+func ListenUnixgram(path string) (Conn, error) {
+    let fd, code = sock_open_unix(1)
+    if code != 0 {
+        return Conn{}, opError("listen", "unixgram", "", path, sysError("socket", code))
+    }
+    let bc = sock_bind_unix(fd, path)
+    if bc != 0 {
+        let _ = sock_close(fd)
+        return Conn{}, opError("listen", "unixgram", "", path, sysError("bind", bc))
+    }
+    return Conn{ fd: fd, open: true, net: "unixgram", local: path }, error.No
 }
 
 // Addr is the address l listens on ("127.0.0.1:8080", "[::]:41234").
@@ -900,8 +920,8 @@ func DialTimeout(network string, address string, timeout time.Duration) (Conn, e
 }
 
 func dial(network string, address string, dl time.Time) (Conn, error) {
-    if network == "unix" {
-        return dialUnix(address)
+    if network == "unix" || network == "unixgram" {
+        return dialUnix(network, address)
     }
     if !tcpNetwork(network) {
         return Conn{}, error(format("dial %v: unknown network %v", network, network))

@@ -1,0 +1,158 @@
+// Package iotest has readers and writers that behave badly, as those of a network
+// or a full disk do, to test what uses them.
+module iotest
+
+import "bytes"
+import "errors"
+import "fmt"
+import "io"
+
+struct few {
+    r   io.Reader
+    big i64 // at most so many bytes a Read; 0 is a half of what was asked
+}
+
+func (f mut few) Read(p mut []u8) (i64, error) {
+    let mut n = f.big
+    if n == 0 {
+        n = (len(p) + 1) / 2
+    }
+    return f.r.Read(mut p[:min(n, len(p))])
+}
+
+// OneByteReader gives r's bytes one by one.
+func OneByteReader(r own io.Reader) io.Reader {
+    return few{ r: r, big: 1 }
+}
+
+// HalfReader gives half as much as it is asked for.
+func HalfReader(r own io.Reader) io.Reader {
+    return few{ r: r }
+}
+
+struct early {
+    r    io.Reader
+    next []u8 // read ahead
+    err  error
+}
+
+// DataErrReader gives r's last bytes together with the error that follows them, as
+// a Reader may.
+func DataErrReader(r own io.Reader) io.Reader {
+    let mut e = early{ r: r }
+    e.ahead()
+    return e
+}
+
+func (e mut early) ahead() {
+    let mut b = make([]u8, 1024)
+    let mut n = 0
+    for n == 0 && e.err == error.No {
+        n, e.err = e.r.Read(mut b)
+    }
+    e.next = clone(b[:n])
+}
+
+func (e mut early) Read(p mut []u8) (i64, error) {
+    let n = copy(mut p, e.next)
+    e.next = clone(e.next[n:])
+    if len(e.next) > 0 || e.err != error.No && n == 0 {
+        if len(e.next) > 0 {
+            return n, error.No
+        }
+        return n, clone(e.err)
+    }
+    if e.err == error.No {
+        e.ahead()
+    }
+    if len(e.next) == 0 {
+        return n, clone(e.err)
+    }
+    return n, error.No
+}
+
+struct fails {
+    r     io.Reader
+    after i64
+    err   error
+}
+
+func (f mut fails) Read(p mut []u8) (i64, error) {
+    if f.after == 0 {
+        return 0, clone(f.err)
+    }
+    let n, err = f.r.Read(mut p[:min(len(p), f.after)])
+    f.after -= n
+    return n, err
+}
+
+// FailReader gives the first n bytes of r, then err for ever.
+func FailReader(r own io.Reader, n i64, err own error) io.Reader {
+    return fails{ r: r, after: n, err: err }
+}
+
+struct full {
+    w    io.Writer
+    left i64
+    err  error
+}
+
+func (f mut full) Write(p []u8) (i64, error) {
+    let n, ?err = f.w.Write(p[:min(len(p), f.left)])
+    f.left -= n
+    if n < len(p) {
+        return n, clone(f.err)
+    }
+    return n, error.No
+}
+
+// FailWriter writes the first n bytes to w; the rest is err, as on a full disk.
+func FailWriter(w own io.Writer, n i64, err own error) io.Writer {
+    return full{ w: w, left: n, err: err }
+}
+
+// CheckReader reports whether a Reader gives want and then EOF, read in pieces
+// of many sizes: make gives a new one for each.
+func CheckReader(make_ func() io.Reader, want []u8) error {
+    for size in [7]i64{1, 2, 3, 7, 64, 1000, 65536} {
+        let mut r = make_()
+        let mut p = make([]u8, size)
+        let none, nerr = r.Read(mut p[:0])
+        if none != 0 || nerr != error.No && !errors.Is(nerr, io.EOF) {
+            return fmt.Errorf("Read into nothing: %d bytes, %v", none, nerr)
+        }
+        let mut at = 0
+        let mut idle = 0
+        for {
+            let n, err = r.Read(mut p)
+            if n < 0 || n > len(p) {
+                return fmt.Errorf("Read into %d bytes: %d", len(p), n)
+            }
+            if at + n > len(want) || !bytes.Equal(p[:n], want[at:at + n]) {
+                return fmt.Errorf("%d bytes at a time: other bytes after %d", size, at)
+            }
+            at += n
+            if errors.Is(err, io.EOF) {
+                break
+            }
+            if err != error.No {
+                return fmt.Errorf("%d bytes at a time: after %d: %w", size, at, err)
+            }
+            idle++
+            if n > 0 {
+                idle = 0
+            }
+            if idle > 100 {
+                return fmt.Errorf("%d bytes at a time: after %d neither bytes nor an error, again and again", size, at)
+            }
+        }
+        if at < len(want) {
+            return fmt.Errorf("%d bytes at a time: it ends after %d of %d", size, at, len(want))
+        }
+        let n, err = r.Read(mut p)
+        if n != 0 || !errors.Is(err, io.EOF) {
+            return fmt.Errorf("after EOF: %d bytes, %v", n, err)
+        }
+    }
+    return error.No
+}

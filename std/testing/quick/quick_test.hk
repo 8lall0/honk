@@ -1,0 +1,109 @@
+module quick
+
+import "math"
+import "math/rand"
+import "strings"
+import "testing"
+
+type Name string
+
+enum Link {
+    End
+    More(*Node)
+    Two(i64, string)
+}
+
+struct Node {
+    v    i64
+    next []Node
+    link Link
+}
+
+struct Many {
+    a bool
+    b [3]u8
+    c map[string][]i16
+    d Name
+    e rune
+    f f32
+    g func(i64) i64
+    h Node
+}
+
+func reversed(s string) string {
+    let mut out = ""
+    for r in s {
+        let mut one = ""
+        append_rune(mut one, r)
+        out = one + out
+    }
+    return out
+}
+
+func TestCheck(t mut testing.T) {
+    let e1 = Check(func(s string) bool { return reversed(reversed(s)) == s })
+    let e2 = Check(func(s string) bool { return len(s) < 20 })
+    let e3 = Check(func(_ Many) bool { return true })
+    let e4 = CheckEqual(func(x i64) i64 { return x & 1 }, func(x i64) i64 { return ((x % 2) + 2) % 2 })
+    let e5 = CheckEqual(func(x i64) i64 { return x & 1 }, func(x i64) i64 { return x % 2 })
+    if e1 != error.No || e3 != error.No || e4 != error.No {
+        t.Errorf("%v; %v; %v", e1, e3, e4)
+    }
+    if e2 == error.No || e5 == error.No || !strings.HasPrefix(str(e5), "quick: different for the value") {
+        t.Errorf("%v; %v", e2, e5)
+    }
+    let mut n = 0
+    let _ = CheckWith(func(_ i64) bool {
+        n++
+        return true
+    }, Config{ Count: 1000 })
+    if n != 1000 {
+        t.Error(n)
+    }
+}
+
+func depth(n Node) i64 {
+    if n.link is More(m) {
+        return 1 + depth(m)
+    }
+    return 0
+}
+
+func TestEnum(t mut testing.T) {
+    let mut r = rand.New(1, 1)
+    let mut deep = 0
+    let mut two = 0
+    for _ in 0..500 {
+        let n = Value[Node](mut r, 8)
+        deep = max(deep, depth(n))
+        if n.link is Two(a, s) {
+            if a != 0 && s != "" {
+                two++
+            }
+        }
+    }
+    if deep < 2 || deep > 5 || two < 50 {
+        t.Errorf("%v %v", deep, two)
+    }
+}
+
+// every end of a range comes, and nothing out of it
+func TestValues(t mut testing.T) {
+    let mut r = rand.New(1, 1)
+    let mut low = false
+    let mut high = false
+    let mut least = false
+    let mut nan = false
+    let mut long = 0
+    for _ in 0..2000 {
+        let a = Value[i8](mut r, 5)
+        low = low || a == -128
+        high = high || a == 127
+        least = least || Value[i64](mut r, 5) == math.MinInt64
+        nan = nan || math.IsNaN(Value[f64](mut r, 5))
+        long = max(long, len(Value[[]u8](mut r, 5)))
+    }
+    if !low || !high || !least || !nan || long != 5 {
+        t.Errorf("%v %v %v %v %v", low, high, least, nan, long)
+    }
+}

@@ -1,0 +1,222 @@
+// Package expvar shows the numbers of a running program: counters and the like,
+// as JSON over HTTP.
+//
+//     let vars = expvar.New()
+//     let served = vars.Int("served")
+//     mux.HandleFunc("GET /debug/vars", vars.Handler())
+//     ...
+//     served.Add(1)                       // from any goroutine
+//
+// A Vars and what it gives are handles: copies share the same numbers. (There are no
+// global ones, as nothing in Honk is.) Whoever can ask for the page sees them all.
+module expvar
+
+import "encoding/json"
+import "net/http"
+import "slices"
+import "sync"
+
+// Int is a whole number.
+struct Int {
+    n rc i64
+}
+
+// Add adds d; past the last i64 it goes on from the first, for a counter is no
+// reason to stop a program.
+func (v Int) Add(d i64) {
+    v.n.update(func(n mut i64) { n = wrapAdd(n, d) })
+}
+
+func (v Int) Set(n i64) {
+    v.n.set(n)
+}
+
+func (v Int) Get() i64 {
+    return v.n.get()
+}
+
+// Float is a number.
+struct Float {
+    x rc f64
+}
+
+func (v Float) Add(d f64) {
+    v.x.update(func(x mut f64) { x += d })
+}
+
+func (v Float) Set(x f64) {
+    v.x.set(x)
+}
+
+func (v Float) Get() f64 {
+    return v.x.get()
+}
+
+// String is a text.
+struct String {
+    s sync.Mutex[string]
+}
+
+func (v String) Set(s string) {
+    v.s.Lock(func(old mut string) { old = clone(s) })
+}
+
+func (v String) Get() string {
+    let mut out = ""
+    v.s.Lock(func(s mut string) { out = clone(s) })
+    return out
+}
+
+// Map is counters by a key that is not known before: a page, a country. Each key is
+// kept for good, so keys must not be what anyone may send.
+struct Map {
+    m sync.Mutex[map[string]i64]
+}
+
+func (v Map) Add(key string, d i64) {
+    v.m.Lock(func(m mut map[string]i64) {
+        let n, _ = m.get(key)
+        m.set(key, wrapAdd(n, d))
+    })
+}
+
+func (v Map) Get(key string) i64 {
+    let mut out = 0
+    v.m.Lock(func(m mut map[string]i64) {
+        out, _ = m.get(key)
+    })
+    return out
+}
+
+func (v Map) Delete(key string) {
+    v.m.Lock(func(m mut map[string]i64) { m.del(key) })
+}
+
+enum value {
+    whole(Int)
+    number(Float)
+    text(String)
+    counts(Map)
+    made(func() string)
+}
+
+// Vars is the program's variables, by name.
+struct Vars {
+    all sync.Mutex[map[string]value]
+}
+
+func New() Vars {
+    let m map[string]value
+    return Vars{ all: sync.NewMutex(m) }
+}
+
+func (v Vars) put(name string, x own value) {
+    v.all.Lock(func(m mut map[string]value) {
+        if m.has(name) {
+            panic("expvar: " + name + " is there already")
+        }
+        m.set(name, clone(x))
+    })
+}
+
+// Int makes a variable; a name can be of one only (else it panics).
+func (v Vars) Int(name string) Int {
+    let x = Int{ n: rc(0) }
+    v.put(name, value.whole(clone(x)))
+    return x
+}
+
+func (v Vars) Float(name string) Float {
+    let x = Float{ x: rc(0.0) }
+    v.put(name, value.number(clone(x)))
+    return x
+}
+
+func (v Vars) String(name string) String {
+    let x = String{ s: sync.NewMutex("") }
+    v.put(name, value.text(clone(x)))
+    return x
+}
+
+func (v Vars) Map(name string) Map {
+    let m map[string]i64
+    let x = Map{ m: sync.NewMutex(m) }
+    v.put(name, value.counts(clone(x)))
+    return x
+}
+
+// Func shows what f gives when it is asked, as JSON.
+func (v Vars) Func[T any](name string, f own func() T) {
+    v.put(name, value.made(func() string {
+        let b, err = json.Marshal(f())
+        let s, _ = string(b)
+        if err != error.No {
+            return "null"
+        }
+        return s
+    }))
+}
+
+func quoted(s string) string {
+    let b, _ = json.Marshal(clone(s))
+    let out, _ = string(b)
+    return out
+}
+
+func (x value) json() string {
+    match x {
+        value.whole(n) { return str(n.Get()) }
+        value.number(f) {
+            let b, err = json.Marshal(f.Get())
+            if err != error.No {
+                return "null" // (NaN and the infinities are not in JSON)
+            }
+            let s, _ = string(b)
+            return s
+        }
+        value.text(s) { return quoted(s.Get()) }
+        value.counts(c) {
+            let mut all map[string]i64
+            c.m.Lock(func(m mut map[string]i64) { all = clone(m) })
+            let mut keys = all.keys()
+            slices.Sort(mut keys)
+            let mut s = "{"
+            for i, k in keys {
+                if i > 0 {
+                    s += ", "
+                }
+                let n, _ = all.get(k)
+                s += quoted(k) + ": " + str(n)
+            }
+            return s + "}"
+        }
+        value.made(f) { return f() }
+    }
+}
+
+// JSON is all the variables, by name.
+func (v Vars) JSON() string {
+    let mut all map[string]value
+    v.all.Lock(func(m mut map[string]value) { all = clone(m) }) // (what f of Func does is not done in here)
+    let mut keys = all.keys()
+    slices.Sort(mut keys)
+    let mut s = "{"
+    for i, k in keys {
+        if i > 0 {
+            s += ","
+        }
+        let x, _ = all.getClone(k)
+        s += "\n" + quoted(k) + ": " + x.json()
+    }
+    return s + "\n}\n"
+}
+
+// Handler answers with JSON's text.
+func (v Vars) Handler() func(mut http.ResponseWriter, mut http.Request) {
+    let vars = clone(v)
+    return func(w mut http.ResponseWriter, _ mut http.Request) {
+        w.Header.Set("Content-Type", "application/json; charset=utf-8")
+        w.Header.Set("Cache-Control", "no-store")
+        let _, _ = w.Write([]u8(vars.JSON()))
+    }
+}

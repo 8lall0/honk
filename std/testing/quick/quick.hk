@@ -1,0 +1,180 @@
+// Package quick tests what must be true of any value, on many made at random:
+//
+//     let err = quick.Check(func(s string) bool { return reversed(reversed(s)) == s })
+//     if err != error.No {
+//         t.Error(err)
+//     }
+//
+// For several values take a struct of them. The first values are small and the
+// next ones larger, so one that fails is often short; it is the same at each run.
+// To look for hard bugs in what reads bytes, use a fuzz test (honk test -fuzz).
+module quick
+
+import "fmt"
+import "math"
+import "math/rand"
+import "reflect"
+
+// Config says how to test.
+struct Config {
+    Count i64 // of values (100 if 0)
+    Seed  u64 // of the random numbers
+}
+
+// Check calls f with 100 values, and is an error that says which one gave false.
+func Check[T any](f func(T) bool) error {
+    return CheckWith(f, Config{})
+}
+
+// CheckWith is Check with a Config.
+func CheckWith[T any](f func(T) bool, c Config) error {
+    let mut count = c.Count
+    if count == 0 {
+        count = 100
+    }
+    let mut r = rand.New(c.Seed, 1)
+    for i in 0..count {
+        let v = Value[T](mut r, i * 50 / count)
+        if !f(v) {
+            return fmt.Errorf("quick: false for the value %d: %#v", i + 1, v)
+        }
+    }
+    return error.No
+}
+
+// CheckEqual calls both f and g with 100 values, and is an error that says for which
+// one they gave different ones.
+func CheckEqual[T any, R any](f func(T) R, g func(T) R) error {
+    let mut r = rand.New(0, 1)
+    for i in 0..100 {
+        let v = Value[T](mut r, i / 2)
+        let a = f(v)
+        let b = g(v)
+        if !reflect.DeepEqual(a, b) {
+            return fmt.Errorf("quick: different for the value %d: %#v: %#v and %#v", i + 1, v, a, b)
+        }
+    }
+    return error.No
+}
+
+// Value makes a T: lists, maps and strings have at most size elements. Fields
+// that are no data (a function, an interface, a channel) are left zero.
+func Value[T any](r mut rand.Rand, size i64) T {
+    let mut v T
+    fill(mut r, size, mut v)
+    return v
+}
+
+func fill[T any](r mut rand.Rand, size i64, v mut T) {
+    match type T {
+        ~bool { v = T(r.IntN(2) == 1) }
+        ~i64 { v = T(signed(mut r, 64)) }
+        ~i32 { v = T(i32(signed(mut r, 32))) }
+        ~i16 { v = T(i16(signed(mut r, 16))) }
+        ~i8 { v = T(i8(signed(mut r, 8))) }
+        ~u64 { v = T(whole(mut r, 64)) }
+        ~u32 { v = T(u32(whole(mut r, 32))) }
+        ~u16 { v = T(u16(whole(mut r, 16))) }
+        ~u8 { v = T(u8(whole(mut r, 8))) }
+        ~rune { v = T(char(mut r)) }
+        ~f64 { v = T(number(mut r)) }
+        ~f32 { v = T(f32(number(mut r))) }
+        ~string { v = T(text(mut r, size)) }
+        []E {
+            let mut out []E
+            for _ in 0..r.IntN(size + 1) {
+                append(mut out, Value[E](mut r, size / 2))
+            }
+            v = T(out)
+        }
+        [N]E {
+            for i in 0..N {
+                fill(mut r, size, mut v[i])
+            }
+        }
+        map[K]V {
+            for _ in 0..r.IntN(size + 1) {
+                let k = Value[K](mut r, size / 2)
+                v.set(k, Value[V](mut r, size / 2))
+            }
+        }
+        * E {
+            fill[E](mut r, size / 2, mut v)
+        }
+        enum {
+            // at size 0 the first one: what holds its like ends there
+            let mut n = 0
+            for _, _ in reflect.Variants(T) {
+                n++
+            }
+            let mut pick = 0
+            if size > 0 {
+                pick = r.IntN(n)
+            }
+            for _, nv in reflect.Variants(T) {
+                if pick == 0 {
+                    for _, p in reflect.Variant(nv) {
+                        for _, f in reflect.Fields(mut p) {
+                            fill(mut r, size / 2, mut f)
+                        }
+                    }
+                    v = nv
+                }
+                pick--
+            }
+        }
+        struct {
+            for _, f in reflect.Fields(mut v) {
+                fill(mut r, size, mut f)
+            }
+        }
+        else {
+        }
+    }
+}
+
+// whole is an integer of so many bits: often one at an end, or a small one.
+func whole(r mut rand.Rand, bits i64) u64 {
+    let all = u64(0xffffffffffffffff) >> u64(64 - bits)
+    match r.IntN(8) {
+        0 { return [6]u64{0, 1, all, all >> 1, (all >> 1) + 1, all - 1}[r.IntN(6)] }
+        1, 2 { return r.Uint64N(20) }
+        3 { return all - r.Uint64N(20) } // (small and negative, for a signed one)
+        else { return r.Uint64() >> u64(64 - bits) }
+    }
+}
+
+func number(r mut rand.Rand) f64 {
+    match r.IntN(8) {
+        0 { return [6]f64{0, -1, 1, 0.1, math.MaxFloat64, math.SmallestNonzeroFloat64}[r.IntN(6)] }
+        1 { return [3]f64{math.Inf(1), math.Inf(-1), math.NaN()}[r.IntN(3)] }
+        2, 3 { return f64(r.IntN(200) - 100) }
+        else { return r.NormFloat64() * math.Pow(10, f64(r.IntN(40) - 20)) }
+    }
+}
+
+func char(r mut rand.Rand) rune {
+    match r.IntN(8) {
+        0 { return [8]rune{'\u{0}', '\n', '"', '\\', '\u{7F}', '\u{FEFF}', '\u{FFFD}', '\u{10FFFF}'}[r.IntN(8)] }
+        1 { return rune(u32(0x80 + r.IntN(0x700))) }
+        2 { return rune(u32(0xE000 + r.IntN(0x20000))) }
+        else { return rune(u32(' ') + u32(r.IntN(95))) }
+    }
+}
+
+func signed(r mut rand.Rand, bits i64) i64 {
+    let x = whole(mut r, bits)
+    let half = u64(1) << u64(bits - 1)
+    if x < half {
+        return i64(x)
+    }
+    return i64(x - half) + i64(-1) << (bits - 1)
+}
+
+func text(r mut rand.Rand, size i64) string {
+    let mut s = ""
+    for _ in 0..r.IntN(size + 1) {
+        append_rune(mut s, char(mut r))
+    }
+    return s
+}

@@ -31,7 +31,7 @@ func (g mut Gen) netNative(key string) string {
             return "\n  %r = call i64 @honk_net_connect(i64 %p0, ptr %p1, i64 %p2, i64 %p3)\n  ret i64 %r"
         }
         "sock_open_unix" {
-            return "\n  %r = call { i64, i64 } @honk_net_open_unix()\n  ret { i64, i64 } %r"
+            return "\n  %r = call { i64, i64 } @honk_net_open_unix(i64 %p0)\n  ret { i64, i64 } %r"
         }
         "sock_bind_unix" {
             return "\n  %r = call i64 @honk_net_bind_unix(i64 %p0, ptr %p1)\n  ret i64 %r"
@@ -1598,9 +1598,13 @@ ok:
   ret i32 %l32
 }
 
-define private { i64, i64 } @honk_net_open_unix() {
+define private { i64, i64 } @honk_net_open_unix(i64 %dgram) {
 entry:
-  %fd = call i32 @socket(i32 1, i32 {{STREAM}}, i32 0)
+  ; SOCK_DGRAM is SOCK_STREAM + 1
+  %d1 = and i64 %dgram, 1
+  %d32 = trunc i64 %d1 to i32
+  %type = add i32 {{STREAM}}, %d32
+  %fd = call i32 @socket(i32 1, i32 %type, i32 0)
   %bad = icmp slt i32 %fd, 0
   br i1 %bad, label %fail, label %made
 made:
@@ -2211,7 +2215,7 @@ entry:
 }
 
 ; Unix domain sockets: not on Windows here (WSAEAFNOSUPPORT)
-define private { i64, i64 } @honk_net_open_unix() {
+define private { i64, i64 } @honk_net_open_unix(i64 %dgram) {
   ret { i64, i64 } { i64 -1, i64 10047 }
 }
 

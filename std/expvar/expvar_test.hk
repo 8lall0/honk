@@ -1,0 +1,66 @@
+module expvar
+
+import "encoding/json"
+import "net/http"
+import "net/http/httptest"
+import "sync"
+import "testing"
+import "thread"
+
+struct point {
+    X i64
+    Y string
+}
+
+func TestVars(t mut testing.T) {
+    let vars = New()
+    let n = vars.Int("n\"")
+    let f = vars.Float("f")
+    let s = vars.String("s")
+    let m = vars.Map("m")
+    let seen = vars.Int("a seen")
+    // one that uses the others, while they are shown
+    let own_ = clone(vars)
+    vars.Func("p", func() point {
+        seen.Add(1)
+        return point{ X: n.Get(), Y: s.Get() }
+    })
+    let bad = vars.Float("nan")
+    bad.Set(0.0 / (f.Get() * 0.0))
+    let p = thread.NewPool(4)
+    let wg = sync.NewWaitGroup()
+    for _ in 0..8 {
+        wg.Add(1)
+        p.Go(count(clone(n), clone(f), clone(m), clone(wg)))
+    }
+    wg.Wait()
+    s.Set("é\n")
+    let want = "{\n\"a seen\": 0,\n\"f\": 2000,\n\"m\": {\"\\u003cx\\u003e\": 8000, \"y\": -8000},\n\"n\\\"\": 8000,\n\"nan\": null,\n\"p\": {\"X\":8000,\"Y\":\"é\\n\"},\n\"s\": \"é\\n\"\n}\n"
+    let got = own_.JSON()
+    if got != want || !json.Valid([]u8(got)) || seen.Get() != 1 {
+        t.Errorf("%v", got)
+    }
+    let h = vars.Handler()
+    let mut w = httptest.NewRecorder()
+    let mut r = httptest.NewRequest("GET", "/debug/vars", []u8{})
+    h(mut w, mut r)
+    if len(w.BodyBytes()) != len(want) || w.Header.Get("Content-Type") != "application/json; charset=utf-8" || w.Code() != http.StatusOK {
+        t.Errorf("%v", w.Code())
+    }
+    n.Set(9223372036854775807)
+    n.Add(1)
+    m.Delete("y")
+    if n.Get() != -9223372036854775807 - 1 || m.Get("y") != 0 {
+        t.Errorf("%v %v", n.Get(), m.Get("y"))
+    }
+}
+
+func count(n own Int, f own Float, m own Map, wg own sync.WaitGroup) {
+    for _ in 0..1000 {
+        n.Add(1)
+        f.Add(0.25)
+        m.Add("<x>", 1)
+        m.Add("y", -1)
+    }
+    wg.Done()
+}
