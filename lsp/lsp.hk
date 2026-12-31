@@ -18,6 +18,7 @@ import "path/filepath"
 import "strconv"
 import "strings"
 import "syntax"
+import "unicode/utf8"
 
 // Message is a request, a response or a notification, its params left
 // raw until the method is known.
@@ -109,7 +110,8 @@ struct PublishParams {
 // Unit is a module checked: its program, the checker's index of it.
 struct Unit {
     root  string
-    names []string // a position's file index → the loader's name
+    names []string        // a position's file index → the loader's name
+    wide  map[string]bool // the files (absolute) with characters outside ASCII
     idx   check.LspIndex
 }
 
@@ -479,18 +481,21 @@ func (s mut Server) checkFile(uri string) {
         let c = check.Check(p)
         diags = c.Errors()
         names = c.FileNames()
-        s.units.set(clone(dir), Unit{ root: clone(p.Root), names: clone(names), idx: c.LspIndex(p) })
+        s.units.set(clone(dir), Unit{ root: clone(p.Root), names: clone(names), wide: s.wideFiles(p.Root, names), idx: c.LspIndex(p) })
     }
     let mut byUri map[string][]Diagnostic
     for d in diags {
         s.ask(uri, p.Root, d.Msg)
         let f = d.Pos.File
         let mut u = uri // an error without a file: shown on the file checked
-        if f > 0 && f < len(names) && names[f] != "" {
-            u = pathURI(absName(p.Root, names[f]))
-        }
         let line = max0(d.Pos.Line - 1)
-        let col = max0(d.Pos.Col - 1)
+        let mut col = max0(d.Pos.Col - 1)
+        if f > 0 && f < len(names) && names[f] != "" {
+            let at = absName(p.Root, names[f])
+            u = pathURI(at)
+            let ln = lineOf(s.docText(at), line)
+            col = unitsIn(ln[:runeByte(ln, col)])
+        }
         let dg = Diagnostic{ Range: Range{ Start: Position{ Line: line, Character: col }, End: Position{ Line: line, Character: col + 1 } },
             Severity: 1, Source: "honk", Message: clone(d.Msg) }
         let ent = byUri.entry(u)
@@ -632,8 +637,18 @@ func (s Server) location(u Unit, at syntax.Pos, n i64) Location {
         uri = pathURI(absName(u.root, u.names[at.File]))
     }
     let line = max0(at.Line - 1)
-    let col = max0(at.Col - 1)
-    return Location{ Uri: uri, Range: Range{ Start: Position{ Line: line, Character: col }, End: Position{ Line: line, Character: col + n } } }
+    let mut col = max0(at.Col - 1)
+    let mut width = n
+    if at.File > 0 && at.File < len(u.names) && len(u.wide) > 0 {
+        let file = absName(u.root, u.names[at.File])
+        if u.wide.has(file) {
+            let ln = lineOf(s.docText(file), line)
+            let from = runeByte(ln, col)
+            col = unitsIn(ln[:from])
+            width = unitsIn(ln[from:min(from + n, len(ln))])
+        }
+    }
+    return Location{ Uri: uri, Range: Range{ Start: Position{ Line: line, Character: col }, End: Position{ Line: line, Character: col + width } } }
 }
 
 // atPosition answers definition, references and hover.
@@ -644,7 +659,7 @@ func (s mut Server) atPosition(method string, pp PositionParams) string {
         return "null"
     }
     let u, _ = s.units.getClone(dir)
-    let e, ok = u.idx.At(fi, pp.Position.Line + 1, pp.Position.Character + 1)
+    let e, ok = u.idx.At(fi, pp.Position.Line + 1, s.column(file, pp.Position.Line, pp.Position.Character))
     if !ok {
         return "null"
     }
@@ -686,7 +701,7 @@ func (s mut Server) funcAt(uri string, line i64, col i64) (string, check.LspFunc
         return dir, check.LspFunc{}, false
     }
     let u, _ = s.units.getClone(dir)
-    let e, ok = u.idx.At(fi, line + 1, col + 1)
+    let e, ok = u.idx.At(fi, line + 1, s.column(file, line, col))
     if !ok || !e.Func {
         return dir, check.LspFunc{}, false
     }
@@ -787,7 +802,7 @@ func (s mut Server) renameTarget(pp PositionParams) (Unit, check.LspEntry, strin
         return Unit{}, check.LspEntry{}, "not a file of a checked module"
     }
     let u, _ = s.units.getClone(dir)
-    let e, ok = u.idx.At(fi, pp.Position.Line + 1, pp.Position.Character + 1)
+    let e, ok = u.idx.At(fi, pp.Position.Line + 1, s.column(file, pp.Position.Line, pp.Position.Character))
     if !ok || e.Def.File <= 0 || e.Def.File >= len(u.names) {
         return Unit{}, check.LspEntry{}, "no name here that can be renamed"
     }
@@ -860,7 +875,7 @@ func (s mut Server) implementations(pp PositionParams) string {
         return marshal(locs)
     }
     let u, _ = s.units.getClone(dir)
-    let e, ok = u.idx.At(fi, pp.Position.Line + 1, pp.Position.Character + 1)
+    let e, ok = u.idx.At(fi, pp.Position.Line + 1, s.column(file, pp.Position.Line, pp.Position.Character))
     if !ok {
         return marshal(locs)
     }
@@ -872,8 +887,8 @@ func (s mut Server) implementations(pp PositionParams) string {
 
 let keywords = [22]string{"module", "import", "func", "struct", "enum", "interface", "let", "mut", "if", "else", "for", "break",
     "continue", "return", "is", "own", "select", "asm", "match", "type", "true", "false"}
-let builtins = [19]string{"len", "append", "truncate", "make", "new", "clone", "take", "unbox", "str", "panic", "copy", "send", "recv",
-    "close", "wrapAdd", "wrapSub", "wrapMul", "min", "max"}
+let builtins = [21]string{"len", "append", "truncate", "make", "new", "clone", "take", "unbox", "str", "panic", "copy", "send", "recv",
+    "close", "wrapAdd", "wrapSub", "wrapMul", "min", "max", "swap", "rc"}
 
 // docText is the text of file as the editor has it (an open buffer), else
 // as on disk.
@@ -887,6 +902,83 @@ func (s Server) docText(file string) string {
         return ""
     }
     return text(data)
+}
+
+// The protocol counts a line's columns in UTF-16 units, the checker in
+// characters.
+
+// lineOf is line i (from 0) of text.
+func lineOf(text string, i i64) string {
+    let mut from = 0
+    let mut left = i
+    for left > 0 {
+        let k = strings.Index(text[from:], "\n")
+        if k < 0 {
+            return ""
+        }
+        from += k + 1
+        left--
+    }
+    let line, _, _ = strings.Cut(text[from:], "\n")
+    return clone(line)
+}
+
+func unitsIn(s string) i64 {
+    let mut n = 0
+    for _, r in s {
+        n++
+        if r >= '\u{10000}' {
+            n++
+        }
+    }
+    return n
+}
+
+// runeByte is where character n of line starts, its end when it has fewer.
+func runeByte(line string, n i64) i64 {
+    let mut left = n
+    for i, _ in line {
+        if left == 0 {
+            return i
+        }
+        left--
+    }
+    return len(line)
+}
+
+// unitByte is where the character at UTF-16 unit n of line starts.
+func unitByte(line string, n i64) i64 {
+    let mut left = n
+    for i, r in line {
+        if left <= 0 {
+            return i
+        }
+        left -= unitsIn(str(r))
+    }
+    return len(line)
+}
+
+// column is the checker's column (from 1) of the unit col of a line.
+func (s Server) column(file string, line i64, col i64) i64 {
+    let ln = lineOf(s.docText(file), line)
+    let at = unitByte(ln, col)
+    // (past the line's end, as far past it)
+    return utf8.RuneCountInString(ln[:at]) + 1 + max(col - unitsIn(ln), 0)
+}
+
+func (s Server) wideFiles(root string, names []string) map[string]bool {
+    let mut out map[string]bool
+    for n in names {
+        if n == "" || strings.HasPrefix(n, "std/") {
+            continue
+        }
+        let file = absName(root, n)
+        let t = s.docText(file)
+        if utf8.RuneCountInString(t) != len(t) {
+            out.set(file, true)
+        }
+    }
+    return out
 }
 
 func identByte(c u8) bool {
@@ -907,10 +999,7 @@ func (s mut Server) complete(pp PositionParams) string {
     if ln < 0 || ln >= len(lines) {
         return marshal(items)
     }
-    let mut col = pp.Position.Character
-    if col > len(lines[ln]) {
-        col = len(lines[ln])
-    }
+    let col = unitByte(lines[ln], pp.Position.Character)
     let before = clone(lines[ln][0:col])
     let mut k = len(before)
     for k > 0 && identByte(before[k - 1]) {
@@ -1085,20 +1174,21 @@ func uriPath(uri string) string {
         return ""
     }
     let enc = uri[7:]
-    let mut out = ""
+    let mut b []u8
     let mut i = 0
     for i < len(enc) {
         if enc[i] == '%' && i + 2 < len(enc) {
             let v, err = strconv.ParseInt(enc[i + 1:i + 3], 16)
             if err == error.No {
-                append(mut out, str(rune(v)))
+                append(mut b, u8(v))
                 i += 3
                 continue
             }
         }
-        append(mut out, enc[i:i + 1])
+        append(mut b, enc[i])
         i++
     }
+    let out = text(b)
     if os.GOOS() == "windows" && len(out) > 2 && out[0] == '/' && out[2] == ':' {
         return clone(out[1:]) // file:///C:/dir
     }
@@ -1113,12 +1203,11 @@ func pathURI(p0 string) string {
         append(mut out, "/")
         p = strings.ReplaceAll(p, `\`, "/")
     }
-    for i in 0..len(p) {
-        let ch = p[i]
-        if ch == ' ' || ch == '%' || ch == '#' || ch == '?' {
+    for ch in []u8(p) {
+        if ch <= ' ' || ch >= 0x7f || ch == '%' || ch == '#' || ch == '?' {
             append(mut out, fmt.Sprintf("%%%02X", ch))
         } else {
-            append(mut out, p[i:i + 1])
+            out += str(rune(ch))
         }
     }
     return out
