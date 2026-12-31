@@ -93,6 +93,10 @@ a Scanner reads only its operand's token (Go's sees the rest of the input); defi
 
 two channels are equal only when both are absent (Go compares them by identity; Honk has no == on chans); cyclic rc graphs recurse without end (Go tracks visited pointers).
 
+## encoding/toml
+
+comments and layout are not kept when a file is read and written again; a name in the file that no field has is ignored; a date without an offset is taken as UTC.
+
 ## encoding/xml
 
 no Decoder.CharsetReader (UTF-8 input only); enums are not encoded.

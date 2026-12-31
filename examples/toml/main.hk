@@ -1,0 +1,98 @@
+// encoding/toml: a configuration file read into structs, changed, and
+// written again; a tree for names not known; what the errors say.
+module main
+
+import "encoding/toml"
+import "fmt"
+import "time"
+
+enum Log {
+    Quiet
+    File(string)
+    Both(string, i64)
+}
+
+struct Server {
+    Host  string   `toml:"host"`
+    Port  u16      `toml:"port"`
+    Tags  []string `toml:"tags,omitempty"`
+    Limit f32      `toml:"limit"`
+}
+
+struct Common {
+    Name    string
+    Started time.Time `toml:"started"`
+}
+
+struct Config {
+    Common
+    Retries i64               `toml:"retries"`
+    Level   Log               `toml:"level"`
+    Servers []Server          `toml:"servers"`
+    Env     map[string]string `toml:"env"`
+    Shape   [2]i64            `toml:"shape"`
+    Secret  string            `toml:"-"`
+}
+
+let text = `# a comment
+name = "goose"          # finds the field Name
+started = 2026-12-31 08:30:00
+shape = [3, 4]
+level = { File = 'C:\logs\goose' }
+
+[env]
+PATH = "/bin"
+"odd key" = """
+two
+lines"""
+
+[[servers]]
+host = "a.example"
+port = 8_080
+limit = 2
+
+[[servers]]
+host = "b.example"
+port = 0x1F90
+tags = [
+    "slow", # why
+    "old",
+]
+limit = 0.1
+`
+
+func main() error {
+    let mut c = Config{ Retries: 3 }
+    let ?err = toml.Unmarshal([]u8(text), mut c)
+    fmt.Println(c.Name, c.Started.Year(), c.Retries, c.Shape, c.Level is File(_), len(c.Servers), c.Servers[1].Port, c.Servers[1].Tags)
+    c.Servers[0].Tags = []string{"new \"one\"\n"}
+    c.Level = Both("x", 7)
+    c.Secret = "not written"
+    let b, ?merr = toml.Marshal(c)
+    let out, _ = string(b)
+    fmt.Print(out)
+    let mut d Config
+    let ?again = toml.Unmarshal(b, mut d)
+    let b2, ?m2 = toml.Marshal(d)
+    let out2, _ = string(b2)
+    fmt.Println("same again:", out == out2)
+
+    let tree, ?terr = toml.Parse("a.b = 1\n[c]\nd = [1.5, inf, { e = 07:30 }]\nf = []\n[c.g]\n")
+    if tree is toml.Table(ms) {
+        for m in ms {
+            fmt.Println(m.Key)
+        }
+    }
+    let tt, ?w = toml.MarshalValue(tree)
+    fmt.Print(tt)
+
+    for bad in []string{"port = 80 81", "a = 1\na = 2", "[a]\nb = 1\n[a]", "a = {b = 1}\na.c = 2", "x = yes", "x = 012", "x = 9223372036854775808",
+        "x = \"é", "x = 2026-02-30", "= 1", "x = \"\\q\"", "[x\n", "x = [1, 2"} {
+        let _, perr = toml.Parse(bad)
+        fmt.Println(perr)
+    }
+    for bad in []string{"[[servers]]\nport = 70000", "retries = 1.5", "level = \"Loud\"", "shape = [1]", "servers = 3", "level = { Both = 1 }", "started = 07:30", "[env]\na = 1"} {
+        fmt.Println(toml.Unmarshal([]u8(bad), mut d))
+    }
+    return error.No
+}

@@ -12,6 +12,7 @@ import "encoding/base64"
 import "encoding/gob"
 import "encoding/hex"
 import "encoding/json"
+import "encoding/toml"
 import "encoding/xml"
 import "encoding/pem"
 import "math/big"
@@ -548,6 +549,34 @@ func FuzzPathStrings(f mut testing.F) {
         let _l = strings.ToLower(s)
         let _e = strings.EqualFold(s, _u)
         let _f = strings.Fields(s)
+    })
+}
+
+// FuzzTOML: parsing never panics, and what it reads is the same written and
+// read again.
+func FuzzTOML(f mut testing.F) {
+    f.Add([]u8("a.b = 1\n[[c]]\nd = [1.5, {e = 07:30}]\n[c.f]\n\"g h\" = '''x'''\n"))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let v, err = toml.Parse(s)
+        if err != error.No {
+            return
+        }
+        let a, aerr = toml.MarshalValue(v)
+        if aerr != error.No {
+            t.Fatal(aerr)
+        }
+        let w, werr = toml.Parse(a)
+        if werr != error.No {
+            t.Fatal(werr, a)
+        }
+        let b, _ = toml.MarshalValue(w)
+        if a != b {
+            t.Error("not the same:", a, b)
+        }
     })
 }
 

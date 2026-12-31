@@ -1,0 +1,905 @@
+// Package toml reads and writes TOML 1.1 (which 1.0 is a part of): the
+// files programs are configured with.
+//
+//	struct Config {
+//	    Port  i64
+//	    Hosts []string `toml:"hosts"`
+//	}
+//
+//	let mut c = Config{ Port: 80 }
+//	let ?err = toml.Unmarshal(data, mut c)
+//
+// Unmarshal fills a value, Marshal writes one; Parse builds a tree, a
+// Value, for a file whose names are not known. Tables keep their order.
+module toml
+
+import "errors"
+import "fmt"
+import "math"
+import "strconv"
+import "strings"
+
+// Value is a TOML value.
+enum Value {
+    String(string)
+    Int(i64)
+    Float(f64)
+    Bool(bool)
+    Time(string) // a date, a time or both, as RFC 3339 writes them: 2026-12-31T23:59:59Z, 2026-12-31, 07:30:00
+    Array([]Value)
+    Table([]Member) // in the file's order; a key is there once
+}
+
+// Member is one key and value of a table.
+struct Member {
+    Key string
+    Val Value
+}
+
+// Get is the value of key in a table; it reports whether it is there.
+func (v Value) Get(key string) (Value, bool) {
+    if v is Table(ms) {
+        for m in ms {
+            if m.Key == key {
+                return clone(m.Val), true
+            }
+        }
+    }
+    return Bool(false), false
+}
+
+// SyntaxError is a text that is not TOML; Line and Column start at 1.
+struct SyntaxError {
+    Line   i64
+    Column i64
+    Msg    string
+}
+
+func (e SyntaxError) Error() string {
+    return fmt.Sprintf("toml: line %v, column %v: %v", e.Line, e.Column, e.Msg)
+}
+
+// item is what a key of a table under construction holds.
+enum item {
+    leaf(Value) // finished: nothing is added to it
+    tab(i64)    // a table: its index in parser.tabs
+    tabs([]i64) // an array of tables, [[key]]
+}
+
+// table is a table under construction.
+struct table {
+    names  []string
+    items  []item
+    at     map[string]i64 // a name's index
+    header bool           // written as [key]: it cannot be again
+    dotted i64            // the section whose dotted keys made it (0: none did)
+}
+
+struct parser {
+    s       string
+    i       i64
+    tabs    []table
+    section i64 // which header the keys are under, counted from 1
+    depth   i64 // of arrays and inline tables
+    err     string
+    errAt   i64
+}
+
+// maxDepth is how deep arrays and inline tables can hold each other.
+let maxDepth = 1000
+
+// Parse reads a TOML text into a tree: always a Table.
+func Parse(s string) (Value, error) {
+    let mut p = parser{ s: s, section: 1 }
+    let mut cur = p.newTable()
+    for p.err == "" {
+        p.blank()
+        if p.i >= len(p.s) || p.err != "" {
+            break
+        }
+        if p.peek(0) == '[' {
+            p.section++
+            cur = p.header()
+        } else {
+            p.keyValue(cur)
+        }
+        p.lineEnd()
+    }
+    if p.err != "" {
+        return Bool(false), p.failure()
+    }
+    return p.build(0), error.No
+}
+
+func (p parser) failure() error {
+    let mut e = SyntaxError{ Line: 1, Column: 1, Msg: clone(p.err) }
+    for i in 0..p.errAt {
+        let c = p.s[i]
+        if c == '\n' {
+            e.Line++
+            e.Column = 1
+        } else if c < 0x80 || c >= 0xc0 { // (a character's first byte)
+            e.Column++
+        }
+    }
+    return errors.From(e)
+}
+
+func (p mut parser) fail(msg own string) {
+    if p.err == "" {
+        p.err = msg
+        p.errAt = min(p.i, len(p.s))
+    }
+}
+
+func (p mut parser) newTable() i64 {
+    append(mut p.tabs, table{})
+    return len(p.tabs) - 1
+}
+
+// build is table t as a value.
+func (p parser) build(t i64) Value {
+    let mut ms []Member
+    for i, n in p.tabs[t].names {
+        let mut v = Bool(false)
+        match p.tabs[t].items[i] {
+            leaf(x) {
+                v = clone(x)
+            }
+            tab(k) {
+                v = p.build(k)
+            }
+            tabs(ks) {
+                let mut vs []Value
+                for k in ks {
+                    append(mut vs, p.build(k))
+                }
+                v = Array(vs)
+            }
+        }
+        append(mut ms, Member{ Key: clone(n), Val: v })
+    }
+    return Table(ms)
+}
+
+func (p mut parser) add(t i64, name string, it own item) {
+    p.tabs[t].at.set(name, len(p.tabs[t].names))
+    append(mut p.tabs[t].names, clone(name))
+    append(mut p.tabs[t].items, it)
+}
+
+// ---------- characters ----------
+
+// peek is the byte k after the next one (0 past the end: a text has none).
+func (p parser) peek(k i64) u8 {
+    if p.i + k < len(p.s) {
+        return p.s[p.i + k]
+    }
+    return 0
+}
+
+func (p parser) starts(what string) bool {
+    for i in 0..len(what) {
+        if p.peek(i) != what[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// spaces passes spaces and tabs.
+func (p mut parser) spaces() {
+    for p.peek(0) == ' ' || p.peek(0) == '\t' {
+        p.i++
+    }
+}
+
+// newline passes a line's end, if one is next.
+func (p mut parser) newline() bool {
+    if p.peek(0) == '\n' {
+        p.i++
+        return true
+    }
+    if p.starts("\r\n") {
+        p.i += 2
+        return true
+    }
+    return false
+}
+
+// comment passes a comment up to its line's end.
+func (p mut parser) comment() {
+    if p.peek(0) != '#' {
+        return
+    }
+    for p.i < len(p.s) && p.peek(0) != '\n' && !p.starts("\r\n") {
+        if !p.allowed() {
+            return
+        }
+        p.i++
+    }
+}
+
+// allowed refuses the next byte if it is a control character other than a tab.
+func (p mut parser) allowed() bool {
+    let c = p.peek(0)
+    if c < 32 && c != '\t' || c == 127 {
+        p.fail(fmt.Sprintf("the control character U+%04X, which has to be escaped", c))
+        return false
+    }
+    return true
+}
+
+// blank passes blank lines, spaces and comments.
+func (p mut parser) blank() {
+    for {
+        p.spaces()
+        p.comment()
+        if !p.newline() {
+            return
+        }
+    }
+}
+
+// lineEnd passes what may follow a value on its line.
+func (p mut parser) lineEnd() {
+    if p.err != "" {
+        return
+    }
+    p.spaces()
+    p.comment()
+    if p.i < len(p.s) && !p.newline() {
+        p.fail("something after the value: a key and its value have a line of their own")
+    }
+}
+
+// ---------- keys and tables ----------
+
+func bare(c u8) bool {
+    return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || digit(c) || c == '-' || c == '_'
+}
+
+func digit(c u8) bool {
+    return c >= '0' && c <= '9'
+}
+
+// key reads a key, of one part or more: a."b c".d
+func (p mut parser) key() []string {
+    let mut parts []string
+    for {
+        p.spaces()
+        let c = p.peek(0)
+        if c == '"' || c == '\'' {
+            if p.starts("\"\"\"") || p.starts("'''") {
+                p.fail("a key cannot be a text of several lines")
+                return parts
+            }
+            append(mut parts, p.text())
+        } else {
+            let from = p.i
+            for bare(p.peek(0)) {
+                p.i++
+            }
+            if p.i == from {
+                p.fail("expected a key")
+                return parts
+            }
+            append(mut parts, clone(p.s[from:p.i]))
+        }
+        p.spaces()
+        if len(parts) > maxDepth {
+            p.fail("a key of too many parts")
+        }
+        if p.peek(0) != '.' || p.err != "" {
+            return parts
+        }
+        p.i++
+    }
+}
+
+func quoteKey(parts []string) string {
+    let mut out []string
+    for k in parts {
+        append(mut out, keyText(k))
+    }
+    return strings.Join(out, ".")
+}
+
+// header reads [key] or [[key]]: the table the next lines fill.
+func (p mut parser) header() i64 {
+    let start = p.i
+    p.i++
+    let many = p.peek(0) == '['
+    if many {
+        p.i++
+    }
+    let parts = p.key()
+    if p.err != "" {
+        return 0
+    }
+    if p.peek(0) != ']' || many && p.peek(1) != ']' {
+        p.fail("expected ] after a table's name")
+        return 0
+    }
+    let end = p.i + 1
+    p.i = start // where an error is
+    let mut t = 0
+    for i in 0..len(parts) - 1 {
+        t = p.enter(t, parts, i)
+        if p.err != "" {
+            return 0
+        }
+    }
+    let name = parts[len(parts) - 1]
+    let k, there = p.tabs[t].at.get(name)
+    if !there {
+        t = p.newChild(t, name, many)
+        p.tabs[t].header = true
+    } else {
+        let mut next = -1
+        match p.tabs[t].items[k] {
+            tab(x) {
+                if !many && !p.tabs[x].header && p.tabs[x].dotted == 0 {
+                    next = x
+                }
+            }
+            tabs(_) {
+                if many {
+                    next = p.newTable()
+                }
+            }
+            leaf(_) {
+            }
+        }
+        if next < 0 {
+            p.fail(quoteKey(parts) + " is defined twice")
+            return 0
+        }
+        if many {
+            if p.tabs[t].items[k] is tabs(ks) {
+                append(mut ks, next)
+            }
+        }
+        p.tabs[next].header = true
+        t = next
+    }
+    p.i = end
+    if many {
+        p.i++
+    }
+    return t
+}
+
+// newChild adds table name to t, in an array of its own with many.
+func (p mut parser) newChild(t i64, name string, many bool) i64 {
+    let k = p.newTable()
+    if many {
+        p.add(t, name, tabs([]i64{k}))
+    } else {
+        p.add(t, name, tab(k))
+    }
+    return k
+}
+
+// enter is the table that part i of a header's name leads to from t: made
+// if there is none, the last one of an array.
+func (p mut parser) enter(t i64, parts []string, i i64) i64 {
+    let k, there = p.tabs[t].at.get(parts[i])
+    if !there {
+        return p.newChild(t, parts[i], false)
+    }
+    match p.tabs[t].items[k] {
+        tab(x) {
+            return x
+        }
+        tabs(ks) {
+            return ks[len(ks) - 1]
+        }
+        leaf(_) {
+            p.fail(quoteKey(parts[:i + 1]) + " is a value, not a table that can be added to")
+            return 0
+        }
+    }
+}
+
+// keyValue reads key = value into table t.
+func (p mut parser) keyValue(t0 i64) {
+    let start = p.i
+    let parts = p.key()
+    if p.err != "" {
+        return
+    }
+    if p.peek(0) != '=' {
+        p.fail("expected = after a key")
+        return
+    }
+    let eq = p.i
+    p.i = start
+    let mut t = t0
+    for i in 0..len(parts) - 1 {
+        let k, there = p.tabs[t].at.get(parts[i])
+        if !there {
+            t = p.newChild(t, parts[i], false)
+            p.tabs[t].dotted = p.section
+            continue
+        }
+        let mut next = -1
+        if p.tabs[t].items[k] is tab(x) {
+            // (a table with a header, or another section's, is finished)
+            if !p.tabs[x].header && (p.tabs[x].dotted == 0 || p.tabs[x].dotted == p.section) {
+                next = x
+            }
+        }
+        if next < 0 {
+            p.fail(quoteKey(parts[:i + 1]) + " is defined already, and cannot be added to here")
+            return
+        }
+        p.tabs[next].dotted = p.section
+        t = next
+    }
+    let name = parts[len(parts) - 1]
+    if p.tabs[t].at.has(name) {
+        p.fail(quoteKey(parts) + " is defined twice")
+        return
+    }
+    p.i = eq + 1
+    p.spaces()
+    p.depth += len(parts) - 1
+    let v = p.value()
+    p.depth -= len(parts) - 1
+    if p.err == "" {
+        p.add(t, name, leaf(v))
+    }
+}
+
+// ---------- values ----------
+
+func (p mut parser) value() Value {
+    let c = p.peek(0)
+    if c == '"' || c == '\'' {
+        return String(p.text())
+    }
+    if c == '[' || c == '{' {
+        p.depth++
+        if p.depth > maxDepth {
+            p.fail("arrays and tables inside each other too deep")
+            return Bool(false)
+        }
+        let mut v = Bool(false)
+        if c == '[' {
+            v = p.array()
+        } else {
+            v = p.inline()
+        }
+        p.depth--
+        return v
+    }
+    // the rest are words
+    let from = p.i
+    for bare(p.peek(0)) || p.peek(0) == '+' || p.peek(0) == '.' || p.peek(0) == ':' {
+        p.i++
+    }
+    if p.i - from == 10 && p.peek(0) == ' ' && digit(p.peek(1)) && digit(p.peek(2)) && p.peek(3) == ':' && p.s[from + 4] == '-' {
+        // a date and a time with a space between them
+        p.i++
+        for bare(p.peek(0)) || p.peek(0) == '+' || p.peek(0) == '.' || p.peek(0) == ':' {
+            p.i++
+        }
+    }
+    let w = clone(p.s[from:p.i])
+    let to = p.i
+    p.i = from // where an error is
+    if w == "" {
+        p.fail("expected a value")
+        return Bool(false)
+    }
+    if w == "true" || w == "false" {
+        p.i = to
+        return Bool(w == "true")
+    }
+    let v, ok = scalar(w)
+    if !ok {
+        if len(w) > 0 && (digit(w[0]) || w[0] == '-' || w[0] == '+') {
+            p.fail(w + " is not a number, a date or a time" + tooBig(w))
+        } else {
+            p.fail(w + " is not a value: a text needs quotes")
+        }
+        return Bool(false)
+    }
+    p.i = to
+    return v
+}
+
+// tooBig says so of an integer that i64 cannot hold.
+func tooBig(w string) string {
+    let _, ok = number(w, 0)
+    if ok {
+        return " TOML can hold: integers have 64 bits"
+    }
+    return ""
+}
+
+// scalar reads a number, a date or a time.
+func scalar(w string) (Value, bool) {
+    let t, isTime = dateTime(w)
+    if isTime {
+        return Time(t), true
+    }
+    let sign = w[0] == '+' || w[0] == '-'
+    let rest = strings.TrimPrefix(strings.TrimPrefix(w, "+"), "-")
+    if len(w) - len(rest) <= 1 && rest == "nan" {
+        return Float(math.NaN()), true
+    }
+    if len(w) - len(rest) <= 1 && rest == "inf" {
+        if w[0] == '-' {
+            return Float(math.Inf(-1)), true
+        }
+        return Float(math.Inf(1)), true
+    }
+    if len(rest) > 2 && rest[0] == '0' && !sign {
+        let mut base = 0
+        if rest[1] == 'x' {
+            base = 16
+        } else if rest[1] == 'o' {
+            base = 8
+        } else if rest[1] == 'b' {
+            base = 2
+        }
+        if base != 0 {
+            let digits, ok = number(rest[2:], base)
+            if !ok {
+                return Bool(false), false
+            }
+            let n, err = strconv.ParseInt(digits, base)
+            return Int(n), err == error.No
+        }
+    }
+    let digits, ok = number(w, 0)
+    if ok {
+        let n, err = strconv.ParseInt(digits, 10)
+        return Int(n), err == error.No
+    }
+    // a float: an integer, then a fraction, an exponent or both
+    let mut e = strings.IndexAny(w, "eE")
+    let mut exp = ""
+    if e >= 0 {
+        let x = strings.ReplaceAll(w[e + 1:], "+", "")
+        let xs, xok = number("1" + strings.TrimPrefix(x, "-"), 0) // (it may start with zeros)
+        if !xok || strings.Count(w[e + 1:], "+") > 1 || strings.LastIndex(w[e + 1:], "+") > 0 || strings.HasPrefix(w[e + 1:], "+-") || x == "" || x == "-" || strings.HasPrefix(strings.TrimPrefix(x, "-"), "_") {
+            return Bool(false), false
+        }
+        exp = "e"
+        if x[0] == '-' {
+            exp += "-"
+        }
+        exp += xs[1:]
+    } else {
+        e = len(w)
+    }
+    let whole, frac, point = strings.Cut(w[:e], ".")
+    let ws, wok = number(whole, 0)
+    if !wok || !point && exp == "" {
+        return Bool(false), false
+    }
+    let mut out = clone(ws)
+    if point {
+        let fs, fok = number("1" + frac, 0)
+        if !fok || frac == "" || frac[0] == '_' {
+            return Bool(false), false
+        }
+        out += "." + fs[1:]
+    }
+    let f, _ = strconv.ParseFloat(out + exp)
+    return Float(f), true
+}
+
+// number is w without its underscores, if it is an integer: in base 0 a
+// decimal one, with a sign and no zeros before it.
+func number(w string, base i64) (string, bool) {
+    let mut out = ""
+    let mut start = 0
+    if base == 0 && w != "" && (w[0] == '+' || w[0] == '-') {
+        start = 1
+        if w[0] == '-' {
+            out = "-"
+        }
+    }
+    if start == len(w) || base == 0 && w[start] == '0' && len(w) > start + 1 {
+        return "", false
+    }
+    for i in start..len(w) {
+        let c = w[i]
+        if c == '_' {
+            if i == start || i == len(w) - 1 || w[i - 1] == '_' {
+                return "", false
+            }
+            continue
+        }
+        let ok = c >= '0' && c <= '1' || c <= '7' && c >= '0' && base != 2 || digit(c) && (base == 0 || base == 16) || base == 16 && (c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')
+        if !ok {
+            return "", false
+        }
+        append(mut out, w[i:i + 1])
+    }
+    return out, true
+}
+
+// two is the number w's two digits at i are, or -1.
+func two(w string, i i64) i64 {
+    if i + 2 > len(w) || !digit(w[i]) || !digit(w[i + 1]) {
+        return -1
+    }
+    return i64(w[i] - '0') * 10 + i64(w[i + 1] - '0')
+}
+
+// dateTime is w as RFC 3339 writes it, if it is a date, a time or both.
+func dateTime(w string) (string, bool) {
+    let mut out = ""
+    let mut clock = w
+    if len(w) >= 10 && w[4] == '-' && w[7] == '-' {
+        let y1 = two(w, 0)
+        let y2 = two(w, 2)
+        let month = two(w, 5)
+        let day = two(w, 8)
+        if y1 < 0 || y2 < 0 || month < 1 || month > 12 || day < 1 || day > daysIn(y1 * 100 + y2, month) {
+            return "", false
+        }
+        if len(w) == 10 {
+            return clone(w), true
+        }
+        if w[10] != 'T' && w[10] != 't' && w[10] != ' ' {
+            return "", false
+        }
+        out = w[:10] + "T"
+        clock = clone(w[11:])
+    }
+    if len(clock) < 5 || clock[2] != ':' {
+        return "", false
+    }
+    let hour = two(clock, 0)
+    let minute = two(clock, 3)
+    if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+        return "", false
+    }
+    let mut i = 5
+    out += clock[:5]
+    if i < len(clock) && clock[i] == ':' {
+        let second = two(clock, i + 1)
+        if second < 0 || second > 60 {
+            return "", false
+        }
+        out += clock[i:i + 3]
+        i += 3
+        if i < len(clock) && clock[i] == '.' {
+            let from = i
+            i++
+            for i < len(clock) && digit(clock[i]) {
+                i++
+            }
+            if i == from + 1 {
+                return "", false
+            }
+            out += clock[from:i]
+        }
+    } else {
+        out += ":00"
+    }
+    if i == len(clock) {
+        return out, true
+    }
+    if len(w) == len(clock) {
+        return "", false // a time with an offset, and no date
+    }
+    let zone = clock[i:]
+    if zone == "Z" || zone == "z" {
+        return out + "Z", true
+    }
+    let zh = two(zone, 1)
+    let zm = two(zone, 4)
+    if len(zone) != 6 || zone[0] != '+' && zone[0] != '-' || zone[3] != ':' || zh < 0 || zh > 23 || zm < 0 || zm > 59 {
+        return "", false
+    }
+    return out + zone, true
+}
+
+func daysIn(year i64, month i64) i64 {
+    if month == 2 {
+        if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+            return 29
+        }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 {
+        return 30
+    }
+    return 31
+}
+
+// array reads [a, b]: over several lines, with comments, if need be.
+func (p mut parser) array() Value {
+    let mut vs []Value
+    p.i++
+    for {
+        p.blank()
+        if p.peek(0) == ']' {
+            p.i++
+            return Array(vs)
+        }
+        let v = p.value()
+        if p.err != "" {
+            return Bool(false)
+        }
+        append(mut vs, v)
+        p.blank()
+        if p.peek(0) == ',' {
+            p.i++
+        } else if p.peek(0) != ']' {
+            p.fail("expected , or ] in an array")
+            return Bool(false)
+        }
+    }
+}
+
+// inline reads { a = 1, b = 2 }.
+func (p mut parser) inline() Value {
+    let t = p.newTable()
+    // (its keys are a section of their own; the tables made for it are the
+    // last ones, and go away with it)
+    let was = p.section
+    p.section = -1 - t
+    p.i++
+    for {
+        p.blank()
+        if p.peek(0) == '}' {
+            p.i++
+            break
+        }
+        p.keyValue(t)
+        p.blank()
+        if p.err != "" {
+            return Bool(false)
+        }
+        if p.peek(0) == ',' {
+            p.i++
+        } else if p.peek(0) != '}' {
+            p.fail("expected , or } in a table on one line")
+            return Bool(false)
+        }
+    }
+    p.section = was
+    let v = p.build(t)
+    truncate(mut p.tabs, t)
+    return v
+}
+
+// ---------- texts ----------
+
+// text reads a text in quotes: "a", 'a', and over several lines """a""" or
+// '''a'''.
+func (p mut parser) text() string {
+    let q = p.peek(0)
+    let open = p.i
+    let long = p.peek(1) == q && p.peek(2) == q
+    let mut out []u8
+    if long {
+        p.i += 3
+        let _ = p.newline() // a line's end right after the quotes is not part of it
+    } else {
+        p.i++
+    }
+    for p.err == "" {
+        if p.i >= len(p.s) {
+            p.i = open
+            p.fail("a text with no closing quotes")
+            break
+        }
+        let c = p.peek(0)
+        if c == q {
+            if !long {
+                p.i++
+                break
+            }
+            let mut n = 1
+            for p.peek(n) == q {
+                n++
+            }
+            if n >= 3 {
+                // up to two quotes can stand before the closing three
+                if n > 5 {
+                    p.fail("more than five quotes at the end of a text")
+                    break
+                }
+                for _ in 0..n - 3 {
+                    append(mut out, q)
+                }
+                p.i += n
+                break
+            }
+            append(mut out, q)
+            p.i++
+            continue
+        }
+        if c == '\\' && q == '"' {
+            p.escape(mut out, long)
+            continue
+        }
+        if c == '\n' || p.starts("\r\n") {
+            if !long {
+                p.fail("a text on one line that does not end on it: use \"\"\" for several")
+                break
+            }
+            let _ = p.newline()
+            append(mut out, '\n')
+            continue
+        }
+        if p.allowed() {
+            append(mut out, c)
+            p.i++
+        }
+    }
+    let s, _ = string(out)
+    return s
+}
+
+// escapes are what \b \t \n \f \r \e \" and \\ stand for.
+let escapes = [8]u8{8, 9, 10, 12, 13, 27, 34, 92}
+
+// escape reads what a \ starts.
+func (p mut parser) escape(out mut []u8, long bool) {
+    let c = p.peek(1)
+    let simple = strings.IndexByte("btnfre\"\\", c)
+    if simple >= 0 {
+        append(mut out, escapes[simple])
+        p.i += 2
+        return
+    }
+    let mut digits = 0
+    if c == 'x' {
+        digits = 2
+    } else if c == 'u' {
+        digits = 4
+    } else if c == 'U' {
+        digits = 8
+    }
+    if digits > 0 {
+        let mut n = 0
+        for k in 0..digits {
+            let h = strings.IndexByte("0123456789abcdef", lower(p.peek(2 + k)))
+            if h < 0 {
+                p.fail(fmt.Sprintf("\\%c needs %v hexadecimal digits", rune(c), digits))
+                return
+            }
+            n = n * 16 + h
+        }
+        if n > 0x10ffff || n >= 0xd800 && n < 0xe000 {
+            p.fail("an escape that is no character")
+            return
+        }
+        append(mut out, []u8(str(rune(n)))...)
+        p.i += 2 + digits
+        return
+    }
+    if long {
+        // a \ at the end of a line: the text goes on at the next word
+        let from = p.i
+        p.i++
+        p.spaces()
+        if p.newline() {
+            for {
+                p.spaces()
+                if !p.newline() {
+                    return
+                }
+            }
+        }
+        p.i = from
+    }
+    p.fail("an unknown escape: write \\\\ for a \\")
+}
+
+func lower(c u8) u8 {
+    if c >= 'A' && c <= 'F' {
+        return c + 32
+    }
+    return c
+}

@@ -1,0 +1,684 @@
+module toml
+
+import "encoding"
+import "encoding/json"
+import "errors"
+import "math"
+import "reflect"
+import "slices"
+import "strconv"
+import "strings"
+import "time"
+
+// Unmarshal reads a TOML text into v, a struct or a map: keys go into the
+// fields of their name or of their `toml:"name"` tag, else into one equal
+// but for the case; what v holds already and the text does not mention stays.
+// Integers must fit; a float field takes an integer too. A time.Time takes a
+// date and time (in UTC if it says no offset) and a string any date or time
+// as written. Enums are as in encoding/json.
+func Unmarshal[T any](data []u8, v mut T) error {
+    let s, uerr = string(data)
+    if uerr != error.No {
+        return error("toml: the text is not UTF-8")
+    }
+    let tree, ?err = Parse(s)
+    return tree.Decode(mut v)
+}
+
+// Decode fills v from a value, as Unmarshal does from a text.
+func (val Value) Decode[T any](v mut T) error {
+    let mut at = ""
+    let err = decode(val, mut v, mut at)
+    if err != error.No {
+        return placed(at, err)
+    }
+    return error.No
+}
+
+// under is err, met under key, which goes in front of the place at.
+func under(key string, at mut string, err own error) error {
+    if at != "" && at[0] != '[' {
+        at = "." + at
+    }
+    at = key + at
+    return err
+}
+
+// placed is err with its place, as in "toml: servers[0].port: ...".
+func placed(at string, err own error) error {
+    if at != "" {
+        return errors.Wrap(errors.Wrap(err, at), "toml")
+    }
+    return errors.Wrap(err, "toml")
+}
+
+func misfit(val Value, tname string) error {
+    let mut what = "a table"
+    match val {
+        String(_) {
+            what = "a text"
+        }
+        Int(n) {
+            what = str(n)
+        }
+        Float(f) {
+            what = floatText(f)
+        }
+        Bool(b) {
+            what = str(b)
+        }
+        Time(t) {
+            what = clone(t)
+        }
+        Array(_) {
+            what = "an array"
+        }
+        Table(_) {
+        }
+    }
+    return error(what + " does not fit " + tname)
+}
+
+func decode[T any](val Value, v mut T, at mut string) error {
+    match type T {
+        Value {
+            v = clone(val)
+        }
+        time.Time {
+            if !(val is Time(_)) {
+                return misfit(val, "time.Time")
+            }
+            if val is Time(s) {
+                let mut text = clone(s)
+                if len(s) < 10 || s[4] != '-' {
+                    return misfit(val, "time.Time")
+                }
+                if len(s) == 10 {
+                    text += "T00:00:00Z"
+                } else if s[len(s) - 1] != 'Z' && strings.LastIndexAny(s, "+-") < 10 {
+                    text += "Z"
+                }
+                if v.UnmarshalText([]u8(text)) != error.No {
+                    return misfit(val, "time.Time")
+                }
+            }
+        }
+        implements encoding.TextUnmarshaler {
+            if val is String(s) {
+                return v.UnmarshalText([]u8(s))
+            }
+            return misfit(val, reflect.TypeName(T))
+        }
+        bool {
+            if val is Bool(b) {
+                v = b
+                return error.No
+            }
+            return misfit(val, "bool")
+        }
+        i64, i8, i16, i32, u8, u16, u32, u64, rune {
+            if val is Int(n) {
+                if json.setInt(mut v, str(n)) {
+                    return error.No
+                }
+            }
+            return misfit(val, reflect.TypeName(T))
+        }
+        f64, f32 {
+            if val is Float(f) {
+                v = T(f)
+                return error.No
+            }
+            if val is Int(n) {
+                v = T(n)
+                return error.No
+            }
+            return misfit(val, reflect.TypeName(T))
+        }
+        string {
+            if val is String(s) {
+                v = clone(s)
+                return error.No
+            }
+            if val is Time(s) {
+                v = clone(s)
+                return error.No
+            }
+            return misfit(val, "string")
+        }
+        []E {
+            if val is Array(vs) {
+                let mut out []E
+                for i, x in vs {
+                    let mut e E
+                    let err = decode(x, mut e, mut at)
+                    if err != error.No {
+                        return under("[" + str(i) + "]", mut at, err)
+                    }
+                    append(mut out, e)
+                }
+                v = out
+                return error.No
+            }
+            return misfit(val, reflect.TypeName(T))
+        }
+        [N]E {
+            if val is Array(vs) {
+                if len(vs) != N {
+                    return error("an array of " + str(len(vs)) + " does not fit " + reflect.TypeName(T))
+                }
+                for i, x in vs {
+                    let err = decode(x, mut v[i], mut at)
+                    if err != error.No {
+                        return under("[" + str(i) + "]", mut at, err)
+                    }
+                }
+                return error.No
+            }
+            return misfit(val, reflect.TypeName(T))
+        }
+        map[K]V {
+            if val is Table(ms) {
+                for m in ms {
+                    let mut k K
+                    let mut x V
+                    if !mapKey(m.Key, mut k) {
+                        return error("the key " + keyText(m.Key) + " does not fit " + reflect.TypeName(K))
+                    }
+                    let err = decode(m.Val, mut x, mut at)
+                    if err != error.No {
+                        return under(keyText(m.Key), mut at, err)
+                    }
+                    v.set(k, x)
+                }
+                return error.No
+            }
+            return misfit(val, reflect.TypeName(T))
+        }
+        * E {
+            return decode[E](val, mut v, mut at)
+        }
+        struct {
+            if val is Table(ms) {
+                for m in ms {
+                    for pass in 0..2 { // the exact name first
+                        let found, err = decodeField(m, mut v, pass, mut at)
+                        if err != error.No {
+                            return under(keyText(m.Key), mut at, err)
+                        }
+                        if found {
+                            break
+                        }
+                    }
+                }
+                return error.No
+            }
+            return misfit(val, reflect.TypeName(T))
+        }
+        enum {
+            return decodeEnum(val, mut v, mut at)
+        }
+        else {
+            return error("cannot read into a value of type " + reflect.TypeName(T))
+        }
+    }
+    return error.No
+}
+
+func mapKey[K any](key string, k mut K) bool {
+    match type K {
+        string {
+            k = clone(key)
+            return true
+        }
+        implements encoding.TextUnmarshaler {
+            return k.UnmarshalText([]u8(key)) == error.No
+        }
+        i64, i8, i16, i32, u8, u16, u32, u64 {
+            return json.setInt(mut k, key)
+        }
+        else {
+            return false
+        }
+    }
+}
+
+// decodeField reads m into the field of v it names (pass 0: exactly, 1: but
+// for the case), v's own before those of its embedded structs.
+func decodeField[T any](m Member, v mut T, pass i64, at mut string) (bool, error) {
+    for name, f in reflect.Fields(mut v, "toml", "omitempty omitzero") {
+        if reflect.Embedded(f) && reflect.Tag(f, "toml") == "" && json.isStructType(f) {
+            continue
+        }
+        let o = json.parseTag(reflect.Tag(f, "toml"), name)
+        if !o.skip && (o.name == m.Key || pass == 1 && strings.EqualFold(o.name, m.Key)) {
+            return true, decode(m.Val, mut f, mut at)
+        }
+    }
+    for _, f in reflect.Fields(mut v, "toml", "omitempty omitzero") {
+        if reflect.Embedded(f) && reflect.Tag(f, "toml") == "" {
+            let found, err = decodeEmbedded(m, mut f, pass, mut at)
+            if found {
+                return true, err
+            }
+        }
+    }
+    return false, error.No
+}
+
+func decodeEmbedded[F any](m Member, f mut F, pass i64, at mut string) (bool, error) {
+    match type F {
+        struct {
+            return decodeField(m, mut f, pass, mut at)
+        }
+        else {
+            return false, error.No
+        }
+    }
+}
+
+// decodeEnum reads "Variant", or { Variant = value } and { Variant = [values] }.
+func decodeEnum[T any](val Value, v mut T, at mut string) error {
+    let mut want = ""
+    let mut payload []Value
+    if val is String(s) {
+        want = clone(s)
+    } else if val is Table(ms) {
+        if len(ms) != 1 {
+            return misfit(val, reflect.TypeName(T))
+        }
+        want = clone(ms[0].Key)
+        payload = []Value{clone(ms[0].Val)}
+    } else {
+        return misfit(val, reflect.TypeName(T))
+    }
+    for name, nv in reflect.Variants(T) {
+        if name != want {
+            continue
+        }
+        let mut n = 0
+        let mut err error = error.No
+        for _, p in reflect.Variant(nv) {
+            for _, _f in reflect.Fields(p) {
+                n++
+            }
+            if n > 1 && len(payload) == 1 {
+                let whole = take(mut payload[0])
+                if whole is Array(vs) {
+                    payload = clone(vs)
+                }
+            }
+            if n != len(payload) {
+                return error("the variant " + name + " of " + reflect.TypeName(T) + " has " + str(n) + " values")
+            }
+            for i, f in reflect.Fields(mut p) {
+                if err == error.No {
+                    err = decode(payload[i], mut f, mut at)
+                }
+            }
+        }
+        if err != error.No {
+            return under(name, mut at, err)
+        }
+        v = nv
+        return error.No
+    }
+    return error(reflect.TypeName(T) + " has no variant " + strconv.Quote(want))
+}
+
+// ---------- writing ----------
+
+// Marshal is v, a struct or a map, as TOML: a key for each exported field
+// (its name, or its tag's: `toml:"name,omitempty,omitzero"`, "-" for none),
+// and a [table] for each struct or map inside. A map's keys are sorted.
+func Marshal[T any](v T) ([]u8, error) {
+    let mut at = ""
+    let val, err = valueOf(v, mut at)
+    if err != error.No {
+        return []u8{}, placed(at, err)
+    }
+    let s, ?werr = MarshalValue(val)
+    return []u8(s), error.No
+}
+
+// MarshalValue is a Table as TOML.
+func MarshalValue(v Value) (string, error) {
+    if v is Table(ms) {
+        let mut out = ""
+        let mut at = ""
+        let err = writeTable(mut out, "", ms, mut at)
+        if err != error.No {
+            return "", placed(at, err)
+        }
+        return out, error.No
+    }
+    return "", error("toml: a text is a table: a struct or a map")
+}
+
+func valueOf[T any](v T, at mut string) (Value, error) {
+    match type T {
+        Value {
+            return clone(v), error.No
+        }
+        time.Time {
+            let b, ?err = v.MarshalText()
+            let s, _ = string(b)
+            return Time(s), error.No
+        }
+        implements encoding.TextMarshaler {
+            let b, ?err = v.MarshalText()
+            let s, serr = string(b)
+            return String(s), serr
+        }
+        bool {
+            return Bool(v), error.No
+        }
+        i64, i8, i16, i32, u8, u16, u32, rune {
+            return Int(i64(v)), error.No
+        }
+        u64 {
+            if v > u64(math.MaxInt64) {
+                return Bool(false), error(str(v) + " is more than TOML's integers can be")
+            }
+            return Int(i64(v)), error.No
+        }
+        f64 {
+            return Float(v), error.No
+        }
+        f32 {
+            let f, _ = strconv.ParseFloat(str(v)) // (its own digits, not those of its f64)
+            return Float(f), error.No
+        }
+        string {
+            return String(clone(v)), error.No
+        }
+        []E {
+            let mut out []Value
+            for x in v {
+                let y, ?err = valueOf(x, mut at)
+                append(mut out, y)
+            }
+            return Array(out), error.No
+        }
+        [N]E {
+            let mut out []Value
+            for i in 0..N {
+                let y, ?err = valueOf(v[i], mut at)
+                append(mut out, y)
+            }
+            return Array(out), error.No
+        }
+        map[K]V {
+            let mut out []Member
+            for k, x in v {
+                let name, ?kerr = json.keyText(k)
+                let y, err = valueOf(x, mut at)
+                if err != error.No {
+                    return Bool(false), under(keyText(name), mut at, err)
+                }
+                append(mut out, Member{ Key: name, Val: y })
+            }
+            slices.SortFunc(mut out, func(a Member, b Member) i64 { return strings.Compare(a.Key, b.Key) })
+            return Table(out), error.No
+        }
+        * E {
+            return valueOf[E](v, mut at)
+        }
+        struct {
+            let mut out []Member
+            let none []string
+            let ?err = fieldsOf(v, mut out, none, mut at)
+            return Table(out), error.No
+        }
+        enum {
+            return enumOf(v, mut at)
+        }
+        else {
+            return Bool(false), error("cannot write a value of type " + reflect.TypeName(T))
+        }
+    }
+}
+
+// fieldsOf appends v's fields, but for those of the names in taken; an
+// embedded struct's are among them, hidden by v's own of the same name.
+func fieldsOf[T any](v T, out mut []Member, taken []string, at mut string) error {
+    let mut mine = clone(taken)
+    for name, f in reflect.Fields(v, "toml", "omitempty omitzero") {
+        if !(reflect.Embedded(f) && reflect.Tag(f, "toml") == "" && json.isStructType(f)) {
+            append(mut mine, json.parseTag(reflect.Tag(f, "toml"), name).name)
+        }
+    }
+    for name, f in reflect.Fields(v, "toml", "omitempty omitzero") {
+        if reflect.Embedded(f) && reflect.Tag(f, "toml") == "" && json.isStructType(f) {
+            let ?err = embeddedOf(f, mut out, mine, mut at)
+            continue
+        }
+        let o = json.parseTag(reflect.Tag(f, "toml"), name)
+        if o.skip || slices.Contains(taken, o.name) || o.omitEmpty && json.isEmpty(f) || o.omitZero && json.zeroField(f) {
+            continue
+        }
+        let x, err = valueOf(f, mut at)
+        if err != error.No {
+            return under(keyText(o.name), mut at, err)
+        }
+        append(mut out, Member{ Key: clone(o.name), Val: x })
+    }
+    return error.No
+}
+
+func embeddedOf[F any](f F, out mut []Member, taken []string, at mut string) error {
+    match type F {
+        struct {
+            return fieldsOf(f, mut out, taken, mut at)
+        }
+        else {
+            return error.No
+        }
+    }
+}
+
+func enumOf[T any](v T, at mut string) (Value, error) {
+    for name, p in reflect.Variant(v) {
+        let mut vs []Value
+        for _, f in reflect.Fields(p) {
+            let x, err = valueOf(f, mut at)
+            if err != error.No {
+                return Bool(false), under(name, mut at, err)
+            }
+            append(mut vs, x)
+        }
+        if len(vs) == 0 {
+            return String(name), error.No
+        }
+        if len(vs) == 1 {
+            return Table([]Member{Member{ Key: name, Val: take(mut vs[0]) }}), error.No
+        }
+        return Table([]Member{Member{ Key: name, Val: Array(vs) }}), error.No
+    }
+    return Bool(false), error("an enum with no variant")
+}
+
+// ofTables: v is written as [[key]]s.
+func ofTables(v Value) bool {
+    if v is Array(vs) {
+        for x in vs {
+            if !(x is Table(_)) {
+                return false
+            }
+        }
+        return len(vs) > 0
+    }
+    return false
+}
+
+// writeTable writes the table called name (written as a key; "": the text
+// itself): its values, then the tables in it.
+func writeTable(out mut string, name string, ms []Member, at mut string) error {
+    let mut seen map[string]bool
+    for m in ms {
+        if seen.has(m.Key) {
+            return error("the key " + keyText(m.Key) + " is there twice")
+        }
+        seen.set(m.Key, true)
+        if m.Val is Table(_) || ofTables(m.Val) {
+            continue
+        }
+        append(mut out, keyText(m.Key), " = ")
+        let err = writeValue(mut out, m.Val)
+        if err != error.No {
+            return under(keyText(m.Key), mut at, err)
+        }
+        append(mut out, "\n")
+    }
+    for m in ms {
+        let mut full = keyText(m.Key)
+        if name != "" {
+            full = name + "." + full
+        }
+        if m.Val is Table(sub) {
+            // (one that holds only tables needs no line of its own)
+            if len(sub) == 0 || slices.ContainsFunc(sub, func(x Member) bool { return !(x.Val is Table(_)) && !ofTables(x.Val) }) {
+                startTable(mut out, "[" + full + "]\n")
+            }
+            let ?err = writeTable(mut out, full, sub, mut at)
+        } else if ofTables(m.Val) {
+            if m.Val is Array(vs) {
+                for x in vs {
+                    startTable(mut out, "[[" + full + "]]\n")
+                    if x is Table(sub) {
+                        let ?err = writeTable(mut out, full, sub, mut at)
+                    }
+                }
+            }
+        }
+    }
+    return error.No
+}
+
+func startTable(out mut string, line string) {
+    if out != "" {
+        append(mut out, "\n")
+    }
+    append(mut out, line)
+}
+
+func writeValue(out mut string, v Value) error {
+    match v {
+        String(s) {
+            append(mut out, quote(s))
+        }
+        Int(n) {
+            append(mut out, str(n))
+        }
+        Float(f) {
+            append(mut out, floatText(f))
+        }
+        Bool(b) {
+            append(mut out, str(b))
+        }
+        Time(t) {
+            let same, ok = dateTime(t)
+            if !ok {
+                return error(strconv.Quote(t) + " is not a date or a time")
+            }
+            append(mut out, same)
+        }
+        Array(vs) {
+            append(mut out, "[")
+            for i, x in vs {
+                if i > 0 {
+                    append(mut out, ", ")
+                }
+                let ?err = writeValue(mut out, x)
+            }
+            append(mut out, "]")
+        }
+        Table(ms) {
+            if len(ms) == 0 {
+                append(mut out, "{}")
+                return error.No
+            }
+            append(mut out, "{ ")
+            let mut seen map[string]bool
+            for i, m in ms {
+                if seen.has(m.Key) {
+                    return error("the key " + keyText(m.Key) + " is there twice")
+                }
+                seen.set(m.Key, true)
+                if i > 0 {
+                    append(mut out, ", ")
+                }
+                append(mut out, keyText(m.Key), " = ")
+                let ?err = writeValue(mut out, m.Val)
+            }
+            append(mut out, " }")
+        }
+    }
+    return error.No
+}
+
+// floatText is f with a point or an exponent, which tells it from an integer.
+func floatText(f f64) string {
+    if math.IsNaN(f) {
+        return "nan"
+    }
+    if math.IsInf(f, 1) {
+        return "inf"
+    }
+    if math.IsInf(f, -1) {
+        return "-inf"
+    }
+    let s = strconv.FormatFloat(f, 'g', -1)
+    if strings.ContainsAny(s, ".e") {
+        return s
+    }
+    return s + ".0"
+}
+
+// keyText is a key as TOML writes it: in quotes if it needs them.
+func keyText(k string) string {
+    for i in 0..len(k) {
+        if !bare(k[i]) {
+            return quote(k)
+        }
+    }
+    if k == "" {
+        return "\"\""
+    }
+    return clone(k)
+}
+
+func quote(s string) string {
+    let mut out = "\""
+    let mut from = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c >= 32 && c != '"' && c != '\\' && c != 127 {
+            continue
+        }
+        append(mut out, s[from:i])
+        from = i + 1
+        match c {
+            '"' {
+                append(mut out, "\\\"")
+            }
+            '\\' {
+                append(mut out, "\\\\")
+            }
+            '\n' {
+                append(mut out, "\\n")
+            }
+            '\t' {
+                append(mut out, "\\t")
+            }
+            '\r' {
+                append(mut out, "\\r")
+            }
+            else {
+                append(mut out, "\\u00", "0123456789abcdef"[i64(c / 16):i64(c / 16) + 1], "0123456789abcdef"[i64(c % 16):i64(c % 16) + 1])
+            }
+        }
+    }
+    append(mut out, s[from:], "\"")
+    return out
+}

@@ -160,7 +160,7 @@ Imported as in Go (`import "strings"`) and modelled on Go's packages:
 | Basics | `fmt` `strings` `strconv` `bytes` `unicode` `errors` `sort` `slices` `cmp` `math` `math/big` `math/bits` `math/rand` |
 | I/O and OS | `io` `bufio` `os` `os/exec` `os/signal` `path` `path/filepath` `flag` `log` `time` `embed` |
 | Concurrency | `thread` `routine` `sync` `context` |
-| Encoding | `encoding/json` `xml` `binary` `gob` `asn1` `base64` `hex` `pem` |
+| Encoding | `encoding/json` `toml` `xml` `binary` `gob` `asn1` `base64` `hex` `pem` |
 | Compression | `compress/flate` `gzip` `zlib` `brotli` |
 | Networking | `net` `net/url` `net/http` (HTTP/1.1, 2, 3; client and server) `net/quic` `mime/multipart` |
 | Crypto | `sha256` `sha512` `hmac` `hkdf` `aes` `cipher` `chacha20poly1305` `ecdh` `ecdsa` `rsa` `x509` `tls` (1.2, 1.3) |

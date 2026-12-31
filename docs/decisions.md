@@ -3331,6 +3331,16 @@ VerifySimple.lean decides SimpleL (`simpleL_ok`); honkverify counts
 the functions outside it ("N outside checkFn_sound") and verify.sh
 requires 0: all 63323 are inside.
 
+## encoding/toml
+
+**encoding/toml** (2026-12-31, asked by the user, 0.7): TOML 1.1, a tree
+(toml.hk) and structs through it (value.hk, encoding/json's tags and field
+rules). Dates are texts as RFC 3339 writes them (`Time(string)`): three of
+TOML's four kinds are no instant; a time.Time field takes them in UTC when
+they have no offset. Checked against the official toml-test files (745, from
+Go's module cache, not copied in) and 18,000 damaged ones against Python's
+tomllib; FuzzTOML reads, writes and reads again.
+
 ## honk.mod blocks
 
 **honk.mod blocks** (2026-12-31, the user's decision, 0.7): a line may open a
