@@ -109,6 +109,10 @@ no Decoder.CharsetReader (UTF-8 input only); enums are not encoded.
 
 encoding/xml and gob encode an embedded struct as a nested element/field (Go flattens xml); json's same-depth conflicts keep the first name (Go drops both); promoted generic methods (methods with type parameters of their own) are not promoted; honk doc does not list promoted methods.
 
+## embed
+
+embed.File and embed.Dir take text (UTF-8) only: an image or a font is read at run time.
+
 ## Method values
 
 none for variadic methods (function literals cannot be variadic), none for a receiver that is not a path.
