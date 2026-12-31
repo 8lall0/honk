@@ -206,6 +206,7 @@ func compileProgram(dir string, arch string, goos string, gen bool, trace bool, 
         for i in 0..len(unsupported) {
             eprintln(unsupported[i])
         }
+        let _, _ = recv(verdict) // (then its file is removed)
         return "", false, p, verdict
     }
     return ir, true, p, verdict
@@ -1346,6 +1347,9 @@ func clangUnits(parts []string, out string, arch string, cc string, target []str
         }
     }
     let mut code = 0
+    if failed {
+        let _, _ = recv(verdict) // (then its file is removed)
+    }
     if !failed && waitVerify(verdict) {
         let mut args = clone(target)
         append(mut args, "-fuse-ld=lld")

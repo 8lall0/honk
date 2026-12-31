@@ -1,0 +1,36 @@
+// Named errors made by a function: worked out while compiling, and still
+// told apart by errors.Is.
+module main
+
+import "errors"
+import "fmt"
+
+let ErrA = errors.New("a")
+let ErrB = errors.New("a")
+let ErrC = pick(5)
+let ErrD = pick(1)
+let None = pick(-1)
+
+func pick(n i64) error {
+    if n < 0 {
+        return error.No
+    }
+    if n > 3 {
+        return ErrA
+    }
+    return errors.New("n is small")
+}
+
+func f(n i64) error {
+    if n > 3 {
+        return ErrA
+    }
+    return ErrB
+}
+
+func main() {
+    fmt.Println(ErrA, errors.Is(f(5), ErrA), errors.Is(f(5), ErrB), errors.Is(f(1), ErrB))
+    fmt.Println(ErrC, errors.Is(ErrC, ErrA), errors.Is(f(5), ErrC), errors.Is(ErrC, ErrB))
+    fmt.Println(ErrD, errors.Is(ErrD, ErrD), errors.Is(ErrD, ErrA))
+    fmt.Println(None == error.No, ErrA == error.No)
+}

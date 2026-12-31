@@ -17,7 +17,7 @@ let RInt = 0   // an integer's, rune's or bool's bits, as in CVal.I
 let RFloat = 1 // f; an f32 is rounded already
 let RStr = 2
 let RList = 3 // an array, a slice, a struct (its fields), an enum (its payload; i is the variant)
-let RErr = 4  // i: 0 for error.No, else 1
+let RErr = 4  // i: 0 for error.No, else 1 (s its text, l the sentinels it is: ConstDecl ids)
 
 struct rval {
     k i64
@@ -206,6 +206,11 @@ func (c mut Checker) runLit(v rval, t i64) syntax.Expr {
         x = CVal{ Kind: CString, S: clone(v.s) }
     } else if v.k == RFloat {
         x = CVal{ Kind: CFloat, F: v.f, F32: u == TF32 }
+    } else if v.k == RErr {
+        x = CVal{ Kind: CError, Nil: v.i == 0, S: clone(v.s) }
+        for k in v.l {
+            append(mut x.Kinds, k.i)
+        }
     } else if u == TBool {
         x = CVal{ Kind: CBool, B: v.i != 0 }
     } else if u == TRune {
@@ -277,9 +282,12 @@ func (r mut runner) constant(c Checker, p load.Program, k i64, pos syntax.Pos) r
     r.busy.set(k, true)
     let loc, _ = c.constLoc.get(k)
     append(mut r.frames, map[i64]cell{})
-    let v = r.eval(c, p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value)
+    let mut v = r.eval(c, p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value)
     truncate(mut r.frames, len(r.frames) - 1)
     r.busy.del(k)
+    if v.k == RErr && v.i != 0 && len(v.l) == 0 {
+        append(mut v.l, num(k)) // a sentinel of its own (as ConstValue's)
+    }
     if r.msg == "" {
         r.consts.set(k, clone(v))
     }
@@ -579,6 +587,16 @@ func (r mut runner) literal(c Checker, v CVal) rval {
         }
         CString {
             return rval{ k: RStr, s: clone(v.S) }
+        }
+        CError {
+            let mut e = rval{ k: RErr, s: clone(v.S) }
+            if !v.Nil {
+                e.i = 1
+            }
+            for k in v.Kinds {
+                append(mut e.l, num(k))
+            }
+            return e
         }
     }
     return num(v.I)
