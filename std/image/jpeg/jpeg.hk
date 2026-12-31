@@ -298,7 +298,7 @@ func (d mut decoder) codes(part []u8) error {
 // finish makes the pixels of a progressive picture, whose blocks are complete
 // only after the last scan.
 func (d mut decoder) finish() error {
-    let mut block [64]i32
+    let mut block [64]i16
     for k in 0..len(d.planes) {
         let p = mut d.planes[k]
         if !d.haveQuant[p.q] {
@@ -308,8 +308,8 @@ func (d mut decoder) finish() error {
             let mut last = 0
             for z in 0..64 {
                 let v = i64(p.coef[i * 64 + z])
-                block[i64(zigzag[z])] = small(v * d.quant[p.q][z])
                 if v != 0 {
+                    block[i64(zigzag[z])] = small(v * d.quant[p.q][z])
                     last = z
                 }
             }

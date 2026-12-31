@@ -1,6 +1,8 @@
 module webp
 
+import "encoding/binary"
 import "io"
+import "simd"
 
 // The lossless kind (VP8L, RFC 9649): each pixel is a number of 32 bits, opacity,
 // red, green and blue.
@@ -15,6 +17,12 @@ struct reader {
 }
 
 func (b mut reader) fill() {
+    if b.n <= 32 && b.i + 4 <= len(b.data) {
+        b.have |= u64(binary.LittleEndian.Uint32(b.data[b.i:b.i + 4])) << u64(b.n)
+        b.i += 4
+        b.n += 32
+        return
+    }
     for b.n <= 56 {
         let mut v = u8(0)
         if b.i < len(b.data) {
@@ -480,27 +488,83 @@ func guessed(how u32, l u32, t u32, tl u32, tr u32) u32 {
 func predicted(p mut []u32, c change, h i64) {
     let w = c.w
     let across = parts(w, c.by)
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x
-            if y == 0 {
-                if x == 0 {
-                    p[0] = add(p[0], 0xff000000)
-                } else {
-                    p[i] = add(p[i], p[i - 1])
-                }
-                continue
+    p[0] = add(p[0], 0xff000000)
+    for x in 1..w {
+        p[x] = add(p[x], p[x - 1])
+    }
+    for y in 1..h {
+        let row = y * w
+        p[row] = add(p[row], p[row - w])
+        let mut x = 1
+        for x < w {
+            // as far as one way goes
+            let end = min(w, (x >> c.by + 1) << c.by)
+            let how = c.help[y >> c.by * across + x >> c.by] >> 8 & 15
+            let above = row - w
+            let l = p[row + x - 1]
+            if how == 11 {
+                slope(mut p[above + x - 1:row + end], w, end - x, l)
+            } else if how == 12 {
+                plane(mut p[above + x - 1:row + end], w, end - x, l)
+            } else {
+                each(mut p[above + x - 1:row + end], w, end - x, l, how)
             }
-            let t = p[i - w]
-            if x == 0 {
-                p[i] = add(p[i], t)
-                continue
-            }
-            let l = p[i - 1]
-            let tl = p[i - w - 1]
-            let tr = p[i - w + 1] // (in the last column the first of this row)
-            p[i] = add(p[i], guessed(c.help[y >> c.by * across + x >> c.by] >> 8 & 15, l, t, tl, tr))
+            x = end
         }
+    }
+}
+
+// each guesses n pixels one way: p starts at the pixel above and to the left of
+// the first.
+func each(p mut []u32, w i64, n i64, l0 u32, how u32) {
+    let mut l = l0
+    for x in 0..n {
+        let i = w + 1 + x
+        l = add(p[i], guessed(how, l, p[x + 1], p[x], p[x + 2])) // (in the last column the first of this row)
+        p[i] = l
+    }
+}
+
+func unpacked(v u32) simd.I16x8 {
+    return simd.SplatU32x4(v).AsU8x16().InterleaveLo(simd.SplatU8x16(0)).AsI16x8()
+}
+
+// slope is the way 11: the one of left and above that the corner is nearer to.
+func slope(p mut []u32, w i64, n i64, l0 u32) {
+    let mut l = l0
+    let mut tl = unpacked(p[0])
+    for x in 0..n {
+        let i = w + 1 + x
+        let above = p[x + 1]
+        let t = unpacked(above)
+        let a = t.Sub(tl)
+        let b = unpacked(l).Sub(tl)
+        // of twice the four parts
+        let far = a.Max(a.Neg()).Sub(b.Max(b.Neg())).Sum()
+        if far < 0 {
+            l = add(p[i], l)
+        } else {
+            l = add(p[i], above)
+        }
+        p[i] = l
+        tl = t
+    }
+}
+
+// plane is the way 12: left + above - corner.
+func plane(p mut []u32, w i64, n i64, l0 u32) {
+    let zero = simd.SplatI16x8(0)
+    let most = simd.SplatI16x8(255)
+    let mut l = l0
+    let mut tl = unpacked(p[0])
+    for x in 0..n {
+        let i = w + 1 + x
+        let t = unpacked(p[x + 1])
+        let v = unpacked(l).Add(t).Sub(tl).Max(zero).Min(most).AsU64x2().Get(0)
+        let two = (v | v >> 8) & 0x0000ffff0000ffff
+        l = add(p[i], u32((two | two >> 16) & 0xffffffff))
+        p[i] = l
+        tl = t
     }
 }
 
@@ -516,14 +580,38 @@ func signed(v u32) i64 {
 func crossed(p mut []u32, c change, h i64) {
     let across = parts(c.w, c.by)
     for y in 0..h {
-        for x in 0..c.w {
-            let i = y * c.w + x
+        let mut x = 0
+        for x < c.w {
+            // as far as one change goes
+            let end = min(c.w, (x >> c.by + 1) << c.by)
             let e = c.help[y >> c.by * across + x >> c.by]
-            let g = signed(p[i] >> 8)
-            let r = part(p[i], 16) + (signed(e) * g) >> 5
-            let b = part(p[i], 0) + (signed(e >> 8) * g) >> 5 + (signed(e >> 16) * signed(u32(r & 255))) >> 5
-            p[i] = p[i] & 0xff00ff00 | u32(r & 255) << 16 | u32(b & 255)
+            crossing(mut p[y * c.w + x:y * c.w + end], signed(e), signed(e >> 8), signed(e >> 16))
+            x = end
         }
+    }
+}
+
+func crossing(p mut []u32, gr i64, gb i64, rb i64) {
+    let mut i = 0
+    let a = simd.SplatI32x4(i32(gr))
+    let b = simd.SplatI32x4(i32(gb))
+    let c = simd.SplatI32x4(i32(rb))
+    let low = simd.SplatI32x4(255)
+    let same = simd.SplatU32x4(0xff00ff00)
+    for i + 4 <= len(p) {
+        let v = simd.LoadU32x4(p, i)
+        let g = v.AsI32x4().Shl(16).Shr(24)
+        let r = v.AsI32x4().Shr(16).Add(g.Mul(a).Shr(5)).And(low)
+        let s = v.AsI32x4().Add(g.Mul(b).Shr(5)).Add(r.Shl(24).Shr(24).Mul(c).Shr(5)).And(low)
+        v.And(same).Or(r.Shl(16).AsU32x4()).Or(s.AsU32x4()).Store(mut p, i)
+        i += 4
+    }
+    for i < len(p) {
+        let g = signed(p[i] >> 8)
+        let r = part(p[i], 16) + (gr * g) >> 5
+        let s = part(p[i], 0) + (gb * g) >> 5 + (rb * signed(u32(r & 255))) >> 5
+        p[i] = p[i] & 0xff00ff00 | u32(r & 255) << 16 | u32(s & 255)
+        i++
     }
 }
 

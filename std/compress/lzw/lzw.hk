@@ -4,6 +4,7 @@
 module lzw
 
 import "bytes"
+import "encoding/binary"
 import "errors"
 import "io"
 
@@ -58,8 +59,9 @@ struct Reader {
     last   i64 // the code before, or none
     prefix []u16
     suffix []u8
-    turned []u8 // a code's bytes, the last one first
+    size   []u16 // how many bytes a code is
     out    []u8
+    made   i64 // of out
     given  i64 // of out
     err    error
 }
@@ -70,12 +72,22 @@ func NewReader(r own io.Reader, order Order, litWidth i64) Reader {
     if litWidth < 2 || litWidth > 8 {
         return Reader{ r: r, err: ErrWidth }
     }
-    return Reader{ r: r, order: order, w: newWidths(order, litWidth), in: make([]u8, 4096), last: none, prefix: make([]u16, 1 << maxWidth), suffix: make([]u8, 1 << maxWidth) }
+    return Reader{ r: r, order: order, w: newWidths(order, litWidth), in: make([]u8, 4096), last: none, prefix: make([]u16, 1 << maxWidth), suffix: make([]u8, 1 << maxWidth), size: make([]u16, 1 << maxWidth), out: make([]u8, 4096 + 1 << maxWidth + 1) }
 }
 
 // code reads the next code, none when it cannot (err says why).
 func (z mut Reader) code() i64 {
     let n = z.w.width
+    if z.count < n && z.to - z.from >= 4 {
+        let i = z.from
+        if z.order == LSB {
+            z.bits |= u64(binary.LittleEndian.Uint32(z.in[i:i + 4])) << z.count
+        } else {
+            z.bits = z.bits << 32 | u64(binary.BigEndian.Uint32(z.in[i:i + 4]))
+        }
+        z.from += 4
+        z.count += 32
+    }
     for z.count < n {
         let mut empty = 0
         for z.from == z.to {
@@ -117,10 +129,10 @@ func (z mut Reader) code() i64 {
 
 // fill decompresses some more into out.
 func (z mut Reader) fill() {
-    truncate(mut z.out, 0)
+    z.made = 0
     z.given = 0
     let clear = 1 << z.w.lits
-    for len(z.out) < 4096 {
+    for z.made < 4096 {
         let code = z.code()
         if code == none {
             return
@@ -144,21 +156,31 @@ func (z mut Reader) fill() {
         if again {
             c = z.last
         }
-        truncate(mut z.turned, 0)
+        // the last byte first; no code is longer than there are codes
+        let mut n = 1
+        if c >= clear {
+            n = i64(z.size[c])
+        }
+        let whole = n
+        let from = z.made
         for c >= clear {
-            append(mut z.turned, z.suffix[c])
+            n--
+            z.out[from + n] = z.suffix[c]
             c = i64(z.prefix[c])
         }
-        append(mut z.out, u8(c))
-        for let mut i = len(z.turned) - 1; i >= 0; i-- {
-            append(mut z.out, z.turned[i])
-        }
+        z.out[from] = u8(c)
+        z.made += whole
         if again {
-            append(mut z.out, u8(c))
+            z.out[z.made] = u8(c)
+            z.made++
         }
         if z.last != none {
             z.suffix[z.w.hi] = u8(c)
             z.prefix[z.w.hi] = u16(z.last)
+            z.size[z.w.hi] = 2
+            if z.last >= clear {
+                z.size[z.w.hi] = z.size[z.last] + 1
+            }
         }
         z.last = code
         z.w.hi++
@@ -178,13 +200,13 @@ func (z mut Reader) Read(p mut []u8) (i64, error) {
     if len(p) == 0 {
         return 0, error.No
     }
-    for z.given == len(z.out) {
+    for z.given == z.made {
         if z.err != error.No {
             return 0, clone(z.err)
         }
         z.fill()
     }
-    let n = copy(mut p, z.out[z.given:])
+    let n = copy(mut p, z.out[z.given:z.made])
     z.given += n
     return n, error.No
 }

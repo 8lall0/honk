@@ -107,9 +107,11 @@ func four(out mut []u8, at i64, l simd.I32x4, b simd.I32x4, r simd.I32x4) {
     let zero = simd.SplatI32x4(0)
     let cb = b.Sub(mid)
     let cr = r.Sub(mid)
-    let red = l.Add(cr.Mul(simd.SplatI32x4(91881)).Add(half).Shr(16)).Max(zero).Min(most)
-    let green = l.Add(cb.Mul(simd.SplatI32x4(-22554)).Sub(cr.Mul(simd.SplatI32x4(46802))).Add(half).Shr(16)).Max(zero).Min(most)
-    let blue = l.Add(cb.Mul(simd.SplatI32x4(116130)).Add(half).Shr(16)).Max(zero).Min(most)
+    // with factors of 16 bits, which most computers multiply faster: 91881 is
+    // 65536 + 26345, 46802 is 65536 - 18734, and 116130 is 131072 - 14942
+    let red = l.Add(cr.Mul(simd.SplatI32x4(26345)).Add(cr.Shl(16)).Add(half).Shr(16)).Max(zero).Min(most)
+    let green = l.Add(cb.Mul(simd.SplatI32x4(-22554)).Add(cr.Mul(simd.SplatI32x4(18734))).Sub(cr.Shl(16)).Add(half).Shr(16)).Max(zero).Min(most)
+    let blue = l.Add(cb.Mul(simd.SplatI32x4(-14942)).Add(cb.Shl(17)).Add(half).Shr(16)).Max(zero).Min(most)
     red.Or(green.Shl(8)).Or(blue.Shl(16)).Or(simd.SplatI32x4(-16777216)).StoreBytes(mut out, at)
 }
 

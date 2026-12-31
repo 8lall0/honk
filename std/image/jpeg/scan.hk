@@ -5,8 +5,10 @@ import "io"
 // huff is a table of codes.
 struct huff {
     fast [512]u16 // by the next 9 bits: the code's length << 8 | its value, 0 when it is longer
-    most [18]i64  // the last code of each length, + 1, moved up to 16 bits
-    skip [17]i64  // from a code to its value's place
+    soon [512]i32 // the same with the number after it, when that too is in the 9 bits: the
+    // number << 16 | the zeros before it << 8 | the length of both
+    most [18]i64 // the last code of each length, + 1, moved up to 16 bits
+    skip [17]i64 // from a code to its value's place
     vals []u8
 }
 
@@ -32,6 +34,19 @@ func newHuff(counts []u8, vals []u8) (huff, bool) {
         code <<= 1
     }
     t.most[17] = 1 << 16
+    for i in 0..512 {
+        let f = i64(t.fast[i])
+        let size = f & 15
+        let long = f >> 8 + size
+        if f != 0 && size > 0 && long <= 9 {
+            let raw = i >> (9 - long) & (1 << size - 1)
+            let mut v = raw
+            if raw >> (size - 1) == 0 {
+                v = raw - 1 << size + 1
+            }
+            t.soon[i] = i32(v << 16 | (f >> 4 & 15) << 8 | long)
+        }
+    }
     return t, true
 }
 
@@ -177,7 +192,7 @@ func (d mut decoder) scan(part []u8, data []u8, from i64) (i64, error) {
             return 0, bad("no quantization table")
         }
     }
-    let mut block [64]i32
+    let mut block [64]i16
     let mut run = 0 // blocks that have nothing more
     let mut left = d.restart
     for u in 0..units {
@@ -274,12 +289,12 @@ func (s mut source) first(data []u8, t huff, p mut plane, at i64, high i64, low 
 }
 
 // small is v, which a damaged file may have made larger than it can be.
-func small(v i64) i32 {
-    return i32(min(max(v, -0x7fffffff), 0x7fffffff))
+func small(v i64) i16 {
+    return i16(min(max(v, -32768), 32767))
 }
 
 // block reads a whole block and makes its pixels; b is all 0, before and after.
-func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, at i64, b mut [64]i32) error {
+func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, at i64, b mut [64]i16) error {
     let ?err = s.change(data, dc, mut p)
     b[0] = small(p.dc * q[0])
     let mut z = 1
@@ -291,6 +306,19 @@ func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, a
         // enough for a code and its number
         if have < 32 {
             hold, have = s.held(data, hold, have)
+        }
+        let both = i64(ac.soon[i64(hold >> 55)])
+        if both != 0 {
+            z += both >> 8 & 15
+            if z > 63 {
+                return bad("a block too long")
+            }
+            hold <<= u64(both & 15)
+            have -= both & 15
+            b[i64(zigzag[z])] = small(both >> 16 * q[z])
+            last = z
+            z++
+            continue
         }
         let f = i64(ac.fast[i64(hold >> 55)])
         let mut c = f & 255
@@ -369,6 +397,7 @@ func (s mut source) start(data []u8, t huff, coef mut []i16, at i64, first i64, 
 func (s mut source) refine(data []u8, t huff, coef mut []i16, at i64, first i64, last i64, low i64, run0 i64) i64 {
     let mut run = run0
     let mut z = first
+    let bit = 1 << low
     if run == 0 {
         for z <= last {
             let c = s.code(data, t)
@@ -389,7 +418,7 @@ func (s mut source) refine(data []u8, t huff, coef mut []i16, at i64, first i64,
             }
             for z <= last {
                 if coef[at + z] != 0 {
-                    s.more(data, mut coef[at + z], low)
+                    s.more(data, mut coef[at + z], bit)
                 } else {
                     if zeros == 0 {
                         coef[at + z] = i16(v)
@@ -405,7 +434,7 @@ func (s mut source) refine(data []u8, t huff, coef mut []i16, at i64, first i64,
     if run > 0 {
         for z <= last {
             if coef[at + z] != 0 {
-                s.more(data, mut coef[at + z], low)
+                s.more(data, mut coef[at + z], bit)
             }
             z++
         }
@@ -414,13 +443,15 @@ func (s mut source) refine(data []u8, t huff, coef mut []i16, at i64, first i64,
     return run
 }
 
-func (s mut source) more(data []u8, c mut i16, low i64) {
-    if s.take(data, 1) == 0 {
-        return
+func (s mut source) more(data []u8, c mut i16, bit i64) {
+    if s.n < 1 {
+        s.fill(data)
     }
-    let bit = 1 << low
+    let yes = s.bits >> 63
+    s.bits <<= 1
+    s.n = wrapSub(s.n, 1)
     let v = i64(c)
-    if v & bit != 0 {
+    if yes == 0 || v & bit != 0 {
         return
     }
     if v > 0 {

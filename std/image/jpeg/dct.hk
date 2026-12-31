@@ -25,11 +25,11 @@ func clamp(v i64) u8 {
 }
 
 // idct makes the 8 x 8 pixels at at of a block, and clears it; last is the last
-// number (in the file's order) that is not 0. It counts with 32 bits, which are
+// number (in the file's order) that is not 0. The numbers have 16 bits, which are
 // enough for what a JPEG file may hold; another's picture is noise anyway.
-func idct(pix mut []u8, at i64, stride i64, b mut [64]i32, last i64) {
+func idct(pix mut []u8, at i64, stride i64, b mut [64]i16, last i64) {
     if last == 0 {
-        let v = clamp(i64((wrapAdd(b[0] << 2, 16)) >> 5))
+        let v = clamp((i64(b[0]) << 2 + 16) >> 5)
         b[0] = 0
         for y in 0..8 {
             let row = at + y * stride
@@ -41,22 +41,22 @@ func idct(pix mut []u8, at i64, stride i64, b mut [64]i32, last i64) {
     }
     // numbers up to the tenth are all in the first four rows and columns
     let few = last < 10
+    let mut v [2][8]simd.I32x4
+    for k in 0..8 {
+        let row = simd.LoadI16x8(b[:], k * 8)
+        v[0][k] = row.InterleaveLo(row).AsI32x4().Shr(16)
+        v[1][k] = row.InterleaveHi(row).AsI32x4().Shr(16)
+    }
     let mut rows [2][8]simd.I32x4
-    for h in 0..2 {
-        if h == 1 && few {
-            break // all 0
-        }
-        let mut v [8]simd.I32x4
-        for k in 0..8 {
-            v[k] = simd.LoadI32x4(b[:], k * 8 + h * 4)
-        }
-        rows[h] = turns(v, 1 << 10, 11, few)
+    rows[0] = turns(v[0], 1 << 10, 11, few)
+    if !few {
+        rows[1] = turns(v[1], 1 << 10, 11, few)
     }
     for h in 0..2 {
         // four rows of the block, as columns
         let a = across(rows[0][h * 4], rows[0][h * 4 + 1], rows[0][h * 4 + 2], rows[0][h * 4 + 3])
         let c = across(rows[1][h * 4], rows[1][h * 4 + 1], rows[1][h * 4 + 2], rows[1][h * 4 + 3])
-        let v = turns([8]simd.I32x4{a[0], a[1], a[2], a[3], c[0], c[1], c[2], c[3]}, 1 << 17 + 128 << 18, 18, few)
+        let v = turns([8]simd.I32x4{fits(a[0]), fits(a[1]), fits(a[2]), fits(a[3]), fits(c[0]), fits(c[1]), fits(c[2]), fits(c[3])}, 1 << 17 + 128 << 18, 18, few)
         let l = together(v[0], v[1], v[2], v[3])
         let r = together(v[4], v[5], v[6], v[7])
         let two = [2]simd.U64x2{l.InterleaveLo(r).AsU64x2(), l.InterleaveHi(r).AsU64x2()}
@@ -64,7 +64,13 @@ func idct(pix mut []u8, at i64, stride i64, b mut [64]i32, last i64) {
             binary.LittleEndian.PutUint64(mut pix[at + (h * 4 + y) * stride:at + (h * 4 + y) * stride + 8], two[y / 2].Get(y % 2))
         }
     }
-    b = [64]i32{0}
+    b = [64]i16{0}
+}
+
+// fits tells the compiler that numbers fit in 16 bits, as those of a sound file
+// do: they are multiplied faster.
+func fits(v simd.I32x4) simd.I32x4 {
+    return v.Shl(16).Shr(16)
 }
 
 // together makes one byte of each number, the nearest there is.

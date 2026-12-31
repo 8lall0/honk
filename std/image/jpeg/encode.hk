@@ -1,6 +1,7 @@
 module jpeg
 
 import "image"
+import "math/bits"
 
 let DefaultQuality = 75
 
@@ -184,6 +185,16 @@ func halve(p mut plane) {
 func numbers(p mut plane, q [64]i64) {
     p.coef = make([]i16, p.across * p.down * 64)
     let mut b [64]i64
+    // to multiply is faster than to divide, and as exact for numbers this small
+    let mut backs [64]u64
+    let mut halves [64]i64
+    let mut order [64]i64
+    for z in 0..64 {
+        order[z] = i64(zigzag[z])
+        let by = q[order[z]] * 8
+        halves[z] = by / 2
+        backs[z] = u64((1 << 40 + by - 1) / by)
+    }
     let stride = p.across * 8
     for i in 0..p.across * p.down {
         let at = (i / p.across * stride + i % p.across) * 8
@@ -194,12 +205,14 @@ func numbers(p mut plane, q [64]i64) {
         }
         fdct(mut b)
         for z in 0..64 {
-            let k = i64(zigzag[z])
-            let by = q[k] * 8
-            if b[k] < 0 {
-                p.coef[i * 64 + z] = i16(-((by / 2 - b[k]) / by))
+            // the nearest whole number of q's
+            let v = b[order[z]]
+            let n = u64(max(v, -v) + halves[z]) & 0xfffffff
+            let c = i64(wrapMul(n, backs[z]) >> 40)
+            if v < 0 {
+                p.coef[i * 64 + z] = i16(-c)
             } else {
-                p.coef[i * 64 + z] = i16((b[k] + by / 2) / by)
+                p.coef[i * 64 + z] = i16(c)
             }
         }
     }
@@ -230,6 +243,13 @@ func (s mut sink) put(v i64, n i64) {
     }
     s.bits = s.bits << u64(n) | u64(v)
     s.n += n
+    if s.n >= 32 {
+        s.flush()
+    }
+}
+
+// flush puts the whole bytes there are.
+func (s mut sink) flush() {
     for s.n >= 8 {
         s.n -= 8
         let b = u8(s.bits >> u64(s.n) & 255)
@@ -251,13 +271,7 @@ func (s mut sink) number(v i64, size i64) {
 }
 
 func sizeOf(v i64) i64 {
-    let mut a = max(v, -v)
-    let mut n = 0
-    for a > 0 {
-        a >>= 1
-        n++
-    }
-    return n
+    return 64 - bits.LeadingZeros64(u64(max(v, -v)))
 }
 
 // write writes a scan: of component k, or of all when it is -1.
@@ -303,8 +317,10 @@ func (d mut decoder) write(out mut []u8, k i64, first i64, last i64) {
     part(mut out, 0xda, head)
     s.write = true
     d.pass(mut s, k, first, last)
+    s.flush()
     if s.n > 0 {
         s.put(1 << (8 - s.n) - 1, 8 - s.n)
+        s.flush()
     }
     append(mut out, s.out...)
 }

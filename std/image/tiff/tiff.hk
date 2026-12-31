@@ -654,6 +654,20 @@ func (s shape) color(all []u8, wide i64, palette []u8, big bool) (image.Image, e
         }
     }
     let mut out = image.New(s.w, s.h, format)
+    if wide == 1 && s.bits == 8 && s.kind == 2 && s.extra == 0 {
+        // most pictures
+        let mut i = 0
+        let mut to = 0
+        for i + 3 <= len(all) && to + 4 <= len(out.Pix) {
+            out.Pix[to] = all[i]
+            out.Pix[to + 1] = all[i + 1]
+            out.Pix[to + 2] = all[i + 2]
+            out.Pix[to + 3] = 255
+            i += step
+            to += 4
+        }
+        return out, error.No
+    }
     let size = format.Size()
     let most = 1 << s.bits - 1
     let get = func(i i64) i64 {
