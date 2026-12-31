@@ -2,7 +2,8 @@
 // is a function func TestXxx(t mut testing.T) in a _test.hk file of the
 // module, and fails when it calls t.Error or t.Errorf (or t.Fail); t.Fatal
 // and t.Fatalf (t.FailNow) also stop it, and t.Skip (t.SkipNow) stops it
-// skipped. A test may also return error: any but error.No fails it, so
+// skipped. What these log starts with the call's file and line. A test may
+// also return error: any but error.No fails it, so
 // ?err works in tests. Each test runs on a goroutine of its own (a pool
 // of the runner's): stopping it unwinds only that goroutine, running its
 // drops, and a panic in a test fails that test, the others still run.
@@ -44,6 +45,8 @@ struct T {
     failed   bool
     skipped  bool
     lines    []string
+    place    string // where the Errorf... running now is: the compiler sets it before each
+    bare     bool   // lines without their place
     verbose  bool
     subs     []result // finished subtests, in order
     cleanups []func() // Cleanup's, run last first
@@ -447,8 +450,14 @@ func (t T) Skipped() bool {
 
 func (t mut T) log(msg string) {
     let lines = strings.Split(strings.TrimSuffix(msg, "\n"), "\n")
+    let mut first = ""
+    if t.place != "" && !t.bare {
+        first = t.place + ": "
+    }
+    t.place = ""
     for i in 0..len(lines) {
-        append(mut t.lines, lines[i])
+        append(mut t.lines, first + lines[i])
+        first = ""
     }
 }
 
@@ -916,7 +925,7 @@ func (f mut F) Fuzz(target own func(mut T, []u8)) {
 // failure is how target fails on data: the first line it logs, up to a
 // number or a quote (they change with the input); "" if it does not.
 func failure(target func(mut T, []u8), data []u8) string {
-    let mut t = T{ name: "shrink" }
+    let mut t = T{ name: "shrink", bare: true }
     if call_stop_input(target, mut t, data) {
         t.caught()
     }

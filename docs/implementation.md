@@ -651,9 +651,10 @@ run out), else byval / sret. Values go through a zeroed 32-byte+
 scratch alloca, so coerced loads never read past it. Checked against
 clang's lowering on all four targets. The backend wraps it (`externFunction`, enter/leave_native)
 and declares the symbol unless the runtime already does. `link <lib>`
-lines in honk.mod → `-l<lib>` (`load.Links`). A `link` line needs a
-trusted project module in the program (`checkLinks`, 2026-11-12:
-linking runs the library's constructors). C functions count as not
+lines in honk.mod → `-l<lib>` (`Program.Links`). A `link` line needs a
+project module that may use C (`checkLinks`, 2026-11-12: linking runs the
+library's constructors); a program without such a module in it (a test of
+another one) is not linked with the library. C functions count as not
 growing their []u8 (views can be passed).
 
 ## Views
@@ -751,6 +752,12 @@ Found on the way: a promoted field in a non-range `for` condition
 (`for !b.failed`) crashed the backend: the checker stores the rewritten
 loop (promoStmt) in Info.Ranges, which gen.hk, own.hk and verify.hk
 read only for range loops; now for any loop that has one.
+
+The place in front of a logged line (`a_test.hk:12:5: msg`, 2026-12-31) is the
+checker's: `placeTest` (check/stmt.hk) expands a statement `t.Errorf(...)`,
+`Error`, `Fatal`, `Log`, `Skip`... of a `testing.T` into `{ t.place = "...";
+t.Errorf(...) }` (Info.Ranges), and `log` takes it. It is the call's own place:
+in a helper, the helper's (Go has `t.Helper` for that).
 
 ## math/rand
 

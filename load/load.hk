@@ -30,6 +30,7 @@ struct Module {
 
 // Program is a loaded set of modules, dependencies first.
 struct Program {
+    Links     []string // the C libraries to link it with
     Root      string
     Name      string // from honk.mod
     Arch      string
@@ -328,7 +329,8 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
         l.errorf(l.mods[main].Files[0].ModulePos, fmt.Sprintf("the module you run must be 'module main' (found module %v)", l.mods[main].Name))
         return l.failed()
     }
-    if !l.checkLinks() {
+    let links, linked = l.checkLinks()
+    if !linked {
         return l.failed()
     }
     // the modules in load order: dependencies first, main last
@@ -340,7 +342,7 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
         }
         append(mut mods, take(mut l.mods[l.order[i]]))
     }
-    let p = Program{ Root: take(mut l.root), Name: name, Arch: arch, Main: mainIdx, Modules: mods,
+    let p = Program{ Links: links, Root: take(mut l.root), Name: name, Arch: arch, Main: mainIdx, Modules: mods,
         FileNames: take(mut l.fileNames), NextId: l.nextId, Entry: "main", Platform: platform }
     let mut none []syntax.Diag
     return p, none
@@ -474,21 +476,6 @@ func PlatformOf(dir string) (string, string, string) {
         arch = "arm64"
     }
     return path.Base(path.Clean(env)), path.Clean(env), arch
-}
-
-// Links returns the libraries honk.mod above dir names for C functions:
-// its 'link <name>' lines (passed to clang as -l<name>).
-func Links(dir string) []string {
-    let mut none []string
-    let root, err = FindRoot(dir)
-    if err != error.No {
-        return none
-    }
-    let m, merr = ReadMod(root)
-    if merr != error.No {
-        return none
-    }
-    return m.Links
 }
 
 func (l mut loader) findRoot(dir string) (string, string, bool) {
@@ -693,23 +680,34 @@ func (l loader) depDisplay(importPath string, file string) string {
     return r.Path + "@" + r.Version + rest + "/" + file
 }
 
-// checkLinks requires a trusted project module in the program when
-// honk.mod links a C library: linking runs native code (the library's
-// constructors, symbols it interposes), which, like declaring a C
-// function, is for trusted modules only.
-func (l mut loader) checkLinks() bool {
+// checkLinks gives the C libraries to link the program with, honk.mod's: none
+// when no module that may declare C functions is in it (a test of another
+// module). Linking runs native code (the library's constructors, symbols it
+// interposes), so honk.mod must allow C to some module; false when not.
+func (l mut loader) checkLinks() ([]string, bool) {
+    let mut none []string
     if len(l.mod.Links) == 0 {
-        return true
+        return none, true
     }
-    for i in 0..len(l.mods) {
-        if l.mods[i].C && !isStd(l.mods[i].Path) {
-            return true
+    for m in l.mods {
+        if m.C && !isStd(m.Path) {
+            return clone(l.mod.Links), true
         }
+    }
+    let mut allowed = len(l.mod.Trusted) > 0
+    for d in l.mod.Dirs {
+        allowed = allowed || slices.Contains(d.Allow, "c")
+    }
+    for r in l.mod.Requires {
+        allowed = allowed || slices.Contains(r.Allow, "c")
+    }
+    if allowed {
+        return none, true
     }
     let f = l.fileIndex("honk.mod")
     l.errorf(syntax.Pos{ File: f, Line: l.mod.LinkLine, Col: 1 },
         fmt.Sprintf("link %v: linking a C library needs a trusted module in the program: allow the one that declares its C functions, with `dir <directory> { allow c }` in honk.mod", l.mod.Links[0]))
-    return false
+    return none, false
 }
 
 // archOf returns the target a file name is restricted to, or "".

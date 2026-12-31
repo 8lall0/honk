@@ -4,6 +4,7 @@ module check
 import "fmt"
 import "load"
 import "strconv"
+import "slices"
 import "strings"
 import "syntax"
 
@@ -300,6 +301,7 @@ func (c mut Checker) exprStmt(p load.Program, s syntax.ExprStmt) {
             if c.ts.kind(t) == KChan && c.info.PoolGos.has(call.Id) {
                 c.errorf(s.Pos, fmt.Sprintf("%v returns a chan error: receive from it, or discard it with let _ = ...", exprString(s.X)))
             }
+            c.placeTest(p, s, call)
         }
         syntax.EGo(g) {
             if c.ts.kind(c.goExpr(p, g.Id, g.Pos, g.Call, false)) == KChan {
@@ -314,6 +316,39 @@ func (c mut Checker) exprStmt(p load.Program, s syntax.ExprStmt) {
             }
             c.errorf(s.Pos, fmt.Sprintf("%v is evaluated but not used%v", exprString(s.X), hint))
         }
+    }
+}
+
+// placeTest has t.Errorf(...) of a testing.T say where it is (Info.Ranges):
+//
+//     { t.place = "main_test.hk:12:5"; t.Errorf(...) }
+func (c mut Checker) placeTest(p load.Program, s syntax.ExprStmt, call syntax.CallExpr) {
+    if c.placing || len(c.errs) > 0 || c.info.Ranges.has(s.Id) || !c.info.Calls.has(call.Id) {
+        return
+    }
+    let ci, _ = c.info.Calls.getClone(call.Id)
+    if ci.Kind != CallMethod {
+        return
+    }
+    if call.Fun is syntax.ESelector(f) {
+        if !slices.Contains([]string{"Error", "Errorf", "Fatal", "Fatalf", "Log", "Logf", "Skip", "Skipf"}, f.Name) {
+            return
+        }
+        let n = c.ts.namedOf(c.ts.derefAll(c.typeOf(f.X)))
+        if n < 0 || c.ts.named[n].Name != "T" || c.modPaths[c.ts.named[n].Mod] != "std/testing" || c.ts.named[n].Mod == c.mod || hasCall(f.X) {
+            return
+        }
+        let place = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: s.Pos, X: new(c.rCopy(f.X)), Name: "place" })
+        c.walkAccess.set(exprId(place), true)
+        let at = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: s.Pos, Val: c.posText(s.Pos) })
+        let mut stmts []syntax.Stmt
+        append(mut stmts, syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: s.Pos, Target: place, Value: at }))
+        append(mut stmts, syntax.SExpr(syntax.ExprStmt{ Id: c.freshId(), Pos: s.Pos, X: c.rCopy(s.X) }))
+        let x = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: s.Pos, Stmts: stmts })
+        c.info.Ranges.set(s.Id, rc(clone(x)))
+        c.placing = true
+        c.stmt(p, x)
+        c.placing = false
     }
 }
 

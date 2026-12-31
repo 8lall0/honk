@@ -549,10 +549,10 @@ func build(args []string) i64 {
     }
     let mut code = 0
     if goos == "none" {
-        code = clangFreestanding(ir, out, wasmArch(arch, narrow), fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+        code = clangFreestanding(ir, out, wasmArch(arch, narrow), fs.GetString("cc"), platDir, prog.Links, optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
             short)
     } else {
-        code = clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+        code = clang(ir, out, goos, arch, fs.GetString("cc"), prog.Links, optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
             fs.GetInt("units"), fs.GetString("sanitize"), verdict)
     }
     if code == 0 && stamp != "" {
@@ -1588,9 +1588,9 @@ func run(args []string) i64 {
         exe = buildExe(stamp, fmt.Sprintf("honk-run-%v-%v", dirName(dir), time.Now().UnixNano()), goos)
         let mut code = 0
         if goos == "none" {
-            code = clangFreestanding(ir, exe, wasmArch(arch, narrow), fs.GetString("cc"), platDir, load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"), false)
+            code = clangFreestanding(ir, exe, wasmArch(arch, narrow), fs.GetString("cc"), platDir, prog.Links, optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"), false)
         } else {
-            code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+            code = clang(ir, exe, goos, arch, fs.GetString("cc"), prog.Links, optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
                 fs.GetInt("units"), fs.GetString("sanitize"), verdict)
         }
         if code != 0 {

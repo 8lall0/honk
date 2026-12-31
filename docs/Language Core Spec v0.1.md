@@ -1706,7 +1706,7 @@ Its code comes from outside the language. In the standard library, the compiler 
 
 ### C functions (FFI)
 
-In a module with `allow c`, a function without a body is a **C function of the same name**, from libc or from a library named in `honk.mod` (a `link` line needs a trusted module in the program, like a C function: linking runs the library's own code, such as its constructors):
+In a module with `allow c`, a function without a body is a **C function of the same name**, from libc or from a library named in `honk.mod` (a `link` line needs a module allowed to use C, as linking runs the library's own code, such as its constructors; a program that does not import such a module is not linked with it):
 
 ```
 // honk.mod
