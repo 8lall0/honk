@@ -1,0 +1,523 @@
+module jpeg
+
+import "image"
+
+let DefaultQuality = 75
+
+// Options is how to write a picture.
+struct Options {
+    Quality     i64  // 1 to 100
+    Sharp       bool // the colors in all their detail, not in half of it across and down
+    Progressive bool // seen whole at once, then better and better; smaller, mostly
+}
+
+// the tables of the standard's annex K, for quality 50
+let lightTable = [64]u8{16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99}
+let colorTable = [64]u8{17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99}
+
+// Encode is m as a file, of a quality from 1 to 100. JPEG has no opacity: what
+// is clear is written in the color it has. image.CMYK is written as such.
+func Encode(m image.Image, quality i64) []u8 {
+    return EncodeWith(m, Options{ Quality: quality })
+}
+
+// EncodeWith is Encode with more to choose.
+func EncodeWith(m image.Image, o Options) []u8 {
+    if m.W < 1 || m.H < 1 || m.W > 65535 || m.H > 65535 || len(m.Pix) != m.W * m.H * m.Format.Size() {
+        panic("jpeg: a picture of no size, larger than 65535 pixels, or with other pixels than its size says")
+    }
+    if o.Quality < 1 || o.Quality > 100 {
+        panic("jpeg: the quality is from 1 to 100")
+    }
+    let mut scale = 200 - 2 * o.Quality
+    if o.Quality < 50 {
+        scale = 5000 / o.Quality
+    }
+    let mut quant [2][64]i64
+    for i in 0..64 {
+        quant[0][i] = min(max((i64(lightTable[i]) * scale + 50) / 100, 1), 255)
+        quant[1][i] = min(max((i64(colorTable[i]) * scale + 50) / 100, 1), 255)
+    }
+    let mut d = split(m, !o.Sharp)
+    for k in 0..len(d.planes) {
+        numbers(mut d.planes[k], quant[d.planes[k].q])
+    }
+    let n = len(d.planes)
+    let mut out = []u8{0xff, 0xd8}
+    if n == 4 {
+        // no ink is 255, as Adobe's programs have it and others expect it
+        part(mut out, 0xee, []u8{'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0})
+    } else {
+        part(mut out, 0xe0, []u8{'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0})
+    }
+    for k in 0..2 {
+        if k == 1 && n != 3 {
+            break
+        }
+        let mut t = []u8{u8(k)}
+        for z in 0..64 {
+            append(mut t, u8(quant[k][i64(zigzag[z])]))
+        }
+        part(mut out, 0xdb, t)
+    }
+    let mut head = []u8{8, u8(m.H >> 8), u8(m.H & 255), u8(m.W >> 8), u8(m.W & 255), u8(n)}
+    for p in d.planes {
+        append(mut head, p.id, u8(p.h << 4 | p.v), u8(p.q))
+    }
+    if !o.Progressive {
+        part(mut out, 0xc0, head)
+        d.write(mut out, -1, 0, 63)
+    } else {
+        part(mut out, 0xc2, head)
+        d.write(mut out, -1, 0, 0)
+        for k in 0..n {
+            d.write(mut out, k, 1, 5)
+        }
+        for k in 0..n {
+            d.write(mut out, k, 6, 63)
+        }
+    }
+    append(mut out, 0xff, 0xd9)
+    return out
+}
+
+func part(out mut []u8, marker u8, data []u8) {
+    let n = len(data) + 2
+    append(mut out, 0xff, marker, u8(n >> 8), u8(n & 255))
+    append(mut out, data...)
+}
+
+// split makes the components, whole units of them.
+func split(m image.Image, half bool) decoder {
+    if m.Format == image.Gray16 {
+        return split(m.To(image.Gray), half)
+    }
+    if m.Format == image.RGBA16 || m.Format == image.Paletted {
+        return split(m.To(image.RGBA), half)
+    }
+    let mut d = decoder{ w: m.W, h: m.H, maxH: 1, maxV: 1, adobe: -1 }
+    let mut n = 3
+    if m.Format == image.Gray {
+        n = 1
+    } else if m.Format == image.CMYK {
+        n = 4
+    }
+    if half && n == 3 {
+        d.maxH = 2
+        d.maxV = 2
+    }
+    let unitsX = up(m.W, 8 * d.maxH)
+    let unitsY = up(m.H, 8 * d.maxV)
+    let wide = unitsX * d.maxH * 8
+    let tall = unitsY * d.maxV * 8
+    for k in 0..n {
+        append(mut d.planes, plane{ id: u8(k + 1), h: d.maxH, v: d.maxV, w: m.W, height: m.H, across: unitsX * d.maxH, down: unitsY * d.maxV, pix: make([]u8, wide * tall) })
+    }
+    let step = min(n + n / 3, 4) // 1 or 4
+    for y in 0..m.H {
+        let at = y * wide
+        let row = m.Pix[y * m.W * step:(y + 1) * m.W * step]
+        if n == 3 {
+            for x in 0..m.W {
+                let r = i64(row[x * 4])
+                let g = i64(row[x * 4 + 1])
+                let b = i64(row[x * 4 + 2])
+                d.planes[0].pix[at + x] = u8((19595 * r + 38470 * g + 7471 * b + 32768) >> 16)
+                d.planes[1].pix[at + x] = u8((-11059 * r - 21709 * g + 32768 * b + 8421375) >> 16)
+                d.planes[2].pix[at + x] = u8((32768 * r - 27439 * g - 5329 * b + 8421375) >> 16)
+            }
+        } else {
+            for k in 0..n {
+                for x in 0..m.W {
+                    if n == 4 {
+                        d.planes[k].pix[at + x] = 255 - row[x * 4 + k]
+                    } else {
+                        d.planes[k].pix[at + x] = row[x]
+                    }
+                }
+            }
+        }
+        for k in 0..n {
+            let last = d.planes[k].pix[at + m.W - 1]
+            for x in m.W..wide {
+                d.planes[k].pix[at + x] = last
+            }
+        }
+    }
+    for k in 0..n {
+        let p = mut d.planes[k]
+        for i in m.H * wide..tall * wide {
+            p.pix[i] = p.pix[i - wide]
+        }
+        if n == 3 && k > 0 {
+            p.q = 1
+            if half {
+                halve(mut p)
+            }
+        }
+    }
+    return d
+}
+
+// halve makes each four pixels one.
+func halve(p mut plane) {
+    let from = p.across * 8
+    let to = from / 2
+    for y in 0..p.down * 4 {
+        for x in 0..to {
+            let i = y * 2 * from + x * 2
+            // half is rounded down and up in turns
+            p.pix[y * to + x] = u8((i64(p.pix[i]) + i64(p.pix[i + 1]) + i64(p.pix[i + from]) + i64(p.pix[i + from + 1]) + 1 + x % 2) >> 2)
+        }
+    }
+    p.h = 1
+    p.v = 1
+    p.w = up(p.w, 2)
+    p.height = up(p.height, 2)
+    p.across /= 2
+    p.down /= 2
+}
+
+// numbers transforms the blocks and divides them by q's.
+func numbers(p mut plane, q [64]i64) {
+    p.coef = make([]i16, p.across * p.down * 64)
+    let mut b [64]i64
+    let stride = p.across * 8
+    for i in 0..p.across * p.down {
+        let at = (i / p.across * stride + i % p.across) * 8
+        for y in 0..8 {
+            for x in 0..8 {
+                b[y * 8 + x] = i64(p.pix[at + y * stride + x]) - 128
+            }
+        }
+        fdct(mut b)
+        for z in 0..64 {
+            let k = i64(zigzag[z])
+            let by = q[k] * 8
+            if b[k] < 0 {
+                p.coef[i * 64 + z] = i16(-((by / 2 - b[k]) / by))
+            } else {
+                p.coef[i * 64 + z] = i16((b[k] + by / 2) / by)
+            }
+        }
+    }
+}
+
+// sink takes a scan twice: first it counts what comes, then writes it.
+struct sink {
+    counts [4][257]i64 // of the first numbers (light, colors) and of the others
+    codes  [4][256]i64
+    sizes  [4][256]i64
+    write  bool
+    out    []u8
+    bits   u64
+    n      i64
+}
+
+func (s mut sink) symbol(t i64, v i64) {
+    if !s.write {
+        s.counts[t][v]++
+        return
+    }
+    s.put(s.codes[t][v], s.sizes[t][v])
+}
+
+func (s mut sink) put(v i64, n i64) {
+    if !s.write || n == 0 {
+        return
+    }
+    s.bits = s.bits << u64(n) | u64(v)
+    s.n += n
+    for s.n >= 8 {
+        s.n -= 8
+        let b = u8(s.bits >> u64(s.n) & 255)
+        append(mut s.out, b)
+        if b == 255 {
+            append(mut s.out, 0)
+        }
+    }
+    s.bits &= 1 << u64(s.n) - 1
+}
+
+// number puts one whose size was just said.
+func (s mut sink) number(v i64, size i64) {
+    if v < 0 {
+        s.put(v + 1 << size - 1, size)
+    } else {
+        s.put(v, size)
+    }
+}
+
+func sizeOf(v i64) i64 {
+    let mut a = max(v, -v)
+    let mut n = 0
+    for a > 0 {
+        a >>= 1
+        n++
+    }
+    return n
+}
+
+// write writes a scan: of component k, or of all when it is -1.
+func (d mut decoder) write(out mut []u8, k i64, first i64, last i64) {
+    let mut s = sink{}
+    d.pass(mut s, k, first, last)
+    let mut which []i64
+    for i in 0..len(d.planes) {
+        if k < 0 || k == i {
+            append(mut which, i)
+        }
+    }
+    for t in 0..4 {
+        let mut some = false
+        for c in s.counts[t][:] {
+            some = some || c > 0
+        }
+        if some {
+            let counts, vals = plan(s.counts[t])
+            let mut data = []u8{u8(t / 2 << 4 | t % 2)}
+            append(mut data, counts...)
+            append(mut data, vals...)
+            part(mut out, 0xc4, data)
+            let mut code = 0
+            let mut at = 0
+            for n in 1..17 {
+                for _ in 0..i64(counts[n - 1]) {
+                    s.codes[t][i64(vals[at])] = code
+                    s.sizes[t][i64(vals[at])] = n
+                    code++
+                    at++
+                }
+                code <<= 1
+            }
+        }
+    }
+    let mut head = []u8{u8(len(which))}
+    for i in which {
+        let t = u8(d.planes[i].q)
+        append(mut head, d.planes[i].id, t << 4 | t)
+    }
+    append(mut head, u8(first), u8(last), 0)
+    part(mut out, 0xda, head)
+    s.write = true
+    d.pass(mut s, k, first, last)
+    if s.n > 0 {
+        s.put(1 << (8 - s.n) - 1, 8 - s.n)
+    }
+    append(mut out, s.out...)
+}
+
+func (d mut decoder) pass(s mut sink, k i64, first i64, last i64) {
+    if k >= 0 {
+        let p = d.planes[k]
+        let t = 2 + p.q
+        let mut run = 0
+        for y in 0..up(p.height, 8) {
+            for x in 0..up(p.w, 8) {
+                let at = (y * p.across + x) * 64
+                run = s.rest(p.coef[at:at + 64], t, first, last, run, true)
+            }
+        }
+        s.end(t, run)
+        return
+    }
+    for i in 0..len(d.planes) {
+        d.planes[i].dc = 0
+    }
+    for uy in 0..up(d.h, 8 * d.maxV) {
+        for ux in 0..up(d.w, 8 * d.maxH) {
+            for i in 0..len(d.planes) {
+                let h = d.planes[i].h
+                let v = d.planes[i].v
+                let q = d.planes[i].q
+                for b in 0..h * v {
+                    let x = ux * h + b % h
+                    let y = uy * v + b / h
+                    let at = (y * d.planes[i].across + x) * 64
+                    // a block outside of the picture is as cheap as can be
+                    if x >= up(d.planes[i].w, 8) || y >= up(d.planes[i].height, 8) {
+                        s.symbol(q, 0)
+                        if last > 0 {
+                            s.symbol(2 + q, 0)
+                        }
+                        continue
+                    }
+                    let dc = i64(d.planes[i].coef[at])
+                    let change = dc - d.planes[i].dc
+                    d.planes[i].dc = dc
+                    let size = sizeOf(change)
+                    s.symbol(q, size)
+                    s.number(change, size)
+                    if last > 0 {
+                        let _ = s.rest(d.planes[i].coef[at:at + 64], 2 + q, 1, last, 0, false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// rest is a block's numbers first to last; run is how many blocks before it had
+// none left, not said yet, when runs may be.
+func (s mut sink) rest(coef []i16, t i64, first i64, last i64, run0 i64, runs bool) i64 {
+    let mut run = run0
+    let mut zeros = 0
+    for z in first..last + 1 {
+        let v = i64(coef[z])
+        if v == 0 {
+            zeros++
+            continue
+        }
+        if run > 0 {
+            s.end(t, run)
+            run = 0
+        }
+        for zeros > 15 {
+            s.symbol(t, 0xf0)
+            zeros -= 16
+        }
+        let size = sizeOf(v)
+        s.symbol(t, zeros << 4 | size)
+        s.number(v, size)
+        zeros = 0
+    }
+    if zeros > 0 {
+        run++
+        if !runs || run == 32767 {
+            s.end(t, run)
+            run = 0
+        }
+    }
+    return run
+}
+
+// end says that run blocks have nothing more.
+func (s mut sink) end(t i64, run i64) {
+    if run == 0 {
+        return
+    }
+    let bits = sizeOf(run) - 1
+    s.symbol(t, bits << 4)
+    s.put(run - 1 << bits, bits)
+}
+
+// plan makes the shortest codes for how often each value comes, of 16 bits at
+// the most and none of ones alone: how many there are of each length, and the
+// values (the standard's annex K.2).
+func plan(often [257]i64) ([]u8, []u8) {
+    let mut freq = often
+    freq[256] = 1 // takes the code of ones
+    let mut size [257]i64
+    let mut other [257]i64
+    for i in 0..257 {
+        other[i] = -1
+    }
+    for {
+        let mut a = -1
+        let mut b = -1
+        for i in 0..257 {
+            if freq[i] == 0 {
+                continue
+            }
+            if a < 0 || freq[i] <= freq[a] {
+                b = a
+                a = i
+            } else if b < 0 || freq[i] <= freq[b] {
+                b = i
+            }
+        }
+        if b < 0 {
+            break
+        }
+        freq[a] += freq[b]
+        freq[b] = 0
+        let mut i = a
+        size[i]++
+        for other[i] >= 0 {
+            i = other[i]
+            size[i]++
+        }
+        other[i] = b
+        i = b
+        size[i]++
+        for other[i] >= 0 {
+            i = other[i]
+            size[i]++
+        }
+    }
+    let mut count [258]i64
+    for i in 0..257 {
+        if size[i] > 0 {
+            count[size[i]]++
+        }
+    }
+    for let mut n = 257; n > 16; n-- {
+        for count[n] > 0 {
+            let mut j = n - 2
+            for count[j] == 0 {
+                j--
+            }
+            count[n] -= 2
+            count[n - 1]++
+            count[j + 1] += 2
+            count[j]--
+        }
+    }
+    let mut longest = 16
+    for count[longest] == 0 {
+        longest--
+    }
+    count[longest]--
+    let mut counts []u8
+    for n in 1..17 {
+        append(mut counts, u8(count[n]))
+    }
+    let mut vals []u8
+    for n in 1..258 {
+        for i in 0..256 {
+            if size[i] == n {
+                append(mut vals, u8(i))
+            }
+        }
+    }
+    return counts, vals
+}
+
+// fdct is the transform, 8 times too large.
+func fdct(b mut [64]i64) {
+    for y in 0..8 {
+        let r = into([8]i64{b[y * 8], b[y * 8 + 1], b[y * 8 + 2], b[y * 8 + 3], b[y * 8 + 4], b[y * 8 + 5], b[y * 8 + 6], b[y * 8 + 7]})
+        for x in 0..8 {
+            b[y * 8 + x] = (r[x] + 1 << 10) >> 11
+        }
+    }
+    for x in 0..8 {
+        let r = into([8]i64{b[x], b[x + 8], b[x + 16], b[x + 24], b[x + 32], b[x + 40], b[x + 48], b[x + 56]})
+        for y in 0..8 {
+            b[y * 8 + x] = (r[y] + 1 << 14) >> 15
+        }
+    }
+}
+
+// into is the transform of one row or column, 13 bits more.
+func into(v [8]i64) [8]i64 {
+    let t0 = v[0] + v[7]
+    let t7 = v[0] - v[7]
+    let t1 = v[1] + v[6]
+    let t6 = v[1] - v[6]
+    let t2 = v[2] + v[5]
+    let t5 = v[2] - v[5]
+    let t3 = v[3] + v[4]
+    let t4 = v[3] - v[4]
+    let e0 = t0 + t3
+    let e3 = t0 - t3
+    let e1 = t1 + t2
+    let e2 = t1 - t2
+    let z1 = (e2 + e3) * c0541
+    let z5 = (t4 + t6 + t5 + t7) * c1175
+    let a = (t4 + t7) * -c0899
+    let b = (t5 + t6) * -c2562
+    let c = (t4 + t6) * -c1961 + z5
+    let d = (t5 + t7) * -c0390 + z5
+    return [8]i64{(e0 + e1) << 13, t7 * c1501 + a + d, z1 + e3 * c0765, t6 * c3072 + b + c, (e0 - e1) << 13, t5 * c2053 + b + d, z1 - e2 * c1847, t4 * c0298 + a + c}
+}

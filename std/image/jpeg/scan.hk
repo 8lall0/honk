@@ -1,0 +1,382 @@
+module jpeg
+
+import "io"
+
+// huff is a table of codes.
+struct huff {
+    fast [512]u16 // by the next 9 bits: the code's length << 8 | its value, 0 when it is longer
+    most [18]i64  // the last code of each length, + 1, moved up to 16 bits
+    skip [17]i64  // from a code to its value's place
+    vals []u8
+}
+
+func newHuff(counts []u8, vals []u8) (huff, bool) {
+    let mut t = huff{ vals: clone(vals) }
+    let mut code = 0
+    let mut at = 0
+    for n in 1..17 {
+        t.skip[n] = at - code
+        for _ in 0..i64(counts[n - 1]) {
+            if code >= 1 << n {
+                return t, false
+            }
+            if n <= 9 {
+                for k in code << (9 - n)..(code + 1) << (9 - n) {
+                    t.fast[k] = u16(n << 8 | i64(vals[at]))
+                }
+            }
+            code++
+            at++
+        }
+        t.most[n] = code << (16 - n)
+        code <<= 1
+    }
+    t.most[17] = 1 << 16
+    return t, true
+}
+
+// source is the bits of a scan.
+struct source {
+    i     i64
+    bits  u64 // the next n, the first the highest of 64
+    n     i64
+    extra i64 // of those, how many are not in the file
+}
+
+func (s mut source) fill(data []u8) {
+    for s.n <= 56 {
+        let mut b = u8(0)
+        if s.i < len(data) && data[s.i] != 0xff {
+            b = data[s.i]
+            s.i++
+        } else if s.i + 1 < len(data) && data[s.i + 1] == 0 {
+            b = 0xff
+            s.i += 2
+        } else {
+            s.extra += 8 // a marker, or the end
+        }
+        s.bits |= u64(b) << u64(56 - s.n)
+        s.n += 8
+    }
+}
+
+// take gives n bits, 1 to 16.
+func (s mut source) take(data []u8, n i64) i64 {
+    if s.n < n {
+        s.fill(data)
+    }
+    let v = i64(s.bits >> u64(64 - n))
+    s.bits <<= u64(n)
+    s.n -= n
+    return v
+}
+
+// number gives one of n bits, 0 to 16, with its sign.
+func (s mut source) number(data []u8, n i64) i64 {
+    if n == 0 {
+        return 0
+    }
+    let v = s.take(data, n)
+    if v < 1 << (n - 1) {
+        return v - 1 << n + 1
+    }
+    return v
+}
+
+func (s mut source) code(data []u8, t huff) i64 {
+    if s.n < 16 {
+        s.fill(data)
+    }
+    let f = i64(t.fast[i64(s.bits >> 55)])
+    if f != 0 {
+        s.bits <<= u64(f >> 8)
+        s.n -= f >> 8
+        return f & 255
+    }
+    let v = i64(s.bits >> 48)
+    let mut n = 1
+    for v >= t.most[n] {
+        n++
+    }
+    if n > 16 {
+        s.extra = 1000 // no such code: the scan is refused
+        return 0
+    }
+    let at = v >> (16 - n) + t.skip[n]
+    s.bits <<= u64(n)
+    s.n -= n
+    return i64(t.vals[at])
+}
+
+// scan reads the scan whose data starts at from; it returns where it ends.
+func (d mut decoder) scan(part []u8, data []u8, from i64) (i64, error) {
+    if len(part) < 1 || len(part) < 4 + 2 * i64(part[0]) || part[0] < 1 || i64(part[0]) > len(d.planes) {
+        return 0, bad("a damaged scan")
+    }
+    let n = i64(part[0])
+    let mut which []i64
+    for k in 0..n {
+        let mut found = -1
+        for j, p in d.planes {
+            if p.id == part[1 + k * 2] {
+                found = j
+            }
+        }
+        for w in which {
+            if w == found {
+                found = -1
+            }
+        }
+        if found < 0 {
+            return 0, bad("a scan of no component")
+        }
+        let t = part[2 + k * 2]
+        if t >> 4 > 3 || t & 15 > 3 {
+            return 0, bad("a damaged scan")
+        }
+        d.planes[found].dcTab = i64(t >> 4)
+        d.planes[found].acTab = i64(t & 15)
+        append(mut which, found)
+    }
+    let first = i64(part[1 + n * 2])
+    let last = i64(part[2 + n * 2])
+    let high = i64(part[3 + n * 2] >> 4)
+    let low = i64(part[3 + n * 2] & 15)
+    if d.progressive {
+        if first > last || last > 63 || first == 0 && last != 0 || first > 0 && n != 1 || low > 13 || high != 0 && high != low + 1 {
+            return 0, bad("a damaged scan")
+        }
+    }
+    let mut s = source{ i: from }
+    let mut unitsX = up(d.w, 8 * d.maxH)
+    let mut units = unitsX * up(d.h, 8 * d.maxV)
+    if n == 1 {
+        // one alone has only the blocks that are seen
+        unitsX = up(d.planes[which[0]].w, 8)
+        units = unitsX * up(d.planes[which[0]].height, 8)
+    }
+    for w in which {
+        d.planes[w].dc = 0
+        if !d.progressive && !d.haveQuant[d.planes[w].q] {
+            return 0, bad("no quantization table")
+        }
+    }
+    let mut block [64]i64
+    let mut run = 0 // blocks that have nothing more
+    let mut left = d.restart
+    for u in 0..units {
+        if d.restart > 0 && left == 0 {
+            if s.extra > s.n {
+                return 0, short(data, s)
+            }
+            // to the marker, whatever is left before it
+            let mut i = s.i
+            for i + 1 < len(data) && !(data[i] == 0xff && data[i + 1] != 0 && data[i + 1] != 0xff) {
+                i++
+            }
+            if i + 1 >= len(data) || data[i + 1] < 0xd0 || data[i + 1] > 0xd7 {
+                return 0, bad("no restart where one should be")
+            }
+            s = source{ i: i + 2 }
+            run = 0
+            left = d.restart
+            for w in which {
+                d.planes[w].dc = 0
+            }
+        }
+        left--
+        for w in which {
+            let mut wide = d.planes[w].h
+            let mut tall = d.planes[w].v
+            if n == 1 {
+                wide = 1
+                tall = 1
+            }
+            let dc = d.planes[w].dcTab
+            let ac = d.planes[w].acTab
+            let q = d.planes[w].q
+            for by in 0..tall {
+                for bx in 0..wide {
+                    let at = (u / unitsX * tall + by) * d.planes[w].across + u % unitsX * wide + bx
+                    if !d.progressive {
+                        let ?err = s.block(data, d.dc[dc], d.ac[ac], d.quant[q], mut d.planes[w], at, mut block)
+                    } else if first == 0 {
+                        let ?err = s.first(data, d.dc[dc], mut d.planes[w], at, high, low)
+                    } else if high != 0 {
+                        run = s.refine(data, d.ac[ac], mut d.planes[w].coef, at * 64, first, last, low, run)
+                    } else if run > 0 {
+                        run--
+                    } else {
+                        run = s.start(data, d.ac[ac], mut d.planes[w].coef, at * 64, first, last, low)
+                    }
+                }
+            }
+        }
+        if s.extra > 512 {
+            return 0, short(data, s) // (not on and on with nothing)
+        }
+    }
+    if s.extra > s.n {
+        return 0, short(data, s)
+    }
+    // what was read ahead is given back: the marker is after s.i, or the bits
+    // left are the last of a byte
+    return s.i, error.No
+}
+
+func short(data []u8, s source) error {
+    if s.i + 1 >= len(data) {
+        return io.ErrUnexpectedEOF
+    }
+    return bad("damaged pixels")
+}
+
+// change reads how much a block's first number differs from the last one's.
+func (s mut source) change(data []u8, t huff, p mut plane) error {
+    p.dc += s.number(data, min(s.code(data, t), 16))
+    if p.dc < -32768 || p.dc > 32767 {
+        return bad("a number too large")
+    }
+    return error.No
+}
+
+// first reads a block's first number, or one bit more of it.
+func (s mut source) first(data []u8, t huff, p mut plane, at i64, high i64, low i64) error {
+    if high != 0 {
+        if s.take(data, 1) == 1 {
+            p.coef[at * 64] |= i16(1 << low)
+        }
+        return error.No
+    }
+    let ?err = s.change(data, t, mut p)
+    let v = p.dc << low
+    if v < -32768 || v > 32767 {
+        return bad("a number too large")
+    }
+    p.coef[at * 64] = i16(v)
+    return error.No
+}
+
+// block reads a whole block and makes its pixels; b is all 0, before and after.
+func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, at i64, b mut [64]i64) error {
+    let ?err = s.change(data, dc, mut p)
+    b[0] = p.dc * q[0]
+    let mut z = 1
+    let mut last = 0
+    for z < 64 {
+        let c = s.code(data, ac)
+        let size = c & 15
+        if size == 0 {
+            if c != 0xf0 {
+                break
+            }
+            z += 16
+            continue
+        }
+        z += c >> 4
+        if z > 63 {
+            return bad("a block too long")
+        }
+        b[i64(zigzag[z])] = s.number(data, size) * q[z]
+        last = z
+        z++
+    }
+    idct(mut p.pix, (at / p.across * p.across * 8 + at % p.across) * 8, p.across * 8, mut b, last)
+    return error.No
+}
+
+// start reads a block's numbers first to last for the first time; it returns
+// how many blocks after it have none.
+func (s mut source) start(data []u8, t huff, coef mut []i16, at i64, first i64, last i64, low i64) i64 {
+    let mut z = first
+    for z <= last {
+        let c = s.code(data, t)
+        let size = c & 15
+        if size == 0 {
+            if c != 0xf0 {
+                let more = c >> 4
+                let mut run = 1 << more - 1
+                if more > 0 {
+                    run += s.take(data, more)
+                }
+                return run
+            }
+            z += 16
+            continue
+        }
+        z += c >> 4
+        let v = s.number(data, size) << low
+        if z > last || v < -32768 || v > 32767 {
+            s.extra = 1000
+            return 0
+        }
+        coef[at + z] = i16(v)
+        z++
+    }
+    return 0
+}
+
+// refine reads one bit more of a block's numbers.
+func (s mut source) refine(data []u8, t huff, coef mut []i16, at i64, first i64, last i64, low i64, run0 i64) i64 {
+    let mut run = run0
+    let mut z = first
+    if run == 0 {
+        for z <= last {
+            let c = s.code(data, t)
+            let mut zeros = c >> 4
+            let mut v = 0
+            if c & 15 == 0 {
+                if zeros != 15 {
+                    run = 1 << zeros
+                    if zeros > 0 {
+                        run += s.take(data, zeros)
+                    }
+                    break
+                }
+            } else if s.take(data, 1) == 1 {
+                v = 1 << low
+            } else {
+                v = -1 << low
+            }
+            for z <= last {
+                if coef[at + z] != 0 {
+                    s.more(data, mut coef[at + z], low)
+                } else {
+                    if zeros == 0 {
+                        coef[at + z] = i16(v)
+                        z++
+                        break
+                    }
+                    zeros--
+                }
+                z++
+            }
+        }
+    }
+    if run > 0 {
+        for z <= last {
+            if coef[at + z] != 0 {
+                s.more(data, mut coef[at + z], low)
+            }
+            z++
+        }
+        run--
+    }
+    return run
+}
+
+func (s mut source) more(data []u8, c mut i16, low i64) {
+    if s.take(data, 1) == 0 {
+        return
+    }
+    let bit = 1 << low
+    let v = i64(c)
+    if v & bit != 0 {
+        return
+    }
+    if v > 0 {
+        c = i16(min(v + bit, 32767))
+    } else {
+        c = i16(max(v - bit, -32768))
+    }
+}

@@ -1,0 +1,316 @@
+// Package jpeg reads and writes JPEG pictures: whole or progressive, in gray,
+// in color or for print (image.CMYK). What it reads is, to the bit, what
+// libjpeg makes of the same file.
+module jpeg
+
+import "bytes"
+import "fmt"
+import "image"
+import "io"
+
+let ErrFormat = error("jpeg: not a JPEG file")
+
+func bad(what string) error {
+    return error("jpeg: " + what)
+}
+
+// zigzag is where in a block (of 8 rows of 8) each number of the file goes.
+let zigzag = [64]u8{0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63}
+
+// plane is one component of the picture.
+struct plane {
+    id     u8
+    h      i64 // how many blocks across it has in each unit
+    v      i64
+    q      i64 // the number of its quantization table
+    w      i64 // of its own pixels
+    height i64
+    across i64 // blocks, whole units
+    down   i64
+    pix    []u8  // across * 8 a row
+    coef   []i16 // of a progressive one: 64 a block, as in the file
+    dc     i64   // the last block's
+    dcTab  i64
+    acTab  i64
+}
+
+// decoder is what the file has said so far.
+struct decoder {
+    w           i64
+    h           i64
+    progressive bool
+    planes      []plane
+    maxH        i64
+    maxV        i64
+    quant       [4][64]i64
+    haveQuant   [4]bool
+    dc          [4]huff
+    ac          [4]huff
+    restart     i64
+    jfif        bool
+    adobe       i64 // its transform, or -1
+}
+
+func be16(b []u8, i i64) i64 {
+    return i64(b[i]) << 8 | i64(b[i + 1])
+}
+
+// segments gives each marker and its data (what follows the length), up to and
+// with the first scan's.
+func next(data []u8, i mut i64) (u8, i64, i64, error) {
+    // anything before a marker is passed over, as others do
+    for i < len(data) && data[i] != 0xff {
+        i++
+    }
+    for i < len(data) && data[i] == 0xff {
+        i++
+    }
+    if i >= len(data) {
+        return 0, 0, 0, io.ErrUnexpectedEOF
+    }
+    let m = data[i]
+    i++
+    if m == 0 || m == 1 || m >= 0xd0 && m <= 0xd9 {
+        return m, i, i, error.No
+    }
+    if i + 2 > len(data) {
+        return m, i, i, io.ErrUnexpectedEOF
+    }
+    let n = be16(data, i)
+    if n < 2 {
+        return m, i, i, bad("a part of no size")
+    }
+    if i + n > len(data) {
+        return m, i, i, io.ErrUnexpectedEOF
+    }
+    let from = i + 2
+    i += n
+    return m, from, i, error.No
+}
+
+func isFrame(m u8) bool {
+    return m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc
+}
+
+// Size is how wide and high the file says its picture is.
+func Size(data []u8) (i64, i64, error) {
+    if len(data) < 3 || data[0] != 0xff || data[1] != 0xd8 || data[2] != 0xff {
+        return 0, 0, ErrFormat
+    }
+    let mut i = 2
+    for {
+        let m, from, to, ?err = next(data, mut i)
+        if isFrame(m) {
+            if to - from < 6 {
+                return 0, 0, bad("a damaged header")
+            }
+            return be16(data, from + 3), be16(data, from + 1), error.No
+        }
+        if m == 0xd9 || m == 0xda {
+            return 0, 0, bad("no picture in it")
+        }
+    }
+}
+
+// Decode reads the picture of a file: image.Gray, RGBA or CMYK.
+func Decode(data []u8) (image.Image, error) {
+    let none image.Image
+    let _, _, ?serr = Size(data)
+    let mut d = decoder{ adobe: -1 }
+    let mut i = 2
+    let mut scans = 0
+    for {
+        let m, from, to, err = next(data, mut i)
+        if err != error.No {
+            return none, err
+        }
+        let part = data[from:to]
+        if m == 0xd9 {
+            break
+        } else if m == 0xda {
+            if len(d.planes) == 0 {
+                return none, bad("a scan before the header")
+            }
+            scans++
+            if scans > 500 {
+                return none, bad("too many scans")
+            }
+            let end, ?err2 = d.scan(part, data, i)
+            i = end
+        } else if m == 0xdb {
+            let ?err2 = d.tables(part)
+        } else if m == 0xc4 {
+            let ?err2 = d.codes(part)
+        } else if isFrame(m) {
+            if len(d.planes) != 0 {
+                return none, bad("two headers")
+            }
+            if m > 0xc2 {
+                return none, bad(fmt.Sprintf("a kind that is not read (%#x): lossless, hierarchical or with arithmetic coding", m))
+            }
+            d.progressive = m == 0xc2
+            let ?err2 = d.header(part, len(data))
+        } else if m == 0xdd {
+            if len(part) < 2 {
+                return none, bad("a damaged restart interval")
+            }
+            d.restart = be16(part, 0)
+        } else if m == 0xe0 && bytes.HasPrefix(part, []u8("JFIF")) {
+            d.jfif = true
+        } else if m == 0xee && len(part) >= 12 && bytes.HasPrefix(part, []u8("Adobe")) {
+            d.adobe = i64(part[11])
+        }
+    }
+    if scans == 0 {
+        return none, bad("no picture in it")
+    }
+    if d.progressive {
+        let ?err = d.finish()
+    }
+    return d.whole(), error.No
+}
+
+// header is the size and the components.
+func (d mut decoder) header(part []u8, size i64) error {
+    if len(part) < 6 || len(part) < 6 + 3 * i64(part[5]) {
+        return bad("a damaged header")
+    }
+    if part[0] != 8 {
+        return bad(fmt.Sprintf("samples of %v bits: only 8 are read", part[0]))
+    }
+    d.h = be16(part, 1)
+    d.w = be16(part, 3)
+    let n = i64(part[5])
+    if d.w == 0 || d.h == 0 {
+        return bad("a picture of no size")
+    }
+    if n != 1 && n != 3 && n != 4 {
+        return bad(fmt.Sprintf("%v components", n))
+    }
+    if d.w * d.h > image.MaxPixels {
+        return bad(fmt.Sprintf("too large: %vx%v", d.w, d.h))
+    }
+    d.maxH = 1
+    d.maxV = 1
+    for k in 0..n {
+        let mut p = plane{ id: part[6 + k * 3], h: i64(part[7 + k * 3] >> 4), v: i64(part[7 + k * 3] & 15), q: i64(part[8 + k * 3]) }
+        if p.h < 1 || p.h > 4 || p.v < 1 || p.v > 4 || p.q > 3 {
+            return bad("a damaged component")
+        }
+        for o in d.planes {
+            if o.id == p.id {
+                return bad("two components of one name")
+            }
+        }
+        if n == 1 {
+            p.h = 1
+            p.v = 1
+        }
+        d.maxH = max(d.maxH, p.h)
+        d.maxV = max(d.maxV, p.v)
+        append(mut d.planes, p)
+    }
+    let unitsX = up(d.w, 8 * d.maxH)
+    let unitsY = up(d.h, 8 * d.maxV)
+    let mut all = 0
+    for p in d.planes {
+        all += unitsX * unitsY * p.h * p.v
+    }
+    // a block takes a bit at the least: a size that is a lie takes no memory
+    if all / 8 > size {
+        return io.ErrUnexpectedEOF
+    }
+    for k in 0..n {
+        let p = mut d.planes[k]
+        p.w = up(d.w * p.h, d.maxH)
+        p.height = up(d.h * p.v, d.maxV)
+        p.across = unitsX * p.h
+        p.down = unitsY * p.v
+        p.pix = make([]u8, p.across * p.down * 64)
+        if d.progressive {
+            p.coef = make([]i16, p.across * p.down * 64)
+        }
+    }
+    return error.No
+}
+
+func up(a i64, b i64) i64 {
+    return (a + b - 1) / b
+}
+
+// tables reads what the numbers are multiplied by, kept as in the file.
+func (d mut decoder) tables(part []u8) error {
+    let mut i = 0
+    for i < len(part) {
+        let wide = part[i] >> 4
+        let which = i64(part[i] & 15)
+        i++
+        let step = 1 + i64(wide)
+        if wide > 1 || which > 3 || i + 64 * step > len(part) {
+            return bad("a damaged quantization table")
+        }
+        for k in 0..64 {
+            if wide == 1 {
+                d.quant[which][k] = be16(part, i + k * 2)
+            } else {
+                d.quant[which][k] = i64(part[i + k])
+            }
+        }
+        d.haveQuant[which] = true
+        i += 64 * step
+    }
+    return error.No
+}
+
+func (d mut decoder) codes(part []u8) error {
+    let mut i = 0
+    for i < len(part) {
+        let kind = part[i] >> 4
+        let which = i64(part[i] & 15)
+        if kind > 1 || which > 3 || i + 17 > len(part) {
+            return bad("a damaged Huffman table")
+        }
+        let mut n = 0
+        for c in part[i + 1:i + 17] {
+            n += i64(c)
+        }
+        if n > 256 || i + 17 + n > len(part) {
+            return bad("a damaged Huffman table")
+        }
+        let t, ok = newHuff(part[i + 1:i + 17], part[i + 17:i + 17 + n])
+        if !ok {
+            return bad("a damaged Huffman table")
+        }
+        if kind == 0 {
+            d.dc[which] = t
+        } else {
+            d.ac[which] = t
+        }
+        i += 17 + n
+    }
+    return error.No
+}
+
+// finish makes the pixels of a progressive picture, whose blocks are complete
+// only after the last scan.
+func (d mut decoder) finish() error {
+    let mut block [64]i64
+    for k in 0..len(d.planes) {
+        let p = mut d.planes[k]
+        if !d.haveQuant[p.q] {
+            return bad("no quantization table")
+        }
+        for i in 0..p.across * p.down {
+            let mut last = 0
+            for z in 0..64 {
+                let v = i64(p.coef[i * 64 + z])
+                block[i64(zigzag[z])] = v * d.quant[p.q][z]
+                if v != 0 {
+                    last = z
+                }
+            }
+            idct(mut p.pix, (i / p.across * p.across * 8 + i % p.across) * 8, p.across * 8, mut block, last)
+        }
+    }
+    return error.No
+}

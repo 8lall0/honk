@@ -1,0 +1,89 @@
+module jpeg
+
+import "crypto/sha256"
+import "encoding/base64"
+import "encoding/hex"
+import "image"
+import "testing"
+
+// 19 x 13 pixels by libjpeg's cjpeg, and the sums of what its djpeg makes of
+// them: with restarts, half the colors; and progressive, half of them across
+let whole = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAANABMDASIAAhEBAxEB/8QAFwAAAwEAAAAAAAAAAAAAAAAAAAUGAf/EAB0QAAEDBQEAAAAAAAAAAAAAAAADBCIBAgUhMRL/xAAWAQEBAQAAAAAAAAAAAAAAAAAEAgX/xAAcEQABAwUAAAAAAAAAAAAAAAAAAgMFAQQREyH/3QAEAAH/2gAMAwEAAhEDEQA/AJVrieRG7XE8iPmrJLQ4asktEtOhbCUVw//Qy3ExpEC2tZJeaAJ2mxSUVg//2Q=="
+let wholeSum = "8705fe0c2b9abd48d5ef85480d029a0115e7927d4a88bfd48cfa2d43824c2a64"
+let better = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wgARCAANABMDASEAAhEBAxEB/8QAFwABAQEBAAAAAAAAAAAAAAAABAADBf/EABgBAAIDAAAAAAAAAAAAAAAAAAMFAQQG/9oADAMBAAIQAxAAAAHlLkiYzHZlXOJisf/EABkQAAMBAQEAAAAAAAAAAAAAAAABAgMSE//aAAgBAQABBQKcicjyJhEwjhH/xAAZEQADAAMAAAAAAAAAAAAAAAAAAQMCEhP/2gAIAQMBAT8BhU6kM2bs/8QAFxEBAAMAAAAAAAAAAAAAAAAAAAECEf/aAAgBAgEBPwGstVlr/8QAFBABAAAAAAAAAAAAAAAAAAAAIP/aAAgBAQAGPwJf/8QAGhAAAgIDAAAAAAAAAAAAAAAAAAEQYREhMf/aAAgBAQABPyGsrFryZFgP/9oADAMBAAIAAwAAABBszf/EABgRAQADAQAAAAAAAAAAAAAAAAABESEx/9oACAEDAQE/EOaMsyKn/8QAFxEBAAMAAAAAAAAAAAAAAAAAAAEQEf/aAAgBAgEBPxCvM0//xAAXEAEBAQEAAAAAAAAAAAAAAAAAITER/9oACAEBAAE/EMDAgI0bjP/Z"
+let betterSum = "4dc2e2061288e1ee8c42baaac94b51078ddf9d636e29334b5940efb6d8e85cb8"
+
+func TestAsLibjpeg(t mut testing.T) {
+    for c in [][2]string{[2]string{whole, wholeSum}, [2]string{better, betterSum}} {
+        let data, _ = base64.StdEncoding.DecodeString(c[0])
+        let m, err = Decode(data)
+        if err != error.No || m.W != 19 || m.H != 13 || m.Format != image.RGBA {
+            t.Fatal(m.W, m.H, m.Format, err)
+        }
+        let sum = sha256.Sum256(m.Pix)
+        if hex.EncodeToString(sum[:]) != c[1] {
+            t.Errorf("other pixels than libjpeg's")
+        }
+        for n in 0..len(data) {
+            let _, cerr = Decode(data[:n])
+            if cerr == error.No {
+                t.Errorf("read, cut at %v of %v", n, len(data))
+            }
+        }
+    }
+}
+
+func made(format image.Format, w i64, h i64) image.Image {
+    let mut m = image.New(w, h, image.RGBA)
+    for y in 0..h {
+        for x in 0..w {
+            m.Set(x, y, image.RGB(u8(x * 255 / w), u8(y * 255 / h), u8((x + y) * 255 / (w + h))))
+        }
+    }
+    return m.To(format)
+}
+
+func TestThereAndBack(t mut testing.T) {
+    for format in []image.Format{image.Gray, image.Gray16, image.RGBA, image.RGBA16, image.CMYK} {
+        for size in [][2]i64{[2]i64{1, 1}, [2]i64{16, 8}, [2]i64{17, 33}, [2]i64{70, 45}} {
+            for sharp in []bool{false, true} {
+                for progressive in []bool{false, true} {
+                    let m = made(format, size[0], size[1])
+                    let data = EncodeWith(m, Options{ Quality: 95, Sharp: sharp, Progressive: progressive })
+                    let back, err = Decode(data)
+                    if err != error.No || back.W != m.W || back.H != m.H {
+                        t.Fatal(format, size, sharp, progressive, err)
+                    }
+                    let mut far = 0
+                    for y in 0..m.H {
+                        for x in 0..m.W {
+                            let a = m.At(x, y)
+                            let b = back.At(x, y)
+                            far += max(i64(a.R) - i64(b.R), i64(b.R) - i64(a.R)) + max(i64(a.G) - i64(b.G), i64(b.G) - i64(a.G)) + max(i64(a.B) - i64(b.B), i64(b.B) - i64(a.B))
+                        }
+                    }
+                    if far / (m.W * m.H * 3) > 257 * 6 {
+                        t.Errorf("%v %v sharp %v progressive %v: %v off", format, size, sharp, progressive, far / (m.W * m.H * 3 * 257))
+                    }
+                }
+            }
+        }
+    }
+}
+
+func FuzzDecode(f mut testing.F) {
+    for s in []string{whole, better} {
+        let data, _ = base64.StdEncoding.DecodeString(s)
+        f.Add(data)
+    }
+    f.Add(Encode(made(image.CMYK, 9, 9), 50))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let m, err = Decode(data)
+        if err == error.No && m.W * m.H < 20000 {
+            let back, berr = Decode(EncodeWith(m, Options{ Quality: 30, Progressive: true }))
+            if berr != error.No || back.W != m.W {
+                t.Errorf("not again: %v", berr)
+            }
+        }
+    })
+}

@@ -1,0 +1,85 @@
+module jpeg
+
+// The transform of libjpeg's jidctint.c and jfdctint.c, by Loeffler, Ligtenberg
+// and Moschytz: 13 bits after the point, and 2 more kept between the passes.
+
+let c0298 = 2446
+let c0390 = 3196
+let c0541 = 4433
+let c0765 = 6270
+let c0899 = 7373
+let c1175 = 9633
+let c1501 = 12299
+let c1847 = 15137
+let c1961 = 16069
+let c2053 = 16819
+let c2562 = 20995
+let c3072 = 25172
+
+// clamp is v + 128 as a byte, the nearest there is.
+func clamp(v i64) u8 {
+    return u8(min(max(v + 128, 0), 255))
+}
+
+// idct makes the 8 x 8 pixels at at of a block, and clears it; last is the last
+// number (in the file's order) that is not 0.
+func idct(pix mut []u8, at i64, stride i64, b mut [64]i64, last i64) {
+    if last == 0 {
+        // the first pass gives dc << 2 in the first row's every... column 0 only
+        let v = clamp((b[0] << 2 + 16) >> 5)
+        b[0] = 0
+        for y in 0..8 {
+            let row = at + y * stride
+            for x in 0..8 {
+                pix[row + x] = v
+            }
+        }
+        return
+    }
+    for x in 0..8 {
+        if b[x + 8] | b[x + 16] | b[x + 24] | b[x + 32] | b[x + 40] | b[x + 48] | b[x + 56] == 0 {
+            let v = b[x] << 2
+            for k in 0..8 {
+                b[x + k * 8] = v
+            }
+            continue
+        }
+        let r = turn([8]i64{b[x], b[x + 8], b[x + 16], b[x + 24], b[x + 32], b[x + 40], b[x + 48], b[x + 56]})
+        for k in 0..8 {
+            b[x + k * 8] = (r[k] + 1 << 10) >> 11
+        }
+    }
+    for y in 0..8 {
+        let r = turn([8]i64{b[y * 8], b[y * 8 + 1], b[y * 8 + 2], b[y * 8 + 3], b[y * 8 + 4], b[y * 8 + 5], b[y * 8 + 6], b[y * 8 + 7]})
+        let row = at + y * stride
+        for x in 0..8 {
+            pix[row + x] = clamp((r[x] + 1 << 17) >> 18)
+        }
+    }
+    for i in 0..64 {
+        b[i] = 0
+    }
+}
+
+// turn is the transform of one row or column, 13 bits more.
+func turn(v [8]i64) [8]i64 {
+    let z1 = (v[2] + v[6]) * c0541
+    let e2 = z1 - v[6] * c1847
+    let e3 = z1 + v[2] * c0765
+    let e0 = (v[0] + v[4]) << 13
+    let e1 = (v[0] - v[4]) << 13
+    let t0 = e0 + e3
+    let t3 = e0 - e3
+    let t1 = e1 + e2
+    let t2 = e1 - e2
+    let z5 = (v[7] + v[3] + v[5] + v[1]) * c1175
+    let a = (v[7] + v[1]) * -c0899
+    let b = (v[5] + v[3]) * -c2562
+    let c = (v[7] + v[3]) * -c1961 + z5
+    let d = (v[5] + v[1]) * -c0390 + z5
+    let o0 = v[7] * c0298 + a + c
+    let o1 = v[5] * c2053 + b + d
+    let o2 = v[3] * c3072 + b + c
+    let o3 = v[1] * c1501 + a + d
+    return [8]i64{t0 + o3, t1 + o2, t2 + o1, t3 + o0, t3 - o0, t2 - o1, t1 - o2, t0 - o3}
+}
