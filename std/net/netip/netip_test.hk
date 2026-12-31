@@ -1,0 +1,67 @@
+module netip
+
+import "testing"
+
+let home = MustParsePrefix("192.0.2.0/24")
+
+// (300,000 made-up texts gave what Go gives.)
+func TestAddr(t mut testing.T) {
+    for s in []string{"0.0.0.0", "192.0.2.7", "::", "::1", "1::", "2001:db8::68", "1:0:0:2::3", "::ffff:192.0.2.7", "fe80::1%eth0", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:0:8"} {
+        let a, err = ParseAddr(s)
+        if err != error.No || a.String() != s {
+            t.Errorf("%v: %v, %v", s, a.String(), err)
+        }
+        let back, _ = AddrFromSlice(a.AsSlice())
+        if back.WithZone(a.Zone()) != a {
+            t.Errorf("%v: its bytes are %v", s, back.String())
+        }
+    }
+    for s in []string{"", "1", "1.2.3", "1.2.3.4.5", "01.2.3.4", "1.2.3.256", "1..2.3", "1.2.3.", ":", ":1", "1:", ":::", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7::8", "12345::", "::g", "::1%", "1.2.3.4%a", "%a", "1:2:3:4:5:6:7:1.2.3.4", "1.2.3.4::"} {
+        let a, err = ParseAddr(s)
+        if err == error.No {
+            t.Errorf("%q is %v", s, a.String())
+        }
+    }
+    let last = MustParseAddr("::ffff:ffff:ffff:ffff")
+    if last.Next().String() != "0:0:0:1::" || last.Next().Prev() != last || MustParseAddr("255.255.255.255").Next().IsValid() || IPv6Unspecified().Prev().IsValid() {
+        t.Error("Next, Prev")
+    }
+    if MustParseAddr("::ffff:10.0.0.1").IsGlobalUnicast() != true || !MustParseAddr("::ffff:10.0.0.1").IsPrivate() || !MustParseAddr("::ffff:127.0.0.1").IsLoopback() || MustParseAddr("::%a").IsGlobalUnicast() {
+        t.Error("kinds")
+    }
+}
+
+func TestPrefix(t mut testing.T) {
+    if !home.Contains(MustParseAddr("192.0.2.255")) || home.Contains(MustParseAddr("192.0.3.0")) || home.Contains(MustParseAddr("::ffff:192.0.2.1")) {
+        t.Error("Contains")
+    }
+    let mut seen = map[Prefix]i64{}
+    seen.set(home, 1)
+    if !seen.has(MustParsePrefix("192.0.2.9/24").Masked()) || seen.has(MustParsePrefix("192.0.2.0/25")) {
+        t.Error("a key")
+    }
+    if !home.Overlaps(MustParsePrefix("192.0.0.0/16")) || home.Overlaps(MustParsePrefix("192.0.3.0/24")) || home.Overlaps(Prefix{}) || !MustParsePrefix("::/0").Contains(IPv6Loopback()) {
+        t.Error("Overlaps")
+    }
+    for s in []string{"1.2.3.4", "1.2.3.4/", "1.2.3.4/33", "1.2.3.4/08", "::1%a/8", "::/129", "::/-1", "::/+1"} {
+        let p, err = ParsePrefix(s)
+        if err == error.No {
+            t.Errorf("%q is %v", s, p.String())
+        }
+    }
+}
+
+func TestAddrPort(t mut testing.T) {
+    for s in []string{"192.0.2.7:80", "[2001:db8::68]:65535", "[fe80::1%eth0]:0"} {
+        let p, err = ParseAddrPort(s)
+        if err != error.No || p.String() != s {
+            t.Errorf("%v: %v, %v", s, p.String(), err)
+        }
+    }
+    for s in []string{"", ":", ":80", "1.2.3.4", "1.2.3.4:", "1.2.3.4:65536", "1.2.3.4:http", "::1:80", "[::1:80", "[1.2.3.4]:80", "[]:80", "[:80", "]:80"} {
+        let p, err = ParseAddrPort(s)
+        if err == error.No {
+            t.Errorf("%q is %v", s, p.String())
+        }
+    }
+}

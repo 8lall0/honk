@@ -1,0 +1,58 @@
+module user
+
+import "errors"
+import "os"
+import "testing"
+
+func TestLines(t mut testing.T) {
+    let text = "# users\n\n+ann:x:1:1:::\nroot:x:0:0:Root,room 1,,:/root:/bin/sh\n  ann:x:1000:1000:Ann:/home/ann:/bin/sh\nbad:x:12a:1::/:\nshort:x:7\n"
+    if len(line(text, "ann", 0, 6)) != 7 || line(text, "1000", 2, 6)[5] != "/home/ann" {
+        t.Error("ann")
+    }
+    for s in []string{"bad", "short", "an", "# users", "x"} {
+        if len(line(text, s, 0, 6)) != 0 {
+            t.Error(s)
+        }
+    }
+    for s in []string{"", "-n", "+", "a:b", "a\nroot"} {
+        if fits(s) {
+            t.Errorf("%q fits", s)
+        }
+    }
+}
+
+func TestCurrent(t mut testing.T) {
+    if os.GOOS() == "windows" {
+        let me, err = Current()
+        if err != error.No || me.Username == "" || me.HomeDir == "" {
+            t.Errorf("%v %v", me, err)
+        }
+        return
+    }
+    let root, err = Lookup("root")
+    if err != error.No || root.Uid != "0" || root.HomeDir == "" {
+        t.Fatalf("%v %v", root, err)
+    }
+    let same, _ = LookupId("0")
+    if same != root {
+        t.Errorf("%v", same)
+    }
+    let g, gerr = LookupGroupId(root.Gid)
+    let by, _ = LookupGroup(g.Name)
+    if gerr != error.No || by != g {
+        t.Errorf("%v %v %v", g, by, gerr)
+    }
+    let ids, ierr = root.GroupIds()
+    if ierr != error.No || ids[0] != root.Gid {
+        t.Errorf("%v %v", ids, ierr)
+    }
+    let _, none = Lookup("no such user")
+    let _, group = LookupGroup("-x")
+    if !errors.Is(none, ErrUnknown) || !errors.Is(group, ErrUnknown) {
+        t.Errorf("%v %v", none, group)
+    }
+    let _, bad = LookupId("root")
+    if bad == error.No {
+        t.Error("a name is not a number")
+    }
+}

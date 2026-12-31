@@ -1,0 +1,220 @@
+// Package user looks up the computer's users and groups.
+//
+//	let me, ?err = user.Current()
+//	fmt.Println(me.Username, me.HomeDir)
+//
+// They are looked for in /etc/passwd and /etc/group, then with the system's own
+// getent (id on a Mac), which knows those of a network's directory too. On
+// Windows there is only Current.
+module user
+
+import "os"
+import "os/exec"
+import "strconv"
+import "strings"
+
+// ErrUnknown is there is no such user or group.
+let ErrUnknown = error("user: unknown")
+
+// User is a user of the computer. Uid and Gid are numbers, but on Windows,
+// where Uid is a security identifier (S-1-5-...) and Gid is "".
+struct User {
+    Username string
+    Name     string // the person's, when it is known
+    Uid      string
+    Gid      string // of their own group
+    HomeDir  string
+}
+
+// Group is a group of users.
+struct Group {
+    Name string
+    Gid  string
+}
+
+// Current is the user running the program.
+func Current() (User, error) {
+    if os.GOOS() == "windows" {
+        return onWindows()
+    }
+    let id = str(os.Getuid())
+    let u, err = LookupId(id)
+    if err == error.No {
+        return u, err
+    }
+    // a container may run as a number that has no name
+    let name = os.Getenv("USER")
+    let home = os.Getenv("HOME")
+    if name == "" || home == "" {
+        return User{}, err
+    }
+    return User{ Username: name, Name: name, Uid: id, Gid: str(os.Getgid()), HomeDir: home }, error.No
+}
+
+func onWindows() (User, error) {
+    let root = os.Getenv("SystemRoot")
+    if root == "" {
+        return User{}, error("user: %SystemRoot% is not defined")
+    }
+    let mut c = exec.Command(root + "\\System32\\whoami.exe", "/user", "/fo", "csv", "/nh")
+    let out, ?err = c.Output()
+    let text, _ = string(out)
+    // "computer\name","S-1-5-21-..."
+    let name, id, ok = strings.Cut(strings.Trim(strings.TrimSpace(text), "\""), "\",\"")
+    if !ok || !strings.HasPrefix(id, "S-") {
+        return User{}, error("user: whoami said " + strconv.Quote(text))
+    }
+    let home, ?herr = os.UserHomeDir()
+    return User{ Username: clone(name), Name: clone(name), Uid: clone(id), HomeDir: home }, error.No
+}
+
+// Lookup is the user of that name.
+func Lookup(name string) (User, error) {
+    return find(name, 0)
+}
+
+// LookupId is the user of that number.
+func LookupId(uid string) (User, error) {
+    let _, err = strconv.ParseUint(uid, 10)
+    if err != error.No {
+        return User{}, error("user: not a user's number: " + strconv.Quote(uid))
+    }
+    return find(uid, 2)
+}
+
+// LookupGroup is the group of that name.
+func LookupGroup(name string) (Group, error) {
+    return findGroup(name, 0)
+}
+
+// LookupGroupId is the group of that number.
+func LookupGroupId(gid string) (Group, error) {
+    let _, err = strconv.ParseUint(gid, 10)
+    if err != error.No {
+        return Group{}, error("user: not a group's number: " + strconv.Quote(gid))
+    }
+    return findGroup(gid, 2)
+}
+
+// GroupIds is the numbers of the groups the user is in, their own first.
+func (u User) GroupIds() ([]string, error) {
+    let mut out = []string{u.Gid}
+    if os.GOOS() == "windows" || !fits(u.Username) {
+        return []string{}, unknown(u.Username)
+    }
+    let all, ran = ask("id", []string{"-G", u.Username})
+    if ran {
+        for id in strings.Fields(all) {
+            if id != u.Gid {
+                append(mut out, id)
+            }
+        }
+        return out, error.No
+    }
+    let text, ?err = os.ReadFile("/etc/group")
+    let groups, _ = string(text)
+    for l in strings.Split(groups, "\n") {
+        let p = fields(l, 4)
+        if len(p) == 4 && p[2] != u.Gid {
+            for name in strings.Split(p[3], ",") {
+                if name == u.Username {
+                    append(mut out, p[2])
+                }
+            }
+        }
+    }
+    return out, error.No
+}
+
+func unknown(what string) error {
+    return wrap(ErrUnknown, strconv.Quote(what))
+}
+
+// fits reports whether s can be a name: nothing that a line of the files or a
+// program asked for it would take for something else.
+func fits(s string) bool {
+    if s == "" || s[0] == '-' || s[0] == '+' {
+        return false
+    }
+    for i in 0..len(s) {
+        if s[i] == ':' || s[i] < ' ' {
+            return false
+        }
+    }
+    return true
+}
+
+// fields cuts a line of passwd or group in n parts or more, none when it is
+// not one.
+func fields(l string, n i64) []string {
+    let p = strings.Split(strings.TrimSpace(l), ":")
+    if len(p) < n || !fits(p[0]) || p[0][0] == '#' {
+        return []string{}
+    }
+    let _, err = strconv.ParseUint(p[2], 10)
+    if err != error.No {
+        return []string{}
+    }
+    return p
+}
+
+// line is the parts of the line of a file whose part which is s.
+func line(text string, s string, which i64, n i64) []string {
+    for l in strings.Split(text, "\n") {
+        let p = fields(l, n)
+        if len(p) > 0 && p[which] == s {
+            return p
+        }
+    }
+    return []string{}
+}
+
+// ask runs one of the system's programs, by where it is and not by $PATH.
+func ask(name string, args []string) (string, bool) {
+    let mut c = exec.Command("/usr/bin/" + name, args...)
+    let out, err = c.Output()
+    let text, bad = string(out)
+    return text, err == error.No && bad == error.No
+}
+
+// lookup is the parts of the line about s in a file, or of the one the system
+// knows.
+func lookup(file string, s string, which i64, n i64) []string {
+    if !fits(s) || os.GOOS() == "windows" {
+        return []string{}
+    }
+    let data, _ = os.ReadFile("/etc/" + file)
+    let text, _ = string(data)
+    let p = line(text, s, which, n)
+    if len(p) > 0 {
+        return p
+    }
+    if os.GOOS() == "darwin" && file == "passwd" {
+        let found, _ = ask("id", []string{"-P", s})
+        return line(found, s, which, n)
+    }
+    let found, _ = ask("getent", []string{file, s})
+    return line(found, s, which, n)
+}
+
+func find(s string, which i64) (User, error) {
+    let p = lookup("passwd", s, which, 6)
+    if len(p) < 6 {
+        return User{}, unknown(s)
+    }
+    // a Mac's id has three more parts before the name
+    let mut at = 4
+    if len(p) >= 10 {
+        at = 7
+    }
+    let name, _, _ = strings.Cut(p[at], ",")
+    return User{ Username: p[0], Name: clone(name), Uid: p[2], Gid: p[3], HomeDir: p[at + 1] }, error.No
+}
+
+func findGroup(s string, which i64) (Group, error) {
+    let p = lookup("group", s, which, 3)
+    if len(p) < 3 {
+        return Group{}, unknown(s)
+    }
+    return Group{ Name: p[0], Gid: p[2] }, error.No
+}
