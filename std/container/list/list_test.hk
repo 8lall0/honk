@@ -1,0 +1,113 @@
+module list
+
+import "math/rand"
+import "testing"
+
+func text(l List[string]) string {
+    let mut out = ""
+    for s in l.All {
+        out += s
+    }
+    // and back
+    let mut back = ""
+    let mut e, more = l.Back()
+    for more {
+        back = l.At(e) + back
+        e, more = l.Prev(e)
+    }
+    if back != out {
+        return out + " but " + back
+    }
+    return out
+}
+
+func TestList(t mut testing.T) {
+    let mut l List[string]
+    let _, none = l.Front()
+    let b = l.PushBack("b")
+    let a = l.PushFront("a")
+    let d = l.PushBack("d")
+    let c = l.InsertBefore("c", d)
+    let e = l.InsertAfter("e", d)
+    if none || text(l) != "abcde" || l.Len() != 5 {
+        t.Error(text(l))
+    }
+    l.MoveToFront(c)
+    l.MoveToBack(a)
+    l.MoveAfter(b, e)
+    l.MoveBefore(e, c)
+    l.MoveBefore(d, d)
+    if text(l) != "ecdba" {
+        t.Error(text(l))
+    }
+    l.Entry(d) = "D"
+    if l.Remove(c) != "c" || l.Has(c) || l.Has(Element{}) || text(l) != "eDba" {
+        t.Error(text(l))
+    }
+    // the place is used again, the old element stays gone
+    let f = l.PushBack("f")
+    let _, after = l.Next(c)
+    if l.Has(c) || !l.Has(f) || after || c == f {
+        t.Error("an old element")
+    }
+    l.Clear()
+    if l.Has(f) || l.Len() != 0 || text(l) != "" {
+        t.Error("Clear")
+    }
+    let _ = l.PushBack("x")
+    if text(l) != "x" {
+        t.Error(text(l))
+    }
+}
+
+// The same moves on a list and on a slice.
+func TestAsSlice(t mut testing.T) {
+    let mut l List[string]
+    let mut in []Element
+    let mut want []string
+    let mut r = rand.New(5, 6)
+    for step in 0..3000 {
+        let n = len(in)
+        let i = r.IntN(n + 1)
+        if n < 3 || r.IntN(5) < 2 && n < 50 {
+            let s = str(step) + " "
+            let mut e Element
+            if i == n {
+                e = l.PushBack(clone(s))
+            } else {
+                e = l.InsertBefore(clone(s), in[i])
+            }
+            let mut a = clone(in[:i])
+            append(mut a, e)
+            append(mut a, in[i:]...)
+            in = a
+            let mut w = clone(want[:i])
+            append(mut w, s)
+            append(mut w, want[i:]...)
+            want = w
+        } else {
+            let k = i % n
+            let e = in[k]
+            let mut a = clone(in[:k])
+            append(mut a, in[k + 1:]...)
+            let mut w = clone(want[:k])
+            append(mut w, want[k + 1:]...)
+            if r.IntN(2) == 0 {
+                l.MoveToBack(e)
+                append(mut a, e)
+                append(mut w, want[k])
+            } else if l.Remove(e) != want[k] {
+                t.Fatal("Remove")
+            }
+            in = a
+            want = w
+        }
+        let mut all = ""
+        for w in want {
+            all += w
+        }
+        if text(l) != all || l.Len() != len(want) {
+            t.Fatalf("step %v: %v, not %v", step, text(l), all)
+        }
+    }
+}

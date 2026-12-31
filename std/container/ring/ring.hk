@@ -1,0 +1,94 @@
+// Package ring has a circle of values and a place in it.
+//
+//	let mut r = ring.New([]string{"red", "green", "blue"})
+//	r.Move(-1)
+//	r.Value() // blue
+//
+// For the last few of many (Go's usual use of a ring) make one with as many
+// zero values, and Put each: it takes the place of the oldest.
+module ring
+
+// Ring is a circle; its zero value is empty.
+struct Ring[T any] {
+    v []T
+    at i64
+}
+
+// New is a circle of v, at its first.
+func New[T any](v own []T) Ring[T] {
+    return Ring[T]{ v: v }
+}
+
+// Len is how many values are in the circle.
+func (r Ring[T]) Len() i64 {
+    return len(r.v)
+}
+
+func (r Ring[T]) some() {
+    if len(r.v) == 0 {
+        panic("ring: it is empty")
+    }
+}
+
+// Value is the one r is at; it panics when the ring is empty.
+func (r Ring[T]) Value() &T {
+    r.some()
+    return r.v[r.at]
+}
+
+// Entry is Value, to change it.
+func (r mut Ring[T]) Entry() &mut T {
+    r.some()
+    return r.v[r.at]
+}
+
+// Move goes on by n values, back when n is negative.
+func (r mut Ring[T]) Move(n i64) {
+    let all = len(r.v)
+    if all > 0 {
+        r.at = ((r.at + n % all) % all + all) % all
+    }
+}
+
+// Put makes v the value r is at, and goes on by one.
+func (r mut Ring[T]) Put(v own T) {
+    r.some()
+    r.v[r.at] = v
+    r.Move(1)
+}
+
+// Insert puts v before the one r is at: last, when going on from it.
+func (r mut Ring[T]) Insert(v own T) {
+    append(mut r.v, v)
+    for let mut i = len(r.v) - 1; i > r.at; i-- {
+        swap(mut r.v, i, i - 1)
+    }
+    if len(r.v) > 1 {
+        r.at++
+    }
+}
+
+// Remove takes out the one r is at, which is then at the next; it panics when
+// the ring is empty.
+func (r mut Ring[T]) Remove() T {
+    r.some()
+    let last = len(r.v) - 1
+    for i in r.at..last {
+        swap(mut r.v, i, i + 1)
+    }
+    let v = take(mut r.v[last])
+    truncate(mut r.v, last)
+    if r.at == last {
+        r.at = 0
+    }
+    return v
+}
+
+// All goes round once, from the one r is at: for v in r.All.
+func (r Ring[T]) All(yield func(T) bool) {
+    for i in 0..len(r.v) {
+        if !yield(r.v[(r.at + i) % len(r.v)]) {
+            return
+        }
+    }
+}

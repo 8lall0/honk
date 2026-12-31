@@ -1,0 +1,109 @@
+// Package ascii85 is the encoding of PostScript, PDF and btoa: 4 bytes in 5
+// letters, a quarter longer where base64 is a third.
+//
+//	let s = ascii85.EncodeToString([]u8("hi there")) // "BPAT2BOu3q"
+//	let b, ?err = ascii85.DecodeString(s)
+//
+// The marks some put around it, <~ and ~>, are not written, and left out when
+// read.
+module ascii85
+
+import "encoding/binary"
+import "strings"
+
+// EncodeToString is src in ascii85; 4 bytes of zero are the letter z.
+func EncodeToString(src []u8) string {
+    let mut out = make([]u8, MaxEncodedLen(len(src)))
+    let mut at = 0
+    let mut i = 0
+    for i < len(src) {
+        let n = min(4, len(src) - i)
+        let mut v = u32(0)
+        if n == 4 {
+            v = binary.BigEndian.Uint32(src[i:i + 4])
+        } else {
+            for k in 0..n {
+                v |= u32(src[i + k]) << (24 - 8 * k)
+            }
+        }
+        i += n
+        if v == 0 && n == 4 {
+            out[at] = 'z'
+            at++
+            continue
+        }
+        // a part of 4 has one letter more than bytes
+        for let mut k = 4; k >= 0; k-- {
+            if k <= n {
+                out[at + k] = '!' + u8(v % 85)
+            }
+            v /= 85
+        }
+        at += n + 1
+    }
+    truncate(mut out, at)
+    let s, _ = string(out)
+    return s
+}
+
+// MaxEncodedLen is the most letters n bytes take.
+func MaxEncodedLen(n i64) i64 {
+    return n / 4 * 5 + (n % 4 * 5 + 3) / 4
+}
+
+// DecodeString is the bytes s encodes. Spaces and line ends are skipped; with an
+// error, what was before it is given.
+func DecodeString(s string) ([]u8, error) {
+    let mut from = 0
+    let mut to = len(s)
+    let whole = strings.TrimSpace(s)
+    if strings.HasPrefix(whole, "<~") && strings.HasSuffix(whole, "~>") && len(whole) >= 4 {
+        from = strings.Index(s, "<~") + 2
+        to = strings.LastIndex(s, "~>")
+    }
+    let mut out []u8
+    let mut v = 0
+    let mut n = 0
+    for i in from..to {
+        let c = s[i]
+        if c <= ' ' {
+            continue
+        }
+        if c == 'z' && n == 0 {
+            append(mut out, 0, 0, 0, 0)
+            continue
+        }
+        if c < '!' || c > 'u' {
+            return out, corrupt(i)
+        }
+        v = v * 85 + i64(c - '!')
+        n++
+        if n == 5 {
+            if v > 0xffffffff {
+                return out, corrupt(i)
+            }
+            append(mut out, u8(v >> 24), u8(v >> 16 & 255), u8(v >> 8 & 255), u8(v & 255))
+            v = 0
+            n = 0
+        }
+    }
+    if n == 1 {
+        return out, corrupt(to) // (one letter is no byte)
+    }
+    if n > 1 {
+        for _ in n..5 {
+            v = v * 85 + 84
+        }
+        if v > 0xffffffff {
+            return out, corrupt(to)
+        }
+        for k in 0..n - 1 {
+            append(mut out, u8(v >> (24 - 8 * k) & 255))
+        }
+    }
+    return out, error.No
+}
+
+func corrupt(at i64) error {
+    return error(format("illegal ascii85 data at input byte %v", at))
+}

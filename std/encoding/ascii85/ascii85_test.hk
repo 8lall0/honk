@@ -1,0 +1,43 @@
+module ascii85
+
+import "bytes"
+import "testing"
+
+func TestKnown(t mut testing.T) {
+    // (from Go and Python)
+    let text = "Man is distinguished, not only by his reason, but by this singular passion from other animals"
+    let want = "9jqo^BlbD-BleB1DJ+*+F(f,q/0JhKF<GL>Cj@.4Gp$d7F!,L7@<6@)/0JDEF<G%<+EV:2F!,O<DJ+*.@<*K0@<6L(Df-\\0Ec5e;DffZ(EZee.Bl.9pEr"
+    if EncodeToString([]u8(text)) != want {
+        t.Error(EncodeToString([]u8(text)))
+    }
+    for s in []string{"", "z", "zz", "!!", "s8W-!", "BOPs)FD,5.", "zBOPs)z"} {
+        let b, err = DecodeString(s)
+        if err != error.No || EncodeToString(b) != s {
+            t.Errorf("%v: %v %v", s, b, err)
+        }
+    }
+    let marked, err = DecodeString(" <~BPAT\n 2BOu3q~>\n")
+    if err != error.No || !bytes.Equal(marked, []u8("hi there")) {
+        t.Errorf("%v %v", marked, err)
+    }
+    for s in []string{"!", "BOPs)!", "s8W-\"", "uuuuu", "uu", "BzOP", "v", "~", "<~", "é"} {
+        let b, bad = DecodeString(s)
+        if s != "<~" && bad == error.No {
+            t.Errorf("%q is %v", s, b)
+        }
+    }
+}
+
+func TestAll(t mut testing.T) {
+    let mut b []u8
+    let mut x = u32(1)
+    for n in 0..300 {
+        let s = EncodeToString(b)
+        let back, err = DecodeString(s)
+        if err != error.No || !bytes.Equal(back, b) || len(s) > MaxEncodedLen(n) {
+            t.Fatalf("%v bytes: %v", n, err)
+        }
+        x = wrapAdd(wrapMul(x, 1664525), 1013904223)
+        append(mut b, u8(x >> 16 & 255))
+    }
+}

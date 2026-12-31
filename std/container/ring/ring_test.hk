@@ -1,0 +1,50 @@
+module ring
+
+import "testing"
+
+func text(r Ring[string]) string {
+    let mut out = ""
+    for s in r.All {
+        out += s
+    }
+    return out
+}
+
+func TestRing(t mut testing.T) {
+    let mut r = New([]string{"a", "b", "c"})
+    r.Move(-1)
+    if r.Value() != "c" || text(r) != "cab" {
+        t.Error(text(r))
+    }
+    r.Move(7)
+    r.Insert("x")
+    if text(r) != "abcx" {
+        t.Error(text(r))
+    }
+    r.Move(3)
+    if r.Remove() != "x" || text(r) != "abc" {
+        t.Error(text(r))
+    }
+    r.Entry() += "!"
+    if r.Remove() != "a!" || r.Remove() != "b" || r.Remove() != "c" || r.Len() != 0 {
+        t.Error(text(r))
+    }
+    r.Move(5)
+    r.Insert("1")
+    r.Insert("2")
+    if text(r) != "12" {
+        t.Error(text(r))
+    }
+    // the last three of ten
+    let mut last = New(make([]i64, 3))
+    for i in 0..10 {
+        last.Put(i)
+    }
+    let mut sum = 0
+    for i in last.All {
+        sum = sum * 10 + i
+    }
+    if sum != 789 {
+        t.Error(sum)
+    }
+}

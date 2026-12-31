@@ -1,0 +1,318 @@
+// Package cmplx has complex numbers and their functions. The language has no
+// type for them: a Complex is a struct, and its arithmetic methods.
+//
+//	let i = cmplx.Of(0.0, 1.0)
+//	cmplx.Exp(i.Scale(math.Pi)) // -1, nearly
+//
+// Of a function with many answers the usual one is given; at a cut the sign of
+// a zero says on which side of it a number is. The formulas are W. Kahan's
+// ("Branch Cuts for Complex Elementary Functions", 1987).
+module cmplx
+
+import "math"
+
+// Complex is the number Re + Im i.
+struct Complex {
+    Re f64
+    Im f64
+}
+
+// Of is re + im i.
+func Of(re f64, im f64) Complex {
+    return Complex{ Re: re, Im: im }
+}
+
+func (a Complex) Add(b Complex) Complex {
+    return Of(a.Re + b.Re, a.Im + b.Im)
+}
+
+func (a Complex) Sub(b Complex) Complex {
+    return Of(a.Re - b.Re, a.Im - b.Im)
+}
+
+func (a Complex) Mul(b Complex) Complex {
+    return Of(a.Re * b.Re - a.Im * b.Im, a.Re * b.Im + a.Im * b.Re)
+}
+
+// Scale is a times a real number.
+func (a Complex) Scale(by f64) Complex {
+    return Of(a.Re * by, a.Im * by)
+}
+
+// Div is a / b, also where the squares of b's parts would not fit.
+func (a Complex) Div(b Complex) Complex {
+    // (R. L. Smith)
+    if math.Abs(b.Re) >= math.Abs(b.Im) {
+        let r = b.Im / b.Re
+        let d = b.Re + b.Im * r
+        if b.Re == 0.0 {
+            return Of(a.Re / math.Abs(b.Re), a.Im / math.Abs(b.Re)) // by 0
+        }
+        return Of((a.Re + a.Im * r) / d, (a.Im - a.Re * r) / d)
+    }
+    let r = b.Re / b.Im
+    let d = b.Re * r + b.Im
+    return Of((a.Re * r + a.Im) / d, (a.Im * r - a.Re) / d)
+}
+
+func (a Complex) Neg() Complex {
+    return Of(-a.Re, -a.Im)
+}
+
+// Conj is Re - Im i.
+func (a Complex) Conj() Complex {
+    return Of(a.Re, -a.Im)
+}
+
+// String is "(1+2i)".
+func (a Complex) String() string {
+    let im = str(a.Im)
+    if im[0] == '-' || im[0] == '+' {
+        return format("(%v%vi)", a.Re, im)
+    }
+    return format("(%v+%vi)", a.Re, im)
+}
+
+// byI is a times i, and byMinusI times -i, exactly.
+func (a Complex) byI() Complex {
+    return Of(-a.Im, a.Re)
+}
+
+func (a Complex) byMinusI() Complex {
+    return Of(a.Im, -a.Re)
+}
+
+// Inf is infinite in both parts.
+func Inf() Complex {
+    return Of(math.Inf(1), math.Inf(1))
+}
+
+// NaN is not a number in both parts.
+func NaN() Complex {
+    return Of(math.NaN(), math.NaN())
+}
+
+// IsInf reports whether a part of x is infinite.
+func IsInf(x Complex) bool {
+    return math.IsInf(x.Re, 0) || math.IsInf(x.Im, 0)
+}
+
+// IsNaN reports whether a part of x is no number, and none infinite.
+func IsNaN(x Complex) bool {
+    return !IsInf(x) && (math.IsNaN(x.Re) || math.IsNaN(x.Im))
+}
+
+// Abs is how far x is from 0.
+func Abs(x Complex) f64 {
+    return math.Hypot(x.Re, x.Im)
+}
+
+// Phase is the angle of x, from -Pi to Pi.
+func Phase(x Complex) f64 {
+    return math.Atan2(x.Im, x.Re)
+}
+
+// Polar is how far x is from 0 and its angle.
+func Polar(x Complex) (f64, f64) {
+    return Abs(x), Phase(x)
+}
+
+// Rect is the number at that distance and angle.
+func Rect(r f64, angle f64) Complex {
+    let s, c = math.Sincos(angle)
+    return Of(r * c, r * s)
+}
+
+func Sqrt(x Complex) Complex {
+    if x.Im == 0.0 {
+        if x.Re < 0.0 {
+            return Of(0.0, math.Copysign(math.Sqrt(-x.Re), x.Im))
+        }
+        return Of(math.Sqrt(math.Abs(x.Re)), x.Im)
+    }
+    if math.IsInf(x.Im, 0) {
+        return Of(math.Inf(1), x.Im)
+    }
+    // scaled, for Hypot of the largest and of the smallest
+    let mut a = x.Re * 0.25
+    let mut b = x.Im * 0.25
+    let mut scale = 2.0
+    if math.Abs(x.Re) <= 4.0 && math.Abs(x.Im) <= 4.0 {
+        a = x.Re * 18014398509481984.0 // 2^54
+        b = x.Im * 18014398509481984.0
+        scale = 0.000000007450580596923828125 // 2^-27
+    }
+    let t = math.Sqrt(0.5 * math.Hypot(a, b) + 0.5 * math.Abs(a))
+    let u = scale * math.Abs(0.5 * b / t)
+    if a >= 0.0 {
+        return Of(scale * t, math.Copysign(u, x.Im))
+    }
+    return Of(u, math.Copysign(scale * t, x.Im))
+}
+
+func Exp(x Complex) Complex {
+    if x.Im == 0.0 {
+        return Of(math.Exp(x.Re), x.Im)
+    }
+    let s, c = math.Sincos(x.Im)
+    if x.Re > 709.0 && x.Re < 1500.0 {
+        // e^Re alone does not fit
+        let half = math.Exp(x.Re * 0.5)
+        return Of(half * c * half, half * s * half)
+    }
+    let r = math.Exp(x.Re)
+    return Of(r * c, r * s)
+}
+
+func Log(x Complex) Complex {
+    let a = max(math.Abs(x.Re), math.Abs(x.Im))
+    let b = min(math.Abs(x.Re), math.Abs(x.Im))
+    let r = math.Hypot(a, b)
+    if r > 0.5 && r < 2.0 {
+        // close to 1 the logarithm is what is left of 1
+        return Of(0.5 * math.Log1p(less(a, b)), Phase(x))
+    }
+    if a > 1e300 && !math.IsInf(a, 1) {
+        return Of(math.Log(math.Hypot(a * 0.25, b * 0.25)) + 2.0 * math.Ln2, Phase(x))
+    }
+    return Of(math.Log(r), Phase(x))
+}
+
+// less is a*a + b*b - 1, with the bits the squares lose.
+func less(a f64, b f64) f64 {
+    let p = a * a
+    let q = b * b
+    let pe = math.FMA(a, a, -p)
+    let qe = math.FMA(b, b, -q)
+    return p - 1.0 + q + pe + qe
+}
+
+func Log10(x Complex) Complex {
+    return Log(x).Scale(math.Log10E)
+}
+
+// Pow is x to the power y; anything to the power 0 is 1.
+func Pow(x Complex, y Complex) Complex {
+    if y == Of(0.0, 0.0) {
+        return Of(1.0, 0.0)
+    }
+    if x.Re == 0.0 && x.Im == 0.0 {
+        if y.Re < 0.0 {
+            if y.Im == 0.0 {
+                return Of(math.Inf(1), 0.0)
+            }
+            return Inf()
+        }
+        if y.Re > 0.0 {
+            return Of(0.0, 0.0)
+        }
+        return NaN()
+    }
+    let r, angle = Polar(x)
+    let mut size = math.Pow(r, y.Re)
+    let mut turn = y.Re * angle
+    if y.Im != 0.0 {
+        size *= math.Exp(-y.Im * angle)
+        turn += y.Im * math.Log(r)
+    }
+    return Rect(size, turn)
+}
+
+func Sinh(x Complex) Complex {
+    if x.Im == 0.0 {
+        return Of(math.Sinh(x.Re), x.Im)
+    }
+    let s, c = math.Sincos(x.Im)
+    if math.Abs(x.Re) > 709.0 && math.Abs(x.Re) < 1500.0 {
+        let half = math.Exp(math.Abs(x.Re) * 0.5)
+        return Of(math.Copysign(half * 0.5, x.Re) * c * half, half * 0.5 * s * half)
+    }
+    return Of(math.Sinh(x.Re) * c, math.Cosh(x.Re) * s)
+}
+
+func Cosh(x Complex) Complex {
+    if x.Im == 0.0 {
+        return Of(math.Cosh(x.Re), math.Sinh(x.Re) * x.Im)
+    }
+    let s, c = math.Sincos(x.Im)
+    if math.Abs(x.Re) > 709.0 && math.Abs(x.Re) < 1500.0 {
+        let half = math.Exp(math.Abs(x.Re) * 0.5)
+        return Of(half * 0.5 * c * half, math.Copysign(half * 0.5, x.Re) * s * half)
+    }
+    return Of(math.Cosh(x.Re) * c, math.Sinh(x.Re) * s)
+}
+
+func Tanh(x Complex) Complex {
+    if math.Abs(x.Re) > 20.0 {
+        // 1, but for what is too small to be seen in it
+        let s, c = math.Sincos(x.Im)
+        return Of(math.Copysign(1.0, x.Re), 4.0 * s * c * math.Exp(-2.0 * math.Abs(x.Re)))
+    }
+    let t = math.Tan(x.Im)
+    let more = 1.0 + t * t
+    let s = math.Sinh(x.Re)
+    let r = math.Sqrt(1.0 + s * s)
+    if math.IsInf(t, 0) {
+        return Of(r / s, 1.0 / t)
+    }
+    let d = 1.0 + more * s * s
+    return Of(more * r * s / d, t / d)
+}
+
+func Sin(x Complex) Complex {
+    return Sinh(x.byI()).byMinusI()
+}
+
+func Cos(x Complex) Complex {
+    return Cosh(x.byI())
+}
+
+func Tan(x Complex) Complex {
+    return Tanh(x.byI()).byMinusI()
+}
+
+// Cot is 1 / Tan.
+func Cot(x Complex) Complex {
+    return Of(1.0, 0.0).Div(Tan(x))
+}
+
+func Asin(x Complex) Complex {
+    let a = Sqrt(Of(1.0 - x.Re, -x.Im))
+    let b = Sqrt(Of(1.0 + x.Re, x.Im))
+    return Of(math.Atan2(x.Re, a.Re * b.Re - a.Im * b.Im), math.Asinh(a.Re * b.Im - a.Im * b.Re))
+}
+
+func Acos(x Complex) Complex {
+    let a = Sqrt(Of(1.0 - x.Re, -x.Im))
+    let b = Sqrt(Of(1.0 + x.Re, x.Im))
+    return Of(2.0 * math.Atan2(a.Re, b.Re), math.Asinh(b.Re * a.Im - b.Im * a.Re))
+}
+
+func Atanh(x Complex) Complex {
+    let far = math.Abs(x.Re) > 1e150 || math.Abs(x.Im) > 1e150
+    if far {
+        // 1 / x is what is left, and a quarter turn
+        return Of(Of(1.0, 0.0).Div(x).Re, math.Copysign(math.Pi / 2.0, x.Im))
+    }
+    let a = math.Abs(x.Re)
+    let near = (1.0 - a) * (1.0 - a) + x.Im * x.Im
+    let mut re = 0.25 * math.Log1p(4.0 * a / near)
+    if near == 0.0 && (a != 1.0 || x.Im != 0.0) {
+        re = 0.5 * (math.Ln2 - math.Log(math.Hypot(1.0 - a, x.Im))) // (so near 1 that the squares are 0)
+    }
+    return Of(math.Copysign(re, x.Re), 0.5 * math.Atan2(2.0 * x.Im, (1.0 - a) * (1.0 + a) - x.Im * x.Im))
+}
+
+func Asinh(x Complex) Complex {
+    return Asin(x.byI()).byMinusI()
+}
+
+func Acosh(x Complex) Complex {
+    let a = Sqrt(Of(x.Re - 1.0, x.Im))
+    let b = Sqrt(Of(x.Re + 1.0, x.Im))
+    return Of(math.Asinh(a.Re * b.Re + a.Im * b.Im), 2.0 * math.Atan2(a.Im, b.Re))
+}
+
+func Atan(x Complex) Complex {
+    return Atanh(x.byI()).byMinusI()
+}

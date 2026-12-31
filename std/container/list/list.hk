@@ -1,0 +1,237 @@
+// Package list has a doubly linked list: values put in, taken out and moved
+// anywhere without the others moving. Most programs want a slice; a list is for
+// what a cache does, moving what was used last to the front.
+//
+//	let mut l list.List[string]
+//	let a = l.PushBack("a")
+//	l.PushFront("b")
+//	l.MoveToFront(a)
+//	for s in l.All { ... } // a, b
+//
+// An Element names a value in its list as long as it is there. It is a plain
+// value: a map can hold it.
+module list
+
+// Element is where a value is. The zero Element is none.
+struct Element {
+    at   i64 // in nodes, + 1
+    turn i64 // of the node: which of the values that were there
+}
+
+struct node[T any] {
+    v []T // one, or none when it is free
+    prev i64
+    next i64
+    turn i64
+}
+
+// List is a list; its zero value is empty.
+struct List[T any] {
+    nodes []node[T] // 0 is the ring's start: its next is the first, its prev the last
+    free i64        // a node that is free, whose next is another; 0 none
+    n i64
+}
+
+// Len is how many values are in the list.
+func (l List[T]) Len() i64 {
+    return l.n
+}
+
+// Has reports whether e is still in the list.
+func (l List[T]) Has(e Element) bool {
+    return e.at > 0 && e.at < len(l.nodes) && l.nodes[e.at].turn == e.turn && len(l.nodes[e.at].v) == 1
+}
+
+func (l List[T]) element(at i64) (Element, bool) {
+    if at == 0 {
+        return Element{}, false
+    }
+    return Element{ at: at, turn: l.nodes[at].turn }, true
+}
+
+// Front is the first element, false when there is none.
+func (l List[T]) Front() (Element, bool) {
+    if l.n == 0 {
+        return Element{}, false
+    }
+    return l.element(l.nodes[0].next)
+}
+
+// Back is the last element, false when there is none.
+func (l List[T]) Back() (Element, bool) {
+    if l.n == 0 {
+        return Element{}, false
+    }
+    return l.element(l.nodes[0].prev)
+}
+
+// Next is the element after e, false after the last and when e is gone.
+func (l List[T]) Next(e Element) (Element, bool) {
+    if !l.Has(e) {
+        return Element{}, false
+    }
+    return l.element(l.nodes[e.at].next)
+}
+
+// Prev is the element before e, false before the first and when e is gone.
+func (l List[T]) Prev(e Element) (Element, bool) {
+    if !l.Has(e) {
+        return Element{}, false
+    }
+    return l.element(l.nodes[e.at].prev)
+}
+
+func (l List[T]) must(e Element) i64 {
+    if !l.Has(e) {
+        panic("list: the element is not in the list")
+    }
+    return e.at
+}
+
+// At is the value at e; it panics when e is gone (Has).
+func (l List[T]) At(e Element) &T {
+    let at = l.must(e)
+    return l.nodes[at].v[0]
+}
+
+// Entry is the value at e, to change it; it panics when e is gone.
+func (l mut List[T]) Entry(e Element) &mut T {
+    let at = l.must(e)
+    return l.nodes[at].v[0]
+}
+
+// put puts v in a node after another.
+func (l mut List[T]) put(v own T, after i64) Element {
+    if len(l.nodes) == 0 {
+        append(mut l.nodes, node[T]{})
+    }
+    let mut at = l.free
+    if at == 0 {
+        at = len(l.nodes)
+        append(mut l.nodes, node[T]{})
+    } else {
+        l.free = l.nodes[at].next
+    }
+    append(mut l.nodes[at].v, v)
+    l.n++
+    l.tie(at, after)
+    return Element{ at: at, turn: l.nodes[at].turn }
+}
+
+func (l mut List[T]) tie(at i64, after i64) {
+    let next = l.nodes[after].next
+    l.nodes[at].prev = after
+    l.nodes[at].next = next
+    l.nodes[after].next = at
+    l.nodes[next].prev = at
+}
+
+func (l mut List[T]) untie(at i64) {
+    let prev = l.nodes[at].prev
+    let next = l.nodes[at].next
+    l.nodes[prev].next = next
+    l.nodes[next].prev = prev
+}
+
+// PushFront puts v before all others.
+func (l mut List[T]) PushFront(v own T) Element {
+    return l.put(v, 0)
+}
+
+// PushBack puts v after all others.
+func (l mut List[T]) PushBack(v own T) Element {
+    let mut last = 0
+    if len(l.nodes) > 0 {
+        last = l.nodes[0].prev
+    }
+    return l.put(v, last)
+}
+
+// InsertBefore puts v before e; it panics when e is gone.
+func (l mut List[T]) InsertBefore(v own T, e Element) Element {
+    let at = l.must(e)
+    let prev = l.nodes[at].prev
+    return l.put(v, prev)
+}
+
+// InsertAfter puts v after e; it panics when e is gone.
+func (l mut List[T]) InsertAfter(v own T, e Element) Element {
+    let at = l.must(e)
+    return l.put(v, at)
+}
+
+// Remove takes e out of the list and gives its value; it panics when e is gone.
+func (l mut List[T]) Remove(e Element) T {
+    let at = l.must(e)
+    l.untie(at)
+    let mut v = take(mut l.nodes[at].v)
+    l.nodes[at].turn++
+    l.nodes[at].next = l.free
+    l.free = at
+    l.n--
+    return take(mut v[0])
+}
+
+// MoveToFront puts e before all others; it panics when e is gone.
+func (l mut List[T]) MoveToFront(e Element) {
+    let at = l.must(e)
+    l.untie(at)
+    l.tie(at, 0)
+}
+
+// MoveToBack puts e after all others; it panics when e is gone.
+func (l mut List[T]) MoveToBack(e Element) {
+    let at = l.must(e)
+    l.untie(at)
+    let last = l.nodes[0].prev
+    l.tie(at, last)
+}
+
+// MoveBefore puts e before mark; it panics when one of them is gone.
+func (l mut List[T]) MoveBefore(e Element, mark Element) {
+    let at = l.must(e)
+    let to = l.must(mark)
+    if at != to {
+        l.untie(at)
+        let prev = l.nodes[to].prev
+        l.tie(at, prev)
+    }
+}
+
+// MoveAfter puts e after mark; it panics when one of them is gone.
+func (l mut List[T]) MoveAfter(e Element, mark Element) {
+    let at = l.must(e)
+    let to = l.must(mark)
+    if at != to {
+        l.untie(at)
+        l.tie(at, to)
+    }
+}
+
+// All goes through the values, first to last: for v in l.All.
+func (l List[T]) All(yield func(T) bool) {
+    let mut e, more = l.Front()
+    for more {
+        if !yield(l.nodes[e.at].v[0]) {
+            return
+        }
+        e, more = l.Next(e)
+    }
+}
+
+// Clear takes all values out.
+func (l mut List[T]) Clear() {
+    for i in 1..len(l.nodes) {
+        if len(l.nodes[i].v) == 1 {
+            l.nodes[i].v = []T{}
+            l.nodes[i].turn++
+            l.nodes[i].next = l.free
+            l.free = i
+        }
+    }
+    if len(l.nodes) > 0 {
+        l.nodes[0].next = 0
+        l.nodes[0].prev = 0
+    }
+    l.n = 0
+}

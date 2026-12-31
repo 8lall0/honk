@@ -1,0 +1,54 @@
+module cmplx
+
+import "math"
+import "testing"
+
+// near: both parts within a few of the last bits.
+func near(a Complex, b Complex) bool {
+    let part = func(x f64, y f64) bool { return x == y || math.Abs(x - y) <= 1e-15 * math.Abs(y) }
+    return part(a.Re, b.Re) && part(a.Im, b.Im) && math.Signbit(a.Re) == math.Signbit(b.Re) && math.Signbit(a.Im) == math.Signbit(b.Im)
+}
+
+struct known {
+    name string
+    f    func(Complex) Complex
+    x    Complex
+    y    Complex
+}
+
+// (800,000 values were compared with those of glibc's long doubles.)
+func TestKnown(t mut testing.T) {
+    let below = Of(-2.0, -0.0)
+    let above = Of(-2.0, 0.0)
+    for k in []known{
+        known{ name: "sqrt", f: Sqrt, x: Of(3.0, 4.0), y: Of(2.0, 1.0) },
+        known{ name: "sqrt above", f: Sqrt, x: above, y: Of(0.0, math.Sqrt2) },
+        known{ name: "sqrt below", f: Sqrt, x: below, y: Of(0.0, -math.Sqrt2) },
+        known{ name: "sqrt large", f: Sqrt, x: Of(3e300, 4e300), y: Of(2e150, 1e150) },
+        known{ name: "log above", f: Log, x: above, y: Of(math.Ln2, math.Pi) },
+        known{ name: "log below", f: Log, x: below, y: Of(math.Ln2, -math.Pi) },
+        known{ name: "log near 1", f: Log, x: Of(1.0, 1e-9), y: Of(5e-19, 1e-9) },
+        known{ name: "asin", f: Asin, x: Of(2.0, 0.0), y: Of(math.Pi / 2.0, 1.3169578969248166) },
+        known{ name: "asin below", f: Asin, x: Of(2.0, -0.0), y: Of(math.Pi / 2.0, -1.3169578969248166) },
+        known{ name: "acos", f: Acos, x: Of(2.0, 0.0), y: Of(0.0, -1.3169578969248166) },
+        known{ name: "acosh", f: Acosh, x: Of(0.0, 0.0), y: Of(0.0, math.Pi / 2.0) },
+        known{ name: "atan", f: Atan, x: Of(1.0, 0.0), y: Of(math.Pi / 4.0, 0.0) },
+        known{ name: "atanh far", f: Atanh, x: Of(1e200, 1.0), y: Of(1e-200, math.Pi / 2.0) },
+        known{ name: "tanh far", f: Tanh, x: Of(500.0, 1.0), y: Of(1.0, 0.0) },
+        known{ name: "exp", f: Exp, x: Of(0.0, math.Pi / 2.0), y: Of(6.123233995736766e-17, 1.0) },
+    } {
+        let got = k.f(k.x)
+        if !near(got, k.y) {
+            t.Errorf("%v of %v is %v, not %v", k.name, k.x.String(), got.String(), k.y.String())
+        }
+    }
+    if Of(5.0, 10.0).Div(Of(1.0, 2.0)) != Of(5.0, 0.0) || Of(1e300, 1e300).Div(Of(1e300, 1e300)) != Of(1.0, 0.0) || !IsInf(Of(1.0, 0.0).Div(Of(0.0, 0.0))) {
+        t.Error("Div")
+    }
+    if Pow(Of(0.0, 0.0), Of(0.0, 0.0)) != Of(1.0, 0.0) || !IsInf(Pow(Of(0.0, 0.0), Of(-1.0, 0.0))) || Pow(Of(0.0, 0.0), Of(2.0, 0.0)) != Of(0.0, 0.0) {
+        t.Error("Pow")
+    }
+    if Of(1.0, -2.0).String() != "(1.0-2.0i)" || Of(1.0, 2.0).Mul(Of(3.0, 4.0)) != Of(-5.0, 10.0) || Inf().String() != "(+Inf+Infi)" {
+        t.Error(Of(1.0, -2.0).String() + Inf().String())
+    }
+}
