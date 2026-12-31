@@ -86,6 +86,10 @@ func Index(f File) []Named {
         let mut fd = clone(f.Funcs[i])
         rnFunc(mut fd, mut r)
     }
+    for cd in f.Consts {
+        let mut v = clone(cd.Value)
+        rnExpr(mut v, mut r)
+    }
     // the type names in declarations: fields, variants, defined types
     for sd in f.Structs {
         for fl in sd.Fields {
@@ -367,6 +371,11 @@ func rnStmt(s mut Stmt, r mut renum) {
             }
             rnName(mut r, x.Key.Name)
             rnName(mut r, x.Val.Name)
+            for b in [3]Binding{x.Key, x.Val, x.Val2} {
+                if b.Name != "" && b.Name != "_" {
+                    rnNote(mut r, b.Id, b.Pos, b.Name, NDef)
+                }
+            }
             rnExpr(mut x.Range, mut r)
             rnExpr(mut x.Hi, mut r)
             rnBlock(mut x.Body, mut r)

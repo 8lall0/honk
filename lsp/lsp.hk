@@ -15,6 +15,7 @@ import "load"
 import "os"
 import "path"
 import "path/filepath"
+import "slices"
 import "strconv"
 import "strings"
 import "syntax"
@@ -671,10 +672,7 @@ func (s mut Server) atPosition(method string, pp PositionParams) string {
             return marshal(s.location(u, e.Def, 0))
         }
         "textDocument/references" {
-            let mut locs []Location
-            for r in u.idx.References(e.Def) {
-                append(mut locs, s.location(u, r.Pos, r.Len))
-            }
+            let locs, _ = s.uses(dir, u, e)
             return marshal(locs)
         }
         else {
@@ -793,6 +791,91 @@ func (s mut Server) calls(incoming bool, item CallHierarchyItem) string {
     return marshal(out)
 }
 
+// uses is where the name of e, an entry of u (the module in dir), is used and
+// declared: in what u is made of, and in the project's other modules, which u
+// knows nothing of (those that import it, and tests). The second result is
+// one of them that could not be read, "" for none.
+func (s mut Server) uses(dir string, u Unit, e check.LspEntry) ([]Location, string) {
+    let mut locs []Location
+    let mut seen map[string]bool
+    for r in u.idx.References(e.Def) {
+        s.use(mut locs, mut seen, u, r)
+    }
+    let mut unread = ""
+    // (a lower-case name is its module's own, and u has all of that)
+    if e.Def.File <= 0 || e.Def.File >= len(u.names) || e.Name == "" || e.Name[0] < 'A' || e.Name[0] > 'Z' {
+        return locs, unread
+    }
+    let def = absName(u.root, u.names[e.Def.File])
+    for d in modulesNaming(s.open, u.root, e.Name) {
+        if d == dir {
+            continue
+        }
+        let p, lerrs = load.LoadModuleOverlay(d, s.arch, s.open)
+        if len(lerrs) > 0 {
+            unread = d
+            continue
+        }
+        let c = check.Check(p)
+        let names = c.FileNames()
+        let o = Unit{ root: clone(p.Root), names: clone(names), wide: s.wideFiles(p.Root, names), idx: c.LspIndex(p) }
+        for i in 1..len(o.names) {
+            if absName(o.root, o.names[i]) == def {
+                for r in o.idx.References(syntax.Pos{ File: i, Line: e.Def.Line, Col: e.Def.Col }) {
+                    s.use(mut locs, mut seen, o, r)
+                }
+            }
+        }
+    }
+    return locs, unread
+}
+
+func (s Server) use(locs mut []Location, seen mut map[string]bool, u Unit, r check.LspEntry) {
+    let loc = s.location(u, r.Pos, r.Len)
+    let key = fmt.Sprintf("%v:%v:%v", loc.Uri, loc.Range.Start.Line, loc.Range.Start.Character)
+    if !seen.has(key) {
+        seen.set(key, true)
+        append(mut locs, loc)
+    }
+}
+
+// modulesNaming is the directories of root's project with a Honk file that
+// has name in it (as open has it, or on disk); not those of a project inside.
+func modulesNaming(open map[string]string, root string, name string) []string {
+    let mut out []string
+    let mut dirs = []string{root}
+    for len(dirs) > 0 {
+        let dir = dirs[len(dirs) - 1]
+        truncate(mut dirs, len(dirs) - 1)
+        let entries, err = os.ReadDir(dir)
+        if err != error.No {
+            continue
+        }
+        let mut names = false
+        for e in entries {
+            let at = path.Join(dir, e.Name())
+            if e.IsDir() {
+                let _, merr = os.Stat(path.Join(at, "honk.mod"))
+                if !strings.HasPrefix(e.Name(), ".") && merr != error.No {
+                    append(mut dirs, at)
+                }
+            } else if !names && strings.HasSuffix(at, ".hk") {
+                if open.has(at) {
+                    let t, _ = open.get(at)
+                    names = strings.Contains(t, name)
+                } else {
+                    let data, rerr = os.ReadFile(at)
+                    names = rerr == error.No && strings.Contains(text(data), name)
+                }
+            }
+        }
+        if names {
+            append(mut out, dir)
+        }
+    }
+    return out
+}
+
 // renameTarget is the name at a position that a rename may change: its
 // entry, or why not (std's, a dependency's, a built-in's).
 func (s mut Server) renameTarget(pp PositionParams) (Unit, check.LspEntry, string) {
@@ -846,10 +929,32 @@ func (s mut Server) rename(rp RenameParams) (string, string) {
         return "", "\"" + n + "\" is not a name"
     }
     let mut byUri map[string][]TextEdit
-    for r in u.idx.References(e.Def) {
-        let loc = s.location(u, r.Pos, r.Len)
+    let mut after = clone(s.open) // the texts with the new name
+    let locs, unread = s.uses(path.Dir(uriPath(pp.TextDocument.Uri)), u, e)
+    if unread != "" {
+        return "", "not renamed: " + unread + " may use this name, and cannot be read (honk check says why)"
+    }
+    for loc in locs {
         let ent = byUri.entry(loc.Uri)
         append(mut ent, TextEdit{ Range: clone(loc.Range), NewText: clone(n) })
+    }
+    // The compiler has the last word: names the index does not know (in a
+    // generic function, a variant in a pattern) make the result not compile.
+    let mut dirs = []string{path.Dir(uriPath(pp.TextDocument.Uri))}
+    for uri in byUri.keys() {
+        let es, _ = byUri.get(uri)
+        let file = uriPath(uri)
+        after.set(clone(file), edited(s.docText(file), es, n))
+        if !slices.Contains(dirs, path.Dir(file)) {
+            append(mut dirs, path.Dir(file))
+        }
+    }
+    for d in dirs {
+        let was, _ = s.faults(d, s.open)
+        let now, first = s.faults(d, after)
+        if now > was {
+            return "", "not renamed, some uses would be missed: " + first
+        }
     }
     // {"changes": {uri: [edits]}}: the map by hand (its keys are URIs)
     let mut out = "{\"changes\":{"
@@ -864,6 +969,44 @@ func (s mut Server) rename(rp RenameParams) (string, string) {
     }
     out += "}}"
     return out, ""
+}
+
+// faults is how many errors the module in dir has with the texts of open in
+// place of the files', and one of them.
+func (s Server) faults(dir string, open map[string]string) (i64, string) {
+    let p, lerrs = load.LoadModuleOverlay(dir, s.arch, open)
+    let mut diags = clone(lerrs)
+    let mut names = clone(p.FileNames)
+    if len(diags) == 0 {
+        let c = check.Check(p)
+        diags = c.Errors()
+        names = c.FileNames()
+    }
+    if len(diags) == 0 {
+        return 0, ""
+    }
+    return len(diags), load.FormatDiag(names, diags[0])
+}
+
+// edited is t with each of es, places of one name, written n.
+func edited(t string, es []TextEdit, n string) string {
+    let mut lines = strings.Split(t, "\n")
+    let mut by = clone(es) // from the end, for the places before to stay
+    slices.SortFunc(mut by, func(a TextEdit, b TextEdit) i64 {
+        if a.Range.Start.Line != b.Range.Start.Line {
+            return b.Range.Start.Line - a.Range.Start.Line
+        }
+        return b.Range.Start.Character - a.Range.Start.Character
+    })
+    for e in by {
+        let i = e.Range.Start.Line
+        if i >= len(lines) {
+            continue
+        }
+        let l = clone(lines[i])
+        lines[i] = l[:unitByte(l, e.Range.Start.Character)] + n + l[unitByte(l, e.Range.End.Character):]
+    }
+    return strings.Join(lines, "\n")
 }
 
 // implementations: the types satisfying the interface named at a position.

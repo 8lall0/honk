@@ -602,8 +602,8 @@ func (ps mut parser) constDecl() ConstDecl {
     if ps.isKw("mut") {
         ps.fail(ps.pos(), "no 'let mut' at module level: Honk has no global mutable state")
     }
-    let name, _ = ps.expectIdent()
-    let mut cd = ConstDecl{ Id: ps.id(), Pos: p, Name: name }
+    let name, np = ps.expectIdent()
+    let mut cd = ConstDecl{ Id: ps.id(), Pos: p, NamePos: np, Name: name }
     if !ps.isOp("=") {
         cd.Type = ps.typeExpr()
     }
@@ -631,7 +631,7 @@ func (ps mut parser) constGroup() []ConstDecl {
         }
         let p = ps.pos()
         let name, _ = ps.expectIdent()
-        let mut cd = ConstDecl{ Id: ps.id(), Pos: p, Name: name }
+        let mut cd = ConstDecl{ Id: ps.id(), Pos: p, NamePos: p, Name: name }
         let typed = !ps.isOp("=") && !ps.isSemi() && !ps.isOp(")")
         if typed {
             cd.Type = ps.typeExpr()

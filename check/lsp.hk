@@ -87,7 +87,7 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
                     kind = 6
                 }
                 let hover = c.funcHover(fd.Id, name)
-                x.add(LspEntry{ Pos: fd.NamePos, Len: len(fd.Name), Def: fd.Pos, Hover: hover, Func: true })
+                x.add(LspEntry{ Pos: fd.NamePos, Len: len(fd.Name), Def: fd.Pos, Hover: hover, Func: true, Name: clone(fd.Name) })
                 append(mut x.funcs, LspFunc{ Name: clone(name), Pos: fd.Pos, Name0: fd.NamePos })
                 append(mut x.syms, LspSymbol{ Name: name, Kind: kind, Pos: fd.Pos, Detail: hover })
             }
@@ -125,6 +125,7 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
             }
             for cd in file.Consts {
                 append(mut x.syms, LspSymbol{ Name: clone(cd.Name), Kind: 14, Pos: cd.Pos, Detail: "let " + cd.Name })
+                x.add(LspEntry{ Pos: cd.NamePos, Len: len(cd.Name), Def: cd.Pos, Hover: "let " + cd.Name, Name: clone(cd.Name) })
             }
         }
     }

@@ -72,12 +72,17 @@ func ShowDiag(root string, fileNames []string, d syntax.Diag) string {
     }
     let line = strings.TrimRight(lines[d.Pos.Line - 1], "\r")
     let mut pad = ""
-    for i in 0..min(d.Pos.Col - 1, len(line)) {
-        if line[i] == '\t' {
-            pad += "\t"
-        } else if line[i] < 0x80 || line[i] >= 0xC0 {
-            pad += " " // one for a character, however many bytes it has
+    let mut col = 1 // in characters, as Pos.Col
+    for _, r in line {
+        if col >= d.Pos.Col {
+            break
         }
+        if r == '\t' {
+            pad += "\t"
+        } else {
+            pad += " "
+        }
+        col++
     }
     return fmt.Sprintf("%v\n    %v\n    %v^", msg, line, pad)
 }

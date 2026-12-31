@@ -417,3 +417,11 @@ The whole-program composition (each call running its callee) is argued in proof/
 - Wake.tla has one goroutine and one timer; Shutdown.tla's goroutines
   wait on one channel or sleep (no select, no threads: ChanFull.tla's
   shutdown scenario covers those under the older lock order).
+
+## honk lsp
+
+rename refuses, with the reason, what it cannot rename everywhere: an enum's variants, an interface's methods, type parameters, names inside a generic function; files for another processor (`_arm64.hk`...) are not looked at; incoming calls are those of the file's own module and what it imports.
+
+## Local borrows
+
+after `let t = mut w.l[0]`, a compound assignment that calls a function (`t.x += f()`) ends `t`, and so does writing through a borrow made from `t` (`let c = mut t.x`): a later use of `t` is refused. Write `t.x = t.x + f()`.
