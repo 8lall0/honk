@@ -36,14 +36,13 @@ func main() error {
             let data = input(n, k)
             let _, ?werr = one.Write(data)
             let ?cerr = one.Close()
-            let size = one.Written()
             let got = written(one.Reset(bytes.Buffer{}))
             let mut fresh, ?ferr = flate.NewWriter(bytes.Buffer{}, level)
             let _, ?w2err = fresh.Write(data)
             let w, ?f2err = fresh.Finish()
             let mut r = flate.NewReader(bytes.NewReader(clone(got)))
             let back, ?rerr = io.ReadAll(mut r)
-            if bytes.Equal(got, written(w)) && size == len(got) && bytes.Equal(back, data) {
+            if bytes.Equal(got, written(w)) && bytes.Equal(back, data) {
                 same++
             }
             // what is not closed is lost

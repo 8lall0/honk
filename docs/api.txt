@@ -222,7 +222,6 @@ cmp
     func Compare[T ordered](x T, y T) i64
     func Less[T ordered](x T, y T) bool
     func Or[T comparable](vals ...T) T
-    func DeepEqual[T any](x T, y T) bool
 
 compress/brotli
     func (b mut Reader) Read(p mut []u8) (i64, error)
@@ -255,15 +254,10 @@ compress/flate
     func (z mut Writer) Write(p []u8) (i64, error)
     func (z mut Writer) Flush() error
     func (z mut Writer) Close() error
-    func (z mut Writer) WriteRaw(b []u8) error
     func (z own Writer) Finish() (io.Writer, error)
-    func (z Writer) Written() i64
     func (z mut Writer) Reset(w own io.Writer) io.Writer
     func (f mut Reader) Read(p mut []u8) (i64, error)
     func (f mut Reader) Close() error
-    func (f mut Reader) RawBytes(n i64) []u8
-    func (f mut Reader) AtEOF() bool
-    func (f mut Reader) Restart()
     func (f Reader) Err() error
     func (f Reader) Done() bool
     let NoCompression = 0
@@ -386,9 +380,6 @@ crypto/aes
     func (b Block) BlockSize() i64
     func (b Block) Encrypt(dst mut []u8, src []u8)
     func (b Block) Decrypt(dst mut []u8, src []u8)
-    func (b Block) CTR32GHASH(out mut []u8, at i64, src []u8, ctr mut [16]u8, hpr []u8, y mut [16]u8, seal bool) i64
-    func (b Block) CTR32(out mut []u8, at i64, src []u8, ctr mut [16]u8)
-    func (b Block) CBC(data mut []u8, iv mut []u8, seal bool)
     let BlockSize = 16
     func NewCipher(key []u8) (Block, error)
     struct Block {
@@ -402,7 +393,6 @@ crypto/chacha20
     let NonceSize = 12
     func NewUnauthenticatedCipher(key []u8, nonce []u8) (Cipher, error)
     func Block(key [8]u32, counter u32, nonce [3]u32) [64]u8
-    func KeyWords(key []u8) [8]u32
     struct Cipher {
     }
 
@@ -583,7 +573,6 @@ crypto/sha1
     func (d Digest) Sum(b []u8) []u8
     func (d Digest) Size() i64
     func (d Digest) BlockSize() i64
-    func (d Digest) SumInto(out mut []u8)
     let Size = 20
     let BlockSize = 64
     func New() hash.Hash
@@ -599,7 +588,6 @@ crypto/sha256
     func (d Digest) BlockSize() i64
     func (d mut Digest) Write(p []u8) (i64, error)
     func (d Digest) Sum(b []u8) []u8
-    func (d Digest) SumInto(out mut []u8)
     let Size = 32
     let Size224 = 28
     let BlockSize = 64
@@ -622,6 +610,7 @@ crypto/sha3
     func (h mut SHAKE) Read(p mut []u8) (i64, error)
     func (h SHAKE) BlockSize() i64
     func (h mut SHAKE) Reset()
+    func NewDigest() Digest
     func New224() hash.Hash
     func New256() hash.Hash
     func New384() hash.Hash
@@ -646,12 +635,12 @@ crypto/sha512
     func (d Digest) BlockSize() i64
     func (d mut Digest) Write(p []u8) (i64, error)
     func (d Digest) Sum(b []u8) []u8
-    func (d Digest) SumInto(out mut []u8)
     let Size = 64
     let Size384 = 48
     let Size256 = 32
     let Size224 = 28
     let BlockSize = 128
+    func NewDigest() Digest
     func New() hash.Hash
     func New384() hash.Hash
     func New512_224() hash.Hash
@@ -687,26 +676,6 @@ crypto/tls
     func (l Listener) Addr() string
     func (l mut Listener) SetDeadline(t time.Time) error
     func (l mut Listener) Close() error
-    func (q mut QUICClient) Out(level i64) []u8
-    func (q QUICClient) Done() bool
-    func (q QUICClient) HandshakeSecrets() ([]u8, []u8, bool)
-    func (q QUICClient) ApplicationSecrets() ([]u8, []u8, bool)
-    func (q QUICClient) Alert() i64
-    func (q QUICClient) CipherSuite() i64
-    func (q QUICClient) PeerParams() []u8
-    func (q QUICClient) NegotiatedProtocol() string
-    func (q QUICClient) PeerCertificates() []x509.Certificate
-    func (q mut QUICClient) Feed(level i64, data []u8) error
-    func (q mut QUICServer) Out(level i64) []u8
-    func (q QUICServer) Done() bool
-    func (q QUICServer) HandshakeSecrets() ([]u8, []u8, bool)
-    func (q QUICServer) ApplicationSecrets() ([]u8, []u8, bool)
-    func (q QUICServer) CipherSuite() i64
-    func (q QUICServer) PeerParams() []u8
-    func (q QUICServer) NegotiatedProtocol() string
-    func (q QUICServer) ServerName() string
-    func (q QUICServer) Alert() i64
-    func (q mut QUICServer) Feed(level i64, data []u8) error
     func (h mut ReadHalf) Read(buf mut []u8) (i64, error)
     func (h mut ReadHalf) SetReadDeadline(t time.Time) error
     func (h mut ReadHalf) Shutdown() error
@@ -747,9 +716,6 @@ crypto/tls
     let RequireAnyClientCert = 2
     let VerifyClientCertIfGiven = 3
     let RequireAndVerifyClientCert = 4
-    let QUICInitial = 0
-    let QUICHandshake = 2
-    let QUICApplication = 3
     func VersionName(v i64) string
     func CipherSuiteName(id i64) string
     func Client(conn own net.Conn, config Config) Conn
@@ -761,13 +727,6 @@ crypto/tls
     func X509KeyPair(certPEMBlock []u8, keyPEMBlock []u8) (Certificate, error)
     func NewCertificate(chain [][]u8, key any) (Certificate, error)
     func LoadX509KeyPair(certFile string, keyFile string) (Certificate, error)
-    func NewQUICClient(config Config, params []u8) (QUICClient, error)
-    func QUICKeys(id i64, secret []u8) ([]u8, []u8, []u8)
-    func QUICInitialSecrets(dcid []u8) ([]u8, []u8)
-    func QUICAEAD(id i64, key []u8) cipher.AEAD
-    func QUICHeaderMask(id i64, hp []u8, sample []u8) []u8
-    func QUICNextSecret(id i64, secret []u8) []u8
-    func NewQUICServer(config Config, params []u8) QUICServer
     func NewLRUClientSessionCache(capacity i64) ClientSessionCache
     struct Config {
     ServerName string
@@ -802,10 +761,6 @@ crypto/tls
     struct Conn {
     }
     struct Listener {
-    }
-    struct QUICClient {
-    }
-    struct QUICServer {
     }
     struct ClientSessionCache {
     }
@@ -1883,18 +1838,18 @@ math/big
     func (x Rat) FloatString(prec i64) string
     func NewInt(x i64) Int
     func NewUint64(x u64) Int
-    func Parse(s string, base0 i64) (Int, bool)
+    func ParseInt(s string, base0 i64) (Int, bool)
     func NewFloat(x f64, prec i64) Float
-    func FloatInt(x Int, prec i64) Float
-    func FloatRat(x Rat, prec i64) Float
+    func NewFloatInt(x Int, prec i64) Float
+    func NewFloatRat(x Rat, prec i64) Float
     func ParseFloat(s string, prec i64) (Float, bool)
     func MulRange(a i64, b i64) Int
     func Binomial(n i64, k0 i64) Int
     func Random(r mut rand.Rand, n Int) Int
     func Jacobi(x Int, y Int) i64
     func NewRat(a i64, b i64) Rat
-    func RatOf(a Int, b Int) Rat
-    func RatFloat64(f f64) (Rat, bool)
+    func NewRatInt(a Int, b Int) Rat
+    func NewRatFloat64(f f64) (Rat, bool)
     func ParseRat(s string) (Rat, bool)
     struct Int {
     }
@@ -2328,9 +2283,7 @@ net/http
     func StatusText(code i64) string
     func CanonicalHeaderKey(s string) string
     func DetectContentType(data []u8) string
-    func NewCookieJar() CookieJar
     func NewServeMux() ServeMux
-    func NewRecorder() ResponseWriter
     func Error(w mut ResponseWriter, msg string, code i64)
     func NotFound(w mut ResponseWriter, r Request)
     func Redirect(w mut ResponseWriter, r Request, target string, code i64)
@@ -2652,7 +2605,7 @@ os
     func (r Root) WriteFile(name string, data []u8) error
     func (r Root) Stat(name string) (FileInfo, error)
     func (r Root) Lstat(name string) (FileInfo, error)
-    func (r Root) ReadDir(name string) ([]FileInfo, error)
+    func (r Root) ReadDir(name string) ([]DirEntry, error)
     func (r Root) Mkdir(name string) error
     func (r Root) MkdirAll(path string) error
     func (r Root) Remove(name string) error
@@ -2716,7 +2669,7 @@ os
     func ReadDir(name string) ([]DirEntry, error)
     func Remove(name string) error
     func Rename(oldpath string, newpath string) error
-    func Chmod(name string, mode i64) error
+    func Chmod(name string, mode FileMode) error
     func MkdirAll(path string) error
     func RemoveAll(path string) error
     func Getwd() (string, error)
@@ -2844,6 +2797,7 @@ path/filepath
     func CopyDir(dst string, src string) error
 
 reflect
+    func DeepEqual[T any](x T, y T) bool
 
 regexp
     func (re Regexp) String() string
@@ -3665,9 +3619,6 @@ sort
     func Ints(xs mut []i64)
     func Strings(xs mut []string)
     func Floats(xs mut []f64)
-    func IntsFunc(xs mut []i64, less func(i64, i64) bool)
-    func StringsFunc(xs mut []string, less func(string, string) bool)
-    func FloatsFunc(xs mut []f64, less func(f64, f64) bool)
     func IntsAreSorted(xs []i64) bool
     func StringsAreSorted(xs []string) bool
     func SearchInts(xs []i64, x i64) i64

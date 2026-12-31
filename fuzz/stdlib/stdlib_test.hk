@@ -6,7 +6,6 @@ import "compress/brotli"
 import "compress/flate"
 import "compress/gzip"
 import "compress/zlib"
-import "crypto/tls"
 import "crypto/x509"
 import "encoding/asn1"
 import "encoding/base64"
@@ -519,12 +518,12 @@ func FuzzBig(f mut testing.F) {
         if !ok {
             return
         }
-        let x, pok = big.Parse(s, 0)
+        let x, pok = big.ParseInt(s, 0)
         if !pok {
             return
         }
         let out = x.String()
-        let y, ok2 = big.Parse(out, 10)
+        let y, ok2 = big.ParseInt(out, 10)
         if !ok2 || y.Cmp(x) != 0 {
             t.Error("String round trip:", out)
         }
@@ -549,30 +548,6 @@ func FuzzPathStrings(f mut testing.F) {
         let _l = strings.ToLower(s)
         let _e = strings.EqualFold(s, _u)
         let _f = strings.Fields(s)
-    })
-}
-
-func FuzzTLSServerHello(f mut testing.F) {
-    // a client's handshake fed arbitrary server messages
-    f.Add([]u8{2, 0, 0, 70, 3, 3})
-    f.Fuzz(func(t mut testing.T, data []u8) {
-        let mut q, err = tls.NewQUICClient(tls.Config{ ServerName: "example.com", NextProtos: []string{"h3"} }, []u8{})
-        if err != error.No {
-            t.Fatal(err)
-        }
-        let _out = q.Out(tls.QUICInitial)
-        let _e1 = q.Feed(tls.QUICInitial, data)
-        let _e2 = q.Feed(tls.QUICHandshake, data)
-    })
-}
-
-func FuzzTLSClientHello(f mut testing.F) {
-    // a server's handshake fed arbitrary client messages
-    f.Add([]u8{1, 0, 0, 40, 3, 3})
-    f.Fuzz(func(t mut testing.T, data []u8) {
-        let mut q = tls.NewQUICServer(tls.Config{ NextProtos: []string{"h3"} }, []u8{})
-        let _e1 = q.Feed(tls.QUICInitial, data)
-        let _out = q.Out(tls.QUICInitial)
     })
 }
 

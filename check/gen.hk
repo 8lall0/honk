@@ -1572,6 +1572,10 @@ func (g mut Gen) constArrayText(ck Checker, p load.Program, e syntax.Expr, t i64
         return sp("[ %s ]", strings.Join(parts, ", "))
     }
     if e is syntax.EStructLit(s) {
+        if ck.info.LitArrays.has(s.Id) {
+            let mut al, _ = ck.info.LitArrays.getClone(s.Id) // {...} for an array
+            return g.constArrayText(ck, p, al, t)
+        }
         let n = ck.ts.namedOf(t)
         let mut parts []string
         for i in 0..len(ck.ts.named[n].Fields) {

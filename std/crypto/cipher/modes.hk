@@ -45,7 +45,7 @@ func (c mut CTR) XORKeyStream(dst mut []u8, src []u8) {
             for k in 0..16 {
                 ctr[k] = c.ctr[k]
             }
-            cb.CTR32(mut dst, i, src[i:i + blocks * 16], mut ctr)
+            cb.ctr32(mut dst, i, src[i:i + blocks * 16], mut ctr)
             for k in 12..16 {
                 c.ctr[k] = u8((low + blocks) >> (8 * (15 - k)) & 255)
             }
@@ -89,7 +89,7 @@ struct CBC {
 
 // cbcAble is a Block that does CBC itself (aes.Block).
 interface cbcAble {
-    CBC(data mut []u8, iv mut []u8, seal bool)
+    cbc(data mut []u8, iv mut []u8, seal bool)
 }
 
 // NewCBC starts with iv, as long as a block, and at random for each text.
@@ -108,7 +108,7 @@ func (c mut CBC) Encrypt(data mut []u8) error {
         return error("cipher: data that is not whole blocks")
     }
     if c.b is cbcAble(b) {
-        b.CBC(mut data, mut c.iv, true)
+        b.cbc(mut data, mut c.iv, true)
         return error.No
     }
     for k in 0..len(data) / n {
@@ -131,7 +131,7 @@ func (c mut CBC) Decrypt(data mut []u8) error {
         return error("cipher: data that is not whole blocks")
     }
     if c.b is cbcAble(b) {
-        b.CBC(mut data, mut c.iv, false)
+        b.cbc(mut data, mut c.iv, false)
         return error.No
     }
     let mut sent = make([]u8, n)

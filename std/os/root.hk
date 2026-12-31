@@ -330,21 +330,20 @@ func statIn(dir i64, base string) (FileInfo, i64) {
     return FileInfo{ name: base, size: size, mode: modeOf(mode), mtime: time.Unix(sec, nsec) }, code
 }
 
-// ReadDir lists a directory, sorted by name: each file described as Lstat
-// does, so that nothing has to be looked up by name again.
-func (r Root) ReadDir(name string) ([]FileInfo, error) {
+// ReadDir returns the entries of a directory, sorted by name.
+func (r Root) ReadDir(name string) ([]DirEntry, error) {
     let sub, ?err = r.OpenRoot(name)
     let mut list, code = sys_names(sub.fd)
     let ?lerr = r.result("read", name, code)
     sort.Strings(mut list)
-    let mut out []FileInfo
+    let mut out []DirEntry
     for base in list {
         let mut info, got = statIn(sub.fd, base)
         if got < 0 {
             continue // removed meanwhile
         }
         info.path = sub.name + "/" + base
-        append(mut out, info)
+        append(mut out, FileInfoToDirEntry(info))
     }
     return out, error.No
 }

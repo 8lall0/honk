@@ -1338,14 +1338,14 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m i64,
         c.usedImps.set(imp, true)
         let target = c.syms[imp].Import
         let s = c.scopeSym(target, t.Name)
-        if s >= 0 && c.genTypes.has(s) && exported(t.Name) {
+        if s >= 0 && c.genTypes.has(s) && c.sees(target, t.Name) {
             return c.genericType(p, s, t, m, f)
         }
         if s < 0 || c.syms[s].Kind != SymType {
             c.errorf(t.Pos, fmt.Sprintf("module %v has no type %v%v", t.Mod, t.Name, c.memberHint(target, t.Name)))
             return TInvalid
         }
-        if !exported(t.Name) {
+        if !c.sees(target, t.Name) {
             c.errorf(t.Pos, fmt.Sprintf("%v.%v is not exported (names starting with a capital letter are)", t.Mod, t.Name))
         }
         return c.syms[s].Type
@@ -1392,6 +1392,12 @@ func (c Checker) scopeSym(m i64, name string) i64 {
         return s
     }
     return -1
+}
+
+// sees reports whether the module being checked may use name of module mod: its
+// own, exported ones, and between modules of the standard library any.
+func (c Checker) sees(mod i64, name string) bool {
+    return mod == c.mod || exported(name) || isStdPath(c.modPaths[mod]) && isStdPath(c.modPaths[c.mod])
 }
 
 func exported(name string) bool {
@@ -2002,7 +2008,7 @@ func (c mut Checker) member(imp i64, alias string, name string, pos syntax.Pos) 
         c.errorf(pos, fmt.Sprintf("module %v has no %v%v", alias, name, c.memberHint(imp, name)))
         return -1
     }
-    if !exported(name) {
+    if !c.sees(imp, name) {
         c.errorf(pos, fmt.Sprintf("%v.%v is not exported (names starting with a capital letter are)", alias, name))
         return -1
     }

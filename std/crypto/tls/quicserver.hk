@@ -1,5 +1,5 @@
 // TLS 1.3 for a QUIC server (RFC 9001): the server's handshake without
-// records, as QUICClient is the client's. Feed the client's CRYPTO data
+// records, as quicClient is the client's. Feed the client's CRYPTO data
 // per level; Out holds what to send; the secrets appear as it advances.
 // A HelloRetryRequest is made when the client's key share is unusable;
 // no resumption or client certificates.
@@ -7,11 +7,11 @@ module tls
 
 import "crypto/rand"
 
-// QUICServer is a server's TLS handshake for a QUIC connection.
+// quicServer is a server's TLS handshake for a QUIC connection.
 //
 // Experimental: for net/quic (QUIC's TLS without records), which may
 // still change in incompatible ways.
-struct QUICServer {
+struct quicServer {
     config     Config
     params     []u8
     inbuf      [4][]u8
@@ -31,59 +31,59 @@ struct QUICServer {
     alert      i64 // the alert of a failure (QUIC sends it as CRYPTO_ERROR 0x100 + alert)
 }
 
-// NewQUICServer starts a handshake that answers with transport
+// newQUICServer starts a handshake that answers with transport
 // parameters params; config holds the certificates and NextProtos (QUIC
 // requires ALPN).
 //
 // Experimental: for net/quic (QUIC's TLS without records), which may
 // still change in incompatible ways.
-func NewQUICServer(config Config, params []u8) QUICServer {
-    return QUICServer{ config: clone(config), params: clone(params) }
+func newQUICServer(config Config, params []u8) quicServer {
+    return quicServer{ config: clone(config), params: clone(params) }
 }
 
-func (q mut QUICServer) Out(level i64) []u8 {
+func (q mut quicServer) Out(level i64) []u8 {
     return take(mut q.out[level])
 }
 
-func (q QUICServer) Done() bool {
+func (q quicServer) Done() bool {
     return q.state == 3
 }
 
 // HandshakeSecrets are the handshake traffic secrets (client, server).
-func (q QUICServer) HandshakeSecrets() ([]u8, []u8, bool) {
+func (q quicServer) HandshakeSecrets() ([]u8, []u8, bool) {
     return clone(q.cHS), clone(q.sHS), len(q.sHS) > 0
 }
 
 // ApplicationSecrets are the 1-RTT traffic secrets (client, server),
 // ready once the server's flight is made.
-func (q QUICServer) ApplicationSecrets() ([]u8, []u8, bool) {
+func (q quicServer) ApplicationSecrets() ([]u8, []u8, bool) {
     return clone(q.cAP), clone(q.sAP), len(q.sAP) > 0
 }
 
-func (q QUICServer) CipherSuite() i64 {
+func (q quicServer) CipherSuite() i64 {
     return q.suiteId
 }
 
 // PeerParams are the client's transport parameters.
-func (q QUICServer) PeerParams() []u8 {
+func (q quicServer) PeerParams() []u8 {
     return clone(q.peerParams)
 }
 
-func (q QUICServer) NegotiatedProtocol() string {
+func (q quicServer) NegotiatedProtocol() string {
     return q.alpn
 }
 
 // ServerName is the name the client asked for (SNI).
-func (q QUICServer) ServerName() string {
+func (q quicServer) ServerName() string {
     return q.serverName
 }
 
 // Alert is the TLS alert of a failed handshake (0: none).
-func (q QUICServer) Alert() i64 {
+func (q quicServer) Alert() i64 {
     return q.alert
 }
 
-func (q mut QUICServer) next(level i64) ([]u8, bool) {
+func (q mut quicServer) next(level i64) ([]u8, bool) {
     let b = q.inbuf[level]
     if len(b) < 4 {
         return []u8{}, false
@@ -98,19 +98,19 @@ func (q mut QUICServer) next(level i64) ([]u8, bool) {
     return msg, true
 }
 
-func (q mut QUICServer) fail(alert i64, err own error) error {
+func (q mut quicServer) fail(alert i64, err own error) error {
     q.alert = alert
     return err
 }
 
 // Feed adds CRYPTO data the client sent at level and advances.
-func (q mut QUICServer) Feed(level i64, data []u8) error {
+func (q mut quicServer) Feed(level i64, data []u8) error {
     putBytes(mut q.inbuf[level], data)
     for {
-        let mut lv = QUICInitial
+        let mut lv = quicInitial
         match q.state {
             2 {
-                lv = QUICHandshake
+                lv = quicHandshake
             }
             3 {
                 return error.No
@@ -129,7 +129,7 @@ func (q mut QUICServer) Feed(level i64, data []u8) error {
 }
 
 // hello answers a ClientHello: a HelloRetryRequest, or the whole flight.
-func (q mut QUICServer) hello(msg []u8) error {
+func (q mut quicServer) hello(msg []u8) error {
     if i64(msg[0]) != typeClientHello {
         return q.fail(alertUnexpectedMessage, error("tls: unexpected message; expected ClientHello"))
     }
@@ -182,7 +182,7 @@ func (q mut QUICServer) hello(msg []u8) error {
         put24(mut q.transcript, s.hashLen())
         putBytes(mut q.transcript, s.digest(msg))
         putBytes(mut q.transcript, hrr)
-        putBytes(mut q.out[QUICInitial], hrr)
+        putBytes(mut q.out[quicInitial], hrr)
         q.state = 1
         return error.No
     }
@@ -211,7 +211,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     }
     let sh = serverHello13(rand.Bytes(32), ch.sessionId, q.suiteId, ch.shareGroup[pick], share.key.PublicKey().Bytes(), false, false)
     putBytes(mut q.transcript, sh)
-    putBytes(mut q.out[QUICInitial], sh)
+    putBytes(mut q.out[quicInitial], sh)
     let early = s.extract([]u8{}, []u8{})
     let hsSecret = s.extract(shared, s.deriveSecret(early, "derived", []u8{}))
     q.cHS = s.deriveSecret(hsSecret, "c hs traffic", q.transcript)
@@ -243,7 +243,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     putBytes(mut flight, certMsg)
     putBytes(mut flight, cvMsg)
     putBytes(mut flight, fin)
-    putBytes(mut q.out[QUICHandshake], flight)
+    putBytes(mut q.out[quicHandshake], flight)
     let master = s.extract([]u8{}, s.deriveSecret(hsSecret, "derived", []u8{}))
     q.cAP = s.deriveSecret(master, "c ap traffic", q.transcript)
     q.sAP = s.deriveSecret(master, "s ap traffic", q.transcript)
@@ -251,7 +251,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     return error.No
 }
 
-func (q mut QUICServer) clientFinished(msg []u8) error {
+func (q mut quicServer) clientFinished(msg []u8) error {
     let s = q.st
     if i64(msg[0]) != typeFinished {
         return q.fail(alertUnexpectedMessage, error("tls: unexpected message; expected client Finished"))

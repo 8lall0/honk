@@ -104,8 +104,29 @@ func (c Checker) undefinedHint(name string) string {
     return didYouMean(name, cands)
 }
 
+// renamed are the standard library's names that changed, and what they are now.
+let renamed = [11][2]string{
+    {"std/math/big.Parse", "big.ParseInt"},
+    {"std/math/big.RatOf", "big.NewRatInt"},
+    {"std/math/big.RatFloat64", "big.NewRatFloat64"},
+    {"std/math/big.FloatInt", "big.NewFloatInt"},
+    {"std/math/big.FloatRat", "big.NewFloatRat"},
+    {"std/net/http.NewCookieJar", "cookiejar.New"},
+    {"std/net/http.NewRecorder", "httptest.NewRecorder"},
+    {"std/sort.IntsFunc", "slices.SortFunc"},
+    {"std/sort.StringsFunc", "slices.SortFunc"},
+    {"std/sort.FloatsFunc", "slices.SortFunc"},
+    {"std/cmp.DeepEqual", "reflect.DeepEqual"},
+}
+
 // memberHint is for a name module imp does not have.
 func (c Checker) memberHint(imp i64, name string) string {
+    let full = c.modPaths[imp] + "." + name
+    for i in 0..len(renamed) {
+        if renamed[i][0] == full {
+            return " (it is " + renamed[i][1] + " since Honk 0.7)"
+        }
+    }
     let mut cands []string
     for k in c.modScopes[imp].keys() {
         if exported(k) {

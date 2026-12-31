@@ -13,11 +13,11 @@ struct Rat {
 
 // NewRat is a / b. It panics if b is 0.
 func NewRat(a i64, b i64) Rat {
-    return RatOf(NewInt(a), NewInt(b))
+    return NewRatInt(NewInt(a), NewInt(b))
 }
 
-// RatOf is a / b. It panics if b is 0.
-func RatOf(a Int, b Int) Rat {
+// NewRatInt is a / b. It panics if b is 0.
+func NewRatInt(a Int, b Int) Rat {
     if b.Sign() == 0 {
         divZero()
     }
@@ -31,30 +31,30 @@ func RatOf(a Int, b Int) Rat {
     return Rat{ num: num, den: den }
 }
 
-// RatFloat64 is exactly f; false for an infinity or NaN.
-func RatFloat64(f f64) (Rat, bool) {
+// NewRatFloat64 is exactly f; false for an infinity or NaN.
+func NewRatFloat64(f f64) (Rat, bool) {
     if f != f || f - f != 0.0 {
         return Rat{}, false
     }
     let frac, exp = math.Frexp(f)
     let m = NewInt(i64(frac * 9007199254740992.0)) // 2^53
     if exp >= 53 {
-        return RatOf(m.Lsh(exp - 53), NewInt(1)), true
+        return NewRatInt(m.Lsh(exp - 53), NewInt(1)), true
     }
-    return RatOf(m, NewInt(1).Lsh(53 - exp)), true
+    return NewRatInt(m, NewInt(1).Lsh(53 - exp)), true
 }
 
 // ParseRat reads "3/4", "-1.25" or "2.5e-3"; false if s is none of them.
 func ParseRat(s string) (Rat, bool) {
     let slash = strings.IndexByte(s, '/')
     if slash >= 0 {
-        let a, ok = Parse(clone(s[:slash]), 10)
-        let b, ok2 = Parse(clone(s[slash + 1:]), 10)
+        let a, ok = ParseInt(clone(s[:slash]), 10)
+        let b, ok2 = ParseInt(clone(s[slash + 1:]), 10)
         let c = s[min(slash + 1, len(s) - 1)]
         if !ok || !ok2 || b.Sign() == 0 || c == '-' || c == '+' {
             return Rat{}, false
         }
-        return RatOf(a, b), true
+        return NewRatInt(a, b), true
     }
     let mut mant = clone(s)
     let mut exp = 0
@@ -75,15 +75,15 @@ func ParseRat(s string) (Rat, bool) {
     if strings.IndexByte(mant, '_') >= 0 {
         return Rat{}, false
     }
-    let n, ok = Parse(mant, 10)
+    let n, ok = ParseInt(mant, 10)
     if !ok {
         return Rat{}, false
     }
     let ten = NewInt(10).Exp(NewInt(max(exp, -exp)), Int{})
     if exp < 0 {
-        return RatOf(n, ten), true
+        return NewRatInt(n, ten), true
     }
-    return RatOf(n.Mul(ten), NewInt(1)), true
+    return NewRatInt(n.Mul(ten), NewInt(1)), true
 }
 
 // Num is the number above the line: x's sign is its.
@@ -122,11 +122,11 @@ func (x Rat) Abs() Rat {
 
 // Inv is 1 / x. It panics if x is 0.
 func (x Rat) Inv() Rat {
-    return RatOf(x.Denom(), x.num)
+    return NewRatInt(x.Denom(), x.num)
 }
 
 func (x Rat) Add(y Rat) Rat {
-    return RatOf(x.num.Mul(y.Denom()).Add(y.num.Mul(x.Denom())), x.Denom().Mul(y.Denom()))
+    return NewRatInt(x.num.Mul(y.Denom()).Add(y.num.Mul(x.Denom())), x.Denom().Mul(y.Denom()))
 }
 
 func (x Rat) Sub(y Rat) Rat {
@@ -134,12 +134,12 @@ func (x Rat) Sub(y Rat) Rat {
 }
 
 func (x Rat) Mul(y Rat) Rat {
-    return RatOf(x.num.Mul(y.num), x.Denom().Mul(y.Denom()))
+    return NewRatInt(x.num.Mul(y.num), x.Denom().Mul(y.Denom()))
 }
 
 // Quo is x / y. It panics if y is 0.
 func (x Rat) Quo(y Rat) Rat {
-    return RatOf(x.num.Mul(y.Denom()), x.Denom().Mul(y.num))
+    return NewRatInt(x.num.Mul(y.Denom()), x.Denom().Mul(y.num))
 }
 
 // Float64 is the f64 nearest to x, and whether it is exactly x.
@@ -148,7 +148,7 @@ func (x Rat) Float64() (f64, bool) {
     if x.num.neg {
         f = -f
     }
-    let back, ok = RatFloat64(f)
+    let back, ok = NewRatFloat64(f)
     return f, ok && back.Cmp(x) == 0
 }
 

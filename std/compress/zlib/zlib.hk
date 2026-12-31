@@ -34,7 +34,7 @@ struct Reader {
 // NewReader reads the stream's header from r.
 func NewReader(r own io.Reader) (Reader, error) {
     let mut zr = Reader{ z: flate.NewReader(r), sum: adler32.New() }
-    let h = zr.z.RawBytes(2)
+    let h = zr.z.rawBytes(2)
     if len(h) < 2 {
         if len(h) == 0 {
             return zr, io.EOF
@@ -66,7 +66,7 @@ func (z mut Reader) Read(p mut []u8) (i64, error) {
         z.err = clone(err)
         return 0, err
     }
-    let t = z.z.RawBytes(4)
+    let t = z.z.rawBytes(4)
     if len(t) < 4 {
         z.err = io.ErrUnexpectedEOF
         return 0, io.ErrUnexpectedEOF
@@ -118,7 +118,7 @@ func (z mut Writer) header() error {
     let cmf = 0x78
     let mut flg = lv << 6
     flg += 31 - (cmf << 8 | flg) % 31
-    return z.z.WriteRaw([]u8{u8(cmf), u8(flg)})
+    return z.z.writeRaw([]u8{u8(cmf), u8(flg)})
 }
 
 func (z mut Writer) Write(p []u8) (i64, error) {
@@ -146,7 +146,7 @@ func (z mut Writer) Close() error {
     }
     let ?err = z.z.Close()
     let s = z.sum.Sum32()
-    return z.z.WriteRaw([]u8{u8(s >> 24), u8((s >> 16) & 255), u8((s >> 8) & 255), u8(s & 255)})
+    return z.z.writeRaw([]u8{u8(s >> 24), u8((s >> 16) & 255), u8((s >> 8) & 255), u8(s & 255)})
 }
 
 // Finish closes the stream and gives its writer back.

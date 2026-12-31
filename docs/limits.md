@@ -89,7 +89,7 @@ NullRawValue is a function and NullBytes an array (no slice constants).
 
 a Scanner reads only its operand's token (Go's sees the rest of the input); defined types (time.Duration...) cannot be scanned into ("can't scan type": Go scans them by kind).
 
-## cmp.DeepEqual
+## reflect.DeepEqual
 
 two channels are equal only when both are absent (Go compares them by identity; Honk has no == on chans); cyclic rc graphs recurse without end (Go tracks visited pointers).
 

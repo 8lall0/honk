@@ -382,6 +382,24 @@ binary does the same through reflection, and Go's Read even panics on
 unexported fields, which Honk fills). math.Float32bits/Float32frombits
 natives added; NativeEndian. examples/binary_struct = Go's bytes.
 
+## Names settled for 0.7
+
+**Names settled for 0.7** (2026-12-31, the user's decisions): what only std
+uses is lower case, and `Checker.sees` lets std modules use each other's
+lower-case names (user modules see exported ones only): tls's QUIC
+handshake, aes ctr32/ctr32GHASH/cbc, chacha20 keyWords, the digests' sumInto, flate
+rawBytes/writeRaw/written/restart/atEOF, the boards' I2C lines
+(internal/i2c.Wire). Renamed: math/big `Parse` -> `ParseInt`, `RatOf` ->
+`NewRatInt`, `RatFloat64` -> `NewRatFloat64`, `FloatInt` -> `NewFloatInt`,
+`FloatRat` -> `NewFloatRat`; `cmp.DeepEqual` -> `reflect.DeepEqual`. Gone:
+`http.NewCookieJar` (cookiejar.New), `http.NewRecorder` (httptest's),
+`sort.*Func` (slices.SortFunc). Go's types: `os.Chmod` takes a `FileMode`,
+`Root.ReadDir` gives `[]DirEntry` (each keeps its FileInfo, so `Info` never
+looks a path up outside the Root). New: `sha512.NewDigest`,
+`sha3.NewDigest`, and `SDA SCL SCK SDO SDI` on every board. The error for
+an old name says the new one (check/hints.hk `renamed`). Kept as they are:
+Finish, sync.Map's Get/Set, errors.Wrap/From, thread and routine, simd.
+
 ## Zip walks and cmp.DeepEqual
 
 **Zip walks and cmp.DeepEqual** (2026-11-20, phase 5): `for name, x, y

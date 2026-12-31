@@ -72,7 +72,7 @@ func Key(h func() hash.Hash, password string, salt []u8, iter i64, keyLength i64
 // digest is a hash whose type is known: its state is copied, not made again.
 interface digest {
     mut Write(p []u8) (i64, error)
-    SumInto(out mut []u8)
+    sumInto(out mut []u8)
     Size() i64
     BlockSize() i64
 }
@@ -85,7 +85,7 @@ func rounds[D digest](empty D, password []u8, u mut []u8, t mut []u8, n i64) {
         let mut k = clone(empty)
         let _, _ = k.Write(password)
         let mut sum = make([]u8, k.Size())
-        k.SumInto(mut sum)
+        k.sumInto(mut sum)
         let _ = copy(mut key, sum)
     } else {
         let _ = copy(mut key, password)
@@ -102,10 +102,10 @@ func rounds[D digest](empty D, password []u8, u mut []u8, t mut []u8, n i64) {
     for _ in 0..n {
         let mut a = clone(inner)
         let _, _ = a.Write(u)
-        a.SumInto(mut u)
+        a.sumInto(mut u)
         let mut b = clone(outer)
         let _, _ = b.Write(u)
-        b.SumInto(mut u)
+        b.sumInto(mut u)
         for i in 0..len(t) {
             t[i] ^= u[i]
         }

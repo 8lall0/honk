@@ -156,7 +156,7 @@ func (a AEAD) tag(nonce []u8, ciphertext []u8, additionalData []u8) [16]u8 {
     for i in 0..3 {
         nw[i] = le32(nonce, i * 4)
     }
-    let mut p = newPoly(chacha20.Block(chacha20.KeyWords(a.key), 0, nw))
+    let mut p = newPoly(chacha20.Block(chacha20.keyWords(a.key), 0, nw))
     p.update(additionalData)
     p.update(ciphertext)
     return p.finish(len(additionalData), len(ciphertext))
@@ -243,7 +243,7 @@ func (a AEAD) Open(dst []u8, nonce []u8, ciphertext []u8, additionalData []u8) (
 // 512-byte chunks through fused8, Poly1305 woven into the next chunk's
 // rounds (seal: the chunk just written; open: the chunk being decrypted).
 func (a AEAD) crypt(out mut []u8, at i64, src []u8, nonce []u8, additionalData []u8, seal bool) [16]u8 {
-    let key = chacha20.KeyWords(a.key)
+    let key = chacha20.keyWords(a.key)
     let mut nw [3]u32
     for i in 0..3 {
         nw[i] = le32(nonce, i * 4)

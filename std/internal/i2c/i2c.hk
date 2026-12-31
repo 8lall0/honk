@@ -4,11 +4,11 @@ module i2c
 
 // Wire is the two lines: false holds one low, true lets it go up.
 interface Wire {
-    mut SCL(high bool)
-    mut SDA(high bool)
-    mut Clock() bool // whether the line is high
-    mut Data() bool
-    mut Wait() // half of a bit
+    mut setSCL(high bool)
+    mut setSDA(high bool)
+    mut getSCL() bool // whether the line is high
+    mut getSDA() bool
+    mut halfBit() // half of a bit
 }
 
 // ErrNoAnswer is a part that is not there, or does not take the byte.
@@ -21,24 +21,24 @@ let ErrStuck = error("i2c: a line stays low")
 // Tx writes w to the part at addr (7 bits), then reads r from it.
 func Tx(wire mut Wire, addr u16, w []u8, r mut []u8) error {
     let err = talk(mut wire, addr, w, mut r)
-    wire.SDA(false)
-    wire.Wait()
-    wire.SCL(true)
-    wire.Wait()
-    wire.SDA(true)
-    wire.Wait()
+    wire.setSDA(false)
+    wire.halfBit()
+    wire.setSCL(true)
+    wire.halfBit()
+    wire.setSDA(true)
+    wire.halfBit()
     return err
 }
 
 func talk(wire mut Wire, addr u16, w []u8, r mut []u8) error {
-    wire.SDA(true)
-    wire.SCL(true)
+    wire.setSDA(true)
+    wire.setSCL(true)
     // a part stopped in the middle of a byte gives the line back within nine bits
-    for let mut i = 0; i < 9 && !wire.Data(); i++ {
-        wire.SCL(false)
-        wire.Wait()
-        wire.SCL(true)
-        wire.Wait()
+    for let mut i = 0; i < 9 && !wire.getSDA(); i++ {
+        wire.setSCL(false)
+        wire.halfBit()
+        wire.setSCL(true)
+        wire.halfBit()
     }
     if len(w) > 0 || len(r) == 0 {
         let ?err = begin(mut wire, addr, 0)
@@ -66,28 +66,28 @@ func talk(wire mut Wire, addr u16, w []u8, r mut []u8) error {
 
 // begin starts talking to a part: to write (0) or to read (1).
 func begin(wire mut Wire, addr u16, read u8) error {
-    wire.SDA(true)
-    wire.Wait()
+    wire.setSDA(true)
+    wire.halfBit()
     let ?err = rise(mut wire)
-    if !wire.Data() {
+    if !wire.getSDA() {
         return ErrStuck
     }
-    wire.SDA(false)
-    wire.Wait()
-    wire.SCL(false)
+    wire.setSDA(false)
+    wire.halfBit()
+    wire.setSCL(false)
     return send(mut wire, u8(addr & 0x7F) << 1 | read)
 }
 
 // rise lets the clock go up: a slow part holds it until it is ready.
 func rise(wire mut Wire) error {
-    wire.SCL(true)
-    for let mut i = 0; !wire.Clock(); i++ {
+    wire.setSCL(true)
+    for let mut i = 0; !wire.getSCL(); i++ {
         if i == 5000 {
             return ErrStuck
         }
-        wire.Wait()
+        wire.halfBit()
     }
-    wire.Wait()
+    wire.halfBit()
     return error.No
 }
 
@@ -105,10 +105,10 @@ func send(wire mut Wire, b u8) error {
 // bit sends a bit, and gives what the line was meanwhile: a part's bit when
 // high is true.
 func bit(wire mut Wire, high bool) (bool, error) {
-    wire.SDA(high)
-    wire.Wait()
+    wire.setSDA(high)
+    wire.halfBit()
     let ?err = rise(mut wire)
-    let was = wire.Data()
-    wire.SCL(false)
+    let was = wire.getSDA()
+    wire.setSCL(false)
     return was, error.No
 }

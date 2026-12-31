@@ -27,7 +27,7 @@ let ErrOpen = error("cipher: message authentication failed")
 // GCM is Galois/Counter Mode over a 16-byte block cipher (NIST SP
 // 800-38D); its GHASH is the processor's carry-less multiplication
 // (ghash_amd64.hk, ghash_arm64.hk) or Go's constant-time code, its
-// counter mode the Block's CTR32 if it has one (aes.Block).
+// counter mode the Block's ctr32 if it has one (aes.Block).
 struct GCM {
     b         Block
     h         [16]u8 // the hash key: E(K, 0)
@@ -35,20 +35,20 @@ struct GCM {
     tagSize   i64
     hw        bool    // PCLMULQDQ / PMULL
     hp        [128]u8 // H, H², ... H⁸ (ghashHW uses the first four)
-    hpr       [256]u8 // the same, each byte-reversed, then each one's halves XORed (aes.Block's CTR32GHASH)
+    hpr       [256]u8 // the same, each byte-reversed, then each one's halves XORed (aes.Block's ctr32GHASH)
 }
 
 // ctrAble is a Block with its own counter mode (GCM's: the last 4 bytes
 // of ctr count, big-endian), writing out[at:at + len(src)].
 interface ctrAble {
-    CTR32(out mut []u8, at i64, src []u8, ctr mut [16]u8)
+    ctr32(out mut []u8, at i64, src []u8, ctr mut [16]u8)
 }
 
 // fusedAble is a Block with a counter mode that also folds the
-// ciphertext into GHASH (aes.Block's CTR32GHASH: whole 128-byte chunks
+// ciphertext into GHASH (aes.Block's ctr32GHASH: whole 128-byte chunks
 // at the start of src; it returns how many bytes it did).
 interface fusedAble {
-    CTR32GHASH(out mut []u8, at i64, src []u8, ctr mut [16]u8, hpr []u8, y mut [16]u8, seal bool) i64
+    ctr32GHASH(out mut []u8, at i64, src []u8, ctr mut [16]u8, hpr []u8, y mut [16]u8, seal bool) i64
 }
 
 // NewGCM is GCM with the standard 12-byte nonce and 16-byte tag.
@@ -262,7 +262,7 @@ func inc32(ctr mut [16]u8) {
 // crypt XORs src with the key stream from ctr into out from at.
 func (g GCM) crypt(out mut []u8, at i64, src []u8, ctr mut [16]u8) {
     if g.b is ctrAble(cb) {
-        cb.CTR32(mut out, at, src, mut ctr)
+        cb.ctr32(mut out, at, src, mut ctr)
         return
     }
     let mut mask [16]u8
@@ -334,7 +334,7 @@ func (g GCM) Seal(dst []u8, nonce []u8, plaintext []u8, additionalData []u8) []u
         // one pass for the whole chunks: encrypted and hashed together
         let mut y [16]u8
         ghashInto(mut y, g.hp[:], additionalData)
-        let done = fb.CTR32GHASH(mut out, start, plaintext, mut ctr, g.hpr[:], mut y, true)
+        let done = fb.ctr32GHASH(mut out, start, plaintext, mut ctr, g.hpr[:], mut y, true)
         g.crypt(mut out, start + done, plaintext[done:], mut ctr)
         ghashInto(mut y, g.hp[:], out[start + done:start + len(plaintext)])
         t = g.lensTag(y, tagMask, len(additionalData), len(plaintext))
@@ -368,7 +368,7 @@ func (g GCM) Open(dst []u8, nonce []u8, ciphertext []u8, additionalData []u8) ([
         ghashInto(mut y, g.hp[:], additionalData)
         let at = len(dst)
         let mut out = withRoom(dst, len(body))
-        let done = fb.CTR32GHASH(mut out, at, body, mut ctr, g.hpr[:], mut y, false)
+        let done = fb.ctr32GHASH(mut out, at, body, mut ctr, g.hpr[:], mut y, false)
         ghashInto(mut y, g.hp[:], body[done:])
         let t = g.lensTag(y, tagMask, len(additionalData), len(body))
         if subtle.ConstantTimeCompare(t[0:g.tagSize], ciphertext[len(ciphertext) - g.tagSize:]) != 1 {

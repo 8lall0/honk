@@ -46,6 +46,11 @@ struct Digest {
     vec  bool // AVX2 and BMI2: blockVec
 }
 
+// NewDigest is a SHA-512 hash as its concrete type.
+func NewDigest() Digest {
+    return newDigest(Size)
+}
+
 func newDigest(size i64) Digest {
     let mut d = Digest{ size: size }
     d.Reset()
@@ -207,9 +212,9 @@ func (d Digest) Sum(b []u8) []u8 {
     return out
 }
 
-// SumInto writes the hash of what was written into out, as long as it: no
+// sumInto writes the hash of what was written into out, as long as it: no
 // memory is taken, for loops of many hashes.
-func (d Digest) SumInto(out mut []u8) {
+func (d Digest) sumInto(out mut []u8) {
     let mut c = d
     let sum = c.finish()
     for i in 0..d.size {

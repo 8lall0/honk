@@ -20,7 +20,7 @@ func num(r mut rand.Rand, bits i64) big.Int {
 }
 
 func mix(h mut big.Int, x big.Int) {
-    let m, _ = big.Parse("170141183460469231731687303715884105727", 10)
+    let m, _ = big.ParseInt("170141183460469231731687303715884105727", 10)
     h = h.Mul(big.NewInt(1000003)).Add(x).Mod(m)
 }
 
@@ -99,7 +99,7 @@ func primes(r mut rand.Rand) {
     fmt.Println(n)
     // primes, and numbers that some tests take for one
     for s in []string{"18446744073709551557", "18446744073709551556", "170141183460469231731687303715884105727", "170141183460469231731687303715884105729", "3317044064679887385961981", "2047", "3215031751", "989", "3239", "5777", "10877", "1194649", "12327121", "531137992816767098689588206552468627329593117727031923199444138200403559860852242739162502265229285668889329486246501015346579337652707239409519978766587351943831270835393219031728127", "57896044618658097711785492504343953926634992332820282019728792003956564819949", "115792089237316195423570985008687907853269984665640564039457584007908834671663"} {
-        let x, _ = big.Parse(s, 10)
+        let x, _ = big.ParseInt(s, 10)
         fmt.Printf("%v %v ", x.ProbablyPrime(0), x.ProbablyPrime(10))
     }
     fmt.Println()
@@ -140,11 +140,11 @@ func fractions(r mut rand.Rand) {
         if b.Sign() == 0 {
             b = big.NewInt(3)
         }
-        let q = big.RatOf(a, b)
+        let q = big.NewRatInt(a, b)
         let f, _ = q.Float64()
         mix(mut h, bitsOf(f))
         let w = math.Float64frombits(r.Uint64())
-        let z, finite = big.RatFloat64(w)
+        let z, finite = big.NewRatFloat64(w)
         if finite {
             let g, exact = z.Float64()
             if g != w || !exact {
@@ -158,7 +158,7 @@ func fractions(r mut rand.Rand) {
         }
         acc = acc.Sub(q).Mul(big.NewRat(i % 7 + 1, 3))
         if i % 10 == 9 {
-            acc = big.RatOf(acc.Num().Rsh(5000), acc.Denom())
+            acc = big.NewRatInt(acc.Num().Rsh(5000), acc.Denom())
         }
         mix(mut h, acc.Num())
         mix(mut h, acc.Denom())

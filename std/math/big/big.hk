@@ -4,7 +4,7 @@
 // receiver by one operand, reusing its limbs (no allocation once they
 // fit):
 //
-//     let a, _ = big.Parse("123456789012345678901234567890", 10)
+//     let a, _ = big.ParseInt("123456789012345678901234567890", 10)
 //     let b = a.Mul(big.NewInt(1000)).Add(big.NewInt(7))
 //     fmt.Println(b.String(), b.Cmp(a), b.BitLen())
 //     let mut sum = big.NewInt(0)
@@ -796,10 +796,10 @@ func (x Int) Text(base i64) string {
     return s
 }
 
-// Parse reads an integer in a base from 2 to 36, with an optional sign.
+// ParseInt reads an integer in a base from 2 to 36, with an optional sign.
 // Base 0 reads Go's literal syntax: 0x, 0o, 0b and 0 (octal) prefixes,
 // and underscores between digits. It reports false for anything else.
-func Parse(s string, base0 i64) (Int, bool) {
+func ParseInt(s string, base0 i64) (Int, bool) {
     let mut base = base0
     if base != 0 && (base < 2 || base > 36) {
         return Int{}, false
@@ -939,7 +939,7 @@ func (z mut Int) UnmarshalText(text []u8) error {
     if serr != error.No {
         return error("math/big: cannot unmarshal invalid UTF-8 into a *big.Int")
     }
-    let v, ok = Parse(s, 0)
+    let v, ok = ParseInt(s, 0)
     if !ok {
         return error("math/big: cannot unmarshal " + strconvQuote(s) + " into a *big.Int")
     }
@@ -958,7 +958,7 @@ func (z mut Int) UnmarshalJSON(text []u8) error {
     if s == "null" {
         return error.No
     }
-    let v, ok = Parse(s, 10)
+    let v, ok = ParseInt(s, 10)
     if !ok {
         return error("math/big: cannot unmarshal " + strconvQuote(s) + " into a *big.Int")
     }

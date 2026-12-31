@@ -38,11 +38,21 @@ func (c Checker) reflectName(call syntax.CallExpr) string {
             if imp < 0 || c.syms[imp].Kind != SymModule || c.syms[imp].Import < 0 || c.modPaths[c.syms[imp].Import] != "std/reflect" {
                 return ""
             }
-            for i in 0..len(reflectNames) {
-                if reflectNames[i] == sel.Name {
-                    return reflectBuiltins[i]
-                }
-            }
+            return reflectBuiltin(sel.Name)
+        }
+    }
+    if call.Fun is syntax.EIdent(id) {
+        if c.modPaths[c.mod] == "std/reflect" { // in reflect itself (DeepEqual)
+            return reflectBuiltin(id.Name)
+        }
+    }
+    return ""
+}
+
+func reflectBuiltin(name string) string {
+    for i in 0..len(reflectNames) {
+        if reflectNames[i] == name {
+            return reflectBuiltins[i]
         }
     }
     return ""
@@ -97,8 +107,10 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
     let pos = f.Pos
     let wn = c.walkName(call)
     if call.Fun is syntax.EIdent(id) {
-        c.errorf(id.Pos, retiredReflect(wn))
-        return
+        if id.Name == wn {
+            c.errorf(id.Pos, retiredReflect(wn))
+            return
+        }
     }
     c.useReflect(call)
     if wn == "variants" {

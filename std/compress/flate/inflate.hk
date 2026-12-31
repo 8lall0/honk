@@ -646,10 +646,10 @@ func (f mut Reader) Close() error {
     return error.No
 }
 
-// RawBytes reads n bytes of the input as they are, after the bits of
+// rawBytes reads n bytes of the input as they are, after the bits of
 // the stream read so far (to a byte boundary): gzip and zlib read their
 // headers and trailers so. Fewer at the end of the input.
-func (f mut Reader) RawBytes(n i64) []u8 {
+func (f mut Reader) rawBytes(n i64) []u8 {
     f.take(f.nbits % 8)
     let mut out []u8
     for len(out) < n {
@@ -667,8 +667,8 @@ func (f mut Reader) RawBytes(n i64) []u8 {
     return out
 }
 
-// AtEOF reports whether the input has no byte left after the stream.
-func (f mut Reader) AtEOF() bool {
+// atEOF reports whether the input has no byte left after the stream.
+func (f mut Reader) atEOF() bool {
     f.take(f.nbits % 8)
     if f.nbits >= 8 {
         return false
@@ -680,7 +680,7 @@ func (f mut Reader) AtEOF() bool {
 }
 
 // Restart begins a new stream where the input is (gzip's next member).
-func (f mut Reader) Restart() {
+func (f mut Reader) restart() {
     f.take(f.nbits % 8)
     f.final = false
     f.done = false

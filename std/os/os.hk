@@ -383,6 +383,9 @@ func baseName(p string) string {
 
 // Info describes the entry (as Lstat: a symbolic link itself).
 func (e DirEntry) Info() (FileInfo, error) {
+    if e.known {
+        return clone(e.info), error.No
+    }
     return Lstat(e.path)
 }
 
@@ -391,6 +394,10 @@ struct DirEntry {
     name string
     kind FileMode // the type bits
     path string
+    // what Info answers if known: a Root's entry is never looked up by path
+    // again, which could lead out of the Root
+    known bool
+    info  FileInfo
 }
 
 func (e DirEntry) Name() string {
@@ -412,7 +419,7 @@ func (e DirEntry) Type() FileMode {
 // FileInfoToDirEntry is a DirEntry describing info's file (Go's
 // fs.FileInfoToDirEntry).
 func FileInfoToDirEntry(info FileInfo) DirEntry {
-    return DirEntry{ name: info.name, kind: info.mode.Type(), path: info.path }
+    return DirEntry{ name: info.name, kind: info.mode.Type(), path: info.path, known: true, info: clone(info) }
 }
 
 // ReadDir returns the entries of a directory, sorted by name.
@@ -447,8 +454,8 @@ func rename(oldpath string, newpath string, both string) error
 // Chmod sets the permission bits of a file (0o644, ...). On Windows only
 // the read-only attribute changes: set when the owner's write bit (0o200)
 // is not.
-func Chmod(name string, mode i64) error {
-    return chmod(name, mode)
+func Chmod(name string, mode FileMode) error {
+    return chmod(name, i64(mode))
 }
 
 func chmod(name string, mode i64) error

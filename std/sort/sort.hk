@@ -1,8 +1,8 @@
 // Package sort sorts and searches slices, like Go's sort (and, for the
 // generic functions, Go's slices.Sort, SortFunc, SortStableFunc, IsSorted
 // and binarySearch). The natural order puts NaN first, as Go does. Ints,
-// Strings, Floats and their Func variants are the generic functions for
-// one element type.
+// Strings and Floats are the generic functions for one element type; for
+// another order there is slices.SortFunc.
 module sort
 
 import "slices"
@@ -16,16 +16,6 @@ func less[T ordered](a T, b T) bool {
 // place, not stable).
 func slice[T ordered](xs mut []T) {
     slices.Sort(mut xs)
-}
-
-// sliceFunc sorts xs by less. Not stable.
-func sliceFunc[T any](xs mut []T, less func(T, T) bool) {
-    slices.SortFunc(mut xs, func(a T, b T) i64 {
-        if less(a, b) {
-            return -1
-        }
-        return 0 // pdqsort asks only cmp(a, b) < 0
-    })
 }
 
 // sliceIsSorted reports whether xs is in its natural order.
@@ -72,18 +62,6 @@ func Strings(xs mut []string) {
 // Floats sorts xs, NaN first.
 func Floats(xs mut []f64) {
     slice(mut xs)
-}
-
-func IntsFunc(xs mut []i64, less func(i64, i64) bool) {
-    sliceFunc(mut xs, less)
-}
-
-func StringsFunc(xs mut []string, less func(string, string) bool) {
-    sliceFunc(mut xs, less)
-}
-
-func FloatsFunc(xs mut []f64, less func(f64, f64) bool) {
-    sliceFunc(mut xs, less)
 }
 
 func IntsAreSorted(xs []i64) bool {

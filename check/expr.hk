@@ -301,7 +301,7 @@ func (c mut Checker) indexConst(p load.Program, e syntax.Expr, depth i64) (big.I
 func (c mut Checker) constValue(e syntax.Expr) (big.Int, bool) {
     match e {
         syntax.EInt(l) {
-            return big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
+            return big.ParseInt(strings.ReplaceAll(l.Text, "_", ""), 0)
         }
         syntax.ERune(r) {
             return big.NewInt(i64(r.Val)), true
@@ -404,7 +404,7 @@ func (c mut Checker) expr(p load.Program, e syntax.Expr) i64 {
 func (c mut Checker) expr0(p load.Program, e syntax.Expr) i64 {
     match e {
         syntax.EInt(l) {
-            let _, ok = big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
+            let _, ok = big.ParseInt(strings.ReplaceAll(l.Text, "_", ""), 0)
             if !ok {
                 c.errorf(l.Pos, fmt.Sprintf("malformed integer literal %v", l.Text))
             }
@@ -637,7 +637,7 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) i64 {
                     return TInvalid
                 }
                 let fd, _ = c.ts.named[n].Methods.get(e.Name)
-                if c.ts.named[n].Mod != c.mod && !exported(e.Name) {
+                if !c.sees(c.ts.named[n].Mod, e.Name) {
                     c.errorf(e.Pos, fmt.Sprintf("%v.%v is not exported", tname, e.Name))
                 }
                 if e.Name == "drop" {
@@ -662,7 +662,7 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) i64 {
         if c.ts.named[n].Kind == NStruct {
             let i = fieldIndex(c.ts.named[n].FieldNames, e.Name)
             if i >= 0 {
-                if c.ts.named[n].Mod != c.mod && !exported(e.Name) && !c.walkAccess.has(e.Id) {
+                if !c.sees(c.ts.named[n].Mod, e.Name) && !c.walkAccess.has(e.Id) {
                     c.errorf(e.Pos, fmt.Sprintf("field %v of %v is not exported", e.Name, c.ts.str(base)))
                 }
                 return c.ts.named[n].Fields[i]
@@ -849,7 +849,7 @@ func (c mut Checker) structLitOf(p load.Program, e syntax.StructLit, t i64) i64 
             c.errorf(e.Fields[i].Pos, fmt.Sprintf("field %v set twice", name))
         }
         set.set(name, true)
-        if c.ts.named[n].Mod != c.mod && !exported(name) {
+        if !c.sees(c.ts.named[n].Mod, name) {
             c.errorf(e.Fields[i].Pos, fmt.Sprintf("field %v of %v is not exported; outside its module it starts at its zero value", name, c.ts.str(t)))
         }
         c.valueOf(p, e.Fields[i].Value, c.ts.named[n].Fields[fi], "field " + name)

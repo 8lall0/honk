@@ -685,7 +685,11 @@ func (r mut runner) eval(c Checker, p load.Program, e syntax.Expr) rval {
         }
         syntax.EStructLit(s) {
             let t, ok = c.info.StructLits.get(s.Id)
-            if c.info.LitArrays.has(s.Id) || !ok {
+            if c.info.LitArrays.has(s.Id) {
+                let mut al, _ = c.info.LitArrays.getClone(s.Id)
+                return r.eval(c, p, al)
+            }
+            if !ok {
                 return r.cannot(pos, exprString(e))
             }
             let mut v = r.zero(c, t, pos)

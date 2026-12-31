@@ -26,13 +26,13 @@ func NewFloat(x f64, prec i64) Float {
     return rounded(x < 0.0, NewInt(i64(math.Ldexp(frac, 53))), exp - 53, false, prec)
 }
 
-// FloatInt is x with prec bits.
-func FloatInt(x Int, prec i64) Float {
+// NewFloatInt is x with prec bits.
+func NewFloatInt(x Int, prec i64) Float {
     return rounded(x.Sign() < 0, x.Abs(), 0, false, prec)
 }
 
-// FloatRat is x with prec bits.
-func FloatRat(x Rat, prec i64) Float {
+// NewFloatRat is x with prec bits.
+func NewFloatRat(x Rat, prec i64) Float {
     return ratio(x.Sign() < 0, x.Num().Abs(), x.Denom(), 0, checked(prec))
 }
 
@@ -69,7 +69,7 @@ func ParseFloat(s string, prec i64) (Float, bool) {
             return Float{ prec: prec }, false
         }
     }
-    let digits, ok = Parse(t, 10)
+    let digits, ok = ParseInt(t, 10)
     if !ok {
         return Float{ prec: prec }, false
     }
@@ -279,9 +279,9 @@ func (x Float) Rat() Rat {
         m = m.Neg()
     }
     if x.exp >= 0 {
-        return RatOf(m.Lsh(x.exp), NewInt(1))
+        return NewRatInt(m.Lsh(x.exp), NewInt(1))
     }
-    return RatOf(m, NewInt(1).Lsh(-x.exp))
+    return NewRatInt(m, NewInt(1).Lsh(-x.exp))
 }
 
 // Float64 is the f64 nearest to x: an infinity if x is past the largest.

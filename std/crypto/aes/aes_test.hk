@@ -46,19 +46,19 @@ func TestAsm(t mut testing.T) {
             let mut b = clone(a)
             let mut ca = [16]u8{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 255, 255, 255, 240}
             let mut cb = ca
-            hw.CTR32(mut a, at, src, mut ca)
-            soft.CTR32(mut b, at, src, mut cb)
+            hw.ctr32(mut a, at, src, mut ca)
+            soft.ctr32(mut b, at, src, mut cb)
             if !bytes.Equal(a, b) || ca != cb {
-                t.Fatalf("key %v, length %v: CTR32 differs", keyLen, n)
+                t.Fatalf("key %v, length %v: ctr32 differs", keyLen, n)
             }
             // the fused loop's encryption (its GHASH: crypto/cipher's tests)
             let mut c = noise(at + n + 64, 5)
             let before = clone(c)
             let mut cc = [16]u8{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 255, 255, 255, 240}
             let mut y [16]u8
-            let done = hw.CTR32GHASH(mut c, at, src, mut cc, noise(256, 3), mut y, n % 2 == 0)
+            let done = hw.ctr32GHASH(mut c, at, src, mut cc, noise(256, 3), mut y, n % 2 == 0)
             if !bytes.Equal(c[:at + done], a[:at + done]) || !bytes.Equal(c[at + done:], before[at + done:]) {
-                t.Fatalf("key %v, length %v: CTR32GHASH differs, or wrote past its %v bytes", keyLen, n, done)
+                t.Fatalf("key %v, length %v: ctr32GHASH differs, or wrote past its %v bytes", keyLen, n, done)
             }
         }
     }
@@ -95,14 +95,14 @@ func TestCBC(t mut testing.T) {
             }
             // in two parts: the chain goes on from iv
             let cut = blocks / 3 * 16
-            b.CBC(mut data[:cut], mut iv, true)
-            b.CBC(mut data[cut:], mut iv, true)
+            b.cbc(mut data[:cut], mut iv, true)
+            b.cbc(mut data[cut:], mut iv, true)
             if !bytes.Equal(data, want) || !bytes.Equal(iv, last) {
                 t.Fatal("encrypt", size, blocks)
             }
             iv = clone(first)
-            b.CBC(mut data[:cut], mut iv, false)
-            b.CBC(mut data[cut:], mut iv, false)
+            b.cbc(mut data[:cut], mut iv, false)
+            b.cbc(mut data[cut:], mut iv, false)
             if !bytes.Equal(data, plain) || !bytes.Equal(iv, last) {
                 t.Fatal("decrypt", size, blocks)
             }

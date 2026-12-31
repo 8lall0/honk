@@ -88,8 +88,8 @@ struct pktKeys {
 }
 
 func newKeys(suite i64, secret []u8) pktKeys {
-    let key, iv, hp = tls.QUICKeys(suite, secret)
-    return pktKeys{ ok: true, suite: suite, aead: tls.QUICAEAD(suite, key), iv: iv, hp: hp, secret: clone(secret) }
+    let key, iv, hp = tls.quicKeys(suite, secret)
+    return pktKeys{ ok: true, suite: suite, aead: tls.quicAEAD(suite, key), iv: iv, hp: hp, secret: clone(secret) }
 }
 
 func (k pktKeys) nonce(pn i64) []u8 {
@@ -157,7 +157,7 @@ struct stream {
     resetSent bool // we abandoned our sending side (RESET_STREAM)
 }
 
-// handshake is the TLS side: tls.QUICClient or tls.QUICServer.
+// handshake is the TLS side: tls.quicClient or tls.quicServer.
 interface handshake {
     mut Out(level i64) []u8
     mut Feed(level i64, data []u8) error
@@ -325,7 +325,7 @@ func (c mut Conn) setInitialKeys() {
             basis = clone(c.initBasis)
         }
     }
-    let cs, ss = tls.QUICInitialSecrets(basis)
+    let cs, ss = tls.quicInitialSecrets(basis)
     if c.server {
         c.spaces[0].send = newKeys(tls.TLS_AES_128_GCM_SHA256, ss)
         c.spaces[0].recv = newKeys(tls.TLS_AES_128_GCM_SHA256, cs)
@@ -627,7 +627,7 @@ func (c mut Conn) packet(d []u8, at i64) i64 {
         return end
     }
     // header protection: the sample starts 4 bytes after the packet number
-    let mask = tls.QUICHeaderMask(c.spaces[sp].recv.suite, c.spaces[sp].recv.hp, d[pnAt + 4:pnAt + 20])
+    let mask = tls.quicHeaderMask(c.spaces[sp].recv.suite, c.spaces[sp].recv.hp, d[pnAt + 4:pnAt + 20])
     let mut header = clone(d[at:pnAt])
     if long {
         header[0] = first ^ (mask[0] & 0x0f)
@@ -648,7 +648,7 @@ func (c mut Conn) packet(d []u8, at i64) i64 {
     if sp == 2 && phase != c.keyPhase {
         // a key update by the peer (RFC 9001 §6): the next keys
         let suite = c.spaces[2].recv.suite
-        let next = newKeys(suite, tls.QUICNextSecret(suite, c.spaces[2].recv.secret))
+        let next = newKeys(suite, tls.quicNextSecret(suite, c.spaces[2].recv.secret))
         let pt, oerr = next.aead.Open([]u8{}, next.nonce(pn), body, header)
         if oerr != error.No {
             return end
@@ -657,7 +657,7 @@ func (c mut Conn) packet(d []u8, at i64) i64 {
         c.keyPhase = phase
         c.spaces[2].recv = next
         let sendSuite = c.spaces[2].send.suite
-        c.spaces[2].send = newKeys(sendSuite, tls.QUICNextSecret(sendSuite, c.spaces[2].send.secret))
+        c.spaces[2].send = newKeys(sendSuite, tls.quicNextSecret(sendSuite, c.spaces[2].send.secret))
     } else {
         let pt, oerr = c.spaces[sp].recv.aead.Open([]u8{}, c.spaces[sp].recv.nonce(pn), body, header)
         if oerr != error.No {
@@ -790,7 +790,7 @@ func retryTag(odcid []u8, packet []u8) []u8 {
     putBytes(mut pseudo, packet)
     let key = []u8{0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e}
     let nonce = []u8{0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb}
-    let aead = tls.QUICAEAD(tls.TLS_AES_128_GCM_SHA256, key)
+    let aead = tls.quicAEAD(tls.TLS_AES_128_GCM_SHA256, key)
     return aead.Seal([]u8{}, nonce, []u8{}, pseudo)
 }
 
@@ -1180,13 +1180,13 @@ func (c mut Conn) cryptoData(sp i64, off i64, data []u8) {
         return
     }
     putBytes(mut c.spaces[sp].cryptoIn, fresh)
-    let mut level = tls.QUICInitial
+    let mut level = tls.quicInitial
     match sp {
         1 {
-            level = tls.QUICHandshake
+            level = tls.quicHandshake
         }
         2 {
-            level = tls.QUICApplication
+            level = tls.quicApplication
         }
     }
     let ferr = c.hs.Feed(level, fresh)
@@ -1458,7 +1458,7 @@ func (c Conn) protect(sp i64, pn i64, payload []u8) []u8 {
     let mut pkt = clone(h)
     putBytes(mut pkt, ct)
     let pnAt = len(h) - 4
-    let mask = tls.QUICHeaderMask(k.suite, k.hp, pkt[pnAt + 4:pnAt + 20])
+    let mask = tls.quicHeaderMask(k.suite, k.hp, pkt[pnAt + 4:pnAt + 20])
     if sp == 2 {
         pkt[0] ^= mask[0] & 0x1f
     } else {
@@ -1501,7 +1501,7 @@ let maxPayload = 1100
 // flush sends the handshake data TLS produced, the queued frames, the
 // streams' data the windows allow, and the ACKs that are due.
 func (c mut Conn) flush() error {
-    let levels = []i64{tls.QUICInitial, tls.QUICHandshake, tls.QUICApplication}
+    let levels = []i64{tls.quicInitial, tls.quicHandshake, tls.quicApplication}
     for sp in 0..3 {
         if !c.spaces[sp].send.ok || c.spaces[sp].discarded {
             continue
@@ -1993,7 +1993,7 @@ func dialOne(addr string, name string, cfg tls.Config, t time.Duration) (Conn, e
     let udp, ?uerr = net.DialUDP("udp", addr)
     let scid = rand.Bytes(8)
     let dcid = rand.Bytes(8)
-    let q, ?qerr = tls.NewQUICClient(cfg, transportParams(scid, []u8{}, false, []u8{}, []u8{}, 0))
+    let q, ?qerr = tls.newQUICClient(cfg, transportParams(scid, []u8{}, false, []u8{}, []u8{}, 0))
     let mut c = newConn(false, q, dcid, scid, dcid)
     c.udp = udp
     let deadline = time.Now().Add(t)

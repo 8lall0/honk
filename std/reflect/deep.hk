@@ -1,9 +1,6 @@
-module cmp
+module reflect
 
-import "reflect"
-
-// DeepEqual reports whether x and y are deeply equal, as Go's
-// reflect.DeepEqual: numbers, strings and booleans by == (a NaN is not
+// DeepEqual reports whether x and y are deeply equal, as Go's: numbers, strings and booleans by == (a NaN is not
 // equal to itself); arrays, slices and maps element by element (maps by
 // key); structs field by field, private fields included; enums by
 // variant and payload; a box by what it holds; an interface by the type
@@ -65,7 +62,7 @@ func DeepEqual[T any](x T, y T) bool {
             return eq
         }
         struct {
-            for _, a, b in reflect.Fields(x, y, "*") {
+            for _, a, b in Fields(x, y, "*") {
                 if !DeepEqual(a, b) {
                     return false
                 }
@@ -74,9 +71,9 @@ func DeepEqual[T any](x T, y T) bool {
         }
         enum {
             let mut eq = false
-            for _, pa, pb in reflect.Variant(x, y) {
+            for _, pa, pb in Variant(x, y) {
                 eq = true
-                for _, a, b in reflect.Fields(pa, pb) {
+                for _, a, b in Fields(pa, pb) {
                     if !DeepEqual(a, b) {
                         eq = false
                     }
@@ -85,18 +82,18 @@ func DeepEqual[T any](x T, y T) bool {
             return eq
         }
         interface {
-            if reflect.IsZero(x) || reflect.IsZero(y) {
-                return reflect.IsZero(x) && reflect.IsZero(y)
+            if IsZero(x) || IsZero(y) {
+                return IsZero(x) && IsZero(y)
             }
             let mut eq = false
-            for a, b in reflect.Held(x, y) {
+            for a, b in Held(x, y) {
                 eq = DeepEqual(a, b)
             }
             return eq
         }
         else {
             // functions, channels, weak handles: equal when both are absent
-            return reflect.IsZero(x) && reflect.IsZero(y)
+            return IsZero(x) && IsZero(y)
         }
     }
 }

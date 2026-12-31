@@ -576,7 +576,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
         return TInvalid
     }
     let fd, _ = c.ts.named[n].Methods.get(f.Name)
-    if c.ts.named[n].Mod != c.mod && !exported(f.Name) {
+    if !c.sees(c.ts.named[n].Mod, f.Name) {
         c.errorf(f.Pos, fmt.Sprintf("method %v.%v is not exported", c.ts.str(base), f.Name))
     }
     if f.Name == "drop" {
@@ -621,7 +621,7 @@ func (c mut Checker) genMethodOn(p load.Program, sel syntax.SelectorExpr) i64 {
 func (c mut Checker) genericMethodCall(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, n i64, explicit []i64, hasExplicit bool) i64 {
     let tmpl, _ = c.genMethodTmpls.get(fmt.Sprintf("%v.%v", n, f.Name))
     let name = fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name)
-    if c.ts.named[n].Mod != c.mod && !exported(f.Name) {
+    if !c.sees(c.ts.named[n].Mod, f.Name) {
         c.errorf(f.Pos, fmt.Sprintf("method %v is not exported", name))
     }
     let mut targs = clone(explicit)
@@ -846,7 +846,7 @@ func (c mut Checker) ifaceCall(p load.Program, call syntax.CallExpr, f syntax.Se
         return TInvalid
     }
     let sig, _ = c.ts.named[n].IMSigs.get(f.Name)
-    if c.ts.named[n].Mod != c.mod && !exported(f.Name) {
+    if !c.sees(c.ts.named[n].Mod, f.Name) {
         c.errorf(f.Pos, fmt.Sprintf("method %v.%v is not exported", c.ts.str(it), f.Name))
     }
     let recv = c.ts.list[sig].Params[0]
