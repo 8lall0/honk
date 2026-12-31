@@ -1,0 +1,97 @@
+module draw
+
+import "image"
+import "testing"
+
+func small() image.Image {
+    let mut m = image.New(3, 2, image.RGBA)
+    for i in 0..6 {
+        m.Set(i % 3, i / 3, image.RGB(u8(i * 40), 0, 0))
+    }
+    return m
+}
+
+func reds(m image.Image) []i64 {
+    let mut out []i64
+    for y in 0..m.H {
+        for x in 0..m.W {
+            append(mut out, i64(m.At(x, y).R >> 8) / 40)
+        }
+    }
+    return out
+}
+
+func same(t mut testing.T, what string, m image.Image, want []i64) {
+    let got = reds(m)
+    let mut ok = len(got) == len(want)
+    for i in 0..min(len(got), len(want)) {
+        ok = ok && got[i] == want[i]
+    }
+    if !ok {
+        t.Errorf("%v: %v x %v, %v and not %v", what, m.W, m.H, got, want)
+    }
+}
+
+func TestTurned(t mut testing.T) {
+    let m = small()
+    same(mut t, "a quarter", Turn(m, 1), []i64{3, 0, 4, 1, 5, 2})
+    same(mut t, "two", Turn(m, 2), []i64{5, 4, 3, 2, 1, 0})
+    same(mut t, "the other way", Turn(m, -1), []i64{2, 5, 1, 4, 0, 3})
+    same(mut t, "mirror", Mirror(m), []i64{2, 1, 0, 5, 4, 3})
+    same(mut t, "flip", Flip(m), []i64{3, 4, 5, 0, 1, 2})
+    same(mut t, "crop", Crop(m, 1, -1, 9, 2), []i64{1, 2})
+    same(mut t, "outside", Crop(m, 7, 7, 2, 2), []i64{})
+}
+
+func TestOver(t mut testing.T) {
+    for format in [3]image.Format{image.RGBA, image.RGBA16, image.Gray} {
+        let mut page = image.New(4, 4, format)
+        Fill(mut page, -5, -5, 20, 20, image.RGB(255, 255, 255))
+        let mut m = image.New(2, 2, image.RGBA)
+        m.Set(0, 0, image.RGB(0, 0, 0))
+        m.Set(1, 1, image.Color{ A: 0x8000 })
+        Over(mut page, m, 1, 1)
+        Over(mut page, m, 3, 3)
+        Over(mut page, m, -9, 2)
+        let half = i64(page.At(2, 2).G)
+        if page.At(1, 1).R != 0 || page.At(2, 1).R != 0xffff || half < 0x7e00 || half > 0x8100 || page.At(3, 3).R != 0 {
+            t.Error(format, page.At(1, 1), page.At(2, 1), page.At(2, 2), page.At(3, 3))
+        }
+        let mut mask = image.New(2, 2, image.Gray)
+        mask.Pix[3] = 255
+        Masked(mut page, small(), mask, 0, 0)
+        if page.At(0, 0).R != 0xffff || page.At(1, 1).R == 0 {
+            t.Error("masked", format, page.At(0, 0), page.At(1, 1))
+        }
+    }
+}
+
+func TestScale(t mut testing.T) {
+    same(mut t, "nearest", Scale(small(), 6, 1, Nearest), []i64{3, 3, 4, 4, 5, 5})
+    for f in [3]Filter{Bilinear, Smooth, Lanczos} {
+        for format in [5]image.Format{image.Gray, image.Gray16, image.RGBA, image.RGBA16, image.CMYK} {
+            // one color stays it, whatever the size
+            let mut m = image.New(17, 9, format)
+            Fill(mut m, 0, 0, 17, 9, image.RGB(100, 100, 100))
+            for size in [4][2]i64{[2]i64{1, 1}, [2]i64{5, 40}, [2]i64{40, 3}, [2]i64{17, 9}} {
+                let s = Scale(m, size[0], size[1], f)
+                for y in 0..s.H {
+                    for x in 0..s.W {
+                        let d = i64(s.At(x, y).G) - 25700
+                        if d > 260 || d < -260 || s.At(x, y).A != 0xffff {
+                            t.Fatal(i64(f), format, size, x, y, s.At(x, y))
+                        }
+                    }
+                }
+            }
+        }
+        // what is clear has no color to give
+        let mut half = image.New(2, 1, image.RGBA)
+        half.Set(0, 0, image.RGB(200, 0, 0))
+        half.Set(1, 0, image.Color{ G: 0xffff })
+        let one = Scale(half, 1, 1, f).At(0, 0)
+        if one.R != 200 * 257 || one.G != 0 || one.A != 128 * 257 {
+            t.Error("clear", i64(f), one)
+        }
+    }
+}

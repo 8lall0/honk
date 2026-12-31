@@ -1,0 +1,38 @@
+// Package palette has two well-known sets of colors. A picture's own are
+// better: image.Image.Colors.
+module palette
+
+import "image"
+
+// Plan9 is the 256 colors of the system of that name: 4 levels of red, green and
+// blue, each in 4 lights.
+func Plan9() []image.Color {
+    let mut out = make([]image.Color, 256)
+    for r in 0..4 {
+        for v in 0..4 {
+            for g in 0..4 {
+                for b in 0..4 {
+                    let at = r * 64 + v * 16 + (16 + v - r + g * 4 + b) % 16
+                    let den = max(r, g, b)
+                    let mut c = [3]i64{v * 17, v * 17, v * 17}
+                    if den > 0 {
+                        let num = 17 * (4 * den + v)
+                        c = [3]i64{r * num / den, g * num / den, b * num / den}
+                    }
+                    out[at] = image.RGB(u8(c[0]), u8(c[1]), u8(c[2]))
+                }
+            }
+        }
+    }
+    return out
+}
+
+// WebSafe is the 216 colors that old screens of 256 showed as they are: 6 levels
+// of red, green and blue.
+func WebSafe() []image.Color {
+    let mut out []image.Color
+    for i in 0..216 {
+        append(mut out, image.RGB(u8(i / 36 * 51), u8(i / 6 % 6 * 51), u8(i % 6 * 51)))
+    }
+    return out
+}

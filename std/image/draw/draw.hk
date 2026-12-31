@@ -1,0 +1,124 @@
+// Package draw puts pictures on one another, and scales, cuts and turns them.
+//
+//	let small = draw.Scale(photo, 320, 200, draw.Smooth)
+//	draw.Over(mut page, small, 10, 10)
+module draw
+
+import "image"
+
+// Over draws m on dst with its corner at x, y; what is clear in m shows dst.
+func Over(dst mut image.Image, m image.Image, x i64, y i64) {
+    let plain = dst.Format == image.RGBA && m.Format == image.RGBA
+    for py in max(y, 0)..min(y + m.H, dst.H) {
+        for px in max(x, 0)..min(x + m.W, dst.W) {
+            if plain {
+                let i = ((py - y) * m.W + px - x) * 4
+                let o = (py * dst.W + px) * 4
+                let a = m.Pix[i + 3]
+                if a == 255 {
+                    for k in 0..4 {
+                        dst.Pix[o + k] = m.Pix[i + k]
+                    }
+                    continue
+                }
+                if a == 0 {
+                    continue
+                }
+                if dst.Pix[o + 3] == 255 {
+                    let n = i64(a)
+                    for k in 0..3 {
+                        dst.Pix[o + k] = u8((i64(m.Pix[i + k]) * n + i64(dst.Pix[o + k]) * (255 - n) + 127) / 255)
+                    }
+                    continue
+                }
+            }
+            let c = m.At(px - x, py - y)
+            if c.A != 0 {
+                dst.Set(px, py, image.Over(c, dst.At(px, py)))
+            }
+        }
+    }
+}
+
+// Replace is Over with what is clear in m taking the place of dst too.
+func Replace(dst mut image.Image, m image.Image, x i64, y i64) {
+    for py in max(y, 0)..min(y + m.H, dst.H) {
+        for px in max(x, 0)..min(x + m.W, dst.W) {
+            dst.Set(px, py, m.At(px - x, py - y))
+        }
+    }
+}
+
+// Masked is Over where mask, as large as m, says how much of m is seen: all of
+// it where mask is white, none where it is black.
+func Masked(dst mut image.Image, m image.Image, mask image.Image, x i64, y i64) {
+    for py in max(y, 0)..min(y + m.H, dst.H) {
+        for px in max(x, 0)..min(x + m.W, dst.W) {
+            let mut c = m.At(px - x, py - y)
+            c.A = u16(i64(c.A) * i64(mask.At(px - x, py - y).Gray()) / 0xffff)
+            if c.A != 0 {
+                dst.Set(px, py, image.Over(c, dst.At(px, py)))
+            }
+        }
+    }
+}
+
+// Fill draws a color on the w pixels across and h down from x, y on.
+func Fill(dst mut image.Image, x i64, y i64, w i64, h i64, c image.Color) {
+    for py in max(y, 0)..min(y + h, dst.H) {
+        for px in max(x, 0)..min(x + w, dst.W) {
+            if c.A == 0xffff {
+                dst.Set(px, py, c)
+            } else {
+                dst.Set(px, py, image.Over(c, dst.At(px, py)))
+            }
+        }
+    }
+}
+
+// like is a picture of m's kind, of another size.
+func like(m image.Image, w i64, h i64) image.Image {
+    let mut out = image.New(w, h, m.Format)
+    out.Palette = clone(m.Palette)
+    out.Info = clone(m.Info)
+    return out
+}
+
+// Crop is the part of m of w pixels across and h down from x, y on; it is smaller
+// where it would be outside of m.
+func Crop(m image.Image, x i64, y i64, w i64, h i64) image.Image {
+    let x0 = min(max(x, 0), m.W)
+    let y0 = min(max(y, 0), m.H)
+    let mut out = like(m, min(max(x + w, x0), m.W) - x0, min(max(y + h, y0), m.H) - y0)
+    let size = m.Format.Size()
+    let row = out.W * size
+    for i in 0..out.H {
+        let at = ((y0 + i) * m.W + x0) * size
+        copy(mut out.Pix[i * row:(i + 1) * row], m.Pix[at:at + row])
+    }
+    return out
+}
+
+// Turn is m turned clockwise by so many quarters; fewer than 0 go the other way.
+func Turn(m image.Image, quarters i64) image.Image {
+    return turned(m, [4]i64{1, 6, 3, 8}[(quarters % 4 + 4) % 4])
+}
+
+// Mirror is m with left and right changed.
+func Mirror(m image.Image) image.Image {
+    return turned(m, 2)
+}
+
+// Flip is m upside down, as water shows it.
+func Flip(m image.Image) image.Image {
+    return turned(m, 4)
+}
+
+func turned(m image.Image, how i64) image.Image {
+    let mut t = clone(m)
+    let was = m.Info.Turn
+    t.Info.Turn = how
+    let mut out = t.Upright()
+    out.Info.Turn = was
+    return out
+}

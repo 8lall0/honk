@@ -1,0 +1,243 @@
+module draw
+
+import "image"
+import "math"
+
+// Filter is how pixels are made from those near them.
+type Filter i64
+
+let (
+    Nearest Filter = iota // the one there: fast, and what pixel drawings want
+    Bilinear              // straight between two; when made smaller, all count
+    Smooth                // Catmull-Rom's curves: good for photos
+    Lanczos               // the sharpest
+)
+
+// reach is how many pixels away one still counts.
+func (f Filter) reach() f64 {
+    match f {
+        Bilinear {
+            return 1.0
+        }
+        Smooth {
+            return 2.0
+        }
+        else {
+            return 3.0
+        }
+    }
+}
+
+// weight is how much one that far counts.
+func (f Filter) weight(given f64) f64 {
+    let t = math.Abs(given)
+    if t >= f.reach() {
+        return 0.0
+    }
+    if f == Bilinear {
+        return 1.0 - t
+    }
+    if f == Smooth {
+        if t < 1.0 {
+            return (1.5 * t - 2.5) * t * t + 1.0
+        }
+        return ((-0.5 * t + 2.5) * t - 4.0) * t + 2.0
+    }
+    if t == 0.0 {
+        return 1.0
+    }
+    let p = t * math.Pi
+    return 3.0 * math.Sin(p) * math.Sin(p / 3.0) / (p * p)
+}
+
+// share is which pixels make one, and how much each counts.
+struct share {
+    from  i64
+    parts []f32
+}
+
+func shares(was i64, now i64, f Filter) []share {
+    let mut out []share
+    let step = f64(was) / f64(now)
+    let wide = max(step, 1.0)
+    let reach = f.reach() * wide
+    for i in 0..now {
+        let mid = (f64(i) + 0.5) * step
+        let from = max(i64(math.Floor(mid - reach + 0.5)), 0)
+        let to = min(i64(math.Floor(mid + reach + 0.5)), was)
+        let mut w []f64
+        let mut sum = 0.0
+        for k in from..to {
+            let v = f.weight((f64(k) + 0.5 - mid) / wide)
+            append(mut w, v)
+            sum += v
+        }
+        let mut s = share{ from: from }
+        for v in w {
+            append(mut s.parts, f32(v / sum))
+        }
+        append(mut out, s)
+    }
+    return out
+}
+
+// Scale is m made w pixels wide and h high. One with a palette becomes
+// image.RGBA, except with Nearest.
+func Scale(m image.Image, w i64, h i64, f Filter) image.Image {
+    if w < 0 || h < 0 {
+        panic("draw: a size below 0")
+    }
+    if m.W == 0 || m.H == 0 || w == 0 || h == 0 || f == Nearest {
+        let mut out = like(m, w, h)
+        let size = m.Format.Size()
+        if m.W == 0 || m.H == 0 {
+            return out
+        }
+        for y in 0..h {
+            let row = (2 * y + 1) * m.H / (2 * h) * m.W
+            for x in 0..w {
+                let from = (row + (2 * x + 1) * m.W / (2 * w)) * size
+                let to = (y * w + x) * size
+                for k in 0..size {
+                    out.Pix[to + k] = m.Pix[from + k]
+                }
+            }
+        }
+        return out
+    }
+    if m.Format == image.Paletted {
+        return Scale(m.To(image.RGBA), w, h, f)
+    }
+    let mut out = like(m, w, h)
+    let deep = m.Format == image.Gray16 || m.Format == image.RGBA16
+    let mut n = 4
+    if m.Format == image.Gray || m.Format == image.Gray16 {
+        n = 1
+    }
+    let clear = (m.Format == image.RGBA || m.Format == image.RGBA16) && !m.Opaque()
+    let across = shares(m.W, w, f)
+    let down = shares(m.H, h, f)
+    // rows made w wide, kept while they count
+    let mut rows = make([][]f32, m.H)
+    let mut line = make([]f32, m.W * n)
+    let mut sum = make([]f32, w * n)
+    let mut done = 0
+    let mut gone = 0
+    for y in 0..h {
+        let s = down[y]
+        for done < s.from + len(s.parts) {
+            if done >= s.from {
+                read(m, done, n, deep, clear, mut line)
+                rows[done] = narrow(line, across, n)
+            }
+            done++
+        }
+        for gone < s.from {
+            rows[gone] = []f32{}
+            gone++
+        }
+        for i in 0..len(sum) {
+            sum[i] = 0.0
+        }
+        for k, v in s.parts {
+            add(mut sum, rows[s.from + k], v)
+        }
+        write(mut out, y, n, deep, clear, sum)
+    }
+    return out
+}
+
+func add(sum mut []f32, row []f32, v f32) {
+    for i in 0..min(len(sum), len(row)) {
+        sum[i] += row[i] * v
+    }
+}
+
+// read gives a row as numbers, the colors times the opacity.
+func read(m image.Image, y i64, n i64, deep bool, clear bool, line mut []f32) {
+    let at = y * m.W * n
+    for i in 0..m.W * n {
+        if deep {
+            line[i] = f32(i64(m.Pix[(at + i) * 2]) << 8 | i64(m.Pix[(at + i) * 2 + 1]))
+        } else {
+            line[i] = f32(m.Pix[at + i])
+        }
+    }
+    if clear {
+        let mut most = f32(255.0)
+        if deep {
+            most = 65535.0
+        }
+        for x in 0..m.W {
+            let a = line[x * 4 + 3] / most
+            for k in 0..3 {
+                line[x * 4 + k] *= a
+            }
+        }
+    }
+}
+
+// narrow makes a row as wide as across is long.
+func narrow(line []f32, across []share, n i64) []f32 {
+    let mut out = make([]f32, len(across) * n)
+    for x, s in across {
+        if n == 4 {
+            let mut a = f32(0.0)
+            let mut b = f32(0.0)
+            let mut c = f32(0.0)
+            let mut d = f32(0.0)
+            let mut i = s.from * 4
+            for v in s.parts {
+                a += line[i] * v
+                b += line[i + 1] * v
+                c += line[i + 2] * v
+                d += line[i + 3] * v
+                i += 4
+            }
+            out[x * 4] = a
+            out[x * 4 + 1] = b
+            out[x * 4 + 2] = c
+            out[x * 4 + 3] = d
+        } else {
+            let mut a = f32(0.0)
+            for k, v in s.parts {
+                a += line[s.from + k] * v
+            }
+            out[x] = a
+        }
+    }
+    return out
+}
+
+func write(out mut image.Image, y i64, n i64, deep bool, clear bool, row []f32) {
+    let mut most = f32(255.0)
+    if deep {
+        most = 65535.0
+    }
+    let at = y * out.W * n
+    for x in 0..out.W {
+        let mut over = f32(1.0)
+        if clear {
+            let a = row[x * 4 + 3]
+            if a < 0.5 {
+                over = 0.0
+            } else {
+                over = most / a
+            }
+        }
+        for k in 0..n {
+            let mut v = row[x * n + k]
+            if k < 3 {
+                v *= over
+            }
+            let c = i64(min(max(v, 0.0), most) + 0.5)
+            let i = at + x * n + k
+            if deep {
+                out.Pix[i * 2] = u8(c >> 8)
+                out.Pix[i * 2 + 1] = u8(c & 255)
+            } else {
+                out.Pix[i] = u8(c)
+            }
+        }
+    }
+}
