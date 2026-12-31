@@ -1,0 +1,49 @@
+module image
+
+import "testing"
+
+func TestFormats(t mut testing.T) {
+    let red = Color{ R: 0xffff, A: 0xffff }
+    let none = Color{}
+    let half = Color{ G: 0x8080, B: 0x1234, A: 0x7777 }
+    let mut m = New(3, 2, RGBA16)
+    m.Set(1, 1, half)
+    m.Set(2, 0, red)
+    m.Set(3, 0, red) // outside
+    m.Set(-1, 0, red)
+    if m.At(1, 1) != half || m.At(2, 0) != red || m.At(0, 1) != none || m.At(9, 9) != none {
+        t.Errorf("%v", m.Pix)
+    }
+    let small = m.To(RGBA)
+    if small.At(1, 1) != Color{ G: 0x8080, B: 0x1212, A: 0x7777 } {
+        t.Errorf("RGBA: %v", small.At(1, 1))
+    }
+    for f in []Format{Gray, Gray16, CMYK} {
+        let c = m.To(f).At(2, 0)
+        let mut want = red
+        if f != CMYK {
+            want = Color{ R: red.Gray(), G: red.Gray(), B: red.Gray(), A: 0xffff }
+        }
+        for v in [3][2]u16{[2]u16{c.R, want.R}, [2]u16{c.G, want.G}, [2]u16{c.B, want.B}} {
+            if max(v[0], v[1]) - min(v[0], v[1]) > 128 { // 8 bits
+                t.Errorf("%v: %v, want %v", f, c, want)
+            }
+        }
+    }
+    // every color of 8 bits is itself again
+    for v in 0..256 {
+        let b = u8(v)
+        if narrow(wide(b)) != b {
+            t.Errorf("%v", v)
+        }
+        let mut one = New(1, 1, CMYK)
+        one.Set(0, 0, RGB(b, b, b))
+        if one.To(RGBA).Pix[0] != b {
+            t.Errorf("CMYK of gray %v is %v", v, one.To(RGBA).Pix[0])
+        }
+    }
+    let p = m.ToPalette([]Color{Color{}, red})
+    if p.Pix[2] != 1 || p.Pix[0] != 0 || p.At(2, 0) != red || p.Opaque() || !m.To(Gray).Opaque() {
+        t.Errorf("palette: %v", p.Pix)
+    }
+}

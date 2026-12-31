@@ -1,0 +1,301 @@
+// Package image is a picture in memory, in the form its file has: gray, colors
+// or a palette, of 8 or 16 bits. Go has a type for each, behind an interface;
+// here one struct says which it is (Format), so a picture is read with the same
+// few functions whatever it is, and To gives it in another form.
+//
+//	let m, ?err = png.Decode(data)
+//	let c = m.At(0, 0)
+//	let plain = m.To(image.RGBA) // Pix has red, green, blue, opacity
+module image
+
+// Color is a color of 16 bits a part: 0xffff is all of it. The colors are not
+// multiplied by the opacity A, 0 for clear.
+struct Color {
+    R u16
+    G u16
+    B u16
+    A u16
+}
+
+// RGB is the opaque color of 8 bits a part.
+func RGB(r u8, g u8, b u8) Color {
+    return Color{ R: wide(r), G: wide(g), B: wide(b), A: 0xffff }
+}
+
+func wide(v u8) u16 {
+    return u16(v) * 257
+}
+
+// narrow is the nearest of 8 bits.
+func narrow(v u16) u8 {
+    return u8((i64(v) * 255 + 32895) >> 16)
+}
+
+// Gray is how light c looks, from 0 to 0xffff.
+func (c Color) Gray() u16 {
+    return u16((19595 * i64(c.R) + 38470 * i64(c.G) + 7471 * i64(c.B) + 1 << 15) >> 16)
+}
+
+// Format is what the bytes of a picture mean.
+type Format i64
+
+let (
+    Gray Format = iota // a byte a pixel
+    Gray16             // two, the high one first
+    RGBA               // four: red, green, blue, opacity
+    RGBA16             // eight, two each as in Gray16
+    Paletted           // one: which of Palette's colors
+    CMYK               // four, for print: cyan, magenta, yellow, black
+)
+
+// Size is how many bytes a pixel has.
+func (f Format) Size() i64 {
+    match f {
+        Gray, Paletted {
+            return 1
+        }
+        Gray16 {
+            return 2
+        }
+        RGBA16 {
+            return 8
+        }
+        else {
+            return 4
+        }
+    }
+}
+
+func (f Format) String() string {
+    match f {
+        Gray {
+            return "Gray"
+        }
+        Gray16 {
+            return "Gray16"
+        }
+        RGBA {
+            return "RGBA"
+        }
+        RGBA16 {
+            return "RGBA16"
+        }
+        Paletted {
+            return "Paletted"
+        }
+        CMYK {
+            return "CMYK"
+        }
+        else {
+            return "Format(" + str(i64(f)) + ")"
+        }
+    }
+}
+
+// Image is a picture W pixels wide and H high. Pix has its rows from the top
+// one down, with nothing between them.
+struct Image {
+    W       i64
+    H       i64
+    Format  Format
+    Pix     []u8
+    Palette []Color // of a Paletted one, at most 256
+}
+
+// MaxPixels is the most a picture read from a file can have: a file of a few
+// bytes can say that it is larger than the memory. Each package's Size tells
+// what a file says without reading the picture.
+let MaxPixels = 1 << 28
+
+// New makes a picture of zeros: black in Gray, clear in RGBA.
+func New(w i64, h i64, format Format) Image {
+    if w < 0 || h < 0 {
+        panic("image: a size below 0")
+    }
+    return Image{ W: w, H: h, Format: format, Pix: make([]u8, w * h * format.Size()) }
+}
+
+// At is the color at x, y; a clear one outside of the picture, and for a number
+// the palette does not have.
+func (m Image) At(x i64, y i64) Color {
+    if x < 0 || y < 0 || x >= m.W || y >= m.H {
+        return Color{}
+    }
+    return m.color((y * m.W + x) * m.Format.Size())
+}
+
+// color is the color of the pixel whose bytes start at i.
+func (m Image) color(i i64) Color {
+    match m.Format {
+        Gray {
+            return RGB(m.Pix[i], m.Pix[i], m.Pix[i])
+        }
+        Gray16 {
+            let v = m.wideAt(i)
+            return Color{ R: v, G: v, B: v, A: 0xffff }
+        }
+        RGBA16 {
+            return Color{ R: m.wideAt(i), G: m.wideAt(i + 2), B: m.wideAt(i + 4), A: m.wideAt(i + 6) }
+        }
+        Paletted {
+            let k = i64(m.Pix[i])
+            if k >= len(m.Palette) {
+                return Color{}
+            }
+            return m.Palette[k]
+        }
+        CMYK {
+            let light = 255 - i64(m.Pix[i + 3])
+            let part = func(v u8) u16 { return u16(((255 - i64(v)) * light * 257 + 127) / 255) }
+            return Color{ R: part(m.Pix[i]), G: part(m.Pix[i + 1]), B: part(m.Pix[i + 2]), A: 0xffff }
+        }
+        else {
+            return Color{ R: wide(m.Pix[i]), G: wide(m.Pix[i + 1]), B: wide(m.Pix[i + 2]), A: wide(m.Pix[i + 3]) }
+        }
+    }
+}
+
+func (m Image) wideAt(i i64) u16 {
+    return u16(m.Pix[i]) << 8 | u16(m.Pix[i + 1])
+}
+
+func (m mut Image) setWide(i i64, v u16) {
+    m.Pix[i] = u8(v >> 8)
+    m.Pix[i + 1] = u8(v & 255)
+}
+
+// Set changes the pixel at x, y to the nearest color the format has; outside of
+// the picture it does nothing. Gray and CMYK have no opacity: c's is left out.
+func (m mut Image) Set(x i64, y i64, c Color) {
+    if x < 0 || y < 0 || x >= m.W || y >= m.H {
+        return
+    }
+    m.setColor((y * m.W + x) * m.Format.Size(), c)
+}
+
+func (m mut Image) setColor(i i64, c Color) {
+    match m.Format {
+        Gray {
+            m.Pix[i] = narrow(c.Gray())
+        }
+        Gray16 {
+            m.setWide(i, c.Gray())
+        }
+        RGBA16 {
+            m.setWide(i, c.R)
+            m.setWide(i + 2, c.G)
+            m.setWide(i + 4, c.B)
+            m.setWide(i + 6, c.A)
+        }
+        Paletted {
+            if len(m.Palette) > 0 {
+                m.Pix[i] = u8(Nearest(m.Palette, c))
+            }
+        }
+        CMYK {
+            let most = i64(max(c.R, max(c.G, c.B)))
+            m.Pix[i + 3] = 255 - narrow(u16(most))
+            for k, v in [3]u16{c.R, c.G, c.B} {
+                m.Pix[i + k] = 0
+                if most > 0 {
+                    m.Pix[i + k] = u8(((most - i64(v)) * 255 + most / 2) / most)
+                }
+            }
+        }
+        else {
+            m.Pix[i] = narrow(c.R)
+            m.Pix[i + 1] = narrow(c.G)
+            m.Pix[i + 2] = narrow(c.B)
+            m.Pix[i + 3] = narrow(c.A)
+        }
+    }
+}
+
+// Nearest is which of palette's colors is the most like c; the first of those
+// as near, -1 when there is none.
+func Nearest(palette []Color, c Color) i64 {
+    let mut best = -1
+    let mut least = 0
+    for i, p in palette {
+        // what is seen of them: clear ones are all the same
+        let mut far = 0
+        for v in [4][2]i64{[2]i64{i64(p.R) * i64(p.A), i64(c.R) * i64(c.A)}, [2]i64{i64(p.G) * i64(p.A), i64(c.G) * i64(c.A)}, [2]i64{i64(p.B) * i64(p.A), i64(c.B) * i64(c.A)}, [2]i64{i64(p.A) * 0xffff, i64(c.A) * 0xffff}} {
+            let d = (v[0] - v[1]) / 0xffff
+            far += d * d
+        }
+        if best < 0 || far < least {
+            best = i
+            least = far
+        }
+    }
+    return best
+}
+
+// To is the picture in another format. To Paletted, give the palette with
+// ToPalette.
+func (m Image) To(format Format) Image {
+    if format == m.Format {
+        return clone(m)
+    }
+    if format == Paletted {
+        panic("image: a palette is needed: ToPalette(colors)")
+    }
+    let mut out = New(m.W, m.H, format)
+    let from = m.Format.Size()
+    let to = format.Size()
+    for i in 0..m.W * m.H {
+        out.setColor(i * to, m.color(i * from))
+    }
+    return out
+}
+
+// ToPalette is the picture with each color replaced by the nearest of palette's.
+func (m Image) ToPalette(palette []Color) Image {
+    if len(palette) < 1 || len(palette) > 256 {
+        panic("image: a palette has 1 to 256 colors")
+    }
+    let mut out = New(m.W, m.H, Paletted)
+    out.Palette = clone(palette)
+    let from = m.Format.Size()
+    let mut last = Color{}
+    let mut which = -1
+    for i in 0..m.W * m.H {
+        let c = m.color(i * from)
+        if which < 0 || c != last {
+            which = Nearest(palette, c)
+            last = c
+        }
+        out.Pix[i] = u8(which)
+    }
+    return out
+}
+
+// Opaque reports whether nothing shows through the picture.
+func (m Image) Opaque() bool {
+    match m.Format {
+        RGBA {
+            for let mut i = 3; i < len(m.Pix); i += 4 {
+                if m.Pix[i] != 255 {
+                    return false
+                }
+            }
+        }
+        RGBA16 {
+            for let mut i = 6; i < len(m.Pix); i += 8 {
+                if m.Pix[i] != 255 || m.Pix[i + 1] != 255 {
+                    return false
+                }
+            }
+        }
+        Paletted {
+            for p in m.Pix {
+                if i64(p) >= len(m.Palette) || m.Palette[i64(p)].A != 0xffff {
+                    return false
+                }
+            }
+        }
+        else {
+        }
+    }
+    return true
+}

@@ -1,0 +1,171 @@
+module png
+
+import "compress/zlib"
+import "encoding/binary"
+import "hash/crc32"
+import "image"
+
+// Encode is m as a file, without a loss, in m's own form; without opacity when
+// nothing shows through it. PNG has no CMYK: that is written in color.
+func Encode(m image.Image) []u8 {
+    if m.Format == image.CMYK {
+        return Encode(m.To(image.RGBA))
+    }
+    let pixel = m.Format.Size()
+    if m.W < 1 || m.H < 1 || m.W > 0x7fffffff || m.H > 0x7fffffff || len(m.Pix) != m.W * m.H * pixel {
+        panic("png: a picture of no size, or with other pixels than its size says")
+    }
+    let mut d = head{ w: m.W, h: m.H, bits: 8, channels: 1 }
+    let mut colors []u8
+    let mut clear []u8
+    let opaque = m.Opaque()
+    match m.Format {
+        image.Gray {
+        }
+        image.Gray16 {
+            d.bits = 16
+        }
+        image.Paletted {
+            d.kind = 3
+            if len(m.Palette) < 1 || len(m.Palette) > 256 {
+                panic("png: a palette has 1 to 256 colors")
+            }
+            for b in [3]i64{4, 2, 1} {
+                if len(m.Palette) <= 1 << b {
+                    d.bits = b
+                }
+            }
+            for c in m.Palette {
+                append(mut colors, narrow(c.R), narrow(c.G), narrow(c.B))
+                append(mut clear, narrow(c.A))
+            }
+            for len(clear) > 0 && clear[len(clear) - 1] == 255 {
+                truncate(mut clear, len(clear) - 1)
+            }
+            for p in m.Pix {
+                if i64(p) >= len(m.Palette) {
+                    panic("png: a color that is not in the palette")
+                }
+            }
+        }
+        else {
+            d.kind = hasColor
+            d.channels = 3
+            if !opaque {
+                d.kind |= hasAlpha
+                d.channels = 4
+            }
+            if m.Format == image.RGBA16 {
+                d.bits = 16
+            }
+        }
+    }
+    let size = (m.W * d.bits * d.channels + 7) / 8
+    let step = max(d.bits * d.channels / 8, 1)
+    let mut raw []u8
+    let mut row = make([]u8, size)
+    let mut above = make([]u8, size)
+    let mut tried = make([]u8, size)
+    let mut best = make([]u8, size)
+    for y in 0..m.H {
+        let line = m.Pix[y * m.W * pixel:(y + 1) * m.W * pixel]
+        if step == pixel && d.bits >= 8 {
+            copy(mut row, line)
+        } else if d.bits < 8 {
+            for i in 0..size {
+                row[i] = 0
+            }
+            for x in 0..m.W {
+                row[x * d.bits / 8] |= line[x] << (8 - d.bits - x * d.bits % 8)
+            }
+        } else {
+            for x in 0..m.W { // the opacity left out
+                for k in 0..step {
+                    row[x * step + k] = line[x * pixel + k]
+                }
+            }
+        }
+        // the filter that leaves the smallest numbers packs best, mostly; not
+        // for the numbers of a palette
+        let mut how = 0
+        let mut least = filter(mut best, row, above, 0, step)
+        if d.kind != 3 {
+            for f in 1..5 {
+                let sum = filter(mut tried, row, above, f, step)
+                if sum < least {
+                    least = sum
+                    how = f
+                    swap(mut tried, mut best)
+                }
+            }
+        }
+        append(mut raw, u8(how))
+        append(mut raw, best...)
+        swap(mut row, mut above)
+    }
+    let mut out []u8
+    append(mut out, magic[:]...)
+    let mut first []u8
+    binary.BigEndian.AppendUint32(mut first, u32(m.W))
+    binary.BigEndian.AppendUint32(mut first, u32(m.H))
+    append(mut first, u8(d.bits), u8(d.kind), 0, 0, 0)
+    chunk(mut out, "IHDR", first)
+    if d.kind == 3 {
+        chunk(mut out, "PLTE", colors)
+        if len(clear) > 0 {
+            chunk(mut out, "tRNS", clear)
+        }
+    }
+    let packed, _ = zlib.Compress(raw, zlib.DefaultCompression) // (only a wrong level fails)
+    chunk(mut out, "IDAT", packed)
+    chunk(mut out, "IEND", []u8{})
+    return out
+}
+
+func narrow(v u16) u8 {
+    return u8((i64(v) * 255 + 32895) >> 16)
+}
+
+func chunk(out mut []u8, name string, data []u8) {
+    binary.BigEndian.AppendUint32(mut out, u32(len(data)))
+    let at = len(out)
+    append(mut out, []u8(name)...)
+    append(mut out, data...)
+    let sum = crc32.ChecksumIEEE(out[at:])
+    binary.BigEndian.AppendUint32(mut out, sum)
+}
+
+// filter does filter how to row, into out; it returns how large what is left
+// is, as numbers around 0.
+func filter(out mut []u8, row []u8, above []u8, how i64, step i64) i64 {
+    let mut sum = 0
+    for i in 0..len(row) {
+        let mut left = u8(0)
+        let mut corner = u8(0)
+        if i >= step {
+            left = row[i - step]
+            corner = above[i - step]
+        }
+        let mut guess = u8(0)
+        match how {
+            1 {
+                guess = left
+            }
+            2 {
+                guess = above[i]
+            }
+            3 {
+                guess = u8((i64(left) + i64(above[i])) / 2)
+            }
+            4 {
+                guess = paeth(left, above[i], corner)
+            }
+            else {
+            }
+        }
+        let v = wrapSub(row[i], guess)
+        out[i] = v
+        sum += min(i64(v), 256 - i64(v))
+    }
+    return sum
+}
