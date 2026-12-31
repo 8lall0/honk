@@ -1,0 +1,420 @@
+// Package scanner cuts a text into the tokens of a language like Go: names,
+// numbers, strings, comments. It is a beginning for a small language of one's own, a
+// configuration, a query.
+//
+//     let mut s = scanner.New("x = 3.5 + max(a, \"b\") // so")
+//     for t in s.All {
+//         fmt.Println(t.Pos, t.Kind, t.Text)
+//     }
+module scanner
+
+import "unicode"
+
+// Kind is what a token is.
+enum Kind {
+    End     // the text has no more
+    Ident   // a name
+    Int     // 12, 0x1F, 0b11, 1_000
+    Float   // 1.5, .5e-3, 0x1p-2
+    Char    // 'a'
+    String  // "a\n", quotes and all
+    Raw     // `a string as it is`
+    Comment // // to the line's end, or /* until */
+    Other   // any other character, by itself
+}
+
+// Pos is a place in a text.
+struct Pos {
+    Line   i64 // from 1
+    Column i64 // from 1, in characters
+    Offset i64 // from 0, in bytes
+}
+
+func (p Pos) String() string {
+    return format("%v:%v", p.Line, p.Column)
+}
+
+// Token is one, with its text as it is written: strconv.Unquote and ParseInt give
+// what it means. Err says what is wrong with it, if something is: a string without
+// an end, a number like 0b12.
+struct Token {
+    Kind Kind
+    Text string
+    Pos  Pos
+    Err  string
+}
+
+// Scanner gives the tokens of a text. What it recognizes can be changed before
+// the first one.
+struct Scanner {
+    // Names reports whether r can be the i-th character of a name (from 0); at
+    // first letters, _, and digits after the first.
+    Names func(rune, i64) bool
+
+    // Space reports whether r is between tokens; at first ' ', \t, \r and \n. A
+    // language that ends statements at the line's end leaves out \n, which then is
+    // an Other.
+    Space func(rune) bool
+
+    // which of these are not tokens: then their characters come one by one
+    NoNumbers  bool
+    NoFloats   bool // (1.5 is 1, ., 5)
+    NoChars    bool
+    NoStrings  bool
+    NoRaw      bool
+    NoComments bool
+
+    // Comments gives them, which are skipped otherwise.
+    Comments bool
+
+    text  string
+    ch    rune // at pos.Offset; its width is 0 at the end
+    width i64
+    pos   Pos
+    err   string
+}
+
+// New is a Scanner of text.
+func New(text string) Scanner {
+    let mut s = Scanner{
+        text: text,
+        pos: Pos{ Line: 1, Column: 1 },
+        Names: func(r rune, i i64) bool { return r == '_' || unicode.IsLetter(r) || i > 0 && unicode.IsDigit(r) },
+        Space: func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' },
+    }
+    s.load()
+    if s.ch == '\u{FEFF}' {
+        s.pos.Offset = 3 // (a byte order mark)
+        s.load()
+    }
+    return s
+}
+
+// over reports whether the text has ended.
+func (s Scanner) over() bool {
+    return s.width == 0
+}
+
+func (s mut Scanner) load() {
+    if s.pos.Offset >= len(s.text) {
+        s.ch = '\u{0}'
+        s.width = 0
+        return
+    }
+    s.ch, s.width = decode_rune(s.text, s.pos.Offset)
+}
+
+// next goes to the next character.
+func (s mut Scanner) next() {
+    if s.over() {
+        return
+    }
+    s.pos.Offset += s.width
+    if s.ch == '\n' {
+        s.pos.Line++
+        s.pos.Column = 1
+    } else {
+        s.pos.Column++
+    }
+    s.load()
+}
+
+func (s mut Scanner) wrong(what string) {
+    if s.err == "" {
+        s.err = what
+    }
+}
+
+func (s Scanner) name(i i64) bool {
+    return !s.over() && s.Names(s.ch, i)
+}
+
+// All gives the tokens that are left; End is not among them.
+func (s mut Scanner) All(yield func(Token) bool) {
+    for {
+        let t = s.Next()
+        if t.Kind is End || !yield(t) {
+            return
+        }
+    }
+}
+
+// Next is the next token, an End when there are no more.
+func (s mut Scanner) Next() Token {
+    for {
+        for !s.over() && s.Space(s.ch) {
+            s.next()
+        }
+        let start = s.pos
+        s.err = ""
+        let kind = s.scan()
+        if kind is Comment && !s.Comments && s.err == "" {
+            continue
+        }
+        return Token{ Kind: kind, Text: clone(s.text[start.Offset:s.pos.Offset]), Pos: start, Err: s.err }
+    }
+}
+
+func (s mut Scanner) scan() Kind {
+    if s.over() {
+        return End
+    }
+    if s.name(0) {
+        s.next()
+        for let mut i = 1; s.name(i); i++ {
+            s.next()
+        }
+        return Ident
+    }
+    let first = s.ch
+    if decimal(first) && !s.NoNumbers {
+        return s.number(false)
+    }
+    s.next()
+    if first == '.' && decimal(s.ch) && !s.NoNumbers && !s.NoFloats {
+        return s.number(true)
+    }
+    if first == '/' && (s.ch == '/' || s.ch == '*') && !s.NoComments {
+        s.comment()
+        return Comment
+    }
+    if first == '"' && !s.NoStrings {
+        let _ = s.quoted('"')
+        return String
+    }
+    if first == '\'' && !s.NoChars {
+        if s.quoted('\'') != 1 {
+            s.wrong("invalid char literal")
+        }
+        return Char
+    }
+    if first == '`' && !s.NoRaw {
+        for !s.over() && s.ch != '`' {
+            s.next()
+        }
+        if s.over() {
+            s.wrong("literal not terminated")
+        }
+        s.next()
+        return Raw
+    }
+    return Other
+}
+
+func decimal(c rune) bool {
+    return c >= '0' && c <= '9'
+}
+
+func hex(c rune) bool {
+    return decimal(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func lower(c rune) rune {
+    if c >= 'A' && c <= 'Z' {
+        return rune(u32(c) + 32)
+    }
+    return c
+}
+
+func (s mut Scanner) comment() {
+    if s.ch == '/' {
+        for !s.over() && s.ch != '\n' {
+            s.next()
+        }
+        return
+    }
+    s.next()
+    let mut star = false
+    for !(star && s.ch == '/') {
+        if s.over() {
+            s.wrong("comment not terminated")
+            return
+        }
+        star = s.ch == '*'
+        s.next()
+    }
+    s.next()
+}
+
+// quoted goes over a literal until quote, and counts its characters.
+func (s mut Scanner) quoted(quote rune) i64 {
+    let mut n = 0
+    for s.ch != quote {
+        if s.ch == '\n' || s.over() {
+            s.wrong("literal not terminated")
+            return n
+        }
+        if s.ch == '\\' {
+            s.escape(quote)
+        } else {
+            s.next()
+        }
+        n++
+    }
+    s.next()
+    return n
+}
+
+func (s mut Scanner) escape(quote rune) {
+    s.next()
+    let c = s.ch
+    let mut digits = 0
+    let mut base = 16
+    match c {
+        'a', 'b', 'f', 'n', 'r', 't', 'v', '\\' {
+            s.next()
+            return
+        }
+        'x' { digits = 2 }
+        'u' { digits = 4 }
+        'U' { digits = 8 }
+        else {
+            if c == quote {
+                s.next()
+                return
+            }
+            if c < '0' || c > '7' {
+                s.wrong("invalid char escape")
+                return
+            }
+            digits = 3
+            base = 8
+        }
+    }
+    if base == 16 {
+        s.next()
+    }
+    for digits > 0 && hex(s.ch) && (base == 16 || s.ch < '8') {
+        s.next()
+        digits--
+    }
+    if digits > 0 {
+        s.wrong("invalid char escape")
+    }
+}
+
+// digits goes over digits and _; found and apart are set if there are such, and
+// bad to the first digit too large for base.
+func (s mut Scanner) digits(base i64, n mut run) {
+    for s.ch == '_' || decimal(s.ch) || base == 16 && hex(s.ch) {
+        if s.ch == '_' {
+            n.apart = true
+        } else {
+            n.found = true
+            if base < 10 && i64(s.ch) - i64('0') >= base && !n.wrong {
+                n.bad = s.ch
+                n.wrong = true
+            }
+        }
+        s.next()
+    }
+}
+
+struct run {
+    found bool
+    apart bool
+    wrong bool
+    bad   rune // (the first too large)
+}
+
+func (s mut Scanner) number(afterDot bool) Kind {
+    let from = s.pos.Offset
+    let mut kind = Int
+    let mut n run
+    let mut base = 10
+    let mut prefix = ' '
+    let mut name = "decimal literal"
+    let mut dot = afterDot
+    if !dot {
+        if s.ch == '0' {
+            s.next()
+            prefix = lower(s.ch)
+            match prefix {
+                'x' { base = 16; name = "hexadecimal literal" }
+                'o' { base = 8; name = "octal literal" }
+                'b' { base = 2; name = "binary literal" }
+                else {
+                    prefix = '0'
+                    base = 8
+                    name = "octal literal"
+                    n.found = true
+                }
+            }
+            if prefix != '0' {
+                s.next()
+            }
+        }
+        s.digits(base, mut n)
+        if s.ch == '.' && !s.NoFloats {
+            s.next()
+            dot = true
+        }
+    }
+    if dot {
+        kind = Float
+        if prefix == 'o' || prefix == 'b' {
+            s.wrong("invalid radix point in " + name)
+        }
+        s.digits(base, mut n)
+    }
+    if !n.found {
+        s.wrong(name + " has no digits")
+    }
+    let e = lower(s.ch)
+    if (e == 'e' || e == 'p') && !s.NoFloats {
+        if e == 'e' && prefix != ' ' && prefix != '0' {
+            s.wrong(format("'%v' exponent requires decimal mantissa", letter(s.ch)))
+        }
+        if e == 'p' && prefix != 'x' {
+            s.wrong(format("'%v' exponent requires hexadecimal mantissa", letter(s.ch)))
+        }
+        kind = Float
+        s.next()
+        if s.ch == '+' || s.ch == '-' {
+            s.next()
+        }
+        let mut power = run{ apart: n.apart }
+        s.digits(10, mut power)
+        n.apart = power.apart
+        if !power.found {
+            s.wrong("exponent has no digits")
+        }
+    } else if prefix == 'x' && kind is Float {
+        s.wrong("hexadecimal mantissa requires a 'p' exponent")
+    }
+    if kind is Int && n.wrong {
+        s.wrong(format("invalid digit '%v' in %v", letter(n.bad), name))
+    }
+    if n.apart && !between(s.text[from:s.pos.Offset], prefix) {
+        s.wrong("'_' must separate successive digits")
+    }
+    return kind
+}
+
+func letter(r rune) string {
+    let mut s = ""
+    append_rune(mut s, r)
+    return s
+}
+
+// between reports whether each _ of a number is between two digits (its prefix
+// counts as one).
+func between(x string, prefix rune) bool {
+    let mut from = 0
+    let mut digit = false
+    if prefix == 'x' || prefix == 'o' || prefix == 'b' {
+        from = 2
+        digit = true
+    }
+    for i in from..len(x) {
+        if x[i] != '_' {
+            digit = decimal(rune(x[i])) || prefix == 'x' && hex(rune(x[i]))
+            continue
+        }
+        if !digit || i + 1 == len(x) || !decimal(rune(x[i + 1])) && !(prefix == 'x' && hex(rune(x[i + 1]))) {
+            return false
+        }
+        digit = false
+    }
+    return true
+}

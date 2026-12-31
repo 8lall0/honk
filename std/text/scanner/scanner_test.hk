@@ -1,0 +1,53 @@
+module scanner
+
+import "strings"
+import "testing"
+
+func all(s mut Scanner) string {
+    let mut out []string
+    for t in s.All {
+        let mut one = str(t.Kind) + " " + str(t.Pos) + " " + t.Text
+        if t.Err != "" {
+            one += " (" + t.Err + ")"
+        }
+        append(mut out, strings.ReplaceAll(one, "scanner.", ""))
+    }
+    return strings.Join(out, "; ")
+}
+
+func TestScanner(t mut testing.T) {
+    let cases = [8][2]string{
+        {"x1 = 3.5+max(a)// so", "Ident 1:1 x1; Other 1:4 =; Float 1:6 3.5; Other 1:9 +; Ident 1:10 max; Other 1:13 (; Ident 1:14 a; Other 1:15 )"},
+        {"\u{FEFF}é \n\t\"a\\\"b\"'c'`d\n`", "Ident 1:1 é; String 2:2 \"a\\\"b\"; Char 2:8 'c'; Raw 2:11 `d\n`"},
+        {"0x1F 0b12 1__0 1e 0x1.8", "Int 1:1 0x1F; Int 1:6 0b12 (invalid digit '2' in binary literal); Int 1:11 1__0 ('_' must separate successive digits); Float 1:16 1e (exponent has no digits); Float 1:19 0x1.8 (hexadecimal mantissa requires a 'p' exponent)"},
+        {"\"a\nb", "String 1:1 \"a (literal not terminated); Ident 2:1 b"},
+        {"'ab' ''", "Char 1:1 'ab' (invalid char literal); Char 1:6 '' (invalid char literal)"},
+        {"a/* b */c /* d", "Ident 1:1 a; Ident 1:9 c; Comment 1:11 /* d (comment not terminated)"},
+        {".5 . 5", "Float 1:1 .5; Other 1:4 .; Int 1:6 5"},
+        {"", ""},
+    }
+    for c in cases {
+        let mut s = New(c[0])
+        let got = all(mut s)
+        if got != c[1] {
+            t.Errorf("%q: %v", c[0], got)
+        }
+        let end = s.Next()
+        if !(end.Kind is End) || end.Pos.Offset != len(c[0]) {
+            t.Errorf("%q: after the end %v", c[0], end)
+        }
+    }
+}
+
+func TestChoices(t mut testing.T) {
+    let mut s = New("a-b 1.5 'x' /* c */\n%z")
+    s.Names = func(r rune, i i64) bool { return r >= 'a' && r <= 'z' || i > 0 && r == '-' || i == 0 && r == '%' }
+    s.Space = func(r rune) bool { return r == ' ' }
+    s.Comments = true
+    s.NoFloats = true
+    s.NoChars = true
+    let got = all(mut s)
+    if got != "Ident 1:1 a-b; Int 1:5 1; Other 1:6 .; Int 1:7 5; Other 1:9 '; Ident 1:10 x; Other 1:11 '; Comment 1:13 /* c */; Other 1:20 \n; Ident 2:1 %z" {
+        t.Error(got)
+    }
+}
