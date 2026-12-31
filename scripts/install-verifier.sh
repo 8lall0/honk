@@ -121,7 +121,8 @@ CXXF="$PM ${WIN:+-DLEAN_WINDOWS -DWIN32_LEAN_AND_MEAN -DLEAN_WIN_STACK_SIZE=1048
 # shellcheck disable=SC2016
 xargs -P "$J" -L 1 sh -c 'o=$1; shift; "$@" -o "'"$B"'/o/$o" || { echo "install-verifier: $* failed" >&2; exit 255; }' sh < "$B/jobs"
 # (LDFLAGS=-static for a release: no library versions to match)
-# shellcheck disable=SC2086
-$CXX ${LDFLAGS:-} -o "$OUT.tmp" "$B"/o/*.o $LIBS
-mv "$OUT.tmp" "$OUT"
+# (the objects' names in a file: too long a command for Windows)
+# shellcheck disable=SC2086,SC2035
+(cd "$B/o" && ls *.o > ../objects && $CXX ${LDFLAGS:-} -o ../linked.tmp @../objects $LIBS)
+mv "$B/linked.tmp" "$OUT"
 echo "install-verifier: $OUT"
