@@ -1076,6 +1076,17 @@ func checkArduinos(honk string, name string) string {
         if c3 != 0 || !strings.HasPrefix(readText(name + ".txt"), "blink 1\nblink 2\n") {
             return "the first program of " + board + " prints:\n" + readText(name + ".txt")
         }
+        if board == "uno" { // the shortest text of a fraction, in 2 KB of memory
+            let _j, _e2, _ = honkRun(honk, []string{"init", "-board", board, name + ".d"}, "")
+            let _ = os.WriteFile(name + ".d/main.hk", []u8("module main\n\nimport \"fmt\"\n\nfunc main() {\n    for x in []f64{1.5, 0.1, 3.14159, 1e300, 5e-324} {\n        fmt.Println(x)\n    }\n}\n"))
+            let _p, e4, c4 = honkRun(honk, []string{"build", "-o", name + ".bin", name + ".d"}, "")
+            let _ = os.RemoveAll(name + ".d")
+            let _ = exec.Command("timeout", "4", "qemu-system-avr", "-M", machine, "-display", "none", "-monitor", "none", "-serial", "file:" + name + ".txt", "-bios",
+                name + ".bin").Run()
+            if c4 != 0 || !strings.HasPrefix(readText(name + ".txt"), "1.5\n0.1\n3.14159\n1e+300\n5e-324\n") {
+                return "fractions on an uno print:\n" + e4 + readText(name + ".txt")
+            }
+        }
     }
     return ""
 }

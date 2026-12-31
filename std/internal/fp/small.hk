@@ -101,82 +101,50 @@ func smallShort(m u64, e i32, z i32, normal bool) (u64, i32) {
     return dmin, p
 }
 
-// smallPow10 is pow10At, a byte at a time.
+// smallPow10 is pow10At, a byte at a time and in little memory: 5**p rounded
+// down to 18 bytes at each step, 2 more than are kept, which is exact enough
+// for every p from -348 to 347 (all were compared with the table).
 func smallPow10(p i32) (u64, u64) {
-    let mut d [103]u8 // 5**|p|, the low byte first; 5**348 has 809 bits
-    d[0] = 1
+    let mut d [19]u8 // the low byte first; the last is for what goes over
+    d[17] = 128
     let mut times = p
+    let mut factor u16 = 5
     if p < 0 {
         times = -p
+        factor = 8 // and divided by 5
     }
     for _ in 0..i64(times) {
         let mut carry u16 = 0
-        for i in 0..103 {
-            carry += u16(d[i]) * 5
+        for i in 0..19 {
+            carry += u16(d[i]) * factor
             d[i] = u8(carry & 255)
             carry >>= 8
         }
+        if p < 0 {
+            for let mut i = 18; i >= 0; i-- {
+                carry = carry << 8 | u16(d[i])
+                d[i] = u8(carry / 5)
+                carry = carry % 5
+            }
+        }
+        for d[18] != 0 {
+            let mut low u8 = 0
+            for let mut i = 18; i >= 0; i-- {
+                let next = d[i] << 7
+                d[i] = d[i] >> 1 | low
+                low = next
+            }
+        }
     }
-    let mut r [103]u8 // below 0, 2**k / 5**|p| by long division: what is left
     let mut hi u64 = 0
     let mut lo u64 = 0
-    if p >= 0 {
-        r = d
-    } else {
-        r[0] = 1
-        for !holds(r, d) {
-            double(mut r)
-        }
+    for i in 0..8 {
+        hi = hi << 8 | u64(d[17 - i])
+        lo = lo << 8 | u64(d[9 - i])
     }
-    let mut left = 128
-    for left > 0 {
-        let mut bit u64 = 0
-        if p >= 0 { // the highest bits, from the first that is 1
-            bit = u64(r[102] >> 7)
-            double(mut r)
-        } else {
-            if holds(r, d) {
-                bit = 1
-                let mut borrow u16 = 0
-                for i in 0..103 {
-                    let x = 256 + u16(r[i]) - u16(d[i]) - borrow
-                    r[i] = u8(x & 255)
-                    borrow = 1 - x >> 8
-                }
-            }
-            double(mut r)
-        }
-        if hi | lo | bit != 0 {
-            hi = hi << 1 | lo >> 63
-            lo = lo << 1 | bit
-            left--
-        }
-    }
-    for b in r {
-        if b != 0 { // something was cut
-            lo = wrapAdd(lo, 1)
-            hi += b64(lo == 0)
-            break
-        }
+    if p < 0 || p > 55 { // something was cut
+        lo = wrapAdd(lo, 1)
+        hi += b64(lo == 0)
     }
     return hi + b64(lo != 0), wrapSub(0, lo)
-}
-
-func double(r mut [103]u8) {
-    let mut carry u8 = 0
-    for i in 0..103 {
-        let high = r[i] >> 7
-        r[i] = r[i] << 1 | carry
-        carry = high
-    }
-}
-
-// holds reports whether r is at least d.
-func holds(r [103]u8, d [103]u8) bool {
-    for let mut i = 102; i >= 0; i-- {
-        if r[i] != d[i] {
-            return r[i] > d[i]
-        }
-    }
-    return true
 }
