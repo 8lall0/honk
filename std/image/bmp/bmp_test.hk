@@ -1,0 +1,95 @@
+module bmp
+
+import "bytes"
+import "encoding/binary"
+import "image"
+import "testing"
+
+// file is a header of 40 bytes, a gray palette and the pixels.
+func file(w i64, h i64, bits i64, pack i64, colors i64, pixels []u8) []u8 {
+    let le = binary.LittleEndian
+    let mut out = clone([]u8("BM"))
+    for v in []i64{0, 0, 54 + colors * 4, 40, w, h} {
+        le.AppendUint32(mut out, u32(v & 0xffffffff))
+    }
+    le.AppendUint16(mut out, 1)
+    le.AppendUint16(mut out, u16(bits))
+    for v in []i64{pack, 0, 0, 0, colors, 0} {
+        le.AppendUint32(mut out, u32(v))
+    }
+    for i in 0..colors {
+        append(mut out, u8(i), u8(i), u8(i), 0)
+    }
+    append(mut out, pixels...)
+    return out
+}
+
+func TestPacked(t mut testing.T) {
+    // a run, five as they are, a step over, a run
+    let packed = []u8{7, 0x12, 0, 0, 0, 5, 0x34, 0x56, 0x70, 0, 0, 0, 0, 2, 2, 1, 4, 0x9a, 0, 1}
+    let m, err = Decode(file(7, 4, 4, 2, 16, packed))
+    let want = []u8{0, 0, 9, 10, 9, 10, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 7, 0, 0, 1, 2, 1, 2, 1, 2, 1}
+    if err != error.No || !bytes.Equal(m.Pix, want) {
+        t.Errorf("RLE4: %v %v", m.Pix, err)
+    }
+    let m8, err8 = Decode(file(3, 2, 8, 1, 9, []u8{2, 8, 0, 0, 0, 3, 1, 2, 3, 0, 0, 1}))
+    if err8 != error.No || !bytes.Equal(m8.Pix, []u8{1, 2, 3, 8, 8, 0}) {
+        t.Errorf("RLE8: %v %v", m8.Pix, err8)
+    }
+}
+
+func TestFromTheTop(t mut testing.T) {
+    let m, err = Decode(file(1, -2, 24, 0, 0, []u8{1, 2, 3, 0, 4, 5, 6, 0}))
+    if err != error.No || m.At(0, 0) != image.RGB(3, 2, 1) || m.At(0, 1) != image.RGB(6, 5, 4) {
+        t.Errorf("%v %v", m.Pix, err)
+    }
+}
+
+func TestThereAndBack(t mut testing.T) {
+    for format in []image.Format{image.Gray, image.Gray16, image.RGBA, image.RGBA16, image.Paletted} {
+        for clear in []bool{false, true} {
+            for w in 1..6 {
+                let mut m = image.New(w, 3, format)
+                if format == image.Paletted {
+                    m.Palette = []image.Color{image.RGB(1, 2, 3), image.RGB(9, 8, 7)}
+                }
+                for y in 0..3 {
+                    for x in 0..w {
+                        let mut c = image.RGB(u8(x * 50), u8(y * 100), 77)
+                        if clear {
+                            c.A = 0x4040
+                        }
+                        m.Set(x, y, c)
+                    }
+                }
+                let data = Encode(m)
+                let back, err = Decode(data)
+                if err != error.No || back.W != w || back.H != 3 || !bytes.Equal(back.To(image.RGBA).Pix, m.To(image.RGBA).Pix) {
+                    t.Errorf("%v clear %v, %v wide: not the same, %v", format, clear, w, err)
+                }
+                for n in 0..len(data) {
+                    let _, cerr = Decode(data[:n])
+                    if cerr == error.No {
+                        t.Errorf("read, cut at %v", n)
+                    }
+                }
+            }
+        }
+    }
+}
+
+func FuzzDecode(f mut testing.F) {
+    f.Add(file(7, 4, 4, 2, 16, []u8{7, 0x12, 0, 0, 0, 5, 0x34, 0x56, 0x70, 0, 0, 1}))
+    f.Add(file(3, 2, 8, 1, 9, []u8{2, 8, 0, 0, 0, 3, 1, 2, 3, 0, 0, 1}))
+    f.Add(file(1, -2, 24, 0, 0, []u8{1, 2, 3, 0, 4, 5, 6, 0}))
+    f.Add(file(2, 1, 16, 0, 0, []u8{1, 2, 3, 4}))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let m, err = Decode(data)
+        if err == error.No && m.W * m.H < 50000 {
+            let back, berr = Decode(Encode(m))
+            if berr != error.No || !bytes.Equal(back.To(image.RGBA).Pix, m.To(image.RGBA).Pix) {
+                t.Errorf("not the same again: %v", berr)
+            }
+        }
+    })
+}

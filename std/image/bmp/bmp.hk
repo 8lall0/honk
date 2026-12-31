@@ -1,0 +1,392 @@
+// Package bmp reads and writes BMP pictures, Windows' own: 1 to 32 bits a
+// pixel, with a palette, run-length packed (RLE4 and RLE8) or with parts of any
+// width, and OS/2's.
+module bmp
+
+import "encoding/binary"
+import "fmt"
+import "image"
+import "io"
+
+let ErrFormat = error("bmp: not a BMP file")
+
+func bad(what string) error {
+    return error("bmp: " + what)
+}
+
+func le16(b []u8, i i64) i64 {
+    return i64(binary.LittleEndian.Uint16(b[i:i + 2]))
+}
+
+func le32(b []u8, i i64) i64 {
+    return i64(binary.LittleEndian.Uint32(b[i:i + 4]))
+}
+
+// signed is a number of 32 bits that can be below 0.
+func signed(b []u8, i i64) i64 {
+    let v = le32(b, i)
+    if v >= 1 << 31 {
+        return v - 1 << 32
+    }
+    return v
+}
+
+// head is what a file starts with.
+struct head {
+    w      i64
+    h      i64
+    down   bool // the top row is the first
+    bits   i64
+    pack   i64 // 0 none, 1 RLE8, 2 RLE4, 3 and 6 parts of any width
+    pixels i64 // where they start
+    table  i64 // where the palette does
+    colors i64
+    entry  i64 // bytes of one
+    masks  [4]i64
+}
+
+func readHead(b []u8) (head, error) {
+    let mut d = head{ entry: 4 }
+    if len(b) < 2 || b[0] != 'B' || b[1] != 'M' {
+        return d, ErrFormat
+    }
+    if len(b) < 26 {
+        return d, io.ErrUnexpectedEOF
+    }
+    d.pixels = le32(b, 10)
+    let size = le32(b, 14)
+    if size == 12 {
+        d.w = le16(b, 18)
+        d.h = le16(b, 20)
+        d.bits = le16(b, 24)
+        d.entry = 3
+    } else if size < 40 || size > 1 << 16 {
+        return d, bad("an unknown header")
+    } else {
+        if len(b) < 14 + size {
+            return d, io.ErrUnexpectedEOF
+        }
+        d.w = signed(b, 18)
+        d.h = signed(b, 22)
+        if d.h < 0 {
+            d.h = -d.h
+            d.down = true
+        }
+        d.bits = le16(b, 28)
+        d.pack = le32(b, 30)
+        d.colors = le32(b, 46)
+    }
+    d.table = 14 + size
+    if d.w < 1 || d.h < 1 {
+        return d, bad("a picture of no size")
+    }
+    match d.bits {
+        1, 2, 4, 8 {
+            if d.colors == 0 || d.colors > 1 << d.bits {
+                d.colors = 1 << d.bits
+            }
+        }
+        16 {
+            d.masks = [4]i64{0x7c00, 0x3e0, 0x1f, 0}
+        }
+        24, 32 {
+            d.masks = [4]i64{0xff0000, 0xff00, 0xff, 0}
+        }
+        else {
+            return d, bad(fmt.Sprintf("%v bits a pixel", d.bits))
+        }
+    }
+    match d.pack {
+        0 {
+        }
+        1, 2 {
+            if d.pack == 1 && d.bits != 8 || d.pack == 2 && d.bits != 4 || d.down {
+                return d, bad("packed in a way that cannot be")
+            }
+        }
+        3, 6 {
+            if d.bits != 16 && d.bits != 32 {
+                return d, bad("packed in a way that cannot be")
+            }
+            // the masks are in the header, or after one of 40 bytes
+            let mut n = 3
+            if d.pack == 6 || size >= 56 {
+                n = 4
+            }
+            if len(b) < 54 + n * 4 {
+                return d, io.ErrUnexpectedEOF
+            }
+            for k in 0..n {
+                d.masks[k] = le32(b, 54 + k * 4)
+            }
+            if size == 40 {
+                d.table += n * 4
+            }
+        }
+        else {
+            return d, bad(fmt.Sprintf("packed in a way that is not read, %v", d.pack))
+        }
+    }
+    return d, error.No
+}
+
+// Size is how wide and high the file says its picture is.
+func Size(data []u8) (i64, i64, error) {
+    let d, err = readHead(data)
+    return d.w, d.h, err
+}
+
+// Decode reads the picture of a file: Paletted up to 8 bits a pixel, RGBA with
+// more. Opacity is only there when the file says which bits it has.
+func Decode(data []u8) (image.Image, error) {
+    let none image.Image
+    let d, ?err = readHead(data)
+    if d.w > image.MaxPixels / d.h {
+        return none, bad(fmt.Sprintf("too large: %vx%v", d.w, d.h))
+    }
+    let stride = (d.w * d.bits + 31) / 32 * 4
+    let packed = d.pack == 1 || d.pack == 2
+    if d.pixels > len(data) || !packed && stride * d.h > len(data) - d.pixels {
+        return none, io.ErrUnexpectedEOF
+    }
+    if d.bits <= 8 {
+        // (fewer than it says are there: the pixels start before)
+        let mut n = d.colors
+        if d.pixels > d.table {
+            n = min(n, (d.pixels - d.table) / d.entry)
+        }
+        if d.table + n * d.entry > len(data) {
+            return none, io.ErrUnexpectedEOF
+        }
+        // the rows of a packed one can be left out: a count of two bytes gives 255
+        if packed && d.w * d.h > image.MaxPixels / 8 && d.w * d.h / 255 > len(data) {
+            return none, io.ErrUnexpectedEOF
+        }
+        let mut out = image.New(d.w, d.h, image.Paletted)
+        for i in 0..n {
+            let at = d.table + i * d.entry
+            append(mut out.Palette, image.RGB(data[at + 2], data[at + 1], data[at]))
+        }
+        if packed {
+            let ?perr = unpack(d, data[d.pixels:], mut out)
+        } else {
+            for y in 0..d.h {
+                let from = d.pixels + y * stride
+                let to = place(d, y) * d.w
+                for x in 0..d.w {
+                    let bit = x * d.bits
+                    out.Pix[to + x] = u8(i64(data[from + bit / 8]) >> (8 - d.bits - bit % 8) & (1 << d.bits - 1))
+                }
+            }
+        }
+        for p in out.Pix {
+            if i64(p) >= n {
+                return none, bad("a color that is not in the palette")
+            }
+        }
+        return out, error.No
+    }
+    let mut out = image.New(d.w, d.h, image.RGBA)
+    let step = d.bits / 8
+    if step == 3 || d.masks == [4]i64{0xff0000, 0xff00, 0xff, 0} {
+        for y in 0..d.h {
+            let from = d.pixels + y * stride
+            let to = place(d, y) * d.w * 4
+            for x in 0..d.w {
+                out.Pix[to + x * 4] = data[from + x * step + 2]
+                out.Pix[to + x * 4 + 1] = data[from + x * step + 1]
+                out.Pix[to + x * 4 + 2] = data[from + x * step]
+                out.Pix[to + x * 4 + 3] = 255
+            }
+        }
+        return out, error.No
+    }
+    let mut low [4]i64 // how far up each part starts
+    let mut most [4]i64
+    for k in 0..4 {
+        let mut m = d.masks[k]
+        for m != 0 && m & 1 == 0 {
+            m >>= 1
+            low[k]++
+        }
+        most[k] = m
+        if m & (m + 1) != 0 {
+            return none, bad("parts with holes")
+        }
+    }
+    for y in 0..d.h {
+        let from = d.pixels + y * stride
+        let to = place(d, y) * d.w * 4
+        for x in 0..d.w {
+            let mut v = 0
+            if step == 2 {
+                v = le16(data, from + x * 2)
+            } else {
+                v = le32(data, from + x * 4)
+            }
+            for k in 0..4 {
+                let mut c = u8(255)
+                if most[k] > 0 {
+                    c = u8(((v >> low[k] & most[k]) * 255 + most[k] / 2) / most[k])
+                } else if k < 3 {
+                    c = 0
+                }
+                out.Pix[to + x * 4 + k] = c
+            }
+        }
+    }
+    return out, error.No
+}
+
+// place is where in the picture the file's row y is.
+func place(d head, y i64) i64 {
+    if d.down {
+        return y
+    }
+    return d.h - 1 - y
+}
+
+// unpack undoes RLE4 and RLE8; what is passed over stays color 0.
+func unpack(d head, data []u8, out mut image.Image) error {
+    let mut i = 0
+    let mut x = 0
+    let mut y = 0
+    for {
+        if i + 2 > len(data) {
+            return io.ErrUnexpectedEOF
+        }
+        let n = i64(data[i])
+        let what = data[i + 1]
+        i += 2
+        if n == 0 && what == 0 {
+            x = 0
+            y++
+            continue
+        }
+        if n == 0 && what == 1 {
+            return error.No
+        }
+        if n == 0 && what == 2 {
+            if i + 2 > len(data) {
+                return io.ErrUnexpectedEOF
+            }
+            x += i64(data[i])
+            y += i64(data[i + 1])
+            i += 2
+            continue
+        }
+        let mut count = n
+        let mut from = i - 1
+        if n == 0 {
+            // as they are, to an even number of bytes
+            count = i64(what)
+            from = i
+            i += ((count * d.bits + 7) / 8 + 1) / 2 * 2
+            if i > len(data) {
+                return io.ErrUnexpectedEOF
+            }
+        }
+        for k in 0..count {
+            if x >= d.w || y >= d.h {
+                break // more than there is: left out
+            }
+            let mut b = data[from]
+            if n == 0 {
+                b = data[from + k * d.bits / 8]
+            }
+            if d.bits == 4 {
+                if k % 2 == 0 {
+                    b >>= 4
+                } else {
+                    b &= 15
+                }
+            }
+            out.Pix[(d.h - 1 - y) * d.w + x] = b
+            x++
+        }
+    }
+}
+
+// Encode is m as a file: with a palette when it has one or is gray, else in 24
+// bits a pixel, or 32 when something shows through.
+func Encode(m image.Image) []u8 {
+    if m.Format == image.Gray16 {
+        return Encode(m.To(image.Gray))
+    }
+    if m.Format == image.RGBA16 || m.Format == image.CMYK || m.Format == image.Paletted && !m.Opaque() {
+        return Encode(m.To(image.RGBA))
+    }
+    let flat = m.Format != image.RGBA
+    if m.W < 1 || m.H < 1 || m.W > 0x7fffffff || m.H > 0x7fffffff || len(m.Pix) != m.W * m.H * m.Format.Size() || len(m.Palette) > 256 {
+        panic("bmp: a picture of no size, or with other pixels or colors than its size says")
+    }
+    let mut colors = clone(m.Palette)
+    if m.Format == image.Gray {
+        truncate(mut colors, 0)
+        for i in 0..256 {
+            append(mut colors, image.RGB(u8(i), u8(i), u8(i)))
+        }
+    }
+    let mut step = 3
+    let mut size = 40
+    if flat {
+        step = 1
+    } else if !m.Opaque() {
+        step = 4
+        size = 108
+    }
+    let stride = (m.W * step + 3) / 4 * 4
+    let start = 14 + size + len(colors) * 4
+    if start + stride * m.H > 0xffffffff {
+        panic("bmp: a picture of more than 4 GB")
+    }
+    let mut out = clone([]u8("BM"))
+    let le = binary.LittleEndian
+    le.AppendUint32(mut out, u32(start + stride * m.H))
+    le.AppendUint32(mut out, 0)
+    le.AppendUint32(mut out, u32(start))
+    le.AppendUint32(mut out, u32(size))
+    le.AppendUint32(mut out, u32(m.W))
+    le.AppendUint32(mut out, u32(m.H))
+    le.AppendUint16(mut out, 1)
+    le.AppendUint16(mut out, u16(step * 8))
+    if step == 4 {
+        le.AppendUint32(mut out, 3)
+    } else {
+        le.AppendUint32(mut out, 0)
+    }
+    le.AppendUint32(mut out, u32(stride * m.H))
+    le.AppendUint32(mut out, 2835) // 72 dots an inch
+    le.AppendUint32(mut out, 2835)
+    le.AppendUint32(mut out, u32(len(colors)))
+    le.AppendUint32(mut out, 0)
+    if step == 4 {
+        for v in [4]u32{0xff0000, 0xff00, 0xff, 0xff000000} {
+            le.AppendUint32(mut out, v)
+        }
+        append(mut out, []u8("BGRs")...) // sRGB, which needs no more numbers
+        for _ in 0..12 {
+            le.AppendUint32(mut out, 0)
+        }
+    }
+    for c in colors {
+        append(mut out, u8(c.B >> 8), u8(c.G >> 8), u8(c.R >> 8), 0)
+    }
+    for let mut y = m.H - 1; y >= 0; y-- {
+        if flat {
+            append(mut out, m.Pix[y * m.W:(y + 1) * m.W]...)
+        } else {
+            for x in 0..m.W {
+                let i = (y * m.W + x) * 4
+                append(mut out, m.Pix[i + 2], m.Pix[i + 1], m.Pix[i])
+                if step == 4 {
+                    append(mut out, m.Pix[i + 3])
+                }
+            }
+        }
+        for _ in m.W * step..stride {
+            append(mut out, 0)
+        }
+    }
+    return out
+}
