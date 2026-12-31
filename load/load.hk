@@ -22,19 +22,43 @@ struct Module {
     Path    string // import path relative to the root ("" for the main module)
     Dir     string
     Files   []syntax.File
-    Trusted bool   // may use asm or C functions: the root's honk.mod allows it, or std
-    Asm     bool   // ... asm
-    C       bool   // ... C functions, exported ones and linker symbols
-    Owner   string // the required module it is part of ("": the project or std)
+    Trusted bool       // may use asm or C functions: the root's honk.mod allows it, or std
+    Asm     bool       // ... asm
+    C       bool       // ... C functions, exported ones and linker symbols
+    Owner   string     // the required module it is part of ("": the project or std)
+    Left    []LeftFile // its files for other targets
 }
 
 // Program is a loaded set of modules, dependencies first.
+// LeftFile is a file of a module that is not for the target: looked at only
+// to explain a name that is missing (Declares).
+struct LeftFile {
+    Path  string
+    Shown string
+    Text  string // the standard library's, which may not be on disk
+}
+
+// Declares reports whether the file declares name, "Type.Method" for a
+// method, even if the file has mistakes.
+func (f LeftFile) Declares(name string) bool {
+    if f.Text != "" {
+        return syntax.Declares(f.Text, name)
+    }
+    let data, err = os.ReadFile(f.Path)
+    if err != error.No {
+        return false
+    }
+    let text, _ = string(data)
+    return syntax.Declares(text, name)
+}
+
 struct Program {
     Links     []string // the C libraries to link it with
     Root      string
     Name      string // from honk.mod
     Arch      string
-    Main      i64 // index of the main module in Modules (the last)
+    OS        string // linux, windows, darwin or none
+    Main      i64    // index of the main module in Modules (the last)
     Modules   []Module
     FileNames []string // positions' File index → display path; 0 is ""
     NextId    i64      // the next free syntax node id
@@ -346,7 +370,7 @@ func loadDirOverlay(dir string, goos string, arch string, needMain bool, tests b
         }
         append(mut mods, take(mut l.mods[l.order[i]]))
     }
-    let p = Program{ Links: links, Root: take(mut l.root), Name: name, Arch: arch, Main: mainIdx, Modules: mods,
+    let p = Program{ Links: links, Root: take(mut l.root), Name: name, Arch: arch, OS: clone(l.goos), Main: mainIdx, Modules: mods,
         FileNames: take(mut l.fileNames), NextId: l.nextId, Entry: "main", Platform: platform }
     let mut none []syntax.Diag
     return p, none
@@ -1077,6 +1101,20 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
         }
     }
     let kept = l.keptFiles(importPath, names)
+    for n in names {
+        if !keptFor(n, l.goos, l.arch) && !strings.HasSuffix(n, "_test.hk") {
+            let full = path.Join(dir, n)
+            let mut left = LeftFile{ Path: full, Shown: full }
+            if std {
+                left.Text = l.stdSource(full)
+            } else if IsDepPath(importPath) {
+                left.Shown = l.depDisplay(importPath, n)
+            } else {
+                left.Shown = relSlash(l.root, full)
+            }
+            append(mut l.mods[idx].Left, left)
+        }
+    }
     if len(kept) == 0 {
         let mut shown = dir
         if IsDepPath(importPath) {
@@ -1084,7 +1122,14 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
         } else if !std {
             shown = relSlash(l.root, dir)
         }
-        l.errorf(from, fmt.Sprintf("no .hk files for %v in %v", l.arch, shown))
+        let mut others = ""
+        for f in l.mods[idx].Left {
+            others += " " + path.Base(f.Shown)
+        }
+        if others != "" {
+            others = ", only for other targets:" + others
+        }
+        l.errorf(from, fmt.Sprintf("no .hk files for %v/%v in %v%v", l.goos, l.arch, shown, others))
         return
     }
     if std {

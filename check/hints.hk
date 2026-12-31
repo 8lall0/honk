@@ -73,8 +73,26 @@ func didYouMean(name string, cands own []string) string {
     return fmt.Sprintf(" (did you mean %v?)", n)
 }
 
+// leftHint is for a name module m has only in files for other targets.
+func (c Checker) leftHint(m i64, name string) string {
+    let mut files []string
+    for f in c.left[m] {
+        if f.Declares(name) {
+            append(mut files, f.Shown)
+        }
+    }
+    if len(files) == 0 {
+        return ""
+    }
+    return fmt.Sprintf(" (it is in %v: not for the target, %v)", strings.Join(files, " and "), c.target)
+}
+
 // undefinedHint is for a name that means nothing here.
 func (c Checker) undefinedHint(name string) string {
+    let left = c.leftHint(c.mod, name)
+    if left != "" {
+        return left
+    }
     if name == "println" || name == "print" || name == "printf" {
         return fmt.Sprintf(" (write fmt.P%v, and import \"fmt\")", name[1:])
     }
@@ -121,6 +139,10 @@ let renamed = [11][2]string{
 
 // memberHint is for a name module imp does not have.
 func (c Checker) memberHint(imp i64, name string) string {
+    let left = c.leftHint(imp, name)
+    if left != "" && exported(name) {
+        return left
+    }
     let full = c.modPaths[imp] + "." + name
     for i in 0..len(renamed) {
         if renamed[i][0] == full {
@@ -157,6 +179,10 @@ func (c Checker) partHint(t i64, x string, name string) string {
     if n < 0 {
         return ""
     }
+    let left = c.leftHint(c.ts.named[n].Mod, c.ts.named[n].Name + "." + name)
+    if left != "" {
+        return left
+    }
     let mine = c.ts.named[n].Mod == c.mod
     let mut cands []string
     for f in c.ts.named[n].FieldNames {
@@ -174,6 +200,10 @@ func (c Checker) partHint(t i64, x string, name string) string {
 
 // typeHint is for a type name that means nothing here.
 func (c Checker) typeHint(m i64, name string) string {
+    let left = c.leftHint(m, name)
+    if left != "" {
+        return left
+    }
     match name {
         "String", "str" {
             return " (write string)"

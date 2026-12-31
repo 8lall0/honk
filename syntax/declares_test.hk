@@ -1,0 +1,31 @@
+module syntax
+
+import "testing"
+
+func TestDeclares(t mut testing.T) {
+    let good = "module m\n\nlet One = 1\n\nlet (\n    Two = iota\n    Three\n)\n\ntype Id i64\n\nstruct S[T any] {\n    field i64\n}\n\nenum E {\n    Variant\n}\n\ninterface I {\n    Do()\n}\n\nfunc F(arg i64) {\n    let local = 1\n}\n\nfunc (s mut S[T]) M() {\n}\n\nlet text = `\nfunc Quoted() {\n`\n\n// func Comment() {\nfunc Last() {\n}\n"
+    let yes = []string{"One", "Two", "Three", "Id", "S", "E", "I", "F", "S.M", "Last"}
+    let no = []string{"M", "field", "Variant", "Do", "arg", "local", "Quoted", "Comment", "iota", "T.M", "S.Last", "m", ""}
+    for n in yes {
+        if !Declares(good, n) {
+            t.Errorf("%v is not found", n)
+        }
+    }
+    for n in no {
+        if Declares(good, n) {
+            t.Errorf("%q is found", n)
+        }
+    }
+    // wrong before the declaration
+    for bad in []string{"func f( {\n    x = = 1\n", "func f() {\n    if x {\n}\n", "let s = \"open\n", "let c = 'xx\n", "@ $\n", "}\n)\n", "let (\n    A = 1\n"} {
+        let src = "module m\n\n" + bad + "\nfunc On() {\n}\n\nfunc (l mut Lamp) Off() {\n}\n"
+        if !Declares(src, "On") || !Declares(src, "Lamp.Off") {
+            t.Errorf("not found after %q", bad)
+        }
+    }
+    for src in []string{"", "func", "func (", "func (l Lamp)", "let (", "`", "\"", "asm {"} {
+        if Declares(src, "On") {
+            t.Errorf("found in %q", src)
+        }
+    }
+}

@@ -175,6 +175,8 @@ struct Checker {
     platformMod i64 // the module of honk.mod's platform line (a board), or -1
     modNames    []string
     modPaths    []string
+    left        [][]load.LeftFile // each module's files for other targets
+    target      string            // linux/amd64
     modDirs     []string
     mayAsm      []bool   // honk.mod's allow asm, by module
     mayC        []bool   // ... allow c
@@ -414,7 +416,7 @@ func emptySym(kind i64, name own string, pos syntax.Pos, mod i64) Symbol {
 // Check type-checks a program. The ownership checker runs only if there
 // is no type error. The errors are sorted by file and position.
 func Check(p load.Program) Checker {
-    let mut c = Checker{ wholeIs: -1, ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch),
+    let mut c = Checker{ wholeIs: -1, ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch), target: p.OS + "/" + p.Arch,
         root: clone(p.Root), mainMod: p.Main, fn: -1, platformMod: -1 }
     let natives = nativeKeys()
     for i in 0..len(natives) {
@@ -425,6 +427,7 @@ func Check(p load.Program) Checker {
         append(mut c.modNames, p.Modules[m].Name)
         append(mut c.modPaths, clone(p.Modules[m].Path))
         append(mut c.modDirs, clone(p.Modules[m].Dir))
+        append(mut c.left, clone(p.Modules[m].Left))
         append(mut c.mayAsm, p.Modules[m].Asm)
         append(mut c.mayC, p.Modules[m].C)
         append(mut c.owners, p.Modules[m].Owner)

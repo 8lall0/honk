@@ -1,0 +1,67 @@
+module syntax
+
+import "strings"
+
+// Declares reports whether src has a top-level declaration of name,
+// "Type.Method" for a method. It does not need src to be right: a line the
+// lexer refuses is left out, and a declaration at the start of a line counts
+// whatever is still open before it.
+func Declares(src string, name string) bool {
+    let mut lines = strings.Split(src, "\n")
+    let mut toks, diag, ok = Lex(0, src)
+    for !ok {
+        let bad = diag.Pos.Line - 1
+        if bad < 0 || bad >= len(lines) || lines[bad] == "" {
+            return false
+        }
+        lines[bad] = ""
+        toks, diag, ok = Lex(0, strings.Join(lines, "\n"))
+    }
+    let mut depth = 0
+    let mut group = false // in let ( ... )
+    for i in 0..len(toks) {
+        let t = toks[i]
+        if t.Kind == TokOp && (t.Text == "(" || t.Text == "[" || t.Text == "{") {
+            depth++
+        } else if t.Kind == TokOp && (t.Text == ")" || t.Text == "]" || t.Text == "}") {
+            depth = max(depth - 1, 0)
+            group = group && depth > 0
+        }
+        if i + 1 >= len(toks) {
+            break
+        }
+        let next = toks[i + 1]
+        if group && depth == 1 && (t.Text == "(" || t.Kind == TokSemi) && next.Kind == TokIdent && next.Text == name {
+            return true
+        }
+        let typeWord = t.Kind == TokIdent && t.Text == "type"
+        if t.Kind != TokKeyword && !typeWord || depth > 0 && t.Pos.Col > 1 {
+            continue
+        }
+        match t.Text {
+            "func", "struct", "enum", "interface", "let", "type" {
+                depth = 0
+                group = t.Text == "let" && next.Text == "("
+                if next.Kind == TokIdent && next.Text == name || t.Text == "func" && next.Text == "(" && methodAt(toks, i + 2) == name {
+                    return true
+                }
+            }
+            else {}
+        }
+    }
+    return false
+}
+
+// methodAt is the "Type.Method" of the method whose receiver's name is at i.
+func methodAt(toks []Token, i i64) string {
+    let mut base = ""
+    for j in i + 1..len(toks) - 1 {
+        if base == "" && toks[j].Kind == TokIdent {
+            base = clone(toks[j].Text)
+        }
+        if toks[j].Kind == TokOp && toks[j].Text == ")" {
+            return base + "." + toks[j + 1].Text
+        }
+    }
+    return ""
+}
