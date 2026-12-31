@@ -55,7 +55,7 @@ struct ModFile {
     Honk     string // the version the project is written for ("": not said)
     Requires []Require
     Replaces []Replace
-    Links    []string
+    Links    []Link
     LinkLine i64        // the first link line (0: none)
     Dirs     []DirAllow // only the root's count, as with its requires' Allow
     Trusted  []string   // `trusted <module>`, the way until 0.7: allow asm c
@@ -77,6 +77,33 @@ func ReplaceDir(m ModFile, root string, modPath string) (string, bool) {
         }
     }
     return "", false
+}
+
+// Link is a C library to link with, on the systems in OS or, when it is
+// empty, on all.
+struct Link {
+    Name string
+    OS   []string
+}
+
+// parseOS reads the `os` lines of a link's block.
+func parseOS(body []modLine) ([]string, i64, string) {
+    let mut out []string
+    for l in body {
+        if len(l.words) == 0 {
+            continue
+        }
+        if l.words[0] != "os" || len(l.words) == 1 {
+            return out, l.line, "expected the systems a library is for, like 'os linux' or 'os linux darwin'"
+        }
+        for w in l.words[1:] {
+            if !IsOS(w) {
+                return out, l.line, fmt.Sprintf("os %v: only linux, windows and darwin have libraries", strconv.Quote(w))
+            }
+            append(mut out, w)
+        }
+    }
+    return out, 0, ""
 }
 
 // modItem is one line of honk.mod: its words, its comment, and for one that
@@ -203,7 +230,8 @@ func allowWhat(w string) string {
 // <version>', 'require <path> <version>' (optionally '// indirect'),
 // 'replace <path> => <dir>', 'dir <directory>', 'link <library>', 'platform
 // <board>', blank lines and // comments. A require and a dir can have a
-// block of allow lines, a platform one of its options:
+// block of allow lines, a platform one of its options, a link one of the
+// systems it is for:
 //
 //	require github.com/user/fast v1.2.0 {
 //	    allow asm
@@ -226,7 +254,7 @@ func ParseMod(src string) (ModFile, i64, string) {
             m.Name = clone(f[1])
             continue
         }
-        if it.block && f[0] != "require" && f[0] != "dir" && f[0] != "platform" {
+        if it.block && f[0] != "require" && f[0] != "dir" && f[0] != "platform" && f[0] != "link" {
             return m, it.line, fmt.Sprintf("%v has no block", f[0])
         }
         match f[0] {
@@ -307,7 +335,11 @@ func ParseMod(src string) (ModFile, i64, string) {
                 if len(f) != 2 {
                     return m, it.line, "expected 'link <library>'"
                 }
-                append(mut m.Links, clone(f[1]))
+                let systems, line, msg = parseOS(it.body)
+                if line != 0 {
+                    return m, line, msg
+                }
+                append(mut m.Links, Link{ Name: clone(f[1]), OS: systems })
                 if m.LinkLine == 0 {
                     m.LinkLine = it.line
                 }

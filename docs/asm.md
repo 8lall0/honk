@@ -77,6 +77,24 @@ processor only: `fast_amd64.hk`, `fast_arm64.hk`,
 needs the same functions; where you have no assembly, write the function in
 plain Honk.
 
+## One file for each system
+
+`window_linux.hk`, `window_windows.hk` and `window_darwin.hk` are used on that
+system only, and `fast_windows_arm64.hk` only on Windows on arm64. A library
+can be for some systems too, in honk.mod:
+
+```
+link xcb {
+    os linux
+}
+
+link user32 {
+    os windows
+}
+```
+
+To check the files of another system: `HONK_OS=windows honk check`.
+
 ## C functions
 
 In a module with `allow c`, a function with no body is the C function of that name:

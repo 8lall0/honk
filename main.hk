@@ -68,7 +68,7 @@ func main() {
     } else if cmd == "symbols" {
         os.Exit(symbolsCmd(rest))
     } else if cmd == "lsp" {
-        os.Exit(lsp.Serve(hostArch()))
+        os.Exit(lsp.Serve(targetOS(), hostArch()))
     } else if cmd == "mcp" {
         os.Exit(mcpServe())
     } else if cmd == "init" {
@@ -152,11 +152,11 @@ func hostArch() string {
 
 // loadFor loads a program to build (dir must be module main), or any module
 // to check.
-func loadFor(dir string, arch string, build bool) (load.Program, []syntax.Diag) {
+func loadFor(dir string, goos string, arch string, build bool) (load.Program, []syntax.Diag) {
     if build {
-        return load.Load(dir, arch)
+        return load.Load(dir, goos, arch)
     }
-    return load.LoadModule(dir, arch)
+    return load.LoadModule(dir, goos, arch)
 }
 
 // archFor is the architecture to check dir for: its board's (honk.mod's
@@ -181,7 +181,7 @@ func compile(dir string, arch string, goos string, gen bool, trace bool, debug b
 // whoever makes a program of the IR must waitVerify first.
 func compileProgram(dir string, arch string, goos string, gen bool, trace bool, debug bool) (string, bool, load.Program, chan string) {
     let mut verdict = make(chan string, 1)
-    let p, errs = loadFor(dir, arch, gen)
+    let p, errs = loadFor(dir, goos, arch, gen)
     if len(errs) > 0 {
         for i in 0..len(errs) {
             eprintln(load.ShowDiag(p.Root, p.FileNames, errs[i]))
@@ -341,7 +341,7 @@ func checkCmd(args []string) i64 {
 // found as $HONK_VERIFIER or honkverify on PATH). -verify-ir writes the IR
 // to a file instead.
 func verifyCheck(dir string, arch string, irOut string, only string) i64 {
-    let p, errs = loadFor(dir, arch, false)
+    let p, errs = loadFor(dir, targetOS(), arch, false)
     if len(errs) > 0 {
         for e in errs {
             eprintln(load.ShowDiag(p.Root, p.FileNames, e))
@@ -1850,7 +1850,7 @@ func symbolsCmd(args []string) i64 {
     if fs.NArg() >= 1 {
         dir = fs.Arg(0)
     }
-    let p, errs = load.LoadModule(dir, archFor(dir, fs.GetString("arch")))
+    let p, errs = load.LoadModule(dir, targetOS(), archFor(dir, fs.GetString("arch")))
     if len(errs) > 0 {
         for i in 0..len(errs) {
             eprintln(load.ShowDiag(p.Root, p.FileNames, errs[i]))

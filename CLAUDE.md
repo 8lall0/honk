@@ -86,7 +86,7 @@ a line here, the spec in step.
 - **Names settled for 0.7** (docs/api.txt; std's modules may use each other's
   lower-case names); **honk.mod blocks** (`allow asm`, `allow c`, `dir`, `honk 0.7`);
   **honk mod compare**; **Packages and installers** (website/install.*, windows.yml).
-- **Modules**: honk.mod, a dir = a module, capitalized exports, std imports
+- **Modules**: honk.mod, a dir = a module, `x_windows.hk`/`x_arm64.hk`/`x_windows_arm64.hk` for one target, `link x { os windows }`, capitalized exports, std imports
   unprefixed; **asm** and **Native functions** in trusted std only;
   **Freestanding programs** (`-os none`, arm64); **WebAssembly** (`-os wasm`: wasm64, std/internal/wasm + honk.js, goroutines on one thread by JSPI, proof/tla/Switch.tla; `HONK_OS=wasm scripts/bare.py ./honk`, `node scripts/browsers.mjs ./honk`).
 - **Memory safety plan** S1-S4 done, S5 done (natives.md, Wake/Pool/Shutdown.tla, implementation.md "Runtime IR"), S6 done (check/gvalidate.hk judges bounds, drops and borrowed results in the generated IR on every build, HONK_VALIDATE=0 off; tests/validate) (builds require honkverify:

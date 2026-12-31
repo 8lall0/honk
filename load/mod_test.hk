@@ -2,6 +2,7 @@ module load
 
 import "os"
 import "path"
+import "strings"
 import "testing"
 
 func TestAddAllow(t mut testing.T) {
@@ -135,7 +136,9 @@ func TestModErrors(t mut testing.T) {
         {"module p\ndir a {\n    allow all\n}", `3: allow "all": only asm and c can be allowed`},
         {"module p\ndir a {\n    allow asm\n", "2: this block has no }"},
         {"module p\n}", "2: a brace with nothing before it"},
-        {"module p\nlink m { allow c }", "2: link has no block"},
+        {"module p\nlink m { allow c }", "2: expected the systems a library is for, like 'os linux' or 'os linux darwin'"},
+        {"module p\nlink m {\n    os linux beos\n}", `3: os "beos": only linux, windows and darwin have libraries`},
+        {"module p\nreplace example.com/a => ./a { allow c }", "2: replace has no block"},
         {"module p\ndir example.com/a { allow c }", "2: example.com/a is not a directory of the project: allow it in the block of its require line"},
         {"module p\nplatform pico {\n    fast\n}", `3: unknown option "fast" (a board of Honk's has noserial)`},
         {"module p\nplatform pico {\n    noserial }", "3: one line of a block at a time, and } on a line of its own"},
@@ -145,6 +148,32 @@ func TestModErrors(t mut testing.T) {
         let got = str(line) + ": " + msg
         if got != c[1] {
             t.Errorf("%q\n got %v\nwant %v", c[0], got, c[1])
+        }
+    }
+}
+
+func TestTargetNames(t mut testing.T) {
+    for c in [][2]string{ // a name, and the targets it is for
+        [2]string{"a.hk", "linux/amd64 linux/arm64 windows/amd64 windows/arm64 none/arm64"},
+        [2]string{"a_windows.hk", "windows/amd64 windows/arm64"},
+        [2]string{"a_arm64.hk", "linux/arm64 windows/arm64 none/arm64"},
+        [2]string{"a_windows_arm64.hk", "windows/arm64"},
+        [2]string{"a_windows_arm64_test.hk", "windows/arm64"},
+        [2]string{"a_linux_test.hk", "linux/amd64 linux/arm64"},
+        [2]string{"windows.hk", "linux/amd64 linux/arm64 windows/amd64 windows/arm64 none/arm64"},
+        [2]string{"arm64_windows.hk", "windows/amd64 windows/arm64"},
+        [2]string{"a_windows_b.hk", "linux/amd64 linux/arm64 windows/amd64 windows/arm64 none/arm64"},
+        [2]string{"a_darwin.hk", ""},
+    } {
+        let mut got []string
+        for target in []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64", "none/arm64"} {
+            let goos, arch, _ = strings.Cut(target, "/")
+            if keptFor(c[0], goos, arch) {
+                append(mut got, target)
+            }
+        }
+        if strings.Join(got, " ") != c[1] {
+            t.Errorf("%v is for %v", c[0], got)
         }
     }
 }

@@ -120,6 +120,7 @@ struct Unit {
 struct Server {
     out       os.File
     published map[string]bool // the documents with diagnostics shown
+    goos      string
     arch      string
     units     map[string]Unit   // module directory → its last check
     open      map[string]string // the open documents: file path → their text (unsaved buffers)
@@ -224,9 +225,9 @@ struct SymbolInformation {
 
 // Serve answers the messages on stdin until exit (or the end of input);
 // the result is the process's exit code.
-func Serve(arch string) i64 {
+func Serve(goos string, arch string) i64 {
     let mut in = bufio.NewReader(os.Stdin())
-    let mut s = Server{ out: os.Stdout(), arch: clone(arch) }
+    let mut s = Server{ out: os.Stdout(), goos: clone(goos), arch: clone(arch) }
     let mut shutdown = false
     for {
         let body, ok = readMessage(mut in)
@@ -472,7 +473,7 @@ func (s mut Server) checkFile(uri string) {
         return
     }
     let dir = path.Dir(file)
-    let p, lerrs = load.LoadModuleOverlay(dir, s.arch, s.open)
+    let p, lerrs = load.LoadModuleOverlay(dir, s.goos, s.arch, s.open)
     let mut diags []syntax.Diag
     let mut names []string
     if len(lerrs) > 0 {
@@ -811,7 +812,7 @@ func (s mut Server) uses(dir string, u Unit, e check.LspEntry) ([]Location, stri
         if d == dir {
             continue
         }
-        let p, lerrs = load.LoadModuleOverlay(d, s.arch, s.open)
+        let p, lerrs = load.LoadModuleOverlay(d, s.goos, s.arch, s.open)
         if len(lerrs) > 0 {
             unread = d
             continue
@@ -974,7 +975,7 @@ func (s mut Server) rename(rp RenameParams) (string, string) {
 // faults is how many errors the module in dir has with the texts of open in
 // place of the files', and one of them.
 func (s Server) faults(dir string, open map[string]string) (i64, string) {
-    let p, lerrs = load.LoadModuleOverlay(dir, s.arch, open)
+    let p, lerrs = load.LoadModuleOverlay(dir, s.goos, s.arch, open)
     let mut diags = clone(lerrs)
     let mut names = clone(p.FileNames)
     if len(diags) == 0 {

@@ -3365,7 +3365,8 @@ dir's for that directory. `honk 0.7` is the version a project is written for:
 an older Honk refuses it. `allow network`, `files`, `run` and `env` are
 refused until Honk checks them (planned before the freeze): accepting them
 would promise what is not done. `honk fmt` rewrites old files, `honk get`
-keeps the blocks, `honk mod json` prints the file. Not TOML (a second syntax),
+keeps the blocks, `honk mod json` prints the file. A link's block has the
+systems it is for, `os linux darwin` (see Modules, files for one system). Not TOML (a second syntax),
 not a build file in Honk (building would run a stranger's code first).
 
 ## honk mod compare
@@ -3429,7 +3430,12 @@ from elsewhere would trust itself; only the root's honk.mod is read for
 it. `honk lsp` asks once for each module that uses asm untrusted, and has
 a quick fix (`honk.trust`, load.AddTrusted writes honk.mod on disk).
 `_amd64.hk` / `_arm64.hk` files are loaded only for that target
-(`-arch`, default host). No pluggable allocators (decided).
+(`-arch`, default host). **Files for one system** (2026-12-31, the user's
+decision, for 0.7.2; asked for by goosedit's Windows port): `_linux.hk`,
+`_windows.hk`, `_darwin.hk` too, and both, `_windows_arm64.hk`, as in Go; the
+files add up, none replaces another. `link user32 { os windows }` in honk.mod
+links a library on those systems only. No ending for "Linux and macOS"
+(`_unix`) until something needs it; a board or a page has no system. No pluggable allocators (decided).
 
 ## Struct literals in if/for/match headers
 

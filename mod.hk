@@ -274,6 +274,7 @@ struct modJSON {
     Replace  []replaceJSON  `json:"replace,omitempty"`
     Dir      []dirJSON      `json:"dir,omitempty"`
     Link     []string       `json:"link,omitempty"`
+    LinkOS   []linkJSON     `json:"linkOS,omitempty"` // those not for every system
     Platform []platformJSON `json:"platform,omitempty"`
 }
 
@@ -289,6 +290,11 @@ struct replaceJSON {
     Dir  string `json:"dir"`
 }
 
+struct linkJSON {
+    Name string   `json:"name"`
+    OS   []string `json:"os"`
+}
+
 struct dirJSON {
     Path  string   `json:"path"`
     Allow []string `json:"allow"`
@@ -301,7 +307,13 @@ struct platformJSON {
 }
 
 func modInfo(m load.ModFile) modJSON {
-    let mut j = modJSON{ Module: clone(m.Name), Honk: clone(m.Honk), Link: clone(m.Links), Require: []requireJSON{} }
+    let mut j = modJSON{ Module: clone(m.Name), Honk: clone(m.Honk), Require: []requireJSON{} }
+    for k in m.Links {
+        append(mut j.Link, k.Name)
+        if len(k.OS) > 0 {
+            append(mut j.LinkOS, linkJSON{ Name: k.Name, OS: clone(k.OS) })
+        }
+    }
     for r in m.Requires {
         append(mut j.Require, requireJSON{ Path: clone(r.Path), Version: clone(r.Version), Indirect: r.Indirect, Allow: allowOf(m, r.Path) })
     }

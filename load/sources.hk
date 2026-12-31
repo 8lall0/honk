@@ -19,7 +19,7 @@ struct Source {
 // (the module in dir), a standard library module (net/http), a path from
 // the project's root (util/text), or a required module's path. The
 // standard library comes first, as for imports.
-func Sources(dir string, spec string, arch string) (string, []Source, error) {
+func Sources(dir string, spec string, goos string, arch string) (string, []Source, error) {
     let mut files []Source
     if spec != "" && spec != "." && !strings.HasPrefix(spec, "./") && !IsDepPath(spec) {
         let std, why = stdSourcesIn(os.Getenv("HONKROOT"))
@@ -35,7 +35,7 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
             for prefix in dirs {
                 for e in std {
                     let rest = strings.TrimPrefix(e.Path, prefix)
-                    if strings.HasPrefix(e.Path, prefix) && strings.HasSuffix(rest, ".hk") && !strings.Contains(rest, "/") && keepFile(rest, arch) &&
+                    if strings.HasPrefix(e.Path, prefix) && strings.HasSuffix(rest, ".hk") && !strings.Contains(rest, "/") && keepFile(rest, goos, arch) &&
                         !(strings.HasSuffix(rest, "_portable.hk") && (arch == "amd64" || arch == "arm64")) && !strings.HasSuffix(rest, "_noserial.hk") {
                         append(mut files, Source{ Name: e.Path, Text: e.Data })
                     }
@@ -82,7 +82,7 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
     }
     for e in entries {
         let n = e.Name()
-        if !e.IsDir() && strings.HasSuffix(n, ".hk") && keepFile(n, arch) {
+        if !e.IsDir() && strings.HasSuffix(n, ".hk") && keepFile(n, goos, arch) {
             let data, ?ferr = os.ReadFile(path.Join(target, n))
             let text, _ = string(data)
             let mut name = relSlash(root, path.Join(target, n))
@@ -99,10 +99,9 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
     return shown, files, error.No
 }
 
-// keepFile: not a test, and for arch if it is an architecture's file.
-func keepFile(name string, arch string) bool {
-    let a = archOf(name)
-    return !strings.HasSuffix(name, "_test.hk") && (a == "" || a == arch)
+// keepFile: not a test, and for the target if its name says one.
+func keepFile(name string, goos string, arch string) bool {
+    return !strings.HasSuffix(name, "_test.hk") && keptFor(name, goos, arch)
 }
 
 func byName(a Source, b Source) i64 {

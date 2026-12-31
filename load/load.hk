@@ -95,6 +95,7 @@ func isArch(a string) bool {
 struct loader {
     root      string
     arch      string
+    goos      string // linux, windows, darwin, or none for a board or a page
     tests     bool   // keep the main module's _test.hk files
     platform  string // the program's board (honk.mod's platform line), or ""
     stdTest   string // honk test of a std module (std/x): its import path
@@ -128,15 +129,15 @@ func (l mut loader) fileIndex(name string) i64 {
 }
 
 // Load finds honk.mod above dir, loads dir as the main module and every
-// module it imports (transitively), keeping only the files for arch.
-func Load(dir string, arch string) (Program, []syntax.Diag) {
-    return loadDir(dir, arch, true, false)
+// module it imports (transitively), keeping only the files for goos and arch.
+func Load(dir string, goos string, arch string) (Program, []syntax.Diag) {
+    return loadDir(dir, goos, arch, true, false)
 }
 
 // LoadModule is Load for any module, main or not, with its _test.hk files
 // (for checking a library module and what it imports).
-func LoadModule(dir string, arch string) (Program, []syntax.Diag) {
-    return loadDir(dir, arch, false, true)
+func LoadModule(dir string, goos string, arch string) (Program, []syntax.Diag) {
+    return loadDir(dir, goos, arch, false, true)
 }
 
 // LoadTest loads the module in dir with its _test.hk files and adds a
@@ -146,8 +147,8 @@ func LoadModule(dir string, arch string) (Program, []syntax.Diag) {
 // those files, in file order, with
 // the standard library's testing.M (honk test). It returns the number of
 // tests too.
-func LoadTest(dir string, arch string) (Program, []syntax.Diag, i64) {
-    let mut p, errs = loadDir(dir, arch, false, true)
+func LoadTest(dir string, goos string, arch string) (Program, []syntax.Diag, i64) {
+    let mut p, errs = loadDir(dir, goos, arch, false, true)
     if len(errs) > 0 {
         return p, errs, 0
     }
@@ -237,17 +238,17 @@ func isPrefixName(name string, prefix string) bool {
 
 // LoadModuleOverlay is LoadModule with some files' texts given (absolute
 // path → text: an editor's unsaved buffers, for honk lsp).
-func LoadModuleOverlay(dir string, arch string, overlay map[string]string) (Program, []syntax.Diag) {
-    return loadDirOverlay(dir, arch, false, true, overlay)
+func LoadModuleOverlay(dir string, goos string, arch string, overlay map[string]string) (Program, []syntax.Diag) {
+    return loadDirOverlay(dir, goos, arch, false, true, overlay)
 }
 
-func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syntax.Diag) {
+func loadDir(dir string, goos string, arch string, needMain bool, tests bool) (Program, []syntax.Diag) {
     let none map[string]string
-    return loadDirOverlay(dir, arch, needMain, tests, none)
+    return loadDirOverlay(dir, goos, arch, needMain, tests, none)
 }
 
-func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay map[string]string) (Program, []syntax.Diag) {
-    let mut l = loader{ arch: arch, nextId: 1, tests: tests, overlay: clone(overlay) }
+func loadDirOverlay(dir string, goos string, arch string, needMain bool, tests bool, overlay map[string]string) (Program, []syntax.Diag) {
+    let mut l = loader{ arch: arch, goos: goos, nextId: 1, tests: tests, overlay: clone(overlay) }
     append(mut l.fileNames, "")
     let abs, aerr = absPath(dir)
     if aerr != error.No {
@@ -304,6 +305,9 @@ func loadDirOverlay(dir string, arch string, needMain bool, tests bool, overlay 
         platDir = platform
     }
     l.platform = clone(platform)
+    if platform != "" {
+        l.goos = "none"
+    }
     if l.mod.NoSerial > 0 {
         let files, _ = l.stdFiles(platform)
         if !slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, "_noserial.hk") }) {
@@ -691,7 +695,12 @@ func (l mut loader) checkLinks() ([]string, bool) {
     }
     for m in l.mods {
         if m.C && !isStd(m.Path) {
-            return clone(l.mod.Links), true
+            for k in l.mod.Links {
+                if len(k.OS) == 0 || slices.Contains(k.OS, l.goos) {
+                    append(mut none, k.Name)
+                }
+            }
+            return none, true
         }
     }
     let mut allowed = len(l.mod.Trusted) > 0
@@ -706,18 +715,39 @@ func (l mut loader) checkLinks() ([]string, bool) {
     }
     let f = l.fileIndex("honk.mod")
     l.errorf(syntax.Pos{ File: f, Line: l.mod.LinkLine, Col: 1 },
-        fmt.Sprintf("link %v: linking a C library needs a trusted module in the program: allow the one that declares its C functions, with `dir <directory> { allow c }` in honk.mod", l.mod.Links[0]))
+        fmt.Sprintf("link %v: linking a C library needs a trusted module in the program: allow the one that declares its C functions, with `dir <directory> { allow c }` in honk.mod", l.mod.Links[0].Name))
     return none, false
 }
 
-// archOf returns the target a file name is restricted to, or "".
-func archOf(name string) string {
-    let stem = strings.TrimSuffix(strings.TrimSuffix(name, ".hk"), "_test")
-    let i = strings.LastIndex(stem, "_")
-    if i > 0 && isArch(clone(stem[i + 1:len(stem)])) {
-        return clone(stem[i + 1:len(stem)])
+// keptFor reports whether a file is for the target, by the ends of its name:
+// x_windows.hk, x_arm64.hk or x_windows_arm64.hk, before _test if it has
+// that; without them it is for all.
+func keptFor(name string, goos string, arch string) bool {
+    let mut stem = strings.TrimSuffix(strings.TrimSuffix(name, ".hk"), "_test")
+    for {
+        let i = strings.LastIndex(stem, "_")
+        if i <= 0 {
+            return true
+        }
+        let end = clone(stem[i + 1:])
+        if isArch(end) && end != arch || IsOS(end) && end != goos {
+            return false
+        }
+        if !isArch(end) && !IsOS(end) {
+            return true
+        }
+        stem = clone(stem[:i])
     }
-    return ""
+}
+
+// IsOS reports whether a file's name or a link line can name the system s.
+func IsOS(s string) bool {
+    return s == "linux" || s == "windows" || s == "darwin"
+}
+
+func hasArch(name string) bool {
+    let stem = strings.TrimSuffix(strings.TrimSuffix(name, ".hk"), "_test")
+    return isArch(clone(stem[strings.LastIndex(stem, "_") + 1:]))
 }
 
 // ---------- modules ----------
@@ -912,13 +942,12 @@ func (l loader) keptFiles(importPath string, names []string) []string {
     let std = isStd(importPath)
     let mut kept []string
     for let mut i = 0; i < len(names); i++ {
-        let a = archOf(names[i])
         // tests belong to honk test (and check) of their own module
         let mine = importPath == "" || l.stdTest != "" && importPath == l.stdTest
         if strings.HasSuffix(names[i], "_test.hk") && (!mine || !l.tests) {
             continue
         }
-        if std && a == "" && strings.HasSuffix(names[i], "_portable.hk") {
+        if std && !hasArch(names[i]) && strings.HasSuffix(names[i], "_portable.hk") {
             // std only: for the processors its asm has no file for
             if slices.Contains(names, strings.TrimSuffix(names[i], "portable.hk") + l.arch + ".hk") {
                 continue
@@ -932,7 +961,7 @@ func (l loader) keptFiles(importPath string, names []string) []string {
                 continue
             }
         }
-        if a == "" || a == l.arch {
+        if keptFor(names[i], l.goos, l.arch) {
             append(mut kept, names[i])
         }
     }

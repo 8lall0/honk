@@ -424,7 +424,7 @@ The whole-program composition (each call running its callee) is argued in proof/
 
 ## honk lsp
 
-rename refuses, with the reason, what it cannot rename everywhere: an enum's variants, an interface's methods, type parameters, names inside a generic function; files for another processor (`_arm64.hk`...) are not looked at; incoming calls are those of the file's own module and what it imports.
+rename refuses, with the reason, what it cannot rename everywhere: an enum's variants, an interface's methods, type parameters, names inside a generic function; files for another system or processor (`_windows.hk`, `_arm64.hk`...) are not looked at; incoming calls are those of the file's own module and what it imports.
 
 ## Local borrows
 

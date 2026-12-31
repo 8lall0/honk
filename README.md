@@ -149,7 +149,7 @@ myapp/
     util/text/text.hk      module text      (import "util/text")
 ```
 
-- `name_amd64.hk`, `name_arm64.hk`, `name_riscv64.hk` and `name_386.hk` are built only for that target.
+- `name_linux.hk`, `name_windows.hk`, `name_darwin.hk`, `name_amd64.hk`, `name_arm64.hk`, `name_riscv64.hk` and `name_386.hk` are built only for that target, `name_windows_arm64.hk` for both together.
 - A directory with `dir cpu { allow asm }` in `honk.mod` may use `asm`, whose text is
   checked against the registers and memory it declares.
 - With `allow c` it may declare bodyless functions, which are C
