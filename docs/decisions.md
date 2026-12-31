@@ -549,6 +549,15 @@ rule closures' captures had). Not through a box or a borrow value.
 examples/read_param_kept: callbacks, mut arguments and an interface that
 change the original meanwhile.
 
+Since 2026-12-31 the copy is made only when what the call changes and the
+argument overlap: `step(mut p.voices[i], p.tables)` passes `p.tables` by its
+address (`Gen.mutRoots` holds paths, compared by `pathsOverlap`; locals
+without drops count as the function's own storage too, `ownStorage`). A
+large plain value was also passed by its address when a later argument
+changes it (`pair(a, change(mut a))` gave the callee the changed one): it is
+copied now (`readsBits`, Info.KeptOperands), as the order of evaluation asks.
+examples/read_arg_parts.
+
 ## Coherence quick fixes
 
 **Coherence quick fixes** (2026-11-20): `held(v)` gets arms only for

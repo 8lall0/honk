@@ -86,22 +86,22 @@ struct Gen {
     constVals     map[i64]CVal      // constValue's
     goos          string
     arch          string
-    trace         bool            // record frames for panics' stack traces (honk build -notrace: off)
-    fnTable       map[string]bool // { code, name } of each function value's code, for honk_fn_name
-    fnLookup      bool            // honk_fn_name is used (go through a function value)
-    leafs         map[string]bool // the leaf functions compiled (by symbol), and whether they are short (isShort)
-    knownLeafs    map[string]bool // those of an earlier pass or build: no stop check after calling them
-    askedLeafs    map[string]bool // the names looked up in knownLeafs (leafsAsKnown)
-    noAlias       bool            // the next arg needs no copy of a large copy value (callMayAlias)
-    mutRoots      map[i64]bool    // the call being compiled: variables its mut arguments (or mut receiver) name
-    aliasAll      bool            // ... or it passes a function, or a mut argument through a borrow: anything may change
-    rootsKnown    bool            // mutRoots/aliasAll describe the call whose arguments are being compiled
-    pureMemo      map[i64]bool    // pureFunc's answers, by FuncDecl id
-    pureNames     map[string]bool // the pure functions called (by symbol), for isLeaf
-    globals       string          // the constants of the function being compiled (its checks')
-    shared        map[string]bool // the globals any function may need, each once (global)
-    zeroSize      i64             // @honk_zero's size: the largest element of a box read through it (0: unused)
-    helperDefs    map[string]bool // the helpers' texts
+    trace         bool             // record frames for panics' stack traces (honk build -notrace: off)
+    fnTable       map[string]bool  // { code, name } of each function value's code, for honk_fn_name
+    fnLookup      bool             // honk_fn_name is used (go through a function value)
+    leafs         map[string]bool  // the leaf functions compiled (by symbol), and whether they are short (isShort)
+    knownLeafs    map[string]bool  // those of an earlier pass or build: no stop check after calling them
+    askedLeafs    map[string]bool  // the names looked up in knownLeafs (leafsAsKnown)
+    noAlias       bool             // the next arg needs no copy of a large copy value (callMayAlias)
+    mutRoots      map[i64][]string // the call being compiled: variables its mut arguments (or mut receiver) name → the paths in them
+    aliasAll      bool             // ... or it passes a function, or a mut argument through a borrow: anything may change
+    rootsKnown    bool             // mutRoots/aliasAll describe the call whose arguments are being compiled
+    pureMemo      map[i64]bool     // pureFunc's answers, by FuncDecl id
+    pureNames     map[string]bool  // the pure functions called (by symbol), for isLeaf
+    globals       string           // the constants of the function being compiled (its checks')
+    shared        map[string]bool  // the globals any function may need, each once (global)
+    zeroSize      i64              // @honk_zero's size: the largest element of a box read through it (0: unused)
+    helperDefs    map[string]bool  // the helpers' texts
     body          string
     allocas       string
     fresh         []slot // the frame's slots of the statements and blocks being emitted

@@ -2064,8 +2064,9 @@ func (g mut Gen) arg(ck Checker, p load.Program, x syntax.Expr, pt PType) string
         return sp("%s %s", g.typeOf(ck, pt.T, pos), v)
     }
     if g.byPtr(ck, pt.T) {
-        if g.isCopy(ck, pt.T) && !g.needsDrop(ck, pt.T) && (!noAlias || ck.info.DerefArgs.has(exprId(x))) {
-            // the callee's own copy: the original may change during the call
+        if g.isCopy(ck, pt.T) && !g.needsDrop(ck, pt.T) && (!noAlias && !g.unreachedByCall(ck, x) || ck.info.KeptOperands.has(exprId(x)) || ck.info.DerefArgs.has(exprId(x))) {
+            // the callee's own copy: the original may change during the call, or
+            // while the later arguments are computed
             return "ptr " + g.spill(ck, g.readArg(ck, p, x, pt.T), pt.T, false, pos)
         }
         let addr, _ = g.subject(ck, p, x)
@@ -2223,7 +2224,7 @@ func plainArg(x syntax.Expr) bool {
 // by the address of the original.
 // callRoots notes what the call's mut arguments may change (unreachedByCall).
 func (g mut Gen) callRoots(ck Checker, call syntax.CallExpr, ci CallInfo) {
-    g.mutRoots = map[i64]bool{}
+    g.mutRoots = map[i64][]string{}
     g.aliasAll = false
     g.rootsKnown = true
     let rf = recvFun(call.Fun)
@@ -2257,7 +2258,15 @@ func (g mut Gen) noteMutRoot(ck Checker, x syntax.Expr) {
         g.aliasAll = true // a borrow binding, a box...: may reach anything
         return
     }
-    g.mutRoots.set(pl.root, true)
+    let mut paths, _ = g.mutRoots.getClone(pl.root)
+    append(mut paths, insidePath(pl))
+    g.mutRoots.set(pl.root, paths)
+}
+
+// ownStorage is ownedRoot, or a local of a type without drops that is no
+// borrow.
+func (g Gen) ownStorage(ck Checker, sym i64) bool {
+    return g.ownedRoot(ck, sym) || g.locals.has(sym) && !ck.syms[sym].Borrow && !ck.syms[sym].Slot && !ck.ts.holdsBorrow(ck.syms[sym].Type)
 }
 
 // ownedRoot: sym is storage of this function's own (an owning local, or
@@ -2279,8 +2288,8 @@ func (g Gen) ownedRoot(ck Checker, sym i64) bool {
 }
 
 // unreachedByCall: the read argument x names storage the call cannot
-// change (no mut argument names its variable, it is not captured, no
-// function is passed), so the callee may read the original.
+// change (no mut argument names it, a part of it or what it is in, its
+// variable is not captured, no function is passed), so the callee may read the original.
 func (g mut Gen) unreachedByCall(ck Checker, x syntax.Expr) bool {
     let pl = ck.placeOf(x)
     if pl.isPlace && pl.root >= 0 && !pl.derefed && !pl.view && g.frozenCaps.has(pl.root) {
@@ -2292,7 +2301,16 @@ func (g mut Gen) unreachedByCall(ck Checker, x syntax.Expr) bool {
     if !pl.isPlace || pl.root < 0 || pl.derefed || pl.view {
         return false
     }
-    return g.ownedRoot(ck, pl.root) && !g.mutRoots.has(pl.root) && !ck.captured.has(pl.root)
+    if !g.ownStorage(ck, pl.root) || ck.captured.has(pl.root) {
+        return false
+    }
+    let paths, _ = g.mutRoots.getClone(pl.root)
+    for m in paths {
+        if pathsOverlap(m, insidePath(pl)) {
+            return false
+        }
+    }
+    return true
 }
 
 func (g mut Gen) callMayAlias(ck Checker, call syntax.CallExpr, ci CallInfo) bool {
@@ -2361,7 +2379,7 @@ func (g mut Gen) userCall(ck Checker, p load.Program, call syntax.CallExpr, ci C
                     g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(ck, ci.Recv.T, call.Pos), ra))
                     append(mut args, sp("%s %s", g.typeOf(ck, ci.Recv.T, call.Pos), v))
                 }
-            } else if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ck, ci.Recv.T) && g.isCopy(ck, ci.Recv.T) && ck.ts.u(ci.Recv.T) != TString && (hold || g.callMayAlias(ck, call, ci)) {
+            } else if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ck, ci.Recv.T) && g.isCopy(ck, ci.Recv.T) && ck.ts.u(ci.Recv.T) != TString && (hold || g.callMayAlias(ck, call, ci) || ck.info.KeptOperands.has(exprId(sel.X))) {
                 // a large copy receiver: a copy, by address
                 let addr, t = g.subjectRead(ck, p, sel.X)
                 let v = g.newTmp()

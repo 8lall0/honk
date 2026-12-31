@@ -1,0 +1,178 @@
+module main
+
+// A read argument keeps its value while the call changes the original through
+// a mut argument; one that is apart from what the call changes is not copied.
+
+import "fmt"
+
+struct Big {
+    a [40]i64
+}
+
+struct Named {
+    name string
+    a    [40]i64
+}
+
+struct Two {
+    x    Big
+    y    Big
+    many [3]Big
+    n    Named
+    m    Named
+    list []Big
+}
+
+func bump(b mut Big, seen Big) i64 {
+    let was = seen.a[0]
+    b.a[0] += 100
+    return seen.a[0] * 1000 + was
+}
+
+func bumpNamed(b mut Named, seen Named) string {
+    b.name += "!"
+    b.a[0]++
+    return fmt.Sprintf("%v%v", seen.name, seen.a[0])
+}
+
+func (t mut Two) all(seen Big) i64 {
+    t.x.a[0] = -1
+    t.many[1].a[0] = -1
+    t.list[0].a[0] = -1
+    return seen.a[0]
+}
+
+func (t mut Two) inside() {
+    fmt.Println(bump(mut t.x, t.x), bump(mut t.x, t.y), bump(mut t.many[0], t.many[1]), bump(mut t.many[0], t.many[0]))
+    for i in 0..2 {
+        fmt.Println(bump(mut t.many[i], t.many[1]), bump(mut t.many[i], t.x))
+    }
+    fmt.Println(bumpNamed(mut t.n, t.n), bumpNamed(mut t.n, t.m), bumpNamed(mut t.m, t.n))
+    fmt.Println(t.all(t.x), t.all(t.y))
+    t.list[0].a[0] = 5
+    fmt.Println(bump(mut t.list[0], t.list[0]), bump(mut t.list[0], t.list[1]), bump(mut t.x, t.list[1]), t.all(t.list[0]))
+    let v = mut t.y
+    fmt.Println(bump(mut v, t.y))
+}
+
+func with(f func(), seen Big) i64 {
+    f()
+    return seen.a[0]
+}
+
+func local() {
+    let mut a = Big{}
+    let mut b = Big{}
+    a.a[0] = 1
+    b.a[0] = 2
+    fmt.Println(bump(mut a, a), bump(mut a, b), bump(mut b, a))
+    let c = a
+    fmt.Println(bump(mut a, c), c.a[0])
+    fmt.Println(with(func() { a.a[0] = 7 }, a), a.a[0])
+    let mut xs = [2]Big{a, b}
+    for x in xs {
+        fmt.Println(bump(mut xs[0], x), bump(mut xs[1], x))
+    }
+    for x in mut xs {
+        fmt.Println(bump(mut x, x), bump(mut x, a))
+    }
+}
+
+func change(b mut Big) i64 {
+    b.a[0] += 100
+    return b.a[0]
+}
+
+func (b Big) and(n i64) i64 {
+    return b.a[0] * 1000 + n
+}
+
+func pair(b Big, n i64) i64 {
+    return b.a[0] * 1000 + n
+}
+
+func three(o mut Big, b Big, n i64) i64 {
+    o.a[0]++
+    return b.a[0] * 1000 + n
+}
+
+// later: an argument has the value it had when its turn came, whatever the
+// later ones change.
+func later() {
+    let mut a = Big{}
+    let mut c = Big{}
+    a.a[0] = 1
+    fmt.Println(pair(a, change(mut a)))
+    fmt.Println(three(mut c, a, change(mut a)))
+    fmt.Println(a.and(change(mut a)), pair(a, change(mut c)))
+}
+
+enum Shape {
+    Alone(Big)
+    Beside(i64, Big)
+}
+
+struct Holder {
+    s  Shape
+    xs []Big
+    m  map[i64]Big
+    b  *Big
+}
+
+func (h mut Holder) wipe(seen Big) i64 {
+    h.b.a[0] = 9
+    for x in mut h.xs {
+        x.a[0] = 9
+    }
+    let e = Big{}
+    h.m.set(1, e)
+    h.s = Alone(e)
+    return seen.a[0]
+}
+
+func fresh() Holder {
+    let mut h = Holder{ s: Beside(1, Big{}) }
+    let mut b = Big{}
+    b.a[0] = 5
+    append(mut h.xs, b)
+    h.m.set(1, b)
+    h.b.a[0] = 5
+    h.s = Beside(1, b)
+    return h
+}
+
+// bound: names given to parts of what the call changes.
+func bound() {
+    let mut h = fresh()
+    for x in h.xs {
+        fmt.Println(x.a[0])
+    }
+    let first = h.xs[0]
+    fmt.Println(h.wipe(first), h.wipe(h.xs[0]))
+    h = fresh()
+    let got, _ = h.m.get(1)
+    fmt.Println(h.wipe(got), got.a[0])
+    let mut xs = clone(fresh().xs)
+    append(mut xs, xs[0])
+    for x in xs {
+        fmt.Println(bump(mut xs[0], x), x.a[0])
+    }
+    for i, x in xs {
+        fmt.Println(bump(mut xs[i], x), x.a[0])
+    }
+}
+
+func main() {
+    let mut t = Two{ list: make([]Big, 2) }
+    t.x.a[0] = 1
+    t.y.a[0] = 2
+    t.many[0].a[0] = 3
+    t.many[1].a[0] = 4
+    t.n.name = "n"
+    t.m.name = "m"
+    t.list[1].a[0] = 6
+    t.inside()
+    local()
+    later()
+    bound()
+}

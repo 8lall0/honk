@@ -2415,11 +2415,16 @@ func (c mut Checker) ohold(e syntax.Expr, loaded bool, copied bool, h mut Held, 
 }
 
 // readsBits: argument x is a counted copy value, whose bits the call gets
-// (a built-in reads those of a &string too).
+// (a built-in reads those of a &string too), or a struct, array or enum of a
+// copy type, which a call may get by its address.
 func (c Checker) readsBits(x syntax.Expr, builtin bool) bool {
     let t = c.typeOf(x)
     if c.info.TakeBorrows.has(exprId(x)) || c.ts.kind(t) == KBorrow && !builtin {
         return false // a borrow, held as one (oarg)
+    }
+    let k = c.ts.kind(t)
+    if !builtin && c.isCopy(t) && (k == KNamed || k == KArray) {
+        return true
     }
     return c.countedCopy(c.ts.strRead(t))
 }
