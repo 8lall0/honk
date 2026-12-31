@@ -83,6 +83,9 @@ a line here, the spec in step.
   once, waited for: may borrow, checked as one call), `thread.Spawn`, chans,
   `select`; no default pool.
 - **Compile-time reflection**: `match type`, std/reflect; no runtime reflect.
+- **Names settled for 0.7** (docs/api.txt; std's modules may use each other's
+  lower-case names); **honk.mod blocks** (`allow asm`, `allow c`, `dir`, `honk 0.7`);
+  **honk mod compare**; **Packages and installers** (website/install.*, windows.yml).
 - **Modules**: honk.mod, a dir = a module, capitalized exports, std imports
   unprefixed; **asm** and **Native functions** in trusted std only;
   **Freestanding programs** (`-os none`, arm64); **WebAssembly** (`-os wasm`: wasm64, std/internal/wasm + honk.js, goroutines on one thread by JSPI, proof/tla/Switch.tla; `HONK_OS=wasm scripts/bare.py ./honk`, `node scripts/browsers.mjs ./honk`).
@@ -95,14 +98,14 @@ a line here, the spec in step.
 
 | Path | Role |
 | --- | --- |
-| `main.hk`, `help.hk`, `test.hk`, `doc.hk`, `verifyrun.hk` | the `honk` command, its help texts, the verifier on builds |
+| `main.hk`, `help.hk`, `test.hk`, `doc.hk`, `compare.hk`, `verifyrun.hk` | the `honk` command, its help texts, honk mod compare, the verifier on builds |
 | `syntax/` | lexer, ast, parser, format.hk (token-based formatter) |
 | `load/` | honk.mod, module loading, imports, `_arch` files |
 | `check/` | types.hk, check.hk (state, `Info`), stmt/expr/call/builtins/place, generics; ownership: own.hk, borrows.hk, views.hk, keeps.hk, writes.hk; verify.hk (-verify's IR); backend g*.hk, gvalidate.hk (judges the generated IR), irtext.hk (runtime IR), gnet.hk, gdebug.hk; lsp.hk, symbols.hk |
 | `lsp/`, `editors/vscode/`, `editors/zed/` | language server; editor extensions |
 | `std/<pkg>/` | the standard library, in Honk |
 | `tests/` | the runner; `examples/<name>/` (+ expected.out, args, stdin, check-only, test); `examples/errors/` must-fail (`// expect: msg`) |
-| `docs/` | decisions.md, implementation.md (runtime/backend/std internals), limits.md, natives.md (each std native's safety argument; the suite checks every key has a row), the spec |
+| `docs/` | decisions.md, implementation.md (runtime/backend/std internals), limits.md, guide.md (its programs run in the suite, `-run guide`), safety.md, natives.md (each std native's safety argument; the suite checks every key has a row), the spec |
 | `proof/` | Lean 4: soundness (`check_sound`), Verify.lean (honkverify), Interp.lean; `tla/` runtime protocols (channels, park/wake, run queues, hosting, wakers, pools, shutdown) |
 | `seed/` | the compiler as LLVM IR per OS |
 

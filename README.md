@@ -94,9 +94,14 @@ main.hk:37:33: l borrows inv, which was changed at 35:5 (the change may have dro
 
 ## Getting started
 
-On Linux (x86-64), the [latest release](https://github.com/8lall0/honk/releases)
-has `honk` and `honkverify` ready to run: keep the two side by side; they need
-clang 15 or newer.
+```sh
+curl -fsSL https://8lall0.github.io/honk/install.sh | sh     # Linux (x86-64)
+irm https://8lall0.github.io/honk/install.ps1 | iex          # Windows, in PowerShell
+```
+
+Or unpack the [latest release](https://github.com/8lall0/honk/releases) yourself:
+keep `honk` and `honkverify` side by side. Honk needs clang 15 or newer to build
+programs. The Windows programs are not signed yet: Windows may warn about them.
 
 To build Honk yourself, you need clang alone: see
 [docs/hacking.md](docs/hacking.md).
@@ -219,6 +224,7 @@ formatting. See each editor's README to install it.
   was made. These are newer than the spec where the two differ.
 - [docs/implementation.md](docs/implementation.md): runtime, backend and
   standard library internals.
+- [docs/safety.md](docs/safety.md): what is proven, tested and trusted, in short.
 - [proof/README.md](proof/README.md): what is proven, and how.
 
 ## Status

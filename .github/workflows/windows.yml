@@ -1,0 +1,93 @@
+# The Windows package: honk.exe from the seed, honkverify.exe, a zip and its
+# SHA-256; then a machine with no clang on its PATH installs it with
+# website/install.ps1 and builds programs. The files are the run's artifact
+# "windows"; a release takes them from there.
+name: windows package
+
+# Started by hand only.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          install: mingw-w64-clang-x86_64-clang git zip
+      - name: stage0 from the seed
+        run: clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows.ll -o honk0.exe -lbcrypt
+      - name: honkverify
+        run: LDFLAGS=-static sh scripts/install-verifier.sh
+      - name: build honk with itself
+        run: |
+          ./honk0.exe build -o honk1.exe .
+          ./honk1.exe build -emit-llvm -o honk.ll .
+          # (no paths of this machine in the texts of panics)
+          sed -i "s|$(cygpath -m "$PWD")|/honk|g" honk.ll
+          clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module -static -Wl,--stack,67108864 honk.ll -o honk.exe -lws2_32 -liphlpapi -lbcrypt -lcrypt32
+          ./honk.exe version
+          ldd honk.exe honkverify.exe | grep -vi '/c/windows/' || true
+      - name: package
+        run: |
+          v=$(./honk.exe version | tr -d '\r' | awk '{print $2}'); n=honk-$v-windows-amd64
+          mkdir -p dist/$n/docs/boards
+          cp honk.exe honkverify.exe README.md LICENSE THIRD_PARTY_NOTICES.md dist/$n/
+          cp docs/card.md docs/guide.md docs/asm.md dist/$n/docs/; cp docs/boards/*.md dist/$n/docs/boards/
+          cd dist; zip -qr $n.zip $n; sha256sum $n.zip | sed 's/ \*/  /' > $n.zip.sha256; rm -r $n; ls -l; cat *.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist
+
+  install:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell   # (Windows's own, 5.1, as most people have)
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - name: install, with no clang on the PATH
+        run: |
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:HONK_FROM = "$PWD\dist"; $env:HONK_CLANG = 'yes'
+          $env:HONK_VERSION = (Get-ChildItem dist\*.zip).Name -replace 'honk-(.*)-windows-amd64\.zip', '$1'
+          Get-Content -Raw website\install.ps1 | Invoke-Expression
+          mkdir "$env:RUNNER_TEMP\a b" | Out-Null; cd "$env:RUNNER_TEMP\a b"
+          honk init hello
+          $out = honk run hello
+          if ($out -ne 'hello from hello') { throw "honk run hello: $out" }
+          foreach ($e in 'closures', 'map_get', 'struct_consts', 'append_empty') {
+            $d = Join-Path $env:GITHUB_WORKSPACE "examples\$e"
+            honk run $d > $null; if ($LASTEXITCODE -ne 0) { throw "$e fails" }
+          }
+          honk test (Join-Path $env:GITHUB_WORKSPACE 'std\encoding\json')
+          if ($LASTEXITCODE -ne 0) { throw 'honk test failed' }
+          # a second time: an update, with the clang kept
+          Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'website\install.ps1') | Invoke-Expression
+      - name: a new terminal finds it, and a changed file is refused
+        run: |
+          $p = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($p -split ';') -notcontains "$env:LOCALAPPDATA\Programs\Honk") { throw "PATH: $p" }
+          if ((($p -split ';') -eq "$env:LOCALAPPDATA\Programs\Honk").Count -ne 1) { throw "PATH, twice: $p" }
+          $zip = (Get-ChildItem dist\*.zip).FullName
+          Add-Content -LiteralPath $zip -Value 'x'
+          $env:HONK_FROM = "$PWD\dist"; $env:HONK_CLANG = 'no'
+          $env:HONK_VERSION = (Split-Path $zip -Leaf) -replace 'honk-(.*)-windows-amd64\.zip', '$1'
+          $refused = $false
+          try { Get-Content -Raw website\install.ps1 | Invoke-Expression } catch { $refused = "$_" -match 'not the file it should be' ; "$_" }
+          if (-not $refused) { throw 'a changed file was installed' }

@@ -56,6 +56,7 @@ func docPages() []Page {
         Page{ path: "", name: "Getting started" },
         Page{ path: "guide.html", name: "Coming from Go or Rust" },
         Page{ path: "card.html", name: "Honk on one page" },
+        Page{ path: "safety.html", name: "What is proven, tested, trusted" },
         Page{ path: "spec.html", name: "The language" },
         Page{ path: "asm.html", name: "Assembly and C" },
         Page{ path: "std/", name: "Standard library" },
@@ -195,7 +196,7 @@ func link(href string, up string, folder string) string {
     let mut page = ""
     if name == "docs/" + spec {
         page = "spec.html"
-    } else if name == "docs/card.md" || name == "docs/asm.md" || name == "docs/guide.md" {
+    } else if name == "docs/card.md" || name == "docs/asm.md" || name == "docs/guide.md" || name == "docs/safety.md" {
         page = strings.TrimSuffix(filepath.Base(name), ".md") + ".html"
     }
     for b in boards() {
@@ -367,6 +368,7 @@ func guides(s mut Site) error {
     let start, ?serr = read("website/start.md")
     let guide, ?gerr = read("docs/guide.md")
     let card, ?cerr = read("docs/card.md")
+    let safety, ?sferr = read("docs/safety.md")
     let asmText, ?aerr = read("docs/asm.md")
     let mut language, ?lerr = read("docs/" + spec)
     // (the line with its date and author)
@@ -374,8 +376,8 @@ func guides(s mut Site) error {
     if len(by) > 0 {
         language = language[:by[0]] + "\n" + language[by[1]:]
     }
-    let texts = []string{start, guide, card, asmText, language}
-    for i, p in []Page{Page{ path: "index.html", name: "Getting started" }, Page{ path: "guide.html", name: "From Go or Rust" }, Page{ path: "card.html", name: "One page" }, Page{ path: "asm.html", name: "Assembly and C" }, Page{ path: "spec.html", name: "Language" }} {
+    let texts = []string{start, guide, card, safety, asmText, language}
+    for i, p in []Page{Page{ path: "index.html", name: "Getting started" }, Page{ path: "guide.html", name: "From Go or Rust" }, Page{ path: "card.html", name: "One page" }, Page{ path: "safety.html", name: "What is proven" }, Page{ path: "asm.html", name: "Assembly and C" }, Page{ path: "spec.html", name: "Language" }} {
         let d, ?err = markdown(mut s, texts[i], "docs/" + p.path, p.name)
         let ?perr = page(s, p.path, d.title, d.html, d.sections, strings.TrimSuffix(p.path, "index.html"))
     }
@@ -551,7 +553,7 @@ func build() error {
     let ?derr = os.RemoveAll(out)
     let mut s = Site{ out: out, tokens: tokens(), decls: regexp.MustCompile(`^(?:func (?:\([^)]*\) )?|struct |enum |interface |let |type )(\w+)`), foot: `<footer class="foot"><p>Honk ` + regexp.MustCompile("[0-9.]+").FindString(version) + `, MIT license. <a href="` + github + `">Source on GitHub</a></p></footer>` }
     let ?nerr = write(s, ".nojekyll", "")
-    for f in []string{"style.css", "search.js"} {
+    for f in []string{"style.css", "search.js", "install.sh", "install.ps1"} {
         let text, ?ferr = read("website/" + f)
         let ?werr = write(s, f, text)
     }
