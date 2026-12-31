@@ -1,0 +1,973 @@
+// Package jsontext reads and writes JSON a piece at a time (Go's
+// encoding/json/jsontext): texts larger than memory, or of a shape no struct has.
+//
+//     let mut d = jsontext.NewDecoder(file)
+//     for {
+//         match d.ReadToken() ... // BeginObject, String("name"), Number("1.5")...
+//     }
+//
+// It is strict where encoding/json is not (RFC 8259 and 7493): text that is not
+// UTF-8, half a surrogate pair and a name twice in an object are errors, which say
+// where they are. To have a value in the middle of a text as a struct, take its text
+// with ReadValue and give it to json.Unmarshal.
+module jsontext
+
+import "encoding/json"
+import "errors"
+import "io"
+import "math"
+import "slices"
+import "strconv"
+import "strings"
+import "unicode/utf8"
+
+// Token is a piece of JSON. (Commas and colons are not told: they follow.)
+enum Token {
+    Null
+    Bool(bool)
+    String(string) // a value, or the name of an object's member
+    Number(string) // as written: strconv.ParseFloat, ParseInt...
+    BeginObject
+    EndObject
+    BeginArray
+    EndArray
+}
+
+// SyntaxError is what is wrong with a text (errors.As finds it).
+struct SyntaxError {
+    Offset  i64    // bytes before it
+    Pointer string // the value it is in, as a JSON Pointer (RFC 6901): "/users/3/name"
+    Text    string
+}
+
+func (e SyntaxError) Error() string {
+    let mut at = ""
+    if e.Pointer != "" {
+        at = " in " + strconv.Quote(e.Pointer)
+    }
+    return "jsontext: " + e.Text + at + " after offset " + str(e.Offset)
+}
+
+let maxDepth = 10000
+
+// level is an open object or array, or what is outside all of them.
+struct level {
+    object bool
+    n      i64             // its values so far, an object's names too
+    from   i64             // its first name in stack.ends
+    many   map[string]bool // its names, once they are more than a few
+}
+
+let few = 32
+
+// stack is the open levels: what may come next, and where that is.
+struct stack {
+    all   []level
+    depth i64
+    names []u8  // the names of the open objects, one after another
+    ends  []i64 // where each ends
+    twice bool  // a name may be there twice (then only the last of each object is kept)
+}
+
+func newStack() stack {
+    return stack{ all: []level{level{}} }
+}
+
+enum wrong {
+    Fine
+    NotBegun
+    NoValue
+    NotName
+    Twice
+    TooDeep
+}
+
+func why(w wrong, text string) string {
+    match w {
+        Fine { return "" }
+        NotBegun { return "an end of what was not begun" }
+        NoValue { return "a name without a value" }
+        NotName { return "a name that is not a string" }
+        Twice { return "the name " + strconv.Quote(text) + " twice" }
+        TooDeep { return "too deep" }
+    }
+}
+
+// add counts a token in: its first byte ('0' for a number), and a string's text. It is
+// fine, or what is wrong with it there.
+func (s mut stack) add(kind u8, text string) wrong {
+    let l = mut s.all[s.depth]
+    let naming = l.object && l.n & 1 == 0
+    if kind == '}' || kind == ']' {
+        let object = kind == '}'
+        if s.depth == 0 || l.object != object {
+            return NotBegun
+        }
+        if object && !naming {
+            return NoValue
+        }
+        s.forget(s.all[s.depth].from)
+        s.depth--
+        return Fine
+    }
+    if naming {
+        if kind != '"' {
+            return NotName
+        }
+        if s.twice {
+            s.forget(s.all[s.depth].from)
+        } else if s.has(text) {
+            return Twice
+        }
+        for i in 0..len(text) {
+            append(mut s.names, text[i])
+        }
+        append(mut s.ends, len(s.names))
+    }
+    s.all[s.depth].n++
+    if kind == '{' || kind == '[' {
+        if s.depth == maxDepth {
+            return TooDeep
+        }
+        s.depth++
+        if len(s.all) == s.depth {
+            append(mut s.all, level{})
+        }
+        s.all[s.depth] = level{ object: kind == '{', from: len(s.ends) }
+    }
+    return Fine
+}
+
+// forget drops the names from the n-th on.
+func (s mut stack) forget(n i64) {
+    if n < len(s.ends) {
+        truncate(mut s.names, s.start(n))
+        truncate(mut s.ends, n)
+    }
+}
+
+func (s stack) start(n i64) i64 {
+    if n == 0 {
+        return 0
+    }
+    return s.ends[n - 1]
+}
+
+func (s stack) name(n i64) string {
+    let t, _ = string(clone(s.names[s.start(n):s.ends[n]]))
+    return t
+}
+
+func same(a []u8, b string) bool {
+    for i in 0..len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// has reports whether the object open has a name.
+func (s mut stack) has(name string) bool {
+    let from = s.all[s.depth].from
+    if len(s.ends) - from < few {
+        let mut at = s.start(from)
+        for i in from..len(s.ends) {
+            let end = s.ends[i]
+            if end - at == len(name) && same(s.names[at:end], name) {
+                return true
+            }
+            at = end
+        }
+        return false
+    }
+    if len(s.ends) - from == few {
+        for i in from..len(s.ends) {
+            s.all[s.depth].many.set(s.name(i), true)
+        }
+    }
+    if s.all[s.depth].many.has(name) {
+        return true
+    }
+    s.all[s.depth].many.set(clone(name), true)
+    return false
+}
+
+func (s stack) pointer() string {
+    let mut out = ""
+    for i in 1..s.depth + 1 {
+        if s.all[i].n == 0 {
+            break
+        }
+        if s.all[i].object {
+            let mut n = len(s.ends)
+            if i < s.depth {
+                n = s.all[i + 1].from
+            }
+            out += "/" + strings.ReplaceAll(strings.ReplaceAll(s.name(n - 1), "~", "~0"), "/", "~1")
+        } else {
+            out += "/" + str(s.all[i].n - 1)
+        }
+    }
+    return out
+}
+
+// Decoder reads the tokens of the JSON texts in an io.Reader, which follow one
+// another. After an error it gives the same again.
+struct Decoder {
+    // AllowDuplicateNames lets an object have a name twice: then names take no memory.
+    AllowDuplicateNames bool
+    r                   io.Reader
+    buf                 string // read; what is before at is done with
+    some                []u8   // where to read
+    rest                []u8   // the start of a letter, its end not read yet
+    broken              bool   // what follows buf is not UTF-8
+    at                  i64
+    base                i64 // the offset of buf's start
+    keep                i64 // the start of the value ReadValue takes, or -1
+    end                 bool
+    err                 error
+    from                i64 // where the last token starts
+    escaped             bool
+    ready               bool // the comma or colon before the next token is read
+    s                   stack
+}
+
+func NewDecoder(r own io.Reader) Decoder {
+    return Decoder{ r: r, keep: -1, s: newStack() }
+}
+
+// InputOffset is the bytes read as tokens so far.
+func (d Decoder) InputOffset() i64 {
+    return d.base + d.at
+}
+
+// StackDepth is how many objects and arrays are open.
+func (d Decoder) StackDepth() i64 {
+    return d.s.depth
+}
+
+// StackPointer is the last token's place, as a JSON Pointer (RFC 6901): "/users/3".
+func (d Decoder) StackPointer() string {
+    return d.s.pointer()
+}
+
+func (d mut Decoder) fail(text string) error {
+    if d.err == error.No {
+        d.err = errors.From(SyntaxError{ Offset: d.base + d.at, Pointer: d.s.pointer(), Text: text })
+    }
+    return clone(d.err)
+}
+
+// more reads on; false at the end.
+func (d mut Decoder) more() bool {
+    if d.end {
+        return false
+    }
+    let mut from = d.at
+    if d.keep >= 0 {
+        from = d.keep
+    }
+    if from > 0 && from >= len(d.buf) / 2 {
+        d.buf = clone(d.buf[from:])
+        d.base += from
+        d.at -= from
+        if d.keep >= 0 {
+            d.keep = 0
+        }
+    }
+    if len(d.some) == 0 {
+        d.some = make([]u8, 32768)
+    }
+    for {
+        let n, err = d.r.Read(mut d.some)
+        let more = d.take(n)
+        if err != error.No {
+            d.end = true
+            d.broken = d.broken || len(d.rest) > 0
+            if !errors.Is(err, io.EOF) {
+                d.err = err
+            }
+        }
+        if more || d.end {
+            return more
+        }
+    }
+}
+
+// take puts the first n bytes read in buf, as far as they are letters.
+func (d mut Decoder) take(n i64) bool {
+    let mut b = take(mut d.rest)
+    append(mut b, d.some[:n]...)
+    let mut whole = len(b)
+    for k in 1..min(4, len(b) + 1) {
+        let c = b[len(b) - k]
+        if c >= 0xC0 {
+            if k == 1 || k == 2 && c >= 0xE0 || k == 3 && c >= 0xF0 {
+                whole = len(b) - k
+            }
+            break
+        }
+        if c < 0x80 {
+            break
+        }
+    }
+    d.rest = clone(b[whole:])
+    truncate(mut b, whole)
+    let good, err = string(clone(b))
+    if err == error.No {
+        append(mut d.buf, good)
+        return good != ""
+    }
+    d.broken = true
+    d.end = true
+    whole = 0
+    for {
+        let r, size = utf8.DecodeRune(b[whole:])
+        if r == utf8.RuneError && size <= 1 {
+            break
+        }
+        whole += size
+    }
+    truncate(mut b, whole)
+    let s, _ = string(b)
+    append(mut d.buf, s)
+    return s != ""
+}
+
+// next is the byte that comes, past any space: 0 at the end.
+func (d mut Decoder) next() u8 {
+    for {
+        d.at = json.skimSpace(d.buf, d.at)
+        if d.at < len(d.buf) {
+            return d.buf[d.at]
+        }
+        if !d.more() {
+            return 0
+        }
+    }
+}
+
+// start passes over the comma or colon there must be, up to the next token's first
+// byte: 0 if there is none (d.err is set).
+func (d mut Decoder) start() u8 {
+    if d.err != error.No {
+        return 0
+    }
+    let mut c = d.next()
+    if !d.ready && d.s.depth > 0 {
+        let object = d.s.all[d.s.depth].object
+        let n = d.s.all[d.s.depth].n
+        let closing = c == '}' && object || c == ']' && !object
+        if object && n % 2 == 1 {
+            if c != ':' {
+                let _ = d.unexpected(c, "after a name")
+                return 0
+            }
+            d.at++
+            c = d.next()
+        } else if n > 0 && !closing {
+            if c != ',' {
+                let _ = d.unexpected(c, "after a value")
+                return 0
+            }
+            d.at++
+            c = d.next()
+            if c == '}' || c == ']' {
+                let _ = d.unexpected(c, "after a comma")
+                return 0
+            }
+        }
+    }
+    d.ready = true
+    if d.at == len(d.buf) {
+        if d.err == error.No && d.s.depth == 0 && !d.broken {
+            d.err = io.EOF
+        }
+        let _ = d.unexpected(0, "")
+        return 0
+    }
+    return c
+}
+
+func (d mut Decoder) unexpected(c u8, place string) error {
+    if d.err != error.No {
+        return clone(d.err)
+    }
+    if d.at == len(d.buf) {
+        if d.broken {
+            return d.fail("text that is not UTF-8")
+        }
+        return d.fail("the text ends too early")
+    }
+    let mut what = strconv.Quote(str(rune(c)))
+    if c >= 128 {
+        let r, _ = decode_rune(d.buf, d.at)
+        what = strconv.Quote(str(r))
+    }
+    return d.fail(strings.TrimSpace(what + " " + place))
+}
+
+// PeekToken is what the next token is, without its text: of a string String(""), of
+// a number Number(""), of either truth Bool(false). At the end it gives io.EOF.
+func (d mut Decoder) PeekToken() (Token, error) {
+    let c = d.start()
+    if c == 0 && d.err != error.No {
+        return Null, clone(d.err)
+    }
+    match c {
+        '{' { return BeginObject, error.No }
+        '}' { return EndObject, error.No }
+        '[' { return BeginArray, error.No }
+        ']' { return EndArray, error.No }
+        '"' { return String(""), error.No }
+        'n' { return Null, error.No }
+        't', 'f' { return Bool(false), error.No }
+        '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' { return Number(""), error.No }
+        else { return Null, d.unexpected(c, "at the start of a value") }
+    }
+}
+
+// ReadToken reads the next token. At the end of the input it gives io.EOF.
+func (d mut Decoder) ReadToken() (Token, error) {
+    let mut text = ""
+    let kind = d.step(true, mut text)
+    let from = d.from
+    match kind {
+        '{' { return BeginObject, error.No }
+        '}' { return EndObject, error.No }
+        '[' { return BeginArray, error.No }
+        ']' { return EndArray, error.No }
+        '"' { return String(text), error.No }
+        '0' { return Number(clone(d.buf[from:d.at])), error.No }
+        'n' { return Null, error.No }
+        't', 'f' { return Bool(kind == 't'), error.No }
+        else { return Null, clone(d.err) }
+    }
+}
+
+// step reads a token: its kind (as stack.add has it), or 0 if d.err is set. It starts
+// at d.from; a string's text is put in text, if want is set.
+func (d mut Decoder) step(want bool, text mut string) u8 {
+    let c = d.start()
+    if c == 0 && d.err != error.No {
+        return 0
+    }
+    let mut kind = c
+    let mut end = d.at + 1
+    let mut bad = Fine
+    d.s.twice = d.AllowDuplicateNames
+    match c {
+        '"' {
+            end = d.text()
+            if end == 0 {
+                return 0
+            }
+            if d.escaped {
+                let out, wrongAt = unescape(d.buf[d.at + 1:end - 1])
+                if wrongAt >= 0 {
+                    d.at += 1 + wrongAt
+                    let _ = d.fail("a wrong escape")
+                    return 0
+                }
+                bad = d.s.add(kind, out)
+                text = out
+            } else {
+                bad = d.s.add(kind, d.buf[d.at + 1:end - 1])
+                if want || !(bad is Fine) {
+                    text = clone(d.buf[d.at + 1:end - 1])
+                }
+            }
+        }
+        '{', '}', '[', ']' { bad = d.s.add(kind, "") }
+        '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' {
+            kind = '0'
+            end = d.number()
+            bad = d.s.add(kind, "")
+        }
+        'n' {
+            end = d.word("null")
+            bad = d.s.add(kind, "")
+        }
+        't' {
+            end = d.word("true")
+            bad = d.s.add(kind, "")
+        }
+        'f' {
+            end = d.word("false")
+            bad = d.s.add(kind, "")
+        }
+        else {
+            let _ = d.unexpected(c, "at the start of a value")
+            end = 0
+        }
+    }
+    if end == 0 {
+        return 0
+    }
+    if !(bad is Fine) {
+        let _ = d.fail(why(bad, text))
+        return 0
+    }
+    d.from = d.at
+    d.at = end
+    d.ready = false
+    return kind
+}
+
+// word is where the word w, at d.at, ends; 0 if it is another.
+func (d mut Decoder) word(w string) i64 {
+    for len(d.buf) - d.at < len(w) && d.more() {
+    }
+    for i in 0..len(w) {
+        if d.at + i >= len(d.buf) || d.buf[d.at + i] != w[i] {
+            d.at += i
+            let mut c = u8(0)
+            if d.at < len(d.buf) {
+                c = d.buf[d.at]
+            }
+            let _ = d.unexpected(c, "in " + w)
+            return 0
+        }
+    }
+    return d.at + len(w)
+}
+
+// number is where the number at d.at ends; 0 if it is none.
+func (d mut Decoder) number() i64 {
+    let mut n = 1
+    for {
+        if d.at + n == len(d.buf) && !d.more() {
+            break
+        }
+        let c = d.buf[d.at + n]
+        if (c < '0' || c > '9') && c != '.' && c != 'e' && c != 'E' && c != '+' && c != '-' {
+            break
+        }
+        n++
+    }
+    if d.err != error.No || json.skim(d.buf[d.at:d.at + n], 0, 0) != n {
+        let _ = d.fail("not a number: " + d.buf[d.at:d.at + n])
+        return 0
+    }
+    return d.at + n
+}
+
+// text is where the string at d.at ends, 0 if it does not; d.escaped tells of escapes.
+func (d mut Decoder) text() i64 {
+    let mut n = 1 // looked at
+    d.escaped = false
+    for {
+        let mut i = json.plainEnd(d.buf, d.at + n)
+        for i + 1 < len(d.buf) && d.buf[i] == '\\' {
+            d.escaped = true
+            i = json.plainEnd(d.buf, i + 2)
+        }
+        if i < len(d.buf) && d.buf[i] == '"' {
+            return i + 1
+        }
+        if i < len(d.buf) && d.buf[i] < ' ' {
+            d.at = i
+            let _ = d.fail("a control character in a string")
+            return 0
+        }
+        n = i - d.at
+        if !d.more() {
+            d.at = len(d.buf)
+            let _ = d.unexpected(0, "")
+            return 0
+        }
+    }
+}
+
+// unescape is s without its escapes; else where one is wrong.
+func unescape(s string) (string, i64) {
+    let mut out = ""
+    let mut from = 0
+    let mut i = 0
+    for i < len(s) {
+        if s[i] != '\\' {
+            i++
+            continue
+        }
+        append(mut out, s[from:i])
+        let mut size = 2
+        match s[i + 1] {
+            '"' { append(mut out, "\"") }
+            '\\' { append(mut out, "\\") }
+            '/' { append(mut out, "/") }
+            'b' { append(mut out, "\u{8}") }
+            'f' { append(mut out, "\u{c}") }
+            'n' { append(mut out, "\n") }
+            'r' { append(mut out, "\r") }
+            't' { append(mut out, "\t") }
+            'u' {
+                let a = hex4(s, i)
+                let mut r = a
+                size = 6
+                if a >= 0xD800 && a < 0xDC00 {
+                    let b = hex4(s, i + 6)
+                    r = -1
+                    if b >= 0xDC00 && b < 0xE000 {
+                        r = 0x10000 + (a - 0xD800) << 10 + (b - 0xDC00)
+                    }
+                    size = 12
+                }
+                if r < 0 || r >= 0xDC00 && r < 0xE000 {
+                    return "", i
+                }
+                append_rune(mut out, rune(r))
+            }
+            else { return "", i }
+        }
+        i += size
+        from = i
+    }
+    append(mut out, s[from:])
+    return out, -1
+}
+
+// hex4 is the number in the \uXXXX at i, or -1.
+func hex4(s string, i i64) i64 {
+    if i + 6 > len(s) || s[i] != '\\' || s[i + 1] != 'u' {
+        return -1
+    }
+    let mut v = 0
+    for j in i + 2..i + 6 {
+        let c = i64(s[j])
+        if c >= '0' && c <= '9' {
+            v = v * 16 + c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            v = v * 16 + c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            v = v * 16 + c - 'A' + 10
+        } else {
+            return -1
+        }
+    }
+    return v
+}
+
+// SkipValue passes over the next value, an object or array with all that is in it.
+func (d mut Decoder) SkipValue() error {
+    let depth = d.s.depth
+    let mut unused = ""
+    for {
+        if d.step(false, mut unused) == 0 {
+            return clone(d.err)
+        }
+        if d.s.depth < depth {
+            return d.fail("an end where a value would be")
+        }
+        if d.s.depth == depth {
+            return error.No
+        }
+    }
+}
+
+// ReadValue is the text of the next value, an object or array with all that is in
+// it, as it is written.
+func (d mut Decoder) ReadValue() (string, error) {
+    if d.start() == 0 && d.err != error.No {
+        return "", clone(d.err)
+    }
+    d.keep = d.at
+    let serr = d.SkipValue()
+    let from = d.keep
+    d.keep = -1
+    if serr != error.No {
+        return "", serr
+    }
+    return clone(d.buf[from:d.at]), error.No
+}
+
+// Encoder writes tokens to an io.Writer as JSON, each text on a line of its own. A
+// token that would make it something else is an error, and is not written.
+struct Encoder {
+    // AllowDuplicateNames lets an object have a name twice: then names take no memory.
+    AllowDuplicateNames bool
+    w                   io.Writer
+    out                 string
+    prefix              string
+    indent              string
+    lines               bool
+    s                   stack
+}
+
+func NewEncoder(w own io.Writer) Encoder {
+    return Encoder{ w: w, s: newStack() }
+}
+
+// SetIndent puts each member and element on a line of its own: prefix, then indent
+// for each level.
+func (e mut Encoder) SetIndent(prefix string, indent string) {
+    e.prefix = clone(prefix)
+    e.indent = clone(indent)
+    e.lines = true
+}
+
+// StackDepth is how many objects and arrays are open.
+func (e Encoder) StackDepth() i64 {
+    return e.s.depth
+}
+
+// StackPointer is the last token's place, as a JSON Pointer (RFC 6901).
+func (e Encoder) StackPointer() string {
+    return e.s.pointer()
+}
+
+// WriteToken writes t. What is written waits for the end of the text, or for Flush.
+func (e mut Encoder) WriteToken(t Token) error {
+    if t is Number(n) {
+        if !json.validNumber(n) {
+            return e.wrong("not a number: " + n)
+        }
+    }
+    let object = e.s.all[e.s.depth].object
+    let n = e.s.all[e.s.depth].n
+    let inside = e.s.depth > 0
+    e.s.twice = e.AllowDuplicateNames
+    let mut bad = Fine
+    let mut name = ""
+    match t {
+        Null, Bool(_) { bad = e.s.add('n', "") }
+        String(s) {
+            bad = e.s.add('"', s)
+            if bad is Twice {
+                name = clone(s)
+            }
+        }
+        Number(_) { bad = e.s.add('0', "") }
+        BeginObject { bad = e.s.add('{', "") }
+        EndObject { bad = e.s.add('}', "") }
+        BeginArray { bad = e.s.add('[', "") }
+        EndArray { bad = e.s.add(']', "") }
+    }
+    if !(bad is Fine) {
+        return e.wrong(why(bad, name))
+    }
+    if t is EndObject || t is EndArray {
+        if n > 0 {
+            e.line(e.s.depth)
+        }
+    } else if object && n % 2 == 1 {
+        append(mut e.out, ":")
+        if e.lines {
+            append(mut e.out, " ")
+        }
+    } else if inside {
+        if n > 0 {
+            append(mut e.out, ",")
+        }
+        let mut depth = e.s.depth
+        if t is BeginObject || t is BeginArray {
+            depth--
+        }
+        e.line(depth)
+    }
+    match t {
+        Null { append(mut e.out, "null") }
+        Bool(b) { append(mut e.out, str(b)) }
+        String(s) { quote(mut e.out, s) }
+        Number(s) { append(mut e.out, s) }
+        BeginObject { append(mut e.out, "{") }
+        EndObject { append(mut e.out, "}") }
+        BeginArray { append(mut e.out, "[") }
+        EndArray { append(mut e.out, "]") }
+    }
+    if e.s.depth == 0 {
+        append(mut e.out, "\n")
+    }
+    if e.s.depth == 0 || len(e.out) > 32768 {
+        return e.Flush()
+    }
+    return error.No
+}
+
+func (e Encoder) wrong(text string) error {
+    return errors.From(SyntaxError{ Pointer: e.s.pointer(), Text: text })
+}
+
+func (e mut Encoder) line(depth i64) {
+    if e.lines {
+        append(mut e.out, "\n", e.prefix)
+        for _ in 0..depth {
+            append(mut e.out, e.indent)
+        }
+    }
+}
+
+// Flush writes what waits.
+func (e mut Encoder) Flush() error {
+    if e.out == "" {
+        return error.No
+    }
+    let b = []u8(e.out)
+    e.out = ""
+    let _, ?err = e.w.Write(b)
+    return error.No
+}
+
+// WriteValue writes a value given as JSON (json.Marshal makes it of a struct),
+// spaced as the rest is. If it is wrong, what is before the mistake is written.
+func (e mut Encoder) WriteValue(text string) error {
+    let mut d = NewDecoder(strings.NewReader(text))
+    d.AllowDuplicateNames = e.AllowDuplicateNames
+    for {
+        let t, ?err = d.ReadToken()
+        let ?werr = e.WriteToken(t)
+        if d.s.depth == 0 {
+            break
+        }
+    }
+    let _, err = d.ReadToken()
+    if !errors.Is(err, io.EOF) {
+        return e.wrong("more than a value")
+    }
+    return error.No
+}
+
+// Finish gives the io.Writer back, what waits written.
+func (e own Encoder) Finish() (io.Writer, error) {
+    let mut x = e
+    let err = x.Flush()
+    return take(mut x.w), err
+}
+
+// quote appends s as a JSON string with only the escapes there must be.
+func quote(out mut string, s string) {
+    append(mut out, "\"")
+    let mut from = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c >= ' ' && c != '"' && c != '\\' {
+            continue
+        }
+        append(mut out, s[from:i])
+        from = i + 1
+        match c {
+            '"' { append(mut out, "\\\"") }
+            '\\' { append(mut out, "\\\\") }
+            8 { append(mut out, "\\b") }
+            12 { append(mut out, "\\f") }
+            '\n' { append(mut out, "\\n") }
+            '\r' { append(mut out, "\\r") }
+            '\t' { append(mut out, "\\t") }
+            else {
+                let digits = "0123456789abcdef"
+                append(mut out, "\\u00", digits[i64(c >> 4):i64(c >> 4) + 1], digits[i64(c & 15):i64(c & 15) + 1])
+            }
+        }
+    }
+    append(mut out, s[from:], "\"")
+}
+
+// Check says what is wrong with text as one JSON value, strictly (json.Valid is not).
+func Check(text string) error {
+    let mut d = NewDecoder(strings.NewReader(text))
+    let err = d.SkipValue()
+    if errors.Is(err, io.EOF) {
+        return errors.From(SyntaxError{ Offset: len(text), Text: "the text ends too early" })
+    }
+    if err != error.No {
+        return err
+    }
+    let c = d.start()
+    if errors.Is(d.err, io.EOF) {
+        return error.No
+    }
+    return d.unexpected(c, "after the value")
+}
+
+// Canonicalize is text in the one form RFC 8785 gives each value: no spaces, members
+// in order, numbers and strings always written one way. It is what to sign or hash.
+// Numbers become f64: a larger integer loses its last digits.
+func Canonicalize(text string) (string, error) {
+    let ?err = Check(text)
+    let mut d = NewDecoder(strings.NewReader(text))
+    let mut out = ""
+    let t, ?terr = d.ReadToken()
+    let ?cerr = canon(mut d, t, mut out)
+    return out, error.No
+}
+
+struct member {
+    name  []u16
+    value string
+}
+
+func canon(d mut Decoder, t Token, out mut string) error {
+    match t {
+        Null { append(mut out, "null") }
+        Bool(b) { append(mut out, str(b)) }
+        String(s) { quote(mut out, s) }
+        Number(s) { append(mut out, number(s)) }
+        BeginArray {
+            append(mut out, "[")
+            for let mut i = 0; true; i++ {
+                let x, ?err = d.ReadToken()
+                if x is EndArray {
+                    break
+                }
+                if i > 0 {
+                    append(mut out, ",")
+                }
+                let ?cerr = canon(mut d, x, mut out)
+            }
+            append(mut out, "]")
+        }
+        BeginObject {
+            let mut all []member
+            for {
+                let x, ?err = d.ReadToken()
+                if x is String(name) {
+                    let mut value = ""
+                    quote(mut value, name)
+                    append(mut value, ":")
+                    let v, ?verr = d.ReadToken()
+                    let ?cerr = canon(mut d, v, mut value)
+                    append(mut all, member{ name: utf16(name), value: value })
+                } else {
+                    break
+                }
+            }
+            slices.SortFunc(mut all, func(a member, b member) i64 { return slices.Compare(a.name, b.name) })
+            append(mut out, "{")
+            for i, m in all {
+                if i > 0 {
+                    append(mut out, ",")
+                }
+                append(mut out, m.value)
+            }
+            append(mut out, "}")
+        }
+        else {}
+    }
+    return error.No
+}
+
+// (the order is that of UTF-16's units)
+func utf16(s string) []u16 {
+    let mut out []u16
+    for _, r in s {
+        let c = i64(r)
+        if c < 0x10000 {
+            append(mut out, u16(c))
+        } else {
+            append(mut out, u16(0xD800 + (c - 0x10000) >> 10), u16(0xDC00 + (c - 0x10000) & 0x3FF))
+        }
+    }
+    return out
+}
+
+// number is n as JavaScript writes it.
+func number(n string) string {
+    let mut f, _ = strconv.ParseFloat(n)
+    if f == 0.0 {
+        return "0"
+    }
+    f = min(max(f, -math.MaxFloat64), math.MaxFloat64)
+    let b, _ = json.Marshal(f)
+    let s, _ = string(b)
+    return s
+}

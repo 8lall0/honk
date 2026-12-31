@@ -1,0 +1,159 @@
+module jsontext
+
+import "bytes"
+import "encoding/json"
+import "errors"
+import "io"
+import "strings"
+import "testing"
+import "testing/iotest"
+
+func tokens(d mut Decoder) (string, error) {
+    let mut out = ""
+    for {
+        let t, err = d.ReadToken()
+        if errors.Is(err, io.EOF) {
+            return out, error.No
+        }
+        if err != error.No {
+            return out, err
+        }
+        out += str(t) + " " + d.StackPointer() + "\n"
+    }
+}
+
+func TestDecoder(t mut testing.T) {
+    let text = "{\"a/b\": [1.50, \"\\u00e9\\ud83d\\ude00\\n\", {}], \"~\": null} [] true"
+    let want = "jsontext.BeginObject \njsontext.String(\"a/b\") /a~1b\njsontext.BeginArray /a~1b\njsontext.Number(\"1.50\") /a~1b/0\n" +
+        "jsontext.String(\"é\u{1F600}\\n\") /a~1b/1\njsontext.BeginObject /a~1b/2\njsontext.EndObject /a~1b/2\njsontext.EndArray /a~1b\n" +
+        "jsontext.String(\"~\") /~0\njsontext.Null /~0\njsontext.EndObject \njsontext.BeginArray \njsontext.EndArray \njsontext.Bool(true) \n"
+    for i in 0..2 {
+        let mut d = NewDecoder(strings.NewReader(text))
+        if i == 1 {
+            d = NewDecoder(iotest.OneByteReader(strings.NewReader(text)))
+        }
+        let got, err = tokens(mut d)
+        if got != want || err != error.No || d.InputOffset() != len(text) {
+            t.Errorf("%v %v\n%v", err, d.InputOffset(), got)
+        }
+    }
+}
+
+struct Item {
+    Name string `json:"name"`
+    N    i64    `json:"n"`
+}
+
+// values longer than what is read at a time, one by one
+func TestReadValue(t mut testing.T) error {
+    let mut b = "{\"skip\": {\"x\": [1, [2]]}, \"items\": ["
+    for i in 0..3000 {
+        if i > 0 {
+            b += " , "
+        }
+        b += "{\"name\": \"" + strings.Repeat("é", i % 50) + "\", \"n\": " + str(i) + "}"
+    }
+    let mut d = NewDecoder(strings.NewReader(b + "]}"))
+    let _, ?e1 = d.ReadToken()
+    let _, ?e2 = d.ReadToken()
+    let ?e3 = d.SkipValue()
+    let _, ?e4 = d.ReadToken()
+    let _, ?e5 = d.ReadToken()
+    let mut n = 0
+    for {
+        let next, ?e6 = d.PeekToken()
+        if next is EndArray {
+            break
+        }
+        let text, ?e7 = d.ReadValue()
+        let mut it Item
+        let ?e8 = json.Unmarshal([]u8(text), mut it)
+        if it.N != n || len(it.Name) != n % 50 * 2 || d.StackPointer() != "/items/" + str(n) {
+            t.Errorf("%v %v %v", n, text, d.StackPointer())
+        }
+        n++
+    }
+    let e9 = d.SkipValue()
+    if n != 3000 || e9 == error.No {
+        t.Errorf("%v %v", n, e9)
+    }
+    return error.No
+}
+
+func TestErrors(t mut testing.T) {
+    let bad = [14][2]string{
+        {"", "jsontext: the text ends too early after offset 0"},
+        {"[1, 2", "jsontext: the text ends too early in \"/1\" after offset 5"},
+        {"[1 2]", "jsontext: \"2\" after a value in \"/0\" after offset 3"},
+        {"[1,]", "jsontext: \"]\" after a comma in \"/0\" after offset 3"},
+        {"{\"a\" 1}", "jsontext: \"1\" after a name in \"/a\" after offset 5"},
+        {"{\"a\":1,\"a\":2}", "jsontext: the name \"a\" twice in \"/a\" after offset 7"},
+        {"{1:2}", "jsontext: a name that is not a string after offset 1"},
+        {"{\"a\"}", "jsontext: \"}\" after a name in \"/a\" after offset 4"},
+        {"[1}", "jsontext: \"}\" after a value in \"/0\" after offset 2"},
+        {"01", "jsontext: not a number: 01 after offset 0"},
+        {"nul", "jsontext: the text ends too early after offset 3"},
+        {"\"\\ud83d\"", "jsontext: a wrong escape after offset 1"},
+        {"\"a\nb\"", "jsontext: a control character in a string after offset 2"},
+        {"1 2", "jsontext: \"2\" after the value after offset 2"},
+    }
+    for b in bad {
+        let got = str(Check(b[0]))
+        if got != b[1] {
+            t.Errorf("%q: %v", b[0], got)
+        }
+    }
+    if Check(strings.Repeat("[", 10001)) == error.No || Check(strings.Repeat("[", 10000) + strings.Repeat("]", 10000)) != error.No {
+        t.Errorf("depth")
+    }
+    let mut d = NewDecoder(bytes.NewReader([]u8{'"', 255, '"'}))
+    let _, err = d.ReadToken()
+    let e, ok = errors.As[SyntaxError](err)
+    if !ok || e.Text != "text that is not UTF-8" {
+        t.Errorf("%v", err)
+    }
+    let mut twice = NewDecoder(strings.NewReader("{\"a\":1,\"a\":2}"))
+    twice.AllowDuplicateNames = true
+    if twice.SkipValue() != error.No {
+        t.Errorf("a name twice")
+    }
+}
+
+func TestEncoder(t mut testing.T) error {
+    let mut e = NewEncoder(bytes.NewBuffer([]u8{}))
+    e.SetIndent("", "  ")
+    let ?e1 = e.WriteToken(BeginObject)
+    if e.WriteToken(Null) == error.No || e.WriteToken(EndArray) == error.No || e.WriteToken(Number("1")) == error.No {
+        t.Errorf("not a name")
+    }
+    let ?e2 = e.WriteToken(String("a\"\u{1}"))
+    if e.WriteToken(EndObject) == error.No || e.WriteToken(Number("x")) == error.No {
+        t.Errorf("not a value")
+    }
+    let ?e3 = e.WriteValue("[1.0, {\"b\":[]} , {}]")
+    let ?e4 = e.WriteToken(EndObject)
+    let ?e5 = e.WriteToken(Bool(true))
+    let w, ?e6 = e.Finish()
+    let want = "{\n  \"a\\\"\\u0001\": [\n    1.0,\n    {\n      \"b\": []\n    },\n    {}\n  ]\n}\ntrue\n"
+    if w is bytes.Buffer(b) {
+        if b.String() != want {
+            t.Errorf("%v", b.String())
+        }
+    }
+    return error.No
+}
+
+// RFC 8785's example, and names in the order of UTF-16
+func TestCanonicalize(t mut testing.T) error {
+    let got, ?err = Canonicalize("{\"numbers\": [333333333.33333329, 1E30, 4.50, 2e-3, 0.000000000000000000000000001, -0], " +
+        "\"string\": \"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\", \"literals\": [null, true, false]}")
+    let want = "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27,0],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}"
+    if got != want {
+        t.Errorf("%v\n%v", got, want)
+    }
+    let names, ?e2 = Canonicalize("{\"\u{fb33}\":1, \"\u{1F600}\":2, \"é\":3, \"\":4}")
+    if names != "{\"\":4,\"é\":3,\"\u{1F600}\":2,\"\u{fb33}\":1}" {
+        t.Errorf("%v", names)
+    }
+    return error.No
+}
