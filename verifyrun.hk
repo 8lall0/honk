@@ -26,20 +26,16 @@ func findVerifier() string {
     if lerr == error.No {
         return found
     }
-    let self, serr = os.Executable()
-    if serr == error.No {
-        let mut beside = path.Join(path.Dir(self), "honkverify")
-        if os.GOOS() == "windows" {
-            append(mut beside, ".exe")
-        }
-        let _, err = os.Stat(beside)
-        if err == error.No {
-            return beside
-        }
+    let beside = besideHonk("honkverify")
+    if beside != "" {
+        return beside
     }
     let root = os.Getenv("HONKROOT")
     if root != "" {
-        let inRoot = path.Join(root, "honkverify")
+        let mut inRoot = path.Join(root, "honkverify")
+        if os.GOOS() == "windows" {
+            append(mut inRoot, ".exe")
+        }
         let _, err = os.Stat(inRoot)
         if err == error.No {
             return inRoot

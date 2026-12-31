@@ -6,13 +6,19 @@
 # fetched as the pinned submodules vendor/lean4 (shallow, sparse: the runtime
 # sources only), vendor/mimalloc and vendor/libuv. Big numbers use Lean's own
 # mpn (no gmp); no OpenSSL. OUT defaults to ./honkverify, beside ./honk,
-# where builds find it.
+# where builds find it. On Windows (MSYS2's CLANG64), or for it with
+# HONK_OS=windows, it makes honkverify.exe, which needs no other files.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OUT=${1:-$ROOT/honkverify}
+WIN=
+case ${HONK_OS:-$(uname -s)} in windows | MINGW* | MSYS*) WIN=1 ;; esac
+OUT=${1:-$ROOT/honkverify${WIN:+.exe}}
 S=$ROOT/seed/honkverify L=$ROOT/vendor/lean4 M=$ROOT/vendor/mimalloc U=$ROOT/vendor/libuv
 CC=${CC:-clang} CXX=${CXX:-clang++}
 PM="-ffile-prefix-map=$ROOT/="   # no build paths in the binary (the runtime's assertion messages)
+if [ "$WIN" ]; then
+    CC="$CC --target=x86_64-w64-windows-gnu" CXX="$CXX --target=x86_64-w64-windows-gnu"
+fi
 J=$(nproc 2>/dev/null || echo 4)
 cd "$ROOT"
 
@@ -51,17 +57,52 @@ cat > "$B/openssl.cpp" <<'EOF'
 namespace lean { void initialize_openssl() {} void finalize_openssl() {} }
 extern "C" LEAN_EXPORT lean_obj_res lean_openssl_version(lean_obj_arg o) { return lean_box(0); }
 EOF
+# Windows's ICU gives Lean the time zones, which honkverify never asks for,
+# and MinGW may have no header for it: here it always fails
+if [ "$WIN" ]; then
+    cat > "$B/include/icu.h" <<'EOF'
+#pragma once
+#include <stdint.h>
+typedef int UErrorCode; typedef char16_t UChar; typedef void UCalendar; typedef double UDate;
+enum { U_ZERO_ERROR, UCAL_GREGORIAN, UCAL_TZ_TRANSITION_NEXT, UCAL_DST_OFFSET, UCAL_ZONE_OFFSET, UCAL_DST, UCAL_STANDARD, UCAL_SHORT_DST, UCAL_SHORT_STANDARD };
+#define U_FAILURE(s) ((s) > 0)
+template <class... A> static UCalendar * ucal_open(A...) { return nullptr; }
+template <class... A> static int ucal_get(A...) { return 0; }
+template <class... A> static int ucal_getTimeZoneDisplayName(A...) { return 0; }
+template <class... A> static int ucal_getTimeZoneID(A...) { return 0; }
+template <class... A> static bool ucal_getTimeZoneTransitionDate(A...) { return false; }
+template <class... A> static void ucal_setMillis(A...) {}
+template <class... A> static void ucal_close(A...) {}
+static void icu_fails(int32_t *, UErrorCode * s) { *s = 1; }
+#define u_strFromUTF8(a, b, len, c, d, status) icu_fails(len, status)
+#define u_strToUTF8(a, b, len, c, d, status) icu_fails(len, status)
+EOF
+fi
 INC="-I$B/include -I$L/src/include -I$L/src -I$U/include"
-CXXF="$PM -O3 -std=c++20 -DNDEBUG -DLEAN_MULTI_THREAD -DLEAN_EXPORTING -DLEAN_BUILD_TYPE=\"Release\" -w"
+if [ "$WIN" ]; then
+    WINF="-D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN -D_GNU_SOURCE"
+    UV="win/async win/core win/detect-wakeup win/dl win/error win/fs win/fs-event win/getaddrinfo \
+        win/getnameinfo win/handle win/loop-watcher win/pipe win/thread win/poll win/process \
+        win/process-stdio win/signal win/snprintf win/stream win/tcp win/tty win/udp win/util \
+        win/winapi win/winsock"
+    MIF= # (there it would be a DLL)
+    LIBS="-static -Wl,--stack,104857600 -lpsapi -luser32 -ladvapi32 -liphlpapi -luserenv -lws2_32 -ldbghelp -lole32 -lshell32 -lbcrypt"
+else
+    WINF="-D_GNU_SOURCE -D_POSIX_C_SOURCE=200112"
+    UV="unix/async unix/core unix/dl unix/fs unix/getaddrinfo \
+        unix/getnameinfo unix/loop-watcher unix/loop unix/pipe unix/poll unix/process \
+        unix/random-devurandom unix/signal unix/stream unix/tcp unix/thread unix/tty unix/udp \
+        unix/proctitle unix/linux unix/procfs-exepath unix/random-getrandom unix/random-sysctl-linux"
+    MIF="-DMI_SHARED_LIB -DMI_SHARED_LIB_EXPORT"
+    LIBS="-lpthread -ldl -lrt -lm"
+fi
+CXXF="$PM ${WIN:+-DLEAN_WINDOWS -DWIN32_LEAN_AND_MEAN -DLEAN_WIN_STACK_SIZE=104857600 -D_WIN32_WINNT=0x0A00} -O3 -std=c++20 -DNDEBUG -DLEAN_MULTI_THREAD -DLEAN_EXPORTING -DLEAN_BUILD_TYPE=\"Release\" -w"
 
 # one compile per line: OUTPUT COMPILER ARGS...
 {
     for f in fs-poll idna inet random strscpy strtok thread-common threadpool timer uv-common \
-        uv-data-getter-setters version unix/async unix/core unix/dl unix/fs unix/getaddrinfo \
-        unix/getnameinfo unix/loop-watcher unix/loop unix/pipe unix/poll unix/process \
-        unix/random-devurandom unix/signal unix/stream unix/tcp unix/thread unix/tty unix/udp \
-        unix/proctitle unix/linux unix/procfs-exepath unix/random-getrandom unix/random-sysctl-linux; do
-        echo "uv_$(echo $f | tr / _).o $CC $PM -O2 -w -D_GNU_SOURCE -D_POSIX_C_SOURCE=200112 -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -I$U/include -I$U/src -c $U/src/$f.c"
+        uv-data-getter-setters version $UV; do
+        echo "uv_$(echo $f | tr / _).o $CC $PM -O2 -w $WINF -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -I$U/include -I$U/src -c $U/src/$f.c"
     done
     for f in debug thread mpz utf8 object apply exception interrupt memory stackinfo compact \
         init_module io hash byteslice platform alloc allocprof sharecommon stack_overflow process \
@@ -71,7 +112,7 @@ CXXF="$PM -O3 -std=c++20 -DNDEBUG -DLEAN_MULTI_THREAD -DLEAN_EXPORTING -DLEAN_BU
     done
     echo "rt_openssl.o $CXX $CXXF $INC -c $B/openssl.cpp"
     # mimalloc as lean builds it: all of it in one unit with the runtime's allocation entry
-    echo "rt_mimalloc.o $CXX $CXXF -DMI_SHARED_LIB -DMI_SHARED_LIB_EXPORT -DMI_MAX_ALIGN_SIZE=8 -DMI_SECURE=0 -I$M/include -I$M/src $INC -c $L/src/runtime/mimalloc.cpp"
+    echo "rt_mimalloc.o $CXX $CXXF $MIF -DMI_MAX_ALIGN_SIZE=8 -DMI_SECURE=0 -I$M/include -I$M/src $INC -c $L/src/runtime/mimalloc.cpp"
     for f in "$S"/c/*.c; do
         echo "c_$(basename "$f" .c).o $CC $PM -O3 -w -fwrapv -fno-strict-aliasing $INC -c $f"
     done
@@ -80,6 +121,6 @@ CXXF="$PM -O3 -std=c++20 -DNDEBUG -DLEAN_MULTI_THREAD -DLEAN_EXPORTING -DLEAN_BU
 xargs -P "$J" -L 1 sh -c 'o=$1; shift; "$@" -o "'"$B"'/o/$o" || { echo "install-verifier: $* failed" >&2; exit 255; }' sh < "$B/jobs"
 # (LDFLAGS=-static for a release: no library versions to match)
 # shellcheck disable=SC2086
-"$CXX" ${LDFLAGS:-} -o "$OUT.tmp" "$B"/o/*.o -lpthread -ldl -lrt -lm
+$CXX ${LDFLAGS:-} -o "$OUT.tmp" "$B"/o/*.o $LIBS
 mv "$OUT.tmp" "$OUT"
 echo "install-verifier: $OUT"

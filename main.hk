@@ -1633,6 +1633,10 @@ let minClang = 15
 // defaultClang is clang on PATH if it is new enough, else the newest
 // clang-NN on PATH (as Linux distributions install them), else clang.
 func defaultClang() string {
+    let mine = besideClang()
+    if mine != "" {
+        return mine
+    }
     if clangMajor("clang") >= minClang {
         return "clang"
     }
@@ -1644,6 +1648,33 @@ func defaultClang() string {
         }
     }
     return "clang"
+}
+
+// besideClang is the clang that Honk's installer for Windows puts next to
+// honk (llvm-mingw: a clang on PATH there is often Visual Studio's, without
+// the files that programs for this target need), or "".
+func besideClang() string {
+    if os.GOOS() != "windows" {
+        return ""
+    }
+    return besideHonk("llvm-mingw/bin/clang")
+}
+
+// besideHonk is the program name in the directory of the honk executable, or
+// "" if there is none.
+func besideHonk(name string) string {
+    let self, err = os.Executable()
+    let mut dir = self
+    let mut ext = ""
+    if os.GOOS() == "windows" {
+        dir = strings.ReplaceAll(self, "\\", "/")
+        ext = ".exe"
+    }
+    let file = path.Join(path.Dir(dir), name + ext)
+    if err != error.No || !isFile(file) {
+        return ""
+    }
+    return file
 }
 
 // clangMajor is the major version of a clang, or 0 if it does not run.

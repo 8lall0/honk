@@ -3367,6 +3367,19 @@ enum variant, a new method of an interface, a type that was copied and now
 moves, asm or C where there was none (honk.mod has to allow it). It never
 changes honk.mod or honk.sum. What functions do, it cannot see.
 
+## Packages and installers
+
+**Packages and installers** (2026-12-31, the user's decision, 0.7): packages for
+Linux and Windows (amd64), none for macOS yet. The Windows programs are not
+signed, and the site says so. website/install.sh and install.ps1 install for one
+user, check the SHA-256 and update in place; the PowerShell one offers a pinned
+llvm-mingw, checked by its hash, when no clang here makes programs for
+x86_64-w64-windows-gnu. It goes beside honk.exe, where honk looks first on Windows
+(besideClang): a clang on PATH there is often Visual Studio's. GitHub builds the
+Windows package from the seed (.github/workflows/windows.yml, started by hand)
+and installs it on a machine without clang. honkverify.exe comes from
+scripts/install-verifier.sh, on MSYS2 or across with HONK_OS=windows.
+
 ## asm
 
 **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim

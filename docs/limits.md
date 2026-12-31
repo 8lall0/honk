@@ -141,6 +141,8 @@ interfaces and no multicast groups (an error).
 
 ## Windows and macOS
 
+No package for macOS, and no honkverify there (HONK_VERIFY=0). The Windows programs are not signed.
+
 The suite runs on real machines (GitHub, started by hand): a few cases are left out there, each saying why in its directory (unix and linux files). A panic on macOS shows its message and place, not the calls under it (the debug information is outside the executable). os/signal on Windows (console control events) and Windows stat of devices, pipes and symlinks have no test of their own.
 
 ## os

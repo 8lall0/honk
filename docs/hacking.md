@@ -8,7 +8,7 @@ LLVM IR, so clang alone can build a first `honk`, which then builds the
 current one. Builds need honkverify, the Lean ownership verifier memory
 safety rests on: `scripts/install-verifier.sh` builds it with git and clang
 from `seed/honkverify` (the C Lean wrote for it) and the submodules in
-`vendor/` (Linux for now; elsewhere `HONK_VERIFY=0` builds without it):
+`vendor/` (Linux, and Windows with MSYS2; elsewhere `HONK_VERIFY=0` builds without it):
 
 ```sh
 scripts/install-verifier.sh                                                 # ./honkverify
