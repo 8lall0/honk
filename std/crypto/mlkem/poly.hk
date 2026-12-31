@@ -1,0 +1,206 @@
+module mlkem
+
+import "crypto/sha3"
+
+// A polynomial of 256 numbers below q. No branch and no index depends on a
+// secret one, and there are no divisions (their time may depend on the numbers).
+type poly [256]u32
+
+let q u32 = 3329
+
+// once is x less q if that is not negative, for x below 2q.
+func once(x u32) u32 {
+    let y = wrapSub(x, q)
+    return wrapAdd(y, (y >> 31) * q)
+}
+
+// reduce is x mod q, for x below 2q² (Barrett).
+func reduce(x u32) u32 {
+    let n = u32(u64(x) * 5039 >> 24)
+    return once(wrapSub(x, wrapMul(n, q)))
+}
+
+func power(e i64) u32 {
+    let mut x u32 = 1
+    for _ in 0..e {
+        x = x * 17 % q
+    }
+    return x
+}
+
+func reversed(i i64) i64 {
+    let mut r = 0
+    for b in 0..7 {
+        r |= (i >> b & 1) << (6 - b)
+    }
+    return r
+}
+
+func roots() [128]u32 {
+    let mut z [128]u32
+    for i in 0..128 {
+        z[i] = power(reversed(i))
+    }
+    return z
+}
+
+func gammas() [128]u32 {
+    let mut z [128]u32
+    for i in 0..128 {
+        z[i] = power(2 * reversed(i) + 1)
+    }
+    return z
+}
+
+let zetas = roots()
+let gamma = gammas()
+
+// ntt transforms f (algorithm 9).
+func ntt(f mut poly) {
+    let mut i = 1
+    for let mut n = 128; n >= 2; n /= 2 {
+        for let mut start = 0; start < 256; start += 2 * n {
+            let z = zetas[i & 127]
+            i++
+            for j in start..min(start + n, 256 - n) {
+                let t = reduce(z * f[j + n])
+                f[j + n] = once(f[j] + q - t)
+                f[j] = once(f[j] + t)
+            }
+        }
+    }
+}
+
+// back undoes ntt (algorithm 10).
+func back(f mut poly) {
+    let mut i = 127
+    for let mut n = 2; n <= 128; n *= 2 {
+        for let mut start = 0; start < 256; start += 2 * n {
+            let z = zetas[i & 127]
+            i--
+            for j in start..min(start + n, 256 - n) {
+                let t = f[j]
+                f[j] = once(t + f[j + n])
+                f[j + n] = reduce(z * (f[j + n] + q - t))
+            }
+        }
+    }
+    for i in 0..256 {
+        f[i] = reduce(f[i] * 3303)
+    }
+}
+
+// addMul adds a times b, all transformed (algorithm 11).
+func addMul(f mut poly, a poly, b poly) {
+    for i in 0..128 {
+        let a0 = a[2 * i]
+        let a1 = a[2 * i + 1]
+        let b0 = b[2 * i]
+        let b1 = b[2 * i + 1]
+        f[2 * i] = once(f[2 * i] + reduce(a0 * b0 + reduce(a1 * b1) * gamma[i]))
+        f[2 * i + 1] = once(f[2 * i + 1] + reduce(a0 * b1 + a1 * b0))
+    }
+}
+
+func add(f mut poly, a poly) {
+    for i in 0..256 {
+        f[i] = once(f[i] + a[i])
+    }
+}
+
+// compress makes numbers of d bits of f's: x·2^d/q to the nearest.
+func compress(f mut poly, d i64) {
+    for i in 0..256 {
+        let x = u64(f[i]) << u64(d) + 1664
+        f[i] = u32(x * 330282857 >> 40) & (1 << u32(d) - 1)
+    }
+}
+
+// expand is compress backwards.
+func expand(f mut poly, d i64) {
+    for i in 0..256 {
+        f[i] = (f[i] * q + 1 << u32(d - 1)) >> u32(d)
+    }
+}
+
+// pack appends f's numbers, of d bits each.
+func pack(b mut []u8, f poly, d i64) {
+    let mut acc u64 = 0
+    let mut n = 0
+    for x in f {
+        acc |= u64(x) << u64(n)
+        n += d
+        for n >= 8 {
+            append(mut b, u8(acc & 255))
+            acc >>= 8
+            n -= 8
+        }
+    }
+}
+
+// unpack reads 256 numbers of d bits, of 32·d bytes.
+func unpack(b []u8, d i64) poly {
+    let mut f poly
+    let mut acc u64 = 0
+    let mut n = 0
+    let mut at = 0
+    for i in 0..256 {
+        for n < d {
+            acc |= u64(b[at]) << u64(n)
+            at++
+            n += 8
+        }
+        f[i] = u32(acc & (1 << u64(d) - 1))
+        acc >>= u64(d)
+        n -= d
+    }
+    return f
+}
+
+// small is a polynomial of small numbers, -2 to 2, made of a secret seed
+// (algorithm 8, for η = 2).
+func small(seed []u8, number i64) poly {
+    let mut in = clone(seed[:32])
+    append(mut in, u8(number))
+    let b = sha3.SumSHAKE256(in, 128)
+    let mut f poly
+    for i, x in b {
+        // two bits less two bits, twice
+        let ones = u32(x & 0x55) + u32(x >> 1 & 0x55)
+        f[2 * i] = once(q + (ones & 3) - (ones >> 2 & 3))
+        f[2 * i + 1] = once(q + (ones >> 4 & 3) - (ones >> 6))
+    }
+    return f
+}
+
+// matrix is the k×k polynomials made of a public seed (algorithm 7), by rows.
+func matrix(k i64, seed []u8) []poly {
+    let mut a []poly
+    for i in 0..k {
+        for j in 0..k {
+            let mut h = sha3.NewSHAKE128()
+            let _, _ = h.Write(seed[:32])
+            let _, _ = h.Write([]u8{u8(j), u8(i)})
+            let mut f poly
+            let mut n = 0
+            let mut b = make([]u8, 168)
+            for n < 256 {
+                let _, _ = h.Read(mut b)
+                for let mut at = 0; at < 168 && n < 256; at += 3 {
+                    let x = u32(b[at]) | u32(b[at + 1] & 15) << 8
+                    let y = u32(b[at + 1] >> 4) | u32(b[at + 2]) << 4
+                    if x < q {
+                        f[n] = x
+                        n++
+                    }
+                    if y < q && n < 256 {
+                        f[n] = y
+                        n++
+                    }
+                }
+            }
+            append(mut a, f)
+        }
+    }
+    return a
+}

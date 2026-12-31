@@ -1,0 +1,93 @@
+module mlkem
+
+import "bytes"
+import "crypto/sha3"
+import "encoding/hex"
+import "testing"
+
+// Everything the two sizes give for 30 seeds, right and with a bit changed, in one
+// sum; Go's crypto/mlkem has the same.
+func TestSum(t mut testing.T) {
+    let mut in = sha3.NewSHAKE128()
+    let mut out = sha3.New256()
+    for i in 0..30 {
+        let mut seed = make([]u8, 64)
+        let _, _ = in.Read(mut seed)
+        let mut m = make([]u8, 32)
+        let _, _ = in.Read(mut m)
+        let mut x = make([]u8, 4)
+        let _, _ = in.Read(mut x)
+        for k in 3..5 {
+            let key = fromSeed(k, seed)
+            let ek, err = public(k, key.EncapsulationKey().Bytes())
+            let s, sent = ek.with(m)
+            let mut c = clone(sent)
+            let same, derr = key.Decapsulate(c)
+            if err != error.No || derr != error.No || !bytes.Equal(s, same) || !bytes.Equal(key.Bytes(), seed) {
+                t.Fatalf("%v, %v: %v %v", i, k, err, derr)
+            }
+            let _, _ = out.Write(ek.Bytes())
+            let _, _ = out.Write(c)
+            let _, _ = out.Write(s)
+            c[i64(x[0]) * 4 + i64(x[1]) % 4] ^= x[2] | 1
+            let other, _ = key.Decapsulate(c)
+            if bytes.Equal(other, s) {
+                t.Error("another ciphertext, the same secret")
+            }
+            let _, _ = out.Write(other)
+        }
+    }
+    let sum = hex.EncodeToString(out.Sum([]u8{}))
+    if sum != "170349dfd5a16afc92507406fa54ad640358de4d46d8a2520dd61aee7b9e3642" {
+        t.Error(sum)
+    }
+}
+
+func TestBad(t mut testing.T) {
+    let a, e1 = GenerateKey768()
+    let b, e2 = GenerateKey1024()
+    let ab = a.EncapsulationKey().Bytes()
+    let mut large = clone(ab)
+    large[0] = 255 // (4095: not below q)
+    large[1] = 255
+    let _, e3 = NewEncapsulationKey768(large)
+    let _, e4 = NewEncapsulationKey768(ab[1:])
+    let _, e5 = NewEncapsulationKey1024(ab)
+    let _, e6 = NewDecapsulationKey768(ab)
+    let bk, e7 = NewEncapsulationKey1024(b.EncapsulationKey().Bytes())
+    let s, c, e8 = bk.Encapsulate()
+    let same, e9 = b.Decapsulate(c)
+    let _, e10 = a.Decapsulate(c)
+    if e1 != error.No || e2 != error.No || e7 != error.No || e8 != error.No || e9 != error.No || !bytes.Equal(s, same) || len(c) != CiphertextSize1024 {
+        t.Errorf("%v %v %v %v %v", e1, e2, e7, e8, e9)
+    }
+    if e3 == error.No || e4 == error.No || e5 == error.No || e6 == error.No || e10 == error.No {
+        t.Errorf("%v %v %v %v %v", e3, e4, e5, e6, e10)
+    }
+    if len(ab) != EncapsulationKeySize768 || !bytes.Equal(a.Bytes()[:32], a.d[:]) {
+        t.Error("sizes")
+    }
+}
+
+func BenchmarkGenerate(b mut testing.B) {
+    for _ in 0..b.N {
+        let _, _ = GenerateKey768()
+    }
+}
+
+func BenchmarkEncapsulate(b mut testing.B) {
+    let key, _ = GenerateKey768()
+    let bytes_ = key.EncapsulationKey().Bytes()
+    for _ in 0..b.N {
+        let ek, _ = NewEncapsulationKey768(bytes_)
+        let _, _, _ = ek.Encapsulate()
+    }
+}
+
+func BenchmarkDecapsulate(b mut testing.B) {
+    let key, _ = GenerateKey768()
+    let _, c, _ = key.EncapsulationKey().Encapsulate()
+    for _ in 0..b.N {
+        let _, _ = key.Decapsulate(c)
+    }
+}

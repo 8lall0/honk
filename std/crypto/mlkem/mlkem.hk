@@ -1,0 +1,249 @@
+// Package mlkem is ML-KEM (FIPS 203, Kyber): two sides agree on a secret, in a
+// way that a quantum computer could not undo either.
+//
+//     let key, ?err = mlkem.GenerateKey768()                    // one side
+//     let theirs, ?err2 = mlkem.NewEncapsulationKey768(sent)    // the other: key.EncapsulationKey().Bytes()
+//     let shared, ciphertext, ?err3 = theirs.Encapsulate()
+//     let same, ?err4 = key.Decapsulate(ciphertext)             // 32 bytes, the same
+//
+// It is new next to elliptic curves: protocols use both, the secret made of the two
+// (as crypto/tls does). It does not say who the other side is: that takes
+// a signature.
+module mlkem
+
+import "crypto/rand"
+import "crypto/sha3"
+import "crypto/subtle"
+
+let SharedKeySize = 32
+let SeedSize = 64
+
+let CiphertextSize768 = 1088
+let EncapsulationKeySize768 = 1184
+let CiphertextSize1024 = 1568
+let EncapsulationKeySize1024 = 1568
+
+// DecapsulationKey is the secret key.
+struct DecapsulationKey {
+    d      [32]u8
+    z      [32]u8
+    secret []poly // s, transformed
+    ek     EncapsulationKey
+}
+
+// EncapsulationKey is the public one.
+struct EncapsulationKey {
+    k     i64 // 3 for ML-KEM-768, 4 for ML-KEM-1024
+    bytes []u8
+    hash  [32]u8 // of bytes
+    t     []poly // transformed
+    a     []poly // the matrix, by rows, transformed
+}
+
+// GenerateKey768 makes a key of ML-KEM-768, the size to use when nothing asks for
+// the other.
+func GenerateKey768() (DecapsulationKey, error) {
+    return generate(3)
+}
+
+// GenerateKey1024 makes a key of ML-KEM-1024.
+func GenerateKey1024() (DecapsulationKey, error) {
+    return generate(4)
+}
+
+func generate(k i64) (DecapsulationKey, error) {
+    let mut seed = make([]u8, SeedSize)
+    let _, ?err = rand.Read(mut seed)
+    return fromSeed(k, seed), error.No
+}
+
+// NewDecapsulationKey768 is the key whose Bytes are seed.
+func NewDecapsulationKey768(seed []u8) (DecapsulationKey, error) {
+    if len(seed) != SeedSize {
+        return DecapsulationKey{}, error("mlkem: invalid seed length")
+    }
+    return fromSeed(3, seed), error.No
+}
+
+// NewDecapsulationKey1024 is the key whose Bytes are seed.
+func NewDecapsulationKey1024(seed []u8) (DecapsulationKey, error) {
+    if len(seed) != SeedSize {
+        return DecapsulationKey{}, error("mlkem: invalid seed length")
+    }
+    return fromSeed(4, seed), error.No
+}
+
+// NewEncapsulationKey768 reads a key, which may come from anyone.
+func NewEncapsulationKey768(key []u8) (EncapsulationKey, error) {
+    return public(3, key)
+}
+
+// NewEncapsulationKey1024 reads a key, which may come from anyone.
+func NewEncapsulationKey1024(key []u8) (EncapsulationKey, error) {
+    return public(4, key)
+}
+
+// Bytes is the seed all of the key is made of, 64 bytes: keep it secret.
+func (key DecapsulationKey) Bytes() []u8 {
+    let mut b = clone(key.d[:])
+    append(mut b, key.z[:]...)
+    return b
+}
+
+// EncapsulationKey is the public key of this one.
+func (key DecapsulationKey) EncapsulationKey() EncapsulationKey {
+    return clone(key.ek)
+}
+
+// Bytes is the key as it is sent.
+func (key EncapsulationKey) Bytes() []u8 {
+    return clone(key.bytes)
+}
+
+func fromSeed(k i64, seed []u8) DecapsulationKey {
+    let mut key DecapsulationKey
+    copy(mut key.d[:], seed[:32])
+    copy(mut key.z[:], seed[32:])
+    // K-PKE.KeyGen
+    let mut in = clone(seed[:32])
+    append(mut in, u8(k))
+    let g = sha3.Sum512(in)
+    let a = matrix(k, g[:32])
+    let mut b []u8
+    let mut t []poly
+    for i in 0..k {
+        append(mut key.secret, small(g[32:], i))
+        ntt(mut key.secret[i])
+    }
+    for i in 0..k {
+        let mut e = small(g[32:], k + i)
+        ntt(mut e)
+        for j in 0..k {
+            addMul(mut e, a[i * k + j], key.secret[j])
+        }
+        pack(mut b, e, 12)
+        append(mut t, e)
+    }
+    append(mut b, g[:32]...)
+    let h = sha3.Sum256(b)
+    key.ek = EncapsulationKey{ k: k, bytes: b, hash: h, t: t, a: a }
+    return key
+}
+
+func public(k i64, key []u8) (EncapsulationKey, error) {
+    if len(key) != 384 * k + 32 {
+        return EncapsulationKey{}, error("mlkem: invalid encapsulation key length")
+    }
+    let mut t []poly
+    for i in 0..k {
+        let p = unpack(key[384 * i:384 * (i + 1)], 12)
+        for c in p {
+            if c >= q {
+                return EncapsulationKey{}, error("mlkem: invalid encapsulation key: a number too large")
+            }
+        }
+        append(mut t, p)
+    }
+    return EncapsulationKey{ k: k, bytes: clone(key), hash: sha3.Sum256(key), t: t, a: matrix(k, key[384 * k:]) }, error.No
+}
+
+// Encapsulate makes a secret of 32 bytes, and what the owner of the key takes it
+// from.
+func (key EncapsulationKey) Encapsulate() ([]u8, []u8, error) {
+    let mut m = make([]u8, 32)
+    let _, ?err = rand.Read(mut m)
+    let shared, c = key.with(m)
+    return shared, c, error.No
+}
+
+func (key EncapsulationKey) with(m []u8) ([]u8, []u8) {
+    let mut in = clone(m)
+    append(mut in, key.hash[:]...)
+    let g = sha3.Sum512(in)
+    return clone(g[:32]), key.encrypt(m, g[32:])
+}
+
+// encrypt is K-PKE.Encrypt.
+func (key EncapsulationKey) encrypt(m []u8, r []u8) []u8 {
+    let k = key.k
+    let mut du = 10
+    let mut dv = 4
+    if k == 4 {
+        du = 11
+        dv = 5
+    }
+    let mut y []poly
+    for i in 0..k {
+        append(mut y, small(r, i))
+        ntt(mut y[i])
+    }
+    let mut out []u8
+    for i in 0..k {
+        let mut u poly
+        for j in 0..k {
+            addMul(mut u, key.a[j * k + i], y[j])
+        }
+        back(mut u)
+        add(mut u, small(r, k + i))
+        compress(mut u, du)
+        pack(mut out, u, du)
+    }
+    let mut v poly
+    for j in 0..k {
+        addMul(mut v, key.t[j], y[j])
+    }
+    back(mut v)
+    add(mut v, small(r, 2 * k))
+    let mut message = unpack(m, 1)
+    expand(mut message, 1)
+    add(mut v, message)
+    compress(mut v, dv)
+    pack(mut out, v, dv)
+    return out
+}
+
+// Decapsulate is the secret a ciphertext was made with. One that was not made for
+// this key gives another secret, not an error: only its length is looked at.
+func (key DecapsulationKey) Decapsulate(ciphertext []u8) ([]u8, error) {
+    let k = key.ek.k
+    let mut du = 10
+    let mut dv = 4
+    if k == 4 {
+        du = 11
+        dv = 5
+    }
+    if len(ciphertext) != 32 * (du * k + dv) {
+        return []u8{}, error("mlkem: invalid ciphertext length")
+    }
+    // K-PKE.Decrypt
+    let mut w poly
+    for i in 0..k {
+        let mut u = unpack(ciphertext[32 * du * i:32 * du * (i + 1)], du)
+        expand(mut u, du)
+        ntt(mut u)
+        addMul(mut w, key.secret[i], u)
+    }
+    back(mut w)
+    let mut v = unpack(ciphertext[32 * du * k:], dv)
+    expand(mut v, dv)
+    for i in 0..256 {
+        v[i] = once(v[i] + q - w[i])
+    }
+    compress(mut v, 1)
+    let mut m []u8
+    pack(mut m, v, 1)
+
+    let mut in = clone(m)
+    append(mut in, key.ek.hash[:]...)
+    let g = sha3.Sum512(in)
+    let mut other = clone(key.z[:])
+    append(mut other, ciphertext...)
+    let bad = sha3.SumSHAKE256(other, 32)
+    // the same time whichever it is
+    let right = u8(subtle.ConstantTimeCompare(ciphertext, key.ek.encrypt(m, g[32:])))
+    let mut out = make([]u8, 32)
+    for i in 0..32 {
+        out[i] = bad[i] ^ wrapSub(u8(0), right) & (bad[i] ^ g[i])
+    }
+    return out, error.No
+}
