@@ -1,0 +1,212 @@
+// Package suffixarray finds texts in a text that does not change, in a time that
+// hardly depends on how long that is: an index of it is made once (in linear time,
+// with 4 bytes more for each of its own).
+//
+//     let index = suffixarray.New([]u8(book))
+//     let places = index.Lookup([]u8("whale"), -1)
+module suffixarray
+
+import "bytes"
+import "slices"
+
+// Index is a text and its suffixes in order.
+struct Index {
+    data []u8
+    sa   []i32
+}
+
+// New is the index of data, of less than 2 GB.
+func New(data own []u8) Index {
+    if len(data) >= 1 << 31 - 1 {
+        panic("suffixarray: 2 GB or more")
+    }
+    let sa = order(data, 255)
+    return Index{ data: data, sa: sa }
+}
+
+// Bytes is the text.
+func (x Index) Bytes() &[]u8 {
+    return x.data
+}
+
+// first is how many suffixes come before those that start with s, or with what
+// comes after all that do if past.
+func (x Index) first(s []u8, past bool) i64 {
+    let mut lo = 0
+    let mut hi = len(x.sa)
+    for lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let at = i64(x.sa[mid])
+        let c = bytes.Compare(x.data[at:min(len(x.data), at + len(s))], s)
+        if c < 0 || past && c == 0 {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+// Count is how many times s is in the text, also where they overlap; 0 for an
+// empty s.
+func (x Index) Count(s []u8) i64 {
+    if len(s) == 0 {
+        return 0
+    }
+    return x.first(s, true) - x.first(s, false)
+}
+
+// Lookup is where s is in the text, at most n places if n is not negative, in no
+// order. An empty s is nowhere.
+func (x Index) Lookup(s []u8, n i64) []i64 {
+    let mut out []i64
+    if len(s) == 0 || n == 0 {
+        return out
+    }
+    let lo = x.first(s, false)
+    let mut hi = x.first(s, true)
+    if n > 0 {
+        hi = min(hi, lo + n)
+    }
+    for at in x.sa[lo:hi] {
+        append(mut out, i64(at))
+    }
+    return out
+}
+
+// All is where s is in the text, in order.
+func (x Index) All(s []u8) []i64 {
+    let mut out = x.Lookup(s, -1)
+    slices.Sort(mut out)
+    return out
+}
+
+// order is the starts of the suffixes of s, whose values are at most top, in the
+// order of the suffixes. It is SA-IS (Nong, Zhang and Chan, 2009): a suffix is S if
+// it comes before the next one and L if after; the S ones just after an L (LMS)
+// in order give the order of all by two passes, and they are put in order as a text
+// a half as long, each piece between two of them being a character.
+func order[T number](s []T, top i64) []i32 {
+    let n = len(s)
+    if n < 2 {
+        return make([]i32, n)
+    }
+    let mut sizes = make([]i32, top + 2)
+    sizes[i64(s[n - 1]) + 1]++
+    let mut lms []i32
+    let mut small = false // the one after i is an S
+    for let mut i = n - 2; i >= 0; i-- {
+        let s0 = s[i] < s[i + 1] || s[i] == s[i + 1] && small
+        if small && !s0 {
+            append(mut lms, i32(i) + 1)
+        }
+        small = s0
+        sizes[i64(s[i]) + 1]++
+    }
+    slices.Reverse(mut lms)
+    for c in 0..top + 1 {
+        sizes[c + 1] += sizes[c]
+    }
+    let mut sa = make([]i32, n)
+    let m = len(lms)
+    let mut sorted = make([]i32, m) // the LMS ones, by their pieces
+    induce(s, sizes, lms, mut sa, mut sorted)
+    if m < 2 {
+        return sa
+    }
+    // name the pieces, in their order: the same name if they are the same
+    let mut number = make([]i32, n / 2 + 1) // of an LMS suffix, among them (no two are neighbours)
+    for i, p in lms {
+        number[i64(p) / 2] = i32(i)
+    }
+    let mut text = make([]i32, m)
+    let mut name = 0
+    let mut before = -1
+    for p in sorted {
+        let at = i64(p)
+        let k = i64(number[at / 2])
+        if before >= 0 {
+            let end = pieceEnd(lms, k, n)
+            let bend = pieceEnd(lms, before, n)
+            let from = i64(lms[before])
+            let mut same = end - at == bend - from && end < n && bend < n
+            for let mut i = 0; same && i <= end - at; i++ {
+                same = s[at + i] == s[from + i]
+            }
+            if !same {
+                name++
+            }
+        }
+        text[k] = i32(name)
+        before = k
+    }
+    if name + 1 < m {
+        let sub = order(text, name)
+        for i in 0..m {
+            sorted[i] = lms[i64(sub[i])]
+        }
+    }
+    let mut again = make([]i32, m)
+    induce(s, sizes, sorted, mut sa, mut again)
+    return sa
+}
+
+// pieceEnd is where the piece from the k-th LMS suffix ends: at the next one.
+func pieceEnd(lms []i32, k i64, n i64) i64 {
+    if k + 1 == len(lms) {
+        return n
+    }
+    return i64(lms[k + 1])
+}
+
+// induce puts all the suffixes in sa in order, if the LMS ones
+// given are, and these in sorted as they then come.
+func induce[T number](s []T, sizes []i32, lms []i32, sa mut []i32, sorted mut []i32) {
+    let n = len(s)
+    for i in 0..n {
+        sa[i] = -1
+    }
+    // the LMS ones at the ends of their letters' parts
+    let mut at = clone(sizes[1:])
+    for let mut k = len(lms) - 1; k >= 0; k-- {
+        let c = i64(s[i64(lms[k])])
+        at[c]--
+        sa[i64(at[c])] = lms[k]
+    }
+    // the L ones, from the front
+    at = clone(sizes)
+    let last = i64(s[n - 1])
+    sa[i64(at[last])] = i32(n - 1)
+    at[last]++
+    for i in 0..n {
+        let p = i64(sa[i]) - 1
+        // (of the same letter, one before an L is an L)
+        if p >= 0 && s[p] >= s[p + 1] {
+            let c = i64(s[p])
+            sa[i64(at[c])] = i32(p)
+            at[c]++
+        }
+    }
+    // the S ones, from the back
+    at = clone(sizes[1:])
+    let mut left = len(sorted)
+    for let mut i = n - 1; i >= 0; i-- {
+        let p = i64(sa[i]) - 1
+        if p < 0 {
+            continue
+        }
+        if s[p] > s[p + 1] {
+            if i >= i64(at[i64(s[p + 1])]) { // the one here is an S, after an L
+                left--
+                sorted[left] = sa[i]
+            }
+            continue
+        }
+        // of the same letter, one before an S is an S: those are in place already
+        let c = i64(s[p])
+        if s[p] < s[p + 1] || i >= i64(at[c]) {
+            at[c]--
+            sa[i64(at[c])] = i32(p)
+        }
+    }
+}

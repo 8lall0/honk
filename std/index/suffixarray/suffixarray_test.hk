@@ -1,0 +1,89 @@
+module suffixarray
+
+import "bytes"
+import "math/rand"
+import "testing"
+
+// right reports whether x is the order of the suffixes of its text.
+func right(x Index) bool {
+    let mut seen = make([]bool, len(x.data))
+    for i, at in x.sa {
+        if seen[i64(at)] || i > 0 && bytes.Compare(x.data[i64(x.sa[i - 1]):], x.data[i64(at):]) >= 0 {
+            return false
+        }
+        seen[i64(at)] = true
+    }
+    return len(x.sa) == len(x.data)
+}
+
+func TestOrder(t mut testing.T) {
+    let mut r = rand.New(1, 2)
+    for text in []string{"", "a", "aa", "ab", "ba", "banana", "mississippi", "abababab", "aaaaaaaaaa", "\u{0}\u{0}é\u{0}"} {
+        if !right(New([]u8(text))) {
+            t.Errorf("%q", text)
+        }
+    }
+    for round in 0..3000 {
+        let mut data = make([]u8, r.IntN(200))
+        let letters = 1 + round % 7
+        for i in 0..len(data) {
+            data[i] = u8(255 - r.IntN(letters))
+            if round % 3 == 0 && i >= 13 {
+                data[i] = data[i - 13] // (one that repeats)
+            }
+        }
+        if !right(New(clone(data))) {
+            t.Fatalf("%v", data)
+        }
+    }
+}
+
+func TestLookup(t mut testing.T) {
+    let mut r = rand.New(3, 4)
+    let mut data = make([]u8, 2000)
+    for i in 0..len(data) {
+        data[i] = u8(97 + r.IntN(3))
+    }
+    let x = New(clone(data))
+    for round in 0..300 {
+        let n = 1 + round % 9
+        let at = r.IntN(len(data) - n)
+        let mut s = clone(data[at:at + n])
+        if round % 4 == 0 {
+            s[n - 1] = u8('d')
+        }
+        let mut want []i64
+        for i in 0..len(data) - n + 1 {
+            if bytes.Equal(data[i:i + n], s) {
+                append(mut want, i)
+            }
+        }
+        if str(x.All(s)) != str(want) || x.Count(s) != len(want) || len(x.Lookup(s, 2)) != min(2, len(want)) {
+            t.Errorf("%v: %v, not %v", s, x.All(s), want)
+        }
+    }
+    let empty = New([]u8{})
+    if x.Count([]u8{}) != 0 || len(x.Lookup([]u8{}, -1)) != 0 || empty.Count([]u8("a")) != 0 || !bytes.Equal(x.Bytes(), data) {
+        t.Error("nothing found where there is nothing")
+    }
+}
+
+func words(n i64) []u8 {
+    let mut r = rand.New(5, 6)
+    let mut out []u8
+    for len(out) < n {
+        for _ in 0..2 + r.IntN(8) {
+            append(mut out, u8(97 + min(r.IntN(26), r.IntN(26))))
+        }
+        append(mut out, ' ')
+    }
+    return out
+}
+
+func BenchmarkNew(b mut testing.B) {
+    let data = words(4000000)
+    b.SetBytes(len(data))
+    for _ in 0..b.N {
+        let _x = New(clone(data))
+    }
+}
