@@ -34,7 +34,7 @@ if arm: # (QEMU ends it by a reset: always exit code 0)
 
 # what docs/limits.md says is not there, and what takes too long
 NOT_WASM = {"time_format": "time zones: only UTC", "dns_lookup": "no interfaces, no multicast", "exec_pipes": "no pipes"}
-NO_C = {"ffi": "calls C's library"}
+NO_C = {"ffi": "calls C's library", "ffi_lists": "calls C's library"}
 NOT_BARE = {**NO_C, "big_more": "2 minutes in QEMU alone"}
 NOT_AVR = {**NO_C, "native": "over a million calls, too slow in the emulator", "native_more": "right, but over 30 s", "rand_port": "right, but over 30 s", "sort_numbers": "17010 lists, over 100 s", "map_delete": "more than 8 KB, after a minute"}
 
