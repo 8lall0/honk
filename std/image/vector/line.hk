@@ -72,7 +72,8 @@ func dashed(r run, l Line) []run {
     if left < 0.0 {
         left += all * 2.0
     }
-    for left >= l.Dash[which % n] {
+    // (a dash of no length is there for its ends)
+    for left > l.Dash[which % n] || left == l.Dash[which % n] && left > 0.0 {
         left -= l.Dash[which % n]
         which++
         if which >= n * 2 {
@@ -101,8 +102,12 @@ func dashed(r run, l Line) []run {
         let mut done = 0.0
         for long - done > left {
             done += left
-            let q = [2]f64{a[0] + (b[0] - a[0]) * done / long, a[1] + (b[1] - a[1]) * done / long}
+            let mut q = [2]f64{a[0] + (b[0] - a[0]) * done / long, a[1] + (b[1] - a[1]) * done / long}
             if which % 2 == 0 {
+                if l.Dash[which % n] == 0.0 {
+                    // as good as none, but its ends know where they look
+                    q = [2]f64{q[0] + (b[0] - a[0]) / long * l.Width * 0.0001, q[1] + (b[1] - a[1]) / long * l.Width * 0.0001}
+                }
                 append(mut now.at, q)
                 append(mut now.bent, false)
                 append(mut out, take(mut now))

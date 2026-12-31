@@ -7,7 +7,8 @@ import "strings"
 
 // ink is what a shape is filled or drawn with.
 struct ink {
-    kind  i64 // none, a color, or what an element (a gradient, a pattern) says
+    now   bool // currentColor: that of who is drawn
+    kind  i64  // none, a color, or what an element (a gradient, a pattern) says
     color image.Color
     id    i64
     from  i64 // for context-fill and context-stroke: 1 or 2
@@ -79,8 +80,8 @@ func share(s string, other f64) f64 {
     return min(max(l.in(1.0, 0.0), 0.0), 1.0)
 }
 
-// url is the id in url(#id), and what follows it.
-func url(s string) (string, string, bool) {
+// address is the id in url(#id), and what follows it.
+func address(s string) (string, string, bool) {
     if !strings.HasPrefix(s, "url(") {
         return "", s, false
     }
@@ -118,15 +119,18 @@ func (t tree) ink(s string, l look, was ink) ink {
         }
     }
     if strings.EqualFold(s, "currentColor") {
-        return ink{ kind: inkColor, color: l.color }
+        return ink{ kind: inkColor, color: l.color, now: true }
     }
-    let id, rest, linked = url(s)
+    let id, rest, linked = address(s)
     if linked {
         let at = t.id(id)
         if at >= 0 && (t.nodes[at].name == "linearGradient" || t.nodes[at].name == "radialGradient" || t.nodes[at].name == "pattern") {
             let mut other ink
             if rest != "" && rest != "none" {
-                other = t.ink(rest, l, ink{})
+                other = t.ink(rest, l, ink{ kind: -1 })
+                if other.kind < 0 {
+                    return was // all of it is wrong then
+                }
             }
             return ink{ kind: inkLink, id: at, color: other.color }
         }
@@ -135,17 +139,20 @@ func (t tree) ink(s string, l look, was ink) ink {
         }
         return t.ink(rest, l, ink{})
     }
-    // (an icc color comes after one in RGB)
-    let mut plain = s
-    let icc = strings.Index(s, "icc-color")
-    if icc > 0 {
-        plain = strings.TrimSpace(s[:icc])
-    }
-    let c, ok = parseColor(plain)
+    let c, ok = parseColor(s)
     if !ok {
         return was
     }
     return ink{ kind: inkColor, color: c }
+}
+
+// said is a property that is a length.
+func (t tree) said(n i64, name string, view [2]f64, em f64, other f64) f64 {
+    let v, ok = parseLength(t.says(n, name))
+    if !ok {
+        return other
+    }
+    return v.in(diagonal(view), em)
 }
 
 // diagonal is what a percentage is of when it is neither across nor down.
@@ -174,6 +181,12 @@ func (t tree) looks(n i64, was look, view [2]f64) look {
     let s = t.ink(stroke, l, was.stroke)
     l.fill = f
     l.stroke = s
+    if l.fill.now {
+        l.fill.color = l.color
+    }
+    if l.stroke.now {
+        l.stroke.color = l.color
+    }
     l.fillA = share(t.says(n, "fill-opacity"), was.fillA)
     l.strokeA = share(t.says(n, "stroke-opacity"), was.strokeA)
     let odd = t.says(n, "fill-rule")
@@ -184,15 +197,8 @@ func (t tree) looks(n i64, was look, view [2]f64) look {
     if clip != "" {
         l.clipOdd = clip == "evenodd"
     }
-    let get = func(name string, other f64) f64 {
-        let v, ok = parseLength(t.says(n, name))
-        if !ok {
-            return other
-        }
-        return v.in(diagonal(view), l.size)
-    }
-    l.line.Width = get("stroke-width", was.line.Width)
-    l.line.Skip = get("stroke-dashoffset", was.line.Skip)
+    l.line.Width = t.said(n, "stroke-width", view, l.size, was.line.Width)
+    l.line.Skip = t.said(n, "stroke-dashoffset", view, l.size, was.line.Skip)
     let miter = t.says(n, "stroke-miterlimit")
     if miter != "" {
         let v, _, ok = number(miter, 0)
@@ -255,14 +261,26 @@ func (t tree) looks(n i64, was look, view [2]f64) look {
     }
     let order = t.says(n, "paint-order")
     if order != "" {
-        l.order = order
+        // wrong as a whole when a part is
+        l.order = ""
+        let words = strings.Fields(order)
+        let mut good = len(words) <= 3
+        for i, w in words {
+            good = good && (w == "fill" || w == "stroke" || w == "markers")
+            for k in 0..i {
+                good = good && words[k] != w
+            }
+        }
+        if good {
+            l.order = order
+        }
     }
     for i, name in [3]string{"marker-start", "marker-mid", "marker-end"} {
         let v = t.says(n, name)
         if v == "none" {
             l.marks[i] = ""
         } else if v != "" {
-            let id, _, _ = url(v)
+            let id, _, _ = address(v)
             l.marks[i] = id
         }
     }
@@ -319,8 +337,8 @@ func (t tree) looks(n i64, was look, view [2]f64) look {
     if t.says(n, "word-spacing") == "normal" {
         l.word = 0.0
     }
-    l.letter = get("letter-spacing", l.letter)
-    l.word = get("word-spacing", l.word)
+    l.letter = t.said(n, "letter-spacing", view, l.size, l.letter)
+    l.word = t.said(n, "word-spacing", view, l.size, l.word)
     let keep = t.says(n, "xml:space")
     if keep != "" {
         l.keep = keep == "preserve"

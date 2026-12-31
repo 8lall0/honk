@@ -16,6 +16,7 @@ import "strings"
 let mostWork = 1 << 35
 
 struct painter {
+    files  map[string][]u8
     canvas vector.Canvas
     busy   []i64 // the masks, patterns and clips being drawn
     work   i64
@@ -46,8 +47,8 @@ func (x thing) bounds(m vector.Matrix) ([4]f64, bool) {
     }
     if x.kind == aPicture {
         let mut p vector.Path
-        p.Rect(x.box[0], x.box[1], x.box[2] - x.box[0], x.box[3] - x.box[1])
-        let a, b, c, d = p.Under(to).Box()
+        p.Rect(x.text[0], x.text[1], x.text[2] - x.text[0], x.text[3] - x.text[1])
+        let a, b, c, d = p.Under(m).Box()
         return [4]f64{a, b, c, d}, true
     }
     for k in x.in {
@@ -64,8 +65,8 @@ func (x thing) bounds(m vector.Matrix) ([4]f64, bool) {
     return out, any
 }
 
-// own is the box of a thing in its own places.
-func (x thing) own () ([4]f64, bool) {
+// mine is the box of a thing in its own places.
+func (x thing) mine() ([4]f64, bool) {
     let mut y = clone(x)
     y.matrix = vector.Same
     return y.bounds(vector.Same)
@@ -210,6 +211,39 @@ func (p mut painter) shape(t tree, x thing, m vector.Matrix, opacity f64) {
     p.canvas.Sharp = false
 }
 
+// told is what an element, or one it is in, says of a property.
+func (t tree) told(n i64, name string) string {
+    let mut k = n
+    for k >= 0 {
+        let v = t.says(k, name)
+        if v != "" {
+            return v
+        }
+        k = t.nodes[k].up
+    }
+    return ""
+}
+
+// byLight puts stops between those there, so that what is between them is a mix
+// of light.
+func byLight(stops []vector.Stop) []vector.Stop {
+    let mut out []vector.Stop
+    let table = lights()
+    for i, s in stops {
+        append(mut out, clone(s))
+        if i + 1 == len(stops) || stops[i + 1].At == s.At {
+            continue
+        }
+        let next = stops[i + 1]
+        for k in 1..32 {
+            let f = f64(k) / 32.0
+            let mix = func(a u16, b u16) u16 { return u16(dark(table[i64(a >> 8)] * (1.0 - f) + table[i64(b >> 8)] * f) * 65535.0 + 0.5) }
+            append(mut out, vector.Stop{ At: s.At + (next.At - s.At) * f, Color: image.Color{ R: mix(s.Color.R, next.Color.R), G: mix(s.Color.G, next.Color.G), B: mix(s.Color.B, next.Color.B), A: u16(f64(s.Color.A) * (1.0 - f) + f64(next.Color.A) * f + 0.5) } })
+        }
+    }
+    return out
+}
+
 // chain is an element and those it takes from with href, of the same kinds.
 func (t tree) chain(n i64) []i64 {
     let mut out = []i64{n}
@@ -233,8 +267,9 @@ func (t tree) chain(n i64) []i64 {
 
 // from is the first of the chain that says name, or -1.
 func (t tree) from(chain []i64, name string) i64 {
+    let two = strings.HasPrefix(name, "gradient") || name == "spreadMethod"
     for k in chain {
-        if t.nodes[k].attrs.has(name) {
+        if t.nodes[k].attrs.has(name) && (two || t.nodes[k].name == t.nodes[chain[0]].name) {
             return k
         }
     }
@@ -271,18 +306,19 @@ func (p mut painter) linked(t tree, i ink, x thing, m vector.Matrix) (vector.Pai
     let u = t.from(chain, units)
     let user = u >= 0 && t.nodes[u].get(units) == "userSpaceOnUse"
     let mut matrix = vector.Same
-    let tr = t.from(chain, moved)
-    if tr >= 0 {
-        let v, ok = transform(t.nodes[tr].get(moved))
-        if ok {
-            matrix = v
-            let _, can = v.Back()
-            if !can {
-                return none, false
+    for k in chain {
+        let v, ok = transform(t.nodes[k].get(moved))
+        let _, can = v.Back()
+        if t.nodes[k].attrs.has(moved) && ok && can {
+            let mut all = x.view
+            if !user {
+                all = [2]f64{1.0, 1.0}
             }
+            matrix = t.around(k, v, "", all, x.look.size)
+            break
         }
     }
-    let box, boxed = x.own ()
+    let box, boxed = x.mine()
     let bw = box[2] - box[0]
     let bh = box[3] - box[1]
     if name == "pattern" {
@@ -295,6 +331,7 @@ func (p mut painter) linked(t tree, i ink, x thing, m vector.Matrix) (vector.Pai
         matrix = matrix.Then(vector.Matrix{ A: bw, D: bh, E: box[0], F: box[1] })
     }
     let mut g = vector.Gradient{ Matrix: matrix }
+    let light = t.told(chain[0], "color-interpolation") == "linearRGB"
     for k in chain {
         for s in t.nodes[k].in {
             if t.nodes[s].name != "stop" {
@@ -323,6 +360,9 @@ func (p mut painter) linked(t tree, i ink, x thing, m vector.Matrix) (vector.Pai
     }
     if len(g.Stops) == 0 {
         return none, other
+    }
+    if light {
+        g.Stops = byLight(g.Stops)
     }
     let end = vector.Solid(g.Stops[len(g.Stops) - 1].Color)
     if len(g.Stops) == 1 {
@@ -368,22 +408,13 @@ func (p mut painter) linked(t tree, i ink, x thing, m vector.Matrix) (vector.Pai
     let cx = get("cx", vw / 2.0, vw)
     let cy = get("cy", vh / 2.0, vh)
     let r = get("r", dg / 2.0, dg)
-    let mut fx = get("fx", cx, vw)
-    let mut fy = get("fy", cy, vh)
+    let fx = get("fx", cx, vw)
+    let fy = get("fy", cy, vh)
     let fr = get("fr", 0.0, dg)
     if !(r > 0.0) {
         return end, true
     }
-    if fr < 0.0 {
-        return none, other
-    }
-    // a middle outside of the circle is put at its edge
-    let far = math.Hypot(fx - cx, fy - cy)
-    if far > r * 0.999 && fr == 0.0 {
-        fx = cx + (fx - cx) * r * 0.999 / far
-        fy = cy + (fy - cy) * r * 0.999 / far
-    }
-    return vector.Radial(g, [6]f64{fx, fy, fr, cx, cy, r}), true
+    return vector.Radial(g, [6]f64{fx, fy, max(fr, 0.0), cx, cy, r}), true
 }
 
 func (p mut painter) pattern(t tree, i ink, chain []i64, x thing, m vector.Matrix, moved vector.Matrix, user bool, box [4]f64, boxed bool) (vector.Paint, bool) {
@@ -455,15 +486,9 @@ func (p mut painter) pattern(t tree, i ink, chain []i64, x thing, m vector.Matri
             return none, other
         }
         inside = vector.Zoom(bw, bh).Then(inside)
-    } else {
-        inside = vector.Move(-at[0], -at[1]).Then(inside)
-        if !user {
-            inside = vector.Move(box[0], box[1]).Then(vector.Move(-at[0], -at[1])).Then(vector.Zoom(w / at[2], h / at[3]))
-            inside = vector.Move(-at[0], -at[1]).Then(vector.Zoom(w / at[2], h / at[3]))
-        }
     }
     let l = t.looks(from, t.above(from), view)
-    let mut b builder
+    let mut b = builder{ files: clone(p.files) }
     let mut g = group(from, l, view)
     append(mut p.busy, from)
     b.children(t, from, mut g, mut p)
@@ -483,10 +508,15 @@ func (p mut painter) clip(t tree, k i64, x thing, m vector.Matrix) (image.Image,
     let h = p.canvas.Image.H
     let mut out = image.New(w, h, image.Gray)
     if p.busyWith(k) {
-        return out, false
+        // one in itself does nothing there
+        for i in 0..len(out.Pix) {
+            out.Pix[i] = 255
+        }
+        return out, true
     }
     let mut to = m
-    let moved, valid = transform(t.nodes[k].get("transform"))
+    let given, valid = transform(t.nodes[k].get("transform"))
+    let moved = t.around(k, given, "", x.view, 16.0)
     if valid {
         let _, can = moved.Back()
         if !can {
@@ -494,13 +524,14 @@ func (p mut painter) clip(t tree, k i64, x thing, m vector.Matrix) (image.Image,
         }
     }
     if t.nodes[k].get("clipPathUnits") == "objectBoundingBox" {
-        let b, ok = x.own ()
+        let b, ok = x.mine()
         if !ok {
             return out, false
         }
-        to = vector.Matrix{ A: b[2] - b[0], D: b[3] - b[1], E: b[0], F: b[1] }.Then(to)
+        to = vector.Matrix{ A: b[2] - b[0], D: b[3] - b[1], E: b[0], F: b[1] }.Then(moved).Then(to)
+    } else {
+        to = moved.Then(to)
     }
-    to = moved.Then(to)
     append(mut p.busy, k)
     let l = t.looks(k, t.above(k), x.view)
     for c in t.nodes[k].in {
@@ -515,7 +546,7 @@ func (p mut painter) clip(t tree, k i64, x thing, m vector.Matrix) (image.Image,
                 continue
             }
         }
-        let mut b builder
+        let mut b = builder{ files: clone(p.files) }
         let mut g = group(k, l, x.view)
         b.element(t, c, l, x.view, mut g, mut p)
         for one in g.in {
@@ -523,7 +554,7 @@ func (p mut painter) clip(t tree, k i64, x thing, m vector.Matrix) (image.Image,
         }
     }
     let mut ok = true
-    let id, _, linked = url(t.says(k, "clip-path"))
+    let id, _, linked = address(t.says(k, "clip-path"))
     let more = t.id(id)
     if linked && more >= 0 && t.nodes[more].name == "clipPath" {
         let c, good = p.clip(t, more, x, m)
@@ -575,13 +606,16 @@ func (p mut painter) mask(t tree, k i64, x thing, m vector.Matrix) (image.Image,
     let h = p.canvas.Image.H
     let mut out = image.New(w, h, image.Gray)
     if p.busyWith(k) {
-        return out, false
+        for i in 0..len(out.Pix) {
+            out.Pix[i] = 255
+        }
+        return out, true
     }
-    let b, boxed = x.own ()
+    let b, boxed = x.mine()
     let user = t.nodes[k].get("maskUnits") == "userSpaceOnUse"
     let inner = t.nodes[k].get("maskContentUnits") == "objectBoundingBox"
     if (!user || inner) && (!boxed || !(b[2] > b[0]) || !(b[3] > b[1])) {
-        return out, !user && false
+        return out, false
     }
     let l = t.looks(k, t.above(k), x.view)
     let get = func(what string, other length, all f64) f64 {
@@ -609,12 +643,18 @@ func (p mut painter) mask(t tree, k i64, x thing, m vector.Matrix) (image.Image,
         to = vector.Matrix{ A: b[2] - b[0], D: b[3] - b[1], E: b[0], F: b[1] }.Then(m)
     }
     append(mut p.busy, k)
-    let mut bl builder
+    let mut bl = builder{ files: clone(p.files) }
     let mut g = group(k, l, x.view)
     bl.children(t, k, mut g, mut p)
     let old = p.layer()
     p.paint(t, g, to)
-    let alpha = t.says(k, "mask-type") == "alpha"
+    let mut alpha = t.says(k, "mask-type") == "alpha"
+    let mode = t.says(x.n, "mask-mode")
+    if strings.HasPrefix(mode, "alpha") {
+        alpha = true
+    } else if strings.HasPrefix(mode, "luminance") {
+        alpha = false
+    }
     let light = t.says(k, "color-interpolation") == "linearRGB"
     let table = lights()
     for i in 0..w * h {
@@ -640,7 +680,7 @@ func (p mut painter) mask(t tree, k i64, x thing, m vector.Matrix) (image.Image,
     rect.Rect(r[0], r[1], r[2], r[3])
     both(mut out, vector.Cover(rect.Under(m), w, h, false))
     let mut ok = true
-    let id, _, linked = url(t.says(k, "mask"))
+    let id, _, linked = address(t.says(k, "mask"))
     let next = t.id(id)
     if linked && next >= 0 && t.nodes[next].name == "mask" {
         let c, good = p.mask(t, next, x, m)

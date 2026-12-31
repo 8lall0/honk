@@ -20,9 +20,17 @@ func merge(dst mut image.Image, m image.Image, how string, opacity f64) {
             dst.Pix[k + 3] = u8(a * 255.0 + 0.5)
             continue
         }
-        let all = a + b - a * b
+        let mut all = a + b - a * b
         let mut s = [3]f32{f32(m.Pix[k]) / 255.0, f32(m.Pix[k + 1]) / 255.0, f32(m.Pix[k + 2]) / 255.0}
         let d = [3]f32{f32(dst.Pix[k]) / 255.0, f32(dst.Pix[k + 1]) / 255.0, f32(dst.Pix[k + 2]) / 255.0}
+        if how == "plus-lighter" {
+            all = min(a + b, 1.0)
+            for j in 0..3 {
+                dst.Pix[k + j] = u8(min((s[j] * a + d[j] * b) / all, 1.0) * 255.0 + 0.5)
+            }
+            dst.Pix[k + 3] = u8(all * 255.0 + 0.5)
+            continue
+        }
         if how != "" {
             let mixed = blend(how, s, d)
             for j in 0..3 {
@@ -174,4 +182,12 @@ func lights() []f64 {
         }
     }
     return out
+}
+
+// dark is lights the other way.
+func dark(v f64) f64 {
+    if v <= 0.0031308 {
+        return max(v * 12.92, 0.0)
+    }
+    return min(1.055 * math.Pow(v, 1.0 / 2.4) - 0.055, 1.0)
 }

@@ -299,7 +299,8 @@ func slant(sums mut []f32, wide i64, dir f64, x0 f64, y0 f64, x1 f64, y1 f64) {
 
 // mixer gives the color of a paint at each pixel.
 struct mixer {
-    kind   i64 // 0 one color, 1 linear, 2 radial, 3 a picture
+    first  [4]u8 // before the first stop
+    kind   i64   // 0 one color, 1 linear, 2 radial, 3 a picture
     colors [][4]u8
     spread Spread
     back   Matrix
@@ -352,6 +353,10 @@ func (c Canvas) mixer(paint Paint) (mixer, bool) {
         Linear(g, at) {
             m.kind = 1
             m.colors = g.table()
+            m.first = m.colors[0]
+            if len(g.Stops) > 0 && g.Spread == Pad {
+                m.first = number(g.Stops[0].Color)
+            }
             m.spread = g.Spread
             m.at = [6]f64{at[0], at[1], at[2], at[3]}
             if g.Matrix != Matrix{} {
@@ -361,6 +366,10 @@ func (c Canvas) mixer(paint Paint) (mixer, bool) {
         Radial(g, at) {
             m.kind = 2
             m.colors = g.table()
+            m.first = m.colors[0]
+            if len(g.Stops) > 0 && g.Spread == Pad {
+                m.first = number(g.Stops[0].Color)
+            }
             m.spread = g.Spread
             m.at = at
             if g.Matrix != Matrix{} {
@@ -391,7 +400,7 @@ func (m mixer) place(given f64) [4]u8 {
         t = math.Abs(t - 2.0 * math.Floor((t + 1.0) / 2.0))
     }
     if !(t > 0.0) {
-        return m.colors[0]
+        return m.first
     }
     if t >= 1.0 {
         return m.colors[steps]

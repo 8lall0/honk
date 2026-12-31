@@ -101,7 +101,12 @@ func parseLength(s string) (length, bool) {
     if !ok || skip(s, to) != len(s) {
         return length{}, false
     }
-    return l, true
+    for u in [13]string{"", "px", "%", "em", "ex", "in", "cm", "mm", "q", "pt", "pc", "rem", "ch"} {
+        if l.unit == u {
+            return l, true
+        }
+    }
+    return length{}, false
 }
 
 // in is the length in user units, where a percent is of that much and an em is
@@ -114,7 +119,10 @@ func (l length) in(all f64, em f64) f64 {
         "em" {
             return l.v * em
         }
-        "ex" {
+        "rem" {
+            return l.v * 16.0
+        }
+        "ex", "ch" {
             return l.v * em / 2.0
         }
         "in" {

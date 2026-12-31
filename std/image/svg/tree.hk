@@ -1,6 +1,7 @@
 module svg
 
 import "bytes"
+import "compress/gzip"
 import "encoding/xml"
 import "errors"
 import "io"
@@ -58,11 +59,65 @@ func entities(directive string) map[string]string {
     }
 }
 
+// naming is an xmlns: what a prefix stands for.
+struct naming {
+    prefix string
+    url    string
+    deep   i64
+}
+
+func named(spaces []naming, prefix string) string {
+    for let mut i = len(spaces) - 1; i >= 0; i-- {
+        if spaces[i].prefix == prefix {
+            return clone(spaces[i].url)
+        }
+    }
+    return prefix
+}
+
+// whole is the file with the entities that hold elements in their places, and
+// unpacked when it is an svgz.
+func whole(data []u8) ([]u8, error) {
+    let mut b = clone(data)
+    if len(b) > 2 && b[0] == 0x1f && b[1] == 0x8b {
+        let r, ?err = gzip.NewReader(bytes.NewReader(b))
+        let mut some = io.LimitReader(r, 1 << 28)
+        let all, ?rerr = io.ReadAll(mut some)
+        b = all
+    }
+    let at = bytes.Index(b, []u8("<!ENTITY"))
+    let end = bytes.Index(b, []u8("]>"))
+    if at < 0 || end < at {
+        return b, error.No
+    }
+    let head, _ = string(b[at:end])
+    let names = entities(head)
+    let mut rest, _ = string(b[end:])
+    for k in names.keys() {
+        let v, _ = names.get(k)
+        if strings.Contains(v, "<") {
+            let n = strings.Count(rest, "&" + k + ";")
+            if n * len(v) > 1 << 26 {
+                return b, error("svg: too much text")
+            }
+            rest = strings.ReplaceAll(rest, "&" + k + ";", v)
+        }
+    }
+    let mut out = clone(b[:end])
+    append(mut out, []u8(rest)...)
+    return out, error.No
+}
+
 func parse(data []u8) (tree, error) {
     let mut t tree
-    let mut d = xml.NewDecoder(bytes.NewReader(clone(data)))
+    let b, werr = whole(data)
+    if werr != error.No {
+        return t, werr
+    }
+    let mut d = xml.NewDecoder(bytes.NewReader(b))
     d.Strict = false
     let mut open []i64 // the elements it is in
+    let mut spaces []naming
     let mut styles []string
     let mut grown = 0
     for {
@@ -78,17 +133,31 @@ func parse(data []u8) (tree, error) {
             d.Entity = entities(s)
         } else if kind == xml.KindStart {
             let mut n = node{ up: -1 }
-            if d.Name().Space == svgSpace || d.Name().Space == "" {
+            for i in 0..d.AttrLen() {
+                let v, _ = string(d.AttrValue(i))
+                if d.AttrName(i).Space == "xmlns" {
+                    append(mut spaces, naming{ prefix: clone(d.AttrName(i).Local), url: v, deep: len(open) })
+                } else if d.AttrName(i).Space == "" && d.AttrName(i).Local == "xmlns" {
+                    append(mut spaces, naming{ url: v, deep: len(open) })
+                }
+            }
+            let from = named(spaces, d.Name().Space)
+            if from == svgSpace || from == "" || from == "svg" {
                 n.name = clone(d.Name().Local)
             } else {
-                n.name = d.Name().Space + " " + d.Name().Local
+                n.name = from + " " + d.Name().Local
             }
             for i in 0..d.AttrLen() {
                 let v, _ = string(d.AttrValue(i))
-                let space = clone(d.AttrName(i).Space)
+                let mut space = clone(d.AttrName(i).Space)
+                if space != "" && space != "xml" {
+                    space = named(spaces, space)
+                }
                 let local = clone(d.AttrName(i).Local)
                 grown += len(v)
-                if space == "" || space == svgSpace {
+                if space == "" && (local == "mix-blend-mode" || local == "isolation" || local == "mask-mode" || local == "background-color" || local == "line-height") {
+                    // only a style says these
+                } else if space == "" || space == svgSpace {
                     n.attrs.set(local, v)
                 } else if space == linkSpace || space == "xlink" {
                     if !n.attrs.has(local) {
@@ -125,11 +194,14 @@ func parse(data []u8) (tree, error) {
                         all += t.nodes[k].text
                     }
                     let kind_ = t.nodes[last].get("type")
-                    if kind_ == "" || kind_ == "text/css" {
+                    if kind_ == "" || strings.EqualFold(kind_, "text/css") {
                         append(mut styles, all)
                     }
                 }
                 truncate(mut open, len(open) - 1)
+                for len(spaces) > 0 && spaces[len(spaces) - 1].deep == len(open) {
+                    truncate(mut spaces, len(spaces) - 1)
+                }
             }
         } else if kind == xml.KindText {
             if len(open) == 0 {

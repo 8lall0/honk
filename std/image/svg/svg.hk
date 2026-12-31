@@ -5,14 +5,16 @@
 //
 // It draws all of SVG 1.1 that does not move, and much of SVG 2: shapes, text,
 // gradients, patterns, markers, clips, masks, filters, blending and style sheets.
-// Scripts and animations are not run, and files outside of the picture are not
-// read: only what is in it (data:) is.
+// Scripts and animations are not run. Pictures outside of the file are not looked
+// for: Drawing.Links names them, and Drawing.Files takes them.
 module svg
 
 import "image"
 import "image/font"
 import "image/vector"
 import "math"
+import "slices"
+import "strings"
 
 let ErrFormat = error("svg: not an SVG file")
 let ErrLarge = error("svg: more in it than is drawn: its parts hold one another too many times, or it is too large")
@@ -22,6 +24,9 @@ struct Drawing {
     // Fonts are those its text can use. When there are none, those of the
     // computer are looked for, if it has text.
     Fonts []font.Face
+    // Files are the pictures it links to, by the names Links gives. Those not
+    // here are not drawn.
+    Files map[string][]u8
     tree  tree
     w     f64
     h     f64
@@ -77,6 +82,20 @@ func (d Drawing) Size() (f64, f64) {
     return d.w, d.h
 }
 
+// Links are the pictures that are not in the file, as it names them.
+func (d Drawing) Links() []string {
+    let mut out []string
+    for n in d.tree.nodes {
+        if n.name == "image" || n.name == "feImage" {
+            let at = strings.TrimSpace(n.get("href"))
+            if at != "" && !strings.HasPrefix(at, "#") && !strings.HasPrefix(at, "data:") && !slices.Contains(out, at) {
+                append(mut out, at)
+            }
+        }
+    }
+    return out
+}
+
 // Draw draws it w pixels wide and h high, on nothing.
 func (d Drawing) Draw(w i64, h i64) (image.Image, error) {
     if w < 1 || h < 1 || w > image.MaxPixels / h {
@@ -84,7 +103,14 @@ func (d Drawing) Draw(w i64, h i64) (image.Image, error) {
     }
     let mut p = painter{ canvas: vector.New(w, h) }
     p.faces = clone(d.Fonts)
-    let mut b = builder{ size: [2]f64{d.w, d.h} }
+    p.files = clone(d.Files)
+    let mut b = builder{ size: [2]f64{d.w, d.h}, files: clone(d.Files) }
+    let back, ok = parseColor(d.tree.says(0, "background-color"))
+    if ok {
+        let mut r vector.Path
+        r.Rect(0.0, 0.0, f64(w), f64(h))
+        p.canvas.Fill(r, vector.Solid(back))
+    }
     let all = b.root(d.tree, mut p)
     p.paint(d.tree, all, vector.Zoom(f64(w) / d.w, f64(h) / d.h))
     if b.count > mostThings || p.work > mostWork {
