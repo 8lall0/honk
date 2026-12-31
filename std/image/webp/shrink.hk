@@ -291,7 +291,7 @@ func cost(v i64) i64 {
 
 // block writes the numbers of a block in out, and puts them in full, multiplied
 // back; it returns what they cost.
-func block(b [16]i64, first i64, dc i64, ac i64, out mut []i16, at i64, full mut [400]i64) i64 {
+func block(b [16]i64, first i64, dc i64, ac i64, out mut []i16, at i64, full mut [400]i16) i64 {
     let mut sum = 0
     let mut zeros = 0
     for n in first..16 {
@@ -304,7 +304,7 @@ func block(b [16]i64, first i64, dc i64, ac i64, out mut []i16, at i64, full mut
         }
         let v = divided(b[z], by, part)
         out[at + n] = i16(v)
-        full[at + z] = v * by
+        full[at + z] = short(v * by)
         if v == 0 {
             zeros += cost(0)
         } else {
@@ -356,7 +356,7 @@ func (k mut maker) whole(x i64, y i64, out mut made) i64 {
     let mut pix []u8
     for how in 0..4 {
         guess(mut k.d.layers[0], at, how, x, y)
-        let mut full [400]i64
+        let mut full [400]i16
         let mut b = make([]i16, 400)
         let mut first [16]i64
         let mut used = 512
@@ -427,7 +427,7 @@ func (k mut maker) blocks(x i64, y i64, most i64, out mut made) i64 {
             guess4(mut k.d.layers[0], to, how, n % 4 == 3, right)
             let mut t [16]i64
             into(k.src[0], k.d.layers[0], to, mut t)
-            let mut full [400]i64
+            let mut full [400]i16
             let mut one = make([]i16, 16)
             let mut used = block(t, 0, k.by[0], k.by[1], mut one, 0, mut full)
             used += way(how, above[n % 4], left[n / 4])
@@ -511,7 +511,7 @@ func (k mut maker) tints(x i64, y i64, out mut made) {
     let mut b = make([]i16, 128)
     for how in 0..4 {
         let mut one = make([]i16, 400)
-        let mut full [400]i64
+        let mut full [400]i16
         let mut used = 256
         let mut far = 0
         for w in 1..3 {

@@ -1,5 +1,6 @@
 module webp
 
+import "encoding/binary"
 import "image"
 import "io"
 import "math/bits"
@@ -37,15 +38,19 @@ func (c mut coder) keep(h heat) {
 }
 
 // more is have and n with bits again.
-func (c mut coder) more(have0 u64, n0 i64) (u64, i64) {
-    let mut have = have0
-    let mut n = n0
+func (c mut coder) more(have u64, n i64) (u64, i64) {
     if c.i + 4 <= len(c.data) {
-        let i = c.i
-        let v = u64(c.data[i]) << 24 | u64(c.data[i + 1]) << 16 | u64(c.data[i + 2]) << 8 | u64(c.data[i + 3])
+        let v = u64(binary.BigEndian.Uint32(c.data[c.i:c.i + 4]))
         c.i += 4
         return have << 32 | v, n + 32
     }
+    return c.last(have, n)
+}
+
+// last is more by single bytes, and zeros when there are none.
+func (c mut coder) last(have0 u64, n0 i64) (u64, i64) {
+    let mut have = have0
+    let mut n = n0
     for n <= 40 {
         have <<= 8
         if c.i < len(c.data) {
@@ -59,11 +64,18 @@ func (c mut coder) more(have0 u64, n0 i64) (u64, i64) {
     return have, n
 }
 
-// bit is kept small, to be made part of what calls it.
-func (h mut heat) bit(c mut coder, odds u8) i64 {
-    if h.n < 0 {
-        h.have, h.n = c.more(h.have, h.n)
+// full makes sure of four bits, each of which takes 7 at the most.
+func (h heat) full(c mut coder) heat {
+    if h.n >= 24 {
+        return h
     }
+    let have, n = c.more(h.have, h.n)
+    return heat{ have: have, n: n, top: h.top }
+}
+
+// next is a bit of those that full made sure of. It is kept small, to be made part of
+// what calls it.
+func (h mut heat) next(odds u8) i64 {
     let split = 1 + wrapMul(wrapSub(h.top, 1), u64(odds)) >> 8
     let there = split << u64(h.n & 63)
     let mut v = 0
@@ -73,7 +85,7 @@ func (h mut heat) bit(c mut coder, odds u8) i64 {
         top = wrapSub(h.top, split)
         v = 1
     }
-    let k = (bits.LeadingZeros64(top) - 56) & 7
+    let k = (bits.LeadingZeros64(top | 1) - 56) & 7
     h.top = top << u64(k)
     h.n = wrapSub(h.n, k)
     return v
@@ -82,7 +94,8 @@ func (h mut heat) bit(c mut coder, odds u8) i64 {
 // bit is a bit that is 0 in odds of 256 cases.
 func (c mut coder) bit(odds u8) i64 {
     let mut h = heat{ have: c.have, n: c.n, top: c.top }
-    let v = h.bit(mut c, odds)
+    h = h.full(mut c)
+    let v = h.next(odds)
     c.keep(h)
     return v
 }
@@ -172,7 +185,7 @@ struct vp8 {
     layers [3]layer
     above  []square
     left   square
-    b      [400]i64 // the numbers: 16 blocks of light, 4 and 4 of color, the means
+    b      [400]i16 // the numbers: 16 blocks of light, 4 and 4 of color, the means
 }
 
 // zigzag is where in a block each number goes.
@@ -182,54 +195,69 @@ let bands = [17]u8{0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0}
 // how likely the bits of the larger numbers are (13.2)
 let large = [44]u8{173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0, 176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0, 180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0, 254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129}
 
+// larger is a number over 1, whose bits are as likely as o says.
+func larger(d mut coder, h0 heat, o []u8) (i64, heat) {
+    let mut h = h0
+    h = h.full(mut d)
+    if h.next(o[3]) == 0 {
+        if h.next(o[4]) == 0 {
+            return 2, h
+        }
+        let v = 3 + h.next(o[5])
+        return v, h
+    }
+    if h.next(o[6]) == 0 {
+        if h.next(o[7]) == 0 {
+            let v = 5 + h.next(159)
+            return v, h
+        }
+        h = h.full(mut d)
+        let two = h.next(165)
+        let v = 7 + 2 * two + h.next(145)
+        return v, h
+    }
+    let high = h.next(o[8]) & 1
+    let which = 2 * high + h.next(o[9 + high])
+    let mut v = 0
+    for l in large[which * 11:which * 11 + 11] {
+        if l == 0 {
+            break
+        }
+        h = h.full(mut d)
+        v = v * 2 + h.next(l)
+    }
+    return v + 3 + 8 << which, h
+}
+
 // numbers reads a block's, from first on, into b[at:]; it returns 1 when there
 // was one.
-func numbers(d mut coder, odds []u8, kind i64, near i64, first i64, dc i64, ac i64, b mut [400]i64, at i64) u8 {
+func numbers(d mut coder, odds []u8, kind i64, near i64, first i64, dc i64, ac i64, b mut [400]i16, at i64) u8 {
     // held here, not in d, they stay in registers
     let mut h = heat{ have: d.have, n: d.n, top: d.top }
     let mut n = first
-    let base = kind * 264
-    let mut p = base + i64(bands[n]) * 33 + near * 11
-    if h.bit(mut d, odds[p]) == 0 {
+    let ours = odds[kind * 264:kind * 264 + 264]
+    let mut p = i64(bands[n]) * 33 + near * 11
+    h = h.full(mut d)
+    if h.next(ours[p]) == 0 {
         d.keep(h)
         return 0
     }
     for n < 16 {
         n++
-        let band = base + i64(bands[n]) * 33
-        if h.bit(mut d, odds[p + 1]) == 0 {
+        let band = i64(bands[n]) * 33
+        let o = ours[p:p + 11]
+        // up to four before the next time
+        h = h.full(mut d)
+        if h.next(o[1]) == 0 {
             p = band
             continue
         }
         let mut v = 1
-        if h.bit(mut d, odds[p + 2]) == 0 {
+        if h.next(o[2]) == 0 {
             p = band + 11
         } else {
-            if h.bit(mut d, odds[p + 3]) == 0 {
-                if h.bit(mut d, odds[p + 4]) == 0 {
-                    v = 2
-                } else {
-                    v = 3 + h.bit(mut d, odds[p + 5])
-                }
-            } else if h.bit(mut d, odds[p + 6]) == 0 {
-                if h.bit(mut d, odds[p + 7]) == 0 {
-                    v = 5 + h.bit(mut d, 159)
-                } else {
-                    v = 7 + 2 * h.bit(mut d, 165)
-                    v += h.bit(mut d, 145)
-                }
-            } else {
-                let high = h.bit(mut d, odds[p + 8])
-                let which = 2 * high + h.bit(mut d, odds[p + 9 + high])
-                v = 0
-                for o in large[which * 11:which * 11 + 11] {
-                    if o == 0 {
-                        break
-                    }
-                    v = v * 2 + h.bit(mut d, o)
-                }
-                v += 3 + 8 << which
-            }
+            v, h = larger(mut d, h, o)
+            h = h.full(mut d)
             p = band + 22
         }
         let z = i64(zigzag[n - 1])
@@ -238,11 +266,11 @@ func numbers(d mut coder, odds []u8, kind i64, near i64, first i64, dc i64, ac i
         } else {
             v *= ac
         }
-        if h.bit(mut d, 128) == 1 {
+        if h.next(128) == 1 {
             v = -v
         }
-        b[at + z] = v
-        if n == 16 || h.bit(mut d, odds[p]) == 0 {
+        b[at + z] = short(v)
+        if n == 16 || h.next(ours[p]) == 0 {
             d.keep(h)
             return 1
         }
@@ -568,46 +596,73 @@ func mode(c mut coder, above u8, left u8) i64 {
 }
 
 // means undoes the transform of the 16 blocks' first numbers.
-func means(b mut [400]i64) {
+func means(b mut [400]i16) {
     for i in 384..388 {
-        let a1 = b[i] + b[i + 12]
-        let b1 = b[i + 4] + b[i + 8]
-        let c1 = b[i + 4] - b[i + 8]
-        let d1 = b[i] - b[i + 12]
-        b[i] = a1 + b1
-        b[i + 4] = c1 + d1
-        b[i + 8] = a1 - b1
-        b[i + 12] = d1 - c1
+        let a1 = i64(b[i]) + i64(b[i + 12])
+        let b1 = i64(b[i + 4]) + i64(b[i + 8])
+        let c1 = i64(b[i + 4]) - i64(b[i + 8])
+        let d1 = i64(b[i]) - i64(b[i + 12])
+        b[i] = short(a1 + b1)
+        b[i + 4] = short(c1 + d1)
+        b[i + 8] = short(a1 - b1)
+        b[i + 12] = short(d1 - c1)
     }
     for k in 0..4 {
         let i = 384 + k * 4
-        let a1 = b[i] + b[i + 3]
-        let b1 = b[i + 1] + b[i + 2]
-        let c1 = b[i + 1] - b[i + 2]
-        let d1 = b[i] - b[i + 3]
-        b[k * 64] = (a1 + b1 + 3) >> 3
-        b[k * 64 + 16] = (c1 + d1 + 3) >> 3
-        b[k * 64 + 32] = (a1 - b1 + 3) >> 3
-        b[k * 64 + 48] = (d1 - c1 + 3) >> 3
+        let a1 = i64(b[i]) + i64(b[i + 3])
+        let b1 = i64(b[i + 1]) + i64(b[i + 2])
+        let c1 = i64(b[i + 1]) - i64(b[i + 2])
+        let d1 = i64(b[i]) - i64(b[i + 3])
+        b[k * 64] = short((a1 + b1 + 3) >> 3)
+        b[k * 64 + 16] = short((c1 + d1 + 3) >> 3)
+        b[k * 64 + 32] = short((a1 - b1 + 3) >> 3)
+        b[k * 64 + 48] = short((d1 - c1 + 3) >> 3)
     }
 }
 
 // put adds a block's numbers, transformed back, to its 4 x 4 pixels.
-func put(l mut layer, at i64, b [400]i64, from i64) {
-    let mut m [16]i64
-    for i in 0..4 {
-        let r = four(b[from + i], b[from + i + 4], b[from + i + 8], b[from + i + 12])
-        for k in 0..4 {
-            m[k * 4 + i] = r[k]
-        }
-    }
+func put(l mut layer, at i64, b [400]i16, from i64) {
+    let a = simd.LoadI16x8(b[:], from)
+    let c = simd.LoadI16x8(b[:], from + 8)
+    let mut m = across(fours([4]simd.I16x8{a, upper(a), c, upper(c)}))
+    m[0] = m[0].Add(simd.SplatI16x8(4))
+    m = across(fours(m))
     for y in 0..4 {
-        let r = four(m[y * 4] + 4, m[y * 4 + 1], m[y * 4 + 2], m[y * 4 + 3])
-        for x in 0..4 {
-            let i = at + y * l.stride + x
-            l.pix[i] = byte(i64(l.pix[i]) + r[x] >> 3)
-        }
+        let i = at + y * l.stride
+        let old = simd.SplatU32x4(binary.LittleEndian.Uint32(l.pix[i:i + 4])).AsU8x16().InterleaveLo(simd.SplatU8x16(0)).AsI16x8()
+        let new = m[y].Shr(3).Add(old)
+        binary.LittleEndian.PutUint32(mut l.pix[i:i + 4], new.NarrowU(new).AsU32x4().Get(0))
     }
+}
+
+// upper is the last four in the place of the first.
+func upper(v simd.I16x8) simd.I16x8 {
+    return v.AsU64x2().InterleaveHi(v.AsU64x2()).AsI16x8()
+}
+
+// across makes rows columns, of the first four of each.
+func across(v [4]simd.I16x8) [4]simd.I16x8 {
+    let a = v[0].InterleaveLo(v[1]).AsU32x4()
+    let b = v[2].InterleaveLo(v[3]).AsU32x4()
+    let c = a.InterleaveLo(b).AsI16x8()
+    let d = a.InterleaveHi(b).AsI16x8()
+    return [4]simd.I16x8{c, upper(c), d, upper(d)}
+}
+
+// fours is the transform: by 35468 and by 85627, of 65536.
+func fours(v [4]simd.I16x8) [4]simd.I16x8 {
+    let small = func(x simd.I16x8) simd.I16x8 { return x.MulHigh(simd.SplatI16x8(35468 - 65536)).Add(x) }
+    let large = func(x simd.I16x8) simd.I16x8 { return x.MulHigh(simd.SplatI16x8(85627 - 65536)).Add(x) }
+    let a = v[0].Add(v[2])
+    let b = v[0].Sub(v[2])
+    let c = small(v[1]).Sub(large(v[3]))
+    let d = large(v[1]).Add(small(v[3]))
+    return [4]simd.I16x8{a.Add(d), b.Add(c), b.Sub(c), a.Sub(d)}
+}
+
+// short is v's lowest 16 bits: more is in damaged files only.
+func short(v i64) i16 {
+    return i16(v << 48 >> 48)
 }
 
 func four(v0 i64, v1 i64, v2 i64, v3 i64) [4]i64 {
@@ -847,18 +902,12 @@ func lower(v i64) i64 {
 
 // wide are eight bytes as numbers.
 func wide(p []u8, at i64) simd.I16x8 {
-    let v = u64(p[at]) | u64(p[at + 1]) << 8 | u64(p[at + 2]) << 16 | u64(p[at + 3]) << 24 | u64(p[at + 4]) << 32 | u64(p[at + 5]) << 40 | u64(p[at + 6]) << 48 | u64(p[at + 7]) << 56
-    return simd.SplatU64x2(v).AsU8x16().InterleaveLo(simd.SplatU8x16(0)).AsI16x8()
+    return simd.SplatU64x2(binary.LittleEndian.Uint64(p[at:at + 8])).AsU8x16().InterleaveLo(simd.SplatU8x16(0)).AsI16x8()
 }
 
 // thin puts numbers of 0 to 255 back as bytes.
 func thin(v simd.I16x8, p mut []u8, at i64) {
-    let a = v.Array()
-    let mut b [8]u8
-    for i in 0..8 {
-        b[i] = u8(a[i] & 255)
-    }
-    copy(mut p[at:at + 8], b[:])
+    binary.LittleEndian.PutUint64(mut p[at:at + 8], v.NarrowU(v).AsU64x2().Get(0))
 }
 
 // turned makes rows columns.
