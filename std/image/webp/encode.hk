@@ -3,16 +3,27 @@ module webp
 import "encoding/binary"
 import "image"
 import "math/bits"
+import "simd"
 import "slices"
 import "time"
 
 // Encode is m as a file, without a loss.
 func Encode(m image.Image) []u8 {
+    return encoded(m, false)
+}
+
+// EncodeFast is Encode in a small part of the time, and a larger file: some more for
+// a photo, a lot more for a drawing or text.
+func EncodeFast(m image.Image) []u8 {
+    return encoded(m, true)
+}
+
+func encoded(m image.Image, fast bool) []u8 {
     let mut out = clone([]u8("RIFF"))
     append(mut out, 0, 0, 0, 0)
     append(mut out, []u8("WEBP")...)
     let flags = profiled(mut out, m, 0)
-    still(mut out, m)
+    still(mut out, m, fast)
     described(mut out, m.Info, flags)
     return ended(out)
 }
@@ -151,12 +162,12 @@ func moving(out mut []u8, m image.Image, x i64, y i64, delay time.Duration, how 
     num24(mut out, m.H - 1)
     num24(mut out, min(max(i64(delay / time.Millisecond), 0), 1 << 24 - 1))
     append(mut out, how)
-    still(mut out, m)
+    still(mut out, m, false)
     binary.LittleEndian.PutUint32(mut out[at + 4:at + 8], u32(len(out) - at - 8))
 }
 
 // still writes m's pixels as a part.
-func still(out mut []u8, m image.Image) {
+func still(out mut []u8, m image.Image, fast bool) {
     if m.W < 1 || m.H < 1 || m.W > 1 << 14 || m.H > 1 << 14 || len(m.Pix) != m.W * m.H * m.Format.Size() {
         panic("webp: a picture of no size, larger than 16384 pixels, or with other pixels than its size says")
     }
@@ -175,14 +186,26 @@ func still(out mut []u8, m image.Image) {
     } else {
         w.put(1, 4)
     }
-    w.lossless(p, m.W, m.H)
+    if fast {
+        w.fast(p, m.W, m.H)
+    } else {
+        w.lossless(p, m.W, m.H)
+    }
     w.end()
     putPart(mut out, "VP8L", w.out)
 }
 
 func numbered(m image.Image) []u32 {
     let mut p = make([]u32, m.W * m.H)
-    for i in 0..len(p) {
+    let same = simd.SplatU32x4(0xff00ff00)
+    let mut n = 0
+    for n + 4 <= len(p) {
+        let v = simd.LoadU32x4Bytes(m.Pix, n * 4)
+        let turned = v.RotateLeft(16) // (red and blue change places)
+        v.And(same).Or(turned.AndNot(same)).Store(mut p, n)
+        n += 4
+    }
+    for i in n..len(p) {
         p[i] = u32(m.Pix[i * 4 + 3]) << 24 | u32(m.Pix[i * 4]) << 16 | u32(m.Pix[i * 4 + 1]) << 8 | u32(m.Pix[i * 4 + 2])
     }
     return p
@@ -211,6 +234,23 @@ func (w mut writer) end() {
         w.have = 0
         w.n = 0
     }
+}
+
+// fast tries a few ways to guess on some of the pixels.
+func (w mut writer) fast(given own []u32, width i64, h i64) {
+    let mut p = given
+    lessGreen(mut p)
+    w.put(1, 1)
+    w.put(2, 2)
+    let by = 5
+    let mut ways = make([]u32, parts(width, by) * parts(h, by))
+    let left = predict(p, width, h, by, []i64{1, 2, 7, 12}, 4, mut ways)
+    w.put(1, 1)
+    w.put(0, 2)
+    w.put(by - 2, 3)
+    w.pixels(ways, parts(width, by), false)
+    w.put(0, 1)
+    w.quick(left)
 }
 
 func (w mut writer) lossless(given []u32, width i64, h i64) {
@@ -254,54 +294,14 @@ func (w mut writer) lossless(given []u32, width i64, h i64) {
         w.pixels(small, across, true)
         return
     }
-    for i in 0..len(p) {
-        let g = p[i] >> 8 & 255
-        p[i] = less(p[i], g << 16 | g)
-    }
+    lessGreen(mut p)
     w.put(1, 1)
     w.put(2, 2)
     // each square of 16 pixels is guessed in the way that leaves the least
     let by = 4
     let across = parts(width, by)
     let mut ways = make([]u32, across * parts(h, by))
-    let mut left = make([]u32, len(p))
-    for ty in 0..parts(h, by) {
-        for tx in 0..across {
-            let mut best = u32(0)
-            let mut least = -1
-            for how in 0..14 {
-                let mut sum = 0
-                for y in max(ty << by, 1)..min((ty + 1) << by, h) {
-                    for x in max(tx << by, 1)..min((tx + 1) << by, width) {
-                        let i = y * width + x
-                        sum += size(less(p[i], guessed(u32(how), p[i - 1], p[i - width], p[i - width - 1], p[i - width + 1])))
-                    }
-                    if least >= 0 && sum >= least {
-                        break
-                    }
-                }
-                if least < 0 || sum < least {
-                    least = sum
-                    best = u32(how)
-                }
-            }
-            ways[ty * across + tx] = 0xff000000 | best << 8
-        }
-    }
-    for y in 0..h {
-        for x in 0..width {
-            let i = y * width + x
-            if x == 0 && y == 0 {
-                left[i] = less(p[i], 0xff000000)
-            } else if y == 0 {
-                left[i] = less(p[i], p[i - 1])
-            } else if x == 0 {
-                left[i] = less(p[i], p[i - width])
-            } else {
-                left[i] = less(p[i], guessed(ways[y >> by * across + x >> by] >> 8 & 15, p[i - 1], p[i - width], p[i - width - 1], p[i - width + 1]))
-            }
-        }
-    }
+    let left = predict(p, width, h, by, []i64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}, 1, mut ways)
     w.put(1, 1)
     w.put(0, 2)
     w.put(by - 2, 3)

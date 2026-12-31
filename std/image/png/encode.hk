@@ -1,7 +1,9 @@
 module png
 
+import "compress/flate"
 import "compress/zlib"
 import "encoding/binary"
+import "hash/adler32"
 import "hash/crc32"
 import "image"
 import "simd"
@@ -179,10 +181,13 @@ func packed(m image.Image, d head, level i64) ([]u8, error) {
     let pixel = m.Format.Size()
     let size = (m.W * d.bits * d.channels + 7) / 8
     let step = max(d.bits * d.channels / 8, 1)
-    let mut raw []u8
+    let mut every = 16
+    if level == zlib.BestSpeed {
+        every = 64 // (a quarter of the row tells enough)
+    }
+    let mut raw = make([]u8, m.H * (size + 1))
     let mut row = make([]u8, size)
     let mut above = make([]u8, size)
-    let mut best = make([]u8, size)
     for y in 0..m.H {
         let line = m.Pix[y * m.W * pixel:(y + 1) * m.W * pixel]
         if step == pixel && d.bits >= 8 {
@@ -195,22 +200,38 @@ func packed(m image.Image, d head, level i64) ([]u8, error) {
                 row[x * d.bits / 8] |= line[x] << (8 - d.bits - x * d.bits % 8)
             }
         } else {
-            for x in 0..m.W { // the opacity left out
+            let mut x = 0 // the opacity left out
+            if step == 3 && pixel == 4 {
+                for x + 1 < m.W {
+                    let four = binary.LittleEndian.Uint32(line[4 * x:4 * x + 4])
+                    binary.LittleEndian.PutUint32(mut row[3 * x:3 * x + 4], four)
+                    x++
+                }
+            }
+            for x < m.W {
                 for k in 0..step {
                     row[x * step + k] = line[x * pixel + k]
                 }
+                x++
             }
         }
         // the filter that leaves the smallest numbers packs best, mostly; not
         // for the numbers of a palette
         let mut how = 0
         if d.kind != 3 {
-            how = smallest(row, above, step)
+            how = smallest(row, above, step, every)
         }
-        filter(mut best, row, above, how, step)
-        append(mut raw, u8(how))
-        append(mut raw, best...)
+        let at = y * (size + 1)
+        raw[at] = u8(how)
+        filter(mut raw[at + 1:at + 1 + size], row, above, how, step)
         swap(mut row, mut above)
+    }
+    if level == zlib.BestSpeed {
+        // (filtered bytes seldom repeat: to look for that is what takes long)
+        let mut out = []u8{0x78, 1}
+        append(mut out, flate.squeeze(raw)...)
+        binary.BigEndian.AppendUint32(mut out, adler32.Checksum(raw))
+        return out, error.No
     }
     return zlib.Compress(raw, level)
 }
@@ -246,17 +267,22 @@ func chunk(out mut []u8, name string, data []u8) {
     binary.BigEndian.AppendUint32(mut out, sum)
 }
 
-// smallest is the filter that leaves the smallest numbers, the first of those.
-func smallest(row []u8, above []u8, step i64) i64 {
+// smallest is the filter that leaves the smallest numbers, the first of those;
+// 16 bytes in every so many are looked at.
+func smallest(row []u8, above []u8, step i64, every i64) i64 {
     let mut sums [5]i64
-    let done = far(row, above, step, mut sums)
+    let done = far(row, above, step, every, mut sums)
+    // and by themselves those before and after them
+    let mut from = done
+    if every > 16 && done > step {
+        from = len(row)
+    }
     for how in 0..5 {
-        for i in 0..len(row) {
-            if i >= step && i < done {
-                continue
-            }
-            let v = i64(left(row, above, how, step, i))
-            sums[how] += min(v, 256 - v)
+        for i in 0..min(step, len(row)) {
+            sums[how] += size(left(row, above, how, step, i))
+        }
+        for i in max(from, step)..len(row) {
+            sums[how] += size(left(row, above, how, step, i))
         }
     }
     let mut best = 0
@@ -268,9 +294,14 @@ func smallest(row []u8, above []u8, step i64) i64 {
     return best
 }
 
+// size is how far from 0 v is, as a number of either sign.
+func size(v u8) i64 {
+    return min(i64(v), 256 - i64(v))
+}
+
 // far adds to sums how far from 0 is what each filter leaves, for as many bytes
-// from step on as go 16 at a time; it returns where it stopped.
-func far(row []u8, above []u8, step i64, sums mut [5]i64) i64 {
+// from step on as go every at a time; it returns where it stopped.
+func far(row []u8, above []u8, step i64, every i64, sums mut [5]i64) i64 {
     let zero = simd.SplatU8x16(0)
     let none = simd.SplatU16x8(0)
     let mut i = step
@@ -290,7 +321,7 @@ func far(row []u8, above []u8, step i64, sums mut [5]i64) i64 {
                 let n = rest[how].Min(zero.Sub(rest[how]))
                 all[how] = all[how].Add(n.InterleaveLo(zero).AsU16x8()).Add(n.InterleaveHi(zero).AsU16x8())
             }
-            i += 16
+            i += every
         }
         for how in 0..5 {
             sums[how] += i64(all[how].InterleaveLo(none).AsU32x4().Add(all[how].InterleaveHi(none).AsU32x4()).Sum())

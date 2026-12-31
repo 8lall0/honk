@@ -1,0 +1,266 @@
+module webp
+
+import "compress/flate"
+import "simd"
+
+// The lossless writer's guesses, four pixels at a time: as guessed, but where all the
+// neighbours are known.
+
+func halves(a simd.U8x16, b simd.U8x16) simd.U8x16 {
+    return a.And(b).Add(a.Xor(b).Shr(1))
+}
+
+func between(a simd.U8x16, b simd.U8x16) simd.U8x16 {
+    return a.Max(b).Sub(a.Min(b))
+}
+
+// sums is the four parts of each pixel added up.
+func sums(a simd.U8x16) simd.U32x4 {
+    let low = simd.SplatU32x4(0xff00ff)
+    let two = a.AsU32x4().And(low).Add(a.AsU32x4().Shr(8).And(low))
+    return two.Add(two.Shr(16)).And(simd.SplatU32x4(0xffff))
+}
+
+func planes(l simd.U8x16, t simd.U8x16, c simd.U8x16) simd.U8x16 {
+    let zero = simd.SplatU8x16(0)
+    let lo = l.InterleaveLo(zero).AsI16x8().Add(t.InterleaveLo(zero).AsI16x8()).Sub(c.InterleaveLo(zero).AsI16x8())
+    let hi = l.InterleaveHi(zero).AsI16x8().Add(t.InterleaveHi(zero).AsI16x8()).Sub(c.InterleaveHi(zero).AsI16x8())
+    return lo.NarrowU(hi)
+}
+
+// farther is m and half of how far it is from c, rounded to 0, more.
+func farther(m simd.I16x8, c simd.I16x8) simd.I16x8 {
+    let d = m.Sub(c)
+    return m.Add(d.Sub(d.Shr(15)).Shr(1))
+}
+
+func guess4At(how i64, l simd.U8x16, t simd.U8x16, c simd.U8x16, r simd.U8x16) simd.U8x16 {
+    match how {
+        1 { return l }
+        2 { return t }
+        3 { return r }
+        4 { return c }
+        5 { return halves(halves(l, r), t) }
+        6 { return halves(l, c) }
+        7 { return halves(l, t) }
+        8 { return halves(c, t) }
+        9 { return halves(t, r) }
+        10 { return halves(halves(l, c), halves(t, r)) }
+        11 {
+            let left = sums(between(t, c)).Less(sums(between(l, c))).AsU8x16()
+            return l.And(left).Or(t.AndNot(left))
+        }
+        12 { return planes(l, t, c) }
+        13 {
+            let zero = simd.SplatU8x16(0)
+            let m = halves(l, t)
+            let lo = farther(m.InterleaveLo(zero).AsI16x8(), c.InterleaveLo(zero).AsI16x8())
+            let hi = farther(m.InterleaveHi(zero).AsI16x8(), c.InterleaveHi(zero).AsI16x8())
+            return lo.NarrowU(hi)
+        }
+        else { return simd.SplatU32x4(0xff000000).AsU8x16() }
+    }
+}
+
+// residue is what way how leaves of p[from:to] in out, whose place is the same;
+// none of the pixels is in the first row or column.
+func residue(out mut []u32, p []u32, from i64, to i64, width i64, how i64) {
+    let mut i = from
+    for i + 4 <= to {
+        let g = guess4At(how, simd.LoadU32x4(p, i - 1).AsU8x16(), simd.LoadU32x4(p, i - width).AsU8x16(), simd.LoadU32x4(p, i - width - 1).AsU8x16(), simd.LoadU32x4(p, i - width + 1).AsU8x16())
+        simd.LoadU32x4(p, i).AsU8x16().Sub(g).AsU32x4().Store(mut out, i)
+        i += 4
+    }
+    for i < to {
+        out[i] = less(p[i], guessed(u32(how), p[i - 1], p[i - width], p[i - width - 1], p[i - width + 1]))
+        i++
+    }
+}
+
+// leaves is how far from 0 what way how leaves of p[from:to] is.
+func leaves(p []u32, from i64, to i64, width i64, how i64) i64 {
+    let zero = simd.SplatU8x16(0)
+    let mut all simd.U32x4
+    let mut i = from
+    for i + 4 <= to {
+        let g = guess4At(how, simd.LoadU32x4(p, i - 1).AsU8x16(), simd.LoadU32x4(p, i - width).AsU8x16(), simd.LoadU32x4(p, i - width - 1).AsU8x16(), simd.LoadU32x4(p, i - width + 1).AsU8x16())
+        let v = simd.LoadU32x4(p, i).AsU8x16().Sub(g)
+        all = all.Add(sums(v.Min(zero.Sub(v))))
+        i += 4
+    }
+    let mut sum = i64(all.Sum())
+    for i < to {
+        sum += size(less(p[i], guessed(u32(how), p[i - 1], p[i - width], p[i - width - 1], p[i - width + 1])))
+        i++
+    }
+    return sum
+}
+
+// lessGreen takes the green of each pixel from its red and blue.
+func lessGreen(p mut []u32) {
+    let low = simd.SplatU32x4(0xff)
+    let mut i = 0
+    for i + 4 <= len(p) {
+        let v = simd.LoadU32x4(p, i)
+        let g = v.Shr(8).And(low)
+        v.AsU8x16().Sub(g.Or(g.Shl(16)).AsU8x16()).AsU32x4().Store(mut p, i)
+        i += 4
+    }
+    for i < len(p) {
+        let g = p[i] >> 8 & 255
+        p[i] = less(p[i], g << 16 | g)
+        i++
+    }
+}
+
+// predict is what is left of p, the ways to guess that leave least in ways: of
+// squares of 1 << by pixels, one row in each every.
+func predict(p []u32, width i64, h i64, by i64, tried []i64, every i64, ways mut []u32) []u32 {
+    let across = parts(width, by)
+    let mut left = make([]u32, len(p))
+    left[0] = less(p[0], 0xff000000)
+    for x in 1..width {
+        left[x] = less(p[x], p[x - 1])
+    }
+    for y in 1..h {
+        left[y * width] = less(p[y * width], p[(y - 1) * width])
+    }
+    for ty in 0..parts(h, by) {
+        for tx in 0..across {
+            let x0 = max(tx << by, 1)
+            let x1 = min((tx + 1) << by, width)
+            let y0 = max(ty << by, 1)
+            let y1 = min((ty + 1) << by, h)
+            let mut best = tried[0]
+            let mut least = -1
+            for how in tried {
+                let mut sum = 0
+                for let mut y = y0; y < y1 && (least < 0 || sum < least); y += every {
+                    sum += leaves(p, y * width + x0, y * width + x1, width, how)
+                }
+                if least < 0 || sum < least {
+                    least = sum
+                    best = how
+                }
+            }
+            ways[ty * across + tx] = 0xff000000 | u32(best) << 8
+            for y in y0..y1 {
+                residue(mut left, p, y * width + x0, y * width + x1, width, best)
+            }
+        }
+    }
+    return left
+}
+
+// quick writes pixels with only runs of one found, and no more than 12 bits a part.
+func (w mut writer) quick(p []u32) {
+    let mut freq = [][]i64{make([]i64, 280), make([]i64, 256), make([]i64, 256), make([]i64, 256), make([]i64, 40)}
+    // (the pixel before is the second of the short names of distances)
+    let slot, _, _ = symbol(2)
+    let mut n [4][256]i64
+    let mut single = 0
+    let mut before = ^p[0]
+    let mut i = 0
+    for i < len(p) {
+        let v = p[i]
+        if v == before && same(p, i) >= 3 {
+            let run = same(p, i)
+            let a, _, _ = symbol(run)
+            freq[0][256 + a]++
+            freq[4][slot]++
+            i += run
+            continue
+        }
+        before = v
+        single++
+        n[0][i64(v >> 8 & 255)]++
+        n[1][i64(v >> 16 & 255)]++
+        n[2][i64(v & 255)]++
+        if v >> 24 != 0 { // (hardly ever)
+            n[3][i64(v >> 24)]++
+            n[3][0]--
+        }
+        i++
+    }
+    n[3][0] += single
+    for k in 0..4 {
+        for b in 0..256 {
+            freq[k][b] = n[k][b]
+        }
+    }
+    w.put(0, 1)
+    w.put(0, 1)
+    let mut all [][]i64
+    let mut sizes [][]u8
+    let mut bits = 0
+    for f in freq {
+        let mut s = lengths(f, 12)
+        w.tree(mut s)
+        append(mut all, coded(s))
+        for v, k in s {
+            bits += i64(k) * f[v]
+        }
+        append(mut sizes, s)
+    }
+    for a in 0..24 {
+        bits += freq[0][256 + a] * 24
+    }
+    // each part's code, and how long it is from bit 16 on
+    let mut code [4][256]u64
+    for k in 0..4 {
+        for b in 0..256 {
+            code[k][b] = u64(all[k][b]) | u64(sizes[k][b]) << 16
+        }
+    }
+    let mut out = take(mut w.out)
+    let mut to = flate.sink{ acc: w.have, n: u64(w.n), at: len(out) }
+    append(mut out, make([]u8, bits / 8 + 64)...)
+    let mut opaque = true // (one alpha: it takes no bits)
+    for k in sizes[3] {
+        opaque = opaque && k == 0
+    }
+    before = ^p[0]
+    i = 0
+    for i < len(p) {
+        let v = p[i]
+        if v == before && same(p, i) >= 3 {
+            let run = same(p, i)
+            let a, more, rest = symbol(run)
+            to.add(u64(all[0][256 + a]), u64(sizes[0][256 + a]))
+            to.add(u64(rest), u64(more))
+            to.add(u64(all[4][slot]), u64(sizes[4][slot]))
+            to.write(mut out)
+            i += run
+            continue
+        }
+        before = v
+        let g = code[0][i64(v >> 8 & 255)]
+        let r = code[1][i64(v >> 16 & 255)]
+        let b = code[2][i64(v & 255)]
+        to.add(g & 0xffff, g >> 16)
+        to.add(r & 0xffff, r >> 16)
+        to.add(b & 0xffff, b >> 16)
+        if !opaque {
+            let a = code[3][i64(v >> 24)]
+            to.add(a & 0xffff, a >> 16)
+        }
+        to.write(mut out)
+        i++
+    }
+    truncate(mut out, to.at)
+    w.out = out
+    w.have = to.acc
+    w.n = i64(to.n)
+}
+
+// same is how many pixels from i on are the one before it, 4096 at most.
+func same(p []u32, i i64) i64 {
+    if i == 0 || p[i] != p[i - 1] {
+        return 0
+    }
+    let mut n = 1
+    for n < 4096 && i + n < len(p) && p[i + n] == p[i] {
+        n++
+    }
+    return n
+}

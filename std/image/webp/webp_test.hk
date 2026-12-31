@@ -80,6 +80,10 @@ func TestWrite(t mut testing.T) {
             if err != error.No || back.W != m.W || apart(m, back) != 0 {
                 t.Errorf("%v x %v, %v: not the same back (%v)", m.W, m.H, kind, err)
             }
+            let quick, qerr = Decode(EncodeFast(m))
+            if qerr != error.No || quick.W != m.W || apart(m, quick) != 0 {
+                t.Errorf("%v x %v, %v: not the same back when fast (%v)", m.W, m.H, kind, qerr)
+            }
             for q in [3]i64{0, 60, 100} {
                 let like, lerr = Decode(EncodeLossy(m, q))
                 if lerr != error.No || like.W != m.W || like.H != m.H {
@@ -135,6 +139,17 @@ func FuzzEncode(f mut testing.F) {
         let back, err = Decode(Encode(m))
         if err != error.No || apart(m.To(image.RGBA), back) != 0 {
             t.Fatal("not the same back", w, h, err)
+        }
+        // the same bytes as colors
+        let mut c = image.New(max(w / 4, 1), h, image.RGBA)
+        for i in 0..min(len(c.Pix), len(m.Pix)) {
+            c.Pix[i] = m.Pix[i]
+        }
+        for quick in [2]bool{false, true} {
+            let cback, cerr = Decode(encoded(c, quick))
+            if cerr != error.No || apart(c, cback) != 0 {
+                t.Fatal("not the same colors back", w, h, quick, cerr)
+            }
         }
         let like, lerr = Decode(EncodeLossy(m, wide * 100 / 255))
         if lerr != error.No || like.W != w || like.H != h {

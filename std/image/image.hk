@@ -8,6 +8,8 @@
 //	let plain = m.To(image.RGBA) // Pix has red, green, blue, opacity
 module image
 
+import "simd"
+
 // Color is a color of 16 bits a part: 0xffff is all of it. The colors are not
 // multiplied by the opacity A, 0 for clear.
 struct Color {
@@ -274,7 +276,15 @@ func (m Image) ToPalette(palette []Color) Image {
 func (m Image) Opaque() bool {
     match m.Format {
         RGBA {
-            for let mut i = 3; i < len(m.Pix); i += 4 {
+            let mut from = 3
+            let whole = simd.SplatU32x4(0xff000000)
+            for from + 13 <= len(m.Pix) {
+                if !simd.LoadU32x4Bytes(m.Pix, from - 3).And(whole).Equal(whole).All() {
+                    return false
+                }
+                from += 16
+            }
+            for let mut i = from; i < len(m.Pix); i += 4 {
                 if m.Pix[i] != 255 {
                     return false
                 }

@@ -551,6 +551,40 @@ func (z mut Writer) block(final bool) {
     // dynamic
     let mut ll = huffLengths(lf, 15)
     let mut dl = huffLengths(df, 15)
+    let h = newHead(ll, mut dl)
+    let dynBits = h.bits + z.dataBits(lf, df, ll, dl)
+    let storedBits = (raw + 5 * ((raw + 65534) / 65535 + 1)) * 8 + 8
+    if raw > 0 && storedBits < fixedBits && storedBits < dynBits {
+        z.stored(final)
+        return
+    }
+    if fixedBits <= dynBits {
+        z.putBits(bit(final), 1)
+        z.putBits(1, 2)
+        z.data(fl, fd)
+    } else {
+        z.putHead(h, final)
+        z.data(ll, dl)
+    }
+    z.toks.reset()
+    z.blockStart = z.pos
+    if len(z.out) >= 16384 {
+        z.send()
+    }
+}
+
+// head is what a dynamic block starts with: the lengths of its codes, themselves in
+// a code.
+struct head {
+    hlit  i64
+    hdist i64
+    hclen i64
+    cl    []i64
+    rle   []i64
+    bits  i64 // how long all of it is
+}
+
+func newHead(ll []i64, dl mut []i64) head {
     let mut hlit = 286
     for hlit > 257 && ll[hlit - 1] == 0 {
         hlit--
@@ -575,59 +609,41 @@ func (z mut Writer) block(final bool) {
     for hclen > 4 && cl[clOrder[hclen - 1]] == 0 {
         hclen--
     }
-    let mut dynBits = 3 + 5 + 5 + 4 + 3 * hclen
+    let mut size = 3 + 5 + 5 + 4 + 3 * hclen
     for x in rle {
         let sym = x & 31
-        dynBits += cl[sym]
+        size += cl[sym]
         if sym == 16 {
-            dynBits += 2
+            size += 2
         } else if sym == 17 {
-            dynBits += 3
+            size += 3
         } else if sym == 18 {
-            dynBits += 7
+            size += 7
         }
     }
-    dynBits += z.dataBits(lf, df, ll, dl)
-    let storedBits = (raw + 5 * ((raw + 65534) / 65535 + 1)) * 8 + 8
-    if raw > 0 && storedBits < fixedBits && storedBits < dynBits {
-        z.stored(final)
-        return
+    return head{ hlit: hlit, hdist: hdist, hclen: hclen, cl: cl, rle: rle, bits: size }
+}
+
+func (z mut Writer) putHead(h head, final bool) {
+    z.putBits(bit(final), 1)
+    z.putBits(2, 2)
+    z.putBits(h.hlit - 257, 5)
+    z.putBits(h.hdist - 1, 5)
+    z.putBits(h.hclen - 4, 4)
+    for i in 0..h.hclen {
+        z.putBits(h.cl[clOrder[i]], 3)
     }
-    let mut fin = 0
-    if final {
-        fin = 1
-    }
-    if fixedBits <= dynBits {
-        z.putBits(fin, 1)
-        z.putBits(1, 2)
-        z.data(fl, fd)
-    } else {
-        z.putBits(fin, 1)
-        z.putBits(2, 2)
-        z.putBits(hlit - 257, 5)
-        z.putBits(hdist - 1, 5)
-        z.putBits(hclen - 4, 4)
-        for i in 0..hclen {
-            z.putBits(cl[clOrder[i]], 3)
+    let cc = codes(h.cl)
+    for x in h.rle {
+        let sym = x & 31
+        z.putBits(cc[sym], h.cl[sym])
+        if sym == 16 {
+            z.putBits(x >> 5, 2)
+        } else if sym == 17 {
+            z.putBits(x >> 5, 3)
+        } else if sym == 18 {
+            z.putBits(x >> 5, 7)
         }
-        let cc = codes(cl)
-        for x in rle {
-            let sym = x & 31
-            z.putBits(cc[sym], cl[sym])
-            if sym == 16 {
-                z.putBits(x >> 5, 2)
-            } else if sym == 17 {
-                z.putBits(x >> 5, 3)
-            } else if sym == 18 {
-                z.putBits(x >> 5, 7)
-            }
-        }
-        z.data(ll, dl)
-    }
-    z.toks.reset()
-    z.blockStart = z.pos
-    if len(z.out) >= 16384 {
-        z.send()
     }
 }
 
@@ -791,6 +807,13 @@ func rleLengths(lens []i64) []i64 {
         i += run
     }
     return out
+}
+
+func bit(b bool) i64 {
+    if b {
+        return 1
+    }
+    return 0
 }
 
 func min2(a i64, b i64) i64 {

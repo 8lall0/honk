@@ -1,0 +1,184 @@
+module flate
+
+import "encoding/binary"
+import "io"
+import "math/bits"
+
+let blockSize = 1 << 18
+let ones u64 = 0x0101010101010101
+
+// runEnd is where the bytes from i on that are like the one at i stop.
+func runEnd(data []u8, i i64, end i64) i64 {
+    let whole = wrapMul(u64(data[i]), ones)
+    let mut n = i
+    for n + 8 <= end {
+        let x = binary.LittleEndian.Uint64(data[n:n + 8]) ^ whole
+        if x != 0 {
+            return n + bits.TrailingZeros64(x) >> 3
+        }
+        n += 8
+    }
+    for n < end && data[n] == data[i] {
+        n++
+    }
+    return n
+}
+
+// squeeze is data as a DEFLATE stream made in two quick passes: the bytes each with
+// a code as long as they are seldom, and runs of one byte as such. It is for data
+// where little repeats but some bytes come far more often, as filtered pictures.
+func squeeze(data []u8) []u8 {
+    let mut z, _ = NewWriter(io.Discard{}, 0)
+    let mut from = 0
+    for {
+        let end = min(len(data), from + blockSize)
+        z.squeezeBlock(data, from, end, end == len(data))
+        from = end
+        if from == len(data) {
+            break
+        }
+    }
+    z.align()
+    return take(mut z.out)
+}
+
+func (z mut Writer) squeezeBlock(data []u8, from i64, end i64, final bool) {
+    // how often each symbol comes; the bytes in turns in four counts, as one that
+    // comes again at once would wait for the count before
+    let mut n [4][256]i64
+    let mut lf = make([]i64, 286)
+    let mut i = from
+    for i + 8 <= end {
+        let w = binary.LittleEndian.Uint64(data[i:i + 8])
+        if w == wrapMul(w & 255, ones) {
+            // the byte, then itself again so many times
+            let stop = runEnd(data, i, end)
+            let rest = (stop - i - 1) % 258
+            lf[285] += (stop - i - 1) / 258
+            lf[data[i]]++
+            if rest >= 3 {
+                lf[257 + lengthCode(rest)]++
+            } else {
+                lf[data[i]] += rest
+            }
+            i = stop
+            continue
+        }
+        n[0][i64(w & 255)]++
+        n[1][i64(w >> 8 & 255)]++
+        n[2][i64(w >> 16 & 255)]++
+        n[3][i64(w >> 24 & 255)]++
+        n[0][i64(w >> 32 & 255)]++
+        n[1][i64(w >> 40 & 255)]++
+        n[2][i64(w >> 48 & 255)]++
+        n[3][i64(w >> 56)]++
+        i += 8
+    }
+    for i < end {
+        n[0][data[i]]++
+        i++
+    }
+    for k in 0..256 {
+        lf[k] += n[0][k] + n[1][k] + n[2][k] + n[3][k]
+    }
+    lf[256] = 1
+    let mut df = make([]i64, 30)
+    for k in 257..286 {
+        df[0] += lf[k]
+    }
+    let ll = huffLengths(lf, 12) // (four of them at once below)
+    let mut dl = huffLengths(df, 15)
+    let h = newHead(ll, mut dl)
+    let size = h.bits + z.dataBits(lf, df, ll, dl)
+    if size > (end - from) * 8 {
+        for let mut k = from; k < end || k == from; k += 65535 {
+            let part = data[k:min(end, k + 65535)]
+            z.putBits(bit(final && k + 65535 >= end), 3)
+            z.align()
+            append(mut z.out, u8(len(part) & 255), u8(len(part) >> 8), u8(len(part) & 255) ^ 255, u8(len(part) >> 8) ^ 255)
+            append(mut z.out, part...)
+        }
+        return
+    }
+    z.putHead(h, final)
+    z.flushBits()
+
+    let lc = codes(ll)
+    let mut code [256]u64
+    let mut long [256]u64
+    for k in 0..256 {
+        code[k] = u64(lc[k])
+        long[k] = u64(ll[k])
+    }
+    let mut k = sink{ acc: z.bits, n: u64(z.nbits), at: len(z.out) }
+    let mut out = take(mut z.out)
+    append(mut out, make([]u8, size / 8 + 64)...)
+    i = from
+    for i + 8 <= end {
+        let w = binary.LittleEndian.Uint64(data[i:i + 8])
+        if w == wrapMul(w & 255, ones) {
+            // (the distance, 1, is a bit 0 after each length)
+            let stop = runEnd(data, i, end)
+            let rest = (stop - i - 1) % 258
+            let c = i64(data[i])
+            k.add(code[c], long[c])
+            k.write(mut out)
+            for _ in 0..(stop - i - 1) / 258 {
+                k.add(u64(lc[285]), u64(ll[285]) + 1)
+                k.write(mut out)
+            }
+            if rest >= 3 {
+                let l = lengthCode(rest)
+                k.add(u64(lc[257 + l] | (rest - lengthBase[l]) << ll[257 + l]), u64(ll[257 + l] + lengthExtra[l]) + 1)
+            } else {
+                for _ in 0..rest {
+                    k.add(code[c], long[c])
+                }
+            }
+            k.write(mut out)
+            i = stop
+            continue
+        }
+        k.add(code[i64(w & 255)], long[i64(w & 255)])
+        k.add(code[i64(w >> 8 & 255)], long[i64(w >> 8 & 255)])
+        k.add(code[i64(w >> 16 & 255)], long[i64(w >> 16 & 255)])
+        k.add(code[i64(w >> 24 & 255)], long[i64(w >> 24 & 255)])
+        k.write(mut out)
+        k.add(code[i64(w >> 32 & 255)], long[i64(w >> 32 & 255)])
+        k.add(code[i64(w >> 40 & 255)], long[i64(w >> 40 & 255)])
+        k.add(code[i64(w >> 48 & 255)], long[i64(w >> 48 & 255)])
+        k.add(code[i64(w >> 56)], long[i64(w >> 56)])
+        k.write(mut out)
+        i += 8
+    }
+    for i < end {
+        k.add(code[data[i]], long[data[i]])
+        k.write(mut out)
+        i++
+    }
+    k.add(u64(lc[256]), u64(ll[256]))
+    k.write(mut out)
+    truncate(mut out, k.at)
+    z.out = out
+    z.bits = k.acc
+    z.nbits = i64(k.n)
+}
+
+// sink is where bits go: write moves the whole bytes out, which leaves room for 56.
+struct sink {
+    acc u64
+    n   u64
+    at  i64
+}
+
+func (k mut sink) add(v u64, n u64) {
+    k.acc |= v << (k.n & 63)
+    k.n += n
+}
+
+func (k mut sink) write(out mut []u8) {
+    binary.LittleEndian.PutUint64(mut out[k.at:k.at + 8], k.acc)
+    k.at += i64(k.n >> 3)
+    k.acc >>= k.n & 56
+    k.n &= 7
+}
