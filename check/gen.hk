@@ -3643,13 +3643,44 @@ func touchesIf(i syntax.IfStmt, name string) bool {
     return false
 }
 
+// boxResults makes the results v of a call those of the function returning
+// them: a concrete value where it returns an interface is boxed.
+func (g mut Gen) boxResults(ck Checker, v string, call syntax.CallExpr) string {
+    let t0, _ = ck.info.Types.get(call.Id)
+    if ck.ts.kind(t0) != KTuple {
+        return v
+    }
+    let have = clone(ck.ts.list[t0].Results)
+    let mut boxed = false
+    for i, t in have {
+        boxed = boxed || ck.ts.isIface(g.results[i]) && !ck.ts.isIface(t)
+    }
+    if !boxed {
+        return v
+    }
+    let from = g.resultTypeOf(ck, have, call.Pos)
+    let to = g.resultType(ck, call.Pos)
+    let mut agg = "undef"
+    for i, t in have {
+        let mut x = g.newTmp()
+        g.emit(sp("%s = extractvalue %s %s, %d", x, from, v, str(i)))
+        if ck.ts.isIface(g.results[i]) && !ck.ts.isIface(t) {
+            x = g.box(ck, x, t, call.Pos)
+        }
+        let next = g.newTmp()
+        g.emit(sp("%s = insertvalue %s %s, %s %s, %d", next, to, agg, g.typeOf(ck, g.results[i], call.Pos), x, str(i)))
+        agg = next
+    }
+    return agg
+}
+
 func (g mut Gen) returnStmt(ck Checker, p load.Program, s syntax.ReturnStmt) {
     let mut v = ""
     let n = len(g.results)
     if ck.info.Forwards.has(s.Id) {
         if s.Values[0] is syntax.ECall(call) {
             let fv, _ = g.call(ck, p, call)
-            v = fv
+            v = g.boxResults(ck, fv, call)
         }
     } else if len(s.Values) == 0 {
     } else if len(s.Values) == 1 && n > 1 {

@@ -1,0 +1,83 @@
+// return f() where f gives a type and the function an interface it has.
+module main
+
+import "fmt"
+import "strings"
+
+interface Named {
+    Name() string
+}
+
+struct A {
+    s string
+}
+
+func (a A) Name() string {
+    return "A " + a.s
+}
+
+// the same shape as an interface value in memory
+struct B {
+    a *A
+    b *A
+}
+
+func (b B) Name() string {
+    return "B " + b.a.s + b.b.s
+}
+
+struct D {
+    s string
+}
+
+func (d mut D) drop() {
+    fmt.Println("drop", d.s)
+}
+
+func (d D) Name() string {
+    return "D " + d.s
+}
+
+func a(s string) (A, error) {
+    return A{ s: s }, error.No
+}
+
+func b() (i64, B) {
+    return 7, B{ a: new(A{ s: "3" }), b: new(A{ s: "4" }) }
+}
+
+func d(s string) (D, Named, error) {
+    return D{ s: s }, D{ s: s + "2" }, error(s)
+}
+
+func asA(s string) (Named, error) {
+    return a(strings.ToUpper(s))
+}
+
+func asB() (any, Named) {
+    return b()
+}
+
+func asD() (Named, Named, error) {
+    return d("d")
+}
+
+// through a method, and in a generic function
+func twice[T Named](f func() (T, error)) (Named, error) {
+    return f()
+}
+
+func main() {
+    let x, err = asA("x")
+    fmt.Println(x.Name(), err)
+    let n, y = asB()
+    fmt.Println(n, y.Name(), y is B, n is i64)
+    {
+        let p, q, e = asD()
+        fmt.Println(p.Name(), q.Name(), e)
+    }
+    let z, _ = twice(func() (A, error) { return a("z") })
+    if z is A(it) {
+        fmt.Println(it.s)
+    }
+}

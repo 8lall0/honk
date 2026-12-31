@@ -943,6 +943,11 @@ func (c mut Checker) forwardReturn(p load.Program, s syntax.ReturnStmt, call syn
                 }
                 if !c.ts.assignable(t, want) {
                     c.errorf(call.Pos, fmt.Sprintf("cannot return %v: result %v is %v, but %v returns %v", shown, i + 1, c.ts.str(t), c.fnName(p), c.ts.str(c.results[i])))
+                } else if c.ts.isIface(want) && !c.ts.isIface(t) {
+                    if c.ts.holdsBorrow(t) {
+                        c.errorf(call.Pos, fmt.Sprintf("cannot return %v: result %v is %v, which holds a borrow: %v cannot keep it", shown, i + 1, c.ts.str(t), c.ts.str(want)))
+                    }
+                    c.noteHeld(t)
                 }
             }
             c.info.Forwards.set(s.Id, true)

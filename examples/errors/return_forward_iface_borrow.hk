@@ -1,0 +1,33 @@
+// expect: which holds a borrow
+module main
+
+import "fmt"
+
+interface Named {
+    Name() string
+}
+
+struct A {
+    name string
+}
+
+struct Ref {
+    s &A
+}
+
+func (r Ref) Name() string {
+    return r.s.name
+}
+
+func ref(s A) (Ref, i64) {
+    return Ref{ s: s }, 1
+}
+
+func named(s A) (Named, i64) {
+    return ref(s)
+}
+
+func main() {
+    let n, _ = named(A{ name: "x" })
+    fmt.Println(n.Name())
+}

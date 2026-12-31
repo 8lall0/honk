@@ -87,7 +87,12 @@ function body is the parameters' block (no shadowing a parameter).
 
 ## Forwarding results
 
-`return f()` forwards all results of f when they match the function's.
+`return f()` forwards all results of f when they match the function's. A
+concrete one where the function returns an interface is put in it, as
+`return x` does (2026-12-31: until then the bytes were taken for an
+interface, which clang refused unless the struct was two pointers: then
+the program was built and crashed. `Gen.boxResults`,
+examples/return_forward_iface); one that holds a borrow is an error.
 
 ## Compound assignment
 
