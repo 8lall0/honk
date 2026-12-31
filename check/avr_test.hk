@@ -1,11 +1,12 @@
 module check
 
+import "errors"
 import "strings"
 import "testing"
 
 // The flags kept in r0 while r0 itself is stored: they need another register.
 func TestAvrFlagsInR0(t mut testing.T) {
-    let out, err = FixAssembly("f:\n\tmul\tr22, r24\n\tin\tr0, 63\n\tsubi\tr28, 187\n\tsbci\tr29, 255\n\tstd\tY+62, r0\n\tsubi\tr28, 69\n\tsbci\tr29, 0\n\tout\t63, r0\n\tret\n")
+    let out, err = FixAssembly("f:\n\tmul\tr22, r24\n\tin\tr0, 63\n\tsubi\tr28, 187\n\tsbci\tr29, 255\n\tstd\tY+62, r0\n\tsubi\tr28, 69\n\tsbci\tr29, 0\n\tout\t63, r0\n\tret\n", false)
     if err != error.No || !strings.Contains(out, "\tin\tr24, 63\n") || !strings.Contains(out, "\tstd\tY+62, r0\n") || !strings.Contains(out, "\tout\t63, r24\n\tpop\tr24\n") {
         t.Errorf("%v\n%s", err, out)
     }
@@ -14,11 +15,11 @@ func TestAvrFlagsInR0(t mut testing.T) {
 // r30 as the stack pointer for a call's arguments, then taken as an argument.
 func TestAvrLostArgument(t mut testing.T) {
     let start = "f:\n\tin\tr30, 61\n\tin\tr31, 62\n\tsubi\tr30, 8\n\tsbci\tr31, 0\n\tout\t62, r31\n\tout\t61, r30\n\tstd\tZ+1, r10\n"
-    let _, bad = FixAssembly(start + "\tmovw\tr20, r30\n\tcall\tg\n\tret\n")
+    let _, bad = FixAssembly(start + "\tmovw\tr20, r30\n\tcall\tg\n\tret\n", false)
     if bad == error.No {
         t.Errorf("a lost argument is let through")
     }
-    let _, good = FixAssembly(start + "\tmovw\tr20, r26\n\tcall\tg\n\tmovw\tr24, r30\n\tret\n")
+    let _, good = FixAssembly(start + "\tmovw\tr20, r26\n\tcall\tg\n\tmovw\tr24, r30\n\tret\n", false)
     if good != error.No {
         t.Errorf("%v", good)
     }
@@ -45,7 +46,7 @@ func TestAvrPlainNames(t mut testing.T) {
 // be there.
 func TestAvrPartedFlags(t mut testing.T) {
     for code in []string{"f:\n\tin\tr0, 63\n\tstd\tY+62, r0\n\trjmp\t.L1\n", "f:\n\tin\tr0, 63\n.L1:\n\tout\t63, r0\n", "f:\n\tout\t63, r0\n"} {
-        let _, err = FixAssembly(code)
+        let _, err = FixAssembly(code, false)
         if err == error.No {
             t.Errorf("let through:\n%s", code)
         }
@@ -53,8 +54,8 @@ func TestAvrPartedFlags(t mut testing.T) {
 }
 
 func TestAvrFarJump(t mut testing.T) {
-    let far, _ = FixAssembly("f:\n\trjmp\t.L1\n" + strings.Repeat("\tnop\n", 3000) + ".L1:\n\tret\n")
-    let near, _ = FixAssembly("f:\n\trjmp\t.L1\n\tnop\n.L1:                  ; a loop\n\tret\n")
+    let far, _ = FixAssembly("f:\n\trjmp\t.L1\n" + strings.Repeat("\tnop\n", 3000) + ".L1:\n\tret\n", false)
+    let near, _ = FixAssembly("f:\n\trjmp\t.L1\n\tnop\n.L1:                  ; a loop\n\tret\n", false)
     if !strings.HasPrefix(far, "f:\n\tjmp\t.L1\n") || !strings.HasPrefix(near, "f:\n\trjmp\t.L1\n") {
         t.Errorf("%s\n%s", far[:20], near)
     }
@@ -63,7 +64,7 @@ func TestAvrFarJump(t mut testing.T) {
 // A byte's highest bit: the carry that goes into the first rol does not matter.
 func TestAvrHighestBit(t mut testing.T) {
     let code = "f:\n.L1:\n\trol\tr24\n\tclr\tr24\n\trol\tr24\n\tret\n"
-    let out, err = FixAssembly(code)
+    let out, err = FixAssembly(code, false)
     if err != error.No || !strings.HasPrefix(out, code) {
         t.Errorf("%v\n%s", err, out)
     }
@@ -81,5 +82,28 @@ func TestAvrWideReturns(t mut testing.T) {
         "\tmovw\tr24, r28\n\tsubi\tr24, 253\n\tsbci\tr25, 255\n\tmovw\tr22, r28\n\tsubi\tr22, 235\n\tsbci\tr23, 255\n\tret\n"
     if err != error.No || !strings.HasPrefix(out, want) {
         t.Errorf("%v\n%s", err, out)
+    }
+}
+
+// A doubled number whose upper half LLVM gave two registers with any value.
+func TestAvrDoubled(t mut testing.T) {
+    let head = "f:\n\tlsl\tr16\n\trol\tr17\n"
+    let _, lost = FixAssembly(head + "\tadc\tr18, r24\n\tret\n", false)
+    if !errors.Is(lost, ErrDoubled) {
+        t.Errorf("%v", lost)
+    }
+    let _, sure = FixAssembly(head + "\tadc\tr18, r24\n\tret\n", true)
+    if sure != error.No {
+        t.Errorf("%v", sure)
+    }
+    for good in []string{"\trol\tr18\n", "\tadc\tr18, r1\n", "\tadd\tr18, r2\n\tadc\tr19, r3\n", ".L1:\n\tadd\tr18, r2\n\tadc\tr19, r3\n"} {
+        let _, err = FixAssembly(head + good + "\tret\n", false)
+        if err != error.No {
+            t.Errorf("%v\n%s", err, good)
+        }
+    }
+    let ir = Doublings("  %2 = shl nuw i32 %x, 1, !dbg !3\n  %3 = shl i16 %y, 1\n  %4 = shl i32 %x, 2\n  %5 = shl i64 %z, 33\n")
+    if strings.Count(ir, "asm") != 6 || !strings.Contains(ir, "\n  %2 = shl i32 %dbl1.1.f, 1\n  %3 = shl i16 %y, 1\n  %4 = shl i32 %x, 2\n") {
+        t.Errorf("%s", ir)
     }
 }

@@ -20,7 +20,7 @@ import "strings"
 import "thread"
 import "time"
 
-func mux() http.ServeMux {
+func mux(started chan bool) http.ServeMux {
     let mut m = http.NewServeMux()
     m.HandleFunc("/login", func(w mut http.ResponseWriter, r mut http.Request) {
         http.SetCookie(mut w, http.Cookie{ Name: "session", Value: "goose 42", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode })
@@ -44,6 +44,7 @@ func mux() http.ServeMux {
             fh.Content[0] == 'H')
     })
     m.HandleFunc("/slow", func(w mut http.ResponseWriter, r mut http.Request) {
+        send(started, true)
         time.Sleep(400 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, "slow but done")
     })
@@ -77,7 +78,8 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
     let addr = l.Addr()
     let done = make(chan string, 1)
-    gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux(), Context: ctx }, l, clone(cert), secure, done))
+    let started = make(chan bool, 1)
+    gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux(started), Context: ctx }, l, clone(cert), secure, done))
     let mut scheme = "http"
     if secure {
         scheme = "https"
@@ -129,7 +131,7 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     let out = make(chan string, 1)
     let t = time.Now()
     gp.Go(fetch(clone(c), base + "/slow", out))
-    time.Sleep(100 * time.Millisecond)
+    let _, _ = recv(started)
     cancel()
     let slow, _ = recv(out)
     let served, _ = recv(done)

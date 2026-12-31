@@ -71,7 +71,7 @@ def program(rnd):
                 w = rnd.choice(W)
                 y = rnd.choice(vals[w]) if rnd.random() < .4 else str(rnd.choice([c for c in C if c < 1 << w]))
                 x = rnd.choice(vals[w])
-                body.append(f"    let {v} = " + rnd.choice([f"wrapAdd({x}, {y})", f"wrapSub({x}, {y})", f"wrapMul({x}, {y})", f"{x} ^ {y}", f"{x} >> {rnd.randrange(w)}"]))
+                body.append(f"    let {v} = " + rnd.choice([f"wrapAdd({x}, {y})", f"wrapSub({x}, {y})", f"wrapMul({x}, {y})", f"{x} ^ {y}", f"{x} >> {rnd.randrange(w)}", f"{x} << {rnd.choice([1, rnd.randrange(w)])}"]))
                 vals[w].append(v)
         used = [v for w in W for v in vals[w][1 if w < 64 else 2:]]
         out.append(f"func run{k}(a u8, b u16, c u32, d u64, e u64) u64 {{")

@@ -7,6 +7,7 @@ import "crypto/sha256"
 import "os/exec"
 import "flag"
 import "embed"
+import "errors"
 import "fmt"
 import "io"
 import "load"
@@ -22,7 +23,7 @@ import "thread"
 import "time"
 
 // Version is this release of honk.
-let Version = "0.6.10"
+let Version = "0.6.11"
 
 func main() {
     let args = os.Args()
@@ -881,18 +882,46 @@ func avrAssembly(cc string, args []string, src string, out string) error {
     let mut all = clone(args)
     // (joined ends of blocks would part the flags' saving from their restoring;
     // a function's large arrays stay out of its callers' frames)
-    append(mut all, []string{"-ffreestanding", "-Wno-override-module", "-mllvm", "-enable-tail-merge=false", "-mllvm", "-inline-max-stacksize=100", "-S", src, "-o", out}...)
+    append(mut all, []string{"-ffreestanding", "-Wno-override-module", "-mllvm", "-enable-tail-merge=false", "-mllvm", "-inline-max-stacksize=100", "-S", "-o"}...)
+    let first, ?err1 = clangText(cc, all, []string{out, src}, out)
+    let mut fixed, err2 = avrFixed(args, first, false)
+    if errors.Is(err2, check.ErrDoubled) { // again, in two steps
+        let ll = out + ".ll"
+        let ir, ?err3 = clangText(cc, all, []string{ll, src, "-emit-llvm"}, ll)
+        let ?err4 = os.WriteFile(ll, []u8(check.Doublings(ir)))
+        let second, err5 = clangText(cc, all, []string{out, ll, "-Xclang", "-disable-llvm-passes"}, out)
+        let _ = os.Remove(ll)
+        if err5 != error.No {
+            return err5
+        }
+        let f, err6 = avrFixed(args, second, true)
+        fixed = f
+        err2 = err6
+    }
+    if err2 != error.No {
+        return err2
+    }
+    return os.WriteFile(out, []u8(fixed))
+}
+
+func avrFixed(args []string, code string, barred bool) (string, error) {
+    if slices.Contains(args, "-mmcu=atmega2560") {
+        let wide, ?err = check.WideReturns(code)
+        return check.FixAssembly(wide, barred)
+    }
+    return check.FixAssembly(code, barred)
+}
+
+// clangText runs clang with args and more, and reads out, what it wrote.
+func clangText(cc string, args []string, more []string, out string) (string, error) {
+    let mut all = clone(args)
+    append(mut all, clone(more)...)
     let mut cmd = exec.Command(cc, all...)
     cmd.Stderr = os.Stderr()
     let ?err = cmd.Run()
-    let text, ?rerr = os.ReadFile(out)
-    let mut code, _ = string(text)
-    if slices.Contains(args, "-mmcu=atmega2560") {
-        let wide, ?werr = check.WideReturns(code)
-        code = wide
-    }
-    let fixed, ?ferr = check.FixAssembly(code)
-    return os.WriteFile(out, []u8(fixed))
+    let data, ?rerr = os.ReadFile(out)
+    let text, _ = string(data)
+    return text, error.No
 }
 
 // clangWasm compiles ir to the WebAssembly module out and writes honk.js,

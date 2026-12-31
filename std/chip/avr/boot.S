@@ -8,6 +8,9 @@ unexpected:
 _start:
     cli
     clr r1
+#ifdef __AVR_HAVE_EIJMP_EICALL__
+    out 0x3c, r1        ; EIND, the high byte of indirect calls: a bootloader leaves its own
+#endif
     ldi r28, lo8(__stack_top)
     ldi r29, hi8(__stack_top)
     out 0x3e, r29

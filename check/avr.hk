@@ -1,6 +1,7 @@
 module check
 
 import "errors"
+import "slices"
 import "strconv"
 import "strings"
 
@@ -327,6 +328,48 @@ func atLength(types map[string]string, t string, path []string) bool {
     return false
 }
 
+let ErrDoubled = errors.New("LLVM may have lost the carry of a doubled number (a bug of its AVR backend)")
+
+// Doublings puts, in ir as LLVM's optimizer left it, something that its code
+// generator cannot see through before each shift that ends up as such a
+// doubling: by one, or a multiple of 32 and one, of a number of 32 bits and
+// more. It takes 16 bits at a time (an asm statement takes no more on AVR), and
+// their upper parts stay what they are.
+func Doublings(ir string) string {
+    let mut out = ""
+    let mut n = 0
+    for line in strings.Split(ir, "\n") {
+        let f = strings.Fields(strings.ReplaceAll(line, ",", " ")) // %r = shl nuw i32 %x 1
+        let mut k = 3
+        for k < len(f) && (f[k] == "nuw" || f[k] == "nsw") {
+            k++
+        }
+        let mut bits = 0
+        if len(f) > k + 2 && f[2] == "shl" && slices.Contains([]string{"1", "33", "65", "97"}, f[k + 2]) {
+            let b, _ = strconv.Atoi(strings.TrimPrefix(f[k], "i"))
+            bits = b
+        }
+        if bits < 32 || bits % 16 != 0 {
+            append(mut out, line + "\n")
+            continue
+        }
+        n++
+        let v = "%dbl" + str(n)
+        let t = clone(f[k])
+        let mut sum = "0"
+        for i in 0..bits / 16 {
+            let p = v + "." + str(i)
+            let at = str(i * 16)
+            append(mut out, sp("  %s.a = lshr %s %s, %s\n  %s.b = trunc %s %s.a to i16\n", p, t, f[k + 1], at, p, t, p))
+            append(mut out, sp("  %s.c = call i16 asm \"\", \"=r,0\"(i16 %s.b)\n  %s.d = zext i16 %s.c to %s\n", p, p, p, p, t))
+            append(mut out, sp("  %s.e = shl %s %s.d, %s\n  %s.f = or %s %s, %s.e\n", p, t, p, at, p, t, sum, p))
+            sum = p + ".f"
+        }
+        append(mut out, sp("  %s = shl %s %s, %s\n", f[0], t, sum, f[k + 2]))
+    }
+    return out
+}
+
 // FixAssembly puts right mistakes of LLVM 23 in code, what clang -S wrote
 // for an AVR chip (scripts/avrfuzz.py found them):
 //   - it adds a constant by subtracting its opposite (subi, sbci), which
@@ -339,11 +382,18 @@ func atLength(types map[string]string, t string, path []string) bool {
 //     the flags would. They are kept in another register then.
 //   - it compares r1, the 0 it always has, with 0 by an instruction (cpi)
 //     that does not take that register.
+//
+// A number added to itself with a carry from below, whose upper half LLVM knows
+// not to matter, may become two registers with any value instead of one with
+// itself, and the carry is lost among them. Two numbers with equal lower halves
+// look the same: ErrDoubled says to compile again after Doublings, which leaves
+// only those (barred).
 // An argument lost in r30 (slotsFirst) is an error, and so is an addition's
 // carry in a subtraction: it was not seen, and what it needs is not known.
-func FixAssembly(code string) (string, error) {
+func FixAssembly(code string, barred bool) (string, error) {
+    let mut doubles = false // a number is being added to itself
     let mut out = ""
-    let mut last = ""       // what set the carry: add, sub, or "" (anything else)
+    let mut last = ""       // what set the carry: add, lsl, sub, or "" (anything else)
     let mut kept = ""       // last, when the flags were put aside
     let mut product = false // r0 holds a product
     let mut pushed = false
@@ -362,6 +412,7 @@ func FixAssembly(code string) (string, error) {
                     return "", errors.New("LLVM parted the flags' saving from their restoring: " + fields[0])
                 }
                 last = "label"
+                doubles = false
                 if line[0] != '.' { // another function
                     product = false
                     lost = false
@@ -396,6 +447,10 @@ func FixAssembly(code string) (string, error) {
             aside = false
         }
         let same = len(fields) == 3 && fields[1] == fields[2]
+        if op == "adc" && !same && doubles && fields[2] != "r1" && !barred {
+            return "", ErrDoubled
+        }
+        doubles = op == "rol" && (last == "lsl" || doubles) || doubles && slices.Contains([]string{"movw", "mov", "ldd", "std", "ldi", "in", "out"}, op)
         if op == "cpi" && fields[1] == "r1" && fields[2] == "0" { // (r1 is always 0, and cpi takes only r16 and up)
             append(mut out, "\tcp\tr1, r1\n")
             last = "sub"
@@ -405,7 +460,7 @@ func FixAssembly(code string) (string, error) {
             n++
             append(mut out, sp("\tbrcs\t.Lcarry%s\n\tsec\n\trjmp\t.Lcarried%s\n.Lcarry%s:\n\tclc\n.Lcarried%s:\n", str(n), str(n), str(n), str(n)))
         }
-        if (op == "sbci" || op == "sbc" && !same) && last == "add" {
+        if (op == "sbci" || op == "sbc" && !same) && (last == "add" || last == "lsl") {
             return "", errors.New("LLVM took the carry of an addition in a subtraction (a bug of its AVR backend): " + strings.TrimSpace(text))
         }
         if op == "in" && fields[2] == "63" {
@@ -436,7 +491,9 @@ func FixAssembly(code string) (string, error) {
                 pushed = false
                 continue
             }
-        } else if op == "add" || op == "adc" || op == "adiw" || op == "lsl" || op == "rol" {
+        } else if op == "lsl" {
+            last = "lsl"
+        } else if op == "add" || op == "adc" || op == "adiw" || op == "rol" {
             last = "add"
         } else if op == "sub" || op == "subi" || op == "sbc" || op == "sbci" || op == "sbiw" || op == "cp" || op == "cpc" || op == "cpi" {
             last = "sub"

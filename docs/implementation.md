@@ -2268,6 +2268,12 @@ scripts/avrfuzz.py, the sweep of the examples and a real Nano:
 - With more than 128 KB of flash (ATmega2560) a call stores 3 bytes to return
   to, where LLVM counts 2: arguments on the stack are read one byte off.
   WideReturns (check/avrwide.hk) moves those reads.
+- A 32-bit number shifted left by one is added to itself; when only the carry
+  into its upper half matters, that half becomes "any value", used twice, and
+  the two uses get different registers: the carry is lost. FixAssembly sees the
+  pattern (ErrDoubled), and avrAssembly compiles the file again in two steps,
+  with an empty asm statement on such numbers between them (Doublings). What
+  looks so after that is two numbers with equal lower halves.
 - A jump of more than 4 KB (`rjmp`) lands 8 KB away, and lld does not say so:
   FixAssembly writes `jmp` where the label may be that far.
 
@@ -2285,6 +2291,10 @@ taken, neighbours are joined: 450 bytes more than lists by size, which kept
 Blocks' ends are not joined (-enable-tail-merge=false, 2% of code): that would
 part the saving of the flags from their restoring, and what is put right at one
 end only would be wrong.
+
+Not LLVM's: a Mega's bootloader leaves EIND, the high byte of indirect calls
+(closures, interfaces), as it had it, and the first one went elsewhere; boot.S
+clears it. QEMU starts with 0 there: only a real board shows it.
 
 What FixAssembly cannot put right it refuses: the build fails, rather than
 the program. There may be more such mistakes: avrfuzz compares random
