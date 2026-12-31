@@ -1,0 +1,121 @@
+module vector
+
+import "image"
+import "math"
+import "testing"
+
+let ink = image.Color{ R: 0, G: 0, B: 0, A: 0xffff }
+
+// sum is how many pixels are covered, parts counted.
+func sum(m image.Image) f64 {
+    let mut s = 0.0
+    for let mut i = 3; i < len(m.Pix); i += 4 {
+        s += f64(m.Pix[i]) / 255.0
+    }
+    return s
+}
+
+func about(t mut testing.T, what string, got f64, want f64) {
+    if !(math.Abs(got - want) <= max(want * 0.004, 0.2)) {
+        t.Errorf("%v: %.3f and not %.3f", what, got, want)
+    }
+}
+
+func filled(p Path, odd bool) f64 {
+    let mut c = New(100, 100)
+    c.EvenOdd = odd
+    c.Fill(p, Solid(ink))
+    return sum(c.Image)
+}
+
+func drawn(p Path, l Line) f64 {
+    let mut c = New(100, 100)
+    c.Stroke(p, l, Solid(ink))
+    return sum(c.Image)
+}
+
+func TestAreas(t mut testing.T) {
+    let mut p Path
+    p.Rect(10.25, 20.5, 30.5, 40.25)
+    about(mut t, "a rectangle", filled(p, false), 30.5 * 40.25)
+    p.Rect(20.25, 30.5, 10.0, 10.0)
+    about(mut t, "twice round", filled(p, false), 30.5 * 40.25)
+    about(mut t, "twice round is outside", filled(p, true), 30.5 * 40.25 - 100.0)
+    let mut e Path
+    e.Ellipse(50.0, 50.0, 40.0, 25.0)
+    about(mut t, "an ellipse", filled(e, false), math.Pi * 1000.0)
+    about(mut t, "how long a circle is", drawn(e, Line{ Width: 2.0 }), 2.0 * e.Length())
+    let mut out Path // half of it left, and above
+    out.Rect(-50.0, -50.0, 100.0, 100.0)
+    about(mut t, "cut", filled(out, false), 2500.0)
+    let mut far Path
+    far.MoveTo(-1000000.0, 50.0)
+    far.LineTo(50.0, -1000000.0)
+    far.LineTo(1000000.0, 50.0)
+    far.LineTo(50.0, 1000000.0)
+    about(mut t, "all", filled(far, false), 10000.0)
+}
+
+func TestLines(t mut testing.T) {
+    let mut p Path
+    p.MoveTo(20.0, 20.0)
+    p.LineTo(70.0, 20.0)
+    about(mut t, "butt", drawn(p, Line{ Width: 10.0 }), 500.0)
+    about(mut t, "square", drawn(p, Line{ Width: 10.0, Cap: SquareCap }), 600.0)
+    about(mut t, "round", drawn(p, Line{ Width: 10.0, Cap: RoundCap }), 500.0 + 25.0 * math.Pi)
+    about(mut t, "dashes", drawn(p, Line{ Width: 10.0, Dash: []f64{10.0, 5.0} }), 350.0)
+    about(mut t, "later", drawn(p, Line{ Width: 10.0, Dash: []f64{10.0, 5.0}, Skip: 5.0 }), 350.0)
+    about(mut t, "one length", drawn(p, Line{ Width: 10.0, Dash: []f64{10.0} }), 300.0)
+    p.LineTo(70.0, 70.0)
+    about(mut t, "a point", drawn(p, Line{ Width: 10.0 }), 1000.0)
+    about(mut t, "cut", drawn(p, Line{ Width: 10.0, Join: Bevel }), 987.5)
+    about(mut t, "too long", drawn(p, Line{ Width: 10.0, Miter: 1.2 }), 987.5)
+    about(mut t, "a round one", drawn(p, Line{ Width: 10.0, Join: RoundJoin }), 975.0 + 25.0 * math.Pi / 4.0)
+    p.Close()
+    let mut dot Path
+    dot.MoveTo(50.0, 50.0)
+    dot.LineTo(50.0, 50.0)
+    about(mut t, "a dot", drawn(dot, Line{ Width: 20.0, Cap: RoundCap }), 100.0 * math.Pi)
+    about(mut t, "no dot", drawn(dot, Line{ Width: 20.0 }), 0.0)
+}
+
+func TestPaints(t mut testing.T) {
+    let mut p Path
+    p.Rect(0.0, 0.0, 100.0, 100.0)
+    let g = Gradient{ Stops: []Stop{Stop{ At: 0.0, Color: image.RGB(0, 0, 0) }, Stop{ At: 1.0, Color: image.RGB(200, 100, 0) }} }
+    let mut c = New(100, 100)
+    c.Fill(p, Linear(clone(g), [4]f64{0.0, 0.0, 100.0, 0.0}))
+    if c.Image.At(50, 9).R >> 8 < 99 || c.Image.At(50, 9).R >> 8 > 102 || c.Image.At(99, 99).G >> 8 < 98 {
+        t.Error("linear", c.Image.At(50, 9), c.Image.At(99, 99))
+    }
+    c.Fill(p, Radial(g, [6]f64{50.0, 50.0, 0.0, 50.0, 50.0, 40.0}))
+    if c.Image.At(50, 50).R >> 8 > 5 || c.Image.At(70, 50).R >> 8 < 100 || c.Image.At(70, 50).R >> 8 > 105 || c.Image.At(95, 95).R >> 8 != 200 {
+        t.Error("radial", c.Image.At(50, 50), c.Image.At(70, 50), c.Image.At(95, 95))
+    }
+    let mut m = image.New(2, 1, image.RGBA)
+    m.Set(0, 0, image.RGB(255, 0, 0))
+    m.Set(1, 0, image.RGB(0, 0, 255))
+    c.Opacity = 0.5
+    c.Fill(p, Solid(image.RGB(255, 255, 255)))
+    c.Opacity = 1.0
+    c.Fill(p, Picture(m, Zoom(10.0, 10.0), true))
+    if c.Image.At(4, 50).R >> 8 < 240 || c.Image.At(35, 3).B >> 8 < 240 || c.Image.At(45, 3).R >> 8 < 240 {
+        t.Error("picture", c.Image.At(4, 50), c.Image.At(35, 3), c.Image.At(45, 3))
+    }
+}
+
+func TestStrange(t mut testing.T) {
+    let mut c = New(10, 10)
+    for v in [5]f64{math.NaN(), math.Inf(1), 1e300, -1e300, 0.0} {
+        let mut p Path
+        p.LineTo(v, 5.0)
+        p.CubicTo(1.0, v, v, 2.0, 3.0, 3.0)
+        p.ArcTo(v, 3.0, 1.0, true, false, 9.0, v)
+        p.Close()
+        c.Fill(p, Solid(ink))
+        c.Stroke(p, Line{ Width: v, Dash: []f64{v, 1.0} }, Solid(ink))
+        c.Matrix = Matrix{ A: v, D: 1.0 }
+        c.Stroke(p, Line{ Width: 1.0, Dash: []f64{0.001, 1.0}, Join: RoundJoin }, Solid(ink))
+        c.Matrix = Same
+    }
+}

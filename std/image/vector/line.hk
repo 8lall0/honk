@@ -1,0 +1,304 @@
+module vector
+
+import "math"
+
+type Cap i64
+
+let (
+    Butt Cap = iota // it ends where the path does
+    RoundCap
+    SquareCap // half its width later
+)
+
+type Join i64
+
+let (
+    Miter Join = iota // a point, when it is not too long
+    RoundJoin
+    Bevel // cut
+)
+
+// Line is how a path is drawn as a line.
+struct Line {
+    Width f64
+    Cap   Cap
+    Join  Join
+    Miter f64   // how many times the width a point may be long; 0 is 4
+    Dash  []f64 // how long it is drawn, and not, and so on
+    Skip  f64   // where in Dash it starts
+}
+
+// Outline is the shape of the path drawn as a line, to be filled where any of its
+// pieces is; curves are lines no more than far from them.
+func (p Path) Outline(l Line, far f64) Path {
+    let mut out Path
+    if !(l.Width > 0.0) {
+        return out
+    }
+    let half = l.Width / 2.0
+    for r in p.runs(far) {
+        // the same place twice says nothing
+        let mut clean run
+        clean.closed = r.closed
+        for i, q in r.at {
+            if len(clean.at) == 0 || q != clean.at[len(clean.at) - 1] {
+                append(mut clean.at, q)
+                append(mut clean.bent, r.bent[i])
+            }
+        }
+        for piece in dashed(clean, l) {
+            stroke(mut out, piece, l, half, far)
+        }
+    }
+    return out
+}
+
+// dashed cuts a run in what is drawn of it.
+func dashed(r run, l Line) []run {
+    let mut all = 0.0
+    for d in l.Dash {
+        if !(d >= 0.0) {
+            return []run{clone(r)}
+        }
+        all += d
+    }
+    if all <= 0.0 || !isNumber(all) || len(r.at) < 2 {
+        return []run{clone(r)}
+    }
+    let n = len(l.Dash)
+    // an odd list is gone through twice
+    let mut which = 0
+    let mut left = math.Mod(l.Skip, all * 2.0)
+    if left < 0.0 {
+        left += all * 2.0
+    }
+    for left >= l.Dash[which % n] {
+        left -= l.Dash[which % n]
+        which++
+        if which >= n * 2 {
+            break
+        }
+    }
+    let first = which % 2 == 0
+    left = l.Dash[which % n] - left
+    let mut out []run
+    let mut now run
+    let mut sum = 0.0
+    for i in 1..len(r.at) {
+        sum += math.Hypot(r.at[i][0] - r.at[i - 1][0], r.at[i][1] - r.at[i - 1][1])
+    }
+    if sum / all * f64(n) > 1000000.0 {
+        return []run{clone(r)} // finer than can be seen
+    }
+    if first {
+        append(mut now.at, r.at[0])
+        append(mut now.bent, false)
+    }
+    for i in 1..len(r.at) {
+        let a = r.at[i - 1]
+        let b = r.at[i]
+        let long = math.Hypot(b[0] - a[0], b[1] - a[1])
+        let mut done = 0.0
+        for long - done > left {
+            done += left
+            let q = [2]f64{a[0] + (b[0] - a[0]) * done / long, a[1] + (b[1] - a[1]) * done / long}
+            if which % 2 == 0 {
+                append(mut now.at, q)
+                append(mut now.bent, false)
+                append(mut out, take(mut now))
+            } else {
+                append(mut now.at, q)
+                append(mut now.bent, false)
+            }
+            which++
+            left = l.Dash[which % n]
+        }
+        left -= long - done
+        if which % 2 == 0 {
+            append(mut now.at, b)
+            append(mut now.bent, r.bent[i])
+        }
+    }
+    if len(now.at) > 0 {
+        if r.closed && first && len(out) > 0 {
+            // the last goes on into the first
+            for i in 1..len(out[0].at) {
+                append(mut now.at, out[0].at[i])
+                append(mut now.bent, out[0].bent[i])
+            }
+            out[0] = now
+        } else if r.closed && first {
+            return []run{clone(r)}
+        } else {
+            append(mut out, now)
+        }
+    }
+    return out
+}
+
+// poly puts a piece in p; all go round the same way, so that where two are the
+// sum is not less.
+func poly(p mut Path, at [][2]f64) {
+    let mut area = 0.0
+    for i in 0..len(at) {
+        let a = at[i]
+        let b = at[(i + 1) % len(at)]
+        area += a[0] * b[1] - a[1] * b[0]
+    }
+    for i in 0..len(at) {
+        let mut q = at[i]
+        if area < 0.0 {
+            q = at[len(at) - 1 - i]
+        }
+        if i == 0 {
+            p.MoveTo(q[0], q[1])
+        } else {
+            p.LineTo(q[0], q[1])
+        }
+    }
+    p.Close()
+}
+
+// fan is a piece of a circle round c, from the angle a on by more.
+func fan(p mut Path, c [2]f64, half f64, a f64, more f64, far f64) {
+    let each = 2.0 * math.Acos(max(1.0 - far / half, 0.5))
+    let n = whole(math.Ceil(math.Abs(more) / each), 1, 1000)
+    let mut at = [][2]f64{c}
+    for i in 0..n + 1 {
+        let t = a + more * f64(i) / f64(n)
+        append(mut at, [2]f64{c[0] + half * math.Cos(t), c[1] + half * math.Sin(t)})
+    }
+    poly(mut p, at)
+}
+
+func stroke(out mut Path, r run, l Line, half f64, far0 f64) {
+    let far = max(far0, half / 100000.0)
+    let n = len(r.at)
+    if n == 0 {
+        return
+    }
+    if n == 1 {
+        // a dot, that only has its ends
+        let c = r.at[0]
+        if l.Cap == RoundCap {
+            fan(mut out, c, half, 0.0, 2.0 * math.Pi, far)
+        } else if l.Cap == SquareCap {
+            poly(mut out, [][2]f64{[2]f64{c[0] - half, c[1] - half}, [2]f64{c[0] + half, c[1] - half}, [2]f64{c[0] + half, c[1] + half}, [2]f64{c[0] - half, c[1] + half}})
+        }
+        return
+    }
+    let ends = !r.closed
+    let mut right [][2]f64 // the sides of a piece of a curve
+    let mut left [][2]f64
+    for i in 1..n {
+        let a = r.at[i - 1]
+        let b = r.at[i]
+        let long = math.Hypot(b[0] - a[0], b[1] - a[1])
+        if !(long > 0.0) || !isNumber(long) {
+            continue
+        }
+        let dx = (b[0] - a[0]) / long * half
+        let dy = (b[1] - a[1]) / long * half
+        let mut a1 = a
+        let mut b1 = b
+        if ends && l.Cap == SquareCap {
+            if i == 1 {
+                a1 = [2]f64{a[0] - dx, a[1] - dy}
+            }
+            if i == n - 1 {
+                b1 = [2]f64{b[0] + dx, b[1] + dy}
+            }
+        }
+        if ends && l.Cap == RoundCap {
+            let to = math.Atan2(dy, dx)
+            if i == 1 {
+                fan(mut out, a, half, to + math.Pi / 2.0, math.Pi, far)
+            }
+            if i == n - 1 {
+                fan(mut out, b, half, to - math.Pi / 2.0, math.Pi, far)
+            }
+        }
+        if len(right) == 0 {
+            append(mut right, [2]f64{a1[0] + dy, a1[1] - dx})
+            append(mut left, [2]f64{a1[0] - dy, a1[1] + dx})
+        }
+        if i < n - 1 && r.bent[i] {
+            // a curve goes on: both sides turn with it, unless it is too tight
+            let c = r.at[i + 1]
+            let more = math.Hypot(c[0] - b[0], c[1] - b[1])
+            let ux = dx / half + (c[0] - b[0]) / more
+            let uy = dy / half + (c[1] - b[1]) / more
+            let size = math.Hypot(ux, uy)                            // 2 when straight on
+            let bend = math.Sqrt(max(4.0 - size * size, 0.0)) / size // of half the angle, the tangent
+            if size > 1.9 && bend * half * 2.0 < min(long, more) {
+                let k = half * 2.0 / (size * size)
+                append(mut right, [2]f64{b[0] + uy * k, b[1] - ux * k})
+                append(mut left, [2]f64{b[0] - uy * k, b[1] + ux * k})
+                continue
+            }
+        }
+        append(mut right, [2]f64{b1[0] + dy, b1[1] - dx})
+        append(mut left, [2]f64{b1[0] - dy, b1[1] + dx})
+        for let mut k = len(left) - 1; k >= 0; k-- {
+            append(mut right, left[k])
+        }
+        for k, q in right {
+            if k == 0 {
+                out.MoveTo(q[0], q[1])
+            } else {
+                out.LineTo(q[0], q[1])
+            }
+        }
+        out.Close()
+        truncate(mut right, 0)
+        truncate(mut left, 0)
+        // the corner at b
+        let mut c = b
+        if i < n - 1 {
+            c = r.at[i + 1]
+        } else if r.closed {
+            c = r.at[1]
+        } else {
+            continue
+        }
+        let more = math.Hypot(c[0] - b[0], c[1] - b[1])
+        if !(more > 0.0) || !isNumber(more) {
+            continue
+        }
+        let ex = (c[0] - b[0]) / more * half
+        let ey = (c[1] - b[1]) / more * half
+        let cross = dx * ey - dy * ex
+        let dot = dx * ex + dy * ey
+        let bend = math.Atan2(cross, dot)
+        if bend == 0.0 {
+            continue
+        }
+        // the side that is open: left of the way when it turns right
+        let mut side = 1.0
+        if bend > 0.0 {
+            side = -1.0
+        }
+        let p1 = [2]f64{b[0] - dy * side, b[1] + dx * side}
+        let p2 = [2]f64{b[0] - ey * side, b[1] + ex * side}
+        if l.Join == RoundJoin || r.bent[i] && i < n - 1 {
+            fan(mut out, b, half, math.Atan2(p1[1] - b[1], p1[0] - b[0]), bend, far)
+            continue
+        }
+        if l.Join == Miter {
+            let mut limit = l.Miter
+            if limit <= 0.0 {
+                limit = 4.0
+            }
+            let s = math.Cos(bend / 2.0) // of half the angle inside
+            if s > 0.000001 && 1.0 / s <= limit {
+                let mx = p1[0] + p2[0] - 2.0 * b[0]
+                let my = p1[1] + p2[1] - 2.0 * b[1]
+                let size = math.Hypot(mx, my)
+                let k = half / s / size
+                poly(mut out, [][2]f64{b, p1, [2]f64{b[0] + mx * k, b[1] + my * k}, p2})
+                continue
+            }
+        }
+        poly(mut out, [][2]f64{b, p1, p2})
+    }
+}

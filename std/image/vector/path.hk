@@ -1,0 +1,428 @@
+module vector
+
+import "math"
+
+// Matrix moves points: x, y goes to A*x + C*y + E, B*x + D*y + F.
+struct Matrix {
+    A f64
+    B f64
+    C f64
+    D f64
+    E f64
+    F f64
+}
+
+// Same leaves points where they are.
+let Same = Matrix{ A: 1.0, D: 1.0 }
+
+func Move(x f64, y f64) Matrix {
+    return Matrix{ A: 1.0, D: 1.0, E: x, F: y }
+}
+
+func Zoom(x f64, y f64) Matrix {
+    return Matrix{ A: x, D: y }
+}
+
+// Rotate turns clockwise round 0, 0 by an angle in radians.
+func Rotate(angle f64) Matrix {
+    let s = math.Sin(angle)
+    let c = math.Cos(angle)
+    return Matrix{ A: c, B: s, C: -s, D: c }
+}
+
+// Then is m first, and n of what m gives.
+func (m Matrix) Then(n Matrix) Matrix {
+    return Matrix{ A: m.A * n.A + m.B * n.C, B: m.A * n.B + m.B * n.D, C: m.C * n.A + m.D * n.C, D: m.C * n.B + m.D * n.D, E: m.E * n.A + m.F * n.C + n.E, F: m.E * n.B + m.F * n.D + n.F }
+}
+
+// At is where the point x, y goes.
+func (m Matrix) At(x f64, y f64) (f64, f64) {
+    return m.A * x + m.C * y + m.E, m.B * x + m.D * y + m.F
+}
+
+// Back undoes m; false when m makes all flat.
+func (m Matrix) Back() (Matrix, bool) {
+    let d = m.A * m.D - m.B * m.C
+    if d == 0.0 || !isNumber(d) {
+        return Same, false
+    }
+    return Matrix{ A: m.D / d, B: -m.B / d, C: -m.C / d, D: m.A / d, E: (m.C * m.F - m.D * m.E) / d, F: (m.B * m.E - m.A * m.F) / d }, true
+}
+
+// Scale is how much larger m makes things, one way with another.
+func (m Matrix) Scale() f64 {
+    return math.Sqrt(math.Abs(m.A * m.D - m.B * m.C))
+}
+
+func isNumber(v f64) bool {
+    return v - v == 0.0
+}
+
+// the kinds of step
+let (
+    move u8 = iota
+    line
+    cubic
+    shut
+)
+
+struct step {
+    kind u8
+    p    [6]f64
+}
+
+// Path is an outline of lines and curves, one or many. Y goes down.
+struct Path {
+    steps []step
+    x     f64 // where the last step ended
+    y     f64
+    fromX f64 // where the outline started
+    fromY f64
+}
+
+// Empty reports whether nothing was put in the path.
+func (p Path) Empty() bool {
+    return len(p.steps) == 0
+}
+
+// Last is where the path is.
+func (p Path) Last() (f64, f64) {
+    return p.x, p.y
+}
+
+func (p mut Path) MoveTo(x f64, y f64) {
+    append(mut p.steps, step{ kind: move, p: [6]f64{x, y} })
+    p.x = x
+    p.y = y
+    p.fromX = x
+    p.fromY = y
+}
+
+func (p mut Path) LineTo(x f64, y f64) {
+    p.begun()
+    append(mut p.steps, step{ kind: line, p: [6]f64{x, y} })
+    p.x = x
+    p.y = y
+}
+
+// begun starts an outline where the last one was closed.
+func (p mut Path) begun() {
+    if len(p.steps) == 0 || p.steps[len(p.steps) - 1].kind == shut {
+        p.MoveTo(p.x, p.y)
+    }
+}
+
+// QuadTo draws a curve to x, y that x1, y1 pulls to itself.
+func (p mut Path) QuadTo(x1 f64, y1 f64, x f64, y f64) {
+    let px = p.x
+    let py = p.y
+    p.CubicTo(px + (x1 - px) * 2.0 / 3.0, py + (y1 - py) * 2.0 / 3.0, x + (x1 - x) * 2.0 / 3.0, y + (y1 - y) * 2.0 / 3.0, x, y)
+}
+
+// CubicTo draws a curve to x, y that leaves toward x1, y1 and comes from x2, y2.
+func (p mut Path) CubicTo(x1 f64, y1 f64, x2 f64, y2 f64, x f64, y f64) {
+    p.begun()
+    append(mut p.steps, step{ kind: cubic, p: [6]f64{x1, y1, x2, y2, x, y} })
+    p.x = x
+    p.y = y
+}
+
+// ArcTo draws to x, y a piece of an ellipse of those radii, turned by an angle in
+// radians: the long way round or the short one, clockwise or not, as in SVG.
+func (p mut Path) ArcTo(rx0 f64, ry0 f64, turn f64, long bool, clockwise bool, x f64, y f64) {
+    let mut rx = math.Abs(rx0)
+    let mut ry = math.Abs(ry0)
+    if p.x == x && p.y == y {
+        return
+    }
+    if rx == 0.0 || ry == 0.0 || !isNumber(rx + ry + turn + x + y) {
+        p.LineTo(x, y)
+        return
+    }
+    let c = math.Cos(turn)
+    let s = math.Sin(turn)
+    let dx = (p.x - x) / 2.0
+    let dy = (p.y - y) / 2.0
+    let ax = c * dx + s * dy
+    let ay = c * dy - s * dx
+    // too small to reach: as large as needed
+    let need = ax * ax / (rx * rx) + ay * ay / (ry * ry)
+    if need > 1.0 {
+        rx *= math.Sqrt(need)
+        ry *= math.Sqrt(need)
+    }
+    let low = rx * rx * ay * ay + ry * ry * ax * ax
+    let mut k = 0.0
+    if low > 0.0 {
+        k = math.Sqrt(max(rx * rx * ry * ry - low, 0.0) / low)
+    }
+    if long == clockwise {
+        k = -k
+    }
+    let ox = k * rx * ay / ry
+    let oy = -k * ry * ax / rx
+    let mx = c * ox - s * oy + (p.x + x) / 2.0
+    let my = s * ox + c * oy + (p.y + y) / 2.0
+    let from = math.Atan2((ay - oy) / ry, (ax - ox) / rx)
+    let mut by = math.Atan2((-ay - oy) / ry, (-ax - ox) / rx) - from
+    if clockwise && by < 0.0 {
+        by += 2.0 * math.Pi
+    } else if !clockwise && by > 0.0 {
+        by -= 2.0 * math.Pi
+    }
+    let n = whole(math.Ceil(math.Abs(by) / (math.Pi / 2.0) - 0.000001), 1, 5)
+    let each = by / f64(n)
+    let pull = 4.0 / 3.0 * math.Tan(each / 4.0)
+    for i in 0..n {
+        let a = from + each * f64(i)
+        let b = a + each
+        let put = func(u f64, v f64) [2]f64 { return [2]f64{mx + c * rx * u - s * ry * v, my + s * rx * u + c * ry * v} }
+        let p1 = put(math.Cos(a) - pull * math.Sin(a), math.Sin(a) + pull * math.Cos(a))
+        let p2 = put(math.Cos(b) + pull * math.Sin(b), math.Sin(b) - pull * math.Cos(b))
+        let mut end = put(math.Cos(b), math.Sin(b))
+        if i == n - 1 {
+            end = [2]f64{x, y}
+        }
+        p.CubicTo(p1[0], p1[1], p2[0], p2[1], end[0], end[1])
+    }
+}
+
+// Close draws a line back to where the outline started.
+func (p mut Path) Close() {
+    if len(p.steps) == 0 || p.steps[len(p.steps) - 1].kind == shut {
+        return
+    }
+    append(mut p.steps, step{ kind: shut })
+    p.x = p.fromX
+    p.y = p.fromY
+}
+
+func (p mut Path) Rect(x f64, y f64, w f64, h f64) {
+    p.MoveTo(x, y)
+    p.LineTo(x + w, y)
+    p.LineTo(x + w, y + h)
+    p.LineTo(x, y + h)
+    p.Close()
+}
+
+// RoundRect is Rect with corners of a quarter of an ellipse of those radii.
+func (p mut Path) RoundRect(x f64, y f64, w f64, h f64, rx0 f64, ry0 f64) {
+    let rx = min(rx0, w / 2.0)
+    let ry = min(ry0, h / 2.0)
+    if !(rx > 0.0 && ry > 0.0) {
+        p.Rect(x, y, w, h)
+        return
+    }
+    p.MoveTo(x + rx, y)
+    p.LineTo(x + w - rx, y)
+    p.ArcTo(rx, ry, 0.0, false, true, x + w, y + ry)
+    p.LineTo(x + w, y + h - ry)
+    p.ArcTo(rx, ry, 0.0, false, true, x + w - rx, y + h)
+    p.LineTo(x + rx, y + h)
+    p.ArcTo(rx, ry, 0.0, false, true, x, y + h - ry)
+    p.LineTo(x, y + ry)
+    p.ArcTo(rx, ry, 0.0, false, true, x + rx, y)
+    p.Close()
+}
+
+func (p mut Path) Ellipse(x f64, y f64, rx f64, ry f64) {
+    p.MoveTo(x + rx, y)
+    p.ArcTo(rx, ry, 0.0, false, true, x, y + ry)
+    p.ArcTo(rx, ry, 0.0, false, true, x - rx, y)
+    p.ArcTo(rx, ry, 0.0, false, true, x, y - ry)
+    p.ArcTo(rx, ry, 0.0, false, true, x + rx, y)
+    p.Close()
+}
+
+// Add puts q's outlines after p's.
+func (p mut Path) Add(q Path) {
+    append(mut p.steps, q.steps...)
+    p.x = q.x
+    p.y = q.y
+    p.fromX = q.fromX
+    p.fromY = q.fromY
+}
+
+// Under is the path moved by m.
+func (p Path) Under(m Matrix) Path {
+    let mut out = clone(p)
+    for i in 0..len(out.steps) {
+        for let mut k = 0; k < 6; k += 2 {
+            let x, y = m.At(p.steps[i].p[k], p.steps[i].p[k + 1])
+            out.steps[i].p[k] = x
+            out.steps[i].p[k + 1] = y
+        }
+    }
+    let x, y = m.At(p.x, p.y)
+    let fx, fy = m.At(p.fromX, p.fromY)
+    out.x = x
+    out.y = y
+    out.fromX = fx
+    out.fromY = fy
+    return out
+}
+
+// Box is the smallest upright rectangle round the path: from x, y to x, y.
+func (p Path) Box() (f64, f64, f64, f64) {
+    let mut any = false
+    let mut b [4]f64
+    for r in p.runs(0.0) {
+        for q in r.at {
+            if !any {
+                b = [4]f64{q[0], q[1], q[0], q[1]}
+                any = true
+            }
+            b = [4]f64{min(b[0], q[0]), min(b[1], q[1]), max(b[2], q[0]), max(b[3], q[1])}
+        }
+    }
+    return b[0], b[1], b[2], b[3]
+}
+
+// Length is how long all its lines and curves are.
+func (p Path) Length() f64 {
+    let mut sum = 0.0
+    for r in p.runs(0.01) {
+        for i in 1..len(r.at) {
+            sum += math.Hypot(r.at[i][0] - r.at[i - 1][0], r.at[i][1] - r.at[i - 1][1])
+        }
+    }
+    return sum
+}
+
+// Along is the place so far along the path, and the angle it goes at there; false
+// when the path is shorter.
+func (p Path) Along(given f64) (f64, f64, f64, bool) {
+    let mut left = given
+    if left < 0.0 {
+        return 0.0, 0.0, 0.0, false
+    }
+    for r in p.runs(0.01) {
+        for i in 1..len(r.at) {
+            let a = r.at[i - 1]
+            let b = r.at[i]
+            let long = math.Hypot(b[0] - a[0], b[1] - a[1])
+            if long > 0.0 && left <= long {
+                let t = left / long
+                return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, math.Atan2(b[1] - a[1], b[0] - a[0]), true
+            }
+            left -= long
+        }
+    }
+    return 0.0, 0.0, 0.0, false
+}
+
+// Corners gives each place where a step ends, as SVG's markers want them: x, y,
+// and the angles it is come to and left at; NaN when there is none.
+func (p Path) Corners() [][4]f64 {
+    let mut out [][4]f64
+    let none = math.NaN()
+    let mut at = [2]f64{0.0, 0.0}
+    let mut start = 0 // the outline's first
+    let angle = func(a [2]f64, b [2]f64, c [2]f64, d [2]f64) f64 {
+        for q in [3][2]f64{b, c, d} {
+            if q != a {
+                return math.Atan2(q[1] - a[1], q[0] - a[0])
+            }
+        }
+        return none
+    }
+    for s in p.steps {
+        let mut end = [2]f64{s.p[0], s.p[1]}
+        if s.kind == move {
+            start = len(out)
+            append(mut out, [4]f64{end[0], end[1], none, none})
+            at = end
+            continue
+        }
+        let mut b = end
+        let mut c = end
+        if s.kind == cubic {
+            c = [2]f64{s.p[2], s.p[3]}
+            end = [2]f64{s.p[4], s.p[5]}
+        } else if s.kind == shut {
+            end = [2]f64{out[start][0], out[start][1]}
+            b = end
+            c = end
+        }
+        out[len(out) - 1][3] = angle(at, b, c, end)
+        let mut to = angle(end, c, b, at)
+        to += math.Pi
+        append(mut out, [4]f64{end[0], end[1], to, none})
+        if s.kind == shut {
+            let first = out[start][3]
+            out[len(out) - 1][3] = first
+            out[start][2] = to
+        }
+        at = end
+    }
+    return out
+}
+
+// run is an outline made of straight lines.
+struct run {
+    at     [][2]f64
+    bent   []bool // whether the outline is a curve at each
+    closed bool
+}
+
+// runs makes the curves lines no more than far from them; 0 gives the box a
+// thousandth of its size.
+func (p Path) runs(far0 f64) []run {
+    let mut out []run
+    let mut far = far0
+    if far <= 0.0 {
+        let mut most = 0.0
+        for s in p.steps {
+            for v in s.p {
+                most = max(most, math.Abs(v))
+            }
+        }
+        far = max(most / 100000.0, 0.000000001)
+    }
+    let mut r run
+    for s in p.steps {
+        match s.kind {
+            move {
+                if len(r.at) > 0 {
+                    append(mut out, take(mut r))
+                }
+                append(mut r.at, [2]f64{s.p[0], s.p[1]})
+                append(mut r.bent, false)
+            }
+            line {
+                append(mut r.at, [2]f64{s.p[0], s.p[1]})
+                append(mut r.bent, false)
+            }
+            cubic {
+                let a = r.at[len(r.at) - 1]
+                let q = s.p
+                let bend = max(math.Hypot(a[0] - 2.0 * q[0] + q[2], a[1] - 2.0 * q[1] + q[3]), math.Hypot(q[0] - 2.0 * q[2] + q[4], q[1] - 2.0 * q[3] + q[5]))
+                let n = whole(math.Ceil(math.Sqrt(0.75 * bend / far)), 1, 1000)
+                for i in 1..n + 1 {
+                    let t = f64(i) / f64(n)
+                    let u = 1.0 - t
+                    let w = [4]f64{u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t}
+                    if i == n {
+                        append(mut r.at, [2]f64{q[4], q[5]})
+                    } else {
+                        append(mut r.at, [2]f64{w[0] * a[0] + w[1] * q[0] + w[2] * q[2] + w[3] * q[4], w[0] * a[1] + w[1] * q[1] + w[2] * q[3] + w[3] * q[5]})
+                    }
+                    append(mut r.bent, i < n)
+                }
+            }
+            else {
+                r.closed = true
+                let first = r.at[0]
+                append(mut r.at, first)
+                append(mut r.bent, false)
+                append(mut out, take(mut r))
+                append(mut r.at, first)
+                append(mut r.bent, false)
+            }
+        }
+    }
+    if len(r.at) > 1 || len(r.at) == 1 && (len(p.steps) < 2 || p.steps[len(p.steps) - 1].kind != shut) {
+        append(mut out, r)
+    }
+    return out
+}

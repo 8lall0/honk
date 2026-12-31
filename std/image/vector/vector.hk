@@ -1,0 +1,544 @@
+// Package vector draws lines, curves and shapes on a picture, with smooth edges,
+// in one color, with gradients or with another picture.
+//
+//	let mut c = vector.New(200, 100)
+//	let mut p vector.Path
+//	p.Ellipse(100.0, 50.0, 80.0, 40.0)
+//	c.Fill(p, vector.Solid(image.RGB(250, 190, 0)))
+//	c.Stroke(p, vector.Line{ Width: 4.0 }, vector.Solid(image.RGB(0, 0, 0)))
+//	let file = png.Encode(c.Image)
+module vector
+
+import "image"
+import "math"
+
+// Spread is what a gradient is past its ends.
+type Spread i64
+
+let (
+    Pad Spread = iota // the last color goes on
+    Reflect           // back and forth
+    Repeat            // again from the start
+)
+
+// Stop is a color a gradient has at a place from 0 to 1.
+struct Stop {
+    At    f64
+    Color image.Color
+}
+
+struct Gradient {
+    Stops  []Stop // in order
+    Spread Spread
+    Matrix Matrix // from its own places to the path's; all 0 is Same
+}
+
+// Paint is what a shape is filled with.
+enum Paint {
+    Solid(image.Color)
+    Linear(Gradient, [4]f64)           // from x, y to x, y
+    Radial(Gradient, [6]f64)           // from the circle x, y, r to the circle x, y, r
+    Picture(image.Image, Matrix, bool) // its pixels moved by the matrix, again and again or once
+}
+
+// Canvas is a picture, and how it is drawn on.
+struct Canvas {
+    Image   image.Image // of image.RGBA
+    Matrix  Matrix      // where paths go
+    EvenOdd bool        // what an outline goes round twice is outside
+    Opacity f64         // 1 as the paint is, 0 nothing
+    Mask    image.Image // of image.Gray and as large as Image: how much is drawn; of no size, all
+    sums    []f32
+}
+
+// New is a clear canvas.
+func New(w i64, h i64) Canvas {
+    return On(image.New(w, h, image.RGBA))
+}
+
+// On draws on a picture.
+func On(m own image.Image) Canvas {
+    let mut c = Canvas{ Matrix: Same, Opacity: 1.0 }
+    if m.Format == image.RGBA {
+        c.Image = m
+    } else {
+        c.Image = m.To(image.RGBA)
+    }
+    return c
+}
+
+// how far from a curve its lines may be, in pixels
+let near = 0.02
+
+// Fill fills the path.
+func (c mut Canvas) Fill(p Path, paint Paint) {
+    let there = p.Under(c.Matrix)
+    let odd = c.EvenOdd
+    c.paint(there, odd, paint)
+}
+
+// Stroke draws the path as a line, as wide as Matrix makes it.
+func (c mut Canvas) Stroke(p Path, l Line, paint Paint) {
+    let scale = max(c.Matrix.Scale(), 0.000001)
+    let shape = p.Outline(l, near / scale).Under(c.Matrix)
+    c.paint(shape, false, paint)
+}
+
+// Cover is a mask of the path on a picture of that size: white inside.
+func Cover(p Path, w i64, h i64, evenOdd bool) image.Image {
+    let mut out = image.New(w, h, image.Gray)
+    let b = area(p, w, h)
+    if b[0] >= b[2] || b[1] >= b[3] {
+        return out
+    }
+    let mut sums []f32
+    gather(p, b, mut sums)
+    let wide = b[2] - b[0] + 2
+    for y in b[1]..b[3] {
+        let mut sum = f32(0.0)
+        for x in b[0]..b[2] {
+            sum += sums[(y - b[1]) * wide + x - b[0]]
+            out.Pix[y * w + x] = u8(shown(sum, evenOdd) * 255.0 + 0.5)
+        }
+    }
+    return out
+}
+
+// shown makes a sum how much of the pixel is inside.
+func shown(sum f32, evenOdd bool) f32 {
+    let mut v = sum
+    if v < 0.0 {
+        v = -v
+    }
+    if evenOdd {
+        v -= f32(i64(v) / 2 * 2)
+        if v > 1.0 {
+            v = 2.0 - v
+        }
+        return v
+    }
+    return min(v, 1.0)
+}
+
+// whole is v as a whole number within limits.
+func whole(v f64, from i64, to i64) i64 {
+    if !(v > f64(from)) {
+        return from
+    }
+    if v >= f64(to) {
+        return to
+    }
+    return i64(math.Floor(v))
+}
+
+// area is which pixels of a picture the path can touch.
+func area(p Path, w i64, h i64) [4]i64 {
+    let mut any = false
+    let mut b [4]f64
+    for s in p.steps {
+        let mut n = 2
+        if s.kind == cubic {
+            n = 6
+        } else if s.kind == shut {
+            n = 0
+        }
+        for let mut k = 0; k < n; k += 2 {
+            let x = s.p[k]
+            let y = s.p[k + 1]
+            if !any {
+                b = [4]f64{x, y, x, y}
+                any = true
+            }
+            b = [4]f64{min(b[0], x), min(b[1], y), max(b[2], x), max(b[3], y)}
+        }
+    }
+    if !any || !isNumber(b[0] + b[1] + b[2] + b[3]) {
+        return [4]i64{0, 0, 0, 0}
+    }
+    return [4]i64{whole(b[0], 0, w), whole(b[1], 0, h), whole(b[2] + 1.0, 0, w), whole(b[3] + 1.0, 0, h)}
+}
+
+// gather puts in sums, a row for each of b's of its width and 2, what each line
+// adds to the pixels right of it.
+func gather(p Path, b [4]i64, sums mut []f32) {
+    let wide = b[2] - b[0] + 2
+    let need = wide * (b[3] - b[1])
+    if len(sums) < need {
+        sums = make([]f32, need)
+    } else {
+        for i in 0..need {
+            sums[i] = 0.0
+        }
+    }
+    let w = f64(b[2] - b[0])
+    let h = f64(b[3] - b[1])
+    let dx = f64(b[0])
+    let dy = f64(b[1])
+    for r in p.runs(near) {
+        let n = len(r.at)
+        for i in 0..n {
+            let a = r.at[i]
+            let z = r.at[(i + 1) % n]
+            edge(mut sums, wide, w, h, a[0] - dx, a[1] - dy, z[0] - dx, z[1] - dy)
+        }
+    }
+}
+
+// edge cuts a line where it leaves the picture: left of it, it counts as at its
+// side; right of it not at all.
+func edge(sums mut []f32, wide i64, w f64, h f64, x0 f64, y0 f64, x1 f64, y1 f64) {
+    if y0 == y1 || !isNumber(x0 + x1 + y0 + y1) {
+        return
+    }
+    let mut dir = 1.0
+    let mut ax = x0
+    let mut ay = y0
+    let mut bx = x1
+    let mut by = y1
+    if y0 > y1 {
+        dir = -1.0
+        ax = x1
+        ay = y1
+        bx = x0
+        by = y0
+    }
+    if by <= 0.0 || ay >= h {
+        return
+    }
+    let slope = (bx - ax) / (by - ay)
+    if ay < 0.0 {
+        ax -= ay * slope
+        ay = 0.0
+    }
+    if by > h {
+        bx = ax + (h - ay) * slope
+        by = h
+    }
+    // the places where it goes over a side
+    let mut cut = [4]f64{ay, by, by, by}
+    let mut n = 1
+    if slope != 0.0 {
+        let l = ay - ax / slope
+        let r = ay + (w - ax) / slope
+        for v in [2]f64{min(l, r), max(l, r)} {
+            if v > cut[n - 1] && v < by {
+                cut[n] = v
+                n++
+            }
+        }
+    }
+    cut[n] = by
+    for i in 0..n {
+        let from = cut[i]
+        let to = cut[i + 1]
+        let fx = ax + (from - ay) * slope
+        let tx = ax + (to - ay) * slope
+        let mid = (fx + tx) / 2.0
+        if mid >= w {
+            continue
+        }
+        if mid <= 0.0 {
+            slant(mut sums, wide, dir, 0.0, from, 0.0, to)
+        } else {
+            slant(mut sums, wide, dir, min(max(fx, 0.0), w), from, min(max(tx, 0.0), w), to)
+        }
+    }
+}
+
+// slant adds a line that goes down, all of it within the picture.
+func slant(sums mut []f32, wide i64, dir f64, x0 f64, y0 f64, x1 f64, y1 f64) {
+    if !(y1 > y0) {
+        return
+    }
+    let slope = (x1 - x0) / (y1 - y0)
+    let low = min(x0, x1)
+    let high = max(x0, x1)
+    let last = i64(math.Ceil(y1))
+    let mut x = x0
+    for y in i64(y0)..last {
+        let line = y * wide
+        if line >= len(sums) {
+            return
+        }
+        let dy = min(f64(y + 1), y1) - max(f64(y), y0)
+        let next = min(max(x + slope * dy, low), high)
+        let d = dy * dir
+        let l = min(x, next)
+        let r = max(x, next)
+        let li = i64(l)
+        let lf = f64(li)
+        let ri = i64(math.Ceil(r))
+        if ri <= li + 1 {
+            let part = d * (0.5 * (x + next) - lf)
+            sums[line + li] += f32(d - part)
+            sums[line + li + 1] += f32(part)
+        } else {
+            let s = 1.0 / (r - l)
+            let f0 = l - lf
+            let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0)
+            let f1 = r - f64(ri) + 1.0
+            let am = 0.5 * s * f1 * f1
+            sums[line + li] += f32(d * a0)
+            if ri == li + 2 {
+                sums[line + li + 1] += f32(d * (1.0 - a0 - am))
+            } else {
+                let a1 = s * (1.5 - f0)
+                sums[line + li + 1] += f32(d * (a1 - a0))
+                for k in li + 2..ri - 1 {
+                    sums[line + k] += f32(d * s)
+                }
+                let a2 = a1 + f64(ri - li - 3) * s
+                sums[line + ri - 1] += f32(d * (1.0 - a2 - am))
+            }
+            sums[line + ri] += f32(d * am)
+        }
+        x = next
+    }
+}
+
+// mixer gives the color of a paint at each pixel.
+struct mixer {
+    kind   i64 // 0 one color, 1 linear, 2 radial, 3 a picture
+    colors [][4]u8
+    spread Spread
+    back   Matrix
+    at     [6]f64
+    m      image.Image
+    again  bool
+}
+
+func number(c image.Color) [4]u8 {
+    return [4]u8{u8(c.R >> 8), u8(c.G >> 8), u8(c.B >> 8), u8(c.A >> 8)}
+}
+
+// steps is how many colors a gradient is made of.
+let steps = 1024
+
+func (g Gradient) table() [][4]u8 {
+    let mut out = make([][4]u8, steps + 1)
+    if len(g.Stops) == 0 {
+        return out
+    }
+    let mut k = 0
+    for i in 0..steps + 1 {
+        let t = f64(i) / f64(steps)
+        for k < len(g.Stops) && g.Stops[k].At <= t {
+            k++
+        }
+        if k == 0 {
+            out[i] = number(g.Stops[0].Color)
+        } else if k == len(g.Stops) {
+            out[i] = number(g.Stops[k - 1].Color)
+        } else {
+            let a = g.Stops[k - 1]
+            let b = g.Stops[k]
+            let f = (t - a.At) / (b.At - a.At)
+            let mix = func(x u16, y u16) u8 { return u8((f64(x) + (f64(y) - f64(x)) * f) / 257.0 + 0.5) }
+            out[i] = [4]u8{mix(a.Color.R, b.Color.R), mix(a.Color.G, b.Color.G), mix(a.Color.B, b.Color.B), mix(a.Color.A, b.Color.A)}
+        }
+    }
+    return out
+}
+
+func (c Canvas) mixer(paint Paint) (mixer, bool) {
+    let mut m mixer
+    let mut to = c.Matrix
+    match paint {
+        Solid(color) {
+            m.colors = [][4]u8{number(color)}
+            return m, color.A != 0
+        }
+        Linear(g, at) {
+            m.kind = 1
+            m.colors = g.table()
+            m.spread = g.Spread
+            m.at = [6]f64{at[0], at[1], at[2], at[3]}
+            if g.Matrix != Matrix{} {
+                to = g.Matrix.Then(to)
+            }
+        }
+        Radial(g, at) {
+            m.kind = 2
+            m.colors = g.table()
+            m.spread = g.Spread
+            m.at = at
+            if g.Matrix != Matrix{} {
+                to = g.Matrix.Then(to)
+            }
+        }
+        Picture(p, matrix, again) {
+            m.kind = 3
+            m.again = again
+            m.m = p.To(image.RGBA)
+            to = matrix.Then(to)
+            if p.W < 1 || p.H < 1 {
+                return m, false
+            }
+        }
+    }
+    let back, ok = to.Back()
+    m.back = back
+    return m, ok
+}
+
+// place is the color of a gradient at t.
+func (m mixer) place(given f64) [4]u8 {
+    let mut t = given
+    if m.spread == Repeat {
+        t -= math.Floor(t)
+    } else if m.spread == Reflect {
+        t = math.Abs(t - 2.0 * math.Floor((t + 1.0) / 2.0))
+    }
+    if !(t > 0.0) {
+        return m.colors[0]
+    }
+    if t >= 1.0 {
+        return m.colors[steps]
+    }
+    return m.colors[i64(t * f64(steps) + 0.5)]
+}
+
+func (m mixer) color(px i64, py i64) [4]u8 {
+    if m.kind == 0 {
+        return m.colors[0]
+    }
+    let x, y = m.back.At(f64(px) + 0.5, f64(py) + 0.5)
+    if m.kind == 1 {
+        let dx = m.at[2] - m.at[0]
+        let dy = m.at[3] - m.at[1]
+        let long = dx * dx + dy * dy
+        if long == 0.0 {
+            return m.colors[steps]
+        }
+        return m.place(((x - m.at[0]) * dx + (y - m.at[1]) * dy) / long)
+    }
+    if m.kind == 2 {
+        // the largest t whose circle, between the two, goes through here
+        let cx = m.at[3] - m.at[0]
+        let cy = m.at[4] - m.at[1]
+        let cr = m.at[5] - m.at[2]
+        let qx = x - m.at[0]
+        let qy = y - m.at[1]
+        let a = cx * cx + cy * cy - cr * cr
+        let b = qx * cx + qy * cy + m.at[2] * cr
+        let c = qx * qx + qy * qy - m.at[2] * m.at[2]
+        if math.Abs(a) < 0.0000000001 {
+            if b == 0.0 {
+                return [4]u8{0, 0, 0, 0}
+            }
+            let t = c / (2.0 * b)
+            if m.at[2] + t * cr < 0.0 {
+                return [4]u8{0, 0, 0, 0}
+            }
+            return m.place(t)
+        }
+        let d = b * b - a * c
+        if d < 0.0 {
+            return [4]u8{0, 0, 0, 0}
+        }
+        let root = math.Sqrt(d)
+        let t1 = (b + root) / a
+        let t2 = (b - root) / a
+        for t in [2]f64{max(t1, t2), min(t1, t2)} {
+            if m.at[2] + t * cr >= 0.0 {
+                return m.place(t)
+            }
+        }
+        return [4]u8{0, 0, 0, 0}
+    }
+    return m.sample(x - 0.5, y - 0.5)
+}
+
+// sample is the picture's color between its pixels.
+func (m mixer) sample(x f64, y f64) [4]u8 {
+    let mut out [4]u8
+    if !(math.Abs(x) < 1000000000.0 && math.Abs(y) < 1000000000.0) {
+        return out
+    }
+    let fx = math.Floor(x)
+    let fy = math.Floor(y)
+    let u = x - fx
+    let v = y - fy
+    let parts = [4]f64{(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v}
+    let mut sum [4]f64
+    for k in 0..4 {
+        if parts[k] == 0.0 {
+            continue
+        }
+        let mut px = i64(fx) + k % 2
+        let mut py = i64(fy) + k / 2
+        if m.again {
+            px = (px % m.m.W + m.m.W) % m.m.W
+            py = (py % m.m.H + m.m.H) % m.m.H
+        } else {
+            if px < -1 || py < -1 || px > m.m.W || py > m.m.H {
+                continue
+            }
+            px = min(max(px, 0), m.m.W - 1)
+            py = min(max(py, 0), m.m.H - 1)
+        }
+        let i = (py * m.m.W + px) * 4
+        let a = f64(m.m.Pix[i + 3]) * parts[k]
+        sum[3] += a
+        for j in 0..3 {
+            sum[j] += f64(m.m.Pix[i + j]) * a
+        }
+    }
+    if sum[3] < 0.5 {
+        return out
+    }
+    for j in 0..3 {
+        out[j] = u8(min(sum[j] / sum[3] + 0.5, 255.0))
+    }
+    out[3] = u8(min(sum[3] + 0.5, 255.0))
+    return out
+}
+
+func (c mut Canvas) paint(p Path, evenOdd bool, paint Paint) {
+    let w = c.Image.W
+    let b = area(p, w, c.Image.H)
+    if b[0] >= b[2] || b[1] >= b[3] {
+        return
+    }
+    let m, some = c.mixer(paint)
+    if !some {
+        return
+    }
+    gather(p, b, mut c.sums)
+    let wide = b[2] - b[0] + 2
+    let opacity = f32(min(max(c.Opacity, 0.0), 1.0))
+    let masked = c.Mask.W == w && c.Mask.H == c.Image.H && c.Mask.Format == image.Gray
+    for y in b[1]..b[3] {
+        let mut sum = f32(0.0)
+        for x in b[0]..b[2] {
+            sum += c.sums[(y - b[1]) * wide + x - b[0]]
+            let mut part = shown(sum, evenOdd)
+            if part < 0.002 {
+                continue
+            }
+            part *= opacity
+            if masked {
+                part *= f32(c.Mask.Pix[y * w + x]) / 255.0
+            }
+            let color = m.color(x, y)
+            let a = f32(color[3]) * part
+            let i = (y * w + x) * 4
+            if a >= 254.5 {
+                for k in 0..3 {
+                    c.Image.Pix[i + k] = color[k]
+                }
+                c.Image.Pix[i + 3] = 255
+                continue
+            }
+            if a <= 0.0 {
+                continue
+            }
+            let under = f32(c.Image.Pix[i + 3]) * (1.0 - a / 255.0)
+            let all = a + under
+            for k in 0..3 {
+                c.Image.Pix[i + k] = u8((f32(color[k]) * a + f32(c.Image.Pix[i + k]) * under) / all + 0.5)
+            }
+            c.Image.Pix[i + 3] = u8(all + 0.5)
+        }
+    }
+}
