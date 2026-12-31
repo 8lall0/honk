@@ -247,6 +247,73 @@ func parts(size i64, by i64) i64 {
 
 // pixels reads w x h pixels; whole for the picture itself, not one of those that
 // help to read it.
+// plain is where plains stopped: v is what came that is no pixel, or -1.
+struct plain {
+    made i64
+    at   i64
+    have u64
+    n    i64
+    v    i64
+}
+
+// look finds the entry of the next code. Only the lowest 15 bits of have count.
+func look(have u64, t []u32) u32 {
+    let e = t[i64(have & 255)]
+    if e & deeper == 0 {
+        return e
+    }
+    return t[i64((e & (deeper - 1)) >> 4) + i64(have >> 8 & (1 << u64(e & 15) - 1))]
+}
+
+// plains reads pixels told part by part, until out is full, something else comes or
+// less than 8 bytes are left. What it reads with is held here, to stay in registers.
+func plains(out mut []u32, data []u8, at0 i64, have0 u64, n0 i64, greens []u32, reds []u32, blues []u32, alphas []u32) plain {
+    let mut at = at0
+    let mut have = have0
+    let mut n = u64(n0)
+    let mut v = -1
+    let mut i = 0
+    for i < len(out) && at + 8 <= len(data) {
+        // 56 bits at least, of 60 that four codes may take: hence the second time
+        have |= binary.LittleEndian.Uint64(data[at:at + 8]) << (n & 63)
+        at += i64((63 - n & 63) >> 3)
+        n |= 56
+        let g = look(have, greens)
+        have >>= u64(g & 15)
+        n = wrapSub(n, u64(g & 15))
+        if g >> 4 >= 256 {
+            v = i64(g >> 4)
+            break
+        }
+        let r = look(have, reds)
+        have >>= u64(r & 15)
+        n = wrapSub(n, u64(r & 15))
+        let b = look(have, blues)
+        have >>= u64(b & 15)
+        n = wrapSub(n, u64(b & 15))
+        if n < 15 {
+            if at + 8 > len(data) {
+                // (byte by byte: one at least is left, which does)
+                for at < len(data) && n <= 48 {
+                    have = have & (1 << n - 1) | u64(data[at]) << n
+                    at++
+                    n += 8
+                }
+            } else {
+                have |= binary.LittleEndian.Uint64(data[at:at + 8]) << (n & 63)
+                at += i64((63 - n & 63) >> 3)
+                n |= 56
+            }
+        }
+        let a = look(have, alphas)
+        have >>= u64(a & 15)
+        n = wrapSub(n, u64(a & 15))
+        out[i] = a >> 4 << 24 | r >> 4 << 16 | g >> 4 << 8 | b >> 4
+        i++
+    }
+    return plain{ made: i, at: at, have: have & (1 << n - 1), n: i64(n), v: v }
+}
+
 func (b mut reader) pixels(w i64, h i64, whole bool) ([]u32, error) {
     let mut out []u32
     let mut cached = 0
@@ -291,7 +358,33 @@ func (b mut reader) pixels(w i64, h i64, whole bool) ([]u32, error) {
         if len(which) > 0 {
             g = i64(which[y >> by * across + x >> by]) * 5
         }
-        let v = b.value(trees[g])
+        let mut v = -1
+        if b.i + 8 <= len(b.data) {
+            // as far as these codes go, in this row
+            let mut end = w - x
+            if len(which) > 0 {
+                end = min(end, (x >> by + 1) << by - x)
+            }
+            let run = plains(mut out[i:i + end], b.data, b.i, b.have, b.n, trees[g].fast, trees[g + 1].fast, trees[g + 2].fast, trees[g + 3].fast)
+            b.i = run.at
+            b.have = run.have
+            b.n = run.n
+            i += run.made
+            x += run.made
+            v = run.v
+        }
+        if v < 0 {
+            // (the last bytes, or none of that yet)
+            if x >= w {
+                x -= w
+                y++
+                continue
+            }
+            if len(which) > 0 {
+                g = i64(which[y >> by * across + x >> by]) * 5
+            }
+            v = b.value(trees[g])
+        }
         if v < 256 {
             let r = b.value(trees[g + 1])
             let bl = b.value(trees[g + 2])
@@ -553,17 +646,16 @@ func slope(p mut []u32, w i64, n i64, l0 u32) {
 
 // plane is the way 12: left + above - corner.
 func plane(p mut []u32, w i64, n i64, l0 u32) {
-    let zero = simd.SplatI16x8(0)
-    let most = simd.SplatI16x8(255)
-    let mut l = l0
+    let zero = simd.SplatU8x16(0)
+    let mut l = unpacked(l0)
     let mut tl = unpacked(p[0])
     for x in 0..n {
         let i = w + 1 + x
         let t = unpacked(p[x + 1])
-        let v = unpacked(l).Add(t).Sub(tl).Max(zero).Min(most).AsU64x2().Get(0)
-        let two = (v | v >> 8) & 0x0000ffff0000ffff
-        l = add(p[i], u32((two | two >> 16) & 0xffffffff))
-        p[i] = l
+        let guess = l.Add(t).Sub(tl)
+        let v = guess.NarrowU(guess).Add(simd.SplatU32x4(p[i]).AsU8x16())
+        p[i] = v.AsU32x4().Get(0)
+        l = v.InterleaveLo(zero).AsI16x8()
         tl = t
     }
 }
