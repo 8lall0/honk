@@ -56,10 +56,15 @@ func (p mut plane) blur(sx f64, sy f64) {
         }
         let d = i64(math.Floor(s * 3.0 * math.Sqrt(2.0 * math.Pi) / 4.0 + 0.5))
         for k in 0..lines {
+            let mut some = false
             for i in 0..n {
                 for j in 0..4 {
                     line[i * 4 + j] = p.px[k * next + i * step + j]
                 }
+                some = some || line[i * 4 + 3] != 0.0
+            }
+            if !some {
+                continue
             }
             if len(curve) > 0 {
                 let far = len(curve) / 2
@@ -299,12 +304,9 @@ func (t tree) curve(n i64) []f32 {
     let mut a = [5]f64{1.0, 0.0, 1.0, 1.0, 0.0}
     if n >= 0 {
         kind = t.nodes[n].get("type")
-        v = numbers(t.nodes[n].get("tableValues"))
+        v = list(t.nodes[n].get("tableValues"))
         for i, name in [5]string{"slope", "intercept", "amplitude", "exponent", "offset"} {
-            let x, _, ok = number(t.nodes[n].get(name), 0)
-            if ok {
-                a[i] = x
-            }
+            a[i] = t.plain(n, name, a[i])
         }
     }
     for i in 0..256 {
@@ -545,11 +547,7 @@ struct lamp {
 
 func (t tree) lamp(n i64, f filterer, inBox bool) lamp {
     let num = func(what string, other f64) f64 {
-        let v, _, ok = number(t.nodes[n].get(what), 0)
-        if !ok {
-            return other
-        }
-        return v
+        return t.plain(n, what, other)
     }
     let mut l lamp
     if t.nodes[n].name == "feDistantLight" {
@@ -624,10 +622,10 @@ func (p plane) lit(l lamp, scale f64, much f64, shine f64, special bool, color [
                 }
             }
             if x1 > x0 {
-                nx /= wx * f64(x1 - x0)
+                nx *= 2.0 / (wx * f64(x1 - x0))
             }
             if y1 > y0 {
-                ny /= wy * f64(y1 - y0)
+                ny *= 2.0 / (wy * f64(y1 - y0))
             }
             let n = unit([3]f64{-scale * nx, -scale * ny, 1.0})
             let mut way = l.at
@@ -679,7 +677,7 @@ func (p plane) lit(l lamp, scale f64, much f64, shine f64, special bool, color [
 func (p mut plane) noise(back vector.Matrix, freq0 [2]f64, octaves i64, seed0 f64, stitch bool, fractal bool, user [4]f64, r [4]i64) {
     let mut lattice = make([]i64, 514)
     let mut slope = make([][2]f64, 4 * 514)
-    let mut seed = i64(min(max(math.Round(seed0), -2147483647.0), 2147483646.0))
+    let mut seed = i64(min(max(seed0, -2147483647.0), 2147483646.0))
     if seed <= 0 {
         seed = -(seed % 2147483646) + 1
     }

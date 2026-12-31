@@ -42,6 +42,7 @@ struct look {
     letter   f64
     word     f64
     keep     bool // xml:space
+    loose    bool // no kerning
     baseline string
     fast     bool   // pictures: the nearest pixel
     linear   bool   // filters count in light
@@ -166,7 +167,10 @@ func (t tree) looks(n i64, was look, view [2]f64) look {
     // the size of text first: others are given in it
     let size = t.says(n, "font-size")
     if size != "" {
-        l.size = textSize(size, was.size)
+        let z = textSize(size, was.size)
+        if z >= 0.0 {
+            l.size = z
+        }
     }
     let color = t.says(n, "color")
     if color != "" {
@@ -349,8 +353,17 @@ func (t tree) looks(n i64, was look, view [2]f64) look {
     if white != "" {
         l.keep = white == "pre" || white == "pre-wrap" || white == "break-spaces"
     }
+    let kern = t.says(n, "font-kerning")
+    if kern != "" {
+        l.loose = kern == "none"
+    }
+    let pair = t.says(n, "kerning")
+    if pair != "" && pair != "auto" {
+        let v, ok = parseLength(pair)
+        l.loose = ok && v.v == 0.0
+    }
     let base = t.says(n, "dominant-baseline")
-    if base != "" {
+    if base != "" && base != "no-change" {
         l.baseline = base
     }
     let image_ = t.says(n, "image-rendering")

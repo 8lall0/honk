@@ -1,0 +1,192 @@
+module svg
+
+import "image"
+import "image/png"
+import "image/vector"
+import "strings"
+import "testing"
+
+func head(body string) []u8 {
+    let s = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"20\" height=\"20\">" + body + "</svg>"
+    return []u8(s)
+}
+
+func hexAt(m image.Image, x i64, y i64) string {
+    let i = (y * m.W + x) * 4
+    if m.Pix[i + 3] == 0 {
+        return "none"
+    }
+    let s = hexOf(m.At(x, y))
+    if m.Pix[i + 3] != 255 {
+        return s + "/" + str(m.Pix[i + 3])
+    }
+    return s
+}
+
+struct spot {
+    name string
+    body string
+    x    i64
+    y    i64
+    want string
+}
+
+func TestDraw(t mut testing.T) {
+    let all = []spot{
+        spot{ name: "rect", body: "<rect width='10' height='20' fill='red'/>", x: 5, y: 5, want: "#ff0000" },
+        spot{ name: "outside", body: "<rect width='10' height='20' fill='red'/>", x: 15, y: 5, want: "none" },
+        spot{ name: "style", body: "<style>.a{fill:#0f0} rect{fill:blue}</style><rect class='a' width='20' height='20'/>", x: 5, y: 5, want: "#00ff00" },
+        spot{ name: "important", body: "<style>rect{fill:blue!important}</style><rect style='fill:red' width='20' height='20'/>", x: 5, y: 5, want: "#0000ff" },
+        spot{ name: "opacity", body: "<g opacity='.5'><rect width='20' height='20'/><rect width='20' height='20'/></g>", x: 5, y: 5, want: "#000000/128" },
+        spot{ name: "even odd", body: "<path fill-rule='evenodd' d='M0 0H20V20H0zM5 5h10v10h-10z'/>", x: 10, y: 10, want: "none" },
+        spot{ name: "use", body: "<defs><rect id='a' width='5' height='5' fill='red'/></defs><use xlink:href='#a' x='10' y='10'/>", x: 12, y: 12, want: "#ff0000" },
+        spot{ name: "clip", body: "<clipPath id='c'><rect width='5' height='20'/></clipPath><rect clip-path='url(#c)' width='20' height='20'/>", x: 10, y: 10, want: "none" },
+        spot{ name: "mask", body: "<mask id='m'><rect width='5' height='20' fill='white'/></mask><rect mask='url(#m)' width='20' height='20'/>", x: 10, y: 10, want: "none" },
+        spot{ name: "gradient", body: "<linearGradient id='g'><stop stop-color='red'/><stop offset='0' stop-color='blue'/></linearGradient><rect fill='url(#g)' width='20' height='20'/>", x: 10, y: 10, want: "#0000ff" },
+        spot{ name: "pattern", body: "<pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse'><rect width='5' height='10' fill='red'/></pattern><rect fill='url(#p)' width='20' height='20'/>", x: 12, y: 3, want: "#ff0000" },
+        spot{ name: "blend", body: "<rect width='20' height='20' fill='yellow'/><rect style='mix-blend-mode:multiply' width='20' height='20' fill='cyan'/>", x: 10, y: 10, want: "#00ff00" },
+        spot{ name: "flood", body: "<filter id='f' x='0' y='0' width='1' height='1'><feFlood flood-color='green'/></filter><rect filter='url(#f)' width='20' height='20'/>", x: 10, y: 10, want: "#008000" },
+        spot{ name: "offset", body: "<filter id='f'><feOffset dx='10'/></filter><rect filter='url(#f)' width='10' height='20'/>", x: 5, y: 10, want: "none" },
+        spot{ name: "invert", body: "<rect filter='invert()' width='20' height='20' fill='white'/>", x: 10, y: 10, want: "#000000" },
+        spot{ name: "erode", body: "<filter id='f'><feMorphology radius='3'/></filter><rect filter='url(#f)' width='20' height='20'/>", x: 1, y: 10, want: "none" },
+        spot{ name: "tile", body: "<filter id='f' x='0' y='0' width='1' height='1'><feFlood width='5' height='20' x='0' y='0' flood-color='red'/><feOffset/><feTile/></filter><rect filter='url(#f)' width='20' height='20'/>", x: 13, y: 10, want: "#ff0000" },
+        spot{ name: "nothing there", body: "<rect fill='url(#no) lime' width='20' height='20'/>", x: 10, y: 10, want: "#00ff00" }
+    }
+    for c in all {
+        let m, err = Decode(head(c.body))
+        if err != error.No {
+            t.Errorf("%v: %v", c.name, err)
+            continue
+        }
+        let got = hexAt(m, c.x, c.y)
+        if got != c.want {
+            t.Errorf("%v: %v at %v,%v, want %v", c.name, got, c.x, c.y, c.want)
+        }
+    }
+}
+
+// files that ask for more than is right end, and soon.
+func TestHostile(t mut testing.T) {
+    let mut deep = ""
+    for _ in 0..600 {
+        deep += "<g>"
+    }
+    let mut double = "<defs><rect id='a0' width='1' height='1'/>"
+    for i in 1..40 {
+        double += "<g id='a" + str(i) + "'><use xlink:href='#a" + str(i - 1) + "'/><use xlink:href='#a" + str(i - 1) + "'/></g>"
+    }
+    let bodies = []string{
+        "<g id='a'><use xlink:href='#a'/></g>",
+        "<pattern id='p' width='1' height='1'><rect fill='url(#p)' width='20' height='20'/></pattern><rect fill='url(#p)' width='20' height='20'/>",
+        "<mask id='m' mask='url(#m)'><rect mask='url(#m)' width='20' height='20'/></mask><rect mask='url(#m)' width='20' height='20'/>",
+        "<clipPath id='c' clip-path='url(#c)'><rect width='20' height='20'/></clipPath><rect clip-path='url(#c)' width='20' height='20'/>",
+        "<filter id='f'><feImage xlink:href='#r'/></filter><rect id='r' filter='url(#f)' width='20' height='20'/>",
+        "<linearGradient id='g' xlink:href='#g'/><rect fill='url(#g)' width='20' height='20'/>",
+        "<path stroke='red' stroke-dasharray='1e-300' d='M0 0L1e300 1e300'/>",
+        "<path stroke='red' stroke-width='1e300' d='M-1e308 0L1e308 1e308A1e300 1 0 0 0 5 5'/>",
+        "<rect transform='scale(1e200) scale(1e200)' filter='blur(1e9px)' width='20' height='20'/>",
+        "<filter id='f' x='-1e9' y='-1e9' width='1e10' height='1e10'><feGaussianBlur stdDeviation='1e9'/><feTurbulence baseFrequency='1e300' numOctaves='1e9'/><feTile/></filter><rect filter='url(#f)' width='20' height='20'/>",
+        "<pattern id='p' width='1e-9' height='1e-9' patternUnits='userSpaceOnUse'><rect width='1' height='1'/></pattern><rect fill='url(#p)' width='20' height='20'/>",
+        double + "</defs><use xlink:href='#a39'/>",
+        deep
+    }
+    for i, b in bodies {
+        let _, err = Decode(head(b))
+        if i == len(bodies) - 1 && err == error.No {
+            t.Error("no end of the groups, and no error")
+        }
+    }
+}
+
+func TestSize(t mut testing.T) {
+    let w, h, err = Size([]u8("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 40'/>"))
+    if w != 30 || h != 40 || err != error.No {
+        t.Error(w, h, err)
+    }
+    let _, _, none = Size([]u8("<html/>"))
+    if none == error.No {
+        t.Error("a page is no picture")
+    }
+}
+
+func TestLinks(t mut testing.T) {
+    let mut m = image.New(1, 1, image.RGBA)
+    m.Set(0, 0, image.RGB(0, 0, 255))
+    let mut d, err = Parse(head("<image width='20' height='20' xlink:href='a.png'/>"))
+    let links = d.Links()
+    if err != error.No || len(links) != 1 || links[0] != "a.png" {
+        t.Fatal(links, err)
+    }
+    d.Files.set("a.png", png.Encode(m))
+    let got, derr = d.Draw(20, 20)
+    if derr != error.No || hexAt(got, 10, 10) != "#0000ff" {
+        t.Error(derr)
+    }
+}
+
+func far(a image.Image, b image.Image) i64 {
+    let mut most = 0
+    for i in 0..len(a.Pix) {
+        let d = i64(a.Pix[i]) - i64(b.Pix[i])
+        most = max(most, max(d, -d))
+    }
+    return most
+}
+
+// what is written is drawn as a canvas draws it.
+func TestWriter(t mut testing.T) {
+    let mut p vector.Path
+    p.RoundRect(3.0, 3.0, 30.0, 20.0, 5.0, 5.0)
+    p.Ellipse(18.0, 13.0, 6.0, 4.0)
+    let line = vector.Line{ Width: 2.5, Cap: vector.RoundCap, Join: vector.Bevel, Dash: []f64{4.0, 3.5}, Skip: 1.0 }
+    let g = vector.Gradient{ Stops: []vector.Stop{vector.Stop{ At: 0.0, Color: image.RGB(255, 0, 0) }, vector.Stop{ At: 1.0, Color: image.RGB(0, 0, 255) }}, Spread: vector.Reflect }
+    let paints = []vector.Paint{vector.Linear(clone(g), [4]f64{5.0, 5.0, 15.0, 9.0}), vector.Radial(clone(g), [6]f64{10.0, 10.0, 0.0, 12.0, 12.0, 9.0}), vector.Solid(image.Color{ R: 0, G: 40000, B: 0, A: 30000 })}
+    for i, paint in paints {
+        let mut w = NewWriter(40.0, 30.0)
+        w.EvenOdd = true
+        w.Fill(p, paint)
+        w.Stroke(p, line, vector.Solid(image.RGB(0, 100, 0)))
+        let mut c = vector.New(40, 30)
+        c.EvenOdd = true
+        c.Fill(p, paint)
+        c.EvenOdd = false
+        c.Stroke(p, line, vector.Solid(image.RGB(0, 100, 0)))
+        let got, err = Decode(w.Encode())
+        if err != error.No {
+            t.Fatal(err)
+        }
+        let d = far(got, c.Image)
+        if d > 2 {
+            t.Errorf("paint %v: %v off", i, d)
+        }
+    }
+    let mut w = NewWriter(20.0, 20.0)
+    w.Group(vector.Move(10.0, 0.0), 0.5)
+    w.Text(0.0, 10.0, "a<b & \"c\"\r", "Any \"Font\"", 8.0, vector.Solid(image.RGB(0, 0, 0)))
+    let s, _ = string(w.Encode())
+    if !strings.Contains(s, "a&lt;b &amp; &quot;c&quot;</text>\n</g>\n</svg>") {
+        t.Error(s)
+    }
+    let _, err = Parse([]u8(s))
+    if err != error.No {
+        t.Error(err)
+    }
+}
+
+func FuzzDraw(f mut testing.F) {
+    f.Add([]u8("<rect width='10' height='20' fill='red' transform='rotate(5)'/><g opacity='.5'><circle r='5'/></g>"))
+    f.Add([]u8("<style>.a{fill:#0f0}</style><path class='a' stroke='red' stroke-dasharray='1 2' d='M0 0H20V20H0zA5 5 0 1 0 5 5q1 2 3 4t5 6'/>"))
+    f.Add([]u8("<filter id='f'><feGaussianBlur stdDeviation='2'/><feTurbulence baseFrequency='.1'/><feComposite in2='SourceGraphic' operator='in'/><feTile/></filter><rect filter='url(#f)' width='20' height='20'/>"))
+    f.Add([]u8("<mask id='m'><rect width='5' height='20' fill='white'/></mask><text x='1 2' y='9' rotate='4' mask='url(#m)' textLength='9'>ab<tspan dy='1'>c</tspan></text>"))
+    f.Add([]u8("<pattern id='p' width='10' height='10' viewBox='0 0 3 3'><use xlink:href='#a'/></pattern><marker id='k'><path id='a' d='M0 0L1 1'/></marker><path marker-mid='url(#k)' fill='url(#p)' d='M0 0L5 5L9 0'/>"))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let _, _ = Decode(data)
+        let s, err = string(data)
+        if err == error.No {
+            let d, perr = Parse(head(s))
+            if perr == error.No {
+                let _, _ = d.Draw(20, 20)
+            }
+        }
+    })
+}

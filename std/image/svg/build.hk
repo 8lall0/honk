@@ -31,6 +31,7 @@ struct thing {
     file    []u8   // of a picture
     text    [4]f64 // the box of a text, when it has one
     letters bool
+    aside   bool    // not of its box: a marker
     for_    []thing // what those in it are for, one or none
 }
 
@@ -512,7 +513,6 @@ func (b mut builder) markers(t tree, path vector.Path, l look, view [2]f64, g mu
             }
             let mut outer = group(k, ml, view)
             outer.look.context = [2]ink{l.fill, l.stroke}
-            outer.for_ = []thing{alone(k, path, l, view)}
             outer.matrix = vector.Move(-rx, -ry).Then(vector.Rotate(a)).Then(vector.Zoom(scale, scale)).Then(vector.Move(c[0], c[1]))
             outer.opacity = share(t.says(k, "opacity"), 1.0)
             let over = t.says(k, "overflow")
@@ -529,7 +529,12 @@ func (b mut builder) markers(t tree, path vector.Path, l look, view [2]f64, g mu
             b.deep--
             truncate(mut b.busy, len(b.busy) - 1)
             append(mut outer.in, inside)
-            append(mut g.in, outer)
+            // its paints are those of the path, in the path's own places
+            let mut about = group(k, ml, view)
+            about.for_ = []thing{alone(k, path, l, view)}
+            about.aside = true
+            append(mut about.in, outer)
+            append(mut g.in, about)
         }
     }
 }

@@ -5,6 +5,7 @@ import "image/vector"
 import "math"
 import "slices"
 import "strings"
+import "unicode"
 
 // plane is a picture while it is filtered: red, green, blue and how much is
 // covered, 0 to 1, the colors times that. light tells that they count light.
@@ -125,6 +126,7 @@ func (p mut painter) filtered(t tree, x thing, m vector.Matrix) bool {
     if turned {
         space = vector.Zoom(sx, sy)
     }
+    let carried = reach(s, x.look.size)
     for s != "" {
         let id, rest, linked = address(s)
         let mut region [4]f64
@@ -139,7 +141,7 @@ func (p mut painter) filtered(t tree, x thing, m vector.Matrix) bool {
                 p.content(t, x, m, 1.0)
                 return true
             }
-            let user = t.nodes[n].get("filterUnits") == "userSpaceOnUse"
+            let user = t.nodes[t.saying(n, "filterUnits")].get("filterUnits") == "userSpaceOnUse"
             if !user && (!boxed || !(box[2] > box[0]) || !(box[3] > box[1])) {
                 return false
             }
@@ -149,7 +151,7 @@ func (p mut painter) filtered(t tree, x thing, m vector.Matrix) bool {
             if user {
                 u = x.view
             }
-            let get = func(name string, axis i64, other f64) f64 { return t.length(n, name, u[axis], x.look, other * u[axis]) }
+            let get = func(name string, axis i64, other f64) f64 { return t.length(t.saying(n, name), name, u[axis], x.look, other * u[axis]) }
             region = [4]f64{get("x", 0, -0.1), get("y", 1, -0.1), get("width", 0, 1.2), get("height", 1, 1.2)}
             if !(region[2] > 0.0 && region[3] > 0.0) {
                 return false
@@ -185,12 +187,16 @@ func (p mut painter) filtered(t tree, x thing, m vector.Matrix) bool {
             how = strings.TrimSpace(s[:open])
             args = strings.TrimSpace(s[open + 1:close])
             s = strings.TrimSpace(s[close + 1:])
-            if !boxed {
+            // what is seen, and what may be carried there
+            let far = min(carried * max(sx, sy), 2.0 * f64(max(big[2], big[3])))
+            let mut seen vector.Path
+            seen.Rect(-far, -far, f64(big[2]) + 2.0 * far, f64(big[3]) + 2.0 * far)
+            let back, can = m.Back()
+            if !can {
                 return false
             }
-            // all of it, and what a blur or a shadow puts around
-            let wide = max(box[2] - box[0], box[3] - box[1]) + 200.0 / min(sx, sy)
-            region = [4]f64{box[0] - wide, box[1] - wide, box[2] - box[0] + 2.0 * wide, box[3] - box[1] + 2.0 * wide}
+            let bx0, by0, bx1, by1 = seen.Under(back).Box()
+            region = [4]f64{bx0, by0, bx1 - bx0, by1 - by0}
         }
         // the same, in pixels
         let mut r vector.Path
@@ -231,8 +237,14 @@ func (p mut painter) filtered(t tree, x thing, m vector.Matrix) bool {
             ok = f.shortcut(how, args, x.look)
         }
         p.canvas.Image = old
+        if !ok && n < 0 {
+            // one that cannot be read: there is no filter
+            p.before = image.Image{}
+            p.content(t, x, m, 1.0)
+            return true
+        }
         if !ok {
-            return n < 0 && false
+            return false
         }
         let done = f.out().counted(false).image()
         let back, can = place.Back()
@@ -300,22 +312,6 @@ func (f filterer) given(t tree, n i64, what string, x thing, light bool) plane {
             q.light = light
             return q
         }
-        "BackgroundImage", "BackgroundAlpha" {
-            return blank(f.w, f.h, light)
-        }
-        "FillPaint", "StrokePaint" {
-            let mut i = x.look.fill
-            let mut a = x.look.fillA
-            if name == "StrokePaint" {
-                i = x.look.stroke
-                a = x.look.strokeA
-            }
-            let mut q = blank(f.w, f.h, false)
-            if i.kind != inkNone {
-                q.flood(i.color, a)
-            }
-            return q.counted(light)
-        }
         else {
         }
     }
@@ -359,7 +355,7 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
             break
         }
     }
-    let inBox = t.nodes[n0].get("primitiveUnits") == "objectBoundingBox"
+    let inBox = t.nodes[t.saying(n0, "primitiveUnits")].get("primitiveUnits") == "objectBoundingBox"
     let bw = f.box[2] - f.box[0]
     let bh = f.box[3] - f.box[1]
     if inBox && !f.boxed {
@@ -380,7 +376,7 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
         let l = t.looks(k, t.looks(n, l0, x.view), x.view)
         let light = l.linear
         // where it works
-        let mut r = f.region
+        let mut r = f.standing(t, k)
         let mut said = [4]f64{0.0, 0.0, 0.0, 0.0}
         let mut has [4]bool
         for i, what in [4]string{"x", "y", "width", "height"} {
@@ -411,6 +407,8 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
             let mut b = right[i]
             if has[i + 2] {
                 b = a + said[i + 2]
+            } else if has[i] {
+                b = a + right[i] - left[i]
             }
             user[i] = a
             user[i + 2] = b
@@ -423,9 +421,9 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
         }
         // a number for each axis, in pixels
         let pair = func(what string, other f64) [2]f64 {
-            let v = numbers(t.nodes[k].get(what))
+            let v = list(t.nodes[k].get(what))
             let mut a = [2]f64{other, other}
-            if len(v) > 0 {
+            if len(v) == 1 || len(v) == 2 {
                 a = [2]f64{v[0], v[len(v) - 1]}
                 if len(v) > 1 {
                     a[1] = v[1]
@@ -437,11 +435,7 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
             return [2]f64{a[0] * f.sx, a[1] * f.sy}
         }
         let num = func(what string, other f64) f64 {
-            let v, _, ok = number(t.nodes[k].get(what), 0)
-            if !ok {
-                return other
-            }
-            return v
+            return t.plain(k, what, other)
         }
         let mut q = blank(f.w, f.h, light)
         match name {
@@ -514,17 +508,13 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
             "feMorphology" {
                 let d = pair("radius", 0.0)
                 q = f.given(t, k, "in", x, light)
-                if d[0] < 0.0 || d[1] < 0.0 || d[0] == 0.0 && d[1] == 0.0 {
-                    if !(d[0] == 0.0 && d[1] == 0.0) {
-                        q = blank(f.w, f.h, light)
-                    }
-                } else {
+                if d[0] > 0.0 && d[1] > 0.0 {
                     q.spread(i64(min(math.Ceil(d[0]), f64(f.w))), i64(min(math.Ceil(d[1]), f64(f.h))), t.nodes[k].get("operator") == "dilate")
                 }
             }
             "feTile" {
                 let a = f.given(t, k, "in", x, light)
-                q = a.tiled(f.lastRegion(t, k), r)
+                q = a.tiled(f.lastRegion(t, k, "in"), r)
             }
             "feImage" {
                 let old = take(mut p.canvas.Image)
@@ -542,8 +532,12 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
                 if len(v) > 1 {
                     fr[1] = v[1]
                 }
+                let mut octaves = num("numOctaves", 1.0)
+                if octaves < 0.0 {
+                    octaves = 1.0
+                }
                 if fr[0] >= 0.0 && fr[1] >= 0.0 {
-                    q.noise(back, fr, i64(min(max(num("numOctaves", 1.0), 0.0), 20.0)), num("seed", 0.0), t.nodes[k].get("stitchTiles") == "stitch", t.nodes[k].get("type") == "fractalNoise", user, r)
+                    q.noise(back, fr, i64(min(octaves, 20.0)), num("seed", 0.0), t.nodes[k].get("stitchTiles") == "stitch", t.nodes[k].get("type") == "fractalNoise", user, r)
                 }
             }
             "feDisplacementMap" {
@@ -557,19 +551,19 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
             }
             "feConvolveMatrix" {
                 q = f.given(t, k, "in", x, light)
-                let orders = numbers(t.nodes[k].get("order"))
+                let orders = list(t.nodes[k].get("order"))
                 let mut o = [2]f64{3.0, 3.0}
                 if len(orders) > 0 {
                     o = [2]f64{orders[0], orders[len(orders) - 1]}
                 }
-                let cells = numbers(t.nodes[k].get("kernelMatrix"))
+                let cells = list(t.nodes[k].get("kernelMatrix"))
                 let whole_ = o[0] == math.Floor(o[0]) && o[1] == math.Floor(o[1]) && o[0] > 0.0 && o[1] > 0.0 && o[0] * o[1] <= 10000.0
                 if whole_ && len(cells) == i64(o[0]) * i64(o[1]) {
                     let mut sum = 0.0
                     for c in cells {
                         sum += c
                     }
-                    if sum == 0.0 {
+                    if math.Abs(sum) < 0.000001 {
                         sum = 1.0
                     }
                     let mut div = num("divisor", sum)
@@ -580,11 +574,7 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
                     let ty = num("targetY", math.Floor(o[1] / 2.0))
                     if tx >= 0.0 && ty >= 0.0 && tx < o[0] && ty < o[1] {
                         q.convolve(cells, i64(o[0]), i64(o[1]), i64(tx), i64(ty), div, num("bias", 0.0), t.nodes[k].get("edgeMode"), t.nodes[k].get("preserveAlpha") == "true")
-                    } else {
-                        q = blank(f.w, f.h, light)
                     }
-                } else {
-                    q = blank(f.w, f.h, light)
                 }
             }
             "feDiffuseLighting", "feSpecularLighting" {
@@ -598,15 +588,17 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
                 }
                 if lamp >= 0 {
                     let mut c = blank(1, 1, false)
-                    c.flood(t.colorOf(k, "lighting-color", image.RGB(255, 255, 255)), 1.0)
+                    let mut tint = t.colorOf(k, "lighting-color", image.RGB(255, 255, 255))
+                    tint.A = 65535
+                    c.flood(tint, 1.0)
                     let cc = c.counted(light)
                     let special = name == "feSpecularLighting"
                     let mut much = num("diffuseConstant", 1.0)
                     if special {
                         much = num("specularConstant", 1.0)
                     }
-                    let shine = num("specularExponent", 1.0)
-                    if !(special && (shine < 1.0 || shine > 128.0)) && much >= 0.0 {
+                    let shine = min(max(num("specularExponent", 1.0), 1.0), 128.0)
+                    {
                         q = a.lit(t.lamp(lamp, f, inBox), num("surfaceScale", 1.0), much, shine, special, [3]f64{f64(cc.px[0]), f64(cc.px[1]), f64(cc.px[2])}, r)
                     }
                 } else {
@@ -624,9 +616,36 @@ func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
     return any
 }
 
+// standing is where a step works that does not say it: where those it takes
+// from do.
+func (f filterer) standing(t tree, k i64) [4]i64 {
+    let name = t.nodes[k].name
+    if name == "feTile" || name == "feFlood" || name == "feTurbulence" || name == "feImage" {
+        return f.region
+    }
+    let mut r = [4]i64{f.w, f.h, 0, 0}
+    let more = func(a [4]i64, b [4]i64) [4]i64 { return [4]i64{min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])} }
+    if name == "feMerge" {
+        for c in t.nodes[k].in {
+            if t.nodes[c].name == "feMergeNode" {
+                r = more(r, f.lastRegion(t, c, "in"))
+            }
+        }
+    } else {
+        r = f.lastRegion(t, k, "in")
+        if name == "feBlend" || name == "feComposite" || name == "feDisplacementMap" {
+            r = more(r, f.lastRegion(t, k, "in2"))
+        }
+    }
+    if r[2] <= r[0] || r[3] <= r[1] {
+        return f.region
+    }
+    return r
+}
+
 // lastRegion is where what a feTile repeats was made.
-func (f filterer) lastRegion(t tree, k i64) [4]i64 {
-    let name = strings.TrimSpace(t.nodes[k].get("in"))
+func (f filterer) lastRegion(t tree, k i64, what string) [4]i64 {
+    let name = strings.TrimSpace(t.nodes[k].get(what))
     if name == "SourceGraphic" || name == "SourceAlpha" {
         return f.region
     }
@@ -639,6 +658,52 @@ func (f filterer) lastRegion(t tree, k i64) [4]i64 {
         return f.region
     }
     return f.regions[f.last]
+}
+
+// plain is an attribute that is one number and nothing else.
+func (t tree) plain(n i64, name string, other f64) f64 {
+    let v, ok = parseLength(t.nodes[n].get(name))
+    if !ok || v.unit != "" {
+        return other
+    }
+    return v.v
+}
+
+// list is numbers, none when anything else is among them.
+func list(s string) []f64 {
+    let mut out []f64
+    let mut i = comma(s, 0)
+    for i < len(s) {
+        let v, to, ok = number(s, i)
+        if !ok || to < len(s) && !space(s[to]) && s[to] != ',' && s[to] != '-' && s[to] != '+' && s[to] != '.' {
+            return []f64{}
+        }
+        append(mut out, v)
+        i = comma(s, to)
+    }
+    return out
+}
+
+// saying is the filter, of n and those it takes from, that has an attribute.
+func (t tree) saying(n i64, name string) i64 {
+    for k in t.chainOf(n) {
+        if t.nodes[k].attrs.has(name) {
+            return k
+        }
+    }
+    return n
+}
+
+// reach is how far the functions of a filter may carry anything, at most.
+func reach(s string, em f64) f64 {
+    let mut all = 0.0
+    for w in strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == ',' || r == '(' || r == ')' }) {
+        let v, ok = parseLength(w)
+        if ok && v.unit != "%" {
+            all += math.Abs(v.in(0.0, em)) * 3.0
+        }
+    }
+    return all
 }
 
 // chainOf is a filter and those it takes from.
@@ -663,15 +728,8 @@ func (p mut painter) pictured(t tree, k i64, x thing, l look, f filterer, user [
         if p.busyWith(k) {
             return
         }
-        // an element, where it would be, or in the place said
-        let mut m = vector.Same
-        if t.nodes[k].attrs.has("x") || t.nodes[k].attrs.has("y") {
-            m = vector.Move(user[0], user[1])
-        }
-        if t.nodes[k].get("x") == "" && t.nodes[k].get("y") == "" {
-            m = vector.Same
-        }
-        g.matrix = m
+        // an element, as a use at the corner of the region
+        g.matrix = vector.Move(user[0], user[1])
         b.element(t, to, t.above(to), x.view, mut g, mut p)
         append(mut p.busy, k)
         p.paint(t, g, f.place)
@@ -715,7 +773,7 @@ func (f mut filterer) shortcut(how string, args string, l look) bool {
         "blur" {
             let v, ok = parseLength(args)
             if args != "" && (!ok || v.unit == "%" || v.v < 0.0) {
-                return true
+                return false
             }
             q.blur(v.in(0.0, l.size) * f.sx, v.in(0.0, l.size) * f.sy)
         }
@@ -747,28 +805,30 @@ func (f mut filterer) shortcut(how string, args string, l look) bool {
                     if good {
                         c = said
                     } else if !strings.EqualFold(args[i:end], "currentcolor") {
-                        return true
+                        return false
                     }
                 }
                 i = end
             }
-            if len(v) < 2 {
-                return true
+            if len(v) < 2 || len(v) > 3 || len(v) == 3 && v[2] < 0.0 {
+                return false
             }
             append(mut v, 0.0)
             q = q.shadow([2]f64{v[2] * f.sx, v[2] * f.sy}, [2]f64{v[0] * f.sx, v[1] * f.sy}, c, 1.0)
         }
         "hue-rotate" {
             let m, ok = transform("rotate(" + args + ")")
-            if args != "" && !ok {
-                return true
+            if args != "" && (!ok || m.B != 0.0 && unicode.IsDigit(rune(args[len(args) - 1]))) {
+                return false
             }
             let c, _ = colorMatrix("hueRotate", []f64{math.Atan2(m.B, m.A) * 180.0 / math.Pi})
             q.colors(c)
         }
         "opacity" {
             let v, ok = one(1.0)
-            if ok {
+            if !ok {
+                return false
+            } else {
                 for i in 0..len(q.px) {
                     q.px[i] *= f32(min(v, 1.0))
                 }
@@ -776,28 +836,36 @@ func (f mut filterer) shortcut(how string, args string, l look) bool {
         }
         "saturate" {
             let v, ok = one(1.0)
-            if ok {
+            if !ok {
+                return false
+            } else {
                 let c, _ = colorMatrix("saturate", []f64{v})
                 q.colors(c)
             }
         }
         "grayscale" {
             let v, ok = one(1.0)
-            if ok {
+            if !ok {
+                return false
+            } else {
                 let c, _ = colorMatrix("saturate", []f64{1.0 - min(v, 1.0)})
                 q.colors(c)
             }
         }
         "sepia" {
             let v, ok = one(1.0)
-            if ok {
+            if !ok {
+                return false
+            } else {
                 let a = 1.0 - min(v, 1.0)
                 q.colors([20]f64{0.393 + 0.607 * a, 0.769 - 0.769 * a, 0.189 - 0.189 * a, 0.0, 0.0, 0.349 - 0.349 * a, 0.686 + 0.314 * a, 0.168 - 0.168 * a, 0.0, 0.0, 0.272 - 0.272 * a, 0.534 - 0.534 * a, 0.131 + 0.869 * a, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0})
             }
         }
         "brightness", "contrast", "invert" {
             let v, ok = one(1.0)
-            if ok {
+            if !ok {
+                return false
+            } else {
                 let mut a = v
                 let mut b = 0.0
                 if how == "contrast" {
@@ -810,6 +878,7 @@ func (f mut filterer) shortcut(how string, args string, l look) bool {
             }
         }
         else {
+            return false
         }
     }
     f.keep(q, "")

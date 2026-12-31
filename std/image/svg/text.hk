@@ -5,6 +5,7 @@ import "image/vector"
 import "math"
 import "slices"
 import "strings"
+import "unicode"
 
 // letter is one character of a text.
 struct letter {
@@ -17,9 +18,10 @@ struct letter {
     turn  f64
     wide  f64
     size  f64
-    set   [2]bool       // x or y are said for it, and start a new piece
-    at    [2]f64        // to these
-    by    [2]f64        // dx and dy
+    set   [2]bool // x or y are said for it, and start a new piece
+    at    [2]f64  // to these
+    by    [2]f64  // dx and dy
+    mark  bool
     gone  bool          // off its path
     grow  f64           // for lengthAdjust
     place vector.Matrix // from the letter's own places, in pixels and y down, to the text's
@@ -286,7 +288,7 @@ func (b mut builder) collect(t tree, n i64, l look, view [2]f64, shift f64, line
         }
         if name == "tref" {
             let to = t.link(k)
-            if to < 0 || strings.Contains(t.nodes[to].name, " ") || !strings.HasPrefix(t.nodes[to].name, "t") {
+            if to < 0 || strings.Contains(t.nodes[to].name, " ") || !strings.HasPrefix(t.nodes[to].name, "t") && !shapes(t.nodes[to].name) {
                 continue
             }
             let mut all = ""
@@ -328,6 +330,12 @@ func (t tree) words(n i64, out mut string, deep i64) {
     for k in t.nodes[n].in {
         t.words(k, mut out, deep + 1)
     }
+}
+
+// silent are those that only say how others are written.
+func silent(c rune) bool {
+    let r = i64(c)
+    return r == 0xad || r >= 0x200b && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x2060 && r <= 0x206f || r >= 0xfe00 && r <= 0xfe0f || r == 0xfeff
 }
 
 // upright are the letters that stand in a text from the top down; others lie.
@@ -400,6 +408,16 @@ func (b mut builder) text(t tree, n i64, l look, view [2]f64, g mut thing, p mut
     }
     for i in 0..count {
         let s = w.spans[w.letters[i].span].look
+        if silent(w.letters[i].r) {
+            w.letters[i].font = -1
+            continue
+        }
+        // a mark goes with the letter before it
+        if i > 0 && unicode.IsMark(w.letters[i].r) {
+            w.letters[i].mark = true
+            w.letters[i].set = [2]bool{false, false}
+            w.letters[i].by = [2]f64{0.0, 0.0}
+        }
         let f, glyph = p.fontFor(w.letters[i].r, s)
         w.letters[i].font = f
         w.letters[i].glyph = glyph
@@ -454,7 +472,7 @@ func (b mut builder) text(t tree, n i64, l look, view [2]f64, g mut thing, p mut
         }
         if fresh {
             append(mut starts, i)
-        } else if i > 0 && w.letters[i].font == w.letters[i - 1].font && w.letters[i].font >= 0 && w.letters[i].size == w.letters[i - 1].size && !(down && upright(w.letters[i].r)) {
+        } else if i > 0 && w.letters[i].font == w.letters[i - 1].font && w.letters[i].font >= 0 && w.letters[i].size == w.letters[i - 1].size && !s.loose && !(down && upright(w.letters[i].r)) {
             c[along] += f64(p.fonts[w.letters[i].font].Kern(w.letters[i - 1].glyph, w.letters[i].glyph)) * s.size / f64(p.fonts[w.letters[i].font].Units)
         }
         c[0] += w.letters[i].by[0]
@@ -491,6 +509,10 @@ func (b mut builder) text(t tree, n i64, l look, view [2]f64, g mut thing, p mut
         let from = where(w.letters[o.from], along)
         let have = where(w.letters[last], along) + w.letters[last].wide - from
         let more = want - have
+        // not when those in it say their own
+        if slices.ContainsFunc(w.parts, func(q stretch) bool { return q.n != o.n && q.from >= o.from && q.to <= o.to && t.nodes[q.n].attrs.has("textLength") }) {
+            continue
+        }
         let whole = t.nodes[o.n].get("lengthAdjust") == "spacingAndGlyphs"
         if have <= 0.0 {
             continue
@@ -633,6 +655,9 @@ func (b mut builder) put(t tree, n i64, view [2]f64, down bool, w mut words, g m
             m = vector.Move(0.0, (up + low) / 2.0 + off).Then(m).Then(vector.Rotate(math.Pi / 2.0)).Then(vector.Move(q.x, q.y))
         } else {
             m = m.Then(vector.Move(q.x, q.y + off))
+        }
+        if q.mark && w.letters[i - 1].font >= 0 && !w.letters[i - 1].gone {
+            m = vector.Move(w.letters[i - 1].wide, 0.0).Then(w.letters[i - 1].place)
         }
         w.letters[i].place = m
         let mut r vector.Path

@@ -1,0 +1,218 @@
+module svg
+
+import "encoding/base64"
+import "image"
+import "image/png"
+import "image/vector"
+import "strconv"
+import "strings"
+
+// Writer makes an SVG file, shape by shape, as a vector.Canvas makes pixels:
+//
+//	let mut w = svg.NewWriter(100.0, 100.0)
+//	w.Fill(path, vector.Solid(image.RGB(200, 0, 0)))
+//	os.WriteFile("a.svg", w.Encode(), 0o644)
+struct Writer {
+    // EvenOdd fills what is inside an odd number of outlines, not all.
+    EvenOdd bool
+    w       f64
+    h       f64
+    defs    string
+    body    string
+    count   i64
+    open    i64
+}
+
+func NewWriter(w f64, h f64) Writer {
+    return Writer{ w: w, h: h }
+}
+
+// Fill puts a filled path.
+func (w mut Writer) Fill(p vector.Path, paint vector.Paint) {
+    let ink = w.ink("fill", paint)
+    let mut rule = ""
+    if w.EvenOdd {
+        rule = " fill-rule=\"evenodd\""
+    }
+    w.body += "<path d=\"" + p.Data() + "\"" + ink + rule + "/>\n"
+}
+
+// Stroke puts the line of a path.
+func (w mut Writer) Stroke(p vector.Path, line vector.Line, paint vector.Paint) {
+    let mut s = "<path d=\"" + p.Data() + "\" fill=\"none\"" + w.ink("stroke", paint) + " stroke-width=\"" + short(line.Width) + "\""
+    match line.Cap {
+        vector.RoundCap {
+            s += " stroke-linecap=\"round\""
+        }
+        vector.SquareCap {
+            s += " stroke-linecap=\"square\""
+        }
+        else {
+        }
+    }
+    match line.Join {
+        vector.RoundJoin {
+            s += " stroke-linejoin=\"round\""
+        }
+        vector.Bevel {
+            s += " stroke-linejoin=\"bevel\""
+        }
+        else {
+        }
+    }
+    if line.Miter > 0.0 {
+        s += " stroke-miterlimit=\"" + short(line.Miter) + "\""
+    }
+    if len(line.Dash) > 0 {
+        let mut all []string
+        for d in line.Dash {
+            append(mut all, short(d))
+        }
+        s += " stroke-dasharray=\"" + strings.Join(all, " ") + "\" stroke-dashoffset=\"" + short(line.Skip) + "\""
+    }
+    w.body += s + "/>\n"
+}
+
+// Text puts letters that stand on y and start at x. The family is a font's name,
+// or serif, sans-serif or monospace.
+func (w mut Writer) Text(x f64, y f64, s string, family string, size f64, paint vector.Paint) {
+    let ink = w.ink("fill", paint)
+    w.body += "<text xml:space=\"preserve\" x=\"" + short(x) + "\" y=\"" + short(y) + "\" font-family=\"" + escape(family) + "\" font-size=\"" + short(size) + "\"" + ink + ">" + escape(s) + "</text>\n"
+}
+
+// Group moves what comes until End by m, and lets through it as opacity says, 0
+// to 1, all together.
+func (w mut Writer) Group(m vector.Matrix, opacity f64) {
+    w.open++
+    w.body += "<g transform=\"" + matrix(m) + "\""
+    if opacity < 1.0 {
+        w.body += " opacity=\"" + short(opacity) + "\""
+    }
+    w.body += ">\n"
+}
+
+func (w mut Writer) End() {
+    if w.open > 0 {
+        w.open--
+        w.body += "</g>\n"
+    }
+}
+
+// Encode is the file.
+func (w Writer) Encode() []u8 {
+    let mut s = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"" + short(w.w) + "\" height=\"" + short(w.h) + "\" viewBox=\"0 0 " + short(w.w) + " " + short(w.h) + "\">\n"
+    if w.defs != "" {
+        s += "<defs>\n" + w.defs + "</defs>\n"
+    }
+    s += w.body + strings.Repeat("</g>\n", w.open) + "</svg>\n"
+    return []u8(s)
+}
+
+// ink is a paint as an attribute; what it needs goes in the defs.
+func (w mut Writer) ink(name string, p vector.Paint) string {
+    match p {
+        vector.Solid(c) {
+            let mut s = " " + name + "=\"" + hexOf(c) + "\""
+            if c.A != 65535 {
+                s += " " + name + "-opacity=\"" + short(f64(c.A) / 65535.0) + "\""
+            }
+            return s
+        }
+        vector.Linear(g, at) {
+            w.gradient("linearGradient", [4]string{"x1", "y1", "x2", "y2"}, at, "", g)
+        }
+        vector.Radial(g, at) {
+            let from = " fx=\"" + short(at[0]) + "\" fy=\"" + short(at[1]) + "\" fr=\"" + short(at[2]) + "\""
+            w.gradient("radialGradient", [4]string{"cx", "cy", "r", ""}, [4]f64{at[3], at[4], at[5], 0.0}, from, g)
+        }
+        vector.Picture(m, at, again) {
+            w.count++
+            let mut wide = f64(m.W)
+            let mut high = f64(m.H)
+            if !again {
+                // once: the next one is out of sight
+                wide *= 1000.0
+                high *= 1000.0
+            }
+            w.defs += "<pattern id=\"p" + str(w.count) + "\" patternUnits=\"userSpaceOnUse\" width=\"" + short(wide) + "\" height=\"" + short(high) + "\" patternTransform=\"" + matrix(at) + "\"><image width=\"" + str(m.W) + "\" height=\"" + str(m.H) + "\" xlink:href=\"data:image/png;base64," + base64.StdEncoding.EncodeToString(png.Encode(m)) + "\"/></pattern>\n"
+        }
+    }
+    return " " + name + "=\"url(#p" + str(w.count) + ")\""
+}
+
+func (w mut Writer) gradient(kind string, names [4]string, at [4]f64, more string, g vector.Gradient) {
+    w.count++
+    let mut s = "<" + kind + " id=\"p" + str(w.count) + "\" gradientUnits=\"userSpaceOnUse\"" + more
+    for i, n in names {
+        if n != "" {
+            s += " " + n + "=\"" + short(at[i]) + "\""
+        }
+    }
+    match g.Spread {
+        vector.Reflect {
+            s += " spreadMethod=\"reflect\""
+        }
+        vector.Repeat {
+            s += " spreadMethod=\"repeat\""
+        }
+        else {
+        }
+    }
+    if g.Matrix != (vector.Matrix{}) && g.Matrix != vector.Same {
+        s += " gradientTransform=\"" + matrix(g.Matrix) + "\""
+    }
+    s += ">"
+    for q in g.Stops {
+        s += "<stop offset=\"" + short(q.At) + "\" stop-color=\"" + hexOf(q.Color) + "\""
+        if q.Color.A != 65535 {
+            s += " stop-opacity=\"" + short(f64(q.Color.A) / 65535.0) + "\""
+        }
+        s += "/>"
+    }
+    w.defs += s + "</" + kind + ">\n"
+}
+
+func short(v f64) string {
+    if v - v != 0.0 {
+        return "0"
+    }
+    return strconv.FormatFloat(v, 'f', -1)
+}
+
+func matrix(m vector.Matrix) string {
+    return "matrix(" + short(m.A) + " " + short(m.B) + " " + short(m.C) + " " + short(m.D) + " " + short(m.E) + " " + short(m.F) + ")"
+}
+
+func hexOf(c image.Color) string {
+    let digits = "0123456789abcdef"
+    let mut s = "#"
+    for v in [3]u16{c.R, c.G, c.B} {
+        let b = (i64(v) * 255 + 32767) / 65535
+        s += digits[b / 16:b / 16 + 1] + digits[b % 16:b % 16 + 1]
+    }
+    return s
+}
+
+// escape writes a text for XML, which cannot hold most control characters.
+func escape(s string) string {
+    let mut out strings.Builder
+    for _, r in s {
+        match r {
+            '<' {
+                out.WriteString("&lt;")
+            }
+            '&' {
+                out.WriteString("&amp;")
+            }
+            '"' {
+                out.WriteString("&quot;")
+            }
+            else {
+                if r >= ' ' || r == '\t' || r == '\n' {
+                    out.WriteRune(r)
+                }
+            }
+        }
+    }
+    return out.String()
+}

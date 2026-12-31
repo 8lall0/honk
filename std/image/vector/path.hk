@@ -1,6 +1,7 @@
 module vector
 
 import "math"
+import "strconv"
 
 // Matrix moves points: x, y goes to A*x + C*y + E, B*x + D*y + F.
 struct Matrix {
@@ -83,6 +84,42 @@ struct Path {
 // Empty reports whether nothing was put in the path.
 func (p Path) Empty() bool {
     return len(p.steps) == 0
+}
+
+// Data is the path as SVG writes it: "M0 0L10 0Z".
+func (p Path) Data() string {
+    let mut out = ""
+    for s in p.steps {
+        let mut n = 0
+        match s.kind {
+            move {
+                out += "M"
+                n = 2
+            }
+            line {
+                out += "L"
+                n = 2
+            }
+            cubic {
+                out += "C"
+                n = 6
+            }
+            else {
+                out += "Z"
+            }
+        }
+        for i in 0..n {
+            if i > 0 {
+                out += " "
+            }
+            let mut v = s.p[i]
+            if !isNumber(v) {
+                v = 0.0
+            }
+            out += strconv.FormatFloat(v, 'f', -1)
+        }
+    }
+    return out
 }
 
 // Last is where the path is.
