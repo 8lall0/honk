@@ -209,8 +209,11 @@ func (l mut lexer) run() bool {
             if c == '/' && l.peekAt(1) == '/' {
                 let cpos = l.here()
                 let cstart = l.off
-                for l.off < len(l.src) && l.peek() != '\n' {
-                    l.next()
+                for l.off < len(l.src) && l.src[l.off] != '\n' {
+                    if l.src[l.off] & 0xC0 != 0x80 { // a rune's first byte
+                        l.col++
+                    }
+                    l.off++
                 }
                 if l.comments {
                     l.emit(TokComment, strings.TrimRight(clone(l.src[cstart:l.off]), " \t\r"), cpos)
@@ -313,7 +316,7 @@ func (l mut lexer) run() bool {
 // operatorAt returns the longest operator at the current offset, or "".
 func (l lexer) operatorAt() string {
     for i in 0..len(l.ops) {
-        if hasAt(l.src, l.off, l.ops[i]) {
+        if l.ops[i][0] == l.src[l.off] && hasAt(l.src, l.off, l.ops[i]) {
             return l.ops[i]
         }
     }

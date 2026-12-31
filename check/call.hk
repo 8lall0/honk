@@ -665,13 +665,16 @@ func (c Checker) typeParamAt(fn i64, i i64) bool {
         return false
     }
     let k = -1 - loc.Idx
-    if i >= len(c.insts[k].Params) || c.insts[k].Params[i].Variadic {
-        return false
-    }
-    if c.insts[k].Params[i].Type is syntax.TNamed(n) {
-        return n.Mod == "" && len(n.Args) == 0 && c.instInfo[k].Binds.has(n.Name)
-    }
-    return false
+    let mut bound = false
+    c.insts[k].read(func(fd syntax.FuncDecl) {
+        if i >= len(fd.Params) || fd.Params[i].Variadic {
+            return
+        }
+        if fd.Params[i].Type is syntax.TNamed(n) {
+            bound = n.Mod == "" && len(n.Args) == 0 && c.instInfo[k].Binds.has(n.Name)
+        }
+    })
+    return bound
 }
 
 func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, mt i64) i64 {
@@ -1082,7 +1085,7 @@ func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname strin
 // returns why it failed, or "". Names starting with . or _ are left out
 // (as Go's embed), and testdata directories (tests' data, as the go tool
 // ignores them: the compiler embeds std/, whose fuzz inputs are bytes).
-func (c mut Checker) embedWalk(dir string, rel string, files mut []EmbedFile) string {
+func (c Checker) embedWalk(dir string, rel string, files mut []EmbedFile) string {
     let entries, err = os.ReadDir(dir)
     if err != error.No {
         return fmt.Sprint(err)

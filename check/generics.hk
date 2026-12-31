@@ -33,7 +33,11 @@ func (c Checker) isGeneric(fd i64) bool {
 func (c Checker) declOf(p load.Program, id i64) syntax.FuncDecl {
     let loc, _ = c.funcLoc.get(id)
     if loc.Idx < 0 {
-        return clone(c.insts[-1 - loc.Idx])
+        let mut fd = syntax.FuncDecl{}
+        c.insts[-1 - loc.Idx].read(func(d syntax.FuncDecl) {
+            fd = clone(d)
+        })
+        return fd
     }
     return clone(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx])
 }
@@ -214,7 +218,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl i64, targs0 []i64, pos syn
     c.funcLoc.set(id, Loc{ Mod: loc.Mod, File: loc.File, Idx: -1 - k })
     let name = fmt.Sprintf("%v[%v]", funcName(fd), strings.Join(names, ", "))
     append(mut c.instInfo, InstInfo{ Tmpl: tmpl, Mod: loc.Mod, File: loc.File, Binds: clone(binds), Name: name, Archetype: archetype })
-    append(mut c.insts, clone(fd))
+    append(mut c.insts, rc(clone(fd)))
     // the signature, with the type parameters bound
     append(mut c.binds, binds)
     c.signature(p, fd, loc.Mod, loc.File)
@@ -319,7 +323,7 @@ func (c mut Checker) drainInstances(p load.Program) {
             append(mut rest, c.instQueue[i])
         }
         c.instQueue = rest
-        let fd = clone(c.insts[k])
+        let inst = clone(c.insts[k])
         let m = c.instInfo[k].Mod
         let f = c.instInfo[k].File
         let savedMod = c.mod
@@ -332,7 +336,9 @@ func (c mut Checker) drainInstances(p load.Program) {
         let savedHandlers = take(mut c.handlers)
         let savedScopes = take(mut c.scopes)
         append(mut c.binds, clone(c.instInfo[k].Binds))
-        c.funcBody(p, fd, m, f)
+        inst.read(func(fd syntax.FuncDecl) {
+            c.funcBody(p, fd, m, f)
+        })
         truncate(mut c.binds, len(c.binds) - 1)
         c.mod = savedMod
         c.file = savedFile
@@ -896,7 +902,7 @@ func (c mut Checker) instMethod(p load.Program, tmpl i64, targs []i64, archetype
     c.funcLoc.set(id, Loc{ Mod: loc.Mod, File: loc.File, Idx: -1 - k })
     let name = fmt.Sprintf("%v.%v", c.ts.named[named].Name, fd.Name)
     append(mut c.instInfo, InstInfo{ Tmpl: tmpl, Mod: loc.Mod, File: loc.File, Binds: clone(binds), Name: name, Archetype: archetype })
-    append(mut c.insts, clone(fd))
+    append(mut c.insts, rc(clone(fd)))
     append(mut c.binds, binds)
     c.signature(p, fd, loc.Mod, loc.File)
     truncate(mut c.binds, len(c.binds) - 1)

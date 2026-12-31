@@ -11,31 +11,31 @@ import "strings"
 import "syntax"
 
 // fnValue is the named function fd as a value.
-func (g mut Gen) fnValue(fd i64, sig i64) string {
-    let name = g.fnNameById(fd)
+func (g mut Gen) fnValue(ck Checker, fd i64, sig i64) string {
+    let name = g.fnNameById(ck, fd)
     let thunk = clone(name[0:len(name) - 1]) + ".fv\""
     if !g.helpers.has(thunk) {
         g.helpers.set(thunk, true)
         let mut params []string
         let mut args []string
         append(mut params, "ptr %env")
-        let n = len(g.c.ts.list[sig].Params)
+        let n = len(ck.ts.list[sig].Params)
         let mut h = Helper{}
         for i in 0..n {
-            g.dynParam(sig, fd, i, sp("%%p%d", str(i)), mut h, mut params, mut args, syntax.Pos{})
+            g.dynParam(ck, sig, fd, i, sp("%%p%d", str(i)), mut h, mut params, mut args, syntax.Pos{})
         }
-        g.dynSlotParam(sig, fd, mut params, mut args)
-        g.dynEnvParam(sig, fd, mut params, mut args)
-        let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), syntax.Pos{})
+        g.dynSlotParam(ck, sig, fd, mut params, mut args)
+        g.dynEnvParam(ck, sig, fd, mut params, mut args)
+        let rt = g.resultTypeOf(ck, clone(ck.ts.list[sig].Results), syntax.Pos{})
         let mut body = h.sb
         if rt == "void" {
             append(mut body, sp("  call void %s(%s)\n  ret void", name, strings.Join(args, ", ")))
         } else {
             append(mut body, sp("  %%r = call %s %s(%s)\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt))
         }
-        append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n%s\n}\n\n", rt, thunk, strings.Join(params, ", "), body))
+        g.helperDef(sp("define private %s %s(%s) {\nentry:\n%s\n}\n\n", rt, thunk, strings.Join(params, ", "), body))
         let mut fname, _ = g.fnNames.getClone(fd)
-        append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", thunk, g.strConst(fname)))
+        g.fnTable.set(sp("{ ptr, %%str } { ptr %s, %%str %s }", thunk, g.strConst(fname)), true)
     }
     return sp("{ ptr %s, ptr null }", thunk)
 }
@@ -44,33 +44,33 @@ func (g mut Gen) fnValue(fd i64, sig i64) string {
 // type or interface method sig, and passes it on: a parameter sig passes by
 // address because it returns a borrow (dynSrc) goes on as an address where
 // fd takes one (its source, or a large value), else loaded.
-func (g mut Gen) dynParam(sig i64, fd i64, i i64, name string, h mut Helper, params mut []string, args mut []string, pos syntax.Pos) {
-    let pt = g.c.ts.list[sig].Params[i]
-    if !g.dynSrc(sig, i) {
-        let a = sp("%s %s", g.paramType(pt, pos), name)
+func (g mut Gen) dynParam(ck Checker, sig i64, fd i64, i i64, name string, h mut Helper, params mut []string, args mut []string, pos syntax.Pos) {
+    let pt = ck.ts.list[sig].Params[i]
+    if !g.dynSrc(ck, sig, i) {
+        let a = sp("%s %s", g.paramType(ck, pt, pos), name)
         append(mut params, a)
         append(mut args, a)
         return
     }
     append(mut params, "ptr " + name)
-    if g.srcParam(fd, i) || g.byPtr(pt.T) {
+    if g.srcParam(ck, fd, i) || g.byPtr(ck, pt.T) {
         append(mut args, "ptr " + name)
         return
     }
     let v = h.t()
-    let lt = g.typeOf(pt.T, pos)
+    let lt = g.typeOf(ck, pt.T, pos)
     h.line(sp("%s = load %s, ptr %s", v, lt, name))
     append(mut args, sp("%s %s", lt, v))
 }
 
 // dynSlotParam: a thunk behind a function type or interface method that
 // passes a not-found slot takes it, and passes it on if fd takes one.
-func (g mut Gen) dynSlotParam(sig i64, fd i64, params mut []string, args mut []string) {
-    if g.c.dynSlotType(g.c.ts.list[sig].Results) == TInvalid {
+func (g mut Gen) dynSlotParam(ck Checker, sig i64, fd i64, params mut []string, args mut []string) {
+    if ck.dynSlotType(ck.ts.list[sig].Results) == TInvalid {
         return
     }
     append(mut params, "ptr %absent")
-    if g.c.info.AbsentSlots.has(fd) {
+    if ck.info.AbsentSlots.has(fd) {
         append(mut args, "ptr %absent")
     }
 }
@@ -78,12 +78,12 @@ func (g mut Gen) dynSlotParam(sig i64, fd i64, params mut []string, args mut []s
 // dynEnvParam: a thunk behind a function type or interface method
 // returning a &func takes the caller's env slot (dynEnvWords) and passes it
 // on to fd, which builds its closure there.
-func (g mut Gen) dynEnvParam(sig i64, fd i64, params mut []string, args mut []string) {
-    if !g.c.ts.borrowsFunc(g.c.ts.list[sig].Results) {
+func (g mut Gen) dynEnvParam(ck Checker, sig i64, fd i64, params mut []string, args mut []string) {
+    if !ck.ts.borrowsFunc(ck.ts.list[sig].Results) {
         return
     }
     append(mut params, "ptr %envslot")
-    if g.c.info.EnvSlots.has(fd) {
+    if ck.info.EnvSlots.has(fd) {
         append(mut args, "ptr %envslot")
     }
 }
@@ -93,8 +93,8 @@ func (g mut Gen) dynEnvParam(sig i64, fd i64, params mut []string, args mut []st
 // a table of every named function used as a value and every literal.
 func (g mut Gen) fnNameTable() {
     let n = len(g.fnTable)
-    append(mut g.globals, sp("@honk_fn_table = private constant [%d x { ptr, %%str }] [ %s ]\n", str(n), strings.Join(g.fnTable, ", ")))
-    append(mut g.helperDefs, sp(`define private %%str @honk_fn_name(ptr %%code, %%str %%dflt) {
+    g.global(sp("@honk_fn_table = private constant [%d x { ptr, %%str }] [ %s ]\n", str(n), strings.Join(sortedKeys(g.fnTable), ", ")))
+    g.helperDef(sp(`define private %%str @honk_fn_name(ptr %%code, %%str %%dflt) {
 entry:
   br label %%loop
 loop:
@@ -191,19 +191,19 @@ func (g mut Gen) restoreFn(s own genFn) {
 // funcLit emits a function literal: its environment here, its code as a
 // function of its own. An own closure's value is owned (dropping it
 // releases the env); a borrowing one's is not.
-func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) {
-    let sig, _ = g.c.info.Sigs.get(fl.Id)
-    let mut caps, _ = g.c.info.Captures.getClone(fl.Id)
+func (g mut Gen) funcLit(ck Checker, p load.Program, fl syntax.FuncLit) (string, i64, bool) {
+    let sig, _ = ck.info.Sigs.get(fl.Id)
+    let mut caps, _ = ck.info.Captures.getClone(fl.Id)
     g.lits++
-    let name = sp("@\"lit.%d\"", str(g.lits))
+    let name = sp("@\"lit.%s.%d\"", g.unit, str(g.lits))
     // the env: references, drop, clone, then the captures
     let mut fields []string
     append(mut fields, "i64")
     append(mut fields, "ptr")
     append(mut fields, "ptr")
     for i in 0..len(caps) {
-        if g.c.ownLit(fl) {
-            append(mut fields, g.typeOf(g.c.syms[caps[i]].Type, fl.Pos))
+        if ck.ownLit(fl) {
+            append(mut fields, g.typeOf(ck, ck.syms[caps[i]].Type, fl.Pos))
         } else {
             append(mut fields, "ptr")
         }
@@ -211,7 +211,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     // an own closure that changes its captures runs once at a time: an rc
     // lends it to several goroutines, or to itself. Its flag is after the
     // env proper, which a clone copies whole without reading the flag
-    let busy = g.c.ownLit(fl) && g.c.changesCaptures(fl.Id)
+    let busy = ck.ownLit(fl) && ck.changesCaptures(fl.Id)
     let envT = sp("{ %s }", strings.Join(fields, ", "))
     let mut allT = clone(envT)
     if busy {
@@ -224,21 +224,21 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         let mut dropName = "null"
         let mut anyDrop = false
         for i in 0..len(caps) {
-            anyDrop = anyDrop || g.needsDrop(g.c.syms[caps[i]].Type)
+            anyDrop = anyDrop || g.needsDrop(ck, ck.syms[caps[i]].Type)
         }
         let mut slot = "" // the caller's env slot's type, its cells from word cellAt
         let mut cellAt = 0
-        if g.c.ownLit(fl) {
+        if ck.ownLit(fl) {
             if anyDrop {
-                dropName = sp("@\"lit.%d.drop\"", str(g.lits))
+                dropName = strings.TrimSuffix(name, "\"") + ".drop\""
             }
             env = g.newTmp()
             g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", env, g.sizeOf(allT)))
             g.emit(sp("store i64 1, ptr %s", env))
-        } else if g.c.info.BorrowLits.has(fl.Id) {
+        } else if ck.info.BorrowLits.has(fl.Id) {
             // returned for a &func: the env is in the caller's slot (after the
             // closure), the numbers it copies after the env (envSlotWords)
-            let n, _ = g.c.info.EnvSlots.get(g.fd)
+            let n, _ = ck.info.EnvSlots.get(g.fd)
             // the slot's type in the addresses (gvalidate.hk)
             slot = sp("[%d x i64]", str(envSlotWords(n)))
             cellAt = 5 + n
@@ -254,9 +254,9 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", dp, envT, env))
         g.emit(sp("store ptr %s, ptr %s", dropName, dp))
         let mut cloneName = "null"
-        if g.c.ownLit(fl) {
-            cloneName = sp("@\"lit.%d.clone\"", str(g.lits))
-            g.envClone(cloneName, envT, caps, busy, fl.Pos)
+        if ck.ownLit(fl) {
+            cloneName = strings.TrimSuffix(name, "\"") + ".clone\""
+            g.envClone(ck, cloneName, envT, caps, busy, fl.Pos)
         }
         if busy {
             let fp = g.newTmp()
@@ -268,12 +268,12 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         g.emit(sp("store ptr %s, ptr %s", cloneName, cp))
         for i in 0..len(caps) {
             let mut c, _ = g.locals.getClone(caps[i])
-            let t = g.c.syms[caps[i]].Type
+            let t = ck.syms[caps[i]].Type
             let fp = g.newTmp()
             g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, envT, env, str(i + 3)))
-            if slot != "" && g.c.ts.numberLike(t) {
+            if slot != "" && ck.ts.numberLike(t) {
                 // a number: copied into its cell (the original is gone after the return)
-                let lt = g.typeOf(t, fl.Pos)
+                let lt = g.typeOf(ck, t, fl.Pos)
                 let cell = g.newTmp()
                 let v = g.newTmp()
                 g.emit(sp("%s = getelementptr %s, ptr %%envslot, i64 0, i64 %d", cell, slot, str(cellAt + i)))
@@ -282,24 +282,24 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
                 g.emit(sp("store ptr %s, ptr %s", cell, fp))
                 continue
             }
-            if !g.c.ownLit(fl) {
+            if !ck.ownLit(fl) {
                 g.emit(sp("store ptr %s, ptr %s", c.addr, fp))
                 continue
             }
-            let lt = g.typeOf(t, fl.Pos)
+            let lt = g.typeOf(ck, t, fl.Pos)
             let v = g.newTmp()
-            if g.c.isCopy(t) && !g.plainCopy(t) {
-                g.emit(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(t), c.addr))
+            if g.isCopy(ck, t) && !g.plainCopy(ck, t) {
+                g.emit(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(ck, t), c.addr))
             } else {
                 g.emit(sp("%s = load %s, ptr %s", v, lt, c.addr))
-                if !g.c.isCopy(t) && c.flag != "" {
+                if !g.isCopy(ck, t) && c.flag != "" {
                     g.emit(sp("store i1 false, ptr %s", c.flag)) // moved into the closure
                 }
             }
             g.emit(sp("store %s %s, ptr %s", lt, v, fp))
         }
-        if g.c.ownLit(fl) && anyDrop {
-            g.envDrop(dropName, envT, caps, fl.Pos)
+        if ck.ownLit(fl) && anyDrop {
+            g.envDrop(ck, dropName, envT, caps, fl.Pos)
         }
     }
 
@@ -307,7 +307,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     let saved = g.saveFn()
     g.fd = -1
     g.litFd = fl.Id
-    g.results = clone(g.c.ts.list[sig].Results)
+    g.results = clone(ck.ts.list[sig].Results)
     g.tmp = 0
     g.label = 0
     g.term = false
@@ -321,27 +321,23 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     append(mut g.litBodies, clone(fl.Body))
     let mut params []string
     append(mut params, "ptr %env")
-    let np = len(g.c.ts.list[sig].Params)
+    let np = len(ck.ts.list[sig].Params)
     for i in 0..np {
-        let pt = g.c.ts.list[sig].Params[i]
-        if g.dynSrc(sig, i) {
+        let pt = ck.ts.list[sig].Params[i]
+        if g.dynSrc(ck, sig, i) {
             append(mut params, sp("ptr %%p%d", str(i))) // a borrowed result may point into it
             continue
         }
-        append(mut params, sp("%s %%p%d", g.paramType(pt, fl.Pos), str(i)))
+        append(mut params, sp("%s %%p%d", g.paramType(ck, pt, fl.Pos), str(i)))
     }
-    if g.c.info.AbsentSlots.has(fl.Id) {
+    if ck.info.AbsentSlots.has(fl.Id) {
         append(mut params, "ptr %absent") // the caller's not-found slot (dynSlotParam)
     }
-    if g.c.ts.borrowsFunc(g.c.ts.list[sig].Results) {
+    if ck.ts.borrowsFunc(ck.ts.list[sig].Results) {
         append(mut params, "ptr %envslot") // the caller's env slot (dynEnvParam): a method value's call forwards it
     }
     let mut dbgRef = ""
     g.dbgSP = 0
-    if g.lines {
-        g.dbgSP = g.dbgSubprogram(sp("func literal at %s", g.c.posText(fl.Pos)), "", fl.Pos, false)
-        dbgRef = sp(" !dbg !%d", str(g.dbgSP))
-    }
     let mut code = clone(name)
     let mut runParams = clone(params)
     if busy {
@@ -349,16 +345,19 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         runParams = clone(params[1:len(params)]) // the env last: %pN is argument N, as in a named function
         append(mut runParams, "ptr %env")
     }
-    let mut header = sp("define private %s %s(%s)%s \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fl.Pos), code, strings.Join(runParams, ", "),
+    if g.lines {
+        dbgRef = g.dbgFunc(ck, sp("func literal at %s", ck.posText(fl.Pos)), "", code, fl.Pos)
+    }
+    let mut header = sp("define private %s %s(%s)%s \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(ck, fl.Pos), code, strings.Join(runParams, ", "),
         g.hint, g.probeAttr(), dbgRef)
     for i in 0..len(caps) {
-        let t = g.c.syms[caps[i]].Type
+        let t = ck.syms[caps[i]].Type
         let fp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", fp, envT, str(i + 3)))
-        if g.c.ownLit(fl) {
-            g.dbgVar(caps[i], fp, t, 0)
+        if ck.ownLit(fl) {
+            g.dbgVar(ck, caps[i], fp, t, 0)
             g.locals.set(caps[i], cvar{ addr: fp, t: t })
-            if !g.c.syms[caps[i]].Mut {
+            if !ck.syms[caps[i]].Mut {
                 // in the closure's own env, never assigned: a call passing
                 // it (even with a function argument) reads it in place
                 g.frozenCaps.set(caps[i], true)
@@ -366,24 +365,24 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
         } else {
             let a = g.newTmp()
             g.emit(sp("%s = load ptr, ptr %s", a, fp))
-            g.dbgBorrow(caps[i], a, t, 0)
+            g.dbgBorrow(ck, caps[i], a, t, 0)
             g.locals.set(caps[i], cvar{ addr: a, t: t })
         }
     }
-    let mut syms, _ = g.c.info.Params.getClone(fl.Id)
+    let mut syms, _ = ck.info.Params.getClone(fl.Id)
     let mut refs []string // what it only borrows, as in a named function
     for i in 0..np {
-        let pt = g.c.ts.list[sig].Params[i]
-        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && (g.byPtr(pt.T) || g.needsDrop(pt.T))) || g.dynSrc(sig, i) || g.c.ts.isStrView(pt.T) {
+        let pt = ck.ts.list[sig].Params[i]
+        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && (g.byPtr(ck, pt.T) || g.needsDrop(ck, pt.T))) || g.dynSrc(ck, sig, i) || ck.ts.isStrView(pt.T) {
             append(mut refs, sp("%%p%d", str(i)))
         }
-        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) || g.dynSrc(sig, i) {
+        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(ck, pt.T)) || g.dynSrc(ck, sig, i) {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T })
-            g.dbgBorrow(syms[i], sp("%%p%d", str(i)), pt.T, i + 2)
+            g.dbgBorrow(ck, syms[i], sp("%%p%d", str(i)), pt.T, i + 2)
             continue
         }
         g.dbgArg = i + 2 // the env comes first
-        g.declare(syms[i], sp("%%p%d", str(i)), pt.T, fl.Pos, pt.Mode == syntax.ModeOwn)
+        g.declare(ck, syms[i], sp("%%p%d", str(i)), pt.T, fl.Pos, pt.Mode == syntax.ModeOwn)
         g.dbgArg = 0
     }
     let mut marks = ""
@@ -392,7 +391,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     }
     header += marks
     for r in g.results {
-        if g.c.ts.kind(r) == KBorrow || g.c.ts.isStrView(r) {
+        if ck.ts.kind(r) == KBorrow || ck.ts.isStrView(r) {
             header += "; lends\n" // it returns a borrow (gvalidate.hk)
             marks += "; lends\n"
             break
@@ -401,25 +400,25 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     // the captures and parameters first, as in a named function
     let paramStores = clone(g.body[len("start:\n"):len(g.body)])
     g.body = "start:\n"
-    g.block(p, fl.Body, true)
+    g.block(ck, p, fl.Body, true)
     if !g.term {
         if len(g.results) == 0 {
-            g.exitReturn("")
+            g.exitReturn(ck, "")
         } else {
             g.terminate("unreachable")
         }
     }
-    g.emitExits()
+    g.emitExits(ck)
     // a frame (and the stack check) like a named function's
-    let lname = sp("func literal at %s", g.c.posText(fl.Pos))
-    append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)))
-    let text = sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.stackCheck(lname, fl.Pos), bigAggregates(g.marked()))
-    let rt = g.resultType(fl.Pos)
+    let lname = sp("func literal at %s", ck.posText(fl.Pos))
+    g.fnTable.set(sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)), true)
+    let text = sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.stackCheck(ck, lname, fl.Pos), bigAggregates(g.marked()))
+    let rt = g.resultType(ck, fl.Pos)
     truncate(mut g.litBodies, len(g.litBodies) - 1)
     g.restoreFn(saved)
-    append(mut g.helperDefs, text)
+    g.helperDef(text)
     if busy {
-        g.runAlone(name, code, rt, params, runParams, marks, allT, fl.Pos)
+        g.runAlone(ck, name, code, rt, params, runParams, marks, allT, fl.Pos)
     }
 
     // the value
@@ -427,7 +426,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) 
     let b = g.newTmp()
     g.emit(sp("%s = insertvalue %%fn undef, ptr %s, 0", a, name))
     g.emit(sp("%s = insertvalue %%fn %s, ptr %s, 1", b, a, env))
-    return b, sig, g.c.ownLit(fl)
+    return b, sig, ck.ownLit(fl)
 }
 
 // changesCaptures: the literal changes what it captures.
@@ -444,7 +443,7 @@ func (c Checker) changesCaptures(lit i64) bool {
 // the closure runs already, and honk_fn_leave. It is a function of its own
 // so that every way out of code comes back here (a stop, a panic that
 // unwinds the goroutine).
-func (g mut Gen) runAlone(name string, code string, rt string, params []string, runParams []string, marks string, allT string, pos syntax.Pos) {
+func (g mut Gen) runAlone(ck Checker, name string, code string, rt string, params []string, runParams []string, marks string, allT string, pos syntax.Pos) {
     let mut h = Helper{}
     h.put(sp("define private %s %s(%s) {\nentry:\n%s", rt, name, strings.Join(params, ", "), marks))
     let fp = h.t()
@@ -454,7 +453,7 @@ func (g mut Gen) runAlone(name string, code string, rt string, params []string, 
         let ok = h.t()
         h.line(sp("%s = call i1 @honk_fn_try_enter(ptr %s)", ok, fp))
         h.put(sp("  br i1 %s, label %%in, label %%busy\nbusy:\n", ok))
-        h.line(sp("call void @honk_fn_busy_g(%%str %s)", g.strConst(g.c.posText(pos))))
+        h.line(sp("call void @honk_fn_busy_g(%%str %s)", g.strConst(ck.posText(pos))))
         if rt == "void" {
             h.line("ret void")
         } else {
@@ -462,7 +461,7 @@ func (g mut Gen) runAlone(name string, code string, rt string, params []string, 
         }
         h.put("in:\n")
     } else {
-        h.line(sp("call void @honk_fn_enter(ptr %s, %%str %s)", fp, g.strConst(g.c.posText(pos))))
+        h.line(sp("call void @honk_fn_enter(ptr %s, %%str %s)", fp, g.strConst(ck.posText(pos))))
     }
     if rt == "void" {
         h.line(sp("call void %s(%s)", code, strings.Join(runParams, ", ")))
@@ -475,26 +474,26 @@ func (g mut Gen) runAlone(name string, code string, rt string, params []string, 
         h.line(sp("ret %s %s", rt, r))
     }
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
 }
 
 // envDrop emits the drop function of an own closure's env: it drops the
 // captures that need it (honk_fn_release frees the env).
-func (g mut Gen) envDrop(name string, envT string, caps []i64, pos syntax.Pos) {
+func (g mut Gen) envDrop(ck Checker, name string, envT string, caps []i64, pos syntax.Pos) {
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%p) {\nentry:\n", name))
     for i in 0..len(caps) {
-        let t = g.c.syms[caps[i]].Type
-        if !g.needsDrop(t) {
+        let t = ck.syms[caps[i]].Type
+        if !g.needsDrop(ck, t) {
             continue
         }
         let fp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, envT, str(i + 3)))
-        h.line(sp("call void %s(ptr %s)", g.dropFn(t), fp))
+        h.line(sp("call void %s(ptr %s)", g.dropFn(ck, t), fp))
     }
     h.line("ret void")
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
 }
 
 // envClone emits the clone function of an own closure's env: a new env
@@ -503,7 +502,7 @@ func (g mut Gen) envDrop(name string, envT string, caps []i64, pos syntax.Pos) {
 // value with a drop method and no clone): cloning that closure panics,
 // naming it (std shares function values instead of cloning them).
 // A closure that changes its captures must not be running (busy: its flag).
-func (g mut Gen) envClone(name string, envT string, caps []i64, busy bool, pos syntax.Pos) {
+func (g mut Gen) envClone(ck Checker, name string, envT string, caps []i64, busy bool, pos syntax.Pos) {
     let mut h = Helper{}
     h.put(sp("define private ptr %s(ptr %%p) {\nentry:\n", name))
     let mut flag = ""
@@ -512,34 +511,34 @@ func (g mut Gen) envClone(name string, envT string, caps []i64, busy bool, pos s
         allT = sp("{ %s, i64 }", envT)
         flag = h.t()
         h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 1", flag, allT))
-        h.line(sp("call void @honk_fn_enter(ptr %s, %%str %s)", flag, g.strConst(g.c.posText(pos))))
+        h.line(sp("call void @honk_fn_enter(ptr %s, %%str %s)", flag, g.strConst(ck.posText(pos))))
     }
     let n = h.t()
     h.line(sp("%s = call ptr @honk_alloc(i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64))", n, allT))
     h.line(sp("call void @llvm.memcpy.p0.p0.i64(ptr %s, ptr %%p, i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64), i1 false)", n, envT))
     h.line(sp("store i64 1, ptr %s", n))
     for i in 0..len(caps) {
-        let t = g.c.syms[caps[i]].Type
-        if g.plainCopy(t) {
+        let t = ck.syms[caps[i]].Type
+        if g.plainCopy(ck, t) {
             continue // copied with the bits
         }
         let src = h.t()
         let dst = h.t()
         h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", src, envT, str(i + 3)))
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", dst, envT, n, str(i + 3)))
-        let why = g.c.clonable(t)
+        let why = ck.clonable(t)
         if why != "" {
-            let msg = g.strConst(sp("cannot clone a closure that owns %s (%s): %s", g.c.syms[caps[i]].Name, g.c.ts.str(t), why))
-            let at = g.strConst(g.c.posText(pos))
+            let msg = g.strConst(sp("cannot clone a closure that owns %s (%s): %s", ck.syms[caps[i]].Name, ck.ts.str(t), why))
+            let at = g.strConst(ck.posText(pos))
             h.line(sp("call void @honk_panic(%%str %s, %%str %s)", msg, at))
             h.line("unreachable")
             h.put("}\n\n")
-            append(mut g.helperDefs, h.sb)
+            g.helperDef(h.sb)
             return
         }
-        let lt = g.llType(t)
+        let lt = g.llType(ck, t)
         let v = h.t()
-        h.line(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(t), src))
+        h.line(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(ck, t), src))
         h.line(sp("store %s %s, ptr %s", lt, v, dst))
     }
     if busy {
@@ -550,7 +549,7 @@ func (g mut Gen) envClone(name string, envT string, caps []i64, busy bool, pos s
     }
     h.line(sp("ret ptr %s", n))
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
 }
 
 func isFuncLit(e syntax.Expr) bool {

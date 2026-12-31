@@ -163,7 +163,7 @@ func (c mut Checker) promoteMethod(p load.Program, n i64, j i64, name string, si
     c.funcLoc.set(fd.Id, Loc{ Mod: m, File: f, Idx: -1 - k })
     let empty map[string]i64
     append(mut c.instInfo, InstInfo{ Tmpl: -1, Mod: m, File: f, Binds: empty, Name: fmt.Sprintf("%v.%v", c.ts.named[n].Name, name) })
-    append(mut c.insts, clone(fd))
+    append(mut c.insts, rc(clone(fd)))
     let savedMod = c.mod
     let savedFile = c.file
     c.signature(p, fd, m, f)
@@ -285,7 +285,7 @@ func (c mut Checker) promoStmt(p load.Program, s syntax.Stmt) (syntax.Stmt, bool
 
 // peStmtHead collects the selectors that may be promoted fields in s's own
 // expressions.
-func (c mut Checker) peStmtHead(s syntax.Stmt, out mut []syntax.SelectorExpr) {
+func (c Checker) peStmtHead(s syntax.Stmt, out mut []syntax.SelectorExpr) {
     match s {
         syntax.SLet(l) {
             c.peExpr(l.Value, mut out)
@@ -352,7 +352,7 @@ func (c mut Checker) peStmtHead(s syntax.Stmt, out mut []syntax.SelectorExpr) {
     }
 }
 
-func (c mut Checker) peExpr(e syntax.Expr, out mut []syntax.SelectorExpr) {
+func (c Checker) peExpr(e syntax.Expr, out mut []syntax.SelectorExpr) {
     match e {
         syntax.ESelector(s) {
             if c.promoFields.has(s.Name) {

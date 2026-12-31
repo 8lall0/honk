@@ -10,15 +10,15 @@ import "syntax"
 // what the function owns and returns zero values. Emitted after calls,
 // channel operations and at the end of each loop iteration, only in
 // programs that start goroutines.
-func (g mut Gen) stopCheck() {
+func (g mut Gen) stopCheck(ck Checker) {
     let none []i64
-    g.stopCheckResult("", "", none)
+    g.stopCheckResult(ck, "", "", none)
 }
 
 // stopCheckResult is stopCheck after a call whose result v (LLVM type rt,
 // of the types results) the stop path drops: the callee finished and
 // gave it, but nothing will take it.
-func (g mut Gen) stopCheckResult(v string, rt string, results []i64) {
+func (g mut Gen) stopCheckResult(ck Checker, v string, rt string, results []i64) {
     if !g.usesGo || g.noStops {
         return
     }
@@ -63,25 +63,25 @@ func (g mut Gen) stopCheckResult(v string, rt string, results []i64) {
     if v != "" {
         let mut owned = false
         for t in results {
-            owned = owned || g.needsDrop(t)
+            owned = owned || g.needsDrop(ck, t)
         }
         if owned {
             let addr = g.alloca(rt)
             g.emit(sp("store %s %s, ptr %s", rt, v, addr))
             if len(results) == 1 {
-                g.emit(sp("call void %s(ptr %s)", g.dropFn(results[0]), addr))
+                g.emit(sp("call void %s(ptr %s)", g.dropFn(ck, results[0]), addr))
             } else {
                 for i in 0..len(results) {
-                    if g.needsDrop(results[i]) {
+                    if g.needsDrop(ck, results[i]) {
                         let fp = g.newTmp()
                         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, rt, addr, str(i)))
-                        g.emit(sp("call void %s(ptr %s)", g.dropFn(results[i]), fp))
+                        g.emit(sp("call void %s(ptr %s)", g.dropFn(ck, results[i]), fp))
                     }
                 }
             }
         }
     }
-    g.dropTemps(0)
+    g.dropTemps(ck, 0)
     g.leaveStopped() // the variables there
     g.startBlock(cont)
 }
@@ -123,14 +123,14 @@ struct heldCall {
 }
 
 // poolId is the runtime's id of the Pool x, which must hold threads.
-func (g mut Gen) poolId(p load.Program, x syntax.Expr, ci CallInfo) string {
+func (g mut Gen) poolId(ck Checker, p load.Program, x syntax.Expr, ci CallInfo) string {
     let pos = exprPos(x)
-    let pv = g.value(p, x)
+    let pv = g.value(ck, p, x)
     let id1 = g.newTmp()
-    g.emit(sp("%s = extractvalue %s %s, 0", id1, g.typeOf(ci.Recv.T, pos), pv))
+    g.emit(sp("%s = extractvalue %s %s, 0", id1, g.typeOf(ck, ci.Recv.T, pos), pv))
     let zero = g.newTmp()
     g.emit(sp("%s = icmp eq i64 %s, 0", zero, id1))
-    g.panicIf(zero, sp("thread: %s on the zero Pool (create one with thread.NewPool)", ci.Name), pos)
+    g.panicIf(ck, zero, sp("thread: %s on the zero Pool (create one with thread.NewPool)", ci.Name), pos)
     let id = g.newTmp()
     g.emit(sp("%s = sub i64 %s, 1", id, id1))
     return id
@@ -142,7 +142,7 @@ func (g mut Gen) poolId(p load.Program, x syntax.Expr, ci CallInfo) string {
 // the last runs here, and honk_all_wait runs those nobody took and waits
 // for the others before anything else can happen: they use this frame
 // (proof/tla/All.tla). A posted call's record and result are in it too.
-func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
+func (g mut Gen) callAll(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let mut rs []i64
     g.schedUsed = true
     if !g.usesGo {
@@ -150,14 +150,14 @@ func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     }
     let mut pool = "0"
     if call.Fun is syntax.ESelector(sel) {
-        pool = g.poolId(p, sel.X, ci)
+        pool = g.poolId(ck, p, sel.X, ci)
     }
     let outer = take(mut g.held) // an All in an argument of another
     let mut calls []heldCall
     for a in call.Args {
         if a.X is syntax.ECall(inner) {
             g.holdCall = true
-            let _, _ = g.call(p, inner)
+            let _, _ = g.call(ck, p, inner)
             g.holdCall = false
             for h in take(mut g.held) {
                 append(mut calls, clone(h))
@@ -167,7 +167,7 @@ func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     g.held = outer
     let n = len(calls)
     let mut posted = "null" // the last call posted
-    let ps = g.strConst(g.c.posText(call.Pos))
+    let ps = g.strConst(ck.posText(call.Pos))
     let mut slots []string // each call's result
     for i in 0..n {
         g.unpend(calls[i].pending)
@@ -225,10 +225,10 @@ func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (str
             append(mut rs, TError)
         }
         let e = g.newTmp()
-        g.emit(sp("%s = call %%err @honk_try_err(%%err %s, %%err %s, i64 %d)", e, mine, err, str(g.sentinelBits("std/thread", "Panicked"))))
+        g.emit(sp("%s = call %%err @honk_try_err(%%err %s, %%err %s, i64 %d)", e, mine, err, g.sentinelBits(ck, "std/thread", "Panicked")))
         append(mut vals, e)
     }
-    let rt = g.resultTypeOf(rs, call.Pos)
+    let rt = g.resultTypeOf(ck, rs, call.Pos)
     let mut v = ""
     if len(vals) == 1 {
         v = clone(vals[0])
@@ -236,21 +236,21 @@ func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         v = "undef"
         for i in 0..len(vals) {
             let nv = g.newTmp()
-            g.emit(sp("%s = insertvalue %s %s, %s %s, %d", nv, rt, v, g.typeOf(rs[i], call.Pos), vals[i], str(i)))
+            g.emit(sp("%s = insertvalue %s %s, %s %s, %d", nv, rt, v, g.typeOf(ck, rs[i], call.Pos), vals[i], str(i)))
             v = nv
         }
     }
     if ci.Name == "Try" {
-        g.stopCheckResult(v, rt, rs) // the program ends
+        g.stopCheckResult(ck, v, rt, rs) // the program ends
         return v, rs
     }
     // this goroutine stopped, or its own call panicked: unwind now
     let mut owned []string
-    append(mut owned, g.pend(err, TError, call.Pos))
-    g.stopCheckResult(v, rt, rs)
+    append(mut owned, g.pend(ck, err, TError, call.Pos))
+    g.stopCheckResult(ck, v, rt, rs)
     // another call panicked: so does this one, with its message
     for i in 0..len(vals) {
-        append(mut owned, g.pend(vals[i], rs[i], call.Pos))
+        append(mut owned, g.pend(ck, vals[i], rs[i], call.Pos))
     }
     let m = g.newTmp()
     let mp = g.newTmp()
@@ -262,7 +262,7 @@ func (g mut Gen) callAll(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     let fine = g.newLabel("ok")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", bad, panics, fine))
     g.startBlock(panics)
-    g.panicCall(sp("call void @%s(%%str %s, %%str %s)", g.panicFn("honk_panic"), m, ps))
+    g.panicCall(ck, sp("call void @%s(%%str %s, %%str %s)", g.panicFn("honk_panic"), m, ps))
     g.startBlock(fine)
     g.unpend(owned)
     return v, rs
@@ -287,8 +287,8 @@ func (g mut Gen) postHeld(h heldCall, slot string, prev string, pool string, try
     }
     let envT = sp("{ %%pcall, %s }", strings.Join(fields, ", "))
     let env = g.alloca(envT)
-    g.goSites = g.goSites + 1
-    let tramp = sp("@\"go.%d\"", str(g.goSites))
+    g.goSites++
+    let tramp = sp("@\"go.%s.%d\"", g.unit, str(g.goSites))
     let head = []string{"ptr " + tramp, "ptr null", "ptr null", "ptr " + prev, "%str " + g.strConst(h.name), "i64 " + pool, "%err zeroinitializer", "i64 0"}
     for i, v in head {
         let f = g.newTmp()
@@ -326,7 +326,7 @@ func (g mut Gen) postHeld(h heldCall, slot string, prev string, pool string, try
     }
     t.line("ret void")
     t.put("}\n\n")
-    append(mut g.helperDefs, t.sb)
+    g.helperDef(t.sb)
     if try {
         g.emit(sp("call void @honk_try(ptr %s)", env))
     } else {
@@ -341,16 +341,16 @@ func (g mut Gen) postHeld(h heldCall, slot string, prev string, pool string, try
 // new thread; read arguments (copy types) are copies, dropped after the
 // call. If f returns error, the result is a chan error (buffered, one
 // handle for each side) that receives it.
-func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.CallExpr, pool string) (string, i64) {
+func (g mut Gen) goStart(ck Checker, p load.Program, id i64, pos syntax.Pos, call syntax.CallExpr, pool string) (string, i64) {
     g.schedUsed = true
     if g.goos == "none" && pool == "-1" && g.arch != "wasm64" {
         // goroutines run on the one core; an OS thread there is not
-        g.platformErrIn(g.fd, pos, "thread.Spawn", "threads")
+        g.platformErrIn(ck, g.fd, pos, "thread.Spawn", "threads")
     }
     if !g.usesGo && (pool != "-1" || g.arch == "wasm64") {
         g.sawGo = true // a std function's go: generate again with stop checks
     }
-    let mut ci, _ = g.c.info.Calls.getClone(call.Id)
+    let mut ci, _ = ck.info.Calls.getClone(call.Id)
     let mut args []goArg
     let mut callee = ""
     let mut name = ""
@@ -360,71 +360,71 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
     if ci.Kind == CallIface {
         // the goroutine owns the interface value (M is own: the checker
         // requires it); the trampoline finds M through its descriptor
-        let n = g.c.ts.namedOf(ci.Recv.T)
-        let s, _ = g.c.ts.named[n].IMSigs.get(ci.Name)
+        let n = ck.ts.namedOf(ci.Recv.T)
+        let s, _ = ck.ts.named[n].IMSigs.get(ci.Name)
         sig = s
-        ifaceID = g.methodID(g.methodKey(ci.Name, s))
+        ifaceID = g.methodID(ck, g.methodKey(ck, ci.Name, s))
         name = exprString(call.Fun)
         callee = "null"
         if call.Fun is syntax.ESelector(sel) {
-            let v, t = g.move(p, sel.X)
+            let v, t = g.move(ck, p, sel.X)
             let data = g.newTmp()
             let desc = g.newTmp()
             g.emit(sp("%s = extractvalue %%iface %s, 0", data, v))
             g.emit(sp("%s = extractvalue %%iface %s, 1", desc, v))
             let zero = g.newTmp()
             g.emit(sp("%s = icmp eq ptr %s, null", zero, desc))
-            g.panicIf(zero, sp("call of method %s on a zero %s (it holds no value)", ci.Name, g.c.ts.str(t)), pos)
+            g.panicIf(ck, zero, sp("call of method %s on a zero %s (it holds no value)", ci.Name, ck.ts.str(t)), pos)
             append(mut args, goArg{ t: t, v: v, drop: false })
         }
     } else if ci.Kind == CallFunc || ci.Kind == CallTypeMethod || ci.Kind == CallMethod {
-        callee = g.fnNameById(ci.Func)
-        let s, _ = g.c.info.Sigs.get(ci.Func)
+        callee = g.fnNameById(ck, ci.Func)
+        let s, _ = ck.info.Sigs.get(ci.Func)
         sig = s
         let mut n, _ = g.fnNames.getClone(ci.Func)
         name = n
         if ci.Kind == CallMethod {
             let rf = recvFun(call.Fun)
             if rf is syntax.ESelector(sel) {
-                if g.c.ts.kind(g.c.typeOf(sel.X)) == KPointer && ci.Recv.Mode == syntax.ModeOwn {
+                if ck.ts.kind(ck.typeOf(sel.X)) == KPointer && ci.Recv.Mode == syntax.ModeOwn {
                     // an own receiver through a box: the boxes are consumed, like unbox
-                    let mut v, t = g.move(p, sel.X)
-                    for g.c.ts.kind(t) == KPointer {
-                        let uv, ut = g.unboxValue(v, t, pos)
+                    let mut v, t = g.move(ck, p, sel.X)
+                    for ck.ts.kind(t) == KPointer {
+                        let uv, ut = g.unboxValue(ck, v, t, pos)
                         v = uv
                         t = ut
                     }
                     append(mut args, goArg{ t: t, v: v, drop: false })
-                } else if g.c.ts.kind(g.c.typeOf(sel.X)) == KPointer {
+                } else if ck.ts.kind(ck.typeOf(sel.X)) == KPointer {
                     // a read receiver of a copy type: the goroutine gets a copy of the value
-                    let addr, t = g.subject(p, sel.X)
+                    let addr, t = g.subject(ck, p, sel.X)
                     let v = g.newTmp()
-                    g.emit(sp("%s = call %s %s(ptr %s)", v, g.typeOf(t, pos), g.cloneFn(t), addr))
+                    g.emit(sp("%s = call %s %s(ptr %s)", v, g.typeOf(ck, t, pos), g.cloneFn(ck, t), addr))
                     append(mut args, goArg{ t: t, v: v, drop: true })
                 } else {
-                    let v, t = g.move(p, sel.X)
+                    let v, t = g.move(ck, p, sel.X)
                     append(mut args, goArg{ t: t, v: v, drop: ci.Recv.Mode == syntax.ModeRead })
                 }
             }
         }
     } else if ci.Kind == CallValue {
         // the goroutine holds the function value: a counted reference
-        let fv, _ = g.move(p, call.Fun)
+        let fv, _ = g.move(ck, p, call.Fun)
         callee = fv
         isValue = true
         let code = g.newTmp()
         g.emit(sp("%s = extractvalue %%fn %s, 0", code, callee))
         let zero = g.newTmp()
         g.emit(sp("%s = icmp eq ptr %s, null", zero, code))
-        g.panicIf(zero, "call of zero function", pos)
-        sig = g.c.typeOf(call.Fun)
+        g.panicIf(ck, zero, "call of zero function", pos)
+        sig = ck.typeOf(call.Fun)
         // named after the function the value holds (found at run time)
         g.fnLookup = true
         let nv = g.newTmp()
         g.emit(sp("%s = call %%str @honk_fn_name(ptr %s, %%str %s)", nv, code, g.strConst(exprString(call.Fun))))
         name = nv // a value, not a constant
     } else {
-        g.errorf(pos, sp("go %s", exprString(call.Fun)))
+        g.errorf(ck, pos, sp("go %s", exprString(call.Fun)))
         return "null", TVoid
     }
     let mut nfixed = len(call.Args)
@@ -434,28 +434,28 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
     for i in 0..nfixed {
         let pt = ci.Params[i]
         let mut v = ""
-        if g.c.info.DerefArgs.has(exprId(call.Args[i].X)) {
+        if ck.info.DerefArgs.has(exprId(call.Args[i].X)) {
             // a *T read as a copy-type T: the goroutine gets a copy of the value
-            let addr, _ = g.subject(p, call.Args[i].X)
+            let addr, _ = g.subject(ck, p, call.Args[i].X)
             v = g.newTmp()
-            let lt = g.typeOf(pt.T, pos)
-            g.emit(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(pt.T), addr))
+            let lt = g.typeOf(ck, pt.T, pos)
+            g.emit(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(ck, pt.T), addr))
         } else {
-            let x, _ = g.moveTo(p, call.Args[i].X, pt.T)
+            let x, _ = g.moveTo(ck, p, call.Args[i].X, pt.T)
             v = x
         }
-        let byRef = pt.Mode == syntax.ModeRead && g.byPtr(pt.T)
+        let byRef = pt.Mode == syntax.ModeRead && g.byPtr(ck, pt.T)
         append(mut args, goArg{ t: pt.T, v: v, drop: pt.Mode == syntax.ModeRead, byRef: byRef })
     }
     if ci.Variadic && !ci.Spread {
         // the goroutine owns a slice of the variadic arguments (copies, for
         // read ones: they are copy types), lent to a read ...T
         let read = ci.VarMode != syntax.ModeOwn
-        let st, v = g.goVarArgs(p, call, ci, pos)
+        let st, v = g.goVarArgs(ck, p, call, ci, pos)
         append(mut args, goArg{ t: st, v: v, drop: read, byRef: read })
     }
-    let resT, _ = g.c.info.Types.get(id)
-    let hasRes = g.c.ts.kind(resT) == KChan
+    let resT, _ = ck.info.Types.get(id)
+    let hasRes = ck.ts.kind(resT) == KChan
 
     let mut fields []string
     if isValue {
@@ -464,14 +464,14 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
         append(mut fields, "ptr")
     }
     for i in 0..len(args) {
-        append(mut fields, g.typeOf(args[i].t, pos))
+        append(mut fields, g.typeOf(ck, args[i].t, pos))
     }
     append(mut fields, "ptr")
     let envT = sp("{ %s }", strings.Join(fields, ", "))
 
     // the trampoline
-    g.goSites = g.goSites + 1
-    let tramp = sp("@\"go.%d\"", str(g.goSites))
+    g.goSites++
+    let tramp = sp("@\"go.%s.%d\"", g.unit, str(g.goSites))
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%env) {\nentry:\n", tramp))
     let mut f = h.t()
@@ -509,7 +509,7 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
         }
         let ap = h.t()
         let v = h.t()
-        let lt = g.typeOf(args[i].t, pos)
+        let lt = g.typeOf(ck, args[i].t, pos)
         h.line(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", ap, envT, str(i + 1)))
         if args[i].byRef {
             append(mut callArgs, sp("ptr %s", ap))
@@ -519,8 +519,8 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
         }
         append(mut addrs, ap)
     }
-    let results = clone(g.c.ts.list[sig].Results)
-    let rt = g.resultTypeOf(results, pos)
+    let results = clone(ck.ts.list[sig].Results)
+    let rt = g.resultTypeOf(ck, results, pos)
     let mut r = ""
     if g.lines && pos.Line > 0 {
         // the go statement's position, for the goroutine's first frame in
@@ -541,8 +541,8 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
         h.line(sp("call void @honk_fn_release(ptr %s)", fenv))
     }
     for i in 0..len(args) {
-        if args[i].drop && g.needsDrop(args[i].t) {
-            h.line(sp("call void %s(ptr %s)", g.dropFn(args[i].t), addrs[i]))
+        if args[i].drop && g.needsDrop(ck, args[i].t) {
+            h.line(sp("call void %s(ptr %s)", g.dropFn(ck, args[i].t), addrs[i]))
         }
     }
     h.line("call void @honk_unwind(i64 -1)")
@@ -557,7 +557,7 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
         let r2 = h.t()
         h.line(sp("%s = call %%err @honk_panic_err(%%err %s)", r2, r))
         h.line(sp("store %%err %s, ptr %s", r2, slot))
-        let ps = g.strConst(g.c.posText(pos))
+        let ps = g.strConst(ck.posText(pos))
         h.line(sp("call void @honk_chan_send(ptr %s, ptr %s, ptr @honk_str_free, %%str %s)", rc, slot, ps))
         h.line(sp("call void @honk_chan_close(ptr %s, %%str %s)", rc, ps))
         h.line(sp("call void @honk_chan_release(ptr %s)", rc))
@@ -571,7 +571,7 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
     }
     h.line("ret void")
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
 
     let mut nameArg = ""
     if isValue {
@@ -597,7 +597,7 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
     for i in 0..len(args) {
         let ap = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, envT, env, str(i + 1)))
-        g.emit(sp("store %s %s, ptr %s", g.typeOf(args[i].t, pos), args[i].v, ap))
+        g.emit(sp("store %s %s, ptr %s", g.typeOf(ck, args[i].t, pos), args[i].v, ap))
     }
     let mut res = ""
     if hasRes {
@@ -625,69 +625,69 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
 
 // goVarArgs collects a go call's variadic arguments into a new slice that
 // the goroutine owns: its type and value.
-func (g mut Gen) goVarArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos syntax.Pos) (i64, string) {
+func (g mut Gen) goVarArgs(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo, pos syntax.Pos) (i64, string) {
     let start = ci.VarStart
     let n = len(call.Args) - start
     if n == 0 {
-        return g.c.ts.slice(TInt), "zeroinitializer" // any element type: it is empty
+        return g.madeType(ck, "s", TInt), "zeroinitializer" // any element type: it is empty
     }
     let et0 = ci.Params[start].T
-    let et = g.typeOf(et0, pos)
+    let et = g.typeOf(ck, et0, pos)
     let size = g.sizeOf(et)
     let total = g.newTmp()
     let buf = g.newTmp()
     g.emit(sp("%s = mul i64 %s, %d", total, size, str(n)))
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, total))
     for i in 0..n {
-        let v, _ = g.moveTo(p, call.Args[start + i].X, ci.Params[start + i].T)
+        let v, _ = g.moveTo(ck, p, call.Args[start + i].X, ci.Params[start + i].T)
         let ep = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, str(i)))
         g.emit(sp("store %s %s, ptr %s", et, v, ep))
     }
     let ns = str(n)
-    return g.c.ts.slice(et0), g.sliceValue(buf, ns, ns)
+    return g.madeType(ck, "s", et0), g.sliceValue(buf, ns, ns)
 }
 
 // chanBuiltin compiles make(chan T, n), send, recv and close.
-func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
+func (g mut Gen) chanBuiltin(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     g.schedUsed = true
     let pos = call.Pos
-    let ps = g.strConst(g.c.posText(pos))
+    let ps = g.strConst(ck.posText(pos))
     match ci.Name {
         "make" {
             let mut ct = TInvalid
             if call.Args[0].X is syntax.ETypeArg(ta) {
-                let x, _ = g.c.info.TypeArgs.get(ta.Id)
+                let x, _ = ck.info.TypeArgs.get(ta.Id)
                 ct = x
             }
-            let elem = g.c.ts.elem(ct)
+            let elem = ck.ts.elem(ct)
             let mut n = "0"
             if len(call.Args) == 2 {
-                n = g.indexInt(p, call.Args[1].X)
+                n = g.indexInt(ck, p, call.Args[1].X)
                 let neg = g.newTmp()
                 g.emit(sp("%s = icmp slt i64 %s, 0", neg, n))
-                g.panicIf(neg, "make: negative channel buffer", pos)
+                g.panicIf(ck, neg, "make: negative channel buffer", pos)
             }
             let c = g.newTmp()
-            let size = g.sizeOf(g.typeOf(elem, pos))
-            g.emit(sp("%s = call ptr @honk_chan_new(i64 %s, i64 %s, ptr %s)", c, n, size, g.elemDrop(elem)))
+            let size = g.sizeOf(g.typeOf(ck, elem, pos))
+            g.emit(sp("%s = call ptr @honk_chan_new(i64 %s, i64 %s, ptr %s)", c, n, size, g.elemDrop(ck, elem)))
             return c, oneT(ct)
         }
         "send" {
-            let ch = g.value(p, call.Args[0].X)
-            let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
-            let v, _ = g.moveTo(p, call.Args[1].X, elem)
-            let et = g.typeOf(elem, pos)
+            let ch = g.value(ck, p, call.Args[0].X)
+            let elem = ck.ts.elem(ck.typeOf(call.Args[0].X))
+            let v, _ = g.moveTo(ck, p, call.Args[1].X, elem)
+            let et = g.typeOf(ck, elem, pos)
             let addr = g.alloca(et)
             g.emit(sp("store %s %s, ptr %s", et, v, addr))
-            g.emit(sp("call void @honk_chan_send(ptr %s, ptr %s, ptr %s, %%str %s)", ch, addr, g.elemDrop(elem), ps))
-            g.stopCheck()
+            g.emit(sp("call void @honk_chan_send(ptr %s, ptr %s, ptr %s, %%str %s)", ch, addr, g.elemDrop(ck, elem), ps))
+            g.stopCheck(ck)
             return "", noTypes()
         }
         "recv" {
-            let ch = g.value(p, call.Args[0].X)
+            let ch = g.value(ck, p, call.Args[0].X)
             let elem = ci.Results[0]
-            let et = g.typeOf(elem, pos)
+            let et = g.typeOf(ck, elem, pos)
             let out = g.alloca(et)
             let ok = g.newTmp()
             g.emit(sp("%s = call i1 @honk_chan_recv(ptr %s, ptr %s, i64 %s, %%str %s)", ok, ch, out, g.sizeOf(et), ps))
@@ -695,27 +695,27 @@ func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) 
             let a = g.newTmp()
             let b = g.newTmp()
             g.emit(sp("%s = load %s, ptr %s", v, et, out))
-            let rt = g.resultTypeOf(clone(ci.Results), pos)
+            let rt = g.resultTypeOf(ck, clone(ci.Results), pos)
             g.emit(sp("%s = insertvalue %s undef, %s %s, 0", a, rt, et, v))
             g.emit(sp("%s = insertvalue %s %s, i1 %s, 1", b, rt, a, ok))
-            g.stopCheckResult(b, rt, ci.Results)
+            g.stopCheckResult(ck, b, rt, ci.Results)
             return b, clone(ci.Results)
         }
         "close" {
-            let ch = g.value(p, call.Args[0].X)
+            let ch = g.value(ck, p, call.Args[0].X)
             g.emit(sp("call void @honk_chan_close(ptr %s, %%str %s)", ch, ps))
-            g.stopCheck() // (a second close panics)
+            g.stopCheck(ck) // (a second close panics)
             return "", noTypes()
         }
     }
-    g.errorf(pos, sp("the built-in %s on channels", ci.Name))
+    g.errorf(ck, pos, sp("the built-in %s on channels", ci.Name))
     return "0", clone(ci.Results)
 }
 
 // elemDrop is the drop function of a channel's elements, or null.
-func (g mut Gen) elemDrop(t i64) string {
-    if g.needsDrop(t) {
-        return g.dropFn(t)
+func (g mut Gen) elemDrop(ck Checker, t i64) string {
+    if g.needsDrop(ck, t) {
+        return g.dropFn(ck, t)
     }
     return "null"
 }
@@ -732,11 +732,11 @@ struct sendVal {
 
 // selectArm evaluates the channel and the value or result slot of one
 // arm, and stores the arm's descriptor.
-func (g mut Gen) selectArm(p load.Program, call syntax.CallExpr, isSend bool, pos syntax.Pos, i i64, n i64, arms string, sv mut sendVal, out mut string) i64 {
+func (g mut Gen) selectArm(ck Checker, p load.Program, call syntax.CallExpr, isSend bool, pos syntax.Pos, i i64, n i64, arms string, sv mut sendVal, out mut string) i64 {
     let armT = "{ ptr, ptr, i64, i64 }"
-    let ch = g.value(p, call.Args[0].X)
-    let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
-    let et = g.typeOf(elem, pos)
+    let ch = g.value(ck, p, call.Args[0].X)
+    let elem = ck.ts.elem(ck.typeOf(call.Args[0].X))
+    let et = g.typeOf(ck, elem, pos)
     let mut val = ""
     let mut send = "0"
     if isSend {
@@ -746,21 +746,21 @@ func (g mut Gen) selectArm(p load.Program, call syntax.CallExpr, isSend bool, po
         let mut c = cvar{}
         let mut found = false
         if call.Args[1].X is syntax.EIdent(id) {
-            let sym = g.c.useOf(id.Id)
+            let sym = ck.useOf(id.Id)
             if g.locals.has(sym) {
                 let mut lc, _ = g.locals.getClone(sym)
                 c = lc
                 found = true
             }
         }
-        if found && c.flag != "" && !g.c.isCopy(c.t) && (!g.c.ts.isIface(elem) || g.c.ts.isIface(c.t)) {
+        if found && c.flag != "" && !g.isCopy(ck, c.t) && (!ck.ts.isIface(elem) || ck.ts.isIface(c.t)) {
             sv.addr = c.addr
             sv.flag = c.flag
         } else {
-            let v, _ = g.moveTo(p, call.Args[1].X, elem)
+            let v, _ = g.moveTo(ck, p, call.Args[1].X, elem)
             sv.addr = g.alloca(et)
             g.emit(sp("store %s %s, ptr %s", et, v, sv.addr))
-            sv.owned = g.needsDrop(elem)
+            sv.owned = g.needsDrop(ck, elem)
         }
         val = sv.addr
     } else {
@@ -783,7 +783,7 @@ func (g mut Gen) selectArm(p load.Program, call syntax.CallExpr, isSend bool, po
 // among several), or else, or waits for one. A send arm's value is moved
 // only if its arm runs: a variable keeps it otherwise, a temporary is
 // dropped.
-func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
+func (g mut Gen) selectStmt(ck Checker, p load.Program, s syntax.SelectStmt) {
     g.schedUsed = true
     let n = len(s.Arms)
     let armT = "{ ptr, ptr, i64, i64 }"
@@ -797,17 +797,17 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
         let mut elem = TInvalid
         if s.Arms[i].IsRecv {
             if s.Arms[i].Recv.Value is syntax.ECall(call) {
-                elem = g.selectArm(p, call, false, s.Arms[i].Pos, i, n, arms, mut sv, mut out)
+                elem = g.selectArm(ck, p, call, false, s.Arms[i].Pos, i, n, arms, mut sv, mut out)
             }
         } else {
-            elem = g.selectArm(p, s.Arms[i].Send, true, s.Arms[i].Pos, i, n, arms, mut sv, mut out)
+            elem = g.selectArm(ck, p, s.Arms[i].Send, true, s.Arms[i].Pos, i, n, arms, mut sv, mut out)
         }
         append(mut sends, sv)
         append(mut outs, out)
         append(mut elems, elem)
     }
     let idx = g.newTmp()
-    g.emit(sp("%s = call i64 @honk_select(ptr %s, i64 %d, i1 %t, %%str %s)", idx, arms, str(n), boolStr(s.HasElse), g.strConst(g.c.posText(s.Pos))))
+    g.emit(sp("%s = call i64 @honk_select(ptr %s, i64 %d, i1 %t, %%str %s)", idx, arms, str(n), boolStr(s.HasElse), g.strConst(ck.posText(s.Pos))))
     for i in 0..n {
         if !sends[i].has {
             continue
@@ -817,7 +817,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
             g.emit(sp("%s = icmp ne i64 %s, %d", ne, idx, str(i)))
             let done = g.ifThenStart(ne)
             g.emit("call void @honk_unwind(i64 1)") // also when the select was stopped
-            g.emitDrop(sends[i].addr, sends[i].t)
+            g.emitDrop(ck, sends[i].addr, sends[i].t)
             g.emit("call void @honk_unwind(i64 -1)")
             g.ifThenEnd(done)
         }
@@ -842,18 +842,18 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
     g.terminate(sp("switch i64 %s, label %%%s [ %s ]", idx, other, strings.Join(cases, " ")))
     for i in 0..n {
         g.startBlock(labels[i])
-        if s.Arms[i].IsRecv && g.needsDrop(elems[i]) {
-            let et = g.typeOf(elems[i], s.Arms[i].Pos)
+        if s.Arms[i].IsRecv && g.needsDrop(ck, elems[i]) {
+            let et = g.typeOf(ck, elems[i], s.Arms[i].Pos)
             let v = g.newTmp()
             g.emit(sp("%s = load %s, ptr %s", v, et, outs[i]))
-            g.stopCheckResult(v, et, []i64{elems[i]})
+            g.stopCheckResult(ck, v, et, []i64{elems[i]})
         } else {
-            g.stopCheck()
+            g.stopCheck(ck)
         }
         g.openScope()
         if s.Arms[i].IsRecv {
             let pos = s.Arms[i].Pos
-            let et = g.typeOf(elems[i], pos)
+            let et = g.typeOf(ck, elems[i], pos)
             for let mut j = 0; j < len(s.Arms[i].Recv.Names); j++ {
                 let b = s.Arms[i].Recv.Names[j].Id
                 if s.Arms[i].Recv.Names[j].Check {
@@ -865,22 +865,22 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
                         append(mut vals, v)
                         let mut types []i64
                         append(mut types, elems[i])
-                        g.checkErr(p, s.Arms[i].Recv.Names[j], vals, types, 0, pos)
+                        g.checkErr(ck, p, s.Arms[i].Recv.Names[j], vals, types, 0, pos)
                     } else {
-                        g.errorf(pos, "?err on the ok of a recv")
+                        g.errorf(ck, pos, "?err on the ok of a recv")
                     }
                     continue
                 }
                 let blank = s.Arms[i].Recv.Names[j].Name == "_"
                 if j == 0 {
                     if blank {
-                        g.emitDrop(outs[i], elems[i])
+                        g.emitDrop(ck, outs[i], elems[i])
                         continue
                     }
                     let v = g.newTmp()
                     g.emit(sp("%s = load %s, ptr %s", v, et, outs[i]))
-                    let sym, _ = g.c.info.Defs.get(b)
-                    g.declare(sym, v, elems[i], pos, true)
+                    let sym, _ = ck.info.Defs.get(b)
+                    g.declare(ck, sym, v, elems[i], pos, true)
                     continue
                 }
                 if blank {
@@ -892,20 +892,20 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
                 g.emit(sp("%s = getelementptr [%d x %s], ptr %s, i32 0, i32 %d, i32 3", okp, str(n), armT, arms, str(i)))
                 g.emit(sp("%s = load i64, ptr %s", ok64, okp))
                 g.emit(sp("%s = icmp ne i64 %s, 0", ok, ok64))
-                let sym, _ = g.c.info.Defs.get(b)
-                g.declare(sym, ok, TBool, pos, true)
+                let sym, _ = ck.info.Defs.get(b)
+                g.declare(ck, sym, ok, TBool, pos, true)
             }
         }
-        g.block(p, s.Arms[i].Body, false)
-        g.closeScope()
+        g.block(ck, p, s.Arms[i].Body, false)
+        g.closeScope(ck)
         if !g.term {
             g.terminate(sp("br label %%%s", end))
         }
     }
     g.startBlock(other)
-    g.stopCheck()
+    g.stopCheck(ck)
     if s.HasElse {
-        g.block(p, s.Else, false)
+        g.block(ck, p, s.Else, false)
     }
     if !g.term {
         g.terminate(sp("br label %%%s", end))

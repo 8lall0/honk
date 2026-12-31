@@ -164,7 +164,9 @@ struct Checker {
     usedImps    map[i64]bool // import symbols used in a type (expressions: Info.Uses)
     errSeen     map[string]bool
     fileNames   []string
-    copyMemo    map[i64]i64
+    copies      []bool      // isCopy of each type (fillCopies)
+    symOf       map[i64]i64 // a type → some variable of it (VWriter.temp)
+    vtmps       map[i64]i64 // a temporary the ownership IR names (its node; -1 - it: a returned holder's) → its symbol
     natives     map[string]bool
     nextId      i64
     arch        string
@@ -185,7 +187,6 @@ struct Checker {
     runLits     map[i64]syntax.Expr // constants that call functions → what they came to (run.hk)
     runVals     map[i64]CVal        // the values in those
     constBusy   map[i64]bool
-    constVals   map[i64]CVal // the backend's constant values
     goExprs     map[i64]bool // the ids of go expressions → in a std module (compiled only if used)
 
     // current context
@@ -216,8 +217,6 @@ struct Checker {
     ifaceOK         map[i64]bool        // ... the ones that are read arguments of calls not keeping them
     kWhy            map[i64]string      // ... why the others are refused
     borrowIfaceFn   map[i64]i64         // ... the function each is in (verify.hk: bad iface-held for those not arguments)
-    vConv           string              // verify.hk: the argument being written is such a conversion: its index k<i> ("" none)
-    vConvSeen       map[i64]bool        // verify.hk: the conversions written as arguments
     asmFns          map[i64]bool        // the functions holding asm (trust.hk)
     cVarArgs        []CVarArg           // variadic arguments, checked for C variadic functions (ffi.hk)
     argRaw          i64                 // the type of the last argument checked, before an untyped constant got its final one
@@ -240,73 +239,48 @@ struct Checker {
     handlerBodies   map[i64]syntax.Block // handler id → its body (range over func copies them)
     methodNames     map[string]bool      // every method name declared (method values' filter)
     methodNamesDone bool
-    ifacesReady     bool              // the declared interfaces are known: an instance's methods at once
-    instDepth       i64               // instances being made inside one another
-    limits          []Limit           // type arguments to judge once every method is known
-    sigsDone        bool              // the declared methods are known: promote at once
-    promoDone       map[i64]bool      // named types whose embedded methods are promoted
-    promoDepth      map[string]i64    // "named.Method" → depth of a promoted method (own ones: absent)
-    promoAmbig      map[string]bool   // "named.Name": promoted from two embedded fields at one depth
-    promoFields     map[string]bool   // field names of embedded structs (the rewrite's filter)
-    probing         i64               // >0: typing a selector's subject for a rewrite
-    ownLoops        []LoopCtx         // the ownership checker's enclosing loops
-    ownLocks        []OLock           // borrows in scope (let borrows, is bindings)
-    ownTemp         i64               // the last temporary lock (an argument borrowed for a call): -2, -3...
-    distGroups      i64               // groups of checked indexes so far (distinct.hk)
-    ownCaps         []map[i64]bool    // the captures of the closures being walked, innermost last
-    ownLits         []i64             // ... and their FuncLit ids
-    cloStores       map[i64][]OLock   // FuncLit → what its body stores in captured holders (sym: the holder)
-    ownLitBodies    []syntax.Block    // ... and their bodies (for ?err handlers)
-    closureSyms     map[i64]i64       // a let-bound closure that borrows → its FuncLit id
-    lockWhy         map[i64]string    // an invalidated borrow → what changed
-    oBuiltin        bool              // own.hk: the call whose arguments are being checked is a built-in's
-    vCallee         i64               // verify.hk: the function the argument being written is passed to (its write sets), or -1
-    vInBuiltin      bool              // verify.hk: likewise, for the IR
-    holderWhy       map[i64]string    // own.hk: a holder whose value locks were invalidated → what changed
-    slotSyms        map[i64]bool      // own.hk: the pseudo-variables of not-found slots (Info.SlotCalls)
-    closureBorrows  map[i64][]OLock   // own.hk: a variable bound to a &func result → what the closure borrows
-    specLets        map[i64]bool      // let n = place of a counted copy type: a borrow if nothing forbids it
-    specLetSym      map[i64]i64       // this run: a speculative borrow binding → its let id
-    specMoveSyms    map[i64][]i64     // this run: a local → its speculative moves (expression ids)
-    specRunMoves    []i64             // this run's speculative moves
-    specDemoted     map[i64]bool      // let or move ids that copy instead
-    specChanged     bool              // a run demoted something: run again
-    specSeen        bool              // a run speculated
-    specOff         bool              // no speculation (the fallback run)
-    captured        map[i64]bool      // every variable a closure captures
-    closureLets     map[i64]i64       // a borrowing closure's literal → the let binding it
-    promoted        []Promoted        // closures this function's ownership runs made own (undone by the fallback)
-    specMovedSym    map[i64]bool      // variables some speculative move kept (verify.hk: owned)
-    specBorrowSym   map[i64]bool      // speculative borrow bindings kept (verify.hk: borrows)
-    redundant       []RedundantAt     // clone(s) and own s of strings (copies): RedundantText
-    callBorrows     []BRec            // what the last call walked borrowed (ocallAll)
-    callReads       []map[i64]bool    // the calls being walked: the roots their read arguments name
-    ownRan          bool              // the ownership pass ran (no type errors)
-    vlines          []string          // honk check -verify: the ownership IR being written (verify.hk)
-    vclos           map[i64]i64       // ... a let-bound closure that borrows → its FuncLit id
-    vlitBodies      []syntax.Block    // ... the bodies of the closures being walked
-    vlitIds         []i64             // their FuncLit ids
-    vcloStores      map[i64][]OLock   // FuncLit → what its body's events store in captured holders (val: all that root holds)
-    vmulti          map[i64][]VCand   // ... a borrow of one of several places (a result with several sources) → those places
-    vslots          map[i64]bool      // ... the not-found slots (Info.SlotCalls) the function being written uses: locals from its start
-    vcands          map[i64][]VCand   // ... a local holder → the places it may point at (vholders.hk, flow-insensitive)
-    vtarget         map[i64][]VCand   // ... a borrow binding → the places it points at, resolved
-    vhasHolders     bool              // ... the function has holder flows (a second pass finds candidates)
-    vretTmps        map[i64]i64       // ... a returned holder value (node id) → the holder standing for it (one per return, every pass)
-    vtmps           map[i64]i64       // ... a temporary a borrowing call reads (node id) → the local standing for it (every pass)
-    vstmtTemps      []i64             // ... the temporaries of the statements being written (they end with theirs)
-    vcloHolders     map[i64]bool      // ... a let-bound closure capturing holders: a holder of what they hold
-    vargCall        i64               // ... the borrowing call being written as a read argument (its sources are the argument's)
-    vholdCall       i64               // ... the borrowing call being stored in a holder (vflow holds each of its sources)
-    vcallNames      map[i64]bool      // ... names bound to a borrowing call's result (vcallLet)
-    vgrew           bool              // ... a candidate was added (the passes go on)
-    vdecls          []VDecl           // ... the blocks being written, innermost last
-    vslotOf         map[i64]i64       // ... a borrow binding that may point into such a slot → the slot
-    vRuns           bool              // ... the argument being written goes to a call that runs a function
-    vStores         bool              // ... to one that may store it: a mut argument holds borrows (tags, varg)
-    vletCall        i64               // ... the call of the let being written (vcallLet judges its sources)
-    generics        map[i64]bool      // generic templates (FuncDecl ids)
-    insts           []syntax.FuncDecl // instances of generic functions (renumbered copies)
+    ifacesReady     bool                 // the declared interfaces are known: an instance's methods at once
+    instDepth       i64                  // instances being made inside one another
+    limits          []Limit              // type arguments to judge once every method is known
+    sigsDone        bool                 // the declared methods are known: promote at once
+    promoDone       map[i64]bool         // named types whose embedded methods are promoted
+    promoDepth      map[string]i64       // "named.Method" → depth of a promoted method (own ones: absent)
+    promoAmbig      map[string]bool      // "named.Name": promoted from two embedded fields at one depth
+    promoFields     map[string]bool      // field names of embedded structs (the rewrite's filter)
+    probing         i64                  // >0: typing a selector's subject for a rewrite
+    ownLoops        []LoopCtx            // the ownership checker's enclosing loops
+    ownLocks        []OLock              // borrows in scope (let borrows, is bindings)
+    ownTemp         i64                  // the last temporary lock (an argument borrowed for a call): -2, -3...
+    distGroups      i64                  // groups of checked indexes so far (distinct.hk)
+    ownCaps         []map[i64]bool       // the captures of the closures being walked, innermost last
+    ownLits         []i64                // ... and their FuncLit ids
+    cloStores       map[i64][]OLock      // FuncLit → what its body stores in captured holders (sym: the holder)
+    ownLitBodies    []syntax.Block       // ... and their bodies (for ?err handlers)
+    closureSyms     map[i64]i64          // a let-bound closure that borrows → its FuncLit id
+    lockWhy         map[i64]string       // an invalidated borrow → what changed
+    oBuiltin        bool                 // own.hk: the call whose arguments are being checked is a built-in's
+    holderWhy       map[i64]string       // own.hk: a holder whose value locks were invalidated → what changed
+    slotSyms        map[i64]bool         // own.hk: the pseudo-variables of not-found slots (Info.SlotCalls)
+    closureBorrows  map[i64][]OLock      // own.hk: a variable bound to a &func result → what the closure borrows
+    specLets        map[i64]bool         // let n = place of a counted copy type: a borrow if nothing forbids it
+    specLetSym      map[i64]i64          // this run: a speculative borrow binding → its let id
+    specMoveSyms    map[i64][]i64        // this run: a local → its speculative moves (expression ids)
+    specRunMoves    []i64                // this run's speculative moves
+    specDemoted     map[i64]bool         // let or move ids that copy instead
+    specChanged     bool                 // a run demoted something: run again
+    specSeen        bool                 // a run speculated
+    specOff         bool                 // no speculation (the fallback run)
+    captured        map[i64]bool         // every variable a closure captures
+    closureLets     map[i64]i64          // a borrowing closure's literal → the let binding it
+    promoted        []Promoted           // closures this function's ownership runs made own (undone by the fallback)
+    specMovedSym    map[i64]bool         // variables some speculative move kept (verify.hk: owned)
+    specBorrowSym   map[i64]bool         // speculative borrow bindings kept (verify.hk: borrows)
+    redundant       []RedundantAt        // clone(s) and own s of strings (copies): RedundantText
+    callBorrows     []BRec               // what the last call walked borrowed (ocallAll)
+    callReads       []map[i64]bool       // the calls being walked: the roots their read arguments name
+    ownRan          bool                 // the ownership pass ran (no type errors)
+    generics        map[i64]bool         // generic templates (FuncDecl ids)
+    insts           []rc syntax.FuncDecl // instances of generic functions (renumbered copies; handles, to walk one while c changes)
     instInfo        []InstInfo
     instKeys        map[string]i64   // template and type arguments → instance id
     instQueue       []i64            // instances whose bodies are to be checked
@@ -323,8 +297,6 @@ struct Checker {
     oFn             i64                // own.hk: the function being checked (-1 in none)
     capRets         map[i64]syntax.Pos // own.hk: a literal returning a borrow of a capture → where
     oResults        []i64              // ... its results (empty inside a function literal)
-    vPending        bool               // verify.hk: the function uses a form the IR cannot express (an internal error)
-    vPendSite       string             // ... where (written in its bad line)
     valLocks        []OLock            // own.hk: what holders of borrow values (&T, []&T) point to, for the whole function
     inPlace         bool               // own.hk: the change being recorded keeps the place where it is (an assignment, a mut argument)
     oScopes         []map[i64]bool     // own.hk: the variables of each block being walked, innermost last
@@ -531,6 +503,7 @@ func Check(p load.Program) Checker {
                 c.captured.set(s, true)
             }
         }
+        c.fillCopies()
         c.absentSlots(p)    // which functions pass a not-found slot on, which calls get one of their caller (borrows.hk)
         c.envSlots()        // env slot sizes through forwarded &func calls (borrows.hk)
         c.writeSummaries(p) // what each function may change of its mut parameters (writes.hk)
@@ -545,9 +518,11 @@ func Check(p load.Program) Checker {
             }
         }
         for let mut k = 0; k < len(c.insts); k++ {
-            let fd = clone(c.insts[k])
-            c.fn = fd.Id
-            c.ownFuncSpec(p, fd)
+            let inst = clone(c.insts[k])
+            inst.read(func(fd syntax.FuncDecl) {
+                c.fn = fd.Id
+                c.ownFuncSpec(p, fd)
+            })
         }
         c.checkViewArgs()
         c.checkLitCaptures()
@@ -1844,7 +1819,7 @@ func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) i64 {
 // constData reports whether a constant can have type t: a copy type, a
 // string, or a fixed array or struct of those (strings in constants are
 // static: copying and dropping them costs nothing).
-func (c mut Checker) constData(t i64) bool {
+func (c Checker) constData(t i64) bool {
     if c.isCopy(t) || c.ts.u(t) == TString {
         return true
     }
@@ -1870,11 +1845,25 @@ func (c Checker) isDefinedType(s i64) bool {
     return s >= 0 && c.syms[s].Kind == SymType && c.syms[s].Type >= 0 && c.ts.list[c.syms[s].Type].Defined
 }
 
-func (c mut Checker) isCopy(t i64) bool {
-    return c.ts.isCopy(t, mut c.copyMemo)
+// isCopy (Types.isCopy) uses what fillCopies worked out, once it has.
+func (c Checker) isCopy(t i64) bool {
+    if t < len(c.copies) {
+        return c.copies[t]
+    }
+    let mut memo map[i64]i64
+    return c.ts.isCopy(t, mut memo)
 }
 
-func (c mut Checker) clonable(t i64) string {
+// fillCopies works out isCopy of every type, when all are known.
+func (c mut Checker) fillCopies() {
+    let mut memo map[i64]i64
+    truncate(mut c.copies, 0)
+    for t in 0..len(c.ts.list) {
+        append(mut c.copies, c.ts.isCopy(t, mut memo))
+    }
+}
+
+func (c Checker) clonable(t i64) string {
     let mut busy map[i64]bool
     return c.ts.clonable(t, mut busy)
 }

@@ -103,21 +103,21 @@ func validSymbol(s string) bool {
 // exportWrappers makes the C-ABI function of every export func of the
 // program (an exception handler's is honk_vec_<kind>, which the vector
 // table calls), kept by @llvm.used (usedRefs).
-func (g mut Gen) exportWrappers(p load.Program) {
+func (g mut Gen) exportWrappers(ck Checker, p load.Program) {
     for m in p.Modules {
         for f in m.Files {
             for fd in f.Funcs {
-                if fd.Export && g.c.info.Sigs.has(fd.Id) {
-                    g.exportWrapper(fd)
+                if fd.Export && ck.info.Sigs.has(fd.Id) {
+                    g.exportWrapper(ck, fd)
                 }
             }
         }
     }
 }
 
-func (g mut Gen) exportWrapper(fd syntax.FuncDecl) {
-    let sig, _ = g.c.info.Sigs.get(fd.Id)
-    let name = g.fnNameById(fd.Id)
+func (g mut Gen) exportWrapper(ck Checker, fd syntax.FuncDecl) {
+    let sig, _ = ck.info.Sigs.get(fd.Id)
+    let name = g.fnNameById(ck, fd.Id)
     let mut sym = exportSymbol(fd)
     if fd.ExportVector != "" {
         sym = "honk_vec_" + fd.ExportVector
@@ -125,23 +125,23 @@ func (g mut Gen) exportWrapper(fd syntax.FuncDecl) {
     }
     let mut params []string
     let mut args []string
-    let ps = clone(g.c.ts.list[sig].Params)
+    let ps = clone(ck.ts.list[sig].Params)
     for i in 0..len(ps) {
-        append(mut params, sp("%s %%p%d", g.cType(ps[i].T), str(i)))
-        append(mut args, sp("%s %%p%d", g.llType(ps[i].T), str(i)))
+        append(mut params, sp("%s %%p%d", g.cType(ck, ps[i].T), str(i)))
+        append(mut args, sp("%s %%p%d", g.llType(ck, ps[i].T), str(i)))
     }
-    let results = clone(g.c.ts.list[sig].Results)
+    let results = clone(ck.ts.list[sig].Results)
     // a C caller (hosted) must be inside a C call Honk made: cb_enter's rule
     let mut body = ""
     let mut rt = "void"
     if len(results) == 0 {
         body = sp("  call void %s(%s)\n  call void @honk_cb_leave(i64 %%depth)\n  ret void", name, strings.Join(args, ", "))
     } else {
-        let lt = g.llType(results[0])
-        rt = g.cRetType(results[0])
+        let lt = g.llType(ck, results[0])
+        rt = g.cRetType(ck, results[0])
         body = sp("  %%r = call %s %s(%s)\n  call void @honk_cb_leave(i64 %%depth)\n  ret %s %%r", lt, name, strings.Join(args, ", "), lt)
     }
-    append(mut g.helperDefs, sp("define %s @\"%s\"(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n%s\n}\n\n", rt, sym, strings.Join(params, ", "), body))
+    g.helperDef(sp("define %s @\"%s\"(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n%s\n}\n\n", rt, sym, strings.Join(params, ", "), body))
     append(mut g.usedRefs, sp("ptr @\"%s\"", sym))
 }
 

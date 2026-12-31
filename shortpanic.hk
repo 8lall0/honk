@@ -84,7 +84,7 @@ func shortPanics(ir string) (string, string) {
     let build = crc32.ChecksumIEEE([]u8(ir)) >> 16 | 1
     let mut table = shortCode(build, 0) + "\n"
     let mut codes map[string]string  // an entry's line: its code
-    let mut checks map[string]string // "@.chk.N": its code
+    let mut checks map[string]string // "@.chk.F.N": its code
     let mut vectors []string         // the exceptions' names, by slot
     for line in lines {
         if strings.HasPrefix(line, "@.vec.") && line[len("@.vec.")] >= '0' && line[len("@.vec.")] <= '9' {
@@ -210,7 +210,7 @@ func checkCodes(line string, checks map[string]string) string {
     let mut out = clone(parts[0])
     for part in parts[1:] {
         let mut end = 0
-        for end < len(part) && part[end] >= '0' && part[end] <= '9' {
+        for end < len(part) && (part[end] >= '0' && part[end] <= '9' || part[end] == '.') {
             end++
         }
         let code, _ = checks.getClone("@.chk." + part[:end])

@@ -1587,14 +1587,48 @@ ms (Go 9.2), strings1M 71 -> 62 ms (Go 49; a loaded machine).
 ## Names of helpers
 
 A type's helpers (`drop.T`, `clone.T`, `desc.T`, `text.T`, `mtab.T`...) are
-named by `Gen.typeTag`, a function by `Gen.symbol`: the printed name, or one
-of its own when another type or function has it (`util.T` of `a/util` and of
-`b/util`; `Box[util.T].Get`). A method's id at run time (`methodKey`) is made
-of the types themselves. Until 2026-12-30 these were the printed names: two
-such types shared their drop, clone and descriptor, and the methods of a
+named by `Gen.typeTag`, a function by `Gen.symbol`: the printed name, and an
+id when another type prints the same (`util.T` of `a/util` and of `b/util`;
+`Box[util.T].Get`: `findTwins`). A method's id at run time (`methodKey`) is
+made of the types themselves. Until 2026-12-30 these were the printed names:
+two such types shared their drop, clone and descriptor, and the methods of a
 generic type reached only through an interface shared one thunk (both read
 one type as another, in programs the checker accepts). Never name a helper
 by `ts.str`. Tests: examples/same_type_names, generic_method_tables.
+
+## Code generation on every processor
+
+`Gen.functions` compiles the functions on as many `Gen`s as there are
+processors: each takes a function from a queue, compiles it, and queues the
+std functions and instances it refers to; `absorb` joins what they found.
+The checker is lent to all of them (`p.All`, `ck Checker`), so a Gen cannot
+change it: what it remembers (`isCopy`, constants) is its own, and a type it
+needs was made by the checker (`madeType`).
+
+The IR is the same bytes for any number of them (`HONK_GEN_WORKERS=1`;
+checkLeafs in tests/main.hk). For that a function's code depends on nothing
+compiled before it:
+
+- a name says what it names: a string constant its contents
+  (`contentName`), a literal, a go site and a check the function they are in
+  and their place there (`g.unit`). Two of one name are a clang error, never
+  one silently taken for the other;
+- shared globals and helpers are sets of texts (`global`, `helperDef`), and
+  a helper's text never uses the numbers of the function that asked for it
+  (`Helper.t`, not `g.newTmp`);
+- numbers over the whole program are given before (`methodNumbers`) or
+  after (`giveBits`: the sentinel errors' bits, left as marks) the functions;
+- the program's own functions come first, in the order of their files, then
+  the others by name.
+
+One Gen with -g (its types and variables are numbered as they are met), for
+a board (its errors tell the first way to a function) and in WebAssembly.
+
+The ownership IR (`VerifyIR`) is written the same way: a `VWriter` per
+function over a checker that is only read, joined in the functions' order.
+What the functions share is made before: the interface methods' numbers. A
+temporary needs a symbol, which only the checker can make: a function that
+lacks one is written again once it is made (`VWriter.temp`).
 
 ## Bounds checks and aliasing
 

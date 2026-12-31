@@ -406,7 +406,11 @@ func (c Checker) funcDef(p load.Program, fid i64) syntax.Pos {
     if loc.Idx < 0 {
         let k = -1 - loc.Idx
         if k < len(c.insts) {
-            return c.insts[k].Pos
+            let mut pos = syntax.Pos{}
+            c.insts[k].read(func(fd syntax.FuncDecl) {
+                pos = fd.Pos
+            })
+            return pos
         }
         return syntax.Pos{}
     }

@@ -332,13 +332,13 @@ func modePrefix(m i64) string {
 
 // cType is how a scalar travels to C: its LLVM type with the extension C
 // expects of small integers.
-func (g mut Gen) cType(t i64) string {
-    let lt = g.llType(t)
-    if g.c.ts.u(t) == TBool {
+func (g mut Gen) cType(ck Checker, t i64) string {
+    let lt = g.llType(ck, t)
+    if ck.ts.u(t) == TBool {
         return "i1 zeroext"
     }
     if lt == "i8" || lt == "i16" {
-        if g.signed(t) {
+        if g.signed(ck, t) {
             return lt + " signext"
         }
         return lt + " zeroext"
@@ -351,8 +351,8 @@ func (g mut Gen) cType(t i64) string {
 
 // cRetType is cType for a result: a return attribute comes before the
 // type (`zeroext i1`), where a parameter's follows it.
-func (g mut Gen) cRetType(t i64) string {
-    let ct = g.cType(t)
+func (g mut Gen) cRetType(ck Checker, t i64) string {
+    let ct = g.cType(ck, t)
     let sp1 = strings.Index(ct, " ")
     if sp1 < 0 {
         return ct
@@ -377,8 +377,8 @@ struct CPass {
 // bytes in one or two integer registers, more by address; x86-64 SysV
 // classifies up to 16 bytes per eightbyte (all doubles: SSE, else
 // INTEGER) and passes more in memory.
-func (g mut Gen) cPass(t i64) CPass {
-    let size, _ = g.c.cSize(t)
+func (g mut Gen) cPass(ck Checker, t i64) CPass {
+    let size, _ = ck.cSize(t)
     let mut p CPass
     if g.goos == "windows" {
         if size == 1 || size == 2 || size == 4 || size == 8 {
@@ -394,7 +394,7 @@ func (g mut Gen) cPass(t i64) CPass {
         return p
     }
     let mut fs []CField
-    g.c.cFields(t, 0, mut fs)
+    ck.cFields(t, 0, mut fs)
     if g.arch == "arm64" {
         // an HFA: one to four floats of one size
         let mut hfa = len(fs) <= 4
@@ -471,8 +471,8 @@ func (g mut Gen) cPass(t i64) CPass {
 
 // cBuf is the size of the scratch a struct by value is copied through:
 // room for the struct and for any type cPass coerces it to.
-func (g Gen) cBuf(t i64) i64 {
-    let size, _ = g.c.cSize(t)
+func (g Gen) cBuf(ck Checker, t i64) i64 {
+    let size, _ = ck.cSize(t)
     let n = alignUp(size, 8)
     if n < 32 {
         return 32
@@ -481,28 +481,28 @@ func (g Gen) cBuf(t i64) i64 {
 }
 
 // externFunction is the IR of Honk function fd calling C function fd.Name.
-func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig i64) string {
-    let ps = clone(g.c.ts.list[sig].Params)
-    let results = clone(g.c.ts.list[sig].Results)
-    if g.c.ts.list[sig].Variadic {
+func (g mut Gen) externFunction(ck Checker, p load.Program, fd syntax.FuncDecl, sig i64) string {
+    let ps = clone(ck.ts.list[sig].Params)
+    let results = clone(ck.ts.list[sig].Results)
+    if ck.ts.list[sig].Variadic {
         // calls go through cVarCall's wrappers, made for their argument
         // types; only a function value can reach this one
         let mut params []string
         for i in 0..len(ps) {
-            append(mut params, sp("%s %%p%d", g.paramType(ps[i], fd.Pos), str(i)))
+            append(mut params, sp("%s %%p%d", g.paramType(ck, ps[i], fd.Pos), str(i)))
         }
         let msg = g.strConst(sp("variadic C function %s called through a function value (call it directly)", fd.Name))
         return sp("define private %s %s(%s) {\nentry:\n  call void @honk_panic(%%str %s, %%str %s)\n  unreachable\n}\n\n",
-            g.resultTypeOf(results, fd.Pos), g.fnName(p, fd.Id), strings.Join(params, ", "), msg, g.strConst(g.c.posText(fd.Pos)))
+            g.resultTypeOf(ck, results, fd.Pos), g.fnName(ck, p, fd.Id), strings.Join(params, ", "), msg, g.strConst(ck.posText(fd.Pos)))
     }
-    return g.externBody(g.fnName(p, fd.Id), fd.Name, ps, results, -1, fd.Pos)
+    return g.externBody(ck, g.fnName(ck, p, fd.Id), fd.Name, ps, results, -1, fd.Pos)
 }
 
 // externBody is the IR of Honk function name calling C function cname
 // with parameters ps. With nfixed >= 0, cname is variadic: ps[nfixed:]
 // are the extra arguments of one call (cVarCall), passed with C's default
 // promotions (bool and small integers become i64, f32 a double).
-func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64, nfixed i64, pos syntax.Pos) string {
+func (g mut Gen) externBody(ck Checker, name string, cname string, ps []PType, results []i64, nfixed i64, pos syntax.Pos) string {
     let mut params []string
     let mut cparams []string
     let mut args []string
@@ -516,11 +516,11 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
     let mut rpass CPass
     let mut structResult = false
     if len(results) == 1 {
-        crt = g.cRetType(results[0])
-        rt = g.llType(results[0])
-        if !g.c.ffiScalar(results[0]) {
+        crt = g.cRetType(ck, results[0])
+        rt = g.llType(ck, results[0])
+        if !ck.ffiScalar(results[0]) {
             structResult = true
-            rpass = g.cPass(results[0])
+            rpass = g.cPass(ck, results[0])
             if rpass.Kind == cMemory {
                 crt = "void"
                 append(mut body, sp("  %%rb = alloca %s, align 8\n", rt))
@@ -540,19 +540,19 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
         if i == nfixed {
             fixedC = clone(cparams)
         }
-        append(mut params, sp("%s %%p%d", g.paramType(ps[i], pos), str(i)))
-        if g.c.ts.u(t) == TFloat || g.c.ts.u(t) == TF32 {
+        append(mut params, sp("%s %%p%d", g.paramType(ck, ps[i], pos), str(i)))
+        if ck.ts.u(t) == TFloat || ck.ts.u(t) == TF32 {
             sseRegs--
-        } else if ps[i].Mode != syntax.ModeOwn || g.c.ffiScalar(t) {
+        } else if ps[i].Mode != syntax.ModeOwn || ck.ffiScalar(t) {
             intRegs-- // a scalar or an address
         }
-        if nfixed >= 0 && i >= nfixed && g.c.ffiScalar(t) {
+        if nfixed >= 0 && i >= nfixed && ck.ffiScalar(t) {
             // a variadic argument: C's default argument promotions
-            let lt = g.llType(t)
-            if g.c.ts.u(t) == TF32 {
+            let lt = g.llType(ck, t)
+            if ck.ts.u(t) == TF32 {
                 append(mut body, sp("  %%c%d = fpext float %%p%d to double\n", str(i), str(i)))
                 append(mut args, sp("double %%c%d", str(i)))
-            } else if g.c.ts.u(t) == TBool || ((lt == "i8" || lt == "i16") && !g.signed(t)) {
+            } else if ck.ts.u(t) == TBool || ((lt == "i8" || lt == "i16") && !g.signed(ck, t)) {
                 append(mut body, sp("  %%c%d = zext %s %%p%d to i32\n", str(i), lt, str(i)))
                 append(mut args, sp("i32 %%c%d", str(i)))
             } else if lt == "i8" || lt == "i16" {
@@ -562,29 +562,29 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
                 append(mut args, sp("%s %%p%d", lt, str(i)))
             }
             append(mut cparams, "")
-        } else if g.c.ts.u(t) == TString {
+        } else if ck.ts.u(t) == TString {
             append(mut body, sp("  %%s%d = load %%str, ptr %%p%d\n  %%c%d = call ptr @honk_cstr(%%str %%s%d)\n", str(i), str(i), str(i), str(i)))
             append(mut frees, sp("  call void @honk_sys_free(ptr %%c%d)\n", str(i)))
             append(mut cparams, "ptr")
             append(mut args, sp("ptr %%c%d", str(i)))
-        } else if g.c.ts.kind(t) == KFunc {
+        } else if ck.ts.kind(t) == KFunc {
             // the named function's C thunk, found by its value's code
             append(mut body, sp("  %%f%d = extractvalue %%fn %%p%d, 0\n  %%c%d = call ptr @honk_cb_lookup(ptr %%f%d)\n", str(i), str(i), str(i), str(i)))
             append(mut cparams, "ptr")
             append(mut args, sp("ptr %%c%d", str(i)))
             g.cbUsed = true
-        } else if g.c.ts.kind(t) == KSlice {
+        } else if ck.ts.kind(t) == KSlice {
             append(mut body, sp("  %%s%d = load %%slice, ptr %%p%d\n  %%c%d = extractvalue %%slice %%s%d, 0\n", str(i), str(i), str(i), str(i)))
             append(mut cparams, "ptr")
             append(mut args, sp("ptr %%c%d", str(i)))
-        } else if ps[i].Mode == syntax.ModeOwn && !g.c.ffiScalar(t) {
+        } else if ps[i].Mode == syntax.ModeOwn && !ck.ffiScalar(t) {
             // a struct by value: copied into zeroed scratch, then passed
             // as the target's ABI says
-            let lt = g.llType(t)
-            let n = g.cBuf(t)
+            let lt = g.llType(ck, t)
+            let n = g.cBuf(ck, t)
             append(mut body, sp("  %%a%d = alloca [%d x i8], align 8\n  store [%d x i8] zeroinitializer, ptr %%a%d\n  store %s %%p%d, ptr %%a%d\n",
                 str(i), str(n), str(n), str(i), lt, str(i), str(i)))
-            let pass = g.cPass(t)
+            let pass = g.cPass(ck, t)
             let mut ints = 0
             let mut sses = 0
             for let mut j = 0; j < len(pass.Types); j++ {
@@ -620,19 +620,19 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
                 append(mut args, sp("ptr %%a%d", str(i)))
                 intRegs--
             }
-        } else if g.paramType(ps[i], pos) == "ptr" {
+        } else if g.paramType(ck, ps[i], pos) == "ptr" {
             // a mut scalar, or a struct or array passed by address
             append(mut cparams, "ptr")
             append(mut args, sp("ptr %%p%d", str(i)))
-        } else if !g.c.ffiScalar(t) {
+        } else if !ck.ffiScalar(t) {
             // a struct or array passed by value to Honk: C gets its address
-            let lt = g.llType(t)
+            let lt = g.llType(ck, t)
             append(mut body, sp("  %%a%d = alloca %s\n  store %s %%p%d, ptr %%a%d\n", str(i), lt, lt, str(i), str(i)))
             append(mut cparams, "ptr")
             append(mut args, sp("ptr %%a%d", str(i)))
         } else {
-            append(mut cparams, g.cType(t))
-            append(mut args, sp("%s %%p%d", g.cType(t), str(i)))
+            append(mut cparams, g.cType(ck, t))
+            append(mut args, sp("%s %%p%d", g.cType(ck, t), str(i)))
         }
     }
     let mut fnRef = "@" + cname
@@ -645,7 +645,8 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
         fnRef = sp("(%s) @%s", strings.Join(fixedC, ", "), cname)
         decl = sp("declare %s @%s(%s)\n", crt, cname, strings.Join(fixedC, ", "))
     }
-    if !g.externs.has(cname) {
+    let old, had = g.externs.getClone(cname)
+    if !had || decl < old { // (declared twice, differently: one, whatever the order)
         g.externs.set(cname, decl)
     }
     let mut call = sp("  call void %s(%s)\n", fnRef, strings.Join(args, ", "))
@@ -655,7 +656,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
         ret = sp("  ret %s %%r\n", rt)
     } else if structResult {
         // the registers C returned, stored and read back as the struct
-        let n = g.cBuf(results[0])
+        let n = g.cBuf(ck, results[0])
         call = sp("  %%rc = call %s %s(%s)\n  %%rb = alloca [%d x i8], align 8\n  store %s %%rc, ptr %%rb\n  %%r = load %s, ptr %%rb\n",
             crt, fnRef, strings.Join(args, ", "), str(n), crt, rt)
         ret = sp("  ret %s %%r\n", rt)
@@ -669,54 +670,54 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
 
 // cVarCall calls variadic C function ci.Func through a wrapper made for
 // the types of this call's extra arguments (one per distinct list).
-func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
-    let sig, _ = g.c.info.Sigs.get(ci.Func)
+func (g mut Gen) cVarCall(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
+    let sig, _ = ck.info.Sigs.get(ci.Func)
     let mut ps []PType
     for i in 0..ci.VarStart {
         append(mut ps, ci.Params[i])
     }
     let mut key = str(ci.Func)
-    if g.c.info.CVarArgs.has(call.Id) {
-        let vts, _ = g.c.info.CVarArgs.get(call.Id)
+    if ck.info.CVarArgs.has(call.Id) {
+        let vts, _ = ck.info.CVarArgs.get(call.Id)
         for j in 0..len(vts) {
             append(mut ps, PType{ Mode: syntax.ModeRead, T: vts[j] })
             key = fmt.Sprintf("%v.%v", key, vts[j])
         }
     }
-    let results = clone(g.c.ts.list[sig].Results)
+    let results = clone(ck.ts.list[sig].Results)
     if !g.cvarFns.has(key) {
-        let base = g.fnNameById(ci.Func)
-        let name = fmt.Sprintf("%v.va%v\"", clone(base[0:len(base) - 1]), len(g.cvarFns))
+        let base = g.fnNameById(ck, ci.Func)
+        let name = fmt.Sprintf("%v.va%v\"", clone(base[0:len(base) - 1]), strings.TrimPrefix(key, str(ci.Func)))
         g.cvarFns.set(key, name)
-        let cname = g.c.declOf(p, ci.Func).Name
-        let def = g.externBody(name, cname, ps, results, ci.VarStart, call.Pos)
+        let cname = ck.declOf(p, ci.Func).Name
+        let def = g.externBody(ck, name, cname, ps, results, ci.VarStart, call.Pos)
         // as the wrapper of any C function (Gen.function): it borrows what it reads
-        append(mut g.helperDefs, "; native\n" + def)
+        g.helperDef("; native\n" + def)
     }
     let mut wrapper, _ = g.cvarFns.getClone(key)
     let mut args []string
     let mut pending []string
     for i in 0..len(call.Args) {
         if ps[i].Mode == syntax.ModeOwn {
-            let v, t = g.moveTo(p, call.Args[i].X, ps[i].T)
-            append(mut args, sp("%s %s", g.typeOf(t, call.Pos), v))
-            append(mut pending, g.pend(v, t, call.Pos))
+            let v, t = g.moveTo(ck, p, call.Args[i].X, ps[i].T)
+            append(mut args, sp("%s %s", g.typeOf(ck, t, call.Pos), v))
+            append(mut pending, g.pend(ck, v, t, call.Pos))
             continue
         }
-        append(mut args, g.arg(p, call.Args[i].X, ps[i]))
+        append(mut args, g.arg(ck, p, call.Args[i].X, ps[i]))
     }
     g.unpend(pending)
-    let rt = g.resultTypeOf(results, call.Pos)
+    let rt = g.resultTypeOf(ck, results, call.Pos)
     g.markCall(call.Pos)
     if len(results) == 0 {
         g.emit(sp("call void %s(%s)", wrapper, strings.Join(args, ", ")))
-        g.stopCheck()
+        g.stopCheck(ck)
         let mut none []i64
         return "", none
     }
     let v = g.newTmp()
     g.emit(sp("%s = call %s %s(%s)", v, rt, wrapper, strings.Join(args, ", ")))
-    g.stopCheck()
+    g.stopCheck(ck)
     return v, results
 }
 
@@ -726,44 +727,44 @@ func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
 // a C call Honk made on that goroutine (honk_cb_enter): from a thread
 // Honk did not start, a signal handler, or after the C function
 // returned, the program stops with a message.
-func (g mut Gen) cThunk(fd i64) {
+func (g mut Gen) cThunk(ck Checker, fd i64) {
     if g.cbThunks.has(fd) {
         return
     }
-    let sig, _ = g.c.info.Sigs.get(fd)
-    let name = g.fnNameById(fd)
+    let sig, _ = ck.info.Sigs.get(fd)
+    let name = g.fnNameById(ck, fd)
     let thunk = clone(name[0:len(name) - 1]) + ".c\""
     g.cbThunks.set(fd, thunk)
     let mut params []string
     let mut args []string
-    let ps = clone(g.c.ts.list[sig].Params)
+    let ps = clone(ck.ts.list[sig].Params)
     for i in 0..len(ps) {
-        append(mut params, sp("%s %%p%d", g.cType(ps[i].T), str(i)))
-        append(mut args, sp("%s %%p%d", g.llType(ps[i].T), str(i)))
+        append(mut params, sp("%s %%p%d", g.cType(ck, ps[i].T), str(i)))
+        append(mut args, sp("%s %%p%d", g.llType(ck, ps[i].T), str(i)))
     }
-    let results = clone(g.c.ts.list[sig].Results)
+    let results = clone(ck.ts.list[sig].Results)
     let mut body = ""
     if len(results) == 0 {
         body = sp("  call void %s(%s)\n  call void @honk_cb_leave(i64 %%depth)\n  ret void", name, strings.Join(args, ", "))
-        append(mut g.helperDefs, sp("define private void %s(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n%s\n}\n\n", thunk, strings.Join(params, ", "), body))
+        g.helperDef(sp("define private void %s(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n%s\n}\n\n", thunk, strings.Join(params, ", "), body))
     } else {
-        let rt = g.llType(results[0])
+        let rt = g.llType(ck, results[0])
         body = sp("  %%r = call %s %s(%s)\n  call void @honk_cb_leave(i64 %%depth)\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt)
-        append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n%s\n}\n\n", g.cRetType(results[0]), thunk,
+        g.helperDef(sp("define private %s %s(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n%s\n}\n\n", g.cRetType(ck, results[0]), thunk,
             strings.Join(params, ", "), body))
     }
-    let fv = g.fnValue(fd, sig)
+    let fv = g.fnValue(ck, fd, sig)
     let code = clone(fv[len("{ ptr "):strings.Index(fv, ", ptr null")])
-    append(mut g.cbTable, sp("{ ptr, ptr } { ptr %s, ptr %s }", code, thunk))
+    g.cbTable.set(sp("{ ptr, ptr } { ptr %s, ptr %s }", code, thunk), true)
 }
 
 // cbLookupFn emits honk_cb_lookup: the C thunk of the named function
 // whose value's code is code (a function passed to a C function).
 func (g mut Gen) cbLookupFn() {
     let n = len(g.cbTable)
-    append(mut g.globals, sp("@honk_cb_table = private constant [%d x { ptr, ptr }] [ %s ]\n", str(n), strings.Join(g.cbTable, ", ")))
-    append(mut g.globals, "@.cb1 = private unnamed_addr constant [66 x i8] c\"this function value cannot be a C callback (pass a named function)\"\n")
-    append(mut g.helperDefs, sp(`define private ptr @honk_cb_lookup(ptr %%code) {
+    g.global(sp("@honk_cb_table = private constant [%d x { ptr, ptr }] [ %s ]\n", str(n), strings.Join(sortedKeys(g.cbTable), ", ")))
+    g.global("@.cb1 = private unnamed_addr constant [66 x i8] c\"this function value cannot be a C callback (pass a named function)\"\n")
+    g.helperDef(sp(`define private ptr @honk_cb_lookup(ptr %%code) {
 entry:
   br label %%loop
 loop:

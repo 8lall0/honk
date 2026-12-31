@@ -11,7 +11,7 @@ import "syntax"
 // textPieces is a call of fmt's print functions as texts with a verb between
 // each two, false when fmt has to make it: another verb or flag, a type with
 // a String method, args... .
-func (g Gen) textPieces(name string, call syntax.CallExpr, ci CallInfo) ([]string, []FVerb, bool) {
+func (g Gen) textPieces(ck Checker, name string, call syntax.CallExpr, ci CallInfo) ([]string, []FVerb, bool) {
     let mut texts = []string{""}
     let mut verbs []FVerb
     if ci.Spread {
@@ -27,7 +27,7 @@ func (g Gen) textPieces(name string, call syntax.CallExpr, ci CallInfo) ([]strin
                 return texts, verbs, false
             }
             for i, v in vs {
-                if !g.fitsVerb(v, g.c.typeOf(call.Args[i + 1].X)) {
+                if !g.fitsVerb(ck, v, ck.typeOf(call.Args[i + 1].X)) {
                     return texts, verbs, false
                 }
             }
@@ -59,11 +59,11 @@ func (g Gen) textPieces(name string, call syntax.CallExpr, ci CallInfo) ([]strin
     }
     for i in 0..len(call.Args) {
         let v = FVerb{ verb: 'v', simple: true, prec: -1 }
-        let t = g.c.typeOf(call.Args[i].X)
-        if !g.fitsVerb(v, t) {
+        let t = ck.typeOf(call.Args[i].X)
+        if !g.fitsVerb(ck, v, t) {
             return texts, verbs, false
         }
-        if i > 0 && (strings.HasSuffix(name, "ln") || t != TString && g.c.typeOf(call.Args[i - 1].X) != TString) {
+        if i > 0 && (strings.HasSuffix(name, "ln") || t != TString && ck.typeOf(call.Args[i - 1].X) != TString) {
             texts[i] += " "
         }
         append(mut verbs, v)
@@ -76,11 +76,11 @@ func (g Gen) textPieces(name string, call syntax.CallExpr, ci CallInfo) ([]strin
 }
 
 // fitsVerb: textOf makes a t's text for v, without fmt's formatting.
-func (g Gen) fitsVerb(v FVerb, t i64) bool {
-    let u = g.c.ts.u(t)
+func (g Gen) fitsVerb(ck Checker, v FVerb, t i64) bool {
+    let u = ck.ts.u(t)
     let isRune = u == TRune || t == TUntypedRune
-    let isInt = g.c.ts.isIntType(t) && !isRune
-    if v.wstar || v.pstar || strings.ContainsAny(v.flags, "# ") || g.c.hasStringMethod(t) {
+    let isInt = ck.ts.isIntType(t) && !isRune
+    if v.wstar || v.pstar || strings.ContainsAny(v.flags, "# ") || ck.hasStringMethod(t) {
         return false
     }
     let signs = strings.ContainsAny(v.flags, "+0")
@@ -110,18 +110,18 @@ func (g Gen) fitsVerb(v FVerb, t i64) bool {
 }
 
 // textOf appends x's text for v to the string at out (fitsVerb).
-func (g mut Gen) textOf(p load.Program, out string, v FVerb, x syntax.Expr) {
+func (g mut Gen) textOf(ck Checker, p load.Program, out string, v FVerb, x syntax.Expr) {
     let pos = exprPos(x)
-    let t = g.c.typeOf(x)
+    let t = ck.typeOf(x)
     let hex = v.verb == 'x' || v.verb == 'X'
     if !hex && v.verb != 'f' && v.width == 0 && v.flags == "" {
-        g.appendText(p, out, x)
+        g.appendText(ck, p, out, x)
         return
     }
     let mut s = ""
     if v.verb == 'f' {
-        let mut f = g.value(p, x)
-        if g.typeOf(t, pos) == "float" {
+        let mut f = g.value(ck, p, x)
+        if g.typeOf(ck, t, pos) == "float" {
             let d = g.newTmp()
             g.emit(sp("%s = fpext float %s to double", d, f))
             f = d
@@ -130,12 +130,12 @@ func (g mut Gen) textOf(p load.Program, out string, v FVerb, x syntax.Expr) {
         if prec < 0 {
             prec = 6
         }
-        s = g.smallCall("fixed", sp("double %s, i64 %d", f, str(prec)), pos)
+        s = g.smallCall(ck, "fixed", sp("double %s, i64 %d", f, str(prec)), pos)
     } else if hex {
-        let n = g.wideInt(g.value(p, x), t, pos)
+        let n = g.wideInt(ck, g.value(ck, p, x), t, pos)
         let mut neg = "false"
         let mut mag = n
-        if g.signed(t) || t == TUntypedInt {
+        if g.signed(ck, t) || t == TUntypedInt {
             neg = g.newTmp()
             let less = g.newTmp()
             mag = g.newTmp()
@@ -143,16 +143,16 @@ func (g mut Gen) textOf(p load.Program, out string, v FVerb, x syntax.Expr) {
             g.emit(sp("%s = sub i64 0, %s", less, n))
             g.emit(sp("%s = select i1 %s, i64 %s, i64 %s", mag, neg, less, n))
         }
-        s = g.smallCall("hex", sp("i1 %s, i64 %s, i1 %t", neg, mag, boolStr(v.verb == 'X')), pos)
+        s = g.smallCall(ck, "hex", sp("i1 %s, i64 %s, i1 %t", neg, mag, boolStr(v.verb == 'X')), pos)
     } else {
-        let made, owned = g.toStr(p, x)
-        s = g.spill(made, TString, owned, pos)
+        let made, owned = g.toStr(ck, p, x)
+        s = g.spill(ck, made, TString, owned, pos)
     }
     if v.width > 0 || v.flags != "" {
         let plus = strings.Contains(v.flags, "+")
         let zero = strings.Contains(v.flags, "0")
         let minus = strings.Contains(v.flags, "-")
-        s = g.smallCall("fit", sp("ptr %s, i64 %d, i1 %t, i1 %t, i1 %t", s, str(v.width), boolStr(plus), boolStr(zero), boolStr(minus)), pos)
+        s = g.smallCall(ck, "fit", sp("ptr %s, i64 %d, i1 %t, i1 %t, i1 %t", s, str(v.width), boolStr(plus), boolStr(zero), boolStr(minus)), pos)
     }
     let made = g.newTmp()
     g.emit(sp("%s = load %%str, ptr %s", made, s))
@@ -161,42 +161,42 @@ func (g mut Gen) textOf(p load.Program, out string, v FVerb, x syntax.Expr) {
 
 // smallCall calls one of fmt's functions of small.hk: the address of the
 // string it gives, a temporary.
-func (g mut Gen) smallCall(name string, args string, pos syntax.Pos) string {
+func (g mut Gen) smallCall(ck Checker, name string, args string, pos syntax.Pos) string {
     let fd, _ = g.fmtSmall.get(name)
-    let callee = g.symbol(fd)
+    let callee = g.symbol(ck, fd)
     let rs = oneT(TString)
     g.markCall(pos)
     let v = g.newTmp()
     g.emit(sp("%s = call %%str %s(%s)", v, callee, args))
     if !g.knownLeaf(callee) {
-        g.stopCheckResult(v, "%str", rs)
+        g.stopCheckResult(ck, v, "%str", rs)
     }
-    return g.spill(v, TString, true, pos)
+    return g.spill(ck, v, TString, true, pos)
 }
 
 // textCall makes a call of fmt.Print... or Sprint... in place, if it can.
-func (g mut Gen) textCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, bool) {
+func (g mut Gen) textCall(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo) (string, bool) {
     let name, known = g.printers.getClone(ci.Func)
     if !known || g.holdCall || !g.onChip() {
         return "", false
     }
-    let loc, _ = g.c.funcLoc.get(g.fd)
-    if g.c.modPaths[loc.Mod] == "std/fmt" {
+    let loc, _ = ck.funcLoc.get(g.fd)
+    if ck.modPaths[loc.Mod] == "std/fmt" {
         return "", false
     }
-    let texts, verbs, plain = g.textPieces(name, call, ci)
+    let texts, verbs, plain = g.textPieces(ck, name, call, ci)
     if !plain {
         return "", false
     }
     let out = g.newStrBuf()
-    let flag = g.pendSlot(out, TString)
+    let flag = g.pendSlot(ck, out, TString)
     let first = len(call.Args) - len(verbs)
     for i, text in texts {
         if text != "" {
             g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(text)))
         }
         if i < len(verbs) {
-            g.textOf(p, out, verbs[i], call.Args[first + i].X)
+            g.textOf(ck, p, out, verbs[i], call.Args[first + i].X)
         }
     }
     let v = g.newTmp()
@@ -205,13 +205,13 @@ func (g mut Gen) textCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     if strings.HasPrefix(name, "S") {
         return v, true
     }
-    let addr = g.spill(v, TString, true, call.Pos)
+    let addr = g.spill(ck, v, TString, true, call.Pos)
     let fd, _ = g.fmtSmall.get("write")
-    let callee = g.symbol(fd)
+    let callee = g.symbol(ck, fd)
     g.markCall(call.Pos)
     g.emit(sp("call void %s(ptr %s)", callee, addr))
     if !g.knownLeaf(callee) {
-        g.stopCheckResult("", "void", ci.Results)
+        g.stopCheckResult(ck, "", "void", ci.Results)
     }
     return "", true
 }

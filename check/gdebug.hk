@@ -7,9 +7,11 @@
 module check
 
 import "embed"
+import "routine"
 import "strconv"
 import "strings"
 import "syntax"
+import "thread"
 
 // mdString quotes s as a metadata string.
 func mdString(s string) string {
@@ -44,14 +46,14 @@ func (g Gen) dbgKind() string {
 }
 
 // dbgFile is the DIFile of source file f.
-func (g mut Gen) dbgFile(f i64) i64 {
+func (g mut Gen) dbgFile(ck Checker, f i64) i64 {
     if g.dbgFiles.has(f) {
         let id, _ = g.dbgFiles.get(f)
         return id
     }
     let mut name = "<honk>"
-    if f > 0 && f < len(g.c.fileNames) {
-        name = g.c.fileNames[f]
+    if f > 0 && f < len(ck.fileNames) {
+        name = ck.fileNames[f]
     }
     let id = g.dbgNew(sp("!DIFile(filename: %s, directory: %s)", mdString(name), mdString(g.dbgRoot)))
     g.dbgFiles.set(f, id)
@@ -61,8 +63,8 @@ func (g mut Gen) dbgFile(f i64) i64 {
 // dbgSubprogram is the DISubprogram of a function named name, emitted as
 // symbol (its IR name), declared at pos. An artificial one (helpers,
 // thunks, the runtime) is left out of stack traces.
-func (g mut Gen) dbgSubprogram(name string, symbol string, pos syntax.Pos, artificial bool) i64 {
-    let file = g.dbgFile(pos.File)
+func (g mut Gen) dbgSubprogram(ck Checker, name string, symbol string, pos syntax.Pos, artificial bool) i64 {
+    let file = g.dbgFile(ck, pos.File)
     // named module.function (as Go's are, std modules without std.): what
     // gdb shows and breaks on, and stack traces print
     let mut link = traceName(symbol)
@@ -75,6 +77,26 @@ func (g mut Gen) dbgSubprogram(name string, symbol string, pos syntax.Pos, artif
     }
     return g.dbgNew(sp("distinct !DISubprogram(name: %s, scope: !%d, file: !%d, line: %d, type: !%d, scopeLine: %d, %sspFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !%d)",
         mdString(link), str(file), str(file), str(pos.Line), str(g.dbgType), str(pos.Line), flags, str(g.dbgCU)))
+}
+
+// dbgSub is a function's place for its subprogram: its name as
+// dbgSubprogram takes it, its symbol there and its position.
+struct dbgSub {
+    name   string
+    symbol string
+    pos    syntax.Pos
+}
+
+// dbgFunc gives the function defined as code its subprogram, named as
+// dbgSubprogram names it: at once with -g (its variables refer to it), else
+// when dbgAttach meets it. The result goes on its define line.
+func (g mut Gen) dbgFunc(ck Checker, name string, symbol string, code string, pos syntax.Pos) string {
+    if g.debug {
+        g.dbgSP = g.dbgSubprogram(ck, name, symbol, pos, false)
+        return sp(" !dbg !%d", str(g.dbgSP))
+    }
+    g.dbgSubs.set(clone(code), dbgSub{ name: clone(name), symbol: clone(symbol), pos: pos })
+    return ""
 }
 
 // dbgMark leaves the position of what follows in the function's text.
@@ -102,30 +124,38 @@ func (g Gen) dbgStartMark(pos syntax.Pos) string {
 // before it in its function (line 0 before any), and the markers go.
 // Every function needs it: code inlined into one without a subprogram
 // loses its locations.
-func (g mut Gen) dbgAttach(text string) string {
+// The functions are done on every processor: a location's number is its
+// line's in text, past the numbers in use, so none depends on another's.
+func (g mut Gen) dbgAttach(ck Checker, text string) string {
     let lines = strings.Split(text, "\n")
-    let mut out = ""
+    let mut subs map[i64]i64 // a define line without a subprogram -> its new one
+    let mut starts = []i64{0}
+    let chunk = len(lines) / (4 * routine.NumCPU()) + 1
     let mut i = 0
     for i < len(lines) {
         if !strings.HasPrefix(lines[i], "define ") {
-            append(mut out, lines[i])
-            append(mut out, "\n")
             i++
             continue
+        }
+        if i - starts[len(starts) - 1] >= chunk {
+            append(mut starts, i)
         }
         // the function: its lines up to the closing brace
         let mut end = i
         for end < len(lines) && lines[end] != "}" {
             end++
         }
-        let mut header = lines[i]
-        let mut sub = 0
-        let k = strings.Index(header, " !dbg !")
-        if k >= 0 {
-            let rest = clone(header[k + 7:len(header)])
-            let n, _ = strconv.Atoi(clone(rest[0:strings.Index(rest, " ")]))
-            sub = n
-        } else {
+        let header = lines[i]
+        if !strings.Contains(header, " !dbg !") {
+            let at = strings.Index(header, "@")
+            let mut sym = clone(header[at:len(header)])
+            sym = clone(sym[0:strings.Index(sym, "(")])
+            let of, known = g.dbgSubs.getClone(sym)
+            if known {
+                subs.set(i, g.dbgSubprogram(ck, of.name, of.symbol, of.pos, false))
+                i = end + 1
+                continue
+            }
             let mut file = 0
             let mut line = 0
             for j in i + 1..end {
@@ -138,52 +168,127 @@ func (g mut Gen) dbgAttach(text string) string {
                     break
                 }
             }
-            let at = strings.Index(header, "@")
-            let mut sym = clone(header[at:len(header)])
-            sym = clone(sym[0:strings.Index(sym, "(")])
             let name = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(sym, "@"), "\""), "\"")
-            sub = g.dbgSubprogram(name, sym, syntax.Pos{ File: file, Line: line }, true)
-            header = strings.TrimSuffix(header, " {") + sp(" !dbg !%d {", str(sub))
+            subs.set(i, g.dbgSubprogram(ck, name, sym, syntax.Pos{ File: file, Line: line }, true))
         }
-        append(mut out, header)
-        append(mut out, "\n")
+        i = end + 1
+    }
+    append(mut starts, len(lines))
+    let first = g.dbgId + 1
+    g.dbgId = first + len(lines)
+    let n = len(starts) - 1
+    let shared = rc(dbgIn{ lines: lines, subs: subs, starts: starts, first: first })
+    let workers = min(routine.NumCPU(), n)
+    let pool = thread.NewPool(workers)
+    let todo = make(chan i64, n)
+    let mut parts []dbgOut
+    for k in 0..n {
+        send(todo, k)
+        append(mut parts, dbgOut{})
+    }
+    close(todo)
+    let done = make(chan dbgOut, n)
+    for _ in 0..workers {
+        pool.Go(dbgWorker(todo, done, shared))
+    }
+    for _ in 0..n {
+        let r, _ = recv(done)
+        let k = r.k
+        parts[k] = r
+    }
+    let mut out = ""
+    for part in parts {
+        append(mut out, part.text)
+        append(mut g.dbg, part.nodes)
+    }
+    return out
+}
+
+// dbgAttach's input, shared read-only by its workers
+struct dbgIn {
+    lines  []string
+    subs   map[i64]i64
+    starts []i64 // the first line of each part, and the end
+    first  i64   // line 0's location number
+}
+
+// a part's text, from a worker, and its locations
+struct dbgOut {
+    k     i64
+    text  string
+    nodes string
+}
+
+func dbgWorker(todo chan i64, done chan dbgOut, in rc dbgIn) {
+    for k in todo {
+        let mut r = dbgOut{ k: k }
+        in.read(func(s dbgIn) {
+            dbgPart(s, mut r)
+        })
+        send(done, r)
+    }
+}
+
+// dbgPart is dbgAttach for the functions of part out.k.
+func dbgPart(in dbgIn, out mut dbgOut) {
+    let stop = in.starts[out.k + 1]
+    let mut i = in.starts[out.k]
+    for i < stop {
+        let header = in.lines[i]
+        if !strings.HasPrefix(header, "define ") {
+            append(mut out.text, header)
+            if i < len(in.lines) - 1 {
+                append(mut out.text, "\n")
+            }
+            i++
+            continue
+        }
+        let mut sub, made = in.subs.get(i)
+        if made {
+            append(mut out.text, strings.TrimSuffix(header, " {"), sp(" !dbg !%d {\n", str(sub)))
+        } else {
+            let k = strings.Index(header, " !dbg !")
+            let rest = header[k + 7:]
+            let id, _ = strconv.Atoi(rest[0:strings.Index(rest, " ")])
+            sub = id
+            append(mut out.text, header, "\n")
+        }
+        let scope = str(sub)
         let mut locs map[string]i64
-        let mut cur = g.dbgNew(sp("!DILocation(line: 0, scope: !%d)", str(sub)))
-        let mut tail = sp(", !dbg !%d", str(cur)) // what instructions get, for cur
-        let mut depth = 0                         // open [ of an instruction spanning lines (a switch)
-        for j in i + 1..end {
-            let l = lines[j]
+        append(mut out.nodes, sp("!%d = !DILocation(line: 0, scope: !%d)\n", str(in.first + i), scope))
+        let mut tail = sp(", !dbg !%d", str(in.first + i)) // what instructions get
+        let mut depth = 0                                  // open [ of an instruction spanning lines (a switch)
+        i++
+        for i < stop && in.lines[i] != "}" {
+            let l = in.lines[i]
             if strings.HasPrefix(l, "; dbg ") {
                 let f = strings.Split(clone(l[6:len(l)]), " ")
                 let key = f[1] + " " + f[2]
-                if locs.has(key) {
-                    let id, _ = locs.get(key)
-                    cur = id
-                } else {
-                    cur = g.dbgNew(sp("!DILocation(line: %s, column: %s, scope: !%d)", f[1], f[2], str(sub)))
+                let mut cur, seen = locs.get(key)
+                if !seen {
+                    cur = in.first + i
+                    append(mut out.nodes, sp("!%d = !DILocation(line: %s, column: %s, scope: !%d)\n", str(cur), f[1], f[2], scope))
                     locs.set(key, cur)
                 }
                 tail = sp(", !dbg !%d", str(cur))
+                i++
                 continue
             }
             let c, br, blank = dbgLine(l)
             let inside = depth > 0
             depth += br
             if (strings.HasPrefix(l, "  ") || inside) && depth == 0 && !blank {
-                append(mut out, l[0:c])
-                append(mut out, tail)
-                append(mut out, l[c:len(l)])
+                append(mut out.text, l[0:c], tail, l[c:len(l)], "\n")
             } else {
-                append(mut out, l)
+                append(mut out.text, l, "\n")
             }
-            append(mut out, "\n")
+            i++
         }
-        if end < len(lines) {
-            append(mut out, "}\n")
+        if i < stop {
+            append(mut out.text, "}\n")
+            i++
         }
-        i = end + 1
     }
-    return out
 }
 
 // dbgLine reads an instruction line in one pass: where its comment
@@ -331,26 +436,26 @@ func stmtPos(s syntax.Stmt) syntax.Pos {
 // debugger: a parameter if arg > 0 (its 1-based position). addr is an
 // alloca of the variable (declare), or else (a borrow) a pointer kept in
 // a slot of its own, read through by the debugger.
-func (g mut Gen) dbgVar(sym i64, addr string, t i64, arg i64) {
-    g.dbgVarAt(sym, addr, t, arg, false)
+func (g mut Gen) dbgVar(ck Checker, sym i64, addr string, t i64, arg i64) {
+    g.dbgVarAt(ck, sym, addr, t, arg, false)
 }
 
 // dbgBorrow is dbgVar for a variable that is a pointer to its value.
-func (g mut Gen) dbgBorrow(sym i64, addr string, t i64, arg i64) {
-    g.dbgVarAt(sym, addr, t, arg, true)
+func (g mut Gen) dbgBorrow(ck Checker, sym i64, addr string, t i64, arg i64) {
+    g.dbgVarAt(ck, sym, addr, t, arg, true)
 }
 
-func (g mut Gen) dbgVarAt(sym i64, addr string, t i64, arg i64, borrow bool) {
+func (g mut Gen) dbgVarAt(ck Checker, sym i64, addr string, t i64, arg i64, borrow bool) {
     if !g.debug || g.dbgSP == 0 || sym < 0 {
         return
     }
-    let name = g.c.syms[sym].Name
-    let pos = g.c.syms[sym].Pos
+    let name = ck.syms[sym].Name
+    let pos = ck.syms[sym].Pos
     if name == "" || name == "_" {
         return
     }
-    let ty = g.dbgTypeOf(t)
-    let file = g.dbgFile(pos.File)
+    let ty = g.dbgTypeOf(ck, t)
+    let file = g.dbgFile(ck, pos.File)
     let mut argText = ""
     if arg > 0 {
         argText = sp("arg: %d, ", str(arg))
@@ -375,14 +480,14 @@ func (g mut Gen) dbgReserve() i64 {
 }
 
 // dbgTypeOf is the debug type of t (made once).
-func (g mut Gen) dbgTypeOf(t i64) i64 {
+func (g mut Gen) dbgTypeOf(ck Checker, t i64) i64 {
     if g.dbgTypes.has(t) {
         let id, _ = g.dbgTypes.get(t)
         return id
     }
     let id = g.dbgReserve()
     g.dbgTypes.set(t, id)
-    let text = g.dbgTypeText(t)
+    let text = g.dbgTypeText(ck, t)
     append(mut g.dbg, sp("!%d = %s\n", str(id), text))
     return id
 }
@@ -396,9 +501,9 @@ func (g mut Gen) dbgVoidPtr() i64 {
 }
 
 // dbgMember is a member of a struct or union: name, type, offset (bytes).
-func (g mut Gen) dbgMember(name string, t i64, off i64) i64 {
-    let size, _ = g.dbgSize(t)
-    return g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_member, name: %s, baseType: !%d, size: %d, offset: %d)", mdString(name), str(g.dbgTypeOf(t)),
+func (g mut Gen) dbgMember(ck Checker, name string, t i64, off i64) i64 {
+    let size, _ = g.dbgSize(ck, t)
+    return g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_member, name: %s, baseType: !%d, size: %d, offset: %d)", mdString(name), str(g.dbgTypeOf(ck, t)),
         str(size * 8), str(off * 8)))
 }
 
@@ -424,66 +529,66 @@ func dbgStruct(name string, size i64, members []i64) string {
 
 // dbgTypeText is the metadata of t's debug type, laid out as the backend
 // lays t out (dbgSize).
-func (g mut Gen) dbgTypeText(t i64) string {
-    let k = g.c.ts.kind(t)
-    let name = g.c.ts.str(t)
+func (g mut Gen) dbgTypeText(ck Checker, t i64) string {
+    let k = ck.ts.kind(t)
+    let name = ck.ts.str(t)
     if k == KBasic {
-        if g.c.ts.isIntType(t) {
-            let bits = intBits(g.c.ts.list[t].Int)
-            if intSigned(g.c.ts.list[t].Int) {
+        if ck.ts.isIntType(t) {
+            let bits = intBits(ck.ts.list[t].Int)
+            if intSigned(ck.ts.list[t].Int) {
                 return g.dbgBasic(name, sp("int%d_t", str(bits)), bits, "DW_ATE_signed")
             }
             return g.dbgBasic(name, sp("uint%d_t", str(bits)), bits, "DW_ATE_unsigned")
         }
-        if g.c.ts.u(t) == TBool {
+        if ck.ts.u(t) == TBool {
             return g.dbgBasic(name, "_Bool", 8, "DW_ATE_boolean")
         }
-        if g.c.ts.u(t) == TRune {
+        if ck.ts.u(t) == TRune {
             return g.dbgBasic(name, "char32_t", 32, "DW_ATE_UTF")
         }
-        if g.c.ts.u(t) == TFloat {
+        if ck.ts.u(t) == TFloat {
             return g.dbgBasic(name, "double", 64, "DW_ATE_float")
         }
-        if g.c.ts.u(t) == TF32 {
+        if ck.ts.u(t) == TF32 {
             return g.dbgBasic(name, "_Float32", 32, "DW_ATE_float")
         }
-        if g.c.ts.u(t) == TString {
-            let bytePtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(TU8))))
+        if ck.ts.u(t) == TString {
+            let bytePtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(ck, TU8))))
             let mut ms []i64
             append(mut ms, g.dbgMemberOf("data", bytePtr, 8, 0))
-            append(mut ms, g.dbgMember("len", TInt, 8))
-            append(mut ms, g.dbgMember("cap", TInt, 16))
+            append(mut ms, g.dbgMember(ck, "len", TInt, 8))
+            append(mut ms, g.dbgMember(ck, "cap", TInt, 16))
             return dbgStruct("string", 24, ms)
         }
         if t == TError {
             let mut ms []i64
-            append(mut ms, g.dbgMember("msg", TString, 0))
-            append(mut ms, g.dbgMember("kinds", TInt, 24))
-            let nodePtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(TU8))))
+            append(mut ms, g.dbgMember(ck, "msg", TString, 0))
+            append(mut ms, g.dbgMember(ck, "kinds", TInt, 24))
+            let nodePtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(ck, TU8))))
             append(mut ms, g.dbgMemberOf("data", nodePtr, 8, 32))
             return dbgStruct("error", 40, ms)
         }
         return "!DIBasicType(name: \"void\", size: 8, encoding: DW_ATE_unsigned)"
     }
     if k == KPointer {
-        return sp("!DIDerivedType(tag: DW_TAG_pointer_type, name: %s, baseType: !%d, size: 64)", mdString(name), str(g.dbgTypeOf(g.c.ts.elem(t))))
+        return sp("!DIDerivedType(tag: DW_TAG_pointer_type, name: %s, baseType: !%d, size: 64)", mdString(name), str(g.dbgTypeOf(ck, ck.ts.elem(t))))
     }
     if k == KSlice {
-        let elemPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(g.c.ts.elem(t)))))
+        let elemPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(ck, ck.ts.elem(t)))))
         let mut ms []i64
         append(mut ms, g.dbgMemberOf("data", elemPtr, 8, 0))
-        append(mut ms, g.dbgMember("len", TInt, 8))
-        append(mut ms, g.dbgMember("cap", TInt, 16))
+        append(mut ms, g.dbgMember(ck, "len", TInt, 8))
+        append(mut ms, g.dbgMember(ck, "cap", TInt, 16))
         return dbgStruct(name, 24, ms)
     }
     if k == KArray {
-        let size, _ = g.dbgSize(t)
-        let r = g.dbgNew(sp("!DISubrange(count: %d)", str(g.c.ts.list[t].Len)))
-        return sp("!DICompositeType(tag: DW_TAG_array_type, baseType: !%d, size: %d, elements: !{!%d})", str(g.dbgTypeOf(g.c.ts.elem(t))),
+        let size, _ = g.dbgSize(ck, t)
+        let r = g.dbgNew(sp("!DISubrange(count: %d)", str(ck.ts.list[t].Len)))
+        return sp("!DICompositeType(tag: DW_TAG_array_type, baseType: !%d, size: %d, elements: !{!%d})", str(g.dbgTypeOf(ck, ck.ts.elem(t))),
             str(size * 8), str(r))
     }
     if k == KMap {
-        return g.dbgMapText(t, name)
+        return g.dbgMapText(ck, t, name)
     }
     if k == KChan || k == KRc || k == KWeak {
         return sp("!DIDerivedType(tag: DW_TAG_typedef, name: %s, baseType: !%d)", mdString(name), str(g.dbgVoidPtr()))
@@ -497,38 +602,38 @@ func (g mut Gen) dbgTypeText(t i64) string {
     if k != KNamed {
         return "!DIBasicType(name: \"void\", size: 8, encoding: DW_ATE_unsigned)"
     }
-    let n = g.c.ts.namedOf(t)
-    if g.c.ts.isIface(t) {
+    let n = ck.ts.namedOf(t)
+    if ck.ts.isIface(t) {
         let mut ms []i64
         append(mut ms, g.dbgMemberOf("data", g.dbgVoidPtr(), 8, 0))
-        append(mut ms, g.dbgMemberOf("desc", g.dbgDescPtr(), 8, 8))
+        append(mut ms, g.dbgMemberOf("desc", g.dbgDescPtr(ck), 8, 8))
         return dbgStruct(name, 16, ms)
     }
-    if g.c.ts.named[n].Kind == NStruct {
-        let fts = clone(g.c.ts.named[n].Fields)
-        let fns = clone(g.c.ts.named[n].FieldNames)
+    if ck.ts.named[n].Kind == NStruct {
+        let fts = clone(ck.ts.named[n].Fields)
+        let fns = clone(ck.ts.named[n].FieldNames)
         let mut ms []i64
         let mut off = 0
         for i in 0..len(fts) {
-            let s, a = g.dbgSize(fts[i])
+            let s, a = g.dbgSize(ck, fts[i])
             off = alignUp(off, a)
-            append(mut ms, g.dbgMember(fns[i], fts[i], off))
+            append(mut ms, g.dbgMember(ck, fns[i], fts[i], off))
             off += s
         }
-        let size, _ = g.dbgSize(t)
+        let size, _ = g.dbgSize(ck, t)
         return dbgStruct(name, size, ms)
     }
     // an enum: { tag, payload }, the payload a union of the variants'
     // fields (named _0, _1, ...), as the backend lays them out
-    let vnames = clone(g.c.ts.named[n].VariantNames)
-    let vfields = clone(g.c.ts.named[n].VFields)
+    let vnames = clone(ck.ts.named[n].VariantNames)
+    let vfields = clone(ck.ts.named[n].VFields)
     let mut enumerators []i64
     for i in 0..len(vnames) {
         append(mut enumerators, g.dbgNew(sp("!DIEnumerator(name: %s, value: %d)", mdString(vnames[i]), str(i))))
     }
     let tagT = g.dbgNew(sp("!DICompositeType(tag: DW_TAG_enumeration_type, name: %s, baseType: !%d, size: 64, elements: %s)",
-        mdString(name + ".tag"), str(g.dbgTypeOf(TInt)), dbgList(enumerators)))
-    let words = g.payloadWords(n)
+        mdString(name + ".tag"), str(g.dbgTypeOf(ck, TInt)), dbgList(enumerators)))
+    let words = g.payloadWords(ck, n)
     let mut variants []i64
     for i in 0..len(vnames) {
         if len(vfields[i]) == 0 {
@@ -537,9 +642,9 @@ func (g mut Gen) dbgTypeText(t i64) string {
         let mut fs []i64
         let mut off = 0
         for let mut j = 0; j < len(vfields[i]); j++ {
-            let s, a = g.dbgSize(vfields[i][j])
+            let s, a = g.dbgSize(ck, vfields[i][j])
             off = alignUp(off, a)
-            append(mut fs, g.dbgMember(sp("_%d", str(j)), vfields[i][j], off))
+            append(mut fs, g.dbgMember(ck, sp("_%d", str(j)), vfields[i][j], off))
             off += s
         }
         let vt = g.dbgNew(dbgStruct(name + "." + vnames[i], alignUp(off, 8), fs))
@@ -562,52 +667,52 @@ func (g mut Gen) dbgBasic(name string, base string, bits i64, enc string) string
 }
 
 // dbgMapText is a map's debug type: map[K]V { hdr }, hdr pointing to its header, whose entries are typed records (mapEntryType's layout).
-func (g mut Gen) dbgMapText(t i64, name string) string {
-    let keyT = g.c.ts.list[t].Elem
-    let valT = g.c.ts.list[t].Val
-    let vs, va = g.dbgSize(valT)
+func (g mut Gen) dbgMapText(ck Checker, t i64, name string) string {
+    let keyT = ck.ts.list[t].Elem
+    let valT = ck.ts.list[t].Val
+    let vs, va = g.dbgSize(ck, valT)
     let mut ms []i64
     let mut end = 0
     let mut al = 8
     if va > al {
         al = va
     }
-    if g.encodedKey(t) {
+    if g.encodedKey(ck, t) {
         // { the key's encoding, the value, the key }
-        let ks, ka = g.dbgSize(keyT)
+        let ks, ka = g.dbgSize(ck, keyT)
         if ka > al {
             al = ka
         }
-        append(mut ms, g.dbgMember("enc", TString, 0))
+        append(mut ms, g.dbgMember(ck, "enc", TString, 0))
         let voff = alignUp(24, va)
-        append(mut ms, g.dbgMember("value", valT, voff))
+        append(mut ms, g.dbgMember(ck, "value", valT, voff))
         let koff = alignUp(voff + vs, ka)
-        append(mut ms, g.dbgMember("key", keyT, koff))
+        append(mut ms, g.dbgMember(ck, "key", keyT, koff))
         end = koff + ks
     } else {
         // the key in an i64 (little-endian: its low bytes are the K) or a
         // %str, then the value
         let mut kslot = 8
-        if g.c.ts.u(keyT) == TString {
+        if ck.ts.u(keyT) == TString {
             kslot = 24
         }
-        append(mut ms, g.dbgMember("key", keyT, 0))
+        append(mut ms, g.dbgMember(ck, "key", keyT, 0))
         let voff = alignUp(kslot, va)
-        append(mut ms, g.dbgMember("value", valT, voff))
+        append(mut ms, g.dbgMember(ck, "value", valT, voff))
         end = voff + vs
     }
     let entry = g.dbgNew(dbgStruct(name + ".entry", alignUp(end, al), ms))
     let entryPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(entry)))
     let mut es []i64
     append(mut es, g.dbgMemberOf("data", entryPtr, 8, 0))
-    append(mut es, g.dbgMember("len", TInt, 8))
-    append(mut es, g.dbgMember("cap", TInt, 16))
+    append(mut es, g.dbgMember(ck, "len", TInt, 8))
+    append(mut es, g.dbgMember(ck, "cap", TInt, 16))
     let entries = g.dbgNew(dbgStruct(name + ".entries", 24, es))
     let mut hs []i64
     append(mut hs, g.dbgMemberOf("entries", entries, 24, 0))
     append(mut hs, g.dbgMemberOf("slots", g.dbgVoidPtr(), 8, 24))
-    append(mut hs, g.dbgMember("nslots", TInt, 32))
-    append(mut hs, g.dbgMember("dead", TInt, 40))
+    append(mut hs, g.dbgMember(ck, "nslots", TInt, 32))
+    append(mut hs, g.dbgMember(ck, "dead", TInt, 40))
     let hdr = g.dbgNew(dbgStruct(name + ".hdr", 48, hs))
     let hdrPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(hdr)))
     // a struct around the pointer (null: empty), which debuggers expand
@@ -618,13 +723,13 @@ func (g mut Gen) dbgMapText(t i64, name string) string {
 
 // dbgDescPtr is a pointer to an interface's descriptor: { drop, methods,
 // count, text, type }, type naming (typedef honk_type_N) the type held.
-func (g mut Gen) dbgDescPtr() i64 {
+func (g mut Gen) dbgDescPtr(ck Checker) i64 {
     if g.dbgDesc == 0 {
-        let charPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(TU8))))
+        let charPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(ck, TU8))))
         let mut ms []i64
         append(mut ms, g.dbgMemberOf("drop", g.dbgVoidPtr(), 8, 0))
         append(mut ms, g.dbgMemberOf("methods", g.dbgVoidPtr(), 8, 8))
-        append(mut ms, g.dbgMember("count", TInt, 16))
+        append(mut ms, g.dbgMember(ck, "count", TInt, 16))
         append(mut ms, g.dbgMemberOf("text", g.dbgVoidPtr(), 8, 24))
         append(mut ms, g.dbgMemberOf("type", charPtr, 8, 32))
         let desc = g.dbgNew(dbgStruct("honk.desc", 40, ms))
@@ -637,31 +742,31 @@ func (g mut Gen) dbgDescPtr() i64 {
 // debuggers (typeDesc, with -g): a C string "honk_type_N name", N being a
 // typedef of t's debug type kept in the compile unit and name t as Honk
 // writes it (debuggers rename basic types: i64 is a long to lldb).
-func (g mut Gen) dbgDescType(t i64) string {
+func (g mut Gen) dbgDescType(ck Checker, t i64) string {
     let tdef = sp("honk_type_%d", str(t))
-    append(mut g.dbgKept, g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_typedef, name: %s, baseType: !%d)", mdString(tdef), str(g.dbgTypeOf(t)))))
-    let text = sp("%s %s", tdef, g.c.ts.str(t))
-    let global = sp("@\"dtype.%s\"", g.typeTag(t))
-    append(mut g.globals, sp("%s = private constant [%d x i8] c\"%s\\00\"\n", global, str(len(text) + 1), irBytes(text)))
+    append(mut g.dbgKept, g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_typedef, name: %s, baseType: !%d)", mdString(tdef), str(g.dbgTypeOf(ck, t)))))
+    let text = sp("%s %s", tdef, ck.ts.str(t))
+    let global = sp("@\"dtype.%s\"", g.typeTag(ck, t))
+    g.global(sp("%s = private constant [%d x i8] c\"%s\\00\"\n", global, str(len(text) + 1), irBytes(text)))
     return global
 }
 
 // dbgSize is t's size and alignment in bytes, as LLVM lays out its type
 // (natural alignment; i1 takes a byte).
-func (g Gen) dbgSize(t i64) (i64, i64) {
-    let k = g.c.ts.kind(t)
+func (g Gen) dbgSize(ck Checker, t i64) (i64, i64) {
+    let k = ck.ts.kind(t)
     if k == KBasic {
-        if g.c.ts.isIntType(t) {
-            let b = intBits(g.c.ts.list[t].Int) / 8
+        if ck.ts.isIntType(t) {
+            let b = intBits(ck.ts.list[t].Int) / 8
             return b, b
         }
-        if g.c.ts.u(t) == TBool {
+        if ck.ts.u(t) == TBool {
             return 1, 1
         }
-        if g.c.ts.u(t) == TRune || g.c.ts.u(t) == TF32 {
+        if ck.ts.u(t) == TRune || ck.ts.u(t) == TF32 {
             return 4, 4
         }
-        if g.c.ts.u(t) == TString {
+        if ck.ts.u(t) == TString {
             return 24, 8
         }
         if t == TError {
@@ -676,26 +781,26 @@ func (g Gen) dbgSize(t i64) (i64, i64) {
         return 16, 8
     }
     if k == KArray {
-        let s, a = g.dbgSize(g.c.ts.elem(t))
-        return alignUp(s, a) * g.c.ts.list[t].Len, a
+        let s, a = g.dbgSize(ck, ck.ts.elem(t))
+        return alignUp(s, a) * ck.ts.list[t].Len, a
     }
     if k != KNamed {
         return 8, 8 // a pointer, map, chan, rc, weak
     }
-    let n = g.c.ts.namedOf(t)
-    if g.c.ts.isIface(t) {
+    let n = ck.ts.namedOf(t)
+    if ck.ts.isIface(t) {
         return 16, 8
     }
-    if g.c.ts.named[n].Vector {
+    if ck.ts.named[n].Vector {
         // an LLVM vector: aligned to its size (16 or 32 bytes)
-        let s, _ = g.dbgSize(g.c.ts.named[n].Fields[0])
+        let s, _ = g.dbgSize(ck, ck.ts.named[n].Fields[0])
         return s, s
     }
-    if g.c.ts.named[n].Kind == NStruct {
+    if ck.ts.named[n].Kind == NStruct {
         let mut off = 0
         let mut al = 1
-        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
-            let s, a = g.dbgSize(g.c.ts.named[n].Fields[i])
+        for let mut i = 0; i < len(ck.ts.named[n].Fields); i++ {
+            let s, a = g.dbgSize(ck, ck.ts.named[n].Fields[i])
             off = alignUp(off, a) + s
             if a > al {
                 al = a
@@ -703,5 +808,5 @@ func (g Gen) dbgSize(t i64) (i64, i64) {
         }
         return alignUp(off, al), al
     }
-    return 8 + 8 * g.payloadWords(n), 8
+    return 8 + 8 * g.payloadWords(ck, n), 8
 }

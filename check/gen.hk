@@ -5,11 +5,14 @@ module check
 import "load"
 import "math"
 import "os"
+import "routine"
 import "slices"
 import "sort"
 import "strconv"
 import "strings"
+import "sync"
 import "syntax"
+import "thread"
 
 // sp formats like Go's Sprintf for %s, %d and %t (all given as strings)
 // and %%.
@@ -77,13 +80,14 @@ struct Gen {
     externs       map[string]string // C function name → its declare line (ffi.hk)
     cbThunks      map[i64]string    // FuncDecl → its C thunk, for C callbacks
     cvarFns       map[string]string // C variadic function + its call's argument types → the wrapper
-    cbTable       []string          // { value code, C thunk } entries
+    cbTable       map[string]bool   // { value code, C thunk } entries
     cbUsed        bool              // a C function takes a callback
-    c             Checker
+    copyMemo      map[i64]i64       // isCopy's answers
+    constVals     map[i64]CVal      // constValue's
     goos          string
     arch          string
     trace         bool            // record frames for panics' stack traces (honk build -notrace: off)
-    fnTable       []string        // { code, name } of each function value's code, for honk_fn_name
+    fnTable       map[string]bool // { code, name } of each function value's code, for honk_fn_name
     fnLookup      bool            // honk_fn_name is used (go through a function value)
     leafs         map[string]bool // the leaf functions compiled (by symbol), and whether they are short (isShort)
     knownLeafs    map[string]bool // those of an earlier pass or build: no stop check after calling them
@@ -94,10 +98,10 @@ struct Gen {
     rootsKnown    bool            // mutRoots/aliasAll describe the call whose arguments are being compiled
     pureMemo      map[i64]bool    // pureFunc's answers, by FuncDecl id
     pureNames     map[string]bool // the pure functions called (by symbol), for isLeaf
-    typeDefs      string
-    globals       string
-    zeroSize      i64 // @honk_zero's size: the largest element of a box read through it (0: unused)
-    helperDefs    string
+    globals       string          // the constants of the function being compiled (its checks')
+    shared        map[string]bool // the globals any function may need, each once (global)
+    zeroSize      i64             // @honk_zero's size: the largest element of a box read through it (0: unused)
+    helperDefs    map[string]bool // the helpers' texts
     body          string
     allocas       string
     fresh         []slot // the frame's slots of the statements and blocks being emitted
@@ -110,8 +114,11 @@ struct Gen {
     dropMemo      map[i64]bool
     typeTags      map[i64]string // typeTag's answers
     tagsUsed      map[string]bool
-    symbols       map[i64]string // symbol's: FuncDecl id → LLVM name
-    symbolsUsed   map[string]bool
+    twins         map[i64]bool // the named types whose printed name another one has too
+    twinFns       map[i64]bool // the instances whose name an earlier one has
+    unit          string       // the function being compiled (its symbol, unquoted): its literals, go sites and checks are numbered in it
+    unitId        string       // ... its FuncDecl id
+    chks          i64
     zeroStatics   map[i64]string // zeroStatic: a type → its static zero value
     errs          []string
     intrinsics    map[string]bool
@@ -124,12 +131,8 @@ struct Gen {
     hostedFns     []hostedFn        // -os none: natives compiled to a panic, judged by checkHosted at the end
     platformSeen  map[string]bool   // platformErrIn's reports so far: one per program position and missing service
     lastPos       syntax.Pos        // the position of the statement or call being compiled
-    sentinels     map[i64]i64       // sentinel constant → its bit
-    sentinelN     i64
     utabs         map[string]i64
     methodIDs     map[string]i64
-    ifaceKeys     map[string]bool
-    ifaceDone     bool
     usesGo        bool
     debug         bool              // -g: DWARF line tables (gdebug.hk)
     lines         bool              // DWARF line tables at all: -g, or for panics' stack traces (trace)
@@ -160,12 +163,13 @@ struct Gen {
     dbgDesc       i64   // an interface's descriptor
     dbgKept       []i64 // typedefs naming the types interfaces hold (retainedTypes)
     dbgKeptId     i64
-    hint          string     // " inlinehint" in a function given a function (and its literals)
-    dbgSP         i64        // the subprogram of the function being emitted (0: none)
-    dbgArg        i64        // the parameter being declared (1-based), or 0
-    sawGo         bool       // a go was compiled with usesGo off (see generate)
-    holdCall      bool       // userCall prepares the next call for p.All (callAll)
-    held          []heldCall // the calls prepared
+    hint          string            // " inlinehint" in a function given a function (and its literals)
+    dbgSubs       map[string]dbgSub // a function's symbol → its name and place, until dbgAttach numbers them (without -g)
+    dbgSP         i64               // the subprogram of the function being emitted (0: none)
+    dbgArg        i64               // the parameter being declared (1-based), or 0
+    sawGo         bool              // a go was compiled with usesGo off (see generate)
+    holdCall      bool              // userCall prepares the next call for p.All (callAll)
+    held          []heldCall        // the calls prepared
     schedUsed     bool
     netUsed       bool           // a std/net native was compiled (netRuntime)
     sigUsed       bool           // a std/os/signal native was compiled (sigRuntime)
@@ -202,9 +206,9 @@ struct Gen {
 
 // Generate returns the LLVM IR of a checked program, or what it does not
 // support yet.
-func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool) (string, []string) {
+func Generate(p load.Program, ck Checker, goos string, trace bool, debug bool) (string, []string) {
     let mut nothing map[string]bool
-    let ir, errs, _leafs = GenerateGuessing(p, c, goos, trace, debug, nothing)
+    let ir, errs, _leafs = GenerateGuessing(p, ck, goos, trace, debug, nothing)
     return ir, errs
 }
 
@@ -213,16 +217,14 @@ func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool
 // which functions are leafs, known only once all are compiled; guess is
 // what an earlier build found (or nothing): right, one pass is enough,
 // wrong, it costs another. The IR is the same whatever it says.
-func GenerateGuessing(p load.Program, c own Checker, goos string, trace bool, debug bool, guess own map[string]bool) (string, []string, map[string]bool) {
-    let mut chk = c
+func GenerateGuessing(p load.Program, ck Checker, goos string, trace bool, debug bool, guess own map[string]bool) (string, []string, map[string]bool) {
     let mut force = false
     let mut known map[string]bool
     if goos != "none" { // a board's goroutines switch only where they wait
         known = guess
     }
     for _ in 0..3 {
-        let ir, errs, again, c2, leafs, right = generate(p, chk, goos, trace, debug, force, known)
-        chk = c2
+        let ir, errs, again, leafs, right = generate(p, ck, goos, trace, debug, force, known)
         if again {
             // a std function that starts goroutines was compiled: every
             // function needs the stop checks
@@ -244,9 +246,8 @@ func GenerateGuessing(p load.Program, c own Checker, goos string, trace bool, de
 // reports whether a go turned up without it (then the checker is given
 // back, to generate again). The last result: known was right about every
 // function it was asked about.
-func generate(p load.Program, c own Checker, goos string, trace bool, debug bool, forceGo bool, known map[string]bool) (string, []string, bool, Checker,
-    map[string]bool, bool) {
-    let mut g = Gen{ c: c, goos: goos, arch: p.Arch, fd: -1, trace: trace, debug: debug, knownLeafs: clone(known),
+func generate(p load.Program, ck Checker, goos string, trace bool, debug bool, forceGo bool, known map[string]bool) (string, []string, bool, map[string]bool, bool) {
+    let mut g = Gen{ goos: goos, arch: p.Arch, fd: -1, trace: trace, debug: debug, knownLeafs: clone(known),
         mutate: os.Getenv("HONK_GEN_MUTATE") }
     g.fpValue = stdFuncId(p, "std/internal/fp", "Value")
     for name in []string{"Printf", "Sprintf", "Fprintf", "Errorf"} {
@@ -259,7 +260,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         g.fmtSmall.set(name, stdFuncId(p, "std/fmt", name))
     }
     if goos == "none" {
-        g.platformSetup(p)
+        g.platformSetup(ck, p)
     }
     let mut noLeafs map[string]bool
     g.lines = trace || debug
@@ -273,53 +274,56 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             }
         }
     }
-    g.usesGo = forceGo || g.c.usesGoroutines()
+    g.usesGo = forceGo || ck.usesGoroutines()
+    g.findTwins(ck)
+    g.methodNumbers(ck)
     // the program's own functions are all compiled; those of the standard
     // library only once something refers to them (see fnName)
-    let mut funcs = ""
+    let mut todo []i64
     for let mut m = 0; m < len(p.Modules); m++ {
         if isStdPath(p.Modules[m].Path) {
             continue
         }
-        for let mut f = 0; f < len(p.Modules[m].Files); f++ {
-            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
-                if !g.c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
-                    append(mut funcs, g.unrolled(p, p.Modules[m].Files[f].Funcs[i]))
+        for f in p.Modules[m].Files {
+            for fd in f.Funcs {
+                if !ck.isGeneric(fd.Id) {
+                    append(mut todo, fd.Id)
                 }
             }
         }
     }
-    g.exportWrappers(p)
+    let ours = len(todo)
+    g.exportWrappers(ck, p)
     // the entry, compiled even if it is in std (honk test of a std module)
-    let entrySym = g.c.scopeSym(g.c.mainMod, p.Entry)
+    let entrySym = ck.scopeSym(ck.mainMod, p.Entry)
     if entrySym >= 0 {
-        let _entry = g.fnNameById(g.c.syms[entrySym].Func)
+        let _entry = g.fnNameById(ck, ck.syms[entrySym].Func)
     }
     // the platform's functions, compiled even if it is in std (-os wasm):
     // the runtime calls them
     for name, id in clone(g.platformIds) {
-        g.platformFns.set(clone(name), g.fnNameById(id))
+        g.platformFns.set(clone(name), g.fnNameById(ck, id))
     }
     if trace {
-        g.tracePrint = g.traceFunc(p, "Print")
-        g.traceOverflow = g.traceFunc(p, "Overflow")
+        g.tracePrint = g.traceFunc(ck, p, "Print")
+        g.traceOverflow = g.traceFunc(ck, p, "Overflow")
         if goos == "linux" {
-            g.traceProfile = g.traceFunc(p, "Profile")
+            g.traceProfile = g.traceFunc(ck, p, "Profile")
         }
     }
-    for let mut k = 0; k < len(g.stdQueue) && !g.sawGo; k++ { // it grows on the way
-        let decl = g.c.declOf(p, g.stdQueue[k])
-        append(mut funcs, g.unrolled(p, decl))
+    for fd in g.stdQueue {
+        append(mut todo, fd)
     }
+    let funcs, constants = g.functions(ck, p, todo, ours)
     if g.sawGo {
         let none []string
-        return "", none, true, take(mut g.c), noLeafs, false
+        return "", none, true, noLeafs, false
     }
-    g.checkHosted()
+    g.checkHosted(ck)
     if len(g.errs) > 0 {
         let mut errs = take(mut g.errs)
         sort.Strings(mut errs)
-        return "", errs, false, Checker{}, noLeafs, false
+        return "", errs, false, noLeafs, false
     }
     if g.fnLookup {
         g.fnNameTable()
@@ -327,13 +331,15 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     if g.cbUsed {
         g.cbLookupFn()
     }
-    let mainSym = g.c.scopeSym(g.c.mainMod, p.Entry)
-    let mainFn = g.c.syms[mainSym].Func
+    let mainSym = ck.scopeSym(ck.mainMod, p.Entry)
+    let mainFn = ck.syms[mainSym].Func
     let seed = g.hashSeed(funcs)
     let mut out = "; generated by honk build\n%str = type { ptr, i64, i64 }\n%slice = type { ptr, i64, i64 }\n%maphdr = type { %slice, ptr, i64, i64 }\n%iface = type { ptr, ptr }\n%err = type { %str, i64, ptr }\n%errnode = type { i64, %iface, %err, ptr }\n%fn = type { ptr, ptr }\n%fst = type { i64, ptr, ptr, i64 }\n"
-    append(mut out, g.typeDefs)
     append(mut out, "\n")
-    append(mut out, g.globals)
+    for t in sortedKeys(g.shared) {
+        append(mut out, t)
+    }
+    append(mut out, constants)
     append(mut out, sp("@honk_verbs = private constant i64 %d\n", str(g.verbs)))
     let mut tested = g.tested.keys()
     sort.Strings(mut tested)
@@ -348,7 +354,8 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     append(mut out, "\n")
     let rt = g.runtime()
     append(mut out, rt)
-    let names = g.externs.keys()
+    let mut names = g.externs.keys()
+    sort.Strings(mut names)
     for i in 0..len(names) {
         // a libc function the runtime uses is declared there already
         if !strings.Contains(rt, sp("@%s(", names[i])) {
@@ -356,7 +363,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             append(mut out, d)
         }
     }
-    append(mut out, g.helperDefs)
+    for t in sortedKeys(g.helperDefs) {
+        append(mut out, t)
+    }
     append(mut out, funcs)
     if goos != "linux" || !debug {
         append(mut out, g.usedGlobal([]string{})) // (else with gdb's script, dbgScript)
@@ -364,15 +373,15 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     if g.arch == "wasm64" {
         for name in g.externs.keys() {
             if !strings.HasPrefix(name, "js_") { // honk.js's (std/internal/wasm)
-                g.errorf(syntax.Pos{}, name + " is a C function, which -os wasm does not have")
+                g.errorf(ck, syntax.Pos{}, name + " is a C function, which -os wasm does not have")
             }
         }
     }
     if goos == "none" {
         // freestanding: _start (the board's link.ld places .text.boot first)
         // runs honk_start, which runs main and exits through the board
-        let sig, _ = g.c.info.Sigs.get(mainFn)
-        let name = g.fnName(p, mainFn)
+        let sig, _ = ck.info.Sigs.get(mainFn)
+        let name = g.fnName(ck, p, mainFn)
         append(mut out, "define private void @honk_san_main_end() alwaysinline {\n  ret void\n}\n")
         // with goroutines: the scheduler first, and the others stopped once main returns
         let mut init = ""
@@ -389,7 +398,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             end = "  call void @honk_shutdown()\n"
         }
         append(mut init, "  call void @honk_mono_init()\n" + seed)
-        if len(g.c.ts.list[sig].Results) == 0 {
+        if len(ck.ts.list[sig].Results) == 0 {
             append(mut out, sp("define void @honk_start() {\n%s  call void %s()\n%s  call void @honk_sys_exit(i32 0)\n  unreachable\n}\n", init, name, end))
         } else {
             append(mut out, sp("define void @honk_start() {\n%s  %%e = call %%err %s()\n%s  call void @honk_exit_error(%%err %%e)\n  call void @honk_sys_exit(i32 0)\n  unreachable\n}\n", init, name, end))
@@ -417,19 +426,23 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         if len(g.errs) > 0 {
             let mut errs = take(mut g.errs)
             sort.Strings(mut errs)
-            return "", errs, false, Checker{}, noLeafs, false
+            return "", errs, false, noLeafs, false
         }
         if g.arch == "avr" && g.usesGo {
-            return "", []string{"goroutines and channels do not fit an AVR chip's memory"}, false, Checker{}, noLeafs, false
+            return "", []string{"goroutines and channels do not fit an AVR chip's memory"}, false, noLeafs, false
+        }
+        out = g.giveBits(ck, out)
+        if len(g.errs) > 0 {
+            return "", take(mut g.errs), false, noLeafs, false
         }
         if g.onChip() {
             out = forSize(tenByBytes(out), g.arch)
         }
         if debug {
-            out = g.dbgAttach(out)
+            out = g.dbgAttach(ck, out)
             append(mut out, g.dbgModule())
         }
-        return out, none, false, take(mut g.c), noLeafs, true
+        return out, none, false, noLeafs, true
     }
     let mut setup = "  store i32 %argc, ptr @honk_argc\n  store ptr %argv, ptr @honk_argv\n  call void @honk_mono_init()\n" + seed
     if goos == "windows" {
@@ -457,20 +470,24 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     if g.traceProfile != "" {
         append(mut setup, "  call void @honk_prof_init()\n") // HONK_CPUPROFILE
     }
-    let sig, _ = g.c.info.Sigs.get(mainFn)
-    let name = g.fnName(p, mainFn)
+    let sig, _ = ck.info.Sigs.get(mainFn)
+    let name = g.fnName(ck, p, mainFn)
     // a leak check in sanitizer builds (check.SanitizeIR), when main ends
     // normally (os.Exit and panics run no drops, by design)
     append(mut end, "  call void @honk_san_main_end()\n")
     append(mut out, "define private void @honk_san_main_end() alwaysinline {\n  ret void\n}\n")
-    if len(g.c.ts.list[sig].Results) == 0 {
+    if len(ck.ts.list[sig].Results) == 0 {
         append(mut out, sp("define i32 @main(i32 %%argc, ptr %%argv) {\n%s  call void %s()\n%s  ret i32 0\n}\n", setup, name, end))
     } else {
         // func main() error: print "error: msg" and exit 1 if it fails
         append(mut out, sp("define i32 @main(i32 %%argc, ptr %%argv) {\n%s  %%e = call %%err %s()\n%s  call void @honk_exit_error(%%err %%e)\n  ret i32 0\n}\n", setup, name, end))
     }
+    out = g.giveBits(ck, out)
+    if len(g.errs) > 0 {
+        return "", take(mut g.errs), false, noLeafs, false
+    }
     if g.lines {
-        out = g.dbgAttach(out)
+        out = g.dbgAttach(ck, out)
         append(mut out, g.dbgModule())
     }
     if g.arch == "riscv64" {
@@ -480,7 +497,263 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     }
     let mut none []string
     let right = g.leafsAsKnown()
-    return out, none, false, take(mut g.c), take(mut g.leafs), right
+    return out, none, false, take(mut g.leafs), right
+}
+
+// findTwins finds the named types that print as another one does, and the
+// instances whose names are then the same (typeTag, symbol).
+func (g mut Gen) findTwins(ck Checker) {
+    let mut seen map[string]i64
+    for i, n in ck.ts.named {
+        if ck.hasArchetype(n.T, 0) {
+            continue // a template's T, never compiled
+        }
+        let name = ck.ts.str(n.T)
+        let first, twin = seen.get(name)
+        if twin {
+            g.twins.set(first, true)
+            g.twins.set(i, true)
+        } else {
+            seen.set(name, i)
+        }
+    }
+    if len(g.twins) == 0 {
+        return
+    }
+    let mut names map[string]bool
+    for i, inst in ck.instInfo {
+        // (a template's own check is an instance too, never generated)
+        if inst.Archetype || !(len(inst.Binds) == 0 || bindsTwin(ck, inst.Binds, g.twins)) {
+            continue
+        }
+        let name = sp("%d %s", str(inst.Mod), inst.Name)
+        if names.has(name) {
+            ck.insts[i].read(func(d syntax.FuncDecl) {
+                g.twinFns.set(d.Id, true)
+            })
+        }
+        names.set(name, true)
+    }
+}
+
+func bindsTwin(ck Checker, binds map[string]i64, twins map[i64]bool) bool {
+    for _, t in binds {
+        if ck.ts.mentions(t, twins) {
+            return true
+        }
+    }
+    return false
+}
+
+// ---------- functions on every processor ----------
+
+// A function's code does not depend on what was compiled before it: names
+// are made of what they name, never of a count over the program. Several
+// Gens then compile the functions, each those it takes from a queue, and
+// absorb puts together what they found; the module's text is sorted, so it
+// is the same however many there are (HONK_GEN_WORKERS, checkLeafs).
+
+// the functions to compile, shared by the workers
+struct genQueue {
+    seen map[i64]bool // queued before
+    left i64          // queued, not compiled yet
+}
+
+// a compiled function: its text and its constants
+struct genFunc {
+    rank      i64 // the program's own: in the order of their files; the others: by name, after them
+    name      string
+    text      string
+    constants string
+}
+
+// functions compiles the functions todo (the first ours are the program's
+// own) and all they need of std and of generic instances: their texts and
+// their constants.
+func (g mut Gen) functions(ck Checker, p load.Program, todo []i64, ours i64) (string, string) {
+    let mut most = ck.nextId // no more functions than ids
+    most = min(most, len(ck.funcLoc) + len(todo) + 1)
+    let queue = make(chan i64, most)
+    let mut st = genQueue{}
+    for fd in todo {
+        if !st.seen.has(fd) {
+            st.seen.set(fd, true)
+            st.left++
+            send(queue, fd)
+        }
+    }
+    if st.left == 0 {
+        return "", ""
+    }
+    let mut rank map[i64]i64
+    for i in 0..ours {
+        rank.set(todo[i], i)
+    }
+    let state = sync.NewMutex(st)
+    let _ = take(mut g.stdQueue)
+    let mut done []genFunc
+    let n = g.workers()
+    if n == 1 {
+        g.genWorker(ck, p, queue, state, rank, mut done)
+    } else {
+        let mut gens []Gen
+        let mut outs [][]genFunc
+        for _ in 0..n {
+            append(mut gens, Gen{})
+            let none []genFunc
+            append(mut outs, none)
+        }
+        let pool = thread.NewPool(n)
+        genWorkers(pool, g, mut gens, ck, p, queue, state, rank, mut outs)
+        for i in 0..n {
+            g.absorb(mut gens[i])
+            for k in 0..len(outs[i]) {
+                append(mut done, take(mut outs[i][k]))
+            }
+        }
+    }
+    slices.SortFunc(mut done, func(a genFunc, b genFunc) i64 {
+        if a.rank != b.rank {
+            return a.rank - b.rank
+        }
+        return strings.Compare(a.name, b.name)
+    })
+    let mut funcs = ""
+    let mut constants = ""
+    for f in done {
+        append(mut funcs, f.text)
+        append(mut constants, f.constants)
+    }
+    return funcs, constants
+}
+
+// workers is how many Gens compile the functions. One with -g, whose
+// variables and types are numbered as they are met, and for a board, whose
+// errors tell the first way to a function.
+func (g Gen) workers() i64 {
+    if g.debug || g.goos == "none" || g.arch == "wasm64" {
+        return 1
+    }
+    return generators()
+}
+
+// generators is how many processors work on a program's functions at once.
+func generators() i64 {
+    let n, err = strconv.Atoi(os.Getenv("HONK_GEN_WORKERS"))
+    if err == error.No && n > 0 {
+        return min(n, 64)
+    }
+    return routine.NumCPU()
+}
+
+// genWorkers runs a genWorker for each of gens at once.
+func genWorkers(pool thread.Pool, base Gen, gens mut []Gen, ck Checker, p load.Program, queue chan i64, state sync.Mutex[genQueue],
+    rank map[i64]i64, outs mut [][]genFunc) {
+    let n = len(gens)
+    if n == 1 {
+        gens[0] = clone(base)
+        gens[0].genWorker(ck, p, queue, state, rank, mut outs[0])
+        return
+    }
+    let k = n / 2
+    pool.All(genWorkers(pool, base, mut gens[:k], ck, p, queue, state, rank, mut outs[:k]),
+        genWorkers(pool, base, mut gens[k:], ck, p, queue, state, rank, mut outs[k:]))
+}
+
+// genWorker compiles the functions it takes from queue, and queues those
+// they need, until none is left.
+func (g mut Gen) genWorker(ck Checker, p load.Program, queue chan i64, state sync.Mutex[genQueue], rank map[i64]i64, done mut []genFunc) {
+    for fd in queue {
+        if !g.sawGo { // (else all is generated again)
+            let mut f = genFunc{}
+            let r, isOwn = rank.get(fd)
+            f.rank = len(rank)
+            if isOwn {
+                f.rank = r
+            }
+            g.fd = fd // asking for its name is no reference from the last one (reached)
+            f.name = g.symbol(ck, fd)
+            g.unit = clone(f.name[2:len(f.name) - 1])
+            g.unitId = str(fd)
+            g.lits = 0
+            g.goSites = 0
+            g.chks = 0
+            let loc, _ = ck.funcLoc.get(fd)
+            if loc.Idx >= 0 {
+                f.text = g.unrolled(ck, p, p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx])
+            } else {
+                let inst = clone(ck.insts[-1 - loc.Idx])
+                inst.read(func(d syntax.FuncDecl) {
+                    f.text = g.unrolled(ck, p, d)
+                })
+            }
+            f.constants = take(mut g.globals)
+            append(mut done, f)
+        }
+        let found = take(mut g.stdQueue)
+        let mut last = false
+        state.Lock(func(st mut genQueue) {
+            for d in found {
+                if !st.seen.has(d) {
+                    st.seen.set(d, true)
+                    st.left++
+                    send(queue, d)
+                }
+            }
+            st.left--
+            last = st.left == 0
+        })
+        if last {
+            close(queue)
+        }
+    }
+}
+
+// absorb adds what another Gen found to g's.
+func (g mut Gen) absorb(o mut Gen) {
+    addAll(mut g.shared, o.shared)
+    addAll(mut g.helperDefs, o.helperDefs)
+    addAll(mut g.fnTable, o.fnTable)
+    addAll(mut g.cbTable, o.cbTable)
+    addAll(mut g.askedLeafs, o.askedLeafs)
+    addAll(mut g.intrinsics, o.intrinsics)
+    addAll(mut g.boxed, o.boxed)
+    addAll(mut g.tested, o.tested)
+    addAll(mut g.vectorKinds, o.vectorKinds)
+    addAll(mut g.helpers, o.helpers)
+    for name, short in o.leafs {
+        g.leafs.set(clone(name), short)
+    }
+    for name, decl in o.externs {
+        let old, had = g.externs.getClone(name)
+        if !had || decl < old {
+            g.externs.set(clone(name), clone(decl))
+        }
+    }
+    for sym, s in o.dbgSubs {
+        g.dbgSubs.set(clone(sym), clone(s))
+    }
+    for e in o.errs {
+        if !slices.Contains(g.errs, e) {
+            append(mut g.errs, clone(e))
+        }
+    }
+    g.zeroSize = max(g.zeroSize, o.zeroSize)
+    g.verbs |= o.verbs
+    g.cbUsed = g.cbUsed || o.cbUsed
+    g.fnLookup = g.fnLookup || o.fnLookup
+    g.irqTable = g.irqTable || o.irqTable
+    g.sawGo = g.sawGo || o.sawGo
+    g.schedUsed = g.schedUsed || o.schedUsed
+    g.netUsed = g.netUsed || o.netUsed
+    g.sigUsed = g.sigUsed || o.sigUsed
+    g.fuzzUsed = g.fuzzUsed || o.fuzzUsed
+}
+
+func addAll(to mut map[string]bool, from map[string]bool) {
+    for k, v in from {
+        to.set(clone(k), v)
+    }
 }
 
 // signExtended is ir with the i32 parameters and results of the C functions it
@@ -621,9 +894,9 @@ func forSize(ir string, arch string) string {
 // honk.mod's platform line must have alloc, realloc, free, write and exit,
 // and may have now, sleep, random, start and read (which returns 0 at the
 // end of the input, -1 when nothing is there yet).
-func (g mut Gen) platformSetup(p load.Program) {
+func (g mut Gen) platformSetup(ck Checker, p load.Program) {
     if p.Platform == "" {
-        g.errorf(syntax.Pos{}, "-os none needs a platform: a line `platform <dir>` in honk.mod naming the board module")
+        g.errorf(ck, syntax.Pos{}, "-os none needs a platform: a line `platform <dir>` in honk.mod naming the board module")
         return
     }
     let want = []string{"alloc", "realloc", "free", "write", "exit", "now", "sleep", "random", "read", "start"}
@@ -633,13 +906,13 @@ func (g mut Gen) platformSetup(p load.Program) {
         let id = stdFuncId(p, p.Platform, want[i])
         if id < 0 {
             if i < 5 {
-                g.errorf(syntax.Pos{}, sp("the platform module %s has no func %s: a board provides alloc, realloc, free, write and exit (%s)", p.Platform, want[i], sigs[i]))
+                g.errorf(ck, syntax.Pos{}, sp("the platform module %s has no func %s: a board provides alloc, realloc, free, write and exit (%s)", p.Platform, want[i], sigs[i]))
             }
             continue
         }
-        let sig, _ = g.c.info.Sigs.get(id)
-        if g.c.ts.str(sig) != sigs[i] {
-            g.errorf(syntax.Pos{}, sp("the platform's %s must be %s, not %s", want[i], sigs[i], g.c.ts.str(sig)))
+        let sig, _ = ck.info.Sigs.get(id)
+        if ck.ts.str(sig) != sigs[i] {
+            g.errorf(ck, syntax.Pos{}, sp("the platform's %s must be %s, not %s", want[i], sigs[i], ck.ts.str(sig)))
             continue
         }
         g.platformIds.set(clone(want[i]), id)
@@ -721,15 +994,14 @@ func stdFuncId(p load.Program, path string, name string) i64 {
 }
 
 // floatText calls std/internal/fp's Value on the f64 or f32 v (LLVM value
-// of type t): the text of str(x) and %v, into s.
-func (g mut Gen) floatText(emit mut []string, s string, v string, t i64) {
+// of type t): the text of str(x) and %v, into s (w: a name for an f32 made wide).
+func (g mut Gen) floatText(ck Checker, emit mut []string, s string, v string, w string, t i64) {
     if g.fpValue < 0 {
-        g.errorf(syntax.Pos{}, "std/internal/fp is missing: float text needs its Value")
+        g.errorf(ck, syntax.Pos{}, "std/internal/fp is missing: float text needs its Value")
         return
     }
-    let f = g.fnNameById(g.fpValue)
-    if g.c.ts.u(t) == TF32 {
-        let w = g.newTmp()
+    let f = g.fnNameById(ck, g.fpValue)
+    if ck.ts.u(t) == TF32 {
         append(mut emit, sp("%s = fpext float %s to double", w, v))
         append(mut emit, sp("%s = call %%str %s(double %s, i64 32)", s, f, w))
         return
@@ -739,7 +1011,7 @@ func (g mut Gen) floatText(emit mut []string, s string, v string, t i64) {
 
 // traceFunc is the LLVM name of std/internal/trace's function name
 // (queued for compiling), or "" if the program does not have it.
-func (g mut Gen) traceFunc(p load.Program, name string) string {
+func (g mut Gen) traceFunc(ck Checker, p load.Program, name string) string {
     for m in p.Modules {
         if m.Path != "std/internal/trace" {
             continue
@@ -747,7 +1019,7 @@ func (g mut Gen) traceFunc(p load.Program, name string) string {
         for f in m.Files {
             for fd in f.Funcs {
                 if fd.Name == name && !fd.HasRecv {
-                    return g.fnNameById(fd.Id)
+                    return g.fnNameById(ck, fd.Id)
                 }
             }
         }
@@ -795,16 +1067,16 @@ struct hostedFn {
 // checkHosted reports the natives of g.hostedFns that the program calls
 // directly; those reached only through interfaces' method tables (a
 // File's Seek when a File is an io.Writer) panic if ever called.
-func (g mut Gen) checkHosted() {
+func (g mut Gen) checkHosted(ck Checker) {
     // per program position and service, the shortest chain
     let mut best map[string]i64
     let mut msgs map[string]string
     let mut order []string
     for h in clone(g.hostedFns) {
-        if g.chainDyn(h.fd) {
+        if g.chainDyn(ck, h.fd) {
             continue
         }
-        let key, msg, n = g.platformMsg(h.fd, h.pos, g.displayName(h.fd), h.what)
+        let key, msg, n = g.platformMsg(ck, h.fd, h.pos, g.displayName(ck, h.fd), h.what)
         if g.platformSeen.has(key) {
             continue
         }
@@ -828,7 +1100,7 @@ func (g mut Gen) checkHosted() {
 
 // chainDyn reports whether the chain of first references leading to fd
 // passes through a method table.
-func (g Gen) chainDyn(fd i64) bool {
+func (g Gen) chainDyn(ck Checker, fd i64) bool {
     let mut cur = fd
     let mut seen map[i64]bool
     for let mut n = 0; n < 64 && cur >= 0 && g.reached.has(cur) && !seen.has(cur); n++ {
@@ -837,7 +1109,7 @@ func (g Gen) chainDyn(fd i64) bool {
         if r.dyn {
             return true
         }
-        if !g.inStdFunc(cur) {
+        if !g.inStdFunc(ck, cur) {
             return false
         }
         cur = r.from
@@ -849,8 +1121,8 @@ func (g Gen) chainDyn(fd i64) bool {
 // the platform lacks; when fd is in std, at the program's code leading
 // to it, with the standard library functions in between (os.ReadFile →
 // os.Open → os.open_fd). One report per program position and service.
-func (g mut Gen) platformErrIn(fd i64, pos syntax.Pos, subject string, what string) {
-    let key, msg, _n = g.platformMsg(fd, pos, subject, what)
+func (g mut Gen) platformErrIn(ck Checker, fd i64, pos syntax.Pos, subject string, what string) {
+    let key, msg, _n = g.platformMsg(ck, fd, pos, subject, what)
     if g.platformSeen.has(key) {
         return
     }
@@ -860,14 +1132,14 @@ func (g mut Gen) platformErrIn(fd i64, pos syntax.Pos, subject string, what stri
 
 // platformMsg is platformErrIn's report: its key (the program's position
 // and the service), the message and the length of its chain.
-func (g Gen) platformMsg(fd i64, pos syntax.Pos, subject string, what string) (string, string, i64) {
+func (g Gen) platformMsg(ck Checker, fd i64, pos syntax.Pos, subject string, what string) (string, string, i64) {
     let mut at = pos
     let mut chain []string
     let mut cur = fd
     let mut seen map[i64]bool
-    for let mut n = 0; n < 64 && cur >= 0 && g.inStdFunc(cur) && !seen.has(cur); n++ {
+    for let mut n = 0; n < 64 && cur >= 0 && g.inStdFunc(ck, cur) && !seen.has(cur); n++ {
         seen.set(cur, true)
-        append(mut chain, g.displayName(cur))
+        append(mut chain, g.displayName(ck, cur))
         if !g.reached.has(cur) {
             break
         }
@@ -885,21 +1157,21 @@ func (g Gen) platformMsg(fd i64, pos syntax.Pos, subject string, what string) (s
     if len(chain) > 0 {
         via = sp(" (through %s)", strings.Join(chain, " → "))
     }
-    let msg = sp("%s: %s needs %s, which %s does not have%s", g.c.posText(at), subject, what, g.osFlag(), via)
-    return g.c.posText(at) + "|" + what, msg, len(chain)
+    let msg = sp("%s: %s needs %s, which %s does not have%s", ck.posText(at), subject, what, g.osFlag(), via)
+    return ck.posText(at) + "|" + what, msg, len(chain)
 }
 
 // inStdFunc reports whether function fd is in the standard library (a
 // generic instance counts as its template's module).
-func (g Gen) inStdFunc(fd i64) bool {
-    let loc, _ = g.c.funcLoc.get(fd)
-    return isStdPath(g.c.modPaths[loc.Mod])
+func (g Gen) inStdFunc(ck Checker, fd i64) bool {
+    let loc, _ = ck.funcLoc.get(fd)
+    return isStdPath(ck.modPaths[loc.Mod])
 }
 
 // displayName is a function's name as Go would print it: module.name.
-func (g Gen) displayName(fd i64) string {
-    let loc, _ = g.c.funcLoc.get(fd)
-    let mut mod = g.c.modPaths[loc.Mod]
+func (g Gen) displayName(ck Checker, fd i64) string {
+    let loc, _ = ck.funcLoc.get(fd)
+    let mut mod = ck.modPaths[loc.Mod]
     if strings.HasPrefix(mod, "std/") {
         mod = clone(mod[4:])
     }
@@ -907,7 +1179,7 @@ func (g Gen) displayName(fd i64) string {
         mod = "main"
     }
     let parts = strings.Split(mod, "/")
-    let mut name = g.c.instName(fd)
+    let mut name = ck.instName(fd)
     if name == "" {
         let n, _ = g.fnNames.getClone(fd)
         name = n
@@ -915,8 +1187,8 @@ func (g Gen) displayName(fd i64) string {
     return parts[len(parts) - 1] + "." + name
 }
 
-func (g mut Gen) errorf(pos syntax.Pos, what string) {
-    let msg = sp("%s: not supported by honk build yet: %s", g.c.posText(pos), what)
+func (g mut Gen) errorf(ck Checker, pos syntax.Pos, what string) {
+    let msg = sp("%s: not supported by honk build yet: %s", ck.posText(pos), what)
     for i in 0..len(g.errs) {
         if g.errs[i] == msg {
             return
@@ -1069,47 +1341,47 @@ func (g mut Gen) curLabel() string {
     return g.cur
 }
 
-func (g mut Gen) fnName(p load.Program, fd i64) string {
-    return g.symbol(fd)
+func (g mut Gen) fnName(ck Checker, p load.Program, fd i64) string {
+    return g.symbol(ck, fd)
 }
 
 // fnNameById is a function's LLVM name; a standard library function is
 // queued for compiling the first time.
-func (g mut Gen) fnNameById(fd i64) string {
+func (g mut Gen) fnNameById(ck Checker, fd i64) string {
     if g.templates.has(fd) {
         g.verbs = ^u64(0) // a template not seen here (templateCall)
     }
-    return g.symbol(fd)
+    return g.symbol(ck, fd)
 }
 
 // templateCall is fnNameById for the function of a call: when it is one of
 // fmt's with a literal template, only that one's verbs count as used. Inside
 // fmt the template is what the caller gave.
-func (g mut Gen) templateCall(p load.Program, call syntax.CallExpr, ci CallInfo) string {
+func (g mut Gen) templateCall(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo) string {
     if !g.templates.has(ci.Func) {
-        return g.fnNameById(ci.Func)
+        return g.fnNameById(ck, ci.Func)
     }
-    let loc, _ = g.c.funcLoc.get(g.fd)
-    if g.c.modPaths[loc.Mod] == "std/fmt" {
-        return g.symbol(ci.Func)
+    let loc, _ = ck.funcLoc.get(g.fd)
+    if ck.modPaths[loc.Mod] == "std/fmt" {
+        return g.symbol(ck, ci.Func)
     }
-    let sig, _ = g.c.info.Sigs.get(ci.Func)
-    let at = len(g.c.ts.list[sig].Params) - 2 // before args ...any
+    let sig, _ = ck.info.Sigs.get(ci.Func)
+    let at = len(ck.ts.list[sig].Params) - 2 // before args ...any
     if at < len(call.Args) && call.Args[at].X is syntax.EString(s) {
         let vs, msg = parseVerbs(s.Val)
         if msg == "" {
             for v in vs {
                 g.verbs |= u64(1) << u64(v.verb - 'A')
             }
-            return g.symbol(ci.Func)
+            return g.symbol(ck, ci.Func)
         }
     }
-    return g.fnNameById(ci.Func)
+    return g.fnNameById(ck, ci.Func)
 }
 
-func (g mut Gen) symbol(fd i64) string {
-    let loc, _ = g.c.funcLoc.get(fd)
-    let path = g.c.modPaths[loc.Mod]
+func (g mut Gen) symbol(ck Checker, fd i64) string {
+    let loc, _ = ck.funcLoc.get(fd)
+    let path = ck.modPaths[loc.Mod]
     let inst = loc.Idx < 0
     if (isStdPath(path) || inst) && !g.stdUsed.has(fd) {
         // std functions and generic instances are compiled when used
@@ -1124,55 +1396,48 @@ func (g mut Gen) symbol(fd i64) string {
         }
     }
     if inst && !g.fnNames.has(fd) {
-        g.fnNames.set(fd, g.c.instName(fd))
-    }
-    let known, ok = g.symbols.getClone(fd)
-    if ok {
-        return known
+        let mut name = ck.instName(fd)
+        if g.twinFns.has(fd) {
+            append(mut name, "#" + str(fd)) // Box[util.T].Get for another util.T
+        }
+        g.fnNames.set(fd, name)
     }
     let mut mod = strings.ReplaceAll(path, "/", ".")
     if path == "" {
         mod = "main"
     }
     let name, _ = g.fnNames.get(fd)
-    let mut sym = sp("%s.%s", mod, name)
-    for g.symbolsUsed.has(sym) {
-        append(mut sym, "#2") // Box[util.T].Get for another util.T
-    }
-    g.symbolsUsed.set(sym, true)
-    let r = sp("@\"%s\"", sym)
-    g.symbols.set(fd, clone(r))
-    return r
+    return sp("@\"%s.%s\"", mod, name)
 }
 func (g mut Gen) useIntrinsic(decl string) {
     g.intrinsics.set(decl, true)
 }
 
-func (g mut Gen) resultTypeOf(results []i64, pos syntax.Pos) string {
+func (g mut Gen) resultTypeOf(ck Checker, results []i64, pos syntax.Pos) string {
     if len(results) == 0 {
         return "void"
     }
     if len(results) == 1 {
-        return g.typeOf(results[0], pos)
+        return g.typeOf(ck, results[0], pos)
     }
     let mut ts []string
     for i in 0..len(results) {
-        append(mut ts, g.typeOf(results[i], pos))
+        append(mut ts, g.typeOf(ck, results[i], pos))
     }
     return sp("{ %s }", strings.Join(ts, ", "))
 }
 
-func (g mut Gen) resultType(pos syntax.Pos) string {
+func (g mut Gen) resultType(ck Checker, pos syntax.Pos) string {
     let rs = clone(g.results)
-    return g.resultTypeOf(rs, pos)
+    return g.resultTypeOf(ck, rs, pos)
 }
 
 // strConst returns a %str constant for a string literal (cap 0: static).
 func (g mut Gen) strConst(s string) string {
     if !g.strs.has(s) {
-        let name = sp("@.str.%d", str(len(g.strs)))
+        let name = sp("@.str.%s", contentName(s))
         g.strs.set(s, name)
-        append(mut g.globals, sp("%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", name, str(len(s)), llEscape(s)))
+        g.global(sp("%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", name, str(len(s)), llEscape(s)))
     }
     let name, _ = g.strs.get(s)
     let v = sp("{ ptr %s, i64 %d, i64 0 }", name, str(len(s)))
@@ -1211,7 +1476,7 @@ func hex16(v u64) string {
 }
 
 // constText is a constant value as LLVM constant text, and its type.
-func (g mut Gen) constText(v CVal, pos syntax.Pos) (string, i64) {
+func (g mut Gen) constText(ck Checker, v CVal, pos syntax.Pos) (string, i64) {
     if v.Kind == CInt {
         return str(v.I), intType(v.IK)
     } else if v.Kind == CRune {
@@ -1229,55 +1494,55 @@ func (g mut Gen) constText(v CVal, pos syntax.Pos) (string, i64) {
         if v.Nil {
             return "zeroinitializer", TError
         }
-        let bits = g.kindBits(v.Kinds, pos)
-        return sp("{ %%str %s, i64 %d, ptr null }", g.strConst(v.S), str(bits)), TError
+        let bits = g.kindBits(v.Kinds)
+        return sp("{ %%str %s, i64 %d, ptr null }", g.strConst(v.S), bits), TError
     }
-    g.errorf(pos, "constants of type ?")
+    g.errorf(ck, pos, "constants of type ?")
     return "0", TInt
 }
 
 // isArrayConst reports whether constant declaration k is an array or a
 // struct (a global read in place).
-func (g mut Gen) isArrayConst(k i64) bool {
-    let t, _ = g.c.info.ConstTypes.get(k)
-    return g.isAggConstType(t)
+func (g mut Gen) isArrayConst(ck Checker, k i64) bool {
+    let t, _ = ck.info.ConstTypes.get(k)
+    return g.isAggConstType(ck, t)
 }
 
-func (g Gen) isAggConstType(t i64) bool {
-    if g.c.ts.kind(t) == KArray {
+func (g Gen) isAggConstType(ck Checker, t i64) bool {
+    if ck.ts.kind(t) == KArray {
         return true
     }
-    let n = g.c.ts.namedOf(t)
-    return n >= 0 && g.c.ts.named[n].Kind == NStruct
+    let n = ck.ts.namedOf(t)
+    return n >= 0 && ck.ts.named[n].Kind == NStruct
 }
 
 // constArray is the global holding array constant k (emitted once):
 // constants are read in place, never copied for an index.
-func (g mut Gen) constArray(p load.Program, k i64) (string, i64) {
-    let t, _ = g.c.info.ConstTypes.get(k)
+func (g mut Gen) constArray(ck Checker, p load.Program, k i64) (string, i64) {
+    let t, _ = ck.info.ConstTypes.get(k)
     if g.constArrays.has(k) {
         let mut name, _ = g.constArrays.getClone(k)
         return name, t
     }
     let name = sp("@const.%d", str(k))
     g.constArrays.set(k, name)
-    let text = g.constArrayText(p, g.c.constInit(p, k), t)
-    append(mut g.globals, sp("%s = private unnamed_addr constant %s %s\n", name, g.llType(t), text))
+    let text = g.constArrayText(ck, p, ck.constInit(p, k), t)
+    g.global(sp("%s = private unnamed_addr constant %s %s\n", name, g.llType(ck, t), text))
     return name, t
 }
 
 // constArrayText is the LLVM constant of array or struct expression e of
 // type t: a [N]T{...} literal (missing elements zero), a T{...} literal
 // (missing fields zero), or another such constant.
-func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t i64) string {
+func (g mut Gen) constArrayText(ck Checker, p load.Program, e syntax.Expr, t i64) string {
     let mut sym = -1
     match e {
         syntax.EIdent(id) {
-            sym = g.c.useOf(id.Id)
+            sym = ck.useOf(id.Id)
         }
         syntax.ESelector(sel) {
-            if g.c.info.Sels.has(sel.Id) {
-                let s, _ = g.c.info.Sels.get(sel.Id)
+            if ck.info.Sels.has(sel.Id) {
+                let s, _ = ck.info.Sels.get(sel.Id)
                 sym = s
             }
         }
@@ -1285,42 +1550,42 @@ func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t i64) string {
             sym = -1 // a literal
         }
     }
-    if sym >= 0 && g.c.syms[sym].Kind == SymConst {
-        return g.constArrayText(p, g.c.constInit(p, g.c.syms[sym].Const), t)
+    if sym >= 0 && ck.syms[sym].Kind == SymConst {
+        return g.constArrayText(ck, p, ck.constInit(p, ck.syms[sym].Const), t)
     }
     if e is syntax.EArrayLit(a) {
-        let et = g.c.ts.elem(t)
-        let lt = g.llType(et)
+        let et = ck.ts.elem(t)
+        let lt = g.llType(ck, et)
         let mut parts []string
-        for let mut i = 0; i < g.c.ts.list[t].Len; i++ {
+        for let mut i = 0; i < ck.ts.list[t].Len; i++ {
             if i >= len(a.Elems) {
                 append(mut parts, sp("%s zeroinitializer", lt))
-            } else if g.isAggConstType(et) {
-                append(mut parts, sp("%s %s", lt, g.constArrayText(p, a.Elems[i], et)))
-            } else if g.c.ts.u(et) == TString {
-                append(mut parts, sp("%s %s", lt, g.strConst(g.c.evalConst(p, a.Elems[i]).S)))
+            } else if g.isAggConstType(ck, et) {
+                append(mut parts, sp("%s %s", lt, g.constArrayText(ck, p, a.Elems[i], et)))
+            } else if ck.ts.u(et) == TString {
+                append(mut parts, sp("%s %s", lt, g.strConst(ck.evalConst(p, a.Elems[i]).S)))
             } else {
-                let v = g.c.evalConst(p, a.Elems[i])
-                append(mut parts, sp("%s %s", lt, scalarConstText(v, g.c.ts.u(et))))
+                let v = ck.evalConst(p, a.Elems[i])
+                append(mut parts, sp("%s %s", lt, scalarConstText(v, ck.ts.u(et))))
             }
         }
         return sp("[ %s ]", strings.Join(parts, ", "))
     }
     if e is syntax.EStructLit(s) {
-        let n = g.c.ts.namedOf(t)
+        let n = ck.ts.namedOf(t)
         let mut parts []string
-        for i in 0..len(g.c.ts.named[n].Fields) {
-            let ft = g.c.ts.named[n].Fields[i]
-            let lt = g.llType(ft)
+        for i in 0..len(ck.ts.named[n].Fields) {
+            let ft = ck.ts.named[n].Fields[i]
+            let lt = g.llType(ck, ft)
             let mut text = "zeroinitializer"
             for f in s.Fields {
-                if f.Name == g.c.ts.named[n].FieldNames[i] {
-                    if g.isAggConstType(ft) {
-                        text = g.constArrayText(p, f.Value, ft)
-                    } else if g.c.ts.u(ft) == TString {
-                        text = g.strConst(g.c.evalConst(p, f.Value).S)
+                if f.Name == ck.ts.named[n].FieldNames[i] {
+                    if g.isAggConstType(ck, ft) {
+                        text = g.constArrayText(ck, p, f.Value, ft)
+                    } else if ck.ts.u(ft) == TString {
+                        text = g.strConst(ck.evalConst(p, f.Value).S)
                     } else {
-                        text = scalarConstText(g.c.evalConst(p, f.Value), g.c.ts.u(ft))
+                        text = scalarConstText(ck.evalConst(p, f.Value), ck.ts.u(ft))
                     }
                 }
             }
@@ -1349,40 +1614,131 @@ func scalarConstText(v CVal, t i64) string {
     return str(v.I)
 }
 
-// kindBits returns the sentinel bits of an error constant: one bit per
-// sentinel (error constant) of the program, assigned on first use.
-func (g mut Gen) kindBits(kinds []i64, pos syntax.Pos) u64 {
-    let mut bits = u64(0)
-    for i in 0..len(kinds) {
-        let k = kinds[i]
-        let mut b = 0
-        if g.sentinels.has(k) {
-            let x, _ = g.sentinels.get(k)
-            b = x
-        } else {
-            b = len(g.sentinels)
-            if b >= 64 {
-                g.errorf(pos, "more than 64 sentinel errors")
-                return u64(0)
-            }
-            g.sentinels.set(k, b)
-        }
-        bits |= u64(1) << u64(b)
+func (g mut Gen) isCopy(ck Checker, t i64) bool {
+    return ck.ts.isCopy(t, mut g.copyMemo)
+}
+
+func (g mut Gen) constValue(ck Checker, p load.Program, k i64) CVal {
+    let old, known = g.constVals.getClone(k)
+    if known {
+        return old
     }
-    return bits
+    let v = ck.ConstValue(p, k)
+    g.constVals.set(k, clone(v))
+    return v
+}
+
+// madeType is the slice (s), box (p), rc (r) or weak (w) of t, which the
+// checker made for the expression being compiled.
+func (g mut Gen) madeType(ck Checker, kind string, t i64) i64 {
+    let id = ck.ts.made(kind + str(t))
+    if id < 0 {
+        g.errorf(ck, g.lastPos, sp("internal: no type %s of %s", kind, ck.ts.str(t)))
+        return TInvalid
+    }
+    return id
+}
+
+// kindBits stands for the sentinel bits of an error constant, which are
+// given once the whole program is generated (sentinelBits): one bit per
+// sentinel (error constant) the program uses.
+func (g mut Gen) kindBits(kinds []i64) string {
+    if len(kinds) == 0 {
+        return "0"
+    }
+    let mut parts []string
+    for k in kinds {
+        append(mut parts, str(k))
+    }
+    return "\u{1}" + strings.Join(parts, ",") + "\u{1}"
+}
+
+// giveBits writes the sentinel bits kindBits left out of ir (no text of the
+// program has a byte 1: llEscape).
+func (g mut Gen) giveBits(ck Checker, ir string) string {
+    let parts = strings.Split(ir, "\u{1}")
+    let mut used map[i64]bool
+    for let mut i = 1; i < len(parts); i += 2 {
+        for k in strings.Split(parts[i], ",") {
+            let n, _ = strconv.Atoi(k)
+            used.set(n, true)
+        }
+    }
+    if len(used) > 64 {
+        g.errorf(ck, syntax.Pos{}, "more than 64 sentinel errors")
+        return ir
+    }
+    let mut order = used.keys()
+    sort.Ints(mut order)
+    let mut bits map[i64]u64
+    for i, k in order {
+        bits.set(k, u64(1) << u64(i))
+    }
+    let mut out = ""
+    for i, part in parts {
+        if i % 2 == 0 {
+            append(mut out, part)
+            continue
+        }
+        let mut all = u64(0)
+        for k in strings.Split(part, ",") {
+            let n, _ = strconv.Atoi(k)
+            let b, _ = bits.get(n)
+            all |= b
+        }
+        append(mut out, str(all))
+    }
+    return out
+}
+
+// global adds a global the functions share: its text, named by what it is,
+// is the same whoever adds it.
+func (g mut Gen) global(text string) {
+    g.shared.set(text, true)
+}
+
+// helperDef adds a helper's function, as global does a global.
+func (g mut Gen) helperDef(text string) {
+    g.helperDefs.set(text, true)
+}
+
+// helpersCall reports whether a helper calls f ("@name(").
+func (g Gen) helpersCall(f string) bool {
+    for text, _ in g.helperDefs {
+        if strings.Contains(text, f) {
+            return true
+        }
+    }
+    return false
+}
+
+func sortedKeys(m map[string]bool) []string {
+    let mut ks = m.keys()
+    sort.Strings(mut ks)
+    return ks
+}
+
+// contentName is a name for a text, the same wherever it is used (two
+// texts of one name would be one global defined twice, which clang refuses).
+func contentName(s string) string {
+    let mut h = u64(14695981039346656037)
+    for i in 0..len(s) {
+        h = wrapMul(h ^ u64(s[i]), u64(1099511628211))
+    }
+    return sp("%s.%d", hex16(h), str(len(s)))
 }
 
 // ---------- functions ----------
 
 // function returns the IR of one function.
-func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
-    if !g.c.info.Sigs.has(fd.Id) {
+func (g mut Gen) function(ck Checker, p load.Program, fd syntax.FuncDecl) string {
+    if !ck.info.Sigs.has(fd.Id) {
         return ""
     }
-    let sig, _ = g.c.info.Sigs.get(fd.Id)
+    let sig, _ = ck.info.Sigs.get(fd.Id)
     if !fd.HasBody {
         // hand-written: not judged by ValidateIR (gvalidate.hk)
-        let nf = g.nativeFunction(p, fd, sig)
+        let nf = g.nativeFunction(ck, p, fd, sig)
         if nf == "" {
             return ""
         }
@@ -1390,9 +1746,9 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     }
     g.fd = fd.Id
     g.lastPos = fd.Pos
-    let floc, _ = g.c.funcLoc.get(fd.Id)
-    g.noStops = g.goos == "none" && floc.Mod == g.c.platformMod
-    g.results = clone(g.c.ts.list[sig].Results)
+    let floc, _ = ck.funcLoc.get(fd.Id)
+    g.noStops = g.goos == "none" && floc.Mod == ck.platformMod
+    g.results = clone(ck.ts.list[sig].Results)
     g.tmp = 0
     g.label = 0
     g.term = false
@@ -1408,17 +1764,17 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     g.allocas = ""
     g.resetExits()
     let mut params []string
-    let mut syms, _ = g.c.info.Params.getClone(fd.Id)
-    let np = len(g.c.ts.list[sig].Params)
+    let mut syms, _ = ck.info.Params.getClone(fd.Id)
+    let np = len(ck.ts.list[sig].Params)
     // a function given a function: inlined sooner (LLVM's hint), since the
     // calls through it are then direct ones
     g.hint = ""
     for i in 0..np {
-        let pt = g.c.ts.list[sig].Params[i]
-        if g.c.ts.kind(pt.T) == KFunc {
+        let pt = ck.ts.list[sig].Params[i]
+        if ck.ts.kind(pt.T) == KFunc {
             g.hint = " inlinehint"
         }
-        if g.srcParam(fd.Id, i) {
+        if g.srcParam(ck, fd.Id, i) {
             append(mut params, sp("ptr %%p%d", str(i))) // a borrowed result points into it
             continue
         }
@@ -1430,29 +1786,28 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         if pt.Mode == syntax.ModeMut {
             na = " noalias"
         }
-        append(mut params, sp("%s%s %%p%d", g.paramType(pt, fd.Pos), na, str(i)))
+        append(mut params, sp("%s%s %%p%d", g.paramType(ck, pt, fd.Pos), na, str(i)))
     }
-    if g.c.info.AbsentSlots.has(fd.Id) {
+    if ck.info.AbsentSlots.has(fd.Id) {
         append(mut params, "ptr %absent") // return _: the caller's zeroed slot
     }
-    if g.c.info.EnvSlots.has(fd.Id) {
+    if ck.info.EnvSlots.has(fd.Id) {
         append(mut params, "ptr %envslot") // return func...: the caller's slot for the closure
     }
-    let mut fname = g.c.instName(fd.Id)
+    let mut fname = ck.instName(fd.Id)
     if fname == "" {
         fname = funcName(fd)
     }
     let mut dbgRef = ""
     g.dbgSP = 0
     if g.lines {
-        g.dbgSP = g.dbgSubprogram(fname, g.fnName(p, fd.Id), fd.Pos, false)
-        dbgRef = sp(" !dbg !%d", str(g.dbgSP))
+        dbgRef = g.dbgFunc(ck, fname, g.fnName(ck, p, fd.Id), g.fnName(ck, p, fd.Id), fd.Pos)
     }
     // no tail calls: recursion stays recursion, so runaway recursion
     // overflows the stack instead of looping forever
-    let mut header = sp("define private %s %s(%s)%s \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fd.Pos), g.fnName(p, fd.Id),
+    let mut header = sp("define private %s %s(%s)%s \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(ck, fd.Pos), g.fnName(ck, p, fd.Id),
         strings.Join(params, ", "), g.hint, g.probeAttr(), dbgRef)
-    header = g.borrowsMark(fd.Id, np) + header
+    header = g.borrowsMark(ck, fd.Id, np) + header
     // the parameters that are borrows of the caller's places (as the loop
     // below binds them; a small struct read is passed by value):
     // gvalidate's owned origins refuse a dropped slot set to one, or to a
@@ -1460,8 +1815,8 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     // any other parameter is moved
     let mut refs []string
     for i in 0..np {
-        let pt = g.c.ts.list[sig].Params[i]
-        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && (g.byPtr(pt.T) || g.needsDrop(pt.T))) || g.srcParam(fd.Id, i) || g.c.ts.isStrView(pt.T) {
+        let pt = ck.ts.list[sig].Params[i]
+        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && (g.byPtr(ck, pt.T) || g.needsDrop(ck, pt.T))) || g.srcParam(ck, fd.Id, i) || ck.ts.isStrView(pt.T) {
             append(mut refs, sp("%%p%d", str(i)))
         }
     }
@@ -1470,46 +1825,46 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     }
     g.frozenCaps = map[i64]bool{}
     for i in 0..np {
-        let pt = g.c.ts.list[sig].Params[i]
+        let pt = ck.ts.list[sig].Params[i]
         if pt.Mode == syntax.ModeRead {
             g.frozenCaps.set(syms[i], true)
         }
         // a &T source parameter is the borrow itself (the place's address): a slot holds it, as any &T
-        let srcPtr = g.srcParam(fd.Id, i) && g.c.ts.kind(pt.T) != KBorrow
-        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) || srcPtr {
+        let srcPtr = g.srcParam(ck, fd.Id, i) && ck.ts.kind(pt.T) != KBorrow
+        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(ck, pt.T)) || srcPtr {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T }) // a borrow
-            g.dbgBorrow(syms[i], sp("%%p%d", str(i)), pt.T, i + 1)
+            g.dbgBorrow(ck, syms[i], sp("%%p%d", str(i)), pt.T, i + 1)
             continue
         }
         g.dbgArg = i + 1
-        g.declare(syms[i], sp("%%p%d", str(i)), pt.T, fd.Pos, pt.Mode == syntax.ModeOwn)
+        g.declare(ck, syms[i], sp("%%p%d", str(i)), pt.T, fd.Pos, pt.Mode == syntax.ModeOwn)
         g.dbgArg = 0
     }
     // the parameters' stores go first, before the frame and the stack
     // check: where the prologue ends for a debugger they are in place
     let paramStores = clone(g.body[len("start:\n"):len(g.body)])
     g.body = "start:\n"
-    g.block(p, fd.Body, true)
+    g.block(ck, p, fd.Body, true)
     if !g.term {
         if len(g.results) == 0 {
-            g.exitReturn("")
+            g.exitReturn(ck, "")
         } else {
             g.terminate("unreachable")
         }
     }
-    g.emitExits()
+    g.emitExits(ck)
     let text = g.marked()
     if isLeaf(g.body, g.pureNames) {
         // a leaf (it calls no function): its callers need no stop check
         // after calling it, and it needs no stack check (it cannot recurse)
-        g.leafs.set(g.fnName(p, fd.Id), isShort(g.body))
+        g.leafs.set(g.fnName(ck, p, fd.Id), isShort(g.body))
         // unless its frame may be larger than what the check leaves
         // below the bound (16 KB, a Cortex-M 3): arrays, structs, very long bodies
         if g.goos != "none" || (!strings.Contains(g.allocas, "alloca [") && !strings.Contains(g.allocas, "alloca {") && (len(g.body) < 2000 || (!g.onChip() && len(g.body) < 16000))) {
             return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, bigAggregates(text))
         }
     }
-    let check = g.stackCheck(traceName(g.fnName(p, fd.Id)), fd.Pos)
+    let check = g.stackCheck(ck, traceName(g.fnName(ck, p, fd.Id)), fd.Pos)
     if g.goos == "none" {
         // nothing below the stack stops a write there: the check comes
         // before the parameters' stores, which may be large
@@ -1523,14 +1878,14 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
 // between each call and the next (f calls f~, f~ calls f): LLVM inlines the
 // twin, half of the calls are gone, and it never does this by itself. A
 // twin is a function like the others to ValidateIR and in stack traces.
-func (g mut Gen) unrolled(p load.Program, fd syntax.FuncDecl) string {
-    let ir = g.function(p, fd)
+func (g mut Gen) unrolled(ck Checker, p load.Program, fd syntax.FuncDecl) string {
+    let ir = g.function(ck, p, fd)
     // a long one gains nothing, an array would be twice in the frame; with
     // -g a breakpoint would have two places
     if g.debug || len(ir) > 4000 || strings.HasPrefix(ir, "; native") || strings.Contains(ir, "alloca [") {
         return ir
     }
-    let name = g.fnName(p, fd.Id) + "("
+    let name = g.fnName(ck, p, fd.Id) + "("
     let k = strings.Index(ir, " {\n")
     if k < 0 || !strings.HasSuffix(name, "\"(") || !strings.Contains(ir[k:], name) {
         return ir
@@ -1538,12 +1893,12 @@ func (g mut Gen) unrolled(p load.Program, fd syntax.FuncDecl) string {
     let twin = strings.TrimSuffix(name, "\"(") + "~\"("
     let mut head = strings.ReplaceAll(clone(ir[:k]), name, twin)
     if g.lines {
-        let mut fname = g.c.instName(fd.Id)
+        let mut fname = ck.instName(fd.Id)
         if fname == "" {
             fname = funcName(fd)
         }
-        let sub = g.dbgSubprogram(fname, g.fnName(p, fd.Id), fd.Pos, false)
-        head = strings.TrimSuffix(head, sp(" !dbg !%d", str(g.dbgSP))) + sp(" !dbg !%d", str(sub))
+        // (never with -g: the header has no number yet)
+        let _ = g.dbgFunc(ck, fname, g.fnName(ck, p, fd.Id), strings.TrimSuffix(twin, "("), fd.Pos)
     }
     return ir[:k] + strings.ReplaceAll(clone(ir[k:]), name, twin) + head + ir[k:]
 }
@@ -1551,10 +1906,10 @@ func (g mut Gen) unrolled(p load.Program, fd syntax.FuncDecl) string {
 // borrowsMark is the line ValidateIR (gvalidate.hk) reads before a
 // function with borrowed results: their positions, then the indices of the
 // parameters they may point into ("; borrows 0 from 0 2"); "" for none.
-func (g Gen) borrowsMark(fid i64, np i64) string {
+func (g Gen) borrowsMark(ck Checker, fid i64, np i64) string {
     let mut at []string
     for i in 0..len(g.results) {
-        if g.c.ts.kind(g.results[i]) == KBorrow {
+        if ck.ts.kind(g.results[i]) == KBorrow {
             append(mut at, str(i))
         }
     }
@@ -1562,18 +1917,18 @@ func (g Gen) borrowsMark(fid i64, np i64) string {
         return ""
     }
     let mut from []string
-    if g.c.info.Sources.has(fid) {
-        let srcs, _ = g.c.info.Sources.get(fid)
+    if ck.info.Sources.has(fid) {
+        let srcs, _ = ck.info.Sources.get(fid)
         for s in srcs {
             append(mut from, str(s.Param))
         }
     }
     let mut hidden = np
-    if g.c.info.AbsentSlots.has(fid) {
+    if ck.info.AbsentSlots.has(fid) {
         append(mut from, str(hidden)) // %absent
         hidden++
     }
-    if g.c.info.EnvSlots.has(fid) {
+    if ck.info.EnvSlots.has(fid) {
         append(mut from, str(hidden)) // %envslot
     }
     return sp("; borrows %s from %s\n", strings.Join(at, ","), strings.Join(from, " "))
@@ -1621,7 +1976,7 @@ func (g Gen) onChip() bool {
 
 // stackCheck ends a function's entry block: no check (a guard area
 // catches overflows: faultIR).
-func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
+func (g mut Gen) stackCheck(ck Checker, fname string, at syntax.Pos) string {
     if g.goos != "none" || (!g.usesGo && !g.onChip()) {
         // hosted: guard pages catch an overflow (faultIR)
         return "  br label %start\n"
@@ -1631,7 +1986,7 @@ func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
     // (a Cortex-M: 3 KB, and main's own too: its stack ends where the heap does)
     g.useIntrinsic("declare ptr @llvm.stacksave.p0()")
     let msg = g.strConst("stack overflow in " + fname)
-    let pos = g.strConst(g.c.posText(at))
+    let pos = g.strConst(ck.posText(at))
     // (compared as signed: a frame larger than the address wraps below 0;
     // on RISC-V, whose RAM may be in the upper half, as unsigned)
     let mut less = "slt"
@@ -1820,14 +2175,14 @@ func (g mut Gen) openScope() {
     append(mut g.outs, scopeOut{ vars: len(g.exitVars), sites: len(g.chkSites), slots: len(g.fresh), at: len(g.body) })
 }
 
-func (g mut Gen) closeScope() {
+func (g mut Gen) closeScope(ck Checker) {
     let k = len(g.outs) - 1
     let out = clone(g.outs[k])
     g.use(out.slots, out.at)
     let falls = !g.term
     let mut on = ""
     if falls {
-        g.dropTop()
+        g.dropTop(ck)
         for i in out.slots..len(g.fresh) {
             g.unuseSlot(i)
         }
@@ -1838,7 +2193,7 @@ func (g mut Gen) closeScope() {
             on = g.newLabel("on")
             g.terminate("br label %" + on)
         }
-        g.checksPanic(out.sites, out.chk, len(g.exitVars) > out.vars)
+        g.checksPanic(ck, out.sites, out.chk, len(g.exitVars) > out.vars)
     }
     let label = clone(g.outs[k].label)
     if label != "" {
@@ -1849,7 +2204,7 @@ func (g mut Gen) closeScope() {
         g.startBlock(label)
         for let mut i = len(g.exitVars) - 1; i >= out.vars; i-- {
             let c = clone(g.exitVars[i])
-            g.dropVar(c)
+            g.dropVar(ck, c)
         }
         for i in out.slots..len(g.fresh) {
             g.unuseSlot(i)
@@ -1947,11 +2302,11 @@ func (g mut Gen) marked() string {
 
 // declare stores v in a new variable of the current scope. An owning
 // variable of a type that needs dropping gets a drop flag.
-func (g mut Gen) declare(sym i64, v string, t i64, pos syntax.Pos, owned bool) cvar {
-    let lt = g.typeOf(t, pos)
+func (g mut Gen) declare(ck Checker, sym i64, v string, t i64, pos syntax.Pos, owned bool) cvar {
+    let lt = g.typeOf(ck, t, pos)
     let mut c = cvar{ addr: g.alloca(lt), t: t }
     g.emit(sp("store %s %s, ptr %s", lt, v, c.addr))
-    if owned && g.needsDrop(t) {
+    if owned && g.needsDrop(ck, t) {
         // false from the function's entry: the shared exits drop by it
         c.flag = g.alloca("i1")
         append(mut g.allocas, sp("  store i1 false, ptr %s\n", c.flag))
@@ -1959,7 +2314,7 @@ func (g mut Gen) declare(sym i64, v string, t i64, pos syntax.Pos, owned bool) c
         append(mut g.exitVars, clone(c))
     }
     if sym >= 0 {
-        g.dbgVar(sym, c.addr, t, g.dbgArg)
+        g.dbgVar(ck, sym, c.addr, t, g.dbgArg)
         g.locals.set(sym, clone(c))
     }
     let top = len(g.scopes) - 1
@@ -1968,7 +2323,7 @@ func (g mut Gen) declare(sym i64, v string, t i64, pos syntax.Pos, owned bool) c
 }
 
 // dropVar drops a variable if it still owns its value.
-func (g mut Gen) dropVar(c cvar) {
+func (g mut Gen) dropVar(ck Checker, c cvar) {
     if c.flag == "" {
         return
     }
@@ -1978,7 +2333,7 @@ func (g mut Gen) dropVar(c cvar) {
     let no = g.newLabel("dropped")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s", live, yes, no))
     g.startBlock(yes)
-    g.emitDrop(c.addr, c.t)
+    g.emitDrop(ck, c.addr, c.t)
     if g.mutate != "drops" { // debug: a dropped value left flagged (verify.sh)
         g.emit(sp("store i1 false, ptr %s", c.flag))
     }
@@ -1986,19 +2341,19 @@ func (g mut Gen) dropVar(c cvar) {
     g.startBlock(no)
 }
 
-func (g mut Gen) dropTemps(mark i64) {
+func (g mut Gen) dropTemps(ck Checker, mark i64) {
     for let mut i = len(g.temps) - 1; i >= mark; i-- {
-        g.dropTemp(i)
+        g.dropTemp(ck, i)
     }
 }
 
-func (g mut Gen) dropTemp(i i64) {
+func (g mut Gen) dropTemp(ck Checker, i i64) {
     let c = clone(g.temps[i])
     if c.flag != "" {
-        g.dropVar(c) // only if it was created; clears the flag
+        g.dropVar(ck, c) // only if it was created; clears the flag
         return
     }
-    g.emitDrop(c.addr, c.t)
+    g.emitDrop(ck, c.addr, c.t)
 }
 
 // dropJump drops, for a return, break or continue, the pending
@@ -2007,37 +2362,37 @@ func (g mut Gen) dropTemp(i i64) {
 // statement (an if's condition) goes after the scopes nested in that
 // statement. A return (ret) leaves the scopes no temporary encloses to
 // the shared exit, which drops them last declared first.
-func (g mut Gen) dropJump(mark i64, depth i64, ret bool) {
+func (g mut Gen) dropJump(ck Checker, mark i64, depth i64, ret bool) {
     let mut open = len(g.scopes)
     for let mut i = len(g.temps) - 1; i >= mark; i-- {
         for open > g.temps[i].depth && open > depth {
             open--
-            g.dropScope(open)
+            g.dropScope(ck, open)
         }
-        g.dropTemp(i)
+        g.dropTemp(ck, i)
     }
     if !ret {
         for open > depth {
             open--
-            g.dropScope(open)
+            g.dropScope(ck, open)
         }
     }
 }
 
-func (g mut Gen) dropScope(i i64) {
+func (g mut Gen) dropScope(ck Checker, i i64) {
     for let mut j = len(g.scopes[i]) - 1; j >= 0; j-- {
         let c = clone(g.scopes[i][j])
-        g.dropVar(c)
+        g.dropVar(ck, c)
     }
 }
 
 // spill stores a value in fresh storage; an owned value there becomes a
 // temporary of the current statement.
-func (g mut Gen) spill(v string, t i64, owned bool, pos syntax.Pos) string {
-    let lt = g.typeOf(t, pos)
+func (g mut Gen) spill(ck Checker, v string, t i64, owned bool, pos syntax.Pos) string {
+    let lt = g.typeOf(ck, t, pos)
     let addr = g.alloca(lt)
     g.emit(sp("store %s %s, ptr %s", lt, v, addr))
-    if owned && g.needsDrop(t) {
+    if owned && g.needsDrop(ck, t) {
         g.addTemp(addr, t)
     }
     return addr
@@ -2062,7 +2417,7 @@ func (g mut Gen) addTemp(addr string, t i64) {
 // operands are inputs in their registers ({reg}), out operands outputs
 // (={reg}) stored back into their variables, clobber ones ~{reg}; memory
 // and the flags count as clobbered too. x86-64 text is Intel syntax.
-func (g mut Gen) asmStmt(a syntax.AsmStmt) {
+func (g mut Gen) asmStmt(ck Checker, a syntax.AsmStmt) {
     let mut outs []string // constraints
     let mut outAddrs []string
     let mut outTypes []string
@@ -2076,23 +2431,23 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
             append(mut clobbers, sp("~{%s}", op.Reg))
             continue
         }
-        let sym = g.c.useOf(op.Var.Id)
+        let sym = ck.useOf(op.Var.Id)
         let mut c, _ = g.locals.getClone(sym)
-        let t = g.c.syms[sym].Type
-        let mut lt = g.typeOf(t, op.Pos)
+        let t = ck.syms[sym].Type
+        let mut lt = g.typeOf(ck, t, op.Pos)
         let isBool = lt == "i1" // registers hold bytes, not bits
         if isBool {
             lt = "i8"
         }
-        if g.c.asmMemType(t) {
+        if ck.asmMemType(t) {
             // the address of the elements: an array's or struct's own, a
             // slice's or string's data pointer
             let mut addr = c.addr
-            if g.c.ts.kind(t) == KSlice || g.c.ts.u(t) == TString {
+            if ck.ts.kind(t) == KSlice || ck.ts.u(t) == TString {
                 let h = g.newTmp()
                 addr = g.newTmp()
-                g.emit(sp("%s = load %s, ptr %s", h, g.typeOf(t, op.Pos), c.addr))
-                g.emit(sp("%s = extractvalue %s %s, 0", addr, g.typeOf(t, op.Pos), h))
+                g.emit(sp("%s = load %s, ptr %s", h, g.typeOf(ck, t, op.Pos), c.addr))
+                g.emit(sp("%s = extractvalue %s %s, 0", addr, g.typeOf(ck, t, op.Pos), h))
             }
             append(mut ins, sp("{%s}", op.Reg))
             append(mut inArgs, "ptr " + addr)
@@ -2100,7 +2455,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
         }
         if op.Kind == "in" {
             let v = g.newTmp()
-            g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(t, op.Pos), c.addr))
+            g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(ck, t, op.Pos), c.addr))
             let mut arg = v
             if isBool {
                 arg = g.newTmp()
@@ -2239,8 +2594,8 @@ func hex2(n i64) string {
 // ---------- statements ----------
 
 // block emits b in a new scope (or the function's scope, for its body).
-func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
-    if g.c.noArm.has(b.Id) {
+func (g mut Gen) block(ck Checker, p load.Program, b syntax.Block, fnScope bool) {
+    if ck.noArm.has(b.Id) {
         g.terminate("unreachable")
         return
     }
@@ -2250,10 +2605,10 @@ func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
         truncate(mut g.fresh, 0) // the parameters' slots: no marks, in use to the end
     }
     for i in 0..len(b.Stmts) {
-        g.stmt(p, b.Stmts[i])
+        g.stmt(ck, p, b.Stmts[i])
     }
     if !fnScope {
-        g.closeScope()
+        g.closeScope(ck)
     }
 }
 
@@ -2261,19 +2616,19 @@ func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
 // the subject is one statement with the arms, so its temporaries live
 // through them (as an if condition's do), dropped after the arms, before
 // .m (the order a break or return out of an arm gives too).
-func (g mut Gen) matchBlock(p load.Program, b syntax.Block) {
+func (g mut Gen) matchBlock(ck Checker, p load.Program, b syntax.Block) {
     g.openScope()
     g.dbgMark(stmtPos(b.Stmts[0]))
     let mark = len(g.temps)
-    g.stmt0(p, b.Stmts[0])
+    g.stmt0(ck, p, b.Stmts[0])
     for i in 1..len(b.Stmts) {
-        g.stmt(p, b.Stmts[i])
+        g.stmt(ck, p, b.Stmts[i])
     }
     if !g.term {
-        g.dropTemps(mark)
+        g.dropTemps(ck, mark)
     }
     truncate(mut g.temps, mark)
-    g.closeScope()
+    g.closeScope(ck)
 }
 
 // isMatchLet reports whether s is a match expansion's let .m = subject.
@@ -2285,24 +2640,24 @@ func isMatchLet(s syntax.Stmt) bool {
 }
 
 // dropTop drops the variables of the innermost scope, last first.
-func (g mut Gen) dropTop() {
+func (g mut Gen) dropTop(ck Checker) {
     let top = len(g.scopes) - 1
     for let mut j = len(g.scopes[top]) - 1; j >= 0; j-- {
         let c = clone(g.scopes[top][j])
-        g.dropVar(c)
+        g.dropVar(ck, c)
     }
 }
 
 // stmt emits one statement; its temporaries are dropped when it ends.
-func (g mut Gen) stmt(p load.Program, s syntax.Stmt) {
+func (g mut Gen) stmt(ck Checker, p load.Program, s syntax.Stmt) {
     g.dbgMark(stmtPos(s))
     let mark = len(g.temps)
     let _ = g.curLabel()
     let slots = len(g.fresh)
     let at = len(g.body)
-    g.stmt0(p, s)
+    g.stmt0(ck, p, s)
     if !g.term {
-        g.dropTemps(mark)
+        g.dropTemps(ck, mark)
     }
     truncate(mut g.temps, mark)
     g.use(slots, at)
@@ -2312,11 +2667,11 @@ func (g mut Gen) stmt(p load.Program, s syntax.Stmt) {
     let mut assigns = true
     match s {
         syntax.SAssign(a) {
-            looks = g.c.ts.holdsBorrow(g.c.typeOf(a.Target))
+            looks = ck.ts.holdsBorrow(ck.typeOf(a.Target))
         }
         syntax.SMultiAssign(m) {
             for t in m.Targets {
-                looks = looks || g.c.ts.holdsBorrow(g.c.typeOf(t))
+                looks = looks || ck.ts.holdsBorrow(ck.typeOf(t))
             }
         }
         else {
@@ -2335,53 +2690,53 @@ func (g mut Gen) stmt(p load.Program, s syntax.Stmt) {
     }
 }
 
-func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
-    if isRewritable(s) && g.c.info.Ranges.has(stmtId(s)) {
-        let mut x, _ = g.c.info.Ranges.getClone(stmtId(s))
-        g.stmt(p, x)
+func (g mut Gen) stmt0(ck Checker, p load.Program, s syntax.Stmt) {
+    if isRewritable(s) && ck.info.Ranges.has(stmtId(s)) {
+        let mut x, _ = ck.info.Ranges.getClone(stmtId(s))
+        g.stmt(ck, p, x)
         return
     }
     match s {
         syntax.SBlock(b) {
-            g.block(p, b, false)
+            g.block(ck, p, b, false)
         }
         syntax.SLet(l) {
-            g.letStmt(p, l)
+            g.letStmt(ck, p, l)
         }
         syntax.SAssign(a) {
-            if g.c.info.Ranges.has(a.Id) {
-                let mut x, _ = g.c.info.Ranges.getClone(a.Id)
-                g.stmt(p, x)
+            if ck.info.Ranges.has(a.Id) {
+                let mut x, _ = ck.info.Ranges.getClone(a.Id)
+                g.stmt(ck, p, x)
                 return
             }
-            g.assign(p, a)
+            g.assign(ck, p, a)
         }
         syntax.SMultiAssign(m) {
-            g.multiAssign(p, m)
+            g.multiAssign(ck, p, m)
         }
         syntax.SIf(x) {
-            g.ifStmt(p, x)
+            g.ifStmt(ck, p, x)
         }
         syntax.SFor(f) {
             // a range loop's expansion, or a loop with promoted fields made explicit
-            if f.IsRange || g.c.info.Ranges.has(f.Id) {
-                let mut x, _ = g.c.info.Ranges.getClone(f.Id)
-                g.stmt(p, x)
+            if f.IsRange || ck.info.Ranges.has(f.Id) {
+                let mut x, _ = ck.info.Ranges.getClone(f.Id)
+                g.stmt(ck, p, x)
                 return
             }
-            g.forStmt(p, f)
+            g.forStmt(ck, p, f)
         }
         syntax.SMatch(m) {
-            let mut x, _ = g.c.info.Ranges.getClone(m.Id)
+            let mut x, _ = ck.info.Ranges.getClone(m.Id)
             if x is syntax.SBlock(b) && len(b.Stmts) > 1 && isMatchLet(b.Stmts[0]) {
-                g.matchBlock(p, b)
+                g.matchBlock(ck, p, b)
                 return
             }
-            g.stmt(p, x)
+            g.stmt(ck, p, x)
         }
         syntax.SBreak(b) {
             let n = g.loopOf(b.Label)
-            g.dropJump(g.loops[n].tempMark, g.loops[n].scopeDepth, false)
+            g.dropJump(ck, g.loops[n].tempMark, g.loops[n].scopeDepth, false)
             for i in g.loops[n].slots..len(g.fresh) {
                 g.unuseSlot(i)
             }
@@ -2389,52 +2744,52 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         }
         syntax.SContinue(b) {
             let n = g.loopOf(b.Label)
-            g.dropJump(g.loops[n].tempMark, g.loops[n].scopeDepth, false)
+            g.dropJump(ck, g.loops[n].tempMark, g.loops[n].scopeDepth, false)
             for i in g.loops[n].slots..len(g.fresh) {
                 g.unuseSlot(i)
             }
             g.terminate(sp("br label %%%s", g.loops[n].cont))
         }
         syntax.SReturn(r) {
-            g.returnStmt(p, r)
+            g.returnStmt(ck, p, r)
         }
         syntax.SSelect(x) {
-            g.selectStmt(p, x)
+            g.selectStmt(ck, p, x)
         }
         syntax.SExpr(x) {
-            g.exprStmt(p, x)
+            g.exprStmt(ck, p, x)
         }
         syntax.SHandler(_) {
             // emitted at each ?err that uses it
         }
         syntax.SAsm(a) {
-            g.asmStmt(a)
+            g.asmStmt(ck, a)
         }
         else {
         }
     }
 }
 
-func (g mut Gen) exprStmt(p load.Program, s syntax.ExprStmt) {
+func (g mut Gen) exprStmt(ck Checker, p load.Program, s syntax.ExprStmt) {
     if s.X is syntax.EGo(ge) {
-        g.goStart(p, ge.Id, ge.Pos, ge.Call, "0")
+        g.goStart(ck, p, ge.Id, ge.Pos, ge.Call, "0")
         return
     }
     if s.X is syntax.ECall(call) {
-        let v, types = g.call(p, call)
+        let v, types = g.call(ck, p, call)
         // unused results are temporaries
         if len(types) == 1 {
-            g.spill(v, types[0], true, s.Pos)
+            g.spill(ck, v, types[0], true, s.Pos)
         } else {
             for i in 0..len(types) {
                 let x = g.newTmp()
-                g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(types, s.Pos), v, str(i)))
-                g.spill(x, types[i], true, s.Pos)
+                g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(ck, types, s.Pos), v, str(i)))
+                g.spill(ck, x, types[i], true, s.Pos)
             }
         }
         return
     }
-    g.errorf(s.Pos, "this statement")
+    g.errorf(ck, s.Pos, "this statement")
 }
 
 func zeroScalar(lt string) string {
@@ -2452,45 +2807,45 @@ func zeroScalar(lt string) string {
     return "0"
 }
 
-func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
+func (g mut Gen) letStmt(ck Checker, p load.Program, s syntax.LetStmt) {
     if s.Value is syntax.ECall(kc) {
         if kc.Fun is syntax.EIdent(kf) {
             if kf.Name == ".key" && len(kc.Args) == 2 {
-                g.nearKey.set(g.c.defOf(s.Names[0].Id), g.c.useOf(exprId(kc.Args[1].X)))
+                g.nearKey.set(ck.defOf(s.Names[0].Id), ck.useOf(exprId(kc.Args[1].X)))
             }
         }
     }
-    if g.c.info.LetBorrows.has(s.Id) && isFuncLit(s.Value) {
+    if ck.info.LetBorrows.has(s.Id) && isFuncLit(s.Value) {
         // a closure that borrows: a value that owns nothing (its env is here)
-        let v, t, _ = g.expr(p, s.Value)
-        g.declare(g.c.defOf(s.Names[0].Id), v, t, s.Pos, false)
+        let v, t, _ = g.expr(ck, p, s.Value)
+        g.declare(ck, ck.defOf(s.Names[0].Id), v, t, s.Pos, false)
         return
     }
-    if g.c.info.CallLets.has(s.Id) && len(s.Names) == 1 {
+    if ck.info.CallLets.has(s.Id) && len(s.Names) == 1 {
         // let x = f() where f returns &T: x is the address it returns
         if s.Value is syntax.ECall(call) {
-            let v, ts = g.call(p, call)
+            let v, ts = g.call(ck, p, call)
             if s.Names[0].Name != "_" {
-                let sym = g.c.defOf(s.Names[0].Id)
-                let t = g.c.ts.elem(ts[0])
-                let a = g.borrowSlot(v, ts[0], call.Pos)
-                g.dbgBorrow(sym, a, t, 0)
+                let sym = ck.defOf(s.Names[0].Id)
+                let t = ck.ts.elem(ts[0])
+                let a = g.borrowSlot(ck, v, ts[0], call.Pos)
+                g.dbgBorrow(ck, sym, a, t, 0)
                 g.locals.set(sym, cvar{ addr: a, t: t })
             }
         }
         return
     }
-    if g.c.info.LetBorrows.has(s.Id) {
+    if ck.info.LetBorrows.has(s.Id) {
         // a borrow: the name points into the place, which keeps owning it
-        let addr, t, ok = g.place(p, s.Value)
+        let addr, t, ok = g.place(ck, p, s.Value)
         if !ok {
-            g.errorf(s.Pos, "this borrow")
+            g.errorf(ck, s.Pos, "this borrow")
             return
         }
-        let sym = g.c.defOf(s.Names[0].Id)
-        g.dbgBorrow(sym, addr, t, 0)
+        let sym = ck.defOf(s.Names[0].Id)
+        g.dbgBorrow(ck, sym, addr, t, 0)
         g.locals.set(sym, cvar{ addr: addr, t: t })
-        let pl = g.c.placeOf(s.Value)
+        let pl = ck.placeOf(s.Value)
         if pl.isPlace && pl.root >= 0 && !pl.derefed && !pl.view && !pl.borrowed && !pl.opaque && g.frozenCaps.has(pl.root) {
             g.frozenCaps.set(sym, true)
         }
@@ -2500,37 +2855,37 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
         let mut v = ""
         let mut t = 0
         if isNone(s.Value) {
-            let lt0, _ = g.c.info.LetTypes.get(s.Id)
+            let lt0, _ = ck.info.LetTypes.get(s.Id)
             t = lt0
             v = "zeroinitializer"
-            let lt = g.typeOf(t, s.Pos)
+            let lt = g.typeOf(ck, t, s.Pos)
             if lt[0] == 'i' || lt == "double" || lt == "float" || lt == "ptr" {
                 v = zeroScalar(lt)
             }
-        } else if g.c.info.Defs.has(s.Names[0].Id) {
-            let sym, _ = g.c.info.Defs.get(s.Names[0].Id)
-            let mv, mt = g.moveTo(p, s.Value, g.c.syms[sym].Type)
+        } else if ck.info.Defs.has(s.Names[0].Id) {
+            let sym, _ = ck.info.Defs.get(s.Names[0].Id)
+            let mv, mt = g.moveTo(ck, p, s.Value, ck.syms[sym].Type)
             v = mv
             t = mt
         } else {
-            let mv, mt = g.move(p, s.Value)
+            let mv, mt = g.move(ck, p, s.Value)
             v = mv
             t = mt
         }
         if s.Names[0].Name == "_" {
-            g.spill(v, t, true, s.Pos)
+            g.spill(ck, v, t, true, s.Pos)
             return
         }
-        let x = g.declare(g.c.defOf(s.Names[0].Id), v, t, s.Pos, true)
-        if g.c.later.has(g.c.defOf(s.Names[0].Id)) && x.flag != "" {
+        let x = g.declare(ck, ck.defOf(s.Names[0].Id), v, t, s.Pos, true)
+        if ck.later.has(ck.defOf(s.Names[0].Id)) && x.flag != "" {
             g.emit(sp("store i1 false, ptr %s", x.flag)) // (own.hk olet: nothing there yet)
         }
         return
     }
     if s.Value is syntax.ECall(call) {
-        let agg, types = g.call(p, call)
+        let agg, types = g.call(ck, p, call)
         if len(types) != len(s.Names) {
-            g.errorf(s.Pos, "this let")
+            g.errorf(ck, s.Pos, "this let")
             return
         }
         let mut vals []string
@@ -2539,51 +2894,51 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
                 append(mut vals, agg)
             } else {
                 let x = g.newTmp()
-                g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(types, s.Pos), agg, str(i)))
+                g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(ck, types, s.Pos), agg, str(i)))
                 append(mut vals, x)
             }
         }
         // ?err: check the error first; the other results are dropped if it fails
         for i in 0..len(s.Names) {
             if s.Names[i].Check {
-                g.checkErr(p, s.Names[i], vals, types, i, s.Pos)
+                g.checkErr(ck, p, s.Names[i], vals, types, i, s.Pos)
             }
         }
         for i in 0..len(s.Names) {
             if s.Names[i].Check {
-            } else if g.c.ts.kind(types[i]) == KBorrow {
+            } else if ck.ts.kind(types[i]) == KBorrow {
                 if s.Names[i].Name != "_" {
                     // a borrowed result: the name is the address returned
-                    let sym = g.c.defOf(s.Names[i].Id)
-                    let t = g.c.ts.elem(types[i])
-                    let a = g.borrowSlot(vals[i], types[i], s.Pos)
-                    g.dbgBorrow(sym, a, t, 0)
+                    let sym = ck.defOf(s.Names[i].Id)
+                    let t = ck.ts.elem(types[i])
+                    let a = g.borrowSlot(ck, vals[i], types[i], s.Pos)
+                    g.dbgBorrow(ck, sym, a, t, 0)
                     g.locals.set(sym, cvar{ addr: a, t: t })
                 }
             } else if s.Names[i].Name == "_" {
-                g.spill(vals[i], types[i], true, s.Pos)
+                g.spill(ck, vals[i], types[i], true, s.Pos)
             } else {
-                g.declare(g.c.defOf(s.Names[i].Id), vals[i], types[i], s.Pos, true)
+                g.declare(ck, ck.defOf(s.Names[i].Id), vals[i], types[i], s.Pos, true)
             }
         }
         return
     }
     if len(s.Names) == 1 && s.Names[0].Check {
         // let ?err = e of an error value that is not a call
-        let v, t = g.move(p, s.Value)
+        let v, t = g.move(ck, p, s.Value)
         let mut vals []string
         append(mut vals, v)
         let mut types []i64
         append(mut types, t)
-        g.checkErr(p, s.Names[0], vals, types, 0, s.Pos)
+        g.checkErr(ck, p, s.Names[0], vals, types, 0, s.Pos)
         return
     }
-    g.errorf(s.Pos, "this let")
+    g.errorf(ck, s.Pos, "this let")
 }
 
 // checkErr implements ?err: if the error is not error.No, drop the other
 // results and run the handler (or return the error).
-func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types []i64, idx i64, pos syntax.Pos) {
+func (g mut Gen) checkErr(ck Checker, p load.Program, b syntax.Binding, vals []string, types []i64, idx i64, pos syntax.Pos) {
     let ptr = g.newTmp()
     let isErr = g.newTmp()
     g.emit(sp("%s = extractvalue %%err %s, 0, 0", ptr, vals[idx]))
@@ -2593,80 +2948,87 @@ func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types
     g.terminate(sp("br i1 %s, label %%%s, label %%%s", isErr, bad, ok))
     g.startBlock(bad)
     for i in 0..len(types) {
-        if i != idx && g.needsDrop(types[i]) {
-            let a = g.spill(vals[i], types[i], false, pos)
-            g.emitDrop(a, types[i])
+        if i != idx && g.needsDrop(ck, types[i]) {
+            let a = g.spill(ck, vals[i], types[i], false, pos)
+            g.emitDrop(ck, a, types[i])
         }
     }
-    let h, _ = g.c.info.CheckHandlers.get(b.Id)
+    let h, _ = ck.info.CheckHandlers.get(b.Id)
     if h >= 0 {
         g.openScope()
-        let hsym, _ = g.c.info.Handlers.get(h)
-        g.declare(hsym, vals[idx], TError, pos, true)
+        let hsym, _ = ck.info.Handlers.get(h)
+        g.declare(ck, hsym, vals[idx], TError, pos, true)
         if g.fd < 0 {
             // in a function literal
             let lb = clone(g.litBodies[len(g.litBodies) - 1])
-            g.handlerBody(p, lb, h)
+            g.handlerBody(ck, p, lb, h)
         } else {
-            let decl = g.c.declOf(p, g.fd)
-            g.handlerBody(p, decl.Body, h)
+            let loc, _ = ck.funcLoc.get(g.fd)
+            if loc.Idx >= 0 {
+                g.handlerBody(ck, p, p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].Body, h)
+            } else {
+                let inst = clone(ck.insts[-1 - loc.Idx])
+                inst.read(func(fd syntax.FuncDecl) {
+                    g.handlerBody(ck, p, fd.Body, h)
+                })
+            }
         }
         if !g.term {
             g.terminate("unreachable") // handlers always return
         }
-        g.closeScope()
+        g.closeScope(ck)
     } else {
-        g.returnErr(vals[idx])
+        g.returnErr(ck, vals[idx])
     }
     g.startBlock(ok)
 }
 
 // handlerBody finds handler h in b (nested blocks included) and emits its
 // statements.
-func (g mut Gen) handlerBody(p load.Program, b syntax.Block, h i64) bool {
+func (g mut Gen) handlerBody(ck Checker, p load.Program, b syntax.Block, h i64) bool {
     for i in 0..len(b.Stmts) {
-        if g.handlerIn(p, b.Stmts[i], h) {
+        if g.handlerIn(ck, p, b.Stmts[i], h) {
             return true
         }
     }
     return false
 }
 
-func (g mut Gen) handlerIn(p load.Program, s syntax.Stmt, h i64) bool {
+func (g mut Gen) handlerIn(ck Checker, p load.Program, s syntax.Stmt, h i64) bool {
     match s {
         syntax.SHandler(x) {
             if x.Id == h {
                 for i in 0..len(x.Body.Stmts) {
-                    g.stmt(p, x.Body.Stmts[i])
+                    g.stmt(ck, p, x.Body.Stmts[i])
                 }
                 return true
             }
-            return g.handlerBody(p, x.Body, h)
+            return g.handlerBody(ck, p, x.Body, h)
         }
         syntax.SBlock(b) {
-            return g.handlerBody(p, b, h)
+            return g.handlerBody(ck, p, b, h)
         }
         syntax.SIf(x) {
-            return g.handlerInIf(p, x, h)
+            return g.handlerInIf(ck, p, x, h)
         }
         syntax.SFor(f) {
-            return g.handlerBody(p, f.Body, h)
+            return g.handlerBody(ck, p, f.Body, h)
         }
         syntax.SSelect(x) {
             for i in 0..len(x.Arms) {
-                if g.handlerBody(p, x.Arms[i].Body, h) {
+                if g.handlerBody(ck, p, x.Arms[i].Body, h) {
                     return true
                 }
             }
-            return x.HasElse && g.handlerBody(p, x.Else, h)
+            return x.HasElse && g.handlerBody(ck, p, x.Else, h)
         }
         syntax.SMatch(x) {
             for arm in x.Arms {
-                if g.handlerBody(p, arm.Body, h) {
+                if g.handlerBody(ck, p, arm.Body, h) {
                     return true
                 }
             }
-            return x.HasElse && g.handlerBody(p, x.Else, h)
+            return x.HasElse && g.handlerBody(ck, p, x.Else, h)
         }
         else {
             return false
@@ -2674,16 +3036,16 @@ func (g mut Gen) handlerIn(p load.Program, s syntax.Stmt, h i64) bool {
     }
 }
 
-func (g mut Gen) handlerInIf(p load.Program, s syntax.IfStmt, h i64) bool {
-    if g.handlerBody(p, s.Then, h) {
+func (g mut Gen) handlerInIf(ck Checker, p load.Program, s syntax.IfStmt, h i64) bool {
+    if g.handlerBody(ck, p, s.Then, h) {
         return true
     }
     match s.Else {
         syntax.SIf(e) {
-            return g.handlerInIf(p, e, h)
+            return g.handlerInIf(ck, p, e, h)
         }
         syntax.SBlock(b) {
-            return g.handlerBody(p, b, h)
+            return g.handlerBody(ck, p, b, h)
         }
         else {
             return false
@@ -2692,16 +3054,16 @@ func (g mut Gen) handlerInIf(p load.Program, s syntax.IfStmt, h i64) bool {
 }
 
 // returnErr returns zero values and err from the current function.
-func (g mut Gen) returnErr(err string) {
-    g.dropJump(0, 0, true)
+func (g mut Gen) returnErr(ck Checker, err string) {
+    g.dropJump(ck, 0, 0, true)
     if len(g.results) == 1 {
-        g.exitReturn(err)
+        g.exitReturn(ck, err)
         return
     }
-    let rt = g.resultType(syntax.Pos{})
+    let rt = g.resultType(ck, syntax.Pos{})
     let v = g.newTmp()
     g.emit(sp("%s = insertvalue %s zeroinitializer, %%err %s, %d", v, rt, err, str(len(g.results) - 1)))
-    g.exitReturn(v)
+    g.exitReturn(ck, v)
 }
 
 // resetExits starts a function with no shared exits.
@@ -2717,9 +3079,9 @@ func (g mut Gen) resetExits() {
 // exitReturn returns v (the function's result; "" for none) by way of the
 // open scopes' ways out, which drop the variables still owning their values:
 // one copy of the drops per scope, not one per return.
-func (g mut Gen) exitReturn(v string) {
+func (g mut Gen) exitReturn(ck Checker, v string) {
     if len(g.results) > 0 {
-        let rt = g.resultType(syntax.Pos{})
+        let rt = g.resultType(ck, syntax.Pos{})
         if g.retSlot == "" {
             let slots = len(g.fresh)
             g.retSlot = g.alloca(rt)
@@ -2733,13 +3095,13 @@ func (g mut Gen) exitReturn(v string) {
 
 // emitExits emits the end of the way out: ret.exit drops the function's own
 // scope and returns the stored result, or a zero one if the goroutine stops.
-func (g mut Gen) emitExits() {
-    g.checksPanic(0, "chk.panic", true)
+func (g mut Gen) emitExits(ck Checker) {
+    g.checksPanic(ck, 0, "chk.panic", true)
     if !g.retExit && g.stopping == "" {
         return
     }
     g.startBlock("ret.exit")
-    g.dropExitVars()
+    g.dropExitVars(ck)
     if g.stopping != "" {
         if g.retExit {
             let stopped = g.newTmp()
@@ -2751,7 +3113,7 @@ func (g mut Gen) emitExits() {
         if len(g.results) == 0 {
             g.terminate("ret void")
         } else {
-            g.terminate(sp("ret %s zeroinitializer", g.resultType(syntax.Pos{})))
+            g.terminate(sp("ret %s zeroinitializer", g.resultType(ck, syntax.Pos{})))
         }
         if !g.retExit {
             return
@@ -2762,7 +3124,7 @@ func (g mut Gen) emitExits() {
         g.terminate("ret void")
         return
     }
-    let rt = g.resultType(syntax.Pos{})
+    let rt = g.resultType(ck, syntax.Pos{})
     let v = g.newTmp()
     g.emit(sp("%s = load %s, ptr %s", v, rt, g.retSlot))
     g.terminate(sp("ret %s %s", rt, v))
@@ -2771,7 +3133,7 @@ func (g mut Gen) emitExits() {
 // checksPanic emits, in a block, one panic call for the checks from on, not one
 // each: a small function full of checks stays cheap enough to inline.
 // Not here: the panic is the enclosing scope's.
-func (g mut Gen) checksPanic(from i64, block string, here bool) {
+func (g mut Gen) checksPanic(ck Checker, from i64, block string, here bool) {
     if len(g.chkSites) == from {
         return
     }
@@ -2790,7 +3152,7 @@ func (g mut Gen) checksPanic(from i64, block string, here bool) {
     truncate(mut g.chkSites, from)
     let site = panicSite{ label: clone(block), a: "%" + block + ".a", b: "%" + block + ".b", desc: "%" + block + ".d" }
     if here {
-        g.panicAt(site.a, site.b, site.desc)
+        g.panicAt(ck, site.a, site.b, site.desc)
         return
     }
     append(mut g.chkSites, site)
@@ -2810,62 +3172,62 @@ func (g mut Gen) checksBlock(k i64) string {
 
 // dropExitVars drops every flagged variable still owning its value, the
 // last declared first (as the scopes would).
-func (g mut Gen) dropExitVars() {
+func (g mut Gen) dropExitVars(ck Checker) {
     for let mut i = len(g.exitVars) - 1; i >= 0; i-- {
         let c = clone(g.exitVars[i])
-        g.dropVar(c)
+        g.dropVar(ck, c)
     }
     for let mut i = len(g.frameVars) - 1; i >= 0; i-- {
         let c = clone(g.frameVars[i])
-        g.dropVar(c)
+        g.dropVar(ck, c)
     }
 }
 
-func (g mut Gen) assign(p load.Program, s syntax.AssignStmt) {
-    if s.Compound == "+=" && g.c.ts.u(g.c.typeOf(s.Target)) == TString {
+func (g mut Gen) assign(ck Checker, p load.Program, s syntax.AssignStmt) {
+    if s.Compound == "+=" && ck.ts.u(ck.typeOf(s.Target)) == TString {
         if s.Value is syntax.EBinary(b) {
             // s += t appends in place (amortized growth), t first
             let mut parts []string
-            g.plusParts(p, b.R, true, mut parts)
-            let addr, _, _ = g.place(p, s.Target)
+            g.plusParts(ck, p, b.R, true, mut parts)
+            let addr, _, _ = g.place(ck, p, s.Target)
             g.appendParts(addr, parts)
             return
         }
     }
-    let v, t = g.moveTo(p, s.Value, g.c.typeOf(s.Target))
-    g.storeTo(p, s.Target, v, t, s.Pos)
+    let v, t = g.moveTo(ck, p, s.Value, ck.typeOf(s.Target))
+    g.storeTo(ck, p, s.Target, v, t, s.Pos)
 }
 
 // multiAssign makes every value (moved, as by =), then stores them in the
 // targets in order; a _ target's value is dropped.
-func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
+func (g mut Gen) multiAssign(ck Checker, p load.Program, s syntax.MultiAssignStmt) {
     let mut vals []string
     let mut types []i64
     let mut pending []string // values not stored yet (a later value's call may stop the goroutine)
     if len(s.Values) == 1 && len(s.Targets) > 1 {
         if s.Values[0] is syntax.ECall(call) {
-            let agg, rts = g.call(p, call)
+            let agg, rts = g.call(ck, p, call)
             types = clone(rts)
             for i in 0..len(rts) {
                 let mut x = g.newTmp()
-                g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(rts, s.Pos), agg, str(i)))
+                g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(ck, rts, s.Pos), agg, str(i)))
                 let rt = rts[i]
-                if i < len(s.Targets) && !isBlank(s.Targets[i]) && g.c.ts.kind(rt) == KBorrow && !g.c.ts.holdsBorrow(g.c.typeOf(s.Targets[i])) {
+                if i < len(s.Targets) && !isBlank(s.Targets[i]) && ck.ts.kind(rt) == KBorrow && !ck.ts.holdsBorrow(ck.typeOf(s.Targets[i])) {
                     // a borrowed result into an owned place: a copy of the
                     // value it points to (the checker refuses it for a move
                     // type), as a single assignment does; storing the borrow
                     // itself put a pointer into a string's slot (A1's sweep)
-                    let el = g.c.ts.elem(rt)
+                    let el = ck.ts.elem(rt)
                     let mut at = x
-                    if g.c.ts.isStrView(rt) {
+                    if ck.ts.isStrView(rt) {
                         at = g.alloca("%str") // a view: copied into a buffer of its own
                         g.emit(sp("store %%str %s, ptr %s", x, at))
                     }
                     x = g.newTmp()
-                    if g.plainCopy(el) || g.mutate == "clones" { // debug: the clone skipped, a shallow copy (verify.sh)
-                        g.emit(sp("%s = load %s, ptr %s", x, g.typeOf(el, s.Pos), at))
+                    if g.plainCopy(ck, el) || g.mutate == "clones" { // debug: the clone skipped, a shallow copy (verify.sh)
+                        g.emit(sp("%s = load %s, ptr %s", x, g.typeOf(ck, el, s.Pos), at))
                     } else {
-                        g.emit(sp("%s = call %s %s(ptr %s)", x, g.typeOf(el, s.Pos), g.cloneFn(el), at))
+                        g.emit(sp("%s = call %s %s(ptr %s)", x, g.typeOf(ck, el, s.Pos), g.cloneFn(ck, el), at))
                     }
                     types[i] = el
                 }
@@ -2874,12 +3236,12 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
         }
     } else {
         for i in 0..len(s.Values) {
-            let mut want = g.c.typeOf(s.Values[i])
+            let mut want = ck.typeOf(s.Values[i])
             if !isBlank(s.Targets[i]) {
-                want = g.c.typeOf(s.Targets[i])
+                want = ck.typeOf(s.Targets[i])
             }
-            let v, t = g.moveTo(p, s.Values[i], want)
-            append(mut pending, g.pend(v, t, s.Pos))
+            let v, t = g.moveTo(ck, p, s.Values[i], want)
+            append(mut pending, g.pend(ck, v, t, s.Pos))
             append(mut vals, v)
             append(mut types, t)
         }
@@ -2887,61 +3249,61 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
     }
     for let mut i = 0; i < len(s.Targets) && i < len(vals); i++ {
         if isBlank(s.Targets[i]) {
-            g.spill(vals[i], types[i], true, s.Pos) // a temporary: dropped at the statement's end
+            g.spill(ck, vals[i], types[i], true, s.Pos) // a temporary: dropped at the statement's end
         } else {
-            g.storeTo(p, s.Targets[i], vals[i], types[i], s.Pos)
+            g.storeTo(ck, p, s.Targets[i], vals[i], types[i], s.Pos)
         }
     }
 }
 
 // storeTo assigns v (of type t, already moved) to target, dropping the
 // value it replaces.
-func (g mut Gen) storeTo(p load.Program, target syntax.Expr, v string, t i64, pos syntax.Pos) {
+func (g mut Gen) storeTo(ck Checker, p load.Program, target syntax.Expr, v string, t i64, pos syntax.Pos) {
     let s = syntax.AssignStmt{ Pos: pos, Target: clone(target) }
     if s.Target is syntax.EIdent(id) {
-        let sym = g.c.useOf(id.Id)
+        let sym = ck.useOf(id.Id)
         if g.locals.has(sym) {
             let mut c, _ = g.locals.getClone(sym)
             if c.flag != "" {
-                g.dropVar(clone(c))
-                g.emit(sp("store %s %s, ptr %s", g.typeOf(t, s.Pos), v, c.addr))
+                g.dropVar(ck, clone(c))
+                g.emit(sp("store %s %s, ptr %s", g.typeOf(ck, t, s.Pos), v, c.addr))
                 g.emit(sp("store i1 true, ptr %s", c.flag))
                 return
             }
-            if g.needsDrop(c.t) {
-                g.emitDrop(c.addr, c.t) // a mut parameter: the caller's value
+            if g.needsDrop(ck, c.t) {
+                g.emitDrop(ck, c.addr, c.t) // a mut parameter: the caller's value
             }
-            g.emit(sp("store %s %s, ptr %s", g.typeOf(t, s.Pos), v, c.addr))
+            g.emit(sp("store %s %s, ptr %s", g.typeOf(ck, t, s.Pos), v, c.addr))
             return
         }
     }
-    let addr, _, ok = g.place(p, s.Target)
+    let addr, _, ok = g.place(ck, p, s.Target)
     if !ok {
-        g.errorf(s.Pos, sp("assigning to %s", exprString(s.Target)))
+        g.errorf(ck, s.Pos, sp("assigning to %s", exprString(s.Target)))
         return
     }
-    g.emitDrop(addr, t)
-    g.emit(sp("store %s %s, ptr %s", g.typeOf(t, s.Pos), v, addr))
+    g.emitDrop(ck, addr, t)
+    g.emit(sp("store %s %s, ptr %s", g.typeOf(ck, t, s.Pos), v, addr))
 }
 
-func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
-    let cond = g.value(p, s.Cond)
+func (g mut Gen) ifStmt(ck Checker, p load.Program, s syntax.IfStmt) {
+    let cond = g.value(ck, p, s.Cond)
     let then = g.newLabel("then")
     let els = g.newLabel("else")
     let end = g.newLabel("endif")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s", cond, then, els))
     g.startBlock(then)
-    g.block(p, s.Then, false)
+    g.block(ck, p, s.Then, false)
     if !g.term {
         g.terminate(sp("br label %%%s", end))
     }
     g.startBlock(els)
     match s.Else {
         syntax.SIf(_) {
-            g.stmt(p, s.Else)
+            g.stmt(ck, p, s.Else)
         }
         syntax.SBlock(b) {
-            g.block(p, b, false)
+            g.block(ck, p, b, false)
         }
         else {
         }
@@ -3027,10 +3389,10 @@ func (g mut Gen) runsNothing(from i64) bool {
     }
 }
 
-func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
+func (g mut Gen) forStmt(ck Checker, p load.Program, s syntax.ForStmt) {
     g.openScope() // of the init variable
     if s.HasInit {
-        g.letStmt(p, s.Init)
+        g.letStmt(ck, p, s.Init)
     }
     let head = g.newLabel("for.head")
     let body = g.newLabel("for.body")
@@ -3040,7 +3402,7 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     // stopEvery iterations: a loop around this one (chunk), so that LLVM
     // sees no atomic load in it (it would reload everything after one, and
     // not vectorize)
-    let checks = g.usesGo && !g.noStops && !g.boundedLoop(s)
+    let checks = g.usesGo && !g.noStops && !g.boundedLoop(ck, s)
     let mut left = ""
     let mut chunk = ""
     if checks {
@@ -3055,24 +3417,24 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     // the loop's exit); break and continue drop them too
     let mark = len(g.temps)
     if !isNone(s.Cond) {
-        let cond = g.value(p, s.Cond)
+        let cond = g.value(ck, p, s.Cond)
         let exit = g.newLabel("for.exit")
         g.terminate(sp("br i1 %s, label %%%s, label %%%s", cond, body, exit))
         g.startBlock(exit)
-        g.dropTemps(mark)
+        g.dropTemps(ck, mark)
         g.terminate(sp("br label %%%s", end))
     }
     g.startBlock(body)
     append(mut g.loops, genLoop{ label: s.Label, brk: end, cont: post, scopeDepth: len(g.scopes), tempMark: mark, slots: len(g.fresh) })
-    g.block(p, s.Body, false)
+    g.block(ck, p, s.Body, false)
     if !g.term {
-        g.dropTemps(mark)
+        g.dropTemps(ck, mark)
     }
     truncate(mut g.temps, mark)
     truncate(mut g.loops, len(g.loops) - 1)
     g.startBlock(post)
     if !isNoStmt(s.Post) {
-        g.stmt(p, s.Post)
+        g.stmt(ck, p, s.Post)
     }
     if checks && g.runsNothing(from) {
         let n = g.newTmp()
@@ -3085,16 +3447,16 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
         g.emit(sp("%s = icmp sgt i64 %s, 0", more, n1))
         g.terminate(sp("br i1 %s, label %%%s, label %%%s", more, head, look))
         g.startBlock(look)
-        g.stopCheck()
+        g.stopCheck(ck)
         g.terminate(sp("br label %%%s", chunk))
     } else {
         if checks {
-            g.stopCheck()
+            g.stopCheck(ck)
         }
         g.terminate(sp("br label %%%s", head))
     }
     g.startBlock(end)
-    g.closeScope()
+    g.closeScope(ck)
 }
 
 // loopOf is the index of the loop a break or continue leaves: the
@@ -3113,12 +3475,12 @@ func (g Gen) loopOf(label string) i64 {
 // i = i + C3 with constants (C3 > 0, at most 65536 iterations), i not
 // assigned in the body, and no loop inside it. (Its calls keep their
 // own stop checks.)
-func (g Gen) boundedLoop(s syntax.ForStmt) bool {
+func (g Gen) boundedLoop(ck Checker, s syntax.ForStmt) bool {
     if !s.HasInit || s.IsRange || len(s.Init.Names) != 1 {
         return false
     }
     let name = s.Init.Names[0].Name
-    let lo, okLo = g.constInt(s.Init.Value)
+    let lo, okLo = g.constInt(ck, s.Init.Value)
     if !okLo {
         return false
     }
@@ -3127,7 +3489,7 @@ func (g Gen) boundedLoop(s syntax.ForStmt) bool {
         if (c.Op != "<" && c.Op != "<=") || !isNamed(c.L, name) {
             return false
         }
-        let h, okHi = g.constInt(c.R)
+        let h, okHi = g.constInt(ck, c.R)
         if !okHi {
             return false
         }
@@ -3144,7 +3506,7 @@ func (g Gen) boundedLoop(s syntax.ForStmt) bool {
             if b.Op != "+" || !isNamed(b.L, name) {
                 return false
             }
-            let st, okSt = g.constInt(b.R)
+            let st, okSt = g.constInt(ck, b.R)
             if !okSt {
                 return false
             }
@@ -3162,12 +3524,12 @@ func (g Gen) boundedLoop(s syntax.ForStmt) bool {
 }
 
 // constInt is e's value if it is an integer constant (of the checker's).
-func (g Gen) constInt(e syntax.Expr) (i64, bool) {
+func (g Gen) constInt(ck Checker, e syntax.Expr) (i64, bool) {
     let id = exprId(e)
-    if !g.c.info.ConstVals.has(id) {
+    if !ck.info.ConstVals.has(id) {
         return 0, false
     }
-    let v, _ = g.c.info.ConstVals.get(id)
+    let v, _ = ck.info.ConstVals.get(id)
     if !v.IsInt64() {
         return 0, false
     }
@@ -3253,50 +3615,50 @@ func touchesIf(i syntax.IfStmt, name string) bool {
     return false
 }
 
-func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
+func (g mut Gen) returnStmt(ck Checker, p load.Program, s syntax.ReturnStmt) {
     let mut v = ""
     let n = len(g.results)
-    if g.c.info.Forwards.has(s.Id) {
+    if ck.info.Forwards.has(s.Id) {
         if s.Values[0] is syntax.ECall(call) {
-            let fv, _ = g.call(p, call)
+            let fv, _ = g.call(ck, p, call)
             v = fv
         }
     } else if len(s.Values) == 0 {
     } else if len(s.Values) == 1 && n > 1 {
         // in a handler: just the error, the other results are zero
-        let e, _ = g.move(p, s.Values[0])
-        g.returnErr(e)
+        let e, _ = g.move(ck, p, s.Values[0])
+        g.returnErr(ck, e)
         return
-    } else if len(s.Values) == 1 && g.c.ts.kind(g.results[0]) == KBorrow {
-        v = g.borrowAddr(p, s.Values[0], g.results[0])
+    } else if len(s.Values) == 1 && ck.ts.kind(g.results[0]) == KBorrow {
+        v = g.borrowAddr(ck, p, s.Values[0], g.results[0])
     } else if len(s.Values) == 1 {
-        let x, _ = g.moveTo(p, s.Values[0], g.results[0])
+        let x, _ = g.moveTo(ck, p, s.Values[0], g.results[0])
         v = x
     } else {
-        let rt = g.resultType(s.Pos)
+        let rt = g.resultType(ck, s.Pos)
         let mut agg = "undef"
         // a later value's call may stop the goroutine: the earlier ones
         // are dropped then (pend)
         let mut pending []string
         for i in 0..len(s.Values) {
-            if g.c.ts.kind(g.results[i]) == KBorrow {
-                let a = g.borrowAddr(p, s.Values[i], g.results[i])
+            if ck.ts.kind(g.results[i]) == KBorrow {
+                let a = g.borrowAddr(ck, p, s.Values[i], g.results[i])
                 let next = g.newTmp()
-                g.emit(sp("%s = insertvalue %s %s, %s %s, %d", next, rt, agg, g.typeOf(g.results[i], s.Pos), a, str(i)))
+                g.emit(sp("%s = insertvalue %s %s, %s %s, %d", next, rt, agg, g.typeOf(ck, g.results[i], s.Pos), a, str(i)))
                 agg = next
                 continue
             }
-            let x, t = g.moveTo(p, s.Values[i], g.results[i])
-            append(mut pending, g.pend(x, t, s.Pos))
+            let x, t = g.moveTo(ck, p, s.Values[i], g.results[i])
+            append(mut pending, g.pend(ck, x, t, s.Pos))
             let next = g.newTmp()
-            g.emit(sp("%s = insertvalue %s %s, %s %s, %d", next, rt, agg, g.typeOf(t, s.Pos), x, str(i)))
+            g.emit(sp("%s = insertvalue %s %s, %s %s, %d", next, rt, agg, g.typeOf(ck, t, s.Pos), x, str(i)))
             agg = next
         }
         g.unpend(pending)
         v = agg
     }
-    g.dropJump(0, 0, true)
-    g.exitReturn(v)
+    g.dropJump(ck, 0, 0, true)
+    g.exitReturn(ck, v)
 }
 
 // noThreadLocals makes the thread-locals of ir plain globals: their

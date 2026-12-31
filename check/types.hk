@@ -226,6 +226,40 @@ func (ts mut Types) add(key own string, t own TypeInfo) i64 {
     return id
 }
 
+// mentions reports whether t's printed name has that of a named type in set.
+func (ts Types) mentions(t i64, set map[i64]bool) bool {
+    let i = ts.list[t]
+    if i.Kind == KNamed || i.Defined {
+        return set.has(i.Named)
+    }
+    if i.Kind == KFunc {
+        for p in i.Params {
+            if ts.mentions(p.T, set) {
+                return true
+            }
+        }
+    }
+    for r in i.Results {
+        if ts.mentions(r, set) {
+            return true
+        }
+    }
+    if i.Kind == KMap && ts.mentions(i.Val, set) {
+        return true
+    }
+    return (i.Kind == KMap || i.Kind == KSlice || i.Kind == KArray || i.Kind == KPointer || i.Kind == KChan || i.Kind == KRc || i.Kind == KWeak || i.Kind == KBorrow) && ts.mentions(i.Elem, set)
+}
+
+// made is the type of this key (add), which the checker has made: the
+// backend only reads the types (-1: it has not).
+func (ts Types) made(key string) i64 {
+    let id, ok = ts.intern.get(key)
+    if !ok {
+        return -1
+    }
+    return id
+}
+
 func (ts mut Types) pointer(elem i64) i64 {
     return ts.add(fmt.Sprintf("p%v", elem), TypeInfo{ Kind: KPointer, Elem: elem })
 }

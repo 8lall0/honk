@@ -45,10 +45,13 @@ func (c mut Checker) writeSummaries(p load.Program) {
             }
         }
     }
-    for fd in c.insts {
-        if fd.HasBody {
-            c.wBodies.set(fd.Id, true)
-        }
+    for k in 0..len(c.insts) {
+        let inst = clone(c.insts[k])
+        inst.read(func(fd syntax.FuncDecl) {
+            if fd.HasBody {
+                c.wBodies.set(fd.Id, true)
+            }
+        })
     }
     let mark = len(c.errs)
     for id in c.wBodies.keys() {
@@ -66,10 +69,10 @@ func (c mut Checker) writeSummaries(p load.Program) {
             }
         }
         for k in 0..len(c.insts) {
-            if c.wDirty.has(c.insts[k].Id) {
-                let fd = clone(c.insts[k])
+            let inst = clone(c.insts[k])
+            inst.read(func(fd syntax.FuncDecl) {
                 c.wRun(p, fd)
-            }
+            })
         }
         c.dropErrs(mark)
         if !c.wChanged {

@@ -20,6 +20,7 @@ import "slices"
 import "strconv"
 import "strings"
 import "syntax"
+import "thread"
 
 // Typed reports whether the program type-checked, so that the ownership
 // pass ran (its errors, if any, are ownership errors).
@@ -27,48 +28,241 @@ func (c Checker) Typed() bool {
     return c.ownRan
 }
 
-// VerifyIR writes the IR of every function own.hk checked.
+// VWriter writes the ownership IR of one function: the checker is only
+// read, so that the functions are written on every processor.
+struct VWriter {
+    fn          i64             // the function being written
+    vlines      []string        // its IR
+    vConv       string          // verify.hk: the argument being written is such a conversion: its index k<i> ("" none)
+    vConvSeen   map[i64]bool    // verify.hk: the conversions written as arguments
+    vCallee     i64             // verify.hk: the function the argument being written is passed to (its write sets), or -1
+    vInBuiltin  bool            // verify.hk: likewise, for the IR
+    vclos       map[i64]i64     // ... a let-bound closure that borrows → its FuncLit id
+    vlitBodies  []syntax.Block  // ... the bodies of the closures being walked
+    vlitIds     []i64           // their FuncLit ids
+    vcloStores  map[i64][]OLock // FuncLit → what its body's events store in captured holders (val: all that root holds)
+    vmulti      map[i64][]VCand // ... a borrow of one of several places (a result with several sources) → those places
+    vslots      map[i64]bool    // ... the not-found slots (Info.SlotCalls) the function being written uses: locals from its start
+    vcands      map[i64][]VCand // ... a local holder → the places it may point at (vholders.hk, flow-insensitive)
+    vtarget     map[i64][]VCand // ... a borrow binding → the places it points at, resolved
+    vhasHolders bool            // ... the function has holder flows (a second pass finds candidates)
+    vstmtTemps  []i64           // ... the temporaries of the statements being written (they end with theirs)
+    vcloHolders map[i64]bool    // ... a let-bound closure capturing holders: a holder of what they hold
+    vargCall    i64             // ... the borrowing call being written as a read argument (its sources are the argument's)
+    vholdCall   i64             // ... the borrowing call being stored in a holder (vflow holds each of its sources)
+    vcallNames  map[i64]bool    // ... names bound to a borrowing call's result (vcallLet)
+    vgrew       bool            // ... a candidate was added (the passes go on)
+    vdecls      []VDecl         // ... the blocks being written, innermost last
+    vslotOf     map[i64]i64     // ... a borrow binding that may point into such a slot → the slot
+    vRuns       bool            // ... the argument being written goes to a call that runs a function
+    vStores     bool            // ... to one that may store it: a mut argument holds borrows (tags, varg)
+    vletCall    i64             // ... the call of the let being written (vcallLet judges its sources)
+    vPending    bool            // verify.hk: the function uses a form the IR cannot express (an internal error)
+    vPendSite   string          // ... where (written in its bad line)
+    changed     map[i64][]i64   // a closure's changes this found more of (vlitChanges)
+    wanted      []vTemp         // the symbols it needs that are not made yet: its IR is not good
+}
+
+// a temporary the IR names, by the node it stands for
+struct vTemp {
+    node i64
+    name string
+    t    i64
+}
+
+// a function of the program to write: insts[inst], or a declaration
+struct vUnit {
+    m    i64
+    f    i64
+    i    i64
+    inst i64 // -1: none
+}
+
+// VerifyIR writes the IR of every function own.hk checked, in their order,
+// whatever the number of processors.
 func (c mut Checker) VerifyIR(p load.Program) []string {
-    truncate(mut c.vlines, 0)
-    for let mut m = 0; m < len(p.Modules); m++ {
-        for let mut f = 0; f < len(p.Modules[m].Files); f++ {
-            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
+    let mut units []vUnit
+    for m in 0..len(p.Modules) {
+        for f in 0..len(p.Modules[m].Files) {
+            for i in 0..len(p.Modules[m].Files[f].Funcs) {
                 if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
-                    c.fn = p.Modules[m].Files[f].Funcs[i].Id
-                    c.vfunc(p, p.Modules[m].Files[f].Funcs[i])
+                    append(mut units, vUnit{ m: m, f: f, i: i, inst: -1 })
                 }
             }
         }
     }
-    for let mut k = 0; k < len(c.insts); k++ {
-        let fd = clone(c.insts[k])
-        if c.instInfo[k].Archetype && fd.TypeMatch {
-            // a match type template reached through an archetype: never
-            // checked nor compiled (its real instances are)
-            c.vemit(fmt.Sprintf("extern %v", fd.Id))
-            continue
-        }
-        if !c.instInfo[k].Archetype && os.Getenv("HONK_VERIFY_MUTATE") == "instance" {
-            continue // debug: a generic function judged over its T only (verify.sh)
-        }
-        c.fn = fd.Id
-        c.vfunc(p, fd)
+    for k in 0..len(c.insts) {
+        append(mut units, vUnit{ inst: k })
     }
-    c.vfacts(p)
-    return take(mut c.vlines)
+    // what the functions share is made first: the numbers of the interface
+    // methods called, and a symbol of each type (temp)
+    let mut calls []CallInfo
+    for _, ci in c.info.Calls {
+        if ci.Kind == CallIface {
+            append(mut calls, clone(ci))
+        }
+    }
+    for ci in calls {
+        let _ = c.viewCallee(ci)
+    }
+    c.symOf = map[i64]i64{}
+    for i in 0..len(c.syms) {
+        if c.syms[i].Kind == SymVar && !c.symOf.has(c.syms[i].Type) {
+            c.symOf.set(c.syms[i].Type, i)
+        }
+    }
+    let mut done []VWriter
+    for _ in units {
+        append(mut done, VWriter{})
+    }
+    let mut todo []i64
+    for i in 0..len(units) {
+        append(mut todo, i)
+    }
+    // the functions that lack a temporary's symbol are written again once
+    // it is made
+    for len(todo) > 0 {
+        c.vwriteAll(p, units, todo, mut done)
+        let mut again []i64
+        for k in todo {
+            if len(done[k].wanted) > 0 {
+                append(mut again, k)
+                for t in take(mut done[k].wanted) {
+                    if !c.vtmps.has(t.node) {
+                        let s = c.newSym(Symbol{ Kind: SymVar, Name: clone(t.name), Type: t.t })
+                        c.vtmps.set(t.node, s)
+                    }
+                }
+            }
+        }
+        todo = again
+    }
+    let mut out []string
+    for k in 0..len(done) {
+        for lit, syms in take(mut done[k].changed) {
+            c.info.MutCaptures.set(lit, clone(syms))
+        }
+        for i in 0..len(done[k].vlines) {
+            append(mut out, take(mut done[k].vlines[i]))
+        }
+    }
+    let mut w = VWriter{}
+    w.vfacts(c, p)
+    for i in 0..len(w.vlines) {
+        append(mut out, take(mut w.vlines[i]))
+    }
+    return out
+}
+
+// vwriteAll writes the units todo, into done.
+func (c Checker) vwriteAll(p load.Program, units []vUnit, todo []i64, done mut []VWriter) {
+    let n = max(1, min(generators(), len(todo)))
+    let queue = make(chan i64, len(todo))
+    for k in todo {
+        send(queue, k)
+    }
+    close(queue)
+    let mut outs [][]vDone
+    for _ in 0..n {
+        let none []vDone
+        append(mut outs, none)
+    }
+    if n == 1 {
+        c.vwriteSome(p, units, queue, mut outs[0])
+    } else {
+        c.vwriteHalves(thread.NewPool(n), p, units, queue, mut outs)
+    }
+    for i in 0..n {
+        for j in 0..len(outs[i]) {
+            done[outs[i][j].k] = take(mut outs[i][j].w)
+        }
+    }
+}
+
+// a unit written
+struct vDone {
+    k i64
+    w VWriter
+}
+
+// vwriteHalves runs a vwriteSome for each of outs at once.
+func (c Checker) vwriteHalves(pool thread.Pool, p load.Program, units []vUnit, queue chan i64, outs mut [][]vDone) {
+    let n = len(outs)
+    if n == 1 {
+        c.vwriteSome(p, units, queue, mut outs[0])
+        return
+    }
+    pool.All(c.vwriteHalves(pool, p, units, queue, mut outs[:n / 2]), c.vwriteHalves(pool, p, units, queue, mut outs[n / 2:]))
+}
+
+func (c Checker) vwriteSome(p load.Program, units []vUnit, queue chan i64, out mut []vDone) {
+    for k in queue {
+        let u = units[k]
+        let mut w = VWriter{}
+        if u.inst < 0 {
+            w.fn = p.Modules[u.m].Files[u.f].Funcs[u.i].Id
+            w.vfunc(c, p, p.Modules[u.m].Files[u.f].Funcs[u.i])
+        } else {
+            let inst = clone(c.insts[u.inst])
+            inst.read(func(fd syntax.FuncDecl) {
+                w.vinst(c, p, u.inst, fd)
+            })
+        }
+        append(mut out, vDone{ k: k, w: w })
+    }
+}
+
+func (w mut VWriter) vinst(c Checker, p load.Program, k i64, fd syntax.FuncDecl) {
+    if c.instInfo[k].Archetype && fd.TypeMatch {
+        // a match type template reached through an archetype: never
+        // checked nor compiled (its real instances are)
+        w.vemit(c, fmt.Sprintf("extern %v", fd.Id))
+        return
+    }
+    if !c.instInfo[k].Archetype && os.Getenv("HONK_VERIFY_MUTATE") == "instance" {
+        return // debug: a generic function judged over its T only (verify.sh)
+    }
+    w.fn = fd.Id
+    w.vfunc(c, p, fd)
+}
+
+// temp is the symbol standing for the value of node (vtmps), or one of its
+// type for now: then the function is written again.
+func (w mut VWriter) temp(c Checker, node i64, name string, t i64) i64 {
+    let k, ok = c.vtmps.get(node)
+    if ok {
+        return k
+    }
+    append(mut w.wanted, vTemp{ node: node, name: clone(name), t: t })
+    let s, _ = c.symOf.get(t)
+    return s
+}
+
+// changedBy is what closure lit changes of its captures, with what vlitChanges found.
+func (w VWriter) changedBy(c Checker, lit i64) []i64 {
+    let mine, ok = w.changed.getClone(lit)
+    if ok {
+        return mine
+    }
+    let r, _ = c.info.MutCaptures.getClone(lit)
+    return r
+}
+
+func (w VWriter) hasChanged(c Checker, lit i64) bool {
+    return w.changed.has(lit) || c.info.MutCaptures.has(lit)
 }
 
 // vfacts writes what views need that no body shows: the std natives,
 // which may do anything with a []T parameter (`native fn idx...`), and the
 // methods implementing each interface method called (`impl i<k> fn`).
-func (c mut Checker) vfacts(p load.Program) {
+func (w mut VWriter) vfacts(c Checker, p load.Program) {
     for m in 0..len(p.Modules) {
         for f in 0..len(p.Modules[m].Files) {
             for fd in p.Modules[m].Files[f].Funcs {
                 if !fd.HasBody {
                     // a native or C function: no body to judge (trusted,
                     // listed by honk check -verify); calls of it link to nothing
-                    c.vemit(fmt.Sprintf("extern %v", fd.Id))
+                    w.vemit(c, fmt.Sprintf("extern %v", fd.Id))
                 }
                 if fd.HasBody || !isStdPath(c.modPaths[m]) || fillsOnly(fmt.Sprintf("%v.%v", c.modPaths[m], fd.Name)) {
                     continue
@@ -82,12 +276,12 @@ func (c mut Checker) vfacts(p load.Program) {
                     }
                 }
                 if list != "" {
-                    c.vemit(fmt.Sprintf("native %v%v", fd.Id, list))
+                    w.vemit(c, fmt.Sprintf("native %v%v", fd.Id, list))
                 }
             }
         }
     }
-    c.vkeepFacts(p)
+    w.vkeepFacts(c, p)
     for k in 0..len(c.ifaceCallees) {
         let ic = clone(c.ifaceCallees[k])
         for n in 0..len(c.ts.named) {
@@ -101,7 +295,7 @@ func (c mut Checker) vfacts(p load.Program) {
             if d < 0 {
                 continue // a type parameter with this bound: the types it stands for are listed themselves
             }
-            c.vemit(fmt.Sprintf("impl i%v %v", k, d))
+            w.vemit(c, fmt.Sprintf("impl i%v %v", k, d))
             if c.isGeneric(d) {
                 // its instances are not this id: every interface parameter may be kept
                 let sig, _ = c.ts.named[n].MSigs.get(ic.Method)
@@ -110,7 +304,7 @@ func (c mut Checker) vfacts(p load.Program) {
                     append(mut list, fmt.Sprintf(" k%v", j - 1))
                 }
                 if list != "" {
-                    c.vemit(fmt.Sprintf("native %v%v", d, list))
+                    w.vemit(c, fmt.Sprintf("native %v%v", d, list))
                 }
             }
         }
@@ -120,7 +314,7 @@ func (c mut Checker) vfacts(p load.Program) {
 // vkeepFacts: the keep summary's natives: a std native's read interface
 // parameters are kept (it is not seen), but fmt's formatting natives'
 // (str_value, type_name: they only read).
-func (c mut Checker) vkeepFacts(p load.Program) {
+func (w mut VWriter) vkeepFacts(c Checker, p load.Program) {
     for m in 0..len(p.Modules) {
         for f in 0..len(p.Modules[m].Files) {
             for fd in p.Modules[m].Files[f].Funcs {
@@ -141,82 +335,82 @@ func (c mut Checker) vkeepFacts(p load.Program) {
                     }
                 }
                 if list != "" {
-                    c.vemit(fmt.Sprintf("native %v%v", fd.Id, list))
+                    w.vemit(c, fmt.Sprintf("native %v%v", fd.Id, list))
                 }
             }
         }
     }
 }
 
-func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
+func (w mut VWriter) vfunc(c Checker, p load.Program, fd syntax.FuncDecl) {
     if !fd.HasBody || !c.info.Sigs.has(fd.Id) {
         return
     }
     let mut none map[i64]i64
-    c.vclos = none
-    truncate(mut c.vlitBodies, 0)
-    let start = len(c.vlines)
-    c.vPending = false
+    w.vclos = none
+    truncate(mut w.vlitBodies, 0)
+    let start = len(w.vlines)
+    w.vPending = false
     let mut nomulti map[i64][]VCand
-    c.vmulti = nomulti
-    c.vletCall = -1
+    w.vmulti = nomulti
+    w.vletCall = -1
     let mut noslots map[i64]bool
-    c.vslots = noslots
+    w.vslots = noslots
     let mut noslotOf map[i64]i64
-    c.vslotOf = noslotOf
+    w.vslotOf = noslotOf
     let mut nocands map[i64][]VCand
-    c.vcands = nocands
-    c.vhasHolders = false
+    w.vcands = nocands
+    w.vhasHolders = false
     let mut nocl map[i64]bool
-    c.vcloHolders = nocl
-    c.vfuncPass(p, fd, start)
-    if c.vhasHolders {
+    w.vcloHolders = nocl
+    w.vfuncPass(c, p, fd, start)
+    if w.vhasHolders {
         // holders: passes until each local holder's candidates are all
         // known, then the one written
         // (candidates only grow, over the function's places: it converges)
         for round in 0..64 {
-            c.vgrew = false
-            truncate(mut c.vlines, start)
-            c.vfuncPass(p, fd, start)
-            if !c.vgrew {
+            w.vgrew = false
+            truncate(mut w.vlines, start)
+            w.vfuncPass(c, p, fd, start)
+            if !w.vgrew {
                 break
             }
             if round == 63 {
-                c.vpend("holders-fixed-point")
+                w.vpend(c, "holders-fixed-point")
             }
         }
     }
-    if c.vPending {
+    if w.vPending {
         // a form this writer cannot express (none is known to reach here):
         // the verifier refuses the function, naming the site
-        truncate(mut c.vlines, start)
-        c.vemit(fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
-        c.vemit(fmt.Sprintf("bad internal-%v %v", c.vPendSite, vpos(fd.Pos)))
-        c.vemit("end")
+        truncate(mut w.vlines, start)
+        w.vemit(c, fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
+        w.vemit(c, fmt.Sprintf("bad internal-%v %v", w.vPendSite, vpos(fd.Pos)))
+        w.vemit(c, "end")
     }
 }
 
-// vfuncPass writes fd's IR once (from start in c.vlines).
-func (c mut Checker) vfuncPass(p load.Program, fd syntax.FuncDecl, start i64) {
-    truncate(mut c.vstmtTemps, 0)
+// vfuncPass writes fd's IR once (from start in w.vlines).
+func (w mut VWriter) vfuncPass(c Checker, p load.Program, fd syntax.FuncDecl, start i64) {
+    truncate(mut w.vstmtTemps, 0)
     let mut none map[i64]i64
-    c.vclos = none
-    truncate(mut c.vlitBodies, 0)
-    c.vPending = false
+    w.vclos = none
+    truncate(mut w.vlitBodies, 0)
+    w.vPending = false
     let mut nomulti map[i64][]VCand
-    c.vmulti = nomulti
-    c.vletCall = -1
-    c.vargCall = -1
-    c.vholdCall = -1
+    w.vmulti = nomulti
+    w.vletCall = -1
+    w.vargCall = -1
+    w.vholdCall = -1
     let mut noslots map[i64]bool
-    c.vslots = noslots
+    w.vslots = noslots
     let mut noslotOf map[i64]i64
-    c.vslotOf = noslotOf
+    w.vslotOf = noslotOf
     let mut notarget map[i64][]VCand
-    c.vtarget = notarget
-    truncate(mut c.vdecls, 0)
-    c.vsrcsFact(fd)
-    c.vemit(fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
+    w.vtarget = notarget
+    truncate(mut w.vdecls, 0)
+    w.vsrcsFact(c, fd)
+    w.vemit(c, fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
     let mut ps, _ = c.info.Params.getClone(fd.Id)
     let vsig, _ = c.info.Sigs.get(fd.Id)
     for k in 0..len(ps) {
@@ -241,44 +435,44 @@ func (c mut Checker) vfuncPass(p load.Program, fd syntax.FuncDecl, start i64) {
                 sl = "i"
             }
         }
-        c.vemit(fmt.Sprintf("param %v %v %v%v", c.vsym(s), idx, sl, c.vwriteSet(fd, k)))
+        w.vemit(c, fmt.Sprintf("param %v %v %v%v", c.vsym(s), idx, sl, c.vwriteSet(fd, k)))
     }
-    let slotAt = len(c.vlines)
-    c.vpushDecl(false, "")
+    let slotAt = len(w.vlines)
+    w.vpushDecl(c, false, "")
     for s in fd.Body.Stmts {
-        c.vstmt(p, s)
+        w.vstmt(c, p, s)
     }
-    truncate(mut c.vdecls, 0)
-    c.vparamHolderUses(fd.Pos)
-    c.vconvHeld(fd.Id)
-    c.vemit("end")
-    if len(c.vslots) > 0 && !c.vPending {
+    truncate(mut w.vdecls, 0)
+    w.vparamHolderUses(c, fd.Pos)
+    w.vconvHeld(c, fd.Id)
+    w.vemit(c, "end")
+    if len(w.vslots) > 0 && !w.vPending {
         // the not-found slots: locals of the whole function
         let mut rest []string
-        for i in slotAt..len(c.vlines) {
-            append(mut rest, take(mut c.vlines[i]))
+        for i in slotAt..len(w.vlines) {
+            append(mut rest, take(mut w.vlines[i]))
         }
-        truncate(mut c.vlines, slotAt)
-        let mut ids = c.vslots.keys()
+        truncate(mut w.vlines, slotAt)
+        let mut ids = w.vslots.keys()
         slices.Sort(mut ids)
         for s in ids {
-            append(mut c.vlines, fmt.Sprintf("let %v %v", c.vsym(s), vpos(fd.Pos)))
+            append(mut w.vlines, fmt.Sprintf("let %v %v", c.vsym(s), vpos(fd.Pos)))
         }
         for l in rest {
-            append(mut c.vlines, l)
+            append(mut w.vlines, l)
         }
     }
 }
 
-func (c mut Checker) vemit(line string) {
-    if c.vhasHolders && c.vholderEvent(line) {
+func (w mut VWriter) vemit(c Checker, line string) {
+    if w.vhasHolders && w.vholderEvent(c, line) {
         return
     }
-    if len(c.vmulti) > 0 {
-        c.vemitMulti(line)
+    if len(w.vmulti) > 0 {
+        w.vemitMulti(c, line)
         return
     }
-    append(mut c.vlines, line)
+    append(mut w.vlines, line)
 }
 
 // VCand is one place a borrow of several places may point at: its root
@@ -294,7 +488,7 @@ struct VCand {
 // write through it as a change of every candidate, a borrow of it as a
 // borrow of every candidate (itself of several places then). Each is a
 // superset of what the program does, so the verifier judges no less.
-func (c mut Checker) vemitMulti(line string) {
+func (w mut VWriter) vemitMulti(c Checker, line string) {
     let ts = strings.Split(line, " ")
     let mut at = -1 // the root token
     if len(ts) >= 3 {
@@ -310,8 +504,8 @@ func (c mut Checker) vemitMulti(line string) {
             }
             "cap", "capchange", "capmove", "fnlit", "argownlit", "argown", "move" {
                 for tk in ts {
-                    if c.vmultiOf(tk) >= 0 {
-                        c.vpend("capture-of-multi-borrow") // a capture or move of a borrow of several places
+                    if w.vmultiOf(c, tk) >= 0 {
+                        w.vpend(c, "capture-of-multi-borrow") // a capture or move of a borrow of several places
                     }
                 }
             }
@@ -321,13 +515,13 @@ func (c mut Checker) vemitMulti(line string) {
     }
     let mut m = -1
     if at >= 0 && at < len(ts) {
-        m = c.vmultiOf(ts[at])
+        m = w.vmultiOf(c, ts[at])
     }
     if m < 0 || at < 0 || at + 1 >= len(ts) {
-        append(mut c.vlines, line)
+        append(mut w.vlines, line)
         return
     }
-    let cands = c.vflat(m, "", 0)
+    let cands = w.vflat(c, m, "", 0)
     if ts[0] == "assign" || ts[0] == "change" {
         let mut places = 0
         for cd in cands {
@@ -338,7 +532,7 @@ func (c mut Checker) vemitMulti(line string) {
         if places == 1 {
             // one place and the function values it came through
             // (vfuncCand): a write through a borrow of that place
-            append(mut c.vlines, line)
+            append(mut w.vlines, line)
             return
         }
     }
@@ -347,7 +541,7 @@ func (c mut Checker) vemitMulti(line string) {
         rest = ts[at + 1]
     }
     let pos = ts[len(ts) - 1]
-    append(mut c.vlines, fmt.Sprintf("use %v - %v", ts[at], pos))
+    append(mut w.vlines, fmt.Sprintf("use %v - %v", ts[at], pos))
     let mut derived []VCand
     for cd in cands {
         if (ts[0] == "assign" || ts[0] == "change") && c.vfuncCand(cd.root) {
@@ -363,13 +557,13 @@ func (c mut Checker) vemitMulti(line string) {
         }
         out[at] = clone(cd.root)
         out[at + 1] = vpath(cd.path + rest)
-        append(mut c.vlines, strings.Join(out, " "))
+        append(mut w.vlines, strings.Join(out, " "))
         append(mut derived, VCand{ root: clone(cd.root), path: cd.path + rest })
     }
     if ts[0] == "borrow" && len(cands) > 1 {
         let b = c.vsymId(ts[1])
         if b >= 0 {
-            c.vmulti.set(b, derived)
+            w.vmulti.set(b, derived)
         }
     }
 }
@@ -382,13 +576,13 @@ func (c Checker) vfuncCand(root string) bool {
 
 // vflat: the places borrow m (of several) may point at, with path after
 // each, through borrows of several places among them.
-func (c Checker) vflat(m i64, path string, depth i64) []VCand {
+func (w mut VWriter) vflat(c Checker, m i64, path string, depth i64) []VCand {
     let mut out []VCand
-    let cands, _ = c.vmulti.getClone(m)
+    let cands, _ = w.vmulti.getClone(m)
     for cd in cands {
-        let inner = c.vmultiOf(cd.root)
+        let inner = w.vmultiOf(c, cd.root)
         if inner >= 0 && inner != m && depth < 16 {
-            for f in c.vflat(inner, cd.path + path, depth + 1) {
+            for f in w.vflat(c, inner, cd.path + path, depth + 1) {
                 append(mut out, f)
             }
         } else {
@@ -411,9 +605,9 @@ func (c Checker) vsymId(tk string) i64 {
 }
 
 // vmultiOf: the borrow of several places a vsym token names, or -1.
-func (c Checker) vmultiOf(tk string) i64 {
+func (w mut VWriter) vmultiOf(c Checker, tk string) i64 {
     let id = c.vsymId(tk)
-    if id >= 0 && c.vmulti.has(id) {
+    if id >= 0 && w.vmulti.has(id) {
         return id
     }
     return -1
@@ -431,7 +625,7 @@ func vpath(path string) string {
 }
 
 // vsym writes a symbol with its kind letter.
-func (c mut Checker) vsym(s i64) string {
+func (c Checker) vsym(s i64) string {
     if c.tracked(s) || c.specMovedSym.has(s) {
         return fmt.Sprintf("%vo", s)
     }
@@ -445,202 +639,195 @@ func (c Checker) visVar(s i64) bool {
     return s >= 0 && c.syms[s].Kind == SymVar
 }
 
-func (c mut Checker) vopen(head string) {
-    c.vemit(head)
-    c.vemit("{")
+func (w mut VWriter) vopen(c Checker, head string) {
+    w.vemit(c, head)
+    w.vemit(c, "{")
 }
 
-func (c mut Checker) vclose() {
-    c.vemit("}")
+func (w mut VWriter) vclose(c Checker) {
+    w.vemit(c, "}")
 }
 
 // ---------- statements ----------
 
-func (c mut Checker) vblock(p load.Program, b syntax.Block) {
-    c.vopen("block")
-    c.vpushDecl(false, "")
+func (w mut VWriter) vblock(c Checker, p load.Program, b syntax.Block) {
+    w.vopen(c, "block")
+    w.vpushDecl(c, false, "")
     for s in b.Stmts {
-        c.vstmt(p, s)
+        w.vstmt(c, p, s)
     }
-    c.vpopDecl(b.Pos)
+    w.vpopDecl(c, b.Pos)
     if c.noArm.has(b.Id) {
-        c.vemit("return " + vpos(b.Pos)) // a path never taken
+        w.vemit(c, "return " + vpos(b.Pos)) // a path never taken
     }
-    c.vclose()
+    w.vclose(c)
 }
 
-func (c mut Checker) vstmt(p load.Program, s syntax.Stmt) {
+func (w mut VWriter) vstmt(c Checker, p load.Program, s syntax.Stmt) {
     // a temporary lives to the end of its statement (an if's header: the
     // whole if): then it is dropped, ending what borrows or holds it
-    let mark = len(c.vstmtTemps)
-    c.vstmt0(p, s)
-    for i in mark..len(c.vstmtTemps) {
-        let t = c.vstmtTemps[i]
-        c.vemit(fmt.Sprintf("change %v - %v", c.vsym(t), vpos(stmtPos(s))))
-        c.vemit(fmt.Sprintf("dies %v %v", c.vsym(t), vpos(stmtPos(s))))
+    let mark = len(w.vstmtTemps)
+    w.vstmt0(c, p, s)
+    for i in mark..len(w.vstmtTemps) {
+        let t = w.vstmtTemps[i]
+        w.vemit(c, fmt.Sprintf("change %v - %v", c.vsym(t), vpos(stmtPos(s))))
+        w.vemit(c, fmt.Sprintf("dies %v %v", c.vsym(t), vpos(stmtPos(s))))
     }
-    truncate(mut c.vstmtTemps, mark)
+    truncate(mut w.vstmtTemps, mark)
 }
 
 // vpend: the function uses a form this writer cannot express (an internal
 // error: no program known reaches one); it is written as refused, naming
 // the site (vfunc).
-func (c mut Checker) vpend(site string) {
-    if !c.vPending {
-        c.vPendSite = site
+func (w mut VWriter) vpend(c Checker, site string) {
+    if !w.vPending {
+        w.vPendSite = site
     }
-    c.vPending = true
+    w.vPending = true
 }
 
 // vtempPlace is the place a borrowing call's source argument x names: x's
 // own when it is one, else a local standing for the temporary x makes
 // (written as let here, ended with its statement by vstmt).
-func (c mut Checker) vtempPlace(x syntax.Expr) PlaceInfo {
+func (w mut VWriter) vtempPlace(c Checker, x syntax.Expr) PlaceInfo {
     let pl = c.placeOf(x)
     if pl.isPlace && pl.root >= 0 || pl.constant || pl.isPlace && pl.opaque {
         return pl
     }
-    let mut t = -1
-    if c.vtmps.has(exprId(x)) {
-        let k, _ = c.vtmps.get(exprId(x))
-        t = k
-    } else {
-        t = c.newSym(Symbol{ Kind: SymVar, Name: ".tmp", Type: c.typeOf(x) })
-        c.vtmps.set(exprId(x), t)
-    }
+    let t = w.temp(c, exprId(x), ".tmp", c.typeOf(x))
     let mut seen = false
-    for k in c.vstmtTemps {
+    for k in w.vstmtTemps {
         if k == t {
             seen = true
         }
     }
     if !seen {
-        append(mut c.vstmtTemps, t)
-        c.vemit(fmt.Sprintf("let %v %v", c.vsym(t), vpos(exprPos(x))))
+        append(mut w.vstmtTemps, t)
+        w.vemit(c, fmt.Sprintf("let %v %v", c.vsym(t), vpos(exprPos(x))))
     }
     return PlaceInfo{ isPlace: true, root: t, path: "" }
 }
 
-func (c mut Checker) vstmt0(p load.Program, s syntax.Stmt) {
+func (w mut VWriter) vstmt0(c Checker, p load.Program, s syntax.Stmt) {
     if isRewritable(s) && c.info.Ranges.has(stmtId(s)) {
         let mut x, _ = c.info.Ranges.getClone(stmtId(s))
-        c.vstmt(p, x)
+        w.vstmt(c, p, x)
         return
     }
     match s {
         syntax.SBlock(b) {
-            c.vblock(p, b)
+            w.vblock(c, p, b)
         }
         syntax.SLet(l) {
-            c.vlet(p, l)
+            w.vlet(c, p, l)
         }
         syntax.SAssign(a) {
             if c.info.Ranges.has(a.Id) {
                 let mut x, _ = c.info.Ranges.getClone(a.Id)
-                c.vstmt(p, x)
+                w.vstmt(c, p, x)
                 return
             }
-            c.vmove(p, a.Value)
-            c.vassignTo(p, a.Target, a.Pos)
+            w.vmove(c, p, a.Value)
+            w.vassignTo(c, p, a.Target, a.Pos)
             if c.ts.holdsBorrow(c.typeOf(a.Target)) {
-                c.vflowTo(a.Target, a.Value, true, a.Pos)
+                w.vflowTo(c, a.Target, a.Value, true, a.Pos)
             }
         }
         syntax.SMultiAssign(m) {
             for v in m.Values {
-                c.vmove(p, v)
+                w.vmove(c, p, v)
             }
             if len(m.Values) == 1 {
                 for i in 0..len(m.Targets) {
                     if c.borrowResultMoved(m.Values[0], i, m.Targets[i]) {
-                        c.vflowEv("own", "borrow", m.Pos)
+                        w.vflowEv(c, "own", "borrow", m.Pos)
                     }
                 }
             }
             for t in m.Targets {
                 if !isBlank(t) {
-                    c.vassignTo(p, t, m.Pos)
+                    w.vassignTo(c, p, t, m.Pos)
                 }
             }
             for i in 0..len(m.Targets) {
                 if i < len(m.Values) && !isBlank(m.Targets[i]) && c.ts.holdsBorrow(c.typeOf(m.Targets[i])) {
-                    c.vflowTo(m.Targets[i], m.Values[i], true, m.Pos)
+                    w.vflowTo(c, m.Targets[i], m.Values[i], true, m.Pos)
                 }
             }
         }
         syntax.SIf(x) {
-            c.vif(p, x)
+            w.vif(c, p, x)
         }
         syntax.SFor(f) {
             // a range loop's expansion, or a loop with promoted fields made explicit
             if f.IsRange || c.info.Ranges.has(f.Id) {
                 if c.info.Ranges.has(f.Id) {
                     let mut x, _ = c.info.Ranges.getClone(f.Id)
-                    c.vstmt(p, x)
+                    w.vstmt(c, p, x)
                 }
                 return
             }
-            c.vfor(p, f)
+            w.vfor(c, p, f)
         }
         syntax.SMatch(m) {
             if c.info.Ranges.has(m.Id) {
                 let mut x, _ = c.info.Ranges.getClone(m.Id)
-                c.vstmt(p, x)
+                w.vstmt(c, p, x)
             }
         }
         syntax.SBreak(b) {
-            c.vjumpDies(b.Label, b.Pos)
-            c.vemit(fmt.Sprintf("break %v %v", vlabel(b.Label), vpos(b.Pos)))
+            w.vjumpDies(c, b.Label, b.Pos)
+            w.vemit(c, fmt.Sprintf("break %v %v", vlabel(b.Label), vpos(b.Pos)))
         }
         syntax.SContinue(b) {
-            c.vjumpDies(b.Label, b.Pos)
-            c.vemit(fmt.Sprintf("continue %v %v", vlabel(b.Label), vpos(b.Pos)))
+            w.vjumpDies(c, b.Label, b.Pos)
+            w.vemit(c, fmt.Sprintf("continue %v %v", vlabel(b.Label), vpos(b.Pos)))
         }
         syntax.SReturn(r) {
             let mut res []i64
-            if c.info.Sigs.has(c.vfn()) {
-                let sig, _ = c.info.Sigs.get(c.vfn())
+            if c.info.Sigs.has(w.vfn(c)) {
+                let sig, _ = c.info.Sigs.get(w.vfn(c))
                 res = clone(c.ts.list[sig].Results)
             }
             // a literal's borrowed results are judged against its own sources
-            let named = len(c.vlitBodies) == 0 || c.info.Sources.has(c.vfn())
+            let named = len(w.vlitBodies) == 0 || c.info.Sources.has(w.vfn(c))
             if len(r.Values) == 1 && len(res) > 1 && c.ts.hasBorrow(res) && named {
-                c.vretForward(p, r.Values[0]) // return f(): f's borrowed results
-                c.vparamHolderUses(r.Pos)
-                c.vemit("return " + vpos(r.Pos))
+                w.vretForward(c, p, r.Values[0]) // return f(): f's borrowed results
+                w.vparamHolderUses(c, r.Pos)
+                w.vemit(c, "return " + vpos(r.Pos))
                 return
             }
             for i in 0..len(r.Values) {
                 if len(r.Values) == len(res) && named &&
                     (c.ts.kind(res[i]) == KBorrow && c.ts.kind(c.typeOf(r.Values[i])) == KBorrow || c.ts.holdsBorrow(res[i]) && c.ts.kind(res[i]) != KBorrow) {
-                    c.vretHolder(p, r.Values[i]) // a borrow value, or a holder result
+                    w.vretHolder(c, p, r.Values[i]) // a borrow value, or a holder result
                     continue
                 }
                 if len(r.Values) == len(res) && c.ts.kind(res[i]) == KBorrow && named {
-                    c.vretBorrow(p, r.Values[i])
+                    w.vretBorrow(c, p, r.Values[i])
                     continue
                 }
-                c.vmove(p, r.Values[i])
+                w.vmove(c, p, r.Values[i])
             }
-            if len(c.vlitBodies) == 0 {
-                c.vparamHolderUses(r.Pos)
+            if len(w.vlitBodies) == 0 {
+                w.vparamHolderUses(c, r.Pos)
             }
-            c.vemit("return " + vpos(r.Pos))
+            w.vemit(c, "return " + vpos(r.Pos))
         }
         syntax.SExpr(x) {
-            c.vread(p, x.X)
+            w.vread(c, p, x.X)
         }
         syntax.SAsm(a) {
             for o in a.Operands {
                 if o.HasVar && (o.Kind == "in" || o.Kind == "mut") {
-                    c.vread(p, syntax.EIdent(clone(o.Var)))
+                    w.vread(c, p, syntax.EIdent(clone(o.Var)))
                 }
             }
             for o in a.Operands {
                 if o.HasVar && (o.Kind == "out" || o.Kind == "mut") {
                     let pl = c.placeOf(syntax.EIdent(clone(o.Var)))
                     if pl.isPlace && pl.root >= 0 && !pl.constant {
-                        c.vemit(fmt.Sprintf("change %v - %v", c.vsym(pl.root), vpos(o.Pos)))
+                        w.vemit(c, fmt.Sprintf("change %v - %v", c.vsym(pl.root), vpos(o.Pos)))
                     }
                 }
             }
@@ -653,27 +840,27 @@ func (c mut Checker) vstmt0(p load.Program, s syntax.Stmt) {
             if n == 0 {
                 return
             }
-            c.vopen(fmt.Sprintf("choice %v %v", n, vpos(x.Pos)))
+            w.vopen(c, fmt.Sprintf("choice %v %v", n, vpos(x.Pos)))
             for i in 0..len(x.Arms) {
                 if i > 0 {
-                    c.vclose()
-                    c.vemit("{")
+                    w.vclose(c)
+                    w.vemit(c, "{")
                 }
                 if x.Arms[i].IsRecv {
-                    c.vlet(p, x.Arms[i].Recv)
+                    w.vlet(c, p, x.Arms[i].Recv)
                 } else {
-                    c.vcall(p, x.Arms[i].Send)
+                    w.vcall(c, p, x.Arms[i].Send)
                 }
-                c.vblock(p, x.Arms[i].Body)
+                w.vblock(c, p, x.Arms[i].Body)
             }
             if x.HasElse {
                 if len(x.Arms) > 0 {
-                    c.vclose()
-                    c.vemit("{")
+                    w.vclose(c)
+                    w.vemit(c, "{")
                 }
-                c.vblock(p, x.Else)
+                w.vblock(c, p, x.Else)
             }
-            c.vclose()
+            w.vclose(c)
         }
         // no else: a statement form added to syntax.Stmt must get a case
         // here (A3), or the compiler does not compile
@@ -692,46 +879,46 @@ func vlabel(l string) string {
     return l
 }
 
-func (c mut Checker) vif(p load.Program, s syntax.IfStmt) {
+func (w mut VWriter) vif(c Checker, p load.Program, s syntax.IfStmt) {
     // the condition's borrows (is bindings) end with the if
-    c.vopen("block")
-    c.vread(p, s.Cond)
-    c.vopen("if " + vpos(s.Pos))
-    c.vblock(p, s.Then)
-    c.vclose()
-    c.vemit("{")
+    w.vopen(c, "block")
+    w.vread(c, p, s.Cond)
+    w.vopen(c, "if " + vpos(s.Pos))
+    w.vblock(c, p, s.Then)
+    w.vclose(c)
+    w.vemit(c, "{")
     match s.Else {
         syntax.SIf(e) {
-            c.vif(p, e)
+            w.vif(c, p, e)
         }
         syntax.SBlock(b) {
-            c.vblock(p, b)
+            w.vblock(c, p, b)
         }
         else {
         }
     }
-    c.vclose()
-    c.vclose()
+    w.vclose(c)
+    w.vclose(c)
 }
 
-func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
+func (w mut VWriter) vlet(c Checker, p load.Program, s syntax.LetStmt) {
     for nm in s.Names {
         if !nm.Check && nm.Name != "_" {
-            c.vdeclare(c.defOf(nm.Id))
+            w.vdeclare(c, c.defOf(nm.Id))
         }
     }
     let borrow = c.info.LetBorrows.has(s.Id)
-    c.vletFlows(s)
+    w.vletFlows(c, s)
     if c.info.CallLets.has(s.Id) {
         if s.Value is syntax.ECall(lc) {
-            c.vletCall = lc.Id
+            w.vletCall = lc.Id
         }
     }
     if !isNone(s.Value) {
         if len(s.Names) > 1 || borrow || c.info.CallLets.has(s.Id) {
-            c.vread(p, s.Value)
+            w.vread(c, p, s.Value)
         } else {
-            c.vmove(p, s.Value)
+            w.vmove(c, p, s.Value)
         }
     }
     if borrow {
@@ -742,34 +929,34 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
         if s.Value is syntax.EFunc(fl) {
             let mut caps, _ = c.info.Captures.getClone(fl.Id)
             for cap in caps {
-                c.vemit(fmt.Sprintf("borrow %v %v - %v", c.vsym(f), c.vsym(cap), vpos(s.Pos)))
+                w.vemit(c, fmt.Sprintf("borrow %v %v - %v", c.vsym(f), c.vsym(cap), vpos(s.Pos)))
             }
             let mut started = false
             for cap in caps {
-                if c.vlocalHolder(cap) {
+                if w.vlocalHolder(c, cap) {
                     // f reads what cap holds: a holder of it (each use of f is a
                     // huse), starting empty (in a loop: not what the last turn's held)
-                    c.vcloHolders.set(f, true)
+                    w.vcloHolders.set(f, true)
                     if !started {
-                        c.vemit(fmt.Sprintf("hnew %v %v", c.vsym(f), vpos(s.Pos)))
+                        w.vemit(c, fmt.Sprintf("hnew %v %v", c.vsym(f), vpos(s.Pos)))
                         started = true
                     }
-                    c.vholds(f, cap, s.Pos)
+                    w.vholds(c, f, cap, s.Pos)
                 }
             }
-            c.vclos.set(f, fl.Id)
+            w.vclos.set(f, fl.Id)
         } else {
-            c.vlockPlace(f, s.Value, "", s.Pos)
+            w.vlockPlace(c, f, s.Value, "", s.Pos)
             let bpl = c.placeOf(s.Value)
-            if bpl.isPlace && bpl.root >= 0 && c.vslotOf.has(bpl.root) {
-                let sl, _ = c.vslotOf.get(bpl.root)
-                c.vslotOf.set(f, sl)
+            if bpl.isPlace && bpl.root >= 0 && w.vslotOf.has(bpl.root) {
+                let sl, _ = w.vslotOf.get(bpl.root)
+                w.vslotOf.set(f, sl)
             }
             if s.MutBorrow {
                 let pl = c.placeOf(s.Value)
                 if pl.isPlace && pl.direct && pl.root >= 0 {
                     // what the borrow does is not followed: as if it grew
-                    c.vemit(fmt.Sprintf("mutborrow %v %v", c.vsym(pl.root), vpos(s.Pos)))
+                    w.vemit(c, fmt.Sprintf("mutborrow %v %v", c.vsym(pl.root), vpos(s.Pos)))
                 }
             }
         }
@@ -779,41 +966,41 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
         if n.Check {
             let h, found = c.info.CheckHandlers.get(n.Id)
             if found && h >= 0 {
-                let hb, ok = c.vfindHandlerAll(p, h)
+                let hb, ok = w.vfindHandlerAll(c, p, h)
                 if ok {
                     // the error path runs the handler and never comes back
-                    c.vopen("if " + vpos(n.Pos))
-                    c.vblock(p, hb)
-                    c.vclose()
-                    c.vemit("{")
-                    c.vclose()
+                    w.vopen(c, "if " + vpos(n.Pos))
+                    w.vblock(c, p, hb)
+                    w.vclose(c)
+                    w.vemit(c, "{")
+                    w.vclose(c)
                 }
             }
             continue
         }
         let sym = c.defOf(n.Id)
         if c.visVar(sym) {
-            c.vemit(fmt.Sprintf("let %v %v", c.vsym(sym), vpos(n.Pos)))
+            w.vemit(c, fmt.Sprintf("let %v %v", c.vsym(sym), vpos(n.Pos)))
             if c.later.has(sym) && !c.isCopy(c.syms[sym].Type) {
-                c.vemit(fmt.Sprintf("move %v %v 0 %v", c.vsym(sym), vpath(""), vpos(n.Pos)))
+                w.vemit(c, fmt.Sprintf("move %v %v 0 %v", c.vsym(sym), vpath(""), vpos(n.Pos)))
             }
         }
     }
     if c.info.CallLets.has(s.Id) {
-        c.vcallLet(s)
+        w.vcallLet(c, s)
     } else if len(s.Names) == 1 && !isNone(s.Value) && !s.Names[0].Check {
         let hs = c.defOf(s.Names[0].Id)
-        if c.vlocalHolder(hs) {
+        if w.vlocalHolder(c, hs) {
             // a holder: what the value points at (a let in a loop starts afresh)
-            c.vemit(fmt.Sprintf("hnew %v %v", c.vsym(hs), vpos(s.Pos)))
-            c.vflow(hs, s.Value, s.Pos)
+            w.vemit(c, fmt.Sprintf("hnew %v %v", c.vsym(hs), vpos(s.Pos)))
+            w.vflow(c, hs, s.Value, s.Pos)
         }
     } else if isNone(s.Value) {
         // a zero value holds nothing (in a loop: not what the last turn's held)
         for n in s.Names {
             let hs = c.defOf(n.Id)
-            if !n.Check && c.vlocalHolder(hs) {
-                c.vemit(fmt.Sprintf("hnew %v %v", c.vsym(hs), vpos(s.Pos)))
+            if !n.Check && w.vlocalHolder(c, hs) {
+                w.vemit(c, fmt.Sprintf("hnew %v %v", c.vsym(hs), vpos(s.Pos)))
             }
         }
     }
@@ -849,12 +1036,12 @@ func (c Checker) vplaceSources(call syntax.CallExpr, ci CallInfo, temps bool) bo
 
 // vcallLet: let x = f(...) where f returns &T: x borrows the source
 // argument's place (the call itself was written by vlet).
-func (c mut Checker) vcallLet(s syntax.LetStmt) {
+func (w mut VWriter) vcallLet(c Checker, s syntax.LetStmt) {
     let cid, _ = c.info.CallLets.get(s.Id)
     let ci, _ = c.info.Calls.getClone(cid)
     if s.Value is syntax.ECall(call) {
         if !c.vplaceSources(call, ci, true) {
-            c.vpend("let-call-sources-opaque")
+            w.vpend(c, "let-call-sources-opaque")
             return
         }
         let srcs = c.srcArgs(call, ci)
@@ -864,32 +1051,32 @@ func (c mut Checker) vcallLet(s syntax.LetStmt) {
             }
             let x = c.defOf(s.Names[i].Id)
             if x >= 0 {
-                c.vcallNames.set(x, true)
+                w.vcallNames.set(x, true)
             }
             let mut cands []VCand
             for sa in srcs {
-                let pl = c.vtempPlace(sa.X)
+                let pl = w.vtempPlace(c, sa.X)
                 if !pl.isPlace || pl.root < 0 || pl.constant {
                     continue
                 }
-                c.vlockAt(x, pl, sa.Path, s.Pos)
+                w.vlockAt(c, x, pl, sa.Path, s.Pos)
                 // what it resolved to (through a holder: each place it may point at)
-                let ts, _ = c.vtarget.getClone(x)
+                let ts, _ = w.vtarget.getClone(x)
                 for t in ts {
                     append(mut cands, t)
                 }
             }
             if x >= 0 {
-                c.vtarget.set(x, clone(cands))
+                w.vtarget.set(x, clone(cands))
             }
             if c.info.SlotCalls.has(call.Id) && x >= 0 {
                 // or at the not-found slot of this function
                 let slot, _ = c.info.SlotCalls.get(call.Id)
-                c.vslotOf.set(x, slot)
+                w.vslotOf.set(x, slot)
             }
             if len(cands) > 1 && x >= 0 {
-                c.vmulti.set(x, cands) // events rooted at x are written on each
-                c.vmulti.set(x, c.vflat(x, "", 0))
+                w.vmulti.set(x, cands) // events rooted at x are written on each
+                w.vmulti.set(x, w.vflat(c, x, "", 0))
             }
         }
     }
@@ -897,22 +1084,22 @@ func (c mut Checker) vcallLet(s syntax.LetStmt) {
 
 // vretBorrow writes a value returned for a &T result: read, then
 // retborrow with the place it names and the function's sources.
-func (c mut Checker) vretBorrow(p load.Program, v syntax.Expr) {
+func (w mut VWriter) vretBorrow(c Checker, p load.Program, v syntax.Expr) {
     if c.info.AbsentRets.has(exprId(v)) {
         return // return _: nothing escapes
     }
-    if !c.info.Sources.has(c.vfn()) || !c.info.Params.has(c.vfn()) {
-        c.vpend("ret-borrow-no-sources")
+    if !c.info.Sources.has(w.vfn(c)) || !c.info.Params.has(w.vfn(c)) {
+        w.vpend(c, "ret-borrow-no-sources")
         return
     }
     let _, bc = c.borrowCallOf(v)
     let pl0 = c.placeOf(v)
     if bc && (len(c.exprSrcArgs(v)) > 1 || !(pl0.isPlace && pl0.root >= 0)) {
         // a call borrowing several places, or a temporary: a retborrow of each source
-        c.vretForward(p, v)
+        w.vretForward(c, p, v)
         return
     }
-    c.vread(p, v)
+    w.vread(c, p, v)
     if v is syntax.EFunc(fl) {
         if c.info.BorrowLits.has(fl.Id) {
             // a borrowing closure for a &func: it points to its captures
@@ -920,7 +1107,7 @@ func (c mut Checker) vretBorrow(p load.Program, v syntax.Expr) {
             let caps, _ = c.info.Captures.getClone(fl.Id)
             for s in caps {
                 if !c.ts.numberLike(c.syms[s].Type) {
-                    c.vretPlace(c.vsym(s), "", exprPos(v))
+                    w.vretPlace(c, c.vsym(s), "", exprPos(v))
                 }
             }
             return
@@ -928,60 +1115,60 @@ func (c mut Checker) vretBorrow(p load.Program, v syntax.Expr) {
     }
     let mut pl = c.placeOf(v)
     if !pl.isPlace || pl.root < 0 {
-        pl = c.vtempPlace(v) // a value made here: never a source (refused)
+        pl = w.vtempPlace(c, v) // a value made here: never a source (refused)
     }
     let mut slot = c.slotIn(v)
-    if c.vslotOf.has(pl.root) {
-        let s, _ = c.vslotOf.get(pl.root)
+    if w.vslotOf.has(pl.root) {
+        let s, _ = w.vslotOf.get(pl.root)
         slot = s
     }
     if slot >= 0 {
         // a not-found slot of this function (a local from its start): refused
-        c.vslots.set(slot, true)
-        c.vretPlace(c.vsym(slot), "", exprPos(v))
+        w.vslots.set(slot, true)
+        w.vretPlace(c, c.vsym(slot), "", exprPos(v))
     }
     let mut path = clone(pl.path)
     if c.info.BoxBorrows.has(exprId(v)) {
         append(mut path, ".*") // what the box holds
     }
-    c.vretPlace(c.vsym(pl.root), path, exprPos(v))
+    w.vretPlace(c, c.vsym(pl.root), path, exprPos(v))
 }
 
 // vretForward writes return f() for borrowed results: f's call, then a
 // retborrow of each of its source arguments.
-func (c mut Checker) vretForward(p load.Program, v syntax.Expr) {
-    if !c.info.Sources.has(c.vfn()) || !c.info.Params.has(c.vfn()) {
-        c.vpend("ret-forward-no-sources")
+func (w mut VWriter) vretForward(c Checker, p load.Program, v syntax.Expr) {
+    if !c.info.Sources.has(w.vfn(c)) || !c.info.Params.has(w.vfn(c)) {
+        w.vpend(c, "ret-forward-no-sources")
         return
     }
-    let saved = c.vletCall
+    let saved = w.vletCall
     if v is syntax.ECall(rc) {
-        c.vletCall = rc.Id // several sources are fine: each is returned below
+        w.vletCall = rc.Id // several sources are fine: each is returned below
     }
-    c.vread(p, v)
-    c.vletCall = saved
+    w.vread(c, p, v)
+    w.vletCall = saved
     let sas = c.exprSrcArgs(v)
     if len(sas) == 0 {
-        c.vpend("ret-forward-no-source-args")
+        w.vpend(c, "ret-forward-no-source-args")
         return
     }
     for sa in sas {
-        let pl = c.vtempPlace(sa.X)
+        let pl = w.vtempPlace(c, sa.X)
         if pl.constant {
             continue
         }
         if !pl.isPlace || pl.root < 0 {
-            c.vpend("ret-forward-source-not-place")
+            w.vpend(c, "ret-forward-source-not-place")
             return
         }
-        c.vretPlace(c.vsym(pl.root), pl.path + sa.Path, exprPos(v))
+        w.vretPlace(c, c.vsym(pl.root), pl.path + sa.Path, exprPos(v))
     }
 }
 
 // vsrcsFact writes fd's sources (the parameters its borrowed results may
 // point into) as a fact, `srcs <fid> <idx>=<path>...`, indexed as its param
 // lines (r: the receiver): honkverify links each call's callsrc to them.
-func (c mut Checker) vsrcsFact(fd syntax.FuncDecl) {
+func (w mut VWriter) vsrcsFact(c Checker, fd syntax.FuncDecl) {
     if !c.info.Sources.has(fd.Id) || !c.info.Params.has(fd.Id) {
         return
     }
@@ -999,14 +1186,14 @@ func (c mut Checker) vsrcsFact(fd syntax.FuncDecl) {
         }
         append(mut list, fmt.Sprintf(" %v=%v", idx, vpath(sr.Path)))
     }
-    c.vemit(fmt.Sprintf("srcs %v%v", fd.Id, list))
+    w.vemit(c, fmt.Sprintf("srcs %v%v", fd.Id, list))
 }
 
 // vcallSrcs writes callsrc in a call's block: what its borrowed results
 // borrow as the caller locks them (srcArgs), by argument index as the arg
 // lines name them (r the receiver, f the function value) and path relative
 // to the parameter. honkverify links them to the callee's srcs (S4).
-func (c mut Checker) vcallSrcs(call syntax.CallExpr, ci CallInfo) {
+func (w mut VWriter) vcallSrcs(c Checker, call syntax.CallExpr, ci CallInfo) {
     if ci.Kind == CallBuiltin || ci.Kind == CallMapMethod {
         return
     }
@@ -1052,62 +1239,70 @@ func (c mut Checker) vcallSrcs(call syntax.CallExpr, ci CallInfo) {
         }
         append(mut list, fmt.Sprintf(" %v=%v", idx, vpath(path)))
     }
-    c.vemit("callsrc" + list)
+    w.vemit(c, "callsrc" + list)
 }
 
 // vfn is the function or literal whose body is being written.
-func (c Checker) vfn() i64 {
-    if len(c.vlitIds) > 0 {
-        return c.vlitIds[len(c.vlitIds) - 1]
+func (w mut VWriter) vfn(c Checker) i64 {
+    if len(w.vlitIds) > 0 {
+        return w.vlitIds[len(w.vlitIds) - 1]
     }
-    return c.fn
+    return w.fn
 }
 
 // vretPlace writes retborrow of root's path with the function's sources.
-func (c mut Checker) vretPlace(root string, path string, pos syntax.Pos) {
-    let srcs, _ = c.info.Sources.get(c.vfn())
-    let ps = c.srcSyms(c.vfn())
+func (w mut VWriter) vretPlace(c Checker, root string, path string, pos syntax.Pos) {
+    let srcs, _ = c.info.Sources.get(w.vfn(c))
+    let ps = c.srcSyms(w.vfn(c))
     let mut list = ""
     for sr in srcs {
         if sr.Param >= len(ps) {
-            c.vpend("ret-source-past-params")
+            w.vpend(c, "ret-source-past-params")
             return
         }
         append(mut list, fmt.Sprintf(" %v=%v", ps[sr.Param], vpath(sr.Path)))
     }
-    c.vemit(fmt.Sprintf("retborrow %v %v%v %v", root, vpath(path), list, vpos(pos)))
+    w.vemit(c, fmt.Sprintf("retborrow %v %v%v %v", root, vpath(path), list, vpos(pos)))
 }
 
 // vlockPlace: sym borrows the place e (plus sub, a payload or an entry).
-func (c mut Checker) vlockPlace(sym i64, e syntax.Expr, sub string, pos syntax.Pos) {
-    c.vlockAt(sym, c.placeOf(e), sub, pos)
+func (w mut VWriter) vlockPlace(c Checker, sym i64, e syntax.Expr, sub string, pos syntax.Pos) {
+    w.vlockAt(c, sym, c.placeOf(e), sub, pos)
 }
 
 // vlockAt is vlockPlace at a place already found (a temporary's too).
-func (c mut Checker) vlockAt(sym i64, pl PlaceInfo, sub string, pos syntax.Pos) {
+func (w mut VWriter) vlockAt(c Checker, sym i64, pl PlaceInfo, sub string, pos syntax.Pos) {
     if sym < 0 || !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
-    c.vtarget.set(sym, c.vresolve(pl.root, pl.path + sub))
+    w.vtarget.set(sym, w.vresolve(c, pl.root, pl.path + sub))
     if sub != "" && os.Getenv("HONK_VERIFY_MUTATE") == "payload" {
         return // debug: a payload's borrow left out (verify.sh)
     }
-    c.vemit(fmt.Sprintf("borrow %v %v %v %v", c.vsym(sym), c.vsym(pl.root), vpath(pl.path + sub), vpos(pos)))
+    w.vemit(c, fmt.Sprintf("borrow %v %v %v %v", c.vsym(sym), c.vsym(pl.root), vpath(pl.path + sub), vpos(pos)))
 }
 
 // vfindHandlerAll finds handler h's body: in the closure being walked,
 // else in the function.
-func (c mut Checker) vfindHandlerAll(p load.Program, h i64) (syntax.Block, bool) {
-    let n = len(c.vlitBodies)
+func (w mut VWriter) vfindHandlerAll(c Checker, p load.Program, h i64) (syntax.Block, bool) {
+    let n = len(w.vlitBodies)
     if n > 0 {
-        let b = clone(c.vlitBodies[n - 1])
+        let b = clone(w.vlitBodies[n - 1])
         let hb, ok = c.vfindHandler(b, h)
         if ok {
             return hb, true
         }
     }
-    let fd = c.declOf(p, c.fn)
-    return c.vfindHandler(fd.Body, h)
+    let loc, _ = c.funcLoc.get(w.fn)
+    if loc.Idx >= 0 {
+        return c.vfindHandler(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].Body, h)
+    }
+    let mut hb = syntax.Block{}
+    let mut ok = false
+    c.insts[-1 - loc.Idx].read(func(fd syntax.FuncDecl) {
+        hb, ok = c.vfindHandler(fd.Body, h)
+    })
+    return hb, ok
 }
 
 func (c Checker) vfindHandler(b syntax.Block, h i64) (syntax.Block, bool) {
@@ -1189,35 +1384,35 @@ func (c Checker) vhandlerInIf(s syntax.IfStmt, h i64) (syntax.Block, bool) {
     return syntax.Block{}, false
 }
 
-func (c mut Checker) vfor(p load.Program, s syntax.ForStmt) {
-    c.vopen("block")
-    c.vpushDecl(false, "")
+func (w mut VWriter) vfor(c Checker, p load.Program, s syntax.ForStmt) {
+    w.vopen(c, "block")
+    w.vpushDecl(c, false, "")
     if s.HasInit {
-        c.vlet(p, s.Init)
+        w.vlet(c, p, s.Init)
     }
     let mut hasCond = 0
     if !isNone(s.Cond) {
         hasCond = 1
     }
-    c.vopen(fmt.Sprintf("loop %v %v %v", vlabel(s.Label), hasCond, vpos(s.Pos)))
+    w.vopen(c, fmt.Sprintf("loop %v %v %v", vlabel(s.Label), hasCond, vpos(s.Pos)))
     if !isNone(s.Cond) {
-        c.vread(p, s.Cond)
+        w.vread(c, p, s.Cond)
     }
-    c.vclose()
-    c.vemit("{")
-    c.vpushDecl(true, s.Label)
+    w.vclose(c)
+    w.vemit(c, "{")
+    w.vpushDecl(c, true, s.Label)
     for x in s.Body.Stmts {
-        c.vstmt(p, x)
+        w.vstmt(c, p, x)
     }
-    c.vpopDecl(s.Body.Pos)
-    c.vclose()
-    c.vemit("{")
+    w.vpopDecl(c, s.Body.Pos)
+    w.vclose(c)
+    w.vemit(c, "{")
     if !isNoStmt(s.Post) {
-        c.vstmt(p, s.Post)
+        w.vstmt(c, p, s.Post)
     }
-    c.vclose()
-    c.vpopDecl(s.Pos)
-    c.vclose()
+    w.vclose(c)
+    w.vpopDecl(c, s.Pos)
+    w.vclose(c)
 }
 
 // ---------- expressions ----------
@@ -1225,64 +1420,64 @@ func (c mut Checker) vfor(p load.Program, s syntax.ForStmt) {
 // vread: e is evaluated for its value; what it names must be usable.
 // voperand reads an operator's operand: a borrowing call there is read
 // within the expression, so its sources are read (as for a read argument).
-func (c mut Checker) voperand(p load.Program, e syntax.Expr) {
-    let saved = c.vargCall
+func (w mut VWriter) voperand(c Checker, p load.Program, e syntax.Expr) {
+    let saved = w.vargCall
     if e is syntax.ECall(xc) {
-        c.vargCall = xc.Id
+        w.vargCall = xc.Id
     }
-    c.vread(p, e)
-    c.vargCall = saved
+    w.vread(c, p, e)
+    w.vargCall = saved
 }
 
-func (c mut Checker) vread(p load.Program, e syntax.Expr) {
+func (w mut VWriter) vread(c Checker, p load.Program, e syntax.Expr) {
     match e {
         syntax.EIdent(id) {
             let s = c.useOf(id.Id)
             if c.visVar(s) {
-                c.vemit(fmt.Sprintf("use %v - %v", c.vsym(s), vpos(id.Pos)))
+                w.vemit(c, fmt.Sprintf("use %v - %v", c.vsym(s), vpos(id.Pos)))
             }
         }
         syntax.ESelector(s) {
-            if c.vplaceRead(p, e) {
+            if w.vplaceRead(c, p, e) {
                 return
             }
             if !c.info.Sels.has(s.Id) {
-                c.vread(p, s.X)
+                w.vread(c, p, s.X)
             }
         }
         syntax.EIndex(x) {
-            if c.vplaceRead(p, e) {
+            if w.vplaceRead(c, p, e) {
                 return
             }
-            c.vread(p, x.X)
-            c.vindexRead(p, x)
+            w.vread(c, p, x.X)
+            w.vindexRead(c, p, x)
         }
         syntax.EBinary(_) {
-            for _ in 0..c.vplus(p, e, false) {
-                c.vclose()
+            for _ in 0..w.vplus(c, p, e, false) {
+                w.vclose(c)
             }
         }
         syntax.EUnary(u) {
-            c.voperand(p, u.X)
+            w.voperand(c, p, u.X)
         }
         syntax.ECall(call) {
-            c.vcall(p, call)
+            w.vcall(c, p, call)
         }
         syntax.EStructLit(s) {
             for f in s.Fields {
-                c.vmove(p, f.Value)
+                w.vmove(c, p, f.Value)
                 if f.HasKey {
-                    c.vmove(p, f.Val)
+                    w.vmove(c, p, f.Val)
                 }
             }
         }
         syntax.EArrayLit(a) {
             for x in a.Elems {
-                c.vmove(p, x)
+                w.vmove(c, p, x)
             }
         }
         syntax.EIs(x) {
-            c.vread(p, x.X)
+            w.vread(c, p, x.X)
             let mut sub = ""
             if c.info.IsVariants.has(x.Id) {
                 let v, _ = c.info.IsVariants.get(x.Id)
@@ -1295,19 +1490,19 @@ func (c mut Checker) vread(p load.Program, e syntax.Expr) {
                 }
                 let b = c.defOf(x.Bindings[i].Id)
                 if c.takenOfTemp(b, x.X) {
-                    c.vcloHolders.set(b, true) // a holder, though bound as a borrow
-                    c.vemit(fmt.Sprintf("hnew %v %v", c.vsym(b), vpos(x.Pos)))
-                    c.vflow(b, x.X, x.Pos)
+                    w.vcloHolders.set(b, true) // a holder, though bound as a borrow
+                    w.vemit(c, fmt.Sprintf("hnew %v %v", c.vsym(b), vpos(x.Pos)))
+                    w.vflow(c, b, x.X, x.Pos)
                 } else {
-                    c.vlockPlace(b, x.X, bsub, x.Pos)
+                    w.vlockPlace(c, b, x.X, bsub, x.Pos)
                 }
             }
         }
         syntax.EGo(g) {
-            c.vcall(p, g.Call)
+            w.vcall(c, p, g.Call)
         }
         syntax.EFunc(fl) {
-            c.vfuncLit(p, fl)
+            w.vfuncLit(c, p, fl)
         }
         // no else: an expression form added to syntax.Expr must get a case
         // here (A3). Constants and types own nothing and borrow nothing; an
@@ -1323,24 +1518,24 @@ func (c mut Checker) vread(p load.Program, e syntax.Expr) {
 
 // vplaceRead: a field or element chain of a tracked root is read at its
 // path (false if e is not one).
-func (c mut Checker) vplaceRead(p load.Program, e syntax.Expr) bool {
+func (w mut VWriter) vplaceRead(c Checker, p load.Program, e syntax.Expr) bool {
     let pl = c.placeOf(e)
     if !pl.isPlace || pl.root < 0 || pl.constant || !c.tracked(pl.root) {
         return false
     }
-    c.vemit(fmt.Sprintf("use %v %v %v", c.vsym(pl.root), vpath(pl.path), vpos(exprPos(e))))
-    c.vindexes(p, e)
+    w.vemit(c, fmt.Sprintf("use %v %v %v", c.vsym(pl.root), vpath(pl.path), vpos(exprPos(e))))
+    w.vindexes(c, p, e)
     return true
 }
 
-func (c mut Checker) vindexes(p load.Program, e syntax.Expr) {
+func (w mut VWriter) vindexes(c Checker, p load.Program, e syntax.Expr) {
     match e {
         syntax.ESelector(s) {
-            c.vindexes(p, s.X)
+            w.vindexes(c, p, s.X)
         }
         syntax.EIndex(x) {
-            c.vindexes(p, x.X)
-            c.vindexRead(p, x)
+            w.vindexes(c, p, x.X)
+            w.vindexRead(c, p, x)
         }
         else {
         }
@@ -1349,15 +1544,15 @@ func (c mut Checker) vindexes(p load.Program, e syntax.Expr) {
 
 // vindexRead: the indexes of x, whose base's address (or header, or
 // string) is known before they run (own.hk oindexRead).
-func (c mut Checker) vindexRead(p load.Program, x syntax.IndexExpr) {
+func (w mut VWriter) vindexRead(c Checker, p load.Program, x syntax.IndexExpr) {
     let mut held = false
     if !c.pureExpr(x.Index) || !c.pureExpr(x.Hi) {
-        held = c.vlend(x.X, x.Slice || c.ts.u(c.ts.strRead(c.typeOf(x.X))) == TString)
+        held = w.vlend(c, x.X, x.Slice || c.ts.u(c.ts.strRead(c.typeOf(x.X))) == TString)
     }
-    c.vread(p, x.Index)
-    c.vread(p, x.Hi)
+    w.vread(c, p, x.Index)
+    w.vread(c, p, x.Hi)
     if held {
-        c.vclose()
+        w.vclose(c)
     }
 }
 
@@ -1366,7 +1561,7 @@ func (c mut Checker) vindexRead(p load.Program, x syntax.IndexExpr) {
 // is refused, as for a call's argument. Not for one read as a counted copy
 // (Info.KeptOperands) nor for a variable read again by its address. loaded:
 // its value was read, not only its address.
-func (c mut Checker) vlend(e syntax.Expr, loaded bool) bool {
+func (w mut VWriter) vlend(c Checker, e syntax.Expr, loaded bool) bool {
     let pl = c.placeOf(e)
     if !pl.isPlace || pl.root < 0 || pl.constant || c.info.KeptOperands.has(exprId(e)) {
         return false
@@ -1378,27 +1573,27 @@ func (c mut Checker) vlend(e syntax.Expr, loaded bool) bool {
         return false
     }
     let pos = vpos(exprPos(e))
-    c.vopen("call b:hold " + pos)
-    if c.vlocalHolder(pl.root) {
-        for cd in c.vheldAll(pl.root) {
-            c.vemit(fmt.Sprintf("arg read %v %v 0 - %v", cd.root, vpath(cd.path), pos))
+    w.vopen(c, "call b:hold " + pos)
+    if w.vlocalHolder(c, pl.root) {
+        for cd in w.vheldAll(c, pl.root) {
+            w.vemit(c, fmt.Sprintf("arg read %v %v 0 - %v", cd.root, vpath(cd.path), pos))
         }
     }
-    c.vemit(fmt.Sprintf("arg read %v %v 0 - %v", c.vsym(pl.root), vpath(path), pos))
+    w.vemit(c, fmt.Sprintf("arg read %v %v 0 - %v", c.vsym(pl.root), vpath(path), pos))
     return true
 }
 
 // vplus writes the operands of e in order, each held while the later ones
 // run (own.hk oplus); it returns how many frames it left open.
-func (c mut Checker) vplus(p load.Program, e syntax.Expr, later bool) i64 {
+func (w mut VWriter) vplus(c Checker, p load.Program, e syntax.Expr, later bool) i64 {
     if e is syntax.EBinary(b) {
         let after = later && b.Op == "+"
-        let n = c.vplus(p, b.L, after || !c.pureExpr(b.R))
-        return n + c.vplus(p, b.R, after)
+        let n = w.vplus(c, p, b.L, after || !c.pureExpr(b.R))
+        return n + w.vplus(c, p, b.R, after)
     }
-    c.voperand(p, e)
+    w.voperand(c, p, e)
     let t = c.ts.strRead(c.typeOf(e))
-    if later && (!c.isCopy(t) || c.countedCopy(t)) && c.vlend(e, c.isCopy(t)) {
+    if later && (!c.isCopy(t) || c.countedCopy(t)) && w.vlend(c, e, c.isCopy(t)) {
         return 1
     }
     return 0
@@ -1406,61 +1601,61 @@ func (c mut Checker) vplus(p load.Program, e syntax.Expr, later bool) i64 {
 
 // vfuncLit: an own closure moves its tracked captures in; then the body
 // is a function of its own, where the captures cannot be moved.
-func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
+func (w mut VWriter) vfuncLit(c Checker, p load.Program, fl syntax.FuncLit) {
     let mut caps, _ = c.info.Captures.getClone(fl.Id)
     let mut list = ""
     for s in caps {
-        c.vemit(fmt.Sprintf("use %v - %v", c.vsym(s), vpos(fl.Pos)))
+        w.vemit(c, fmt.Sprintf("use %v - %v", c.vsym(s), vpos(fl.Pos)))
         if c.ownLit(fl) && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
-            c.vemit("bad own-func-moves-a-borrow " + vpos(fl.Pos))
+            w.vemit(c, "bad own-func-moves-a-borrow " + vpos(fl.Pos))
         } else if c.ownLit(fl) && (c.tracked(s) || c.ts.holdsBorrow(c.syms[s].Type)) {
             // (a copy holder too: the kept closure carries what it holds)
-            c.vemit(fmt.Sprintf("capmove %v %v", c.vsym(s), vpos(fl.Pos)))
+            w.vemit(c, fmt.Sprintf("capmove %v %v", c.vsym(s), vpos(fl.Pos)))
         }
         append(mut list, " " + c.vsym(s))
     }
-    if c.info.MutCaptures.has(fl.Id) {
-        let mut changed, _ = c.info.MutCaptures.getClone(fl.Id)
+    if w.hasChanged(c, fl.Id) {
+        let mut changed = w.changedBy(c, fl.Id)
         append(mut list, " |")
         for s in changed {
             append(mut list, " " + c.vsym(s))
         }
     }
-    append(mut c.vlitBodies, clone(fl.Body))
-    append(mut c.vlitIds, fl.Id)
-    let head = len(c.vlines)
+    append(mut w.vlitBodies, clone(fl.Body))
+    append(mut w.vlitIds, fl.Id)
+    let head = len(w.vlines)
     let mut kind = ""
     if c.ownLit(fl) {
         kind = " #own" // it holds its captures itself: nothing is lent to the call it goes to
     }
-    c.vopen(fmt.Sprintf("fnlit #%v%v%v", fl.Id, kind, list))
+    w.vopen(c, fmt.Sprintf("fnlit #%v%v%v", fl.Id, kind, list))
     for s in fl.Body.Stmts {
-        c.vstmt(p, s)
+        w.vstmt(c, p, s)
     }
-    c.vlitStores(fl.Id, c.closureCaps(fl.Id), head, fl.Pos) // those of the closures it calls too
-    c.vclose()
-    c.vlitChanges(fl.Id, caps, head)
-    truncate(mut c.vlitBodies, len(c.vlitBodies) - 1)
-    truncate(mut c.vlitIds, len(c.vlitIds) - 1)
+    w.vlitStores(c, fl.Id, c.closureCaps(fl.Id), head, fl.Pos) // those of the closures it calls too
+    w.vclose(c)
+    w.vlitChanges(c, fl.Id, caps, head)
+    truncate(mut w.vlitBodies, len(w.vlitBodies) - 1)
+    truncate(mut w.vlitIds, len(w.vlitIds) - 1)
 }
 
 // vmove: e is evaluated in a consuming position.
-func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
+func (w mut VWriter) vmove(c Checker, p load.Program, e syntax.Expr) {
     if c.info.TakeBorrows.has(exprId(e)) {
         // a place taken as a borrow: read (the holder it flows into holds it:
         // vflow, each source of a borrowing call)
-        let saved = c.vholdCall
+        let saved = w.vholdCall
         if e is syntax.ECall(xc) {
-            c.vholdCall = xc.Id
+            w.vholdCall = xc.Id
             for sa in c.exprSrcArgs(e) {
                 let spl = c.placeOf(sa.X)
                 if !spl.constant && (!spl.isPlace || spl.root < 0) {
-                    c.vemit("bad kept-borrow-of-a-temporary " + vpos(exprPos(e)))
+                    w.vemit(c, "bad kept-borrow-of-a-temporary " + vpos(exprPos(e)))
                 }
             }
         }
-        c.vread(p, e)
-        c.vholdCall = saved
+        w.vread(c, p, e)
+        w.vholdCall = saved
         return
     }
     let id = exprId(e)
@@ -1469,131 +1664,131 @@ func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
     let pl = c.placeOf(e)
     let pos = exprPos(e)
     if isView(e) {
-        c.vread(p, e)
+        w.vread(c, p, e)
         if known && t != TInvalid {
-            c.vemit("bad view-moved " + vpos(pos))
+            w.vemit(c, "bad view-moved " + vpos(pos))
         }
         return
     }
     if e is syntax.EFunc(fl) {
         let mut caps, _ = c.info.Captures.getClone(fl.Id)
         if !c.ownLit(fl) && len(caps) > 0 {
-            c.vemit("bad borrowing-closure-stored " + vpos(pos))
+            w.vemit(c, "bad borrowing-closure-stored " + vpos(pos))
         }
     } else if known && c.ts.kind(t) == KFunc && pl.isPlace && pl.direct && c.visVar(pl.root) && c.syms[pl.root].Borrow {
-        c.vemit("bad borrowed-func-stored " + vpos(pos))
+        w.vemit(c, "bad borrowed-func-stored " + vpos(pos))
     } else if c.isBorrowClosure(e) {
-        c.vemit("bad borrowing-closure-stored " + vpos(pos)) // a &func: its env is in this frame
+        w.vemit(c, "bad borrowing-closure-stored " + vpos(pos)) // a &func: its env is in this frame
     }
     if known && !c.isCopy(t) && c.tempFieldOf(e) && !c.noDropOnPath(e) {
-        c.vemit("bad field-of-dropped-temporary " + vpos(pos))
+        w.vemit(c, "bad field-of-dropped-temporary " + vpos(pos))
     }
     let _, bcall = c.borrowCallOf(e)
     if bcall && known && t != TInvalid && !c.isCopy(t) {
-        c.vflowEv("own", "borrow", pos) // own.hk omove's refusal, judged again by Lean
+        w.vflowEv(c, "own", "borrow", pos) // own.hk omove's refusal, judged again by Lean
     }
     let specMove = c.info.SpecMoves.has(id) && pl.isPlace && pl.direct
     if !specMove && (!pl.isPlace || pl.root < 0 || !known || c.isCopy(t) || pl.stringByte || pl.constant) {
-        c.vread(p, e)
+        w.vread(c, p, e)
         return
     }
-    c.vindexes(p, e)
+    w.vindexes(c, p, e)
     let mut df = 0
     if c.noDropOnPath(e) {
         df = 1
     }
     if specMove && os.Getenv("HONK_VERIFY_MUTATE") == "lastuse" {
-        c.vread(p, e) // debug: a last-use move said to be a counted copy (verify.sh)
+        w.vread(c, p, e) // debug: a last-use move said to be a counted copy (verify.sh)
         return
     }
-    c.vemit(fmt.Sprintf("move %v %v %v %v", c.vsym(pl.root), vpath(pl.path), df, vpos(pos)))
+    w.vemit(c, fmt.Sprintf("move %v %v %v %v", c.vsym(pl.root), vpath(pl.path), df, vpos(pos)))
 }
 
 // vassignTo: a new value is stored into target.
-func (c mut Checker) vassignTo(p load.Program, target syntax.Expr, pos syntax.Pos) {
+func (w mut VWriter) vassignTo(c Checker, p load.Program, target syntax.Expr, pos syntax.Pos) {
     let pl = c.placeOf(target)
     if !pl.isPlace || pl.root < 0 || pl.constant {
-        c.vread(p, target)
+        w.vread(c, p, target)
         return
     }
-    c.vindexes(p, target)
+    w.vindexes(c, p, target)
     let mut path = clone(pl.path)
     if os.Getenv("HONK_VERIFY_MUTATE") == "field" {
         path = "" // debug: a field's assignment said to be the whole variable's (verify.sh)
     }
-    c.vemit(fmt.Sprintf("assign %v %v %v", c.vsym(pl.root), vpath(path), vpos(pos)))
+    w.vemit(c, fmt.Sprintf("assign %v %v %v", c.vsym(pl.root), vpath(path), vpos(pos)))
 }
 
-func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
+func (w mut VWriter) vcall(c Checker, p load.Program, call syntax.CallExpr) {
     if !c.info.Calls.has(call.Id) {
         return
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
     if ci.Kind == CallPoolAll {
-        c.vcallAll(p, call)
+        w.vcallAll(c, p, call)
         return
     }
     if ci.Kind == CallThreadSpawn || ci.Kind == CallPoolGo {
-        c.vthreadFlows(call)
+        w.vthreadFlows(c, call)
     }
     if c.info.SlotCalls.has(call.Id) {
         // a not-found slot of this function (its frame's, a local from its
         // start): what may point into it cannot be returned (vretBorrow),
         // and each call zeroes it again (holders of it lose it)
         let slot, _ = c.info.SlotCalls.get(call.Id)
-        c.vslots.set(slot, true)
-        c.vemit(fmt.Sprintf("change %v - %v", c.vsym(slot), vpos(call.Pos)))
+        w.vslots.set(slot, true)
+        w.vemit(c, fmt.Sprintf("change %v - %v", c.vsym(slot), vpos(call.Pos)))
     }
-    if c.ts.hasBorrow(ci.Results) && !c.vplainSources(call, ci) && !(call.Id == c.vletCall && c.vplaceSources(call, ci, true) ||
-        call.Id == c.vargCall && c.vplaceSources(call, ci, true) ||
-            call.Id == c.vholdCall && c.vplaceSources(call, ci, true)) { // a temporary: refused where it is kept (vmove)
-        c.vpend("call-sources-behind-borrow") // several sources, or behind a borrow
+    if c.ts.hasBorrow(ci.Results) && !c.vplainSources(call, ci) && !(call.Id == w.vletCall && c.vplaceSources(call, ci, true) ||
+        call.Id == w.vargCall && c.vplaceSources(call, ci, true) ||
+            call.Id == w.vholdCall && c.vplaceSources(call, ci, true)) { // a temporary: refused where it is kept (vmove)
+        w.vpend(c, "call-sources-behind-borrow") // several sources, or behind a borrow
     }
     let mut callee = "v" // a function value: not seen
     if ci.Kind == CallBuiltin {
         callee = "b:" + ci.Name
     } else {
-        let k = c.viewCallee(ci)
+        let k = c.viewCalleeOf(ci)
         if k >= 0 {
             callee = fmt.Sprintf("%v", k)
         } else if k <= ifaceBase {
             callee = fmt.Sprintf("i%v", ifaceBase - k)
         }
     }
-    c.vopen(fmt.Sprintf("call %v %v", callee, vpos(call.Pos)))
-    let builtin0 = c.vInBuiltin
-    let callee0 = c.vCallee
-    let runs0 = c.vRuns
-    let stores0 = c.vStores
+    w.vopen(c, fmt.Sprintf("call %v %v", callee, vpos(call.Pos)))
+    let builtin0 = w.vInBuiltin
+    let callee0 = w.vCallee
+    let runs0 = w.vRuns
+    let stores0 = w.vStores
     let stores = (ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod || ci.Kind == CallValue || ci.Kind == CallIface) && c.mutHolderArg(call, ci)
     let runs = ci.Kind != CallBuiltin && ci.Kind != CallVariant // it runs a function, not a conversion or a value made
     let srcs = c.srcArgs(call, ci)
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
-        c.vcloneFunc(call.Args[0].X)
+        w.vcloneFunc(c, call.Args[0].X)
     }
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
         let rf = recvFun(call.Fun)
         if rf is syntax.ESelector(sel) {
-            c.vInBuiltin = ci.Kind == CallBuiltin
-            c.vRuns = runs
-            c.vStores = stores
-            c.vCallee = -1
+            w.vInBuiltin = ci.Kind == CallBuiltin
+            w.vRuns = runs
+            w.vStores = stores
+            w.vCallee = -1
             if ci.Kind == CallMethod {
-                c.vCallee = ci.Func
+                w.vCallee = ci.Func
             }
             let mut mode = ci.Recv.Mode
             if ci.Kind == CallMapMethod && os.Getenv("HONK_VERIFY_MUTATE") == "maprecv" {
                 mode = syntax.ModeRead // debug: a changed map said to be only read (verify.sh)
             }
-            c.varg(p, sel.X, mode, "r", ci.Recv.T, isSrcArg(srcs, sel.X))
+            w.varg(c, p, sel.X, mode, "r", ci.Recv.T, isSrcArg(srcs, sel.X))
         }
     } else if ci.Kind == CallValue {
         // the function value is lent for the call (a &func: what it borrows;
         // a closure of this function: its captures), as own.hk's ocall
         if os.Getenv("HONK_VERIFY_MUTATE") == "callee" {
-            c.vread(p, call.Fun) // debug: a called closure not lent (verify.sh)
+            w.vread(c, p, call.Fun) // debug: a called closure not lent (verify.sh)
         } else {
-            c.varg(p, call.Fun, syntax.ModeRead, "f", -1, true)
+            w.varg(c, p, call.Fun, syntax.ModeRead, "f", -1, true)
         }
     }
     for i in 0..len(call.Args) {
@@ -1604,53 +1799,53 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         if isTypeArg(call.Args[i].X) {
             continue
         }
-        c.vInBuiltin = ci.Kind == CallBuiltin
-        c.vRuns = runs
-        c.vStores = stores
-        c.vCallee = -1
+        w.vInBuiltin = ci.Kind == CallBuiltin
+        w.vRuns = runs
+        w.vStores = stores
+        w.vCallee = -1
         if (ci.Kind == CallFunc || ci.Kind == CallMethod) && !ci.Variadic {
-            c.vCallee = ci.Func
+            w.vCallee = ci.Func
         }
-        c.vconvArg(call, ci, i, mode)
+        w.vconvArg(c, call, ci, i, mode)
         let mut want = -1
         if i < len(ci.Params) && ci.Kind != CallBuiltin {
             want = ci.Params[i].T
         }
-        c.varg(p, call.Args[i].X, mode, fmt.Sprintf("%v", i), want, isSrcArg(srcs, call.Args[i].X))
+        w.varg(c, p, call.Args[i].X, mode, fmt.Sprintf("%v", i), want, isSrcArg(srcs, call.Args[i].X))
         if stores && ci.Variadic && i >= len(ci.Params) {
             let vpl = c.placeOf(call.Args[i].X)
             if vpl.isPlace && vpl.root >= 0 && !vpl.constant {
-                c.vemit(fmt.Sprintf("use %v %v #a%v %v", c.vsym(vpl.root), vpath(vpl.path), len(ci.Params) - 1, vpos(exprPos(call.Args[i].X)))) // in the last parameter's slice
+                w.vemit(c, fmt.Sprintf("use %v %v #a%v %v", c.vsym(vpl.root), vpath(vpl.path), len(ci.Params) - 1, vpos(exprPos(call.Args[i].X)))) // in the last parameter's slice
             }
         }
-        c.vConv = ""
+        w.vConv = ""
     }
-    c.vcallSrcs(call, ci)
-    c.vInBuiltin = builtin0
-    c.vRuns = runs0
-    c.vStores = stores0
-    c.vCallee = callee0
-    c.vclose()
+    w.vcallSrcs(c, call, ci)
+    w.vInBuiltin = builtin0
+    w.vRuns = runs0
+    w.vStores = stores0
+    w.vCallee = callee0
+    w.vclose(c)
     if ci.Kind == CallBuiltin && (ci.Name == "append" || ci.Name == "copy") && len(call.Args) >= 2 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
         for i in 1..len(call.Args) {
-            c.vflowTo(call.Args[0].X, call.Args[i].X, false, call.Pos)
+            w.vflowTo(c, call.Args[0].X, call.Args[i].X, false, call.Pos)
         }
     } else if c.mapHolderStore(call, ci) {
         if call.Fun is syntax.ESelector(sel) {
             for a in call.Args {
-                c.vflowTo(sel.X, a.X, false, call.Pos)
+                w.vflowTo(c, sel.X, a.X, false, call.Pos)
             }
         }
     } else if ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod || ci.Kind == CallValue || ci.Kind == CallIface {
-        c.vcallFlows(call, ci)
+        w.vcallFlows(c, call, ci)
     }
     if ci.Kind == CallValue {
-        c.vclosureCall(call.Fun, call.Pos)
-        c.vcloFlows(call.Fun, call)
+        w.vclosureCall(c, call.Fun, call.Pos)
+        w.vcloFlows(c, call.Fun, call)
     }
     for a in call.Args {
-        c.vclosureCall(a.X, call.Pos)
-        c.vcloFlows(a.X, call)
+        w.vclosureCall(c, a.X, call.Pos)
+        w.vcloFlows(c, a.X, call)
     }
 }
 
@@ -1659,42 +1854,42 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
 // result, it is refused here (bad); else it is written as a read argument
 // of index k<i> marked view, which honkverify judges against its keep
 // summary (a k<i> view to a parameter that may keep it is refused).
-func (c mut Checker) vconvArg(call syntax.CallExpr, ci CallInfo, i i64, mode i64) {
+func (w mut VWriter) vconvArg(c Checker, call syntax.CallExpr, ci CallInfo, i i64, mode i64) {
     let x = call.Args[i].X
     let id = exprId(x)
     if !c.borrowIfaces.has(id) {
         return
     }
-    c.vConvSeen.set(id, true)
+    w.vConvSeen.set(id, true)
     if mode != syntax.ModeRead {
-        c.vemit("bad iface-own " + vpos(exprPos(x)))
+        w.vemit(c, "bad iface-own " + vpos(exprPos(x)))
         return
     }
     for sa in c.srcArgs(call, ci) {
         if exprId(sa.X) == id {
-            c.vemit("bad iface-src " + vpos(exprPos(x)))
+            w.vemit(c, "bad iface-src " + vpos(exprPos(x)))
             return
         }
     }
-    c.vConv = fmt.Sprintf("k%v", kArgIndex(ci, i))
+    w.vConv = fmt.Sprintf("k%v", kArgIndex(ci, i))
 }
 
 // vconvHeld: the conversions of the function written that are not
 // arguments (a let, a return, a field): an interface value holding borrows.
-func (c mut Checker) vconvHeld(fid i64) {
+func (w mut VWriter) vconvHeld(c Checker, fid i64) {
     for id in c.borrowIfaceFn.keys() {
         let f, _ = c.borrowIfaceFn.get(id)
-        if f == fid && !c.vConvSeen.has(id) {
+        if f == fid && !w.vConvSeen.has(id) {
             let pos, _ = c.borrowIfacePos.get(id)
-            c.vemit("bad iface-held " + vpos(pos))
+            w.vemit(c, "bad iface-held " + vpos(pos))
         }
     }
 }
 
-func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, want i64, src bool) {
+func (w mut VWriter) varg(c Checker, p load.Program, x syntax.Expr, mode i64, idx0 string, want i64, src bool) {
     let mut idx = clone(idx0)
-    if c.vConv != "" {
-        idx = clone(c.vConv)
+    if w.vConv != "" {
+        idx = clone(w.vConv)
     }
     let pl = c.placeOf(x)
     let known = c.info.Types.has(exprId(x))
@@ -1710,18 +1905,18 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
                 }
             }
             if list != "" {
-                c.vemit("argownlit" + list + " " + vpos(pos))
+                w.vemit(c, "argownlit" + list + " " + vpos(pos))
             }
         }
         if pl.isPlace && pl.root >= 0 && known && !c.isCopy(t) && !pl.constant && !c.info.TakeBorrows.has(exprId(x)) {
             if os.Getenv("HONK_VERIFY_MUTATE") != "argown" { // debug: left out (verify.sh)
-                c.vemit(fmt.Sprintf("argown %v %v %v", c.vsym(pl.root), vpath(pl.path), vpos(pos)))
+                w.vemit(c, fmt.Sprintf("argown %v %v %v", c.vsym(pl.root), vpath(pl.path), vpos(pos)))
             }
         }
-        c.vmove(p, x)
-        let lent = want >= 0 && c.changesThrough(x, want) && c.vtargets(x, pl.root, idx)
-        if c.vRuns && !lent { // lent: already borrowed mut for the call
-            c.vheldArg(x, idx, pos)
+        w.vmove(c, p, x)
+        let lent = want >= 0 && c.changesThrough(x, want) && w.vtargets(c, x, pl.root, idx)
+        if w.vRuns && !lent { // lent: already borrowed mut for the call
+            w.vheldArg(c, x, idx, pos)
         }
         return
     }
@@ -1729,13 +1924,13 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
     let bmut = want >= 0 && c.changesThrough(x, want)
     let direct = bmut && taken
     if mode == syntax.ModeRead && x is syntax.ECall(xc) {
-        c.vargCall = xc.Id // a borrowing call of several sources, read: its sources are read
+        w.vargCall = xc.Id // a borrowing call of several sources, read: its sources are read
     }
-    c.vread(p, x)
-    c.vargCall = -1
-    c.vholdCall = -1
-    if c.vclosureLit(x) >= 0 {
-        c.vclosureArg(x, pos)
+    w.vread(c, p, x)
+    w.vargCall = -1
+    w.vholdCall = -1
+    if w.vclosureLit(c, x) >= 0 {
+        w.vclosureArg(c, x, pos)
         return
     }
     if mode == syntax.ModeRead && x is syntax.ECall(bc) && pl.isPlace && pl.root < 0 {
@@ -1745,51 +1940,51 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
                 let spl = c.placeOf(sa.X)
                 if spl.isPlace && spl.root >= 0 && !spl.constant {
                     let mut view = "-"
-                    if c.vConv != "" {
+                    if w.vConv != "" {
                         view = "view"
                     }
                     let mut path = spl.path + sa.Path
                     if !direct && (idx == "r" || idx == "f" || !src) && c.passedPtr(t) {
                         path = path + inside // passed as the pointer it holds
                     }
-                    c.vemit(fmt.Sprintf("arg %v %v %v %v %v %v", vword(direct), c.vsym(spl.root), vpath(path), idx, view, vpos(pos)))
+                    w.vemit(c, fmt.Sprintf("arg %v %v %v %v %v %v", vword(direct), c.vsym(spl.root), vpath(path), idx, view, vpos(pos)))
                 }
             }
         }
         return
     }
-    if bmut && !direct && mode == syntax.ModeRead && pl.isPlace && c.vlocalHolder(pl.root) {
+    if bmut && !direct && mode == syntax.ModeRead && pl.isPlace && w.vlocalHolder(c, pl.root) {
         // the holder, then what the callee may change through it: one argument
-        append(mut c.vlines, fmt.Sprintf("huse %v %v", c.vsym(pl.root), vpos(pos)))
-        append(mut c.vlines, fmt.Sprintf("arg read %v %v %v - %v", c.vsym(pl.root), vpath(pl.path), idx, vpos(pos)))
-        let _b = c.vtargets(x, pl.root, "c")
+        append(mut w.vlines, fmt.Sprintf("huse %v %v", c.vsym(pl.root), vpos(pos)))
+        append(mut w.vlines, fmt.Sprintf("arg read %v %v %v - %v", c.vsym(pl.root), vpath(pl.path), idx, vpos(pos)))
+        let _b = w.vtargets(c, x, pl.root, "c")
         return
     }
-    if bmut && !direct && mode == syntax.ModeRead && c.vtargets(x, pl.root, idx) {
+    if bmut && !direct && mode == syntax.ModeRead && w.vtargets(c, x, pl.root, idx) {
         return // lent as what lies behind it
     }
-    if !pl.isPlace && c.vRuns && !bmut {
-        c.vheldArg(x, idx, pos)
+    if !pl.isPlace && w.vRuns && !bmut {
+        w.vheldArg(c, x, idx, pos)
     }
     if !pl.isPlace || pl.root < 0 || pl.constant {
-        if c.vStores {
-            c.vopen("block #k" + idx) // argument idx is no place: nothing to hold (callTemp)
-            c.vclose()
+        if w.vStores {
+            w.vopen(c, "block #k" + idx) // argument idx is no place: nothing to hold (callTemp)
+            w.vclose(c)
         }
         return
     }
     // a &T read (h.k.Do(...), f(h.k)): the call reads what it points at
     let deref = known && !taken && c.ts.kind(t) == KBorrow && (mode == syntax.ModeRead && !bmut || c.info.DerefArgs.has(exprId(x)))
     if mode == syntax.ModeRead && known && c.isCopy(t) && !taken && !direct && !src && !deref {
-        if c.vStores && !c.ts.numberLike(t) {
+        if w.vStores && !c.ts.numberLike(t) {
             // but the callee may keep its text: which argument it is
-            c.vemit(fmt.Sprintf("use %v %v #a%v %v", c.vsym(pl.root), vpath(pl.path), idx, vpos(pos)))
+            w.vemit(c, fmt.Sprintf("use %v %v #a%v %v", c.vsym(pl.root), vpath(pl.path), idx, vpos(pos)))
         }
         return // a copy passed to read is a copy, not a borrow
     }
     let word = vword(mode == syntax.ModeMut || direct)
     let mut view = "-"
-    if pl.view || c.vConv != "" {
+    if pl.view || w.vConv != "" {
         view = "view"
     }
     let mut path = clone(pl.path)
@@ -1812,7 +2007,7 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
             let n, _ = strconv.ParseInt(idx, 10)
             widx = n
         }
-        let k, paths = c.wSummary(c.vCallee, widx)
+        let k, paths = c.wSummary(w.vCallee, widx)
         wknown = k
         let mut mutant = os.Getenv("HONK_VERIFY_MUTATE") == "writes" // debug: drop the first (verify.sh)
         for q in paths {
@@ -1825,16 +2020,16 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
     }
     if wknown {
         // the callee changes only these paths of the argument (its write set)
-        c.vemit(fmt.Sprintf("argw %v %v %v %v%v %v", c.vsym(pl.root), vpath(path), idx, view, wpaths, vpos(pos)))
+        w.vemit(c, fmt.Sprintf("argw %v %v %v %v%v %v", c.vsym(pl.root), vpath(path), idx, view, wpaths, vpos(pos)))
     } else {
-        c.vemit(fmt.Sprintf("arg %v %v %v %v %v %v", word, c.vsym(pl.root), vpath(path), idx, view, vpos(pos)))
+        w.vemit(c, fmt.Sprintf("arg %v %v %v %v %v %v", word, c.vsym(pl.root), vpath(path), idx, view, vpos(pos)))
     }
-    if mode == syntax.ModeMut && known && !deref && !c.vInBuiltin && c.ts.holdsMutBorrow(t) && c.vlocalHolder(pl.root) {
+    if mode == syntax.ModeMut && known && !deref && !w.vInBuiltin && c.ts.holdsMutBorrow(t) && w.vlocalHolder(c, pl.root) {
         // the callee may change what the holder's &mut borrows point at (in
         // place): each a mut borrow of the call, as own.hk counts them
-        let cs, _ = c.vcands.getClone(pl.root)
+        let cs, _ = w.vcands.getClone(pl.root)
         for cd in cs {
-            c.vemit(fmt.Sprintf("arg mut %v %v c - %v", cd.root, vpath(cd.path), vpos(pos))) // (c: of the argument before)
+            w.vemit(c, fmt.Sprintf("arg mut %v %v c - %v", cd.root, vpath(cd.path), vpos(pos))) // (c: of the argument before)
         }
     }
 }
@@ -1842,16 +2037,16 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx0 string, 
 // vheldArg: argument x, taken own or made for the call, holds borrows: what
 // they point at is read for the call (as own.hk's origins), so that no other
 // argument changes it.
-func (c mut Checker) vheldArg(x syntax.Expr, idx string, pos syntax.Pos) {
+func (w mut VWriter) vheldArg(c Checker, x syntax.Expr, idx string, pos syntax.Pos) {
     if c.info.TakeBorrows.has(exprId(x)) {
         let sas = c.exprSrcArgs(x)
         for sa in sas {
-            c.vheldPlace(sa.X, sa.Path + inside, idx, pos)
+            w.vheldPlace(c, sa.X, sa.Path + inside, idx, pos)
         }
         if len(sas) == 0 {
             let pl = c.placeOf(x)
             if pl.isPlace && pl.root >= 0 && !pl.constant {
-                c.vemit(fmt.Sprintf("arg read %v %v %v - %v", c.vsym(pl.root), vpath(c.takenPath(x, pl)), idx, vpos(pos)))
+                w.vemit(c, fmt.Sprintf("arg read %v %v %v - %v", c.vsym(pl.root), vpath(c.takenPath(x, pl)), idx, vpos(pos)))
             }
         }
         return
@@ -1862,13 +2057,13 @@ func (c mut Checker) vheldArg(x syntax.Expr, idx string, pos syntax.Pos) {
     match x {
         syntax.EStructLit(sl) {
             for f in sl.Fields {
-                c.vheldArg(f.Value, idx, pos)
+                w.vheldArg(c, f.Value, idx, pos)
             }
             return
         }
         syntax.EArrayLit(a) {
             for e in a.Elems {
-                c.vheldArg(e, idx, pos)
+                w.vheldArg(c, e, idx, pos)
             }
             return
         }
@@ -1877,11 +2072,11 @@ func (c mut Checker) vheldArg(x syntax.Expr, idx string, pos syntax.Pos) {
                 let ci, _ = c.info.Calls.getClone(call.Id)
                 if ci.Kind == CallVariant || ci.Kind == CallBuiltin {
                     for a in call.Args {
-                        c.vheldArg(a.X, idx, pos)
+                        w.vheldArg(c, a.X, idx, pos)
                     }
                 } else {
                     for sa in c.srcArgs(call, ci) {
-                        c.vheldPlace(sa.X, sa.Path + inside, idx, pos)
+                        w.vheldPlace(c, sa.X, sa.Path + inside, idx, pos)
                     }
                 }
             }
@@ -1892,17 +2087,17 @@ func (c mut Checker) vheldArg(x syntax.Expr, idx string, pos syntax.Pos) {
     }
     let pl = c.placeOf(x)
     if pl.isPlace {
-        if !c.vIsParam(pl.root) || strings.Contains(pl.path, ".&") {
-            c.vheldPlace(x, ".&", idx, pos) // else behind a parameter: its caller's arguments
+        if !w.vIsParam(c, pl.root) || strings.Contains(pl.path, ".&") {
+            w.vheldPlace(c, x, ".&", idx, pos) // else behind a parameter: its caller's arguments
         }
         return
     }
     match x { // part of a temporary: what all of it borrows
         syntax.ESelector(s) {
-            c.vheldArg(s.X, idx, pos)
+            w.vheldArg(c, s.X, idx, pos)
         }
         syntax.EIndex(i) {
-            c.vheldArg(i.X, idx, pos)
+            w.vheldArg(c, i.X, idx, pos)
         }
         else {
         }
@@ -1910,10 +2105,10 @@ func (c mut Checker) vheldArg(x syntax.Expr, idx string, pos syntax.Pos) {
 }
 
 // vheldPlace: the call reads x's place, at sub.
-func (c mut Checker) vheldPlace(x syntax.Expr, sub string, idx string, pos syntax.Pos) {
+func (w mut VWriter) vheldPlace(c Checker, x syntax.Expr, sub string, idx string, pos syntax.Pos) {
     let pl = c.placeOf(x)
     if pl.isPlace && pl.root >= 0 && !pl.constant {
-        c.vemit(fmt.Sprintf("arg read %v %v %v - %v", c.vsym(pl.root), vpath(pl.path + sub), idx, vpos(pos)))
+        w.vemit(c, fmt.Sprintf("arg read %v %v %v - %v", c.vsym(pl.root), vpath(pl.path + sub), idx, vpos(pos)))
     }
 }
 
@@ -1927,20 +2122,21 @@ func vword(isMut bool) string {
 // vtargets writes what the &mut borrows argument x holds point at, each a
 // mut borrow of the call; it reports whether one lies behind x itself (a
 // parameter, whose root is self).
-func (c mut Checker) vtargets(x syntax.Expr, self i64, idx string) bool {
+func (w mut VWriter) vtargets(c Checker, x syntax.Expr, self i64, idx string) bool {
     let mut behind = false
-    if self >= 0 && c.vlocalHolder(self) {
-        let cs, _ = c.vcands.getClone(self)
+    if self >= 0 && w.vlocalHolder(c, self) {
+        let cs, _ = w.vcands.getClone(self)
         for cd in cs {
-            c.vemit(fmt.Sprintf("arg mut %v %v %v - %v", cd.root, vpath(cd.path), idx, vpos(exprPos(x))))
+            w.vemit(c, fmt.Sprintf("arg mut %v %v %v - %v", cd.root, vpath(cd.path), idx, vpos(exprPos(x))))
         }
         return false
     }
     let pl = c.placeOf(x)
-    for l in c.argTargets(x, pl) {
+    let held, _ = c.argTargets(x, pl)
+    for l in held {
         if l.root >= 0 {
             behind = behind || l.root == self
-            c.vemit(fmt.Sprintf("arg mut %v %v %v - %v", c.vsym(l.root), vpath(l.path), idx, vpos(exprPos(x))))
+            w.vemit(c, fmt.Sprintf("arg mut %v %v %v - %v", c.vsym(l.root), vpath(l.path), idx, vpos(exprPos(x))))
         }
     }
     return behind
@@ -1948,7 +2144,7 @@ func (c mut Checker) vtargets(x syntax.Expr, self i64, idx string) bool {
 
 // vclosureLit: the literal of a closure that borrows (a literal, or a
 // let-bound one), or -1.
-func (c Checker) vclosureLit(e syntax.Expr) i64 {
+func (w mut VWriter) vclosureLit(c Checker, e syntax.Expr) i64 {
     match e {
         syntax.EFunc(fl) {
             if !c.ownLit(fl) {
@@ -1957,8 +2153,8 @@ func (c Checker) vclosureLit(e syntax.Expr) i64 {
         }
         syntax.EIdent(id) {
             let f = c.useOf(id.Id)
-            if c.vclos.has(f) {
-                let lit, _ = c.vclos.get(f)
+            if w.vclos.has(f) {
+                let lit, _ = w.vclos.get(f)
                 return lit
             }
         }
@@ -1971,13 +2167,13 @@ func (c Checker) vclosureLit(e syntax.Expr) i64 {
 // vclosureArg: a closure passed to a call (or called) borrows what it
 // captures, and what the closures it calls change, for the call: mut what
 // it changes, read the rest (copies read are copies).
-func (c mut Checker) vclosureArg(x syntax.Expr, pos syntax.Pos) {
-    let lit = c.vclosureLit(x)
+func (w mut VWriter) vclosureArg(c Checker, x syntax.Expr, pos syntax.Pos) {
+    let lit = w.vclosureLit(c, x)
     if lit < 0 {
         return
     }
-    let mut changed, _ = c.info.MutCaptures.getClone(lit)
-    c.vopen(fmt.Sprintf("argclo #%v %v", lit, vpos(pos)))
+    let mut changed = w.changedBy(c, lit)
+    w.vopen(c, fmt.Sprintf("argclo #%v %v", lit, vpos(pos)))
     for s in c.closureCaps(lit) {
         let mut isMut = false
         for k in changed {
@@ -1995,19 +2191,19 @@ func (c mut Checker) vclosureArg(x syntax.Expr, pos syntax.Pos) {
         if os.Getenv("HONK_VERIFY_MUTATE") == "cap" {
             word = "read" // debug: a changed capture said to be only read (verify.sh)
         }
-        c.vemit(fmt.Sprintf("cap %v %v", word, c.vsym(s)))
+        w.vemit(c, fmt.Sprintf("cap %v %v", word, c.vsym(s)))
     }
-    c.vclose()
+    w.vclose(c)
     for s in c.closureCaps(lit) {
-        if c.vlocalHolder(s) {
+        if w.vlocalHolder(c, s) {
             // what a captured holder holds is read whenever the closure runs
-            for cd in c.vheldAll(s) {
-                c.vemit(fmt.Sprintf("arg %v %v %v c - %v", vword(slices.Contains(changed, s) && c.ts.holdsMutBorrow(c.syms[s].Type)), cd.root, vpath(cd.path), vpos(pos)))
+            for cd in w.vheldAll(c, s) {
+                w.vemit(c, fmt.Sprintf("arg %v %v %v c - %v", vword(slices.Contains(changed, s) && c.ts.holdsMutBorrow(c.syms[s].Type)), cd.root, vpath(cd.path), vpos(pos)))
             }
         } else if slices.Contains(changed, s) && c.ts.holdsMutBorrow(c.syms[s].Type) {
             let targets, _ = c.mutTargets(s, "", c.syms[s].Type)
             for l in targets {
-                c.vemit(fmt.Sprintf("arg mut %v %v c - %v", c.vsym(l.root), vpath(l.path), vpos(pos)))
+                w.vemit(c, fmt.Sprintf("arg mut %v %v c - %v", c.vsym(l.root), vpath(l.path), vpos(pos)))
             }
         }
     }
@@ -2015,14 +2211,14 @@ func (c mut Checker) vclosureArg(x syntax.Expr, pos syntax.Pos) {
 
 // vclosureCall: calling (or passing) a closure that changes its captures
 // changes them.
-func (c mut Checker) vclosureCall(e syntax.Expr, pos syntax.Pos) {
+func (w mut VWriter) vclosureCall(c Checker, e syntax.Expr, pos syntax.Pos) {
     let mut lit = -1
     let mut self = "-"
     match e {
         syntax.EIdent(id) {
             let f = c.useOf(id.Id)
-            if c.vclos.has(f) {
-                let l, _ = c.vclos.get(f)
+            if w.vclos.has(f) {
+                let l, _ = w.vclos.get(f)
                 lit = l
                 self = c.vsym(f)
             }
@@ -2035,29 +2231,29 @@ func (c mut Checker) vclosureCall(e syntax.Expr, pos syntax.Pos) {
         else {
         }
     }
-    if lit < 0 || !c.info.MutCaptures.has(lit) {
+    if lit < 0 || !w.hasChanged(c, lit) {
         return
     }
-    let mut changed, _ = c.info.MutCaptures.getClone(lit)
+    let mut changed = w.changedBy(c, lit)
     let mut list = ""
     for s in changed {
         append(mut list, " " + c.vsym(s))
     }
     if list != "" {
-        c.vemit(fmt.Sprintf("capchange %v%v #%v %v", self, list, lit, vpos(pos)))
+        w.vemit(c, fmt.Sprintf("capchange %v%v #%v %v", self, list, lit, vpos(pos)))
     }
 }
 
 // vlitChanges: what the body's events (from line head on) change of the
 // closure lit's captures is in its change list too: own.hk's list says
 // nothing of a closure in dead code, which it does not walk.
-func (c mut Checker) vlitChanges(lit i64, caps []i64, head i64) {
-    let mut changed, _ = c.info.MutCaptures.getClone(lit)
+func (w mut VWriter) vlitChanges(c Checker, lit i64, caps []i64, head i64) {
+    let mut changed = w.changedBy(c, lit)
     let had = len(changed)
     let mut borrowers []string // s += f() changes a local borrow of s:
     let mut lenders []string   // the k-th borrower's variable
-    for i in head + 1..len(c.vlines) {
-        let ts = strings.Split(c.vlines[i], " ")
+    for i in head + 1..len(w.vlines) {
+        let ts = strings.Split(w.vlines[i], " ")
         let mut syms []string
         match ts[0] {
             "borrow" {
@@ -2102,18 +2298,18 @@ func (c mut Checker) vlitChanges(lit i64, caps []i64, head i64) {
         return
     }
     if had == 0 {
-        append(mut c.vlines[head], " |")
+        append(mut w.vlines[head], " |")
     }
     for s in changed[had:] {
-        append(mut c.vlines[head], " " + c.vsym(s))
+        append(mut w.vlines[head], " " + c.vsym(s))
     }
-    c.info.MutCaptures.set(lit, changed)
+    w.changed.set(lit, changed)
 }
 
 // vcloneFunc: cloning a function value that may borrow is refused.
-func (c mut Checker) vcloneFunc(e syntax.Expr) {
+func (w mut VWriter) vcloneFunc(c Checker, e syntax.Expr) {
     if c.isBorrowClosure(e) {
-        c.vemit("bad clone-of-borrowing-func " + vpos(exprPos(e)))
+        w.vemit(c, "bad clone-of-borrowing-func " + vpos(exprPos(e)))
         return
     }
     if c.ts.kind(c.typeOf(e)) != KFunc {
@@ -2127,20 +2323,20 @@ func (c mut Checker) vcloneFunc(e syntax.Expr) {
         }
         syntax.EIdent(id) {
             let f = c.useOf(id.Id)
-            bad = c.vclos.has(f) || c.visVar(f) && c.syms[f].Borrow
+            bad = w.vclos.has(f) || c.visVar(f) && c.syms[f].Borrow
         }
         else {
         }
     }
     if bad {
-        c.vemit("bad clone-of-borrowing-func " + vpos(exprPos(e)))
+        w.vemit(c, "bad clone-of-borrowing-func " + vpos(exprPos(e)))
     }
 }
 
 // vletFlows: `let mut` binding a call's borrowed result writes it into an
 // owned variable (flow own borrow, refused by Lean: A3); `let` without mut
 // binds the borrow itself (LetBorrows, CallLets).
-func (c mut Checker) vletFlows(s syntax.LetStmt) {
+func (w mut VWriter) vletFlows(c Checker, s syntax.LetStmt) {
     if !s.Mut {
         return
     }
@@ -2151,7 +2347,7 @@ func (c mut Checker) vletFlows(s syntax.LetStmt) {
         let ci, _ = c.info.Calls.getClone(call.Id)
         for i in 0..len(s.Names) {
             if s.Names[i].Name != "_" && i < len(ci.Results) && c.ts.kind(ci.Results[i]) == KBorrow {
-                c.vflowEv("own", "borrow", s.Pos)
+                w.vflowEv(c, "own", "borrow", s.Pos)
             }
         }
     }
@@ -2160,19 +2356,19 @@ func (c mut Checker) vletFlows(s syntax.LetStmt) {
 // vcallAll writes p.All(f(args), g(args)...) as ocallAll judges it: a call
 // of an unknown function, in whose block each call is written as any other,
 // then the borrows of its block again, lent to all of them together.
-func (c mut Checker) vcallAll(p load.Program, call syntax.CallExpr) {
+func (w mut VWriter) vcallAll(c Checker, p load.Program, call syntax.CallExpr) {
     if call.Fun is syntax.ESelector(sel) {
-        c.vread(p, sel.X)
+        w.vread(c, p, sel.X)
     }
-    c.vopen(fmt.Sprintf("call v %v", vpos(call.Pos)))
+    w.vopen(c, fmt.Sprintf("call v %v", vpos(call.Pos)))
     for a in call.Args {
-        let from = len(c.vlines)
-        c.vread(p, a.X)
+        let from = len(w.vlines)
+        w.vread(c, p, a.X)
         let mut lent []string
         let mut depth = 0
         let mut clo = false // in an argclo's block
-        for i in from..len(c.vlines) {
-            let l = c.vlines[i]
+        for i in from..len(w.vlines) {
+            let l = w.vlines[i]
             if l == "{" {
                 depth++
             } else if l == "}" {
@@ -2193,15 +2389,15 @@ func (c mut Checker) vcallAll(p load.Program, call syntax.CallExpr) {
             }
         }
         for l in lent {
-            append(mut c.vlines, clone(l))
+            append(mut w.vlines, clone(l))
         }
     }
-    c.vclose()
+    w.vclose(c)
     for a in call.Args {
         if a.X is syntax.ECall(inner) {
-            c.vclosureCall(inner.Fun, call.Pos) // lent again: changed again
+            w.vclosureCall(c, inner.Fun, call.Pos) // lent again: changed again
             for x in inner.Args {
-                c.vclosureCall(x.X, call.Pos)
+                w.vclosureCall(c, x.X, call.Pos)
             }
         }
     }
@@ -2213,7 +2409,7 @@ func (c mut Checker) vcallAll(p load.Program, call syntax.CallExpr) {
 // any holding borrows get a borrow of the caller's place (flow thread
 // borrow / holder, refused by Lean: A3); own and copy ones a value of
 // their own.
-func (c mut Checker) vthreadFlows(call syntax.CallExpr) {
+func (w mut VWriter) vthreadFlows(c Checker, call syntax.CallExpr) {
     if len(call.Args) != 1 {
         return
     }
@@ -2230,7 +2426,7 @@ func (c mut Checker) vthreadFlows(call syntax.CallExpr) {
             append(mut pts, pt)
         }
         for pt in pts {
-            c.vflowEv("thread", c.vflowSrc(pt), call.Pos)
+            w.vflowEv(c, "thread", c.vflowSrc(pt), call.Pos)
         }
     }
 }
@@ -2240,15 +2436,15 @@ func (c mut Checker) vthreadFlows(call syntax.CallExpr) {
 // Lean (Verify.lean flowEv) holds the verdicts: a borrow or a holder of
 // borrows into an owned slot or another thread is refused, any other row
 // accepted, an unknown name refused.
-func (c mut Checker) vflowEv(dst string, src string, pos syntax.Pos) {
-    c.vemit("flow " + dst + " " + src + " " + vpos(pos))
+func (w mut VWriter) vflowEv(c Checker, dst string, src string, pos syntax.Pos) {
+    w.vemit(c, "flow " + dst + " " + src + " " + vpos(pos))
 }
 
 // vflowSrc: what a parameter of this mode and type receives from its
 // caller: a value holding borrows (holder); a borrow of the caller's place
 // (mut, or read of a type that is not a copy, or of a function); a copy
 // (read of a copy type); otherwise a value of its own (own).
-func (c mut Checker) vflowSrc(pt PType) string {
+func (c Checker) vflowSrc(pt PType) string {
     if c.ts.holdsBorrow(pt.T) {
         return "holder"
     }

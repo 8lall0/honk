@@ -148,24 +148,19 @@ func (c Checker) litVal(e syntax.Expr) (CVal, bool) {
     }
 }
 
-// ConstValue is the value of constant declaration k (memoized). An error
+// ConstValue is the value of constant declaration k. An error
 // constant is a sentinel: its own kind.
-func (c mut Checker) ConstValue(p load.Program, k i64) CVal {
-    if c.constVals.has(k) {
-        let mut v, _ = c.constVals.getClone(k)
-        return v
-    }
+func (c Checker) ConstValue(p load.Program, k i64) CVal {
     let mut v = c.evalConst(p, c.constInit(p, k))
     if v.Kind == CError && !v.Nil && len(v.Kinds) == 0 {
         append(mut v.Kinds, k)
     }
-    c.constVals.set(k, clone(v))
     return v
 }
 
 // constStructOf is the struct literal a constant expression stands for
 // (through named constants and fields), or ENone.
-func (c mut Checker) constStructOf(p load.Program, e syntax.Expr) syntax.Expr {
+func (c Checker) constStructOf(p load.Program, e syntax.Expr) syntax.Expr {
     let mut sym = -1
     match e {
         syntax.EStructLit(_) {
@@ -200,7 +195,7 @@ func (c mut Checker) constStructOf(p load.Program, e syntax.Expr) syntax.Expr {
 }
 
 // evalConst evaluates a constant expression (the checker accepted it).
-func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
+func (c Checker) evalConst(p load.Program, e syntax.Expr) CVal {
     if c.runVals.has(exprId(e)) {
         let v, _ = c.runVals.getClone(exprId(e))
         return v
@@ -287,7 +282,7 @@ func normInt(v i64, k i64) CVal {
     return intConst(x, k)
 }
 
-func (c mut Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
+func (c Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
     let op = b.Op
     if op == "&&" {
         return CVal{ Kind: CBool, B: c.evalConst(p, b.L).B && c.evalConst(p, b.R).B }
@@ -420,7 +415,7 @@ func compareConst(a CVal, b CVal) i64 {
 }
 
 // evalConvert evaluates T(x) and error("literal") in a constant.
-func (c mut Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
+func (c Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
     let mut name = ""
     if call.Fun is syntax.EIdent(id) {
         name = id.Name

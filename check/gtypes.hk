@@ -8,24 +8,24 @@ import "syntax"
 import "unicode/utf8"
 
 // llType returns the LLVM type of t, or "" if not supported yet.
-func (g mut Gen) llType(t i64) string {
-    let k = g.c.ts.kind(t)
+func (g mut Gen) llType(ck Checker, t i64) string {
+    let k = ck.ts.kind(t)
     if k == KBasic {
-        if g.c.ts.list[t].IsInt {
-            if g.c.ts.list[t].Untyped {
+        if ck.ts.list[t].IsInt {
+            if ck.ts.list[t].Untyped {
                 return "i64"
             }
-            return sp("i%d", str(intBits(g.c.ts.list[t].Int)))
+            return sp("i%d", str(intBits(ck.ts.list[t].Int)))
         }
-        if g.c.ts.u(t) == TBool {
+        if ck.ts.u(t) == TBool {
             return "i1"
-        } else if g.c.ts.u(t) == TRune || t == TUntypedRune {
+        } else if ck.ts.u(t) == TRune || t == TUntypedRune {
             return "i32"
-        } else if g.c.ts.u(t) == TFloat || t == TUntypedFloat {
+        } else if ck.ts.u(t) == TFloat || t == TUntypedFloat {
             return "double"
-        } else if g.c.ts.u(t) == TF32 {
+        } else if ck.ts.u(t) == TF32 {
             return "float"
-        } else if g.c.ts.u(t) == TString {
+        } else if ck.ts.u(t) == TString {
             return "%str"
         } else if t == TError {
             return "%err"
@@ -33,15 +33,15 @@ func (g mut Gen) llType(t i64) string {
         return ""
     }
     if k == KNamed {
-        if g.c.ts.isIface(t) {
+        if ck.ts.isIface(t) {
             return "%iface"
         }
-        return g.namedType(t)
+        return g.namedType(ck, t)
     }
     if k == KFunc {
         return "%fn" // { code, environment }
     }
-    if k == KBorrow && g.c.ts.isStrView(t) {
+    if k == KBorrow && ck.ts.isStrView(t) {
         return "%str" // a string view: the bytes, cap -1
     }
     if k == KPointer || k == KMap || k == KChan || k == KRc || k == KWeak || k == KBorrow {
@@ -51,74 +51,74 @@ func (g mut Gen) llType(t i64) string {
         return "%slice"
     }
     if k == KArray {
-        let et = g.llType(g.c.ts.elem(t))
+        let et = g.llType(ck, ck.ts.elem(t))
         if et == "" {
             return ""
         }
-        return sp("[%d x %s]", str(g.c.ts.list[t].Len), et)
+        return sp("[%d x %s]", str(ck.ts.list[t].Len), et)
     }
     return ""
 }
 
 // mapEntryType is the LLVM type of one entry: the key (as an i64, or a
 // %str for string keys), then the value.
-func (g mut Gen) mapEntryType(mt i64) string {
+func (g mut Gen) mapEntryType(ck Checker, mt i64) string {
     let mut k = "i64"
-    if g.c.ts.strKey(g.c.ts.list[mt].Elem) {
+    if ck.ts.strKey(ck.ts.list[mt].Elem) {
         k = "%str"
     }
-    if g.encodedKey(mt) {
+    if g.encodedKey(ck, mt) {
         // the key's encoding (what the runtime hashes and compares), the
         // value, then the key itself
-        return sp("{ %%str, %s, %s }", g.llType(g.c.ts.list[mt].Val), g.llType(g.c.ts.list[mt].Elem))
+        return sp("{ %%str, %s, %s }", g.llType(ck, ck.ts.list[mt].Val), g.llType(ck, ck.ts.list[mt].Elem))
     }
-    return sp("{ %s, %s }", k, g.llType(g.c.ts.list[mt].Val))
+    return sp("{ %s, %s }", k, g.llType(ck, ck.ts.list[mt].Val))
 }
 
 // encodedKey reports whether map mt's keys are structs, arrays or enums
 // with payloads: the runtime keys them by their encoding (keyEncFn), a
 // string.
-func (g Gen) encodedKey(mt i64) bool {
-    if g.c.ts.kind(g.c.ts.list[mt].Elem) == KArray {
+func (g Gen) encodedKey(ck Checker, mt i64) bool {
+    if ck.ts.kind(ck.ts.list[mt].Elem) == KArray {
         return true
     }
-    let n = g.c.ts.namedOf(g.c.ts.list[mt].Elem)
+    let n = ck.ts.namedOf(ck.ts.list[mt].Elem)
     if n < 0 {
         return false
     }
-    return g.c.ts.named[n].Kind == NStruct || (g.c.ts.named[n].Kind == NEnum && !g.c.ts.payloadFree(n))
+    return ck.ts.named[n].Kind == NStruct || (ck.ts.named[n].Kind == NEnum && !ck.ts.payloadFree(n))
 }
 
 // mapArgs are the entry size (a constant) and whether keys are strings.
-func (g mut Gen) mapArgs(mt i64) (string, string) {
-    let es = sp("ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64)", g.mapEntryType(mt))
-    return es, boolStr(g.c.ts.strKey(g.c.ts.list[mt].Elem) || g.encodedKey(mt))
+func (g mut Gen) mapArgs(ck Checker, mt i64) (string, string) {
+    let es = sp("ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64)", g.mapEntryType(ck, mt))
+    return es, boolStr(ck.ts.strKey(ck.ts.list[mt].Elem) || g.encodedKey(ck, mt))
 }
 
-func (g mut Gen) typeOf(t i64, pos syntax.Pos) string {
-    let lt = g.llType(t)
+func (g mut Gen) typeOf(ck Checker, t i64, pos syntax.Pos) string {
+    let lt = g.llType(ck, t)
     if lt == "" {
-        g.errorf(pos, sp("values of type %s", g.c.ts.str(t)))
+        g.errorf(ck, pos, sp("values of type %s", ck.ts.str(t)))
         return "i64"
     }
     return lt
 }
 
 // modDotted is a module's path as written in LLVM names.
-func (g Gen) modDotted(m i64) string {
-    if m < 0 || g.c.modPaths[m] == "" {
+func (g Gen) modDotted(ck Checker, m i64) string {
+    if m < 0 || ck.modPaths[m] == "" {
         return "main"
     }
-    return strings.ReplaceAll(g.c.modPaths[m], "/", ".")
+    return strings.ReplaceAll(ck.modPaths[m], "/", ".")
 }
 
 // namedType declares a struct or enum type once and returns its name; a
 // std/simd vector is an LLVM vector type.
-func (g mut Gen) namedType(t i64) string {
-    let n = g.c.ts.namedOf(t)
-    if g.c.ts.named[n].Vector {
-        let at = g.c.ts.named[n].Fields[0]
-        return sp("<%d x %s>", str(g.c.ts.list[at].Len), g.llType(g.c.ts.elem(at)))
+func (g mut Gen) namedType(ck Checker, t i64) string {
+    let n = ck.ts.namedOf(t)
+    if ck.ts.named[n].Vector {
+        let at = ck.ts.named[n].Fields[0]
+        return sp("<%d x %s>", str(ck.ts.list[at].Len), g.llType(ck, ck.ts.elem(at)))
     }
     if g.types.has(n) {
         let mut name, _ = g.types.getClone(n)
@@ -128,16 +128,16 @@ func (g mut Gen) namedType(t i64) string {
     // of another unit to a literal one, and a call whose type differs from
     // the imported callee's is never inlined (x25519's u128 helpers: 86 ->
     // 52 us); pointers are opaque, so no type needs a name to refer to itself
-    let pos = g.c.ts.named[n].Pos
+    let pos = ck.ts.named[n].Pos
     let mut name = ""
-    if g.c.ts.named[n].Kind == NStruct {
+    if ck.ts.named[n].Kind == NStruct {
         let mut fs []string
-        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
-            append(mut fs, g.typeOf(g.c.ts.named[n].Fields[i], pos))
+        for let mut i = 0; i < len(ck.ts.named[n].Fields); i++ {
+            append(mut fs, g.typeOf(ck, ck.ts.named[n].Fields[i], pos))
         }
         name = sp("{ %s }", strings.Join(fs, ", "))
     } else {
-        name = sp("{ i64, [%d x i64] }", str(g.payloadWords(n)))
+        name = sp("{ i64, [%d x i64] }", str(g.payloadWords(ck, n)))
     }
     g.types.set(n, name)
     return name
@@ -145,12 +145,12 @@ func (g mut Gen) namedType(t i64) string {
 
 // payloadWords bounds the size of an enum's largest payload, in 8-byte
 // words (each field rounded up to a word).
-func (g Gen) payloadWords(n i64) i64 {
+func (g Gen) payloadWords(ck Checker, n i64) i64 {
     let mut max = 0
-    for let mut i = 0; i < len(g.c.ts.named[n].VFields); i++ {
+    for let mut i = 0; i < len(ck.ts.named[n].VFields); i++ {
         let mut w = 0
-        for let mut j = 0; j < len(g.c.ts.named[n].VFields[i]); j++ {
-            w += g.words(g.c.ts.named[n].VFields[i][j])
+        for let mut j = 0; j < len(ck.ts.named[n].VFields[i]); j++ {
+            w += g.words(ck, ck.ts.named[n].VFields[i][j])
         }
         if w > max {
             max = w
@@ -160,10 +160,10 @@ func (g Gen) payloadWords(n i64) i64 {
 }
 
 // words is an upper bound of t's size in 8-byte words.
-func (g Gen) words(t i64) i64 {
-    let k = g.c.ts.kind(t)
+func (g Gen) words(ck Checker, t i64) i64 {
+    let k = ck.ts.kind(t)
     if k == KBasic {
-        if g.c.ts.u(t) == TString {
+        if ck.ts.u(t) == TString {
             return 3
         }
         if t == TError {
@@ -171,7 +171,7 @@ func (g Gen) words(t i64) i64 {
         }
         return 1
     }
-    if k == KSlice || g.c.ts.isStrView(t) {
+    if k == KSlice || ck.ts.isStrView(t) {
         return 3 // (a read &string is a view: the string's three words)
     }
     if k == KFunc {
@@ -179,87 +179,87 @@ func (g Gen) words(t i64) i64 {
     }
     if k == KArray {
         // a [N]u8 takes N bytes, not N words; this bounds it either way
-        return g.c.ts.list[t].Len * g.words(g.c.ts.elem(t))
+        return ck.ts.list[t].Len * g.words(ck, ck.ts.elem(t))
     }
     if k == KNamed {
-        let n = g.c.ts.namedOf(t)
-        let nk = g.c.ts.named[n].Kind
+        let n = ck.ts.namedOf(t)
+        let nk = ck.ts.named[n].Kind
         if nk == NIface {
             return 2
         }
         if nk == NStruct {
             let mut w = 0
-            for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
-                w += g.words(g.c.ts.named[n].Fields[i])
+            for let mut i = 0; i < len(ck.ts.named[n].Fields); i++ {
+                w += g.words(ck, ck.ts.named[n].Fields[i])
             }
             return w
         }
-        return 1 + g.payloadWords(n)
+        return 1 + g.payloadWords(ck, n)
     }
     return 1
 }
 
 // variantType is the LLVM struct of one variant's payload.
-func (g mut Gen) variantType(n i64, idx i64) string {
-    let pos = g.c.ts.named[n].Pos
+func (g mut Gen) variantType(ck Checker, n i64, idx i64) string {
+    let pos = ck.ts.named[n].Pos
     let mut fs []string
-    for let mut i = 0; i < len(g.c.ts.named[n].VFields[idx]); i++ {
-        append(mut fs, g.typeOf(g.c.ts.named[n].VFields[idx][i], pos))
+    for let mut i = 0; i < len(ck.ts.named[n].VFields[idx]); i++ {
+        append(mut fs, g.typeOf(ck, ck.ts.named[n].VFields[idx][i], pos))
     }
     return sp("{ %s }", strings.Join(fs, ", "))
 }
 
 // byPtr reports whether a read parameter of type t is passed as a pointer
 // (a borrow) rather than by value: values that own memory are.
-func (g mut Gen) byPtr(t i64) bool {
-    let k = g.c.ts.kind(t)
+func (g mut Gen) byPtr(ck Checker, t i64) bool {
+    let k = ck.ts.kind(t)
     if k == KBasic {
-        return g.c.ts.u(t) == TString || t == TError
+        return ck.ts.u(t) == TString || t == TError
     }
     if k == KPointer || k == KFunc {
         return false
     }
-    if g.c.isCopy(t) {
+    if g.isCopy(ck, t) {
         // a large copy value goes by the address of a copy the caller
         // makes (an LLVM aggregate argument is moved field by field)
-        let size, _ = g.dbgSize(t)
+        let size, _ = g.dbgSize(ck, t)
         return size > 32
     }
     return true
 }
 
 // paramType is how a parameter of mode m and type t is passed.
-func (g mut Gen) paramType(pt PType, pos syntax.Pos) string {
-    if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) {
+func (g mut Gen) paramType(ck Checker, pt PType, pos syntax.Pos) string {
+    if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(ck, pt.T)) {
         return "ptr"
     }
-    return g.typeOf(pt.T, pos)
+    return g.typeOf(ck, pt.T, pos)
 }
 
 // needsDrop reports whether dropping a value of type t does anything.
-func (g mut Gen) needsDrop(t i64) bool {
+func (g mut Gen) needsDrop(ck Checker, t i64) bool {
     if g.dropMemo.has(t) {
         let v, _ = g.dropMemo.get(t)
         return v
     }
     let mut r = false
-    let k = g.c.ts.kind(t)
+    let k = ck.ts.kind(t)
     if k == KBasic {
-        r = g.c.ts.u(t) == TString || t == TError
+        r = ck.ts.u(t) == TString || t == TError
     } else if k == KSlice || k == KPointer || k == KMap || k == KChan || k == KFunc || k == KRc || k == KWeak {
         r = true // a chan handle is a copy type, but counted; a closure owns its env
     } else if k == KArray {
-        r = g.c.ts.list[t].Len > 0 && g.needsDrop(g.c.ts.elem(t))
+        r = ck.ts.list[t].Len > 0 && g.needsDrop(ck, ck.ts.elem(t))
     } else if k == KNamed {
         g.dropMemo.set(t, false) // recursion goes through pointers, which are true
-        let n = g.c.ts.namedOf(t)
-        r = g.c.ts.named[n].Methods.has("drop") || g.c.ts.named[n].Kind == NIface
-        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
-            r = r || g.needsDrop(g.c.ts.named[n].Fields[i])
+        let n = ck.ts.namedOf(t)
+        r = ck.ts.named[n].Methods.has("drop") || ck.ts.named[n].Kind == NIface
+        for let mut i = 0; i < len(ck.ts.named[n].Fields); i++ {
+            r = r || g.needsDrop(ck, ck.ts.named[n].Fields[i])
         }
-        for let mut i = 0; i < len(g.c.ts.named[n].VFields); i++ {
-            for let mut j = 0; j < len(g.c.ts.named[n].VFields[i]); j++ {
-                r = r || g.needsDrop(g.c.ts.named[n].VFields[i][j])
+        for let mut i = 0; i < len(ck.ts.named[n].VFields); i++ {
+            for let mut j = 0; j < len(ck.ts.named[n].VFields[i]); j++ {
+                r = r || g.needsDrop(ck, ck.ts.named[n].VFields[i][j])
             }
         }
     }
@@ -269,31 +269,31 @@ func (g mut Gen) needsDrop(t i64) bool {
 
 // plainCopy reports whether a t is copied by copying its bits: a copy type
 // holding no chan handles (copying those retains them).
-func (g mut Gen) plainCopy(t i64) bool {
-    return g.c.isCopy(t) && !g.needsDrop(t)
+func (g mut Gen) plainCopy(ck Checker, t i64) bool {
+    return g.isCopy(ck, t) && !g.needsDrop(ck, t)
 }
 
 // hasUserDrop reports whether t or something it holds by value has a drop
 // method (a zero value of it still needs dropping).
-func (g Gen) hasUserDrop(t i64) bool {
-    if g.c.ts.kind(t) == KArray {
-        return g.hasUserDrop(g.c.ts.elem(t))
+func (g Gen) hasUserDrop(ck Checker, t i64) bool {
+    if ck.ts.kind(t) == KArray {
+        return g.hasUserDrop(ck, ck.ts.elem(t))
     }
-    let n = g.c.ts.namedOf(t)
+    let n = ck.ts.namedOf(t)
     if n < 0 {
         return false
     }
-    if g.c.ts.named[n].Methods.has("drop") {
+    if ck.ts.named[n].Methods.has("drop") {
         return true
     }
-    for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
-        if g.hasUserDrop(g.c.ts.named[n].Fields[i]) {
+    for let mut i = 0; i < len(ck.ts.named[n].Fields); i++ {
+        if g.hasUserDrop(ck, ck.ts.named[n].Fields[i]) {
             return true
         }
     }
-    for let mut i = 0; i < len(g.c.ts.named[n].VFields); i++ {
-        for let mut j = 0; j < len(g.c.ts.named[n].VFields[i]); j++ {
-            if g.hasUserDrop(g.c.ts.named[n].VFields[i][j]) {
+    for let mut i = 0; i < len(ck.ts.named[n].VFields); i++ {
+        for let mut j = 0; j < len(ck.ts.named[n].VFields[i]); j++ {
+            if g.hasUserDrop(ck, ck.ts.named[n].VFields[i][j]) {
                 return true
             }
         }
@@ -303,14 +303,17 @@ func (g Gen) hasUserDrop(t i64) bool {
 
 // typeTag is type t's name in the names of its helpers (drop.T, desc.T...).
 // Two types of the same name (util.T of a/util and of b/util) get two.
-func (g mut Gen) typeTag(t i64) string {
+func (g mut Gen) typeTag(ck Checker, t i64) string {
     let known, ok = g.typeTags.getClone(t)
     if ok {
         return known
     }
-    let mut name = mangle(g.c.ts.str(t))
-    for g.tagsUsed.has(name) {
-        append(mut name, "_2")
+    let mut name = mangle(ck.ts.str(t))
+    if len(g.twins) > 0 && ck.ts.mentions(t, g.twins) {
+        append(mut name, "#" + str(t))
+    }
+    if g.tagsUsed.has(name) {
+        g.errorf(ck, g.lastPos, "internal: two types named " + name)
     }
     g.tagsUsed.set(name, true)
     g.typeTags.set(t, clone(name))
@@ -404,8 +407,8 @@ func arrayEnd(h mut Helper, i string, i1 string, loop string, step string, done 
 // eachEntry emits, in helper h, the head of a loop over the entries of map
 // m (a ptr, possibly null; with no dead entries: a copy, or compacted): it returns the entry's address and the labels
 // eachEnd needs.
-func (g mut Gen) eachEntry(h mut Helper, mt i64, m string) (string, string, string, string, string) {
-    let es, _ = g.mapArgs(mt)
+func (g mut Gen) eachEntry(ck Checker, h mut Helper, mt i64, m string) (string, string, string, string, string) {
+    let es, _ = g.mapArgs(ck, mt)
     let n = h.t()
     h.line(sp("%s = call i64 @honk_map_len(ptr %s)", n, m))
     let pre = h.label("pre")
@@ -430,8 +433,8 @@ func (g mut Gen) eachEntry(h mut Helper, mt i64, m string) (string, string, stri
 
 // eachEntryBack is eachEntry from the last entry to the first (closed by
 // eachEnd too).
-func (g mut Gen) eachEntryBack(h mut Helper, mt i64, m string) (string, string, string, string, string) {
-    let es, _ = g.mapArgs(mt)
+func (g mut Gen) eachEntryBack(ck Checker, h mut Helper, mt i64, m string) (string, string, string, string, string) {
+    let es, _ = g.mapArgs(ck, mt)
     let n = h.t()
     h.line(sp("%s = call i64 @honk_map_len(ptr %s)", n, m))
     let pre = h.label("pre")
@@ -466,7 +469,7 @@ func eachEnd(h mut Helper, i string, i1 string, loop string, done string) {
 }
 
 // emitDrop drops the value stored at addr.
-func (g mut Gen) emitDrop(addr string, t i64) {
+func (g mut Gen) emitDrop(ck Checker, addr string, t i64) {
     if t == -1 {
         // a raw buffer (variadic arguments being collected): freed
         let b = g.newTmp()
@@ -474,28 +477,28 @@ func (g mut Gen) emitDrop(addr string, t i64) {
         g.emit(sp("call void @honk_sys_free(ptr %s)", b))
         return
     }
-    if !g.needsDrop(t) {
+    if !g.needsDrop(ck, t) {
         return
     }
-    g.emit(sp("call void %s(ptr %s)", g.dropFn(t), addr))
+    g.emit(sp("call void %s(ptr %s)", g.dropFn(ck, t), addr))
 }
 
 // dropFn returns the function that drops a t stored at its argument.
-func (g mut Gen) dropFn(t i64) string {
-    if g.c.ts.u(t) == TString {
+func (g mut Gen) dropFn(ck Checker, t i64) string {
+    if ck.ts.u(t) == TString {
         return "@honk_str_free"
     }
     if t == TError {
         return "@honk_err_free"
     }
-    let name = sp("@\"drop.%s\"", g.typeTag(t))
+    let name = sp("@\"drop.%s\"", g.typeTag(ck, t))
     if g.helpers.has(name) {
         return name
     }
     g.helpers.set(name, true)
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%p) {\nentry:\n", name))
-    let k = g.c.ts.kind(t)
+    let k = ck.ts.kind(t)
     if k == KSlice {
         let s = h.t()
         let buf = h.t()
@@ -503,9 +506,9 @@ func (g mut Gen) dropFn(t i64) string {
         h.line(sp("%s = load %%slice, ptr %%p", s))
         h.line(sp("%s = extractvalue %%slice %s, 0", buf, s))
         h.line(sp("%s = extractvalue %%slice %s, 1", n, s))
-        let elem = g.c.ts.elem(t)
-        if g.needsDrop(elem) {
-            let et = g.llType(elem)
+        let elem = ck.ts.elem(t)
+        if g.needsDrop(ck, elem) {
+            let et = g.llType(ck, elem)
             let loop = h.label("loop")
             let body = h.label("body")
             let done = h.label("done")
@@ -521,13 +524,13 @@ func (g mut Gen) dropFn(t i64) string {
             h.line(sp("%s = sub i64 %s, 1", i1, i))
             let ep = h.t()
             h.line(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, et, buf, i1))
-            h.line(sp("call void %s(ptr %s)", g.dropFn(elem), ep))
+            h.line(sp("call void %s(ptr %s)", g.dropFn(ck, elem), ep))
             h.line(sp("br label %%%s", loop))
             h.put(sp("%s:\n", done))
         }
         h.line(sp("call void @honk_sys_free(ptr %s)", buf))
     } else if k == KPointer {
-        let elem = g.c.ts.elem(t)
+        let elem = ck.ts.elem(t)
         let q = h.t()
         let null = h.t()
         h.line(sp("%s = load ptr, ptr %%p", q))
@@ -536,43 +539,43 @@ func (g mut Gen) dropFn(t i64) string {
         let no = h.label("live")
         h.line(sp("br i1 %s, label %%%s, label %%%s", null, yes, no))
         h.put(sp("%s:\n", yes))
-        if g.hasUserDrop(elem) {
+        if g.hasUserDrop(ck, elem) {
             // a never-used box still holds a zero value, which is dropped
             let z = h.t()
-            h.line(sp("%s = alloca %s", z, g.llType(elem)))
-            h.line(sp("store %s zeroinitializer, ptr %s", g.llType(elem), z))
-            h.line(sp("call void %s(ptr %s)", g.dropFn(elem), z))
+            h.line(sp("%s = alloca %s", z, g.llType(ck, elem)))
+            h.line(sp("store %s zeroinitializer, ptr %s", g.llType(ck, elem), z))
+            h.line(sp("call void %s(ptr %s)", g.dropFn(ck, elem), z))
         }
         h.line("ret void")
         h.put(sp("%s:\n", no))
-        if g.needsDrop(elem) {
-            h.line(sp("call void %s(ptr %s)", g.dropFn(elem), q))
+        if g.needsDrop(ck, elem) {
+            h.line(sp("call void %s(ptr %s)", g.dropFn(ck, elem), q))
         }
         h.line(sp("call void @honk_sys_free(ptr %s)", q))
     } else if k == KMap {
         let m = h.t()
         h.line(sp("%s = load ptr, ptr %%p", m))
-        let key = g.c.ts.list[t].Elem
-        let val = g.c.ts.list[t].Val
-        let enc = g.encodedKey(t)
-        if g.c.ts.u(key) == TString || enc || g.needsDrop(val) {
+        let key = ck.ts.list[t].Elem
+        let val = ck.ts.list[t].Val
+        let enc = g.encodedKey(ck, t)
+        if ck.ts.u(key) == TString || enc || g.needsDrop(ck, val) {
             // last inserted first, like slices, fields and locals (a view
             // key is not freed: what it views is someone else's)
-            let es, _ = g.mapArgs(t)
+            let es, _ = g.mapArgs(ck, t)
             h.line(sp("call void @honk_map_compact(ptr %s, i64 %s)", m, es))
-            let e, i, i1, loop, done = g.eachEntryBack(mut h, t, m)
-            if g.c.ts.u(key) == TString || enc {
+            let e, i, i1, loop, done = g.eachEntryBack(ck, mut h, t, m)
+            if ck.ts.u(key) == TString || enc {
                 h.line(sp("call void @honk_str_free(ptr %s)", e))
             }
-            if enc && g.needsDrop(key) {
+            if enc && g.needsDrop(ck, key) {
                 let kp = h.t()
-                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, g.mapEntryType(t), e))
-                h.line(sp("call void %s(ptr %s)", g.dropFn(key), kp))
+                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, g.mapEntryType(ck, t), e))
+                h.line(sp("call void %s(ptr %s)", g.dropFn(ck, key), kp))
             }
-            if g.needsDrop(val) {
+            if g.needsDrop(ck, val) {
                 let vp = h.t()
-                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, g.mapEntryType(t), e))
-                h.line(sp("call void %s(ptr %s)", g.dropFn(val), vp))
+                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, g.mapEntryType(ck, t), e))
+                h.line(sp("call void %s(ptr %s)", g.dropFn(ck, val), vp))
             }
             eachEnd(mut h, i, i1, loop, done)
         }
@@ -582,7 +585,7 @@ func (g mut Gen) dropFn(t i64) string {
         h.line(sp("%s = load ptr, ptr %%p", ch))
         h.line(sp("call void @honk_chan_release(ptr %s)", ch))
     } else if k == KRc {
-        let elem = g.c.ts.elem(t)
+        let elem = ck.ts.elem(t)
         let q = h.t()
         let last = h.t()
         h.line(sp("%s = load ptr, ptr %%p", q))
@@ -591,10 +594,10 @@ func (g mut Gen) dropFn(t i64) string {
         let keep = h.label("keep")
         h.line(sp("br i1 %s, label %%%s, label %%%s", last, free, keep))
         h.put(sp("%s:\n", free))
-        if g.needsDrop(elem) {
+        if g.needsDrop(ck, elem) {
             let vp = h.t()
-            h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 3", vp, g.rcBlock(t), q))
-            h.line(sp("call void %s(ptr %s)", g.dropFn(elem), vp))
+            h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 3", vp, g.rcBlock(ck, t), q))
+            h.line(sp("call void %s(ptr %s)", g.dropFn(ck, elem), vp))
         }
         h.line(sp("call void @honk_rc_unweak(ptr %s)", q)) // the handles' weak reference
         h.line(sp("br label %%%s", keep))
@@ -610,44 +613,44 @@ func (g mut Gen) dropFn(t i64) string {
         h.line(sp("%s = extractvalue %%fn %s, 1", env, fv))
         h.line(sp("call void @honk_fn_release(ptr %s)", env))
     } else if k == KArray {
-        let elem = g.c.ts.elem(t)
+        let elem = ck.ts.elem(t)
         // last element first, like slices, fields and locals
-        let n = g.c.ts.list[t].Len
+        let n = ck.ts.list[t].Len
         let i, i1, loop, step, done = arrayLoop(mut h, n)
         let j = h.t()
         let ep = h.t()
         h.line(sp("%s = sub i64 %d, %s", j, str(n - 1), i))
-        h.line(sp("%s = getelementptr %s, ptr %%p, i64 0, i64 %s", ep, g.llType(t), j))
-        h.line(sp("call void %s(ptr %s)", g.dropFn(elem), ep))
+        h.line(sp("%s = getelementptr %s, ptr %%p, i64 0, i64 %s", ep, g.llType(ck, t), j))
+        h.line(sp("call void %s(ptr %s)", g.dropFn(ck, elem), ep))
         arrayEnd(mut h, i, i1, loop, step, done)
     } else if k == KNamed {
-        g.dropNamed(mut h, t)
+        g.dropNamed(ck, mut h, t)
     }
     h.line("ret void")
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
     return name
 }
 
-func (g mut Gen) dropNamed(h mut Helper, t i64) {
-    if g.c.ts.isIface(t) {
+func (g mut Gen) dropNamed(ck Checker, h mut Helper, t i64) {
+    if ck.ts.isIface(t) {
         // an owned interface: drop the boxed value with its type's drop
         h.line("call void @honk_iface_drop(ptr %p)")
         return
     }
-    let n = g.c.ts.namedOf(t)
-    let lt = g.llType(t)
-    if g.c.ts.named[n].Methods.has("drop") {
-        let fd, _ = g.c.ts.named[n].Methods.get("drop")
-        h.line(sp("call void %s(ptr %%p)", g.fnNameById(fd)))
+    let n = ck.ts.namedOf(t)
+    let lt = g.llType(ck, t)
+    if ck.ts.named[n].Methods.has("drop") {
+        let fd, _ = ck.ts.named[n].Methods.get("drop")
+        h.line(sp("call void %s(ptr %%p)", g.fnNameById(ck, fd)))
     }
-    if g.c.ts.named[n].Kind == NStruct {
-        for let mut i = len(g.c.ts.named[n].Fields) - 1; i >= 0; i-- {
-            let ft = g.c.ts.named[n].Fields[i]
-            if g.needsDrop(ft) {
+    if ck.ts.named[n].Kind == NStruct {
+        for let mut i = len(ck.ts.named[n].Fields) - 1; i >= 0; i-- {
+            let ft = ck.ts.named[n].Fields[i]
+            if g.needsDrop(ck, ft) {
                 let fp = h.t()
                 h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, lt, str(i)))
-                h.line(sp("call void %s(ptr %s)", g.dropFn(ft), fp))
+                h.line(sp("call void %s(ptr %s)", g.dropFn(ck, ft), fp))
             }
         }
         return
@@ -659,10 +662,10 @@ func (g mut Gen) dropNamed(h mut Helper, t i64) {
     let done = h.label("done")
     let mut cases []string
     let mut bodies = ""
-    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
+    for let mut vi = 0; vi < len(ck.ts.named[n].VFields); vi++ {
         let mut drops []i64
-        for let mut fi = len(g.c.ts.named[n].VFields[vi]) - 1; fi >= 0; fi-- {
-            if g.needsDrop(g.c.ts.named[n].VFields[vi][fi]) {
+        for let mut fi = len(ck.ts.named[n].VFields[vi]) - 1; fi >= 0; fi-- {
+            if g.needsDrop(ck, ck.ts.named[n].VFields[vi][fi]) {
                 append(mut drops, fi)
             }
         }
@@ -672,12 +675,12 @@ func (g mut Gen) dropNamed(h mut Helper, t i64) {
         let l = h.label("v")
         append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
         append(mut bodies, sp("%s:\n", l))
-        let vt = g.variantType(n, vi)
+        let vt = g.variantType(ck, n, vi)
         for j in 0..len(drops) {
             let fi = drops[j]
             let fp = h.t()
             append(mut bodies, sp("  %s = getelementptr %s, ptr %s, i32 0, i32 %d\n", fp, vt, pp, str(fi)))
-            append(mut bodies, sp("  call void %s(ptr %s)\n", g.dropFn(g.c.ts.named[n].VFields[vi][fi]), fp))
+            append(mut bodies, sp("  call void %s(ptr %s)\n", g.dropFn(ck, ck.ts.named[n].VFields[vi][fi]), fp))
         }
         append(mut bodies, sp("  br label %%%s\n", done))
     }
@@ -689,28 +692,28 @@ func (g mut Gen) dropNamed(h mut Helper, t i64) {
 // eqFn returns the function that compares two structs or enums of type t
 // stored at its arguments: field by field; for enums the variant, then its
 // payload. Floats compare as IEEE (NaN != NaN).
-func (g mut Gen) eqFn(t i64) string {
-    let name = sp("@\"eq.%s\"", g.typeTag(t))
+func (g mut Gen) eqFn(ck Checker, t i64) string {
+    let name = sp("@\"eq.%s\"", g.typeTag(ck, t))
     if g.helpers.has(name) {
         return name
     }
     g.helpers.set(name, true)
-    let n = g.c.ts.namedOf(t)
-    let lt = g.llType(t)
+    let n = ck.ts.namedOf(t)
+    let lt = g.llType(ck, t)
     let mut h = Helper{}
     h.put(sp("define private i1 %s(ptr %%a, ptr %%b) {\nentry:\n", name))
-    if n >= 0 && g.c.ts.named[n].Vector {
+    if n >= 0 && ck.ts.named[n].Vector {
         // lane by lane, all equal (floats as IEEE)
-        let at = g.c.ts.named[n].Fields[0]
-        let lanes = g.c.ts.list[at].Len
-        let et = g.c.ts.elem(at)
+        let at = ck.ts.named[n].Fields[0]
+        let lanes = ck.ts.list[at].Len
+        let et = ck.ts.elem(at)
         let va = h.t()
         let vb = h.t()
         let c = h.t()
         let r = h.t()
         h.line(sp("%s = load %s, ptr %%a", va, lt))
         h.line(sp("%s = load %s, ptr %%b", vb, lt))
-        if g.c.ts.u(et) == TFloat || g.c.ts.u(et) == TF32 {
+        if ck.ts.u(et) == TFloat || ck.ts.u(et) == TF32 {
             h.line(sp("%s = fcmp oeq %s %s, %s", c, lt, va, vb))
         } else {
             h.line(sp("%s = icmp eq %s %s, %s", c, lt, va, vb))
@@ -720,23 +723,23 @@ func (g mut Gen) eqFn(t i64) string {
         h.line(sp("%s = call i1 @%s(<%d x i1> %s)", r, f, str(lanes), c))
         h.line(sp("ret i1 %s", r))
         h.put("}\n\n")
-        append(mut g.helperDefs, h.sb)
+        g.helperDef(h.sb)
         return name
     }
     let no = h.label("no")
-    if g.c.ts.kind(t) == KArray {
-        let elem = g.c.ts.elem(t)
-        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+    if ck.ts.kind(t) == KArray {
+        let elem = ck.ts.elem(t)
+        let i, i1, loop, step, done = arrayLoop(mut h, ck.ts.list[t].Len)
         let ap = h.t()
         let bp = h.t()
-        h.line(sp("%s = getelementptr %s, ptr %%a, i64 0, i64 %s", ap, g.llType(t), i))
-        h.line(sp("%s = getelementptr %s, ptr %%b, i64 0, i64 %s", bp, g.llType(t), i))
-        g.eqOne(mut h, elem, ap, bp, no)
+        h.line(sp("%s = getelementptr %s, ptr %%a, i64 0, i64 %s", ap, g.llType(ck, t), i))
+        h.line(sp("%s = getelementptr %s, ptr %%b, i64 0, i64 %s", bp, g.llType(ck, t), i))
+        g.eqOne(ck, mut h, elem, ap, bp, no)
         arrayEnd(mut h, i, i1, loop, step, done)
         h.line("ret i1 true")
-    } else if g.c.ts.named[n].Kind == NStruct {
-        let fields = clone(g.c.ts.named[n].Fields)
-        g.eqFields(mut h, lt, "%a", "%b", fields, no)
+    } else if ck.ts.named[n].Kind == NStruct {
+        let fields = clone(ck.ts.named[n].Fields)
+        g.eqFields(ck, mut h, lt, "%a", "%b", fields, no)
         h.line("ret i1 true")
     } else {
         let ta = h.t()
@@ -755,8 +758,8 @@ func (g mut Gen) eqFn(t i64) string {
         let yes = h.label("yes")
         let mut cases []string
         let mut bodies []string
-        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
-            if len(g.c.ts.named[n].VFields[vi]) == 0 {
+        for let mut vi = 0; vi < len(ck.ts.named[n].VFields); vi++ {
+            if len(ck.ts.named[n].VFields[vi]) == 0 {
                 continue
             }
             let l = h.label("v")
@@ -765,15 +768,15 @@ func (g mut Gen) eqFn(t i64) string {
         }
         h.line(sp("switch i64 %s, label %%%s [ %s ]", ta, yes, strings.Join(cases, " ")))
         let mut k = 0
-        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
-            if len(g.c.ts.named[n].VFields[vi]) == 0 {
+        for let mut vi = 0; vi < len(ck.ts.named[n].VFields); vi++ {
+            if len(ck.ts.named[n].VFields[vi]) == 0 {
                 continue
             }
             h.put(sp("%s:\n", bodies[k]))
             k++
-            let vt = g.variantType(n, vi)
-            let fields = clone(g.c.ts.named[n].VFields[vi])
-            g.eqFields(mut h, vt, pa, pb, fields, no)
+            let vt = g.variantType(ck, n, vi)
+            let fields = clone(ck.ts.named[n].VFields[vi])
+            g.eqFields(ck, mut h, vt, pa, pb, fields, no)
             h.line(sp("br label %%%s", yes))
         }
         h.put(sp("%s:\n", yes))
@@ -782,7 +785,7 @@ func (g mut Gen) eqFn(t i64) string {
     h.put(sp("%s:\n", no))
     h.line("ret i1 false")
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
     return name
 }
 
@@ -791,31 +794,31 @@ func (g mut Gen) eqFn(t i64) string {
 // order; for enums the variant's order, then its payload. Fields are
 // integers, runes, strings or such structs and enums (the checker's
 // unordered).
-func (g mut Gen) cmpFn(t i64) string {
-    let name = sp("@\"cmp.%s\"", g.typeTag(t))
+func (g mut Gen) cmpFn(ck Checker, t i64) string {
+    let name = sp("@\"cmp.%s\"", g.typeTag(ck, t))
     if g.helpers.has(name) {
         return name
     }
     g.helpers.set(name, true)
-    let n = g.c.ts.namedOf(t)
-    let lt = g.llType(t)
+    let n = ck.ts.namedOf(t)
+    let lt = g.llType(ck, t)
     let mut h = Helper{}
     h.put(sp("define private i32 %s(ptr %%a, ptr %%b) {\nentry:\n", name))
     let lo = h.label("lo")
     let hi = h.label("hi")
-    if g.c.ts.kind(t) == KArray {
-        let elem = g.c.ts.elem(t)
-        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+    if ck.ts.kind(t) == KArray {
+        let elem = ck.ts.elem(t)
+        let i, i1, loop, step, done = arrayLoop(mut h, ck.ts.list[t].Len)
         let ap = h.t()
         let bp = h.t()
-        h.line(sp("%s = getelementptr %s, ptr %%a, i64 0, i64 %s", ap, g.llType(t), i))
-        h.line(sp("%s = getelementptr %s, ptr %%b, i64 0, i64 %s", bp, g.llType(t), i))
-        g.cmpOne(mut h, elem, ap, bp, lo, hi)
+        h.line(sp("%s = getelementptr %s, ptr %%a, i64 0, i64 %s", ap, g.llType(ck, t), i))
+        h.line(sp("%s = getelementptr %s, ptr %%b, i64 0, i64 %s", bp, g.llType(ck, t), i))
+        g.cmpOne(ck, mut h, elem, ap, bp, lo, hi)
         arrayEnd(mut h, i, i1, loop, step, done)
         h.line("ret i32 0")
-    } else if g.c.ts.named[n].Kind == NStruct {
-        let fields = clone(g.c.ts.named[n].Fields)
-        g.cmpFields(mut h, lt, "%a", "%b", fields, lo, hi)
+    } else if ck.ts.named[n].Kind == NStruct {
+        let fields = clone(ck.ts.named[n].Fields)
+        g.cmpFields(ck, mut h, lt, "%a", "%b", fields, lo, hi)
         h.line("ret i32 0")
     } else {
         let ta = h.t()
@@ -830,8 +833,8 @@ func (g mut Gen) cmpFn(t i64) string {
         let same = h.label("same")
         let mut cases []string
         let mut bodies []string
-        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
-            if len(g.c.ts.named[n].VFields[vi]) == 0 {
+        for let mut vi = 0; vi < len(ck.ts.named[n].VFields); vi++ {
+            if len(ck.ts.named[n].VFields[vi]) == 0 {
                 continue
             }
             let l = h.label("v")
@@ -840,15 +843,15 @@ func (g mut Gen) cmpFn(t i64) string {
         }
         h.line(sp("switch i64 %s, label %%%s [ %s ]", ta, same, strings.Join(cases, " ")))
         let mut k = 0
-        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
-            if len(g.c.ts.named[n].VFields[vi]) == 0 {
+        for let mut vi = 0; vi < len(ck.ts.named[n].VFields); vi++ {
+            if len(ck.ts.named[n].VFields[vi]) == 0 {
                 continue
             }
             h.put(sp("%s:\n", bodies[k]))
             k++
-            let vt = g.variantType(n, vi)
-            let fields = clone(g.c.ts.named[n].VFields[vi])
-            g.cmpFields(mut h, vt, pa, pb, fields, lo, hi)
+            let vt = g.variantType(ck, n, vi)
+            let fields = clone(ck.ts.named[n].VFields[vi])
+            g.cmpFields(ck, mut h, vt, pa, pb, fields, lo, hi)
             h.line(sp("br label %%%s", same))
         }
         h.put(sp("%s:\n", same))
@@ -859,43 +862,43 @@ func (g mut Gen) cmpFn(t i64) string {
     h.put(sp("%s:\n", hi))
     h.line("ret i32 1")
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
     return name
 }
 
 // cmpFields orders the fields at two addresses, branching to lo or hi on
 // the first difference.
-func (g mut Gen) cmpFields(h mut Helper, st string, a string, b string, types []i64, lo string, hi string) {
+func (g mut Gen) cmpFields(ck Checker, h mut Helper, st string, a string, b string, types []i64, lo string, hi string) {
     for i in 0..len(types) {
         let ap = h.t()
         let bp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, st, a, str(i)))
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", bp, st, b, str(i)))
-        g.cmpOne(mut h, types[i], ap, bp, lo, hi)
+        g.cmpOne(ck, mut h, types[i], ap, bp, lo, hi)
     }
 }
 
 // cmpOne orders the values of type ft at ap and bp, branching to lo or hi
 // if they differ.
-func (g mut Gen) cmpOne(h mut Helper, ft i64, ap string, bp string, lo string, hi string) {
+func (g mut Gen) cmpOne(ck Checker, h mut Helper, ft i64, ap string, bp string, lo string, hi string) {
     let c = h.t()
-    if g.c.ts.u(ft) == TString {
+    if ck.ts.u(ft) == TString {
         let x = h.t()
         let y = h.t()
         h.line(sp("%s = load %%str, ptr %s", x, ap))
         h.line(sp("%s = load %%str, ptr %s", y, bp))
         h.line(sp("%s = call i32 @honk_str_cmp(%%str %s, %%str %s)", c, x, y))
         g.cmpScalar(mut h, "i32", true, c, "0", lo, hi)
-    } else if g.isAggr(ft) {
-        h.line(sp("%s = call i32 %s(ptr %s, ptr %s)", c, g.cmpFn(ft), ap, bp))
+    } else if g.isAggr(ck, ft) {
+        h.line(sp("%s = call i32 %s(ptr %s, ptr %s)", c, g.cmpFn(ck, ft), ap, bp))
         g.cmpScalar(mut h, "i32", true, c, "0", lo, hi)
     } else {
-        let flt = g.llType(ft)
+        let flt = g.llType(ck, ft)
         let x = h.t()
         let y = h.t()
         h.line(sp("%s = load %s, ptr %s", x, flt, ap))
         h.line(sp("%s = load %s, ptr %s", y, flt, bp))
-        g.cmpScalar(mut h, flt, g.signed(ft), x, y, lo, hi)
+        g.cmpScalar(mut h, flt, g.signed(ck, ft), x, y, lo, hi)
     }
 }
 
@@ -921,30 +924,30 @@ func (g mut Gen) cmpScalar(h mut Helper, lt string, signed bool, x string, y str
 
 // eqFields compares the fields at two addresses, branching to no on the
 // first difference.
-func (g mut Gen) eqFields(h mut Helper, st string, a string, b string, types []i64, no string) {
+func (g mut Gen) eqFields(ck Checker, h mut Helper, st string, a string, b string, types []i64, no string) {
     for i in 0..len(types) {
         let ap = h.t()
         let bp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, st, a, str(i)))
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", bp, st, b, str(i)))
-        g.eqOne(mut h, types[i], ap, bp, no)
+        g.eqOne(ck, mut h, types[i], ap, bp, no)
     }
 }
 
 // eqOne compares the values of type ft at ap and bp, branching to no if
 // they differ.
-func (g mut Gen) eqOne(h mut Helper, ft i64, ap string, bp string, no string) {
+func (g mut Gen) eqOne(ck Checker, h mut Helper, ft i64, ap string, bp string, no string) {
     let eq = h.t()
-    if g.c.ts.u(ft) == TString {
+    if ck.ts.u(ft) == TString {
         let x = h.t()
         let y = h.t()
         h.line(sp("%s = load %%str, ptr %s", x, ap))
         h.line(sp("%s = load %%str, ptr %s", y, bp))
         h.line(sp("%s = call i1 @honk_str_eq(%%str %s, %%str %s)", eq, x, y))
-    } else if g.isAggr(ft) {
-        h.line(sp("%s = call i1 %s(ptr %s, ptr %s)", eq, g.eqFn(ft), ap, bp))
+    } else if g.isAggr(ck, ft) {
+        h.line(sp("%s = call i1 %s(ptr %s, ptr %s)", eq, g.eqFn(ck, ft), ap, bp))
     } else {
-        let flt = g.llType(ft)
+        let flt = g.llType(ck, ft)
         let x = h.t()
         let y = h.t()
         h.line(sp("%s = load %s, ptr %s", x, flt, ap))
@@ -985,16 +988,16 @@ func (g mut Gen) eqOne(h mut Helper, ft i64, ap string, bp string, no string) {
 // their bytes, structs field by field, enums as their tag then the
 // variant's fields. Two keys are == exactly when their encodings are
 // equal (keys hold no floats).
-func (g mut Gen) keyEncFn(t i64) string {
-    let name = sp("@\"key.%s\"", g.typeTag(t))
+func (g mut Gen) keyEncFn(ck Checker, t i64) string {
+    let name = sp("@\"key.%s\"", g.typeTag(ck, t))
     if g.helpers.has(name) {
         return name
     }
     g.helpers.set(name, true)
-    let lt = g.llType(t)
+    let lt = g.llType(ck, t)
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%out, ptr %%p) {\nentry:\n", name))
-    if g.c.ts.u(t) == TString {
+    if ck.ts.u(t) == TString {
         let s = h.t()
         let n = h.t()
         let np = h.t()
@@ -1004,18 +1007,18 @@ func (g mut Gen) keyEncFn(t i64) string {
         h.line(sp("store i64 %s, ptr %s", n, np))
         h.line(sp("call void @honk_append_bytes(ptr %%out, ptr %s, i64 8)", np))
         h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", s))
-    } else if g.c.ts.kind(t) == KArray {
-        let elem = g.c.ts.elem(t)
-        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+    } else if ck.ts.kind(t) == KArray {
+        let elem = ck.ts.elem(t)
+        let i, i1, loop, step, done = arrayLoop(mut h, ck.ts.list[t].Len)
         let ep = h.t()
-        h.line(sp("%s = getelementptr %s, ptr %%p, i64 0, i64 %s", ep, g.llType(t), i))
-        h.line(sp("call void %s(ptr %%out, ptr %s)", g.keyEncFn(elem), ep))
+        h.line(sp("%s = getelementptr %s, ptr %%p, i64 0, i64 %s", ep, g.llType(ck, t), i))
+        h.line(sp("call void %s(ptr %%out, ptr %s)", g.keyEncFn(ck, elem), ep))
         arrayEnd(mut h, i, i1, loop, step, done)
-    } else if g.isNamedValue(t) {
-        let n = g.c.ts.namedOf(t)
-        if g.c.ts.named[n].Kind == NStruct {
-            let fields = clone(g.c.ts.named[n].Fields)
-            g.keyEncFields(mut h, lt, "%p", fields)
+    } else if g.isNamedValue(ck, t) {
+        let n = ck.ts.namedOf(t)
+        if ck.ts.named[n].Kind == NStruct {
+            let fields = clone(ck.ts.named[n].Fields)
+            g.keyEncFields(ck, mut h, lt, "%p", fields)
         } else {
             h.line("call void @honk_append_bytes(ptr %out, ptr %p, i64 8)") // the tag
             let tag = h.t()
@@ -1025,8 +1028,8 @@ func (g mut Gen) keyEncFn(t i64) string {
             let done = h.label("done")
             let mut cases []string
             let mut bodies []string
-            for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
-                if len(g.c.ts.named[n].VFields[vi]) == 0 {
+            for let mut vi = 0; vi < len(ck.ts.named[n].VFields); vi++ {
+                if len(ck.ts.named[n].VFields[vi]) == 0 {
                     continue
                 }
                 let l = h.label("v")
@@ -1035,15 +1038,15 @@ func (g mut Gen) keyEncFn(t i64) string {
             }
             h.line(sp("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " ")))
             let mut k = 0
-            for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
-                if len(g.c.ts.named[n].VFields[vi]) == 0 {
+            for let mut vi = 0; vi < len(ck.ts.named[n].VFields); vi++ {
+                if len(ck.ts.named[n].VFields[vi]) == 0 {
                     continue
                 }
                 h.put(sp("%s:\n", bodies[k]))
                 k++
-                let vt = g.variantType(n, vi)
-                let fields = clone(g.c.ts.named[n].VFields[vi])
-                g.keyEncFields(mut h, vt, pp, fields)
+                let vt = g.variantType(ck, n, vi)
+                let fields = clone(ck.ts.named[n].VFields[vi])
+                g.keyEncFields(ck, mut h, vt, pp, fields)
                 h.line(sp("br label %%%s", done))
             }
             h.put(sp("%s:\n", done))
@@ -1054,67 +1057,67 @@ func (g mut Gen) keyEncFn(t i64) string {
     }
     h.line("ret void")
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
     return name
 }
 
 // keyEncFields encodes the fields of the struct (or variant) of LLVM type
 // st at address a.
-func (g mut Gen) keyEncFields(h mut Helper, st string, a string, types []i64) {
+func (g mut Gen) keyEncFields(ck Checker, h mut Helper, st string, a string, types []i64) {
     for i in 0..len(types) {
         let fp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, st, a, str(i)))
-        h.line(sp("call void %s(ptr %%out, ptr %s)", g.keyEncFn(types[i]), fp))
+        h.line(sp("call void %s(ptr %%out, ptr %s)", g.keyEncFn(ck, types[i]), fp))
     }
 }
 
 // rcBlock is the LLVM type of the block an rc T (or weak T) points to:
 // the count of handles, the borrow state, the weak count (+1 for all the
 // handles), the value.
-func (g mut Gen) rcBlock(t i64) string {
-    return sp("{ i64, i64, i64, %s }", g.llType(g.c.ts.elem(t)))
+func (g mut Gen) rcBlock(ck Checker, t i64) string {
+    return sp("{ i64, i64, i64, %s }", g.llType(ck, ck.ts.elem(t)))
 }
 
 // isNamedValue reports whether t is a struct or enum (not an interface).
-func (g Gen) isNamedValue(t i64) bool {
-    let n = g.c.ts.namedOf(t)
-    return n >= 0 && g.c.ts.named[n].Kind != NIface
+func (g Gen) isNamedValue(ck Checker, t i64) bool {
+    let n = ck.ts.namedOf(t)
+    return n >= 0 && ck.ts.named[n].Kind != NIface
 }
 
 // isAggr reports whether t is a struct, enum or array: compared by its
 // eqFn and cmpFn.
-func (g Gen) isAggr(t i64) bool {
-    return g.isNamedValue(t) || g.c.ts.kind(t) == KArray
+func (g Gen) isAggr(ck Checker, t i64) bool {
+    return g.isNamedValue(ck, t) || ck.ts.kind(t) == KArray
 }
 
 // cloneFn returns the function that deep-copies the t stored at its
 // argument and returns the copy.
-func (g mut Gen) cloneFn(t i64) string {
-    if g.c.ts.u(t) == TString {
+func (g mut Gen) cloneFn(ck Checker, t i64) string {
+    if ck.ts.u(t) == TString {
         return "@honk_str_clone_at"
     }
     if t == TError {
         return "@honk_err_clone_at"
     }
-    let name = sp("@\"clone.%s\"", g.typeTag(t))
+    let name = sp("@\"clone.%s\"", g.typeTag(ck, t))
     if g.helpers.has(name) {
         return name
     }
     g.helpers.set(name, true)
-    let lt = g.llType(t)
+    let lt = g.llType(ck, t)
     let mut h = Helper{}
     h.put(sp("define private %s %s(ptr %%p) {\nentry:\n", lt, name))
-    let k = g.c.ts.kind(t)
-    if k == KSlice && !g.needsDrop(g.c.ts.elem(t)) {
+    let k = ck.ts.kind(t)
+    if k == KSlice && !g.needsDrop(ck, ck.ts.elem(t)) {
         // elements that own nothing: their bits in one piece
         let s = h.t()
         let r = h.t()
         h.line(sp("%s = load %%slice, ptr %%p", s))
-        h.line(sp("%s = call %%slice @honk_slice_copy(%%slice %s, i64 %s)", r, s, sizeText(g.llType(g.c.ts.elem(t)))))
+        h.line(sp("%s = call %%slice @honk_slice_copy(%%slice %s, i64 %s)", r, s, sizeText(g.llType(ck, ck.ts.elem(t)))))
         h.line(sp("ret %%slice %s", r))
     } else if k == KSlice {
-        let elem = g.c.ts.elem(t)
-        let et = g.llType(elem)
+        let elem = ck.ts.elem(t)
+        let et = g.llType(ck, elem)
         let s = h.t()
         let buf = h.t()
         let n = h.t()
@@ -1146,7 +1149,7 @@ func (g mut Gen) cloneFn(t i64) string {
         let v = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i64 %s", src, et, buf, i))
         h.line(sp("%s = getelementptr %s, ptr %s, i64 %s", dst, et, nb, i))
-        h.line(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(elem), src))
+        h.line(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(ck, elem), src))
         h.line(sp("store %s %s, ptr %s", et, v, dst))
         h.line(sp("%s = add i64 %s, 1", i1, i))
         h.line(sp("br label %%%s", loop))
@@ -1159,8 +1162,8 @@ func (g mut Gen) cloneFn(t i64) string {
         h.line(sp("%s = insertvalue %%slice %s, i64 %s, 2", r3, r2, n))
         h.line(sp("ret %%slice %s", r3))
     } else if k == KPointer {
-        let elem = g.c.ts.elem(t)
-        let et = g.llType(elem)
+        let elem = ck.ts.elem(t)
+        let et = g.llType(ck, elem)
         let q = h.t()
         let null = h.t()
         h.line(sp("%s = load ptr, ptr %%p", q))
@@ -1178,40 +1181,40 @@ func (g mut Gen) cloneFn(t i64) string {
         h.line(sp("%s = getelementptr %s, ptr null, i64 1", gp, et))
         h.line(sp("%s = ptrtoint ptr %s to i64", size, gp))
         h.line(sp("%s = call ptr @honk_alloc(i64 %s)", nb, size))
-        h.line(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(elem), q))
+        h.line(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(ck, elem), q))
         h.line(sp("store %s %s, ptr %s", et, v, nb))
         h.line(sp("ret ptr %s", nb))
     } else if k == KMap {
         // copy the entries' bits, then replace what owns memory by clones
-        let es, isStr = g.mapArgs(t)
+        let es, isStr = g.mapArgs(ck, t)
         let m = h.t()
         let cp = h.t()
         h.line(sp("%s = load ptr, ptr %%p", m))
         h.line(sp("%s = call ptr @honk_map_copy(ptr %s, i64 %s, i1 %s)", cp, m, es, isStr))
-        let key = g.c.ts.list[t].Elem
-        let val = g.c.ts.list[t].Val
-        let enc = g.encodedKey(t)
-        if g.c.ts.u(key) == TString || enc || !g.plainCopy(val) {
-            let e, i, i1, loop, done = g.eachEntry(mut h, t, cp)
-            if g.c.ts.u(key) == TString || enc {
+        let key = ck.ts.list[t].Elem
+        let val = ck.ts.list[t].Val
+        let enc = g.encodedKey(ck, t)
+        if ck.ts.u(key) == TString || enc || !g.plainCopy(ck, val) {
+            let e, i, i1, loop, done = g.eachEntry(ck, mut h, t, cp)
+            if ck.ts.u(key) == TString || enc {
                 let kv = h.t()
                 h.line(sp("%s = call %%str @honk_str_clone_at(ptr %s)", kv, e))
                 h.line(sp("store %%str %s, ptr %s", kv, e))
             }
-            if enc && !g.plainCopy(key) {
-                let klt = g.llType(key)
+            if enc && !g.plainCopy(ck, key) {
+                let klt = g.llType(ck, key)
                 let kp = h.t()
                 let kv = h.t()
-                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, g.mapEntryType(t), e))
-                h.line(sp("%s = call %s %s(ptr %s)", kv, klt, g.cloneFn(key), kp))
+                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, g.mapEntryType(ck, t), e))
+                h.line(sp("%s = call %s %s(ptr %s)", kv, klt, g.cloneFn(ck, key), kp))
                 h.line(sp("store %s %s, ptr %s", klt, kv, kp))
             }
-            if !g.plainCopy(val) {
-                let vt = g.llType(val)
+            if !g.plainCopy(ck, val) {
+                let vt = g.llType(ck, val)
                 let vp = h.t()
                 let v = h.t()
-                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, g.mapEntryType(t), e))
-                h.line(sp("%s = call %s %s(ptr %s)", v, vt, g.cloneFn(val), vp))
+                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, g.mapEntryType(ck, t), e))
+                h.line(sp("%s = call %s %s(ptr %s)", v, vt, g.cloneFn(ck, val), vp))
                 h.line(sp("store %s %s, ptr %s", vt, v, vp))
             }
             eachEnd(mut h, i, i1, loop, done)
@@ -1239,25 +1242,25 @@ func (g mut Gen) cloneFn(t i64) string {
         h.line(sp("%s = load %%fn, ptr %%p", fv))
         h.line(sp("%s = call %%fn @honk_fn_clone(%%fn %s)", r, fv))
         h.line(sp("ret %%fn %s", r))
-    } else if k == KArray && !g.plainCopy(g.c.ts.elem(t)) {
-        let elem = g.c.ts.elem(t)
-        let et = g.llType(elem)
+    } else if k == KArray && !g.plainCopy(ck, ck.ts.elem(t)) {
+        let elem = ck.ts.elem(t)
+        let et = g.llType(ck, elem)
         let r = h.t()
         h.line(sp("%s = alloca %s", r, lt))
-        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+        let i, i1, loop, step, done = arrayLoop(mut h, ck.ts.list[t].Len)
         let src = h.t()
         let dst = h.t()
         let v = h.t()
-        h.line(sp("%s = getelementptr %s, ptr %%p, i64 0, i64 %s", src, g.llType(t), i))
+        h.line(sp("%s = getelementptr %s, ptr %%p, i64 0, i64 %s", src, g.llType(ck, t), i))
         h.line(sp("%s = getelementptr %s, ptr %s, i64 %s", dst, et, r, i))
-        h.line(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(elem), src))
+        h.line(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(ck, elem), src))
         h.line(sp("store %s %s, ptr %s", et, v, dst))
         arrayEnd(mut h, i, i1, loop, step, done)
         let rv = h.t()
         h.line(sp("%s = load %s, ptr %s", rv, lt, r))
         h.line(sp("ret %s %s", lt, rv))
     } else if k == KNamed {
-        g.cloneNamed(mut h, t, lt)
+        g.cloneNamed(ck, mut h, t, lt)
     } else {
         // a copy value: a plain load is the copy
         let v = h.t()
@@ -1265,40 +1268,40 @@ func (g mut Gen) cloneFn(t i64) string {
         h.line(sp("ret %s %s", lt, v))
     }
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
     return name
 }
 
-func (g mut Gen) cloneNamed(h mut Helper, t i64, lt string) {
-    let n = g.c.ts.namedOf(t)
-    if g.c.ts.named[n].Methods.has("clone") {
-        let fd, _ = g.c.ts.named[n].Methods.get("clone")
+func (g mut Gen) cloneNamed(ck Checker, h mut Helper, t i64, lt string) {
+    let n = ck.ts.namedOf(t)
+    if ck.ts.named[n].Methods.has("clone") {
+        let fd, _ = ck.ts.named[n].Methods.get("clone")
         let v = h.t()
         // clone methods take a read receiver: by pointer if it owns memory
         let mut arg = "ptr %p"
-        if !g.byPtr(t) {
+        if !g.byPtr(ck, t) {
             let l = h.t()
             h.line(sp("%s = load %s, ptr %%p", l, lt))
             arg = sp("%s %s", lt, l)
         }
-        h.line(sp("%s = call %s %s(%s)", v, lt, g.fnNameById(fd), arg))
+        h.line(sp("%s = call %s %s(%s)", v, lt, g.fnNameById(ck, fd), arg))
         h.line(sp("ret %s %s", lt, v))
         return
     }
-    if g.c.ts.named[n].Kind == NStruct {
+    if ck.ts.named[n].Kind == NStruct {
         let mut acc = "undef"
-        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
-            let f = g.c.ts.named[n].Fields[i]
+        for let mut i = 0; i < len(ck.ts.named[n].Fields); i++ {
+            let f = ck.ts.named[n].Fields[i]
             let fp = h.t()
             let v = h.t()
             let next = h.t()
-            let ft = g.llType(f)
+            let ft = g.llType(ck, f)
             h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, lt, str(i)))
-            h.line(sp("%s = call %s %s(ptr %s)", v, ft, g.cloneFn(f), fp))
+            h.line(sp("%s = call %s %s(ptr %s)", v, ft, g.cloneFn(ck, f), fp))
             h.line(sp("%s = insertvalue %s %s, %s %s, %d", next, lt, acc, ft, v, str(i)))
             acc = next
         }
-        if len(g.c.ts.named[n].Fields) == 0 {
+        if len(ck.ts.named[n].Fields) == 0 {
             acc = "zeroinitializer"
         }
         h.line(sp("ret %s %s", lt, acc))
@@ -1318,23 +1321,23 @@ func (g mut Gen) cloneNamed(h mut Helper, t i64, lt string) {
     let done = h.label("done")
     let mut cases []string
     let mut bodies = ""
-    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
-        if len(g.c.ts.named[n].VFields[vi]) == 0 {
+    for let mut vi = 0; vi < len(ck.ts.named[n].VFields); vi++ {
+        if len(ck.ts.named[n].VFields[vi]) == 0 {
             continue
         }
         let l = h.label("v")
         append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
         append(mut bodies, sp("%s:\n", l))
-        let vt = g.variantType(n, vi)
-        for let mut fi = 0; fi < len(g.c.ts.named[n].VFields[vi]); fi++ {
-            let f = g.c.ts.named[n].VFields[vi][fi]
+        let vt = g.variantType(ck, n, vi)
+        for let mut fi = 0; fi < len(ck.ts.named[n].VFields[vi]); fi++ {
+            let f = ck.ts.named[n].VFields[vi][fi]
             let spp = h.t()
             let dp = h.t()
             let v = h.t()
-            let ft = g.llType(f)
+            let ft = g.llType(ck, f)
             append(mut bodies, sp("  %s = getelementptr %s, ptr %s, i32 0, i32 %d\n", spp, vt, pp, str(fi)))
             append(mut bodies, sp("  %s = getelementptr %s, ptr %s, i32 0, i32 %d\n", dp, vt, op, str(fi)))
-            append(mut bodies, sp("  %s = call %s %s(ptr %s)\n", v, ft, g.cloneFn(f), spp))
+            append(mut bodies, sp("  %s = call %s %s(ptr %s)\n", v, ft, g.cloneFn(ck, f), spp))
             append(mut bodies, sp("  store %s %s, ptr %s\n", ft, v, dp))
         }
         append(mut bodies, sp("  br label %%%s\n", done))
@@ -1354,8 +1357,8 @@ func (g mut Gen) cloneNamed(h mut Helper, t i64, lt string) {
 // a zero, chans/rc/weak/funcs absent, interfaces empty, errors error.No,
 // structs and arrays field by field (private fields too), enums their
 // first variant with a zero payload.
-func (g mut Gen) zeroFn(t i64) string {
-    let name = sp("@\"zero.%s\"", g.typeTag(t))
+func (g mut Gen) zeroFn(ck Checker, t i64) string {
+    let name = sp("@\"zero.%s\"", g.typeTag(ck, t))
     if g.helpers.has(name) {
         return name
     }
@@ -1363,19 +1366,19 @@ func (g mut Gen) zeroFn(t i64) string {
     let mut h = Helper{}
     h.put(sp("define private i1 %s(ptr %%a) {\nentry:\n", name))
     let no = h.label("no")
-    let n = g.c.ts.namedOf(t)
-    let lt = g.llType(t)
-    if g.c.ts.kind(t) == KArray {
-        let elem = g.c.ts.elem(t)
-        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+    let n = ck.ts.namedOf(t)
+    let lt = g.llType(ck, t)
+    if ck.ts.kind(t) == KArray {
+        let elem = ck.ts.elem(t)
+        let i, i1, loop, step, done = arrayLoop(mut h, ck.ts.list[t].Len)
         let ap = h.t()
-        h.line(sp("%s = getelementptr %s, ptr %%a, i64 0, i64 %s", ap, g.llType(t), i))
-        g.zeroOne(mut h, elem, ap, no)
+        h.line(sp("%s = getelementptr %s, ptr %%a, i64 0, i64 %s", ap, g.llType(ck, t), i))
+        g.zeroOne(ck, mut h, elem, ap, no)
         arrayEnd(mut h, i, i1, loop, step, done)
-    } else if n >= 0 && g.c.ts.kind(t) == KNamed && g.c.ts.named[n].Vector {
-        let at = g.c.ts.named[n].Fields[0]
-        let esz, _ = g.dbgSize(g.c.ts.elem(at))
-        let bits = g.c.ts.list[at].Len * esz * 8
+    } else if n >= 0 && ck.ts.kind(t) == KNamed && ck.ts.named[n].Vector {
+        let at = ck.ts.named[n].Fields[0]
+        let esz, _ = g.dbgSize(ck, ck.ts.elem(at))
+        let bits = ck.ts.list[at].Len * esz * 8
         let v = h.t()
         let c = h.t()
         h.line(sp("%s = load i%d, ptr %%a", v, str(bits)))
@@ -1383,14 +1386,14 @@ func (g mut Gen) zeroFn(t i64) string {
         let ok = h.label("ok")
         h.line(sp("br i1 %s, label %%%s, label %%%s", c, no, ok))
         h.put(sp("%s:\n", ok))
-    } else if n >= 0 && g.c.ts.kind(t) == KNamed && g.c.ts.named[n].Kind == NStruct {
-        let fields = clone(g.c.ts.named[n].Fields)
+    } else if n >= 0 && ck.ts.kind(t) == KNamed && ck.ts.named[n].Kind == NStruct {
+        let fields = clone(ck.ts.named[n].Fields)
         for i in 0..len(fields) {
             let fp = h.t()
             h.line(sp("%s = getelementptr %s, ptr %%a, i32 0, i32 %d", fp, lt, str(i)))
-            g.zeroOne(mut h, fields[i], fp, no)
+            g.zeroOne(ck, mut h, fields[i], fp, no)
         }
-    } else if n >= 0 && g.c.ts.kind(t) == KNamed && g.c.ts.named[n].Kind == NEnum {
+    } else if n >= 0 && ck.ts.kind(t) == KNamed && ck.ts.named[n].Kind == NEnum {
         let tag = h.t()
         let c = h.t()
         h.line(sp("%s = load i64, ptr %%a", tag))
@@ -1398,31 +1401,31 @@ func (g mut Gen) zeroFn(t i64) string {
         let first = h.label("first")
         h.line(sp("br i1 %s, label %%%s, label %%%s", c, no, first))
         h.put(sp("%s:\n", first))
-        if len(g.c.ts.named[n].VFields) > 0 && len(g.c.ts.named[n].VFields[0]) > 0 {
+        if len(ck.ts.named[n].VFields) > 0 && len(ck.ts.named[n].VFields[0]) > 0 {
             let pa = h.t()
             h.line(sp("%s = getelementptr %s, ptr %%a, i32 0, i32 1", pa, lt))
-            let vt = g.variantType(n, 0)
-            let fields = clone(g.c.ts.named[n].VFields[0])
+            let vt = g.variantType(ck, n, 0)
+            let fields = clone(ck.ts.named[n].VFields[0])
             for i in 0..len(fields) {
                 let fp = h.t()
                 h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pa, str(i)))
-                g.zeroOne(mut h, fields[i], fp, no)
+                g.zeroOne(ck, mut h, fields[i], fp, no)
             }
         }
     } else {
-        g.zeroOne(mut h, t, "%a", no)
+        g.zeroOne(ck, mut h, t, "%a", no)
     }
     h.line("ret i1 true")
     h.put(sp("%s:\n", no))
     h.line("ret i1 false")
     h.put("}\n\n")
-    append(mut g.helperDefs, h.sb)
+    g.helperDef(h.sb)
     return name
 }
 
 // zeroOne branches to no unless the value of type t at p is zero.
-func (g mut Gen) zeroOne(h mut Helper, t i64, p string, no string) {
-    let k = g.c.ts.kind(t)
+func (g mut Gen) zeroOne(ck Checker, h mut Helper, t i64, p string, no string) {
+    let k = ck.ts.kind(t)
     let ok = h.label("z")
     let c = h.t()
     if k == KBasic && t == TError {
@@ -1439,7 +1442,7 @@ func (g mut Gen) zeroOne(h mut Helper, t i64, p string, no string) {
         h.line(sp("%s = icmp ne ptr %s, null", a, m))
         h.line(sp("%s = icmp ne i64 %s, 0", b, kv))
         h.line(sp("%s = or i1 %s, %s", c, a, b))
-    } else if k == KBasic && g.c.ts.u(t) == TString || k == KSlice {
+    } else if k == KBasic && ck.ts.u(t) == TString || k == KSlice {
         let lp = h.t()
         let l = h.t()
         let mut st = "%slice"
@@ -1451,7 +1454,7 @@ func (g mut Gen) zeroOne(h mut Helper, t i64, p string, no string) {
         h.line(sp("%s = icmp ne i64 %s, 0", c, l))
     } else if k == KBasic {
         // integers, bool, rune, floats: the bits
-        let lt = g.llType(t)
+        let lt = g.llType(ck, t)
         let mut it = lt
         if lt == "double" {
             it = "i64"
@@ -1477,7 +1480,7 @@ func (g mut Gen) zeroOne(h mut Helper, t i64, p string, no string) {
         h.line(sp("br i1 %s, label %%%s, label %%%s", isNull, ok, inner))
         h.put(sp("%s:\n", inner))
         let r = h.t()
-        h.line(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(g.c.ts.elem(t)), b))
+        h.line(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(ck, ck.ts.elem(t)), b))
         h.line(sp("br i1 %s, label %%%s, label %%%s", r, ok, no))
         h.put(sp("%s:\n", ok))
         return
@@ -1485,7 +1488,7 @@ func (g mut Gen) zeroOne(h mut Helper, t i64, p string, no string) {
         let v = h.t()
         h.line(sp("%s = load ptr, ptr %s", v, p))
         h.line(sp("%s = icmp ne ptr %s, null", c, v))
-    } else if k == KFunc || g.c.ts.isIface(t) {
+    } else if k == KFunc || ck.ts.isIface(t) {
         // a function's code, an interface's descriptor
         let fp = h.t()
         let v = h.t()
@@ -1501,7 +1504,7 @@ func (g mut Gen) zeroOne(h mut Helper, t i64, p string, no string) {
     } else {
         // structs, enums, arrays
         let r = h.t()
-        h.line(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(t), p))
+        h.line(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(ck, t), p))
         h.line(sp("%s = xor i1 %s, true", c, r))
     }
     h.line(sp("br i1 %s, label %%%s, label %%%s", c, no, ok))

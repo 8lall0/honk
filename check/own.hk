@@ -182,7 +182,7 @@ func sameState(a OState, b OState) bool {
     return true
 }
 
-func (c mut Checker) tracked(sym i64) bool {
+func (c Checker) tracked(sym i64) bool {
     return sym >= 0 && c.syms[sym].Kind == SymVar && c.syms[sym].Owned && !c.isCopy(c.syms[sym].Type)
 }
 
@@ -296,7 +296,7 @@ func (c mut Checker) specDemote(id i64) {
 
 // countedCopy: a copy type that holds counted handles (strings, chans,
 // rc): copying it counts, dropping it uncounts.
-func (c mut Checker) countedCopy(t i64) bool {
+func (c Checker) countedCopy(t i64) bool {
     if !c.isCopy(t) {
         return false
     }
@@ -306,7 +306,7 @@ func (c mut Checker) countedCopy(t i64) bool {
 
 // specMoveOK: e (a variable, in a consuming position) may move instead of
 // being copied, if nothing uses it later (checked as the walk goes on).
-func (c mut Checker) specMoveOK(root i64, id i64, t i64) bool {
+func (c Checker) specMoveOK(root i64, id i64, t i64) bool {
     if c.specOff || c.specDemoted.has(id) || root < 0 || c.syms[root].Kind != SymVar || !c.syms[root].Owned || c.syms[root].Borrow {
         return false
     }
@@ -660,8 +660,15 @@ func (c mut Checker) ohandler(p load.Program, h i64, st own OState) {
             return
         }
     }
-    let fd = c.declOf(p, c.fn)
-    let _ = c.findHandler(p, fd.Body, h, st)
+    let loc, _ = c.funcLoc.get(c.fn)
+    if loc.Idx >= 0 {
+        let _ = c.findHandler(p, p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].Body, h, st)
+        return
+    }
+    let inst = clone(c.insts[-1 - loc.Idx])
+    inst.read(func(fd syntax.FuncDecl) {
+        let _ = c.findHandler(p, fd.Body, h, clone(st))
+    })
 }
 
 // findHandler looks for handler h among b's statements (nested blocks
@@ -1446,7 +1453,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         }
         let mut targets []OLock
         if bmut {
-            targets = c.argTargets(x, pl)
+            targets = c.targetsOf(x, pl)
         }
         // what x holds is still borrowed while the callee owns it: no other
         // argument may change it
@@ -1501,7 +1508,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         c.oselfLent(root, path, exprString(x), exprPos(x), fname, st)
         // a value holding a &mut T, read: the callee may change what it
         // points at (behind x itself, for a parameter)
-        let targets = c.argTargets(x, pl)
+        let targets = c.targetsOf(x, pl)
         c.otargets(x, targets, pl, mut borrows, mut st, fname)
         for l in targets {
             if l.root == pl.root {
@@ -1616,12 +1623,17 @@ func isSrcArg(srcs []SrcArg, x syntax.Expr) bool {
     return false
 }
 
-// argTargets is what the &mut borrows argument x (at pl) holds point at.
-func (c mut Checker) argTargets(x syntax.Expr, pl PlaceInfo) []OLock {
+// argTargets is what the &mut borrows argument x (at pl) holds point at;
+// false when it cannot be told (targetsOf reports it).
+func (c Checker) argTargets(x syntax.Expr, pl PlaceInfo) ([]OLock, bool) {
     if !pl.isPlace || pl.root < 0 || c.lockOf(pl.root) >= 0 {
-        return c.origins(x)
+        return c.origins(x), true
     }
-    let out, ok = c.mutTargets(pl.root, insidePath(pl), c.typeOf(x))
+    return c.mutTargets(pl.root, insidePath(pl), c.typeOf(x))
+}
+
+func (c mut Checker) targetsOf(x syntax.Expr, pl PlaceInfo) []OLock {
+    let out, ok = c.argTargets(x, pl)
     if !ok {
         c.errorf(exprPos(x), fmt.Sprintf("%v (%v) holds &mut borrows in a type that contains itself: what this call may change through it cannot be told", exprString(x), c.ts.str(c.typeOf(x))))
     }
@@ -1671,7 +1683,7 @@ func stablePath(path string) bool {
 }
 
 // movedOut: root, or a part of it overlapping path, is (maybe) moved.
-func (c mut Checker) movedOut(root i64, path string, st OState) bool {
+func (c Checker) movedOut(root i64, path string, st OState) bool {
     if !c.tracked(root) {
         return false
     }
@@ -1869,7 +1881,7 @@ func (c Checker) isBorrowClosure(e syntax.Expr) bool {
 // oborrowClosureArg: a borrowing closure from a &func result (p.All(), or
 // a let of one) passed or called reads what it borrows for the call: its
 // sources (it cannot change them: they are read sources).
-func (c mut Checker) oborrowClosureArg(x syntax.Expr, borrows mut []BRec) {
+func (c Checker) oborrowClosureArg(x syntax.Expr, borrows mut []BRec) {
     let mut places []OLock
     let mut ch []i64
     let sas = c.exprSrcArgs(x)
@@ -2223,7 +2235,7 @@ func (c mut Checker) oborrowUse(sym i64, pos syntax.Pos, st mut OState) {
 
 // canMoveField: e is a field (of fields) of an owned local, with no element,
 // pointer or drop method on the way.
-func (c mut Checker) canMoveField(e syntax.Expr, pl PlaceInfo) bool {
+func (c Checker) canMoveField(e syntax.Expr, pl PlaceInfo) bool {
     if pl.root < 0 || !c.tracked(pl.root) || c.syms[pl.root].Borrow || pl.derefed || strings.Contains(pl.path, "[") {
         return false
     }
@@ -2298,7 +2310,7 @@ func (c mut Checker) opartUse(sym i64, path string, pos syntax.Pos, st mut OStat
 // orestore marks sym's fields at or below path as owned again (assigned).
 // Below by segments: assigning p.a restores p.a.x, not p.ab (found by
 // honk check -verify).
-func (c mut Checker) orestore(sym i64, path string, st mut OState) {
+func (c Checker) orestore(sym i64, path string, st mut OState) {
     let prefix = fmt.Sprintf("%v|%v", sym, path)
     let keys = st.pm.keys()
     for i in 0..len(keys) {
@@ -2384,7 +2396,7 @@ func (c mut Checker) ohold(e syntax.Expr, loaded bool, copied bool, h mut Held, 
 
 // readsBits: argument x is a counted copy value, whose bits the call gets
 // (a built-in reads those of a &string too).
-func (c mut Checker) readsBits(x syntax.Expr, builtin bool) bool {
+func (c Checker) readsBits(x syntax.Expr, builtin bool) bool {
     let t = c.typeOf(x)
     if c.info.TakeBorrows.has(exprId(x)) || c.ts.kind(t) == KBorrow && !builtin {
         return false // a borrow, held as one (oarg)

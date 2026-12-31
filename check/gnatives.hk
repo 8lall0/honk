@@ -12,43 +12,43 @@ import "syntax"
 
 // nativeFunction returns the IR of native function fd, or "" (and an
 // error) if the backend does not provide it.
-func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig i64) string {
-    if g.c.info.Externs.has(fd.Id) {
-        return g.externFunction(p, fd, sig)
+func (g mut Gen) nativeFunction(ck Checker, p load.Program, fd syntax.FuncDecl, sig i64) string {
+    if ck.info.Externs.has(fd.Id) {
+        return g.externFunction(ck, p, fd, sig)
     }
-    let loc, _ = g.c.funcLoc.get(fd.Id)
-    let key = sp("%s.%s", g.c.modPaths[loc.Mod], funcName(fd))
+    let loc, _ = ck.funcLoc.get(fd.Id)
+    let key = sp("%s.%s", ck.modPaths[loc.Mod], funcName(fd))
     g.fd = fd.Id // what the body refers to is reached from it
     if !g.hasNative(key) {
-        g.errorf(fd.Pos, sp("native function %s (the standard library)", key))
+        g.errorf(ck, fd.Pos, sp("native function %s (the standard library)", key))
         return ""
     }
     let mut params []string
     let mut loads = ""
-    for let mut i = 0; i < len(g.c.ts.list[sig].Params); i++ {
-        let pt = g.c.ts.list[sig].Params[i]
-        if pt.Mode == syntax.ModeRead && g.byPtr(pt.T) && g.c.isCopy(pt.T) && g.c.ts.u(pt.T) != TString {
+    for let mut i = 0; i < len(ck.ts.list[sig].Params); i++ {
+        let pt = ck.ts.list[sig].Params[i]
+        if pt.Mode == syntax.ModeRead && g.byPtr(ck, pt.T) && g.isCopy(ck, pt.T) && ck.ts.u(pt.T) != TString {
             // the bodies take a large copy value as a value
-            let lt = g.typeOf(pt.T, fd.Pos)
+            let lt = g.typeOf(ck, pt.T, fd.Pos)
             append(mut params, sp("ptr %%p%d.addr", str(i)))
             append(mut loads, sp("\n  %%p%d = load %s, ptr %%p%d.addr", str(i), lt, str(i)))
             continue
         }
-        append(mut params, sp("%s %%p%d", g.paramType(pt, fd.Pos), str(i)))
+        append(mut params, sp("%s %%p%d", g.paramType(ck, pt, fd.Pos), str(i)))
     }
-    let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), fd.Pos)
-    let name = g.fnName(p, fd.Id)
+    let rt = g.resultTypeOf(ck, clone(ck.ts.list[sig].Results), fd.Pos)
+    let name = g.fnName(ck, p, fd.Id)
     if g.goos == "none" {
         let need = g.hostedNeed(key)
         if need != "" {
             // a panic if ever called; an error if called directly (checkHosted)
             append(mut g.hostedFns, hostedFn{ fd: fd.Id, pos: fd.Pos, what: clone(need) })
-            let msg = g.strConst(sp("%s needs %s, which %s does not have", g.displayName(fd.Id), need, g.osFlag()))
-            let at = g.strConst(g.c.posText(fd.Pos))
+            let msg = g.strConst(sp("%s needs %s, which %s does not have", g.displayName(ck, fd.Id), need, g.osFlag()))
+            let at = g.strConst(ck.posText(fd.Pos))
             return sp("define private %s %s(%s) {\nentry:\n  call void @honk_panic(%%str %s, %%str %s)\n  unreachable\n}\n\n", rt, name, strings.Join(params, ", "), msg, at)
         }
     }
-    let body = g.nativeBody(key)
+    let body = g.nativeBody(ck, key)
     return sp("define private %s %s(%s) {\nentry:%s%s\n}\n\n", rt, name, strings.Join(params, ", "), loads, body)
 }
 
@@ -177,23 +177,23 @@ func isMath2(name string) bool {
 
 // sentinelBits returns the kinds of the standard library error constant
 // path.name, or 0 if the program does not load that module.
-func (g mut Gen) sentinelBits(path string, name string) u64 {
-    if !g.c.byPath.has(path) {
-        return u64(0)
+func (g mut Gen) sentinelBits(ck Checker, path string, name string) string {
+    if !ck.byPath.has(path) {
+        return "0"
     }
-    let m, _ = g.c.byPath.get(path)
-    let s = g.c.scopeSym(m, name)
-    if s < 0 || g.c.syms[s].Kind != SymConst {
-        return u64(0)
+    let m, _ = ck.byPath.get(path)
+    let s = ck.scopeSym(m, name)
+    if s < 0 || ck.syms[s].Kind != SymConst {
+        return "0"
     }
     let mut kinds []i64
-    append(mut kinds, g.c.syms[s].Const)
-    return g.kindBits(kinds, syntax.Pos{})
+    append(mut kinds, ck.syms[s].Const)
+    return g.kindBits(kinds)
 }
 
-func (g mut Gen) nativeBody(key string) string {
+func (g mut Gen) nativeBody(ck Checker, key string) string {
     if g.goos == "none" {
-        let fs = g.freestandingNative(key)
+        let fs = g.freestandingNative(ck, key)
         if fs != "" {
             return fs
         }
@@ -237,7 +237,7 @@ func (g mut Gen) nativeBody(key string) string {
         return g.bitsNative(clone(key[14:len(key)]))
     }
     if strings.HasPrefix(key, "std/simd.v_") {
-        return g.simdNative(clone(key[9:len(key)]))
+        return g.simdNative(ck, clone(key[9:len(key)]))
     }
     if strings.HasPrefix(key, "std/math.") {
         let name = clone(key[9:len(key)])
@@ -266,7 +266,7 @@ func (g mut Gen) nativeBody(key string) string {
         return sp("\n  %%r = call i32 @honk_case_map(i32 %%p0, ptr %s, i64 %d)\n  ret i32 %%r", table, str(n))
     }
     if key == "std/fmt.error_from" || key == "std/errors.from_args" {
-        return sp("\n  %%m = load %%str, ptr %%p0\n  %%c = call %%str @honk_str_new_from(%%str %%m)\n  %%e = call %%err @honk_error_new(%%str %%c)\n  %%s = load %%slice, ptr %%p1\n  %%buf = extractvalue %%slice %%s, 0\n  %%n = extractvalue %%slice %%s, 1\n  br label %%loop\nloop:\n  %%i = phi i64 [ 0, %%entry ], [ %%i1, %%next ]\n  %%k = phi i64 [ 0, %%entry ], [ %%k1, %%next ]\n  %%more = icmp slt i64 %%i, %%n\n  br i1 %%more, label %%body, label %%done\nbody:\n  %%ip = getelementptr %%iface, ptr %%buf, i64 %%i\n  %%iv = load %%iface, ptr %%ip\n  %%d = extractvalue %%iface %%iv, 1\n  %%iserr = icmp eq ptr %%d, %s\n  br i1 %%iserr, label %%iserror, label %%other\niserror:\n  %%data = extractvalue %%iface %%iv, 0\n  %%ev = load %%err, ptr %%data\n  %%ek = extractvalue %%err %%ev, 1\n  br label %%next\nother:\n  br label %%next\nnext:\n  %%add = phi i64 [ %%ek, %%iserror ], [ 0, %%other ]\n  %%k1 = or i64 %%k, %%add\n  %%i1 = add i64 %%i, 1\n  br label %%loop\ndone:\n  %%r = insertvalue %%err %%e, i64 %%k, 1\n  %%wsl = load %%slice, ptr %%p2\n  %%wbuf = extractvalue %%slice %%wsl, 0\n  %%wn = extractvalue %%slice %%wsl, 1\n  br label %%wloop\nwloop:\n  %%j = phi i64 [ %%wn, %%done ], [ %%j1, %%wnext ]\n  %%prev = phi ptr [ null, %%done ], [ %%prev1, %%wnext ]\n  %%wmore = icmp sgt i64 %%j, 0\n  br i1 %%wmore, label %%wbody, label %%wend\nwbody:\n  %%j1 = sub i64 %%j, 1\n  %%ixp = getelementptr i64, ptr %%wbuf, i64 %%j1\n  %%ix = load i64, ptr %%ixp\n  %%wpos = icmp sge i64 %%ix, 0\n  %%win = icmp slt i64 %%ix, %%n\n  %%wok = and i1 %%wpos, %%win\n  br i1 %%wok, label %%wcheck, label %%wskip\nwcheck:\n  %%wp = getelementptr %%iface, ptr %%buf, i64 %%ix\n  %%wv = load %%iface, ptr %%wp\n  %%wd = extractvalue %%iface %%wv, 1\n  %%wiserr = icmp eq ptr %%wd, %s\n  br i1 %%wiserr, label %%wmake, label %%wskip\nwmake:\n  %%wdata = extractvalue %%iface %%wv, 0\n  %%inner = call %%err @honk_err_clone_at(ptr %%wdata)\n  %%node = call ptr @honk_err_node(%%iface zeroinitializer, %%err %%inner)\n  %%nmp = getelementptr %%errnode, ptr %%node, i32 0, i32 3\n  store ptr %%prev, ptr %%nmp\n  br label %%wnext\nwskip:\n  br label %%wnext\nwnext:\n  %%prev1 = phi ptr [ %%node, %%wmake ], [ %%prev, %%wskip ]\n  br label %%wloop\nwend:\n  %%rw = insertvalue %%err %%r, ptr %%prev, 2\n  ret %%err %%rw", g.typeDesc(TError, syntax.Pos{}), g.typeDesc(TError, syntax.Pos{}))
+        return sp("\n  %%m = load %%str, ptr %%p0\n  %%c = call %%str @honk_str_new_from(%%str %%m)\n  %%e = call %%err @honk_error_new(%%str %%c)\n  %%s = load %%slice, ptr %%p1\n  %%buf = extractvalue %%slice %%s, 0\n  %%n = extractvalue %%slice %%s, 1\n  br label %%loop\nloop:\n  %%i = phi i64 [ 0, %%entry ], [ %%i1, %%next ]\n  %%k = phi i64 [ 0, %%entry ], [ %%k1, %%next ]\n  %%more = icmp slt i64 %%i, %%n\n  br i1 %%more, label %%body, label %%done\nbody:\n  %%ip = getelementptr %%iface, ptr %%buf, i64 %%i\n  %%iv = load %%iface, ptr %%ip\n  %%d = extractvalue %%iface %%iv, 1\n  %%iserr = icmp eq ptr %%d, %s\n  br i1 %%iserr, label %%iserror, label %%other\niserror:\n  %%data = extractvalue %%iface %%iv, 0\n  %%ev = load %%err, ptr %%data\n  %%ek = extractvalue %%err %%ev, 1\n  br label %%next\nother:\n  br label %%next\nnext:\n  %%add = phi i64 [ %%ek, %%iserror ], [ 0, %%other ]\n  %%k1 = or i64 %%k, %%add\n  %%i1 = add i64 %%i, 1\n  br label %%loop\ndone:\n  %%r = insertvalue %%err %%e, i64 %%k, 1\n  %%wsl = load %%slice, ptr %%p2\n  %%wbuf = extractvalue %%slice %%wsl, 0\n  %%wn = extractvalue %%slice %%wsl, 1\n  br label %%wloop\nwloop:\n  %%j = phi i64 [ %%wn, %%done ], [ %%j1, %%wnext ]\n  %%prev = phi ptr [ null, %%done ], [ %%prev1, %%wnext ]\n  %%wmore = icmp sgt i64 %%j, 0\n  br i1 %%wmore, label %%wbody, label %%wend\nwbody:\n  %%j1 = sub i64 %%j, 1\n  %%ixp = getelementptr i64, ptr %%wbuf, i64 %%j1\n  %%ix = load i64, ptr %%ixp\n  %%wpos = icmp sge i64 %%ix, 0\n  %%win = icmp slt i64 %%ix, %%n\n  %%wok = and i1 %%wpos, %%win\n  br i1 %%wok, label %%wcheck, label %%wskip\nwcheck:\n  %%wp = getelementptr %%iface, ptr %%buf, i64 %%ix\n  %%wv = load %%iface, ptr %%wp\n  %%wd = extractvalue %%iface %%wv, 1\n  %%wiserr = icmp eq ptr %%wd, %s\n  br i1 %%wiserr, label %%wmake, label %%wskip\nwmake:\n  %%wdata = extractvalue %%iface %%wv, 0\n  %%inner = call %%err @honk_err_clone_at(ptr %%wdata)\n  %%node = call ptr @honk_err_node(%%iface zeroinitializer, %%err %%inner)\n  %%nmp = getelementptr %%errnode, ptr %%node, i32 0, i32 3\n  store ptr %%prev, ptr %%nmp\n  br label %%wnext\nwskip:\n  br label %%wnext\nwnext:\n  %%prev1 = phi ptr [ %%node, %%wmake ], [ %%prev, %%wskip ]\n  br label %%wloop\nwend:\n  %%rw = insertvalue %%err %%r, ptr %%prev, 2\n  ret %%err %%rw", g.typeDesc(ck, TError, syntax.Pos{}), g.typeDesc(ck, TError, syntax.Pos{}))
     }
     if key == "std/time.zone_offset" || key == "std/time.zone_name" || key == "std/time.zone_dst" {
         return g.zoneNative(key[14:])
@@ -291,8 +291,8 @@ func (g mut Gen) nativeBody(key string) string {
         return sp("\n  ret i1 %t", boolStr(g.goos == "windows"))
     }
     if key == "std/os/exec.spawn" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let b = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let b = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%r = call { i64, i64, i64, i64, i64, %%err } @honk_exec_spawn(ptr %%p0, ptr %%p1, ptr %%p2, ptr %%p3, ptr %%p4, i1 %%p5, ptr %%p6, i64 %d, i64 %d)\n  ret { i64, i64, i64, i64, i64, %%err } %%r", a, b)
     }
     if key == "std/os/exec.wait" {
@@ -306,22 +306,22 @@ func (g mut Gen) nativeBody(key string) string {
         return "\n  %r = call i64 @honk_exec_kill(i64 %p0, i64 %p1)\n  ret i64 %r"
     }
     if key == "std/os.open_fd" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let b = str(g.sentinelBits("std/os", "ErrExist"))
-        let c = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let b = g.sentinelBits(ck, "std/os", "ErrExist")
+        let c = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call { i64, %%err } @honk_os_open(%%str %%n, i64 %%p1, i64 %d, i64 %d, i64 %d)\n  ret { i64, %%err } %%r", a, b, c)
     }
     if key == "std/os.read_fd" {
-        let a = str(g.sentinelBits("std/io", "EOF"))
+        let a = g.sentinelBits(ck, "std/io", "EOF")
         if g.goos == "none" { // no threads to hand over
             return sp("\n  %%r = call { i64, %%err } @honk_os_read(i64 %%p0, ptr %%p1, i64 %d)\n  ret { i64, %%err } %%r", a)
         }
         return sp("\n  call void @honk_enter_native()\n  %%r = call { i64, %%err } @honk_os_read(i64 %%p0, ptr %%p1, i64 %d)\n  call void @honk_leave_native()\n  ret { i64, %%err } %%r", a)
     }
     if key == "std/os.Remove" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let b = str(g.sentinelBits("std/os", "ErrExist"))
-        let c = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let b = g.sentinelBits(ck, "std/os", "ErrExist")
+        let c = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_remove(%%str %%n, i64 %d, i64 %d, i64 %d)\n  ret %%err %%r", a, b, c)
     }
     if strings.HasPrefix(key, "std/os.sys_") {
@@ -335,33 +335,33 @@ func (g mut Gen) nativeBody(key string) string {
         return "\n  %r = call %str @honk_os_executable()\n  ret %str %r"
     }
     if key == "std/os.rename" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let b = str(g.sentinelBits("std/os", "ErrExist"))
-        let c = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let b = g.sentinelBits(ck, "std/os", "ErrExist")
+        let c = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%o = load %%str, ptr %%p0\n  %%n = load %%str, ptr %%p1\n  %%b = load %%str, ptr %%p2\n  %%r = call %%err @honk_os_rename(%%str %%o, %%str %%n, %%str %%b, i64 %s, i64 %s, i64 %s)\n  ret %%err %%r", a, b, c)
     }
     if key == "std/os.chmod" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let c = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let c = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_chmod(%%str %%n, i64 %%p1, i64 %s, i64 %s)\n  ret %%err %%r", a, c)
     }
     if key == "std/os.seek_fd" {
         return "\n  %n = load %str, ptr %p3\n  %r = call { i64, %err } @honk_os_seek(i64 %p0, i64 %p1, i64 %p2, %str %n)\n  ret { i64, %err } %r"
     }
     if key == "std/os.mkdir" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let b = str(g.sentinelBits("std/os", "ErrExist"))
-        let c = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let b = g.sentinelBits(ck, "std/os", "ErrExist")
+        let c = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_mkdir(%%str %%n, i64 %d, i64 %d, i64 %d)\n  ret %%err %%r", a, b, c)
     }
     if key == "std/os.stat_info" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let b = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let b = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call { i64, i64, i64, i64, %%err } @honk_os_stat_info(%%str %%n, i1 %%p1, i64 %s, i64 %s)\n  ret { i64, i64, i64, i64, %%err } %%r", a, b)
     }
     if key == "std/os.chdir" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let b = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let b = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_chdir(%%str %%n, i64 %s, i64 %s)\n  ret %%err %%r", a, b)
     }
     if key == "std/os.hostname" {
@@ -371,13 +371,13 @@ func (g mut Gen) nativeBody(key string) string {
         return "\n  %r = call i64 @honk_os_getpid()\n  ret i64 %r"
     }
     if key == "std/os.stat" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let b = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let b = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call { i1, %%err } @honk_os_stat(%%str %%n, i64 %d, i64 %d)\n  ret { i1, %%err } %%r", a, b)
     }
     if key == "std/os.read_dir" {
-        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
-        let b = str(g.sentinelBits("std/os", "ErrPermission"))
+        let a = g.sentinelBits(ck, "std/os", "ErrNotExist")
+        let b = g.sentinelBits(ck, "std/os", "ErrPermission")
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call { %%slice, %%err } @honk_os_read_dir(%%str %%n, i64 %d, i64 %d)\n  ret { %%slice, %%err } %%r", a, b)
     }
     return ""
@@ -392,7 +392,7 @@ func (g mut Gen) unicodeTable(name string) (string, i64) {
         return global, n
     }
     let text, n = unicodeTableText(name)
-    append(mut g.globals, text)
+    g.global(text)
     g.utabs.set(name, n)
     return global, n
 }
@@ -2462,14 +2462,14 @@ func (g mut Gen) randNative() string {
 // (honk_hash_k0, _k1), in a program that adds to a map, with a function of
 // its own; none where the board has no random.
 func (g mut Gen) hashSeed(funcs string) string {
-    if !strings.Contains(funcs, "@honk_map_insert(") && !strings.Contains(g.helperDefs, "@honk_map_insert(") {
+    if !strings.Contains(funcs, "@honk_map_insert(") && !g.helpersCall("@honk_map_insert(") {
         return ""
     }
     if g.small() || g.goos == "none" && !g.platformFns.has("random") {
         return ""
     }
     g.sysRandom()
-    append(mut g.globals, `define private void @honk_hash_seed() {
+    g.global(`define private void @honk_hash_seed() {
 entry:
   %b = alloca [2 x i64], align 16
   %r = call i64 @honk_sys_random(ptr %b, i64 16)
@@ -2557,7 +2557,7 @@ define private i64 @honk_sys_random(ptr %p, i64 %n) {
     }
     if !g.helpers.has("honk_sys_random") {
         g.helpers.set("honk_sys_random", true)
-        append(mut g.globals, sys + "\n")
+        g.global(sys + "\n")
     }
 }
 
@@ -2768,10 +2768,10 @@ define private %slice @honk_os_environ() {
 // differs from the hosted one, or "": one goroutine (main, id 1) on one
 // CPU; time in UTC (Go's Local without zone data); input from the
 // board's read, else none (end of input at once).
-func (g mut Gen) freestandingNative(key string) string {
+func (g mut Gen) freestandingNative(ck Checker, key string) string {
     if strings.HasPrefix(key, "std/math.") && g.mathPorts.has(key[9:]) {
         let id, _ = g.mathPorts.get(key[9:])
-        let f = g.fnNameById(id)
+        let f = g.fnNameById(ck, id)
         if key == "std/math.Atan2" || key == "std/math.Pow" || key == "std/math.Hypot" || key == "std/math.Mod" {
             return sp("\n  %%r = call double %s(double %%p0, double %%p1)\n  ret double %%r", f)
         }
@@ -2817,7 +2817,7 @@ func (g mut Gen) freestandingNative(key string) string {
             if g.arch == "wasm64" {
                 return "" // os.c's read
             }
-            let eof = str(g.sentinelBits("std/io", "EOF"))
+            let eof = g.sentinelBits(ck, "std/io", "EOF")
             let mut n = "  %n = add i64 0, 0\n"
             if g.platformFns.has("read") {
                 let f, _ = g.platformFns.getClone("read")
@@ -4009,7 +4009,7 @@ func (g mut Gen) certStoreNative(name string) string {
     let decls = "declare ptr @CertOpenSystemStoreW(ptr, ptr)\ndeclare ptr @CertEnumCertificatesInStore(ptr, ptr)\ndeclare i32 @CertCloseStore(ptr, i32)\n@.honk_root_store = private unnamed_addr constant [5 x i16] [i16 82, i16 79, i16 79, i16 84, i16 0]"
     if !g.helpers.has(decls) {
         g.helpers.set(decls, true)
-        append(mut g.globals, decls + "\n")
+        g.global(decls + "\n")
     }
     match name {
         "store_open" {
@@ -4168,7 +4168,7 @@ func simdMaskType(ty string) string {
 
 // simdNative is the body of a std/simd native, v_<op>_<type>: LLVM vector
 // operations (integer arithmetic wraps).
-func (g mut Gen) simdNative(name string) string {
+func (g mut Gen) simdNative(ck Checker, name string) string {
     let parts = strings.Split(clone(name[2:len(name)]), "_")
     let op = parts[0]
     let ty = parts[1]
@@ -4402,6 +4402,6 @@ func (g mut Gen) simdNative(name string) string {
         let tl, tet, _, _ = simdType(to)
         return sp("%s\n  %%r = bitcast %s %%a to <%d x %s>%s", simdIn("%p0", "a", ty), vt, str(tl), tet, simdOut("%r", to))
     }
-    g.errorf(syntax.Pos{}, sp("simd native %s", name))
+    g.errorf(ck, syntax.Pos{}, sp("simd native %s", name))
     return "\n  unreachable"
 }

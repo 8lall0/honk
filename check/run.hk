@@ -1220,7 +1220,9 @@ func (r mut runner) invoke(c Checker, p load.Program, f i64, args mut []rval, na
     append(mut r.frames, vars)
     let mut how = goOn
     if loc.Idx < 0 {
-        how = r.body(c, p, c.insts[-1 - loc.Idx], name, pos)
+        c.insts[-1 - loc.Idx].read(func(fd syntax.FuncDecl) {
+            how = r.body(c, p, fd, name, pos)
+        })
     } else {
         how = r.body(c, p, p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx], name, pos)
     }

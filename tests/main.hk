@@ -1081,7 +1081,8 @@ func checkArduinos(honk string, name string) string {
 }
 
 // checkLeafs checks that the leaf functions a build remembers for the next
-// (the cache's leafs-...) change nothing in its code, also when the file
+// (the cache's leafs-...) and the number of processors that generate it change
+// nothing in its code, also when the file
 // is wrong ("" if so).
 func checkLeafs(honk string) string {
     let dir = fmt.Sprintf("%v/honk-leafs-%v", tempDir(), os.Getpid())
@@ -1090,14 +1091,16 @@ func checkLeafs(honk string) string {
     let build = []string{"build", "-emit-llvm", "-o", ll, "examples/http_basic"}
     let mut bad = ""
     let mut first = ""
-    for round in []string{"no file", "a right file", "a wrong file"} {
-        let _, errs, code = honkRunEnv(honk, build, "", ".", []string{"HONK_CACHE=" + dir})
+    // (each with another number of generators: Gen.functions)
+    let workers = []string{"1", "7", "2"}
+    for i, round in []string{"no file", "a right file", "a wrong file"} {
+        let _, errs, code = honkRunEnv(honk, build, "", ".", []string{"HONK_CACHE=" + dir, "HONK_GEN_WORKERS=" + workers[i]})
         let ir = readText(ll)
         if first == "" {
             first = clone(ir)
         }
         if code != 0 || ir == "" || ir != first {
-            bad = fmt.Sprintf("with %v: exit %v, or other code than the first build's\n%v", round, code, errs)
+            bad = fmt.Sprintf("with %v and %v generators: exit %v, or other code than the first build's\n%v", round, workers[i], code, errs)
             break
         }
         if round == "a right file" {

@@ -50,9 +50,9 @@ func intKindOf(name string) i64 {
 
 // unboxValue consumes the box v (of type t, a *T): its value, a zero T if
 // the box was never used, and T; the box is freed.
-func (g mut Gen) unboxValue(v string, t i64, pos syntax.Pos) (string, i64) {
-    let elem = g.c.ts.elem(t)
-    let et = g.typeOf(elem, pos)
+func (g mut Gen) unboxValue(ck Checker, v string, t i64, pos syntax.Pos) (string, i64) {
+    let elem = ck.ts.elem(t)
+    let et = g.typeOf(ck, elem, pos)
     let out = g.alloca(et)
     g.emit(sp("store %s zeroinitializer, ptr %s", et, out))
     let used = g.newTmp()
@@ -74,7 +74,7 @@ func (g mut Gen) unboxValue(v string, t i64, pos syntax.Pos) (string, i64) {
     return r, elem
 }
 
-func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
+func (g mut Gen) builtin(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let pos = call.Pos
     let name = ci.Name
     if name == ".zero" {
@@ -87,7 +87,7 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         g.emit(sp("store ptr null, ptr %s", addr))
         let mut i = 1
         for i + 1 < len(call.Args) {
-            g.mapSet(p, addr, mt, call.Args[i].X, call.Args[i + 1].X, pos)
+            g.mapSet(ck, p, addr, mt, call.Args[i].X, call.Args[i + 1].X, pos)
             i += 2
         }
         let v = g.newTmp()
@@ -95,50 +95,50 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         return v, oneT(mt)
     }
     if name == "isZero" {
-        let addr, t = g.subject(p, call.Args[0].X)
+        let addr, t = g.subject(ck, p, call.Args[0].X)
         let r = g.newTmp()
-        g.emit(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(t), addr))
+        g.emit(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(ck, t), addr))
         return r, oneT(TBool)
     }
     if name == "embedded" {
-        let mut text, _ = g.c.info.TypeNames.getClone(call.Id)
+        let mut text, _ = ck.info.TypeNames.getClone(call.Id)
         return text, oneT(TBool) // true or false: an i1 constant
     }
     if name == "symbolAddr" {
         // a linker symbol's address: an export func's (defined here), or an
         // external one (link.ld's, module asm's), resolved at link time
-        let sym, _ = g.c.info.TypeNames.getClone(call.Id)
+        let sym, _ = ck.info.TypeNames.getClone(call.Id)
         let key = "symbol." + sym
-        if !g.c.exportSyms.has(sym) && !g.helpers.has(key) {
+        if !ck.exportSyms.has(sym) && !g.helpers.has(key) {
             g.helpers.set(key, true)
-            append(mut g.globals, sp("@\"%s\" = external global i8\n", sym))
+            g.global(sp("@\"%s\" = external global i8\n", sym))
         }
         let r = g.newTmp()
         g.emit(sp("%s = ptrtoint ptr @\"%s\" to i64", r, sym))
         return r, oneT(TU64)
     }
     if name == "typeName" || name == "tag" {
-        let mut text, _ = g.c.info.TypeNames.getClone(call.Id)
+        let mut text, _ = ck.info.TypeNames.getClone(call.Id)
         return g.strConst(text), oneT(TString)
     }
     if name == ".key" || name == ".val" {
         // a copy of a range loop's map entry (a borrow takes its place)
-        let addr, t, raw = g.entryPlace(p, call)
+        let addr, t, raw = g.entryPlace(ck, p, call)
         let v = g.newTmp()
         if raw {
             g.emit(sp("%s = load i64, ptr %s", v, addr)) // an integer-like key, stored as an i64
-            return g.keyFrom(v, t, pos), oneT(t)
+            return g.keyFrom(ck, v, t, pos), oneT(t)
         }
-        if g.c.ts.isStrView(t) {
+        if ck.ts.isStrView(t) {
             g.emit(sp("%s = load %%str, ptr %s", v, addr)) // a view key: copied as it is
             return v, oneT(t)
         }
-        g.emit(sp("%s = call %s %s(ptr %s)", v, g.typeOf(t, pos), g.cloneFn(t), addr))
+        g.emit(sp("%s = call %s %s(ptr %s)", v, g.typeOf(ck, t, pos), g.cloneFn(ck, t), addr))
         return v, oneT(t)
     }
     if name == ".next" {
-        let addr, _ = g.subject(p, call.Args[0].X)
-        let i = g.value(p, call.Args[1].X)
+        let addr, _ = g.subject(ck, p, call.Args[0].X)
+        let i = g.value(ck, p, call.Args[1].X)
         let m = g.newTmp()
         let r = g.newTmp()
         g.emit(sp("%s = load ptr, ptr %s", m, addr))
@@ -148,49 +148,49 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     let k = intKindOf(name)
     if k >= 0 {
         // (typed as the call's result: a defined type's conversion, Duration(x), too)
-        return g.convertInt(p, call, k), clone(ci.Results)
+        return g.convertInt(ck, p, call, k), clone(ci.Results)
     }
     if name == ".same" {
         // a conversion between a defined type and its base: the value as
         // it is (moved if passed own, else a clone of a value that owns)
         let arg = call.Args[0].X
         if len(ci.Params) > 0 && ci.Params[0].Mode == syntax.ModeOwn {
-            let v, _ = g.move(p, arg)
+            let v, _ = g.move(ck, p, arg)
             return v, clone(ci.Results)
         }
-        let v, t, owned = g.expr(p, arg)
-        if !owned && g.needsDrop(t) {
+        let v, t, owned = g.expr(ck, p, arg)
+        if !owned && g.needsDrop(ck, t) {
             let c = g.newTmp()
-            let addr = g.spill(v, t, false, call.Pos)
-            g.emit(sp("%s = call %s %s(ptr %s)", c, g.typeOf(t, call.Pos), g.cloneFn(t), addr))
+            let addr = g.spill(ck, v, t, false, call.Pos)
+            g.emit(sp("%s = call %s %s(ptr %s)", c, g.typeOf(ck, t, call.Pos), g.cloneFn(ck, t), addr))
             return c, clone(ci.Results)
         }
         return v, clone(ci.Results)
     }
     if name == "send" || name == "recv" || name == "close" {
-        return g.chanBuiltin(p, call, ci)
+        return g.chanBuiltin(ck, p, call, ci)
     } else if name == "panic" {
         // (a goroutine's panic keeps a copy of the message)
-        let v, _, owned = g.expr(p, call.Args[0].X)
+        let v, _, owned = g.expr(ck, p, call.Args[0].X)
         if owned && g.usesGo {
-            g.spill(v, TString, true, pos)
+            g.spill(ck, v, TString, true, pos)
         }
         g.markCall(pos)
-        g.panicCall(sp("call void @%s(%%str %s, %%str %s)", g.panicFn("honk_panic"), v, g.strConst(g.c.posText(pos))))
+        g.panicCall(ck, sp("call void @%s(%%str %s, %%str %s)", g.panicFn("honk_panic"), v, g.strConst(ck.posText(pos))))
         return "", noTypes()
     } else if name == "print" || name == "eprint" {
         let mut fd = 1
         if name == "eprint" {
             fd = 2
         }
-        let v, owned = g.toStr(p, call.Args[0].X)
+        let v, owned = g.toStr(ck, p, call.Args[0].X)
         if owned {
-            g.spill(v, TString, true, pos)
+            g.spill(ck, v, TString, true, pos)
         }
         g.emit(sp("call void @honk_print(i32 %d, %%str %s)", str(fd), v))
         return "", noTypes()
     } else if name == "str" {
-        let mut v, owned = g.toStr(p, call.Args[0].X)
+        let mut v, owned = g.toStr(ck, p, call.Args[0].X)
         if !owned {
             let c = g.newTmp() // str(s) of a string is a new string
             g.emit(sp("%s = call %%str @honk_str_new_from(%%str %s)", c, v))
@@ -198,20 +198,20 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         }
         return v, oneT(TString)
     } else if name == "format" {
-        return g.format(p, call), oneT(TString)
+        return g.format(ck, p, call), oneT(TString)
     } else if name == "len" {
-        let addr, t = g.subject(p, call.Args[0].X)
-        if g.c.ts.kind(t) == KArray {
-            return str(g.c.ts.list[t].Len), oneT(TInt)
+        let addr, t = g.subject(ck, p, call.Args[0].X)
+        if ck.ts.kind(t) == KArray {
+            return str(ck.ts.list[t].Len), oneT(TInt)
         }
-        if g.c.ts.kind(t) == KMap {
+        if ck.ts.kind(t) == KMap {
             let m = g.newTmp()
             let n = g.newTmp()
             g.emit(sp("%s = load ptr, ptr %s", m, addr))
             g.emit(sp("%s = call i64 @honk_map_len(ptr %s)", n, m))
             return n, oneT(TInt)
         }
-        if g.c.ts.kind(t) == KChan {
+        if ck.ts.kind(t) == KChan {
             let ch = g.newTmp()
             let n = g.newTmp()
             g.emit(sp("%s = load ptr, ptr %s", ch, addr))
@@ -219,10 +219,10 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
             return n, oneT(TInt)
         }
         let mut lt = "%str"
-        if g.c.ts.kind(t) == KSlice {
+        if ck.ts.kind(t) == KSlice {
             lt = "%slice"
-        } else if g.c.ts.u(t) != TString {
-            g.errorf(pos, sp("len of %s", g.c.ts.str(t)))
+        } else if ck.ts.u(t) != TString {
+            g.errorf(ck, pos, sp("len of %s", ck.ts.str(t)))
         }
         let lp = g.newTmp()
         let v = g.newTmp()
@@ -230,37 +230,37 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         g.emit(sp("%s = load i64, ptr %s, !tbaa !902, !range !917", v, lp)) // a header field (elemTmp), never negative
         return v, oneT(TInt)
     } else if name == "concat" {
-        let a = g.value(p, call.Args[0].X)
-        let b = g.value(p, call.Args[1].X)
+        let a = g.value(ck, p, call.Args[0].X)
+        let b = g.value(ck, p, call.Args[1].X)
         let v = g.newTmp()
         g.emit(sp("%s = call %%str @honk_str_concat(%%str %s, %%str %s)", v, a, b))
         return v, oneT(TString)
     } else if name == "append" && ci.Spread {
-        let addr, _, ok = g.place(p, call.Args[0].X)
+        let addr, _, ok = g.place(ck, p, call.Args[0].X)
         if !ok {
-            g.errorf(pos, sp("append to %s", exprString(call.Args[0].X)))
+            g.errorf(ck, pos, sp("append to %s", exprString(call.Args[0].X)))
             return "", noTypes()
         }
-        let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
-        let size = g.sizeOf(g.typeOf(elem, pos))
-        let src, n = g.bulkSource(p, call.Args[1].X, pos)
+        let elem = ck.ts.elem(ck.typeOf(call.Args[0].X))
+        let size = g.sizeOf(g.typeOf(ck, elem, pos))
+        let src, n = g.bulkSource(ck, p, call.Args[1].X, pos)
         let slot = g.newTmp()
         g.emit(sp("%s = call ptr @honk_slice_extend(ptr %s, i64 %s, i64 %s)", slot, addr, n, size))
         g.memmove(slot, src, n, size)
-        if g.needsDrop(elem) {
+        if g.needsDrop(ck, elem) {
             // counted copies (strings): each one appended is one more
-            g.eachElem(slot, n, elem, true, pos)
+            g.eachElem(ck, slot, n, elem, true, pos)
         }
         return "", noTypes()
     } else if name == "copy" {
-        let addr, _, ok = g.place(p, call.Args[0].X)
+        let addr, _, ok = g.place(ck, p, call.Args[0].X)
         if !ok {
-            g.errorf(pos, sp("copy to %s", exprString(call.Args[0].X)))
+            g.errorf(ck, pos, sp("copy to %s", exprString(call.Args[0].X)))
             return "0", oneT(TInt)
         }
-        let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
-        let size = g.sizeOf(g.typeOf(elem, pos))
-        let src, sn = g.bulkSource(p, call.Args[1].X, pos)
+        let elem = ck.ts.elem(ck.typeOf(call.Args[0].X))
+        let size = g.sizeOf(g.typeOf(ck, elem, pos))
+        let src, sn = g.bulkSource(ck, p, call.Args[1].X, pos)
         let h = g.newTmp()
         let dp = g.newTmp()
         let dn = g.newTmp()
@@ -269,39 +269,39 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         g.emit(sp("%s = extractvalue %%slice %s, 0", dp, h))
         g.emit(sp("%s = extractvalue %%slice %s, 1", dn, h))
         g.emit(sp("%s = call i64 @llvm.umin.i64(i64 %s, i64 %s)", n, dn, sn))
-        if g.needsDrop(elem) {
+        if g.needsDrop(ck, elem) {
             // counted copies: the sources counted first, then the
             // overwritten ones dropped (right even when they overlap)
-            g.eachElem(src, n, elem, true, pos)
-            g.eachElem(dp, n, elem, false, pos)
+            g.eachElem(ck, src, n, elem, true, pos)
+            g.eachElem(ck, dp, n, elem, false, pos)
         }
         g.memmove(dp, src, n, size)
         return n, oneT(TInt)
     }
-    return g.builtinMore(p, call, ci)
+    return g.builtinMore(ck, p, call, ci)
 }
 
 // builtinMore is builtin's second part (one function would be big enough
 // to slow clang down noticeably).
-func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
+func (g mut Gen) builtinMore(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let pos = call.Pos
     let name = ci.Name
     if name == "append" {
-        let addr, _, ok = g.place(p, call.Args[0].X)
+        let addr, _, ok = g.place(ck, p, call.Args[0].X)
         if !ok {
-            g.errorf(pos, sp("append to %s", exprString(call.Args[0].X)))
+            g.errorf(ck, pos, sp("append to %s", exprString(call.Args[0].X)))
             return "", noTypes()
         }
-        let t = g.c.typeOf(call.Args[0].X)
-        if g.c.ts.kind(t) == KSlice {
+        let t = ck.typeOf(call.Args[0].X)
+        if ck.ts.kind(t) == KSlice {
             // every value first (as Go), then each pushed in turn
-            let elem = g.c.ts.elem(t)
+            let elem = ck.ts.elem(t)
             let mut vs []string
             for i in 1..len(call.Args) {
-                let v, _ = g.moveTo(p, call.Args[i].X, elem)
+                let v, _ = g.moveTo(ck, p, call.Args[i].X, elem)
                 append(mut vs, v)
             }
-            let et = g.typeOf(elem, pos)
+            let et = g.typeOf(ck, elem, pos)
             let size = g.sizeOf(et)
             for v in vs {
                 let ep = g.newTmp()
@@ -311,61 +311,61 @@ func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) 
         } else {
             let mut vs []string
             for i in 1..len(call.Args) {
-                g.plusParts(p, call.Args[i].X, true, mut vs)
+                g.plusParts(ck, p, call.Args[i].X, true, mut vs)
             }
             g.appendParts(addr, vs)
         }
         return "", noTypes()
     } else if name == "append_rune" {
-        let addr, _, _ = g.place(p, call.Args[0].X)
-        let r = g.value(p, call.Args[1].X)
+        let addr, _, _ = g.place(ck, p, call.Args[0].X)
+        let r = g.value(ck, p, call.Args[1].X)
         g.emit(sp("call void @honk_str_append_rune(ptr %s, i32 %s)", addr, r))
         return "", noTypes()
     } else if name == "substr" {
-        let s = g.value(p, call.Args[0].X)
-        let i = g.indexInt(p, call.Args[1].X)
-        let j = g.indexInt(p, call.Args[2].X)
+        let s = g.value(ck, p, call.Args[0].X)
+        let i = g.indexInt(ck, p, call.Args[1].X)
+        let j = g.indexInt(ck, p, call.Args[2].X)
         let v = g.newTmp()
-        g.emit(sp("%s = call %%str @honk_substr(%%str %s, i64 %s, i64 %s, %%str %s)", v, s, i, j, g.strConst(g.c.posText(pos))))
+        g.emit(sp("%s = call %%str @honk_substr(%%str %s, i64 %s, i64 %s, %%str %s)", v, s, i, j, g.strConst(ck.posText(pos))))
         return v, oneT(TString)
     } else if name == "wrapAdd" || name == "wrapSub" || name == "wrapMul" {
         let t = ci.Results[0]
-        let lt = g.typeOf(t, pos)
-        let a = g.value(p, call.Args[0].X)
-        let b = g.value(p, call.Args[1].X)
+        let lt = g.typeOf(ck, t, pos)
+        let a = g.value(ck, p, call.Args[0].X)
+        let b = g.value(ck, p, call.Args[1].X)
         let v = g.newTmp() // plain LLVM add/sub/mul wrap modulo 2^n
         g.emit(sp("%s = %s %s %s, %s", v, strings.ToLower(strings.TrimPrefix(name, "wrap")), lt, a, b))
         return v, oneT(t)
     } else if name == "min" || name == "max" {
-        return g.minMax(p, call, ci), oneT(ci.Results[0])
+        return g.minMax(ck, p, call, ci), oneT(ci.Results[0])
     } else if name == "index" {
-        let s = g.value(p, call.Args[0].X)
-        let sub = g.value(p, call.Args[1].X)
+        let s = g.value(ck, p, call.Args[0].X)
+        let sub = g.value(ck, p, call.Args[1].X)
         let v = g.newTmp()
         g.emit(sp("%s = call i64 @honk_str_index(%%str %s, %%str %s)", v, s, sub))
         return v, oneT(TInt)
     } else if name == "clone" {
         // the value itself: clone of a *T is a new box (subject would deref it)
-        let mut addr, t, ok = g.place(p, call.Args[0].X)
+        let mut addr, t, ok = g.place(ck, p, call.Args[0].X)
         if !ok {
-            let x, xt, owned = g.expr(p, call.Args[0].X)
-            addr = g.spill(x, xt, owned, pos)
+            let x, xt, owned = g.expr(ck, p, call.Args[0].X)
+            addr = g.spill(ck, x, xt, owned, pos)
             t = xt
         }
         let v = g.newTmp()
-        g.emit(sp("%s = call %s %s(ptr %s)", v, g.typeOf(t, pos), g.cloneFn(t), addr))
+        g.emit(sp("%s = call %s %s(ptr %s)", v, g.typeOf(ck, t, pos), g.cloneFn(ck, t), addr))
         return v, oneT(t)
     } else if name == "new" {
-        let v, t = g.move(p, call.Args[0].X)
-        let lt = g.typeOf(t, pos)
+        let v, t = g.move(ck, p, call.Args[0].X)
+        let lt = g.typeOf(ck, t, pos)
         let nb = g.newTmp()
         g.emit(sp("%s = call ptr @honk_alloc_raw(i64 %s)", nb, g.sizeOf(lt)))
         g.emit(sp("store %s %s, ptr %s", lt, v, nb))
-        return nb, oneT(g.c.ts.pointer(t))
+        return nb, oneT(g.madeType(ck, "p", t))
     } else if name == "rc" {
-        let v, t = g.move(p, call.Args[0].X)
-        let rt = g.c.ts.rcOf(t)
-        let bt = g.rcBlock(rt)
+        let v, t = g.move(ck, p, call.Args[0].X)
+        let rt = g.madeType(ck, "r", t)
+        let bt = g.rcBlock(ck, rt)
         let nb = g.newTmp()
         g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", nb, g.sizeOf(bt)))
         g.emit(sp("store i64 1, ptr %s", nb))
@@ -374,57 +374,57 @@ func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) 
         g.emit(sp("store i64 1, ptr %s", wp)) // the handles' weak reference
         let vp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 3", vp, bt, nb))
-        g.emit(sp("store %s %s, ptr %s", g.typeOf(t, pos), v, vp))
+        g.emit(sp("store %s %s, ptr %s", g.typeOf(ck, t, pos), v, vp))
         return nb, oneT(rt)
     } else if name == "make" {
         let mut tt = TInvalid
         if call.Args[0].X is syntax.ETypeArg(ta) {
-            let x, _ = g.c.info.TypeArgs.get(ta.Id)
+            let x, _ = ck.info.TypeArgs.get(ta.Id)
             tt = x
         }
-        if g.c.ts.kind(tt) == KMap {
+        if ck.ts.kind(tt) == KMap {
             return "null", oneT(tt) // allocated by the first set
         }
-        if g.c.ts.kind(tt) == KChan {
-            return g.chanBuiltin(p, call, ci)
+        if ck.ts.kind(tt) == KChan {
+            return g.chanBuiltin(ck, p, call, ci)
         }
-        if g.c.ts.kind(tt) != KSlice {
-            g.errorf(pos, sp("make of %s", g.c.ts.str(tt)))
+        if ck.ts.kind(tt) != KSlice {
+            g.errorf(ck, pos, sp("make of %s", ck.ts.str(tt)))
             return "0", clone(ci.Results)
         }
-        let n = g.indexInt(p, call.Args[1].X)
+        let n = g.indexInt(ck, p, call.Args[1].X)
         let neg = g.newTmp()
         g.emit(sp("%s = icmp slt i64 %s, 0", neg, n))
-        g.panicIf(neg, "make: negative length", pos)
-        let size = g.sizeOf(g.typeOf(g.c.ts.elem(tt), pos))
-        let buf = g.allocCount(size, n, "make: length too large", pos)
+        g.panicIf(ck, neg, "make: negative length", pos)
+        let size = g.sizeOf(g.typeOf(ck, ck.ts.elem(tt), pos))
+        let buf = g.allocCount(ck, size, n, "make: length too large", pos)
         return g.sliceValue(buf, n, n), oneT(tt)
     }
-    return g.builtinRest(p, call, ci)
+    return g.builtinRest(ck, p, call, ci)
 }
 
 // builtinRest is builtin's third part.
-func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
+func (g mut Gen) builtinRest(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let pos = call.Pos
     let name = ci.Name
     if name == "unbox" {
         // the box is consumed: its value (a zero T if it was never used)
         // moves out, and the box is freed
-        let v, t = g.move(p, call.Args[0].X)
-        let r, elem = g.unboxValue(v, t, pos)
+        let v, t = g.move(ck, p, call.Args[0].X)
+        let r, elem = g.unboxValue(ck, v, t, pos)
         return r, oneT(elem)
     } else if name == "take" {
-        let addr, t, _ = g.place(p, call.Args[0].X)
-        let lt = g.typeOf(t, pos)
+        let addr, t, _ = g.place(ck, p, call.Args[0].X)
+        let lt = g.typeOf(ck, t, pos)
         let v = g.newTmp()
         g.emit(sp("%s = load %s, ptr %s", v, lt, addr))
         g.emit(sp("store %s zeroinitializer, ptr %s", lt, addr))
         return v, oneT(t)
     } else if name == "swap" {
-        let addr, t, _ = g.place(p, call.Args[0].X)
-        let et = g.typeOf(g.c.ts.elem(t), pos)
-        let i = g.indexInt(p, call.Args[1].X)
-        let j = g.indexInt(p, call.Args[2].X)
+        let addr, t, _ = g.place(ck, p, call.Args[0].X)
+        let et = g.typeOf(ck, ck.ts.elem(t), pos)
+        let i = g.indexInt(ck, p, call.Args[1].X)
+        let j = g.indexInt(ck, p, call.Args[2].X)
         let s = g.newTmp()
         let buf = g.newTmp()
         let n = g.newTmp()
@@ -433,10 +433,10 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
         g.emit(sp("%s = extractvalue %%slice %s, 1", n, s))
         let bi = g.newTmp()
         g.emit(sp("%s = icmp uge i64 %s, %s", bi, i, n))
-        g.boundsCheck(bi, i, n, pos)
+        g.boundsCheck(ck, bi, i, n, pos)
         let bj = g.newTmp()
         g.emit(sp("%s = icmp uge i64 %s, %s", bj, j, n))
-        g.boundsCheck(bj, j, n, pos)
+        g.boundsCheck(ck, bj, j, n, pos)
         let pi = g.newTmp()
         let pj = g.newTmp()
         let vi = g.newTmp()
@@ -449,28 +449,28 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
         g.emit(sp("store %s %s, ptr %s", et, vi, pj))
         return "", noTypes()
     } else if name == "reserve" {
-        let addr, t, _ = g.place(p, call.Args[0].X)
-        let et = g.typeOf(g.c.ts.elem(t), pos)
-        let n = g.indexInt(p, call.Args[1].X)
+        let addr, t, _ = g.place(ck, p, call.Args[0].X)
+        let et = g.typeOf(ck, ck.ts.elem(t), pos)
+        let n = g.indexInt(ck, p, call.Args[1].X)
         let bad = g.newTmp()
         g.emit(sp("%s = icmp slt i64 %s, 0", bad, n))
-        g.panicIf(bad, "reserve: negative count", pos)
+        g.panicIf(ck, bad, "reserve: negative count", pos)
         g.emit(sp("call void @honk_slice_reserve(ptr %s, i64 %s, i64 ptrtoint (ptr getelementptr (%s, ptr null, i32 1) to i64))", addr, n, et))
         return "", noTypes()
     } else if name == "rotate" {
-        let addr, t, _ = g.place(p, call.Args[0].X)
-        let et = g.typeOf(g.c.ts.elem(t), pos)
-        let i = g.indexInt(p, call.Args[1].X)
-        let m = g.indexInt(p, call.Args[2].X)
-        let j = g.indexInt(p, call.Args[3].X)
+        let addr, t, _ = g.place(ck, p, call.Args[0].X)
+        let et = g.typeOf(ck, ck.ts.elem(t), pos)
+        let i = g.indexInt(ck, p, call.Args[1].X)
+        let m = g.indexInt(ck, p, call.Args[2].X)
+        let j = g.indexInt(ck, p, call.Args[3].X)
         let bad = g.newTmp()
         g.emit(sp("%s = call i1 @honk_slice_rotate(ptr %s, i64 %s, i64 %s, i64 %s, i64 ptrtoint (ptr getelementptr (%s, ptr null, i32 1) to i64))", bad, addr, i, m, j, et))
-        g.panicIf(bad, "rotate: range out of the slice", pos)
+        g.panicIf(ck, bad, "rotate: range out of the slice", pos)
         return "", noTypes()
     } else if name == "truncate" {
-        let addr, t, _ = g.place(p, call.Args[0].X)
-        let elem = g.c.ts.elem(t)
-        let n = g.indexInt(p, call.Args[1].X)
+        let addr, t, _ = g.place(ck, p, call.Args[0].X)
+        let elem = ck.ts.elem(t)
+        let n = g.indexInt(ck, p, call.Args[1].X)
         let lp = g.newTmp()
         let old = g.newTmp()
         g.emit(sp("%s = getelementptr %%slice, ptr %s, i32 0, i32 1", lp, addr))
@@ -481,10 +481,10 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
         g.emit(sp("%s = icmp slt i64 %s, 0", bad1, n))
         g.emit(sp("%s = icmp sgt i64 %s, %s", bad2, n, old))
         g.emit(sp("%s = or i1 %s, %s", bad, bad1, bad2))
-        g.panicIf(bad, "truncate: length out of range", pos)
-        if g.needsDrop(elem) {
+        g.panicIf(ck, bad, "truncate: length out of range", pos)
+        if g.needsDrop(ck, elem) {
             // drop the removed elements, last first
-            let et = g.typeOf(elem, pos)
+            let et = g.typeOf(ck, elem, pos)
             let bp = g.newTmp()
             let buf = g.newTmp()
             g.emit(sp("%s = getelementptr %%slice, ptr %s, i32 0, i32 0", bp, addr))
@@ -505,33 +505,33 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
             g.emit(sp("%s = sub i64 %s, 1", k1, kk))
             let ep = g.newTmp()
             g.emit(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, et, buf, k1))
-            g.emitDrop(ep, elem)
+            g.emitDrop(ck, ep, elem)
             g.terminate(sp("br label %%%s", head))
             g.startBlock(done)
         }
         g.emit(sp("store i64 %s, ptr %s", n, lp))
         return "", noTypes()
     } else if name == "error" {
-        let v, _ = g.move(p, call.Args[0].X)
+        let v, _ = g.move(ck, p, call.Args[0].X)
         let e = g.newTmp()
         g.emit(sp("%s = call %%err @honk_error_new(%%str %s)", e, v))
         return e, oneT(TError)
     } else if name == "wrap" {
-        let err, _ = g.move(p, call.Args[0].X)
-        let msg = g.value(p, call.Args[1].X)
+        let err, _ = g.move(ck, p, call.Args[0].X)
+        let msg = g.value(ck, p, call.Args[1].X)
         let v = g.newTmp()
         g.emit(sp("%s = call %%err @honk_wrap(%%err %s, %%str %s)", v, err, msg))
         return v, oneT(TError)
     } else if name == "string" {
-        let t = g.c.typeOf(call.Args[0].X)
-        if g.c.ts.u(t) == TRune {
-            let r = g.value(p, call.Args[0].X)
+        let t = ck.typeOf(call.Args[0].X)
+        if ck.ts.u(t) == TRune {
+            let r = g.value(ck, p, call.Args[0].X)
             let v = g.newTmp()
             g.emit(sp("%s = call %%str @honk_rune_str(i32 %s)", v, r))
             return v, oneT(TString)
         }
-        if g.c.ts.kind(t) == KSlice {
-            let b = g.value(p, call.Args[0].X)
+        if ck.ts.kind(t) == KSlice {
+            let b = g.value(ck, p, call.Args[0].X)
             let v = g.newTmp()
             g.emit(sp("%s = call { %%str, %%err } @honk_bytes_str(%%slice %s)", v, b))
             let mut rs []i64
@@ -540,92 +540,92 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
             return v, rs
         }
     } else if name == "str_base" {
-        let v, t, _ = g.expr(p, call.Args[0].X)
-        let lt = g.typeOf(t, pos)
+        let v, t, _ = g.expr(ck, p, call.Args[0].X)
+        let lt = g.typeOf(ck, t, pos)
         let mut w = v
         if lt != "i64" {
             w = g.newTmp()
             let mut ext = "zext"
-            if g.signed(t) {
+            if g.signed(ck, t) {
                 ext = "sext"
             }
             g.emit(sp("%s = %s %s %s to i64", w, ext, lt, v))
         }
-        let base = g.indexInt(p, call.Args[1].X)
+        let base = g.indexInt(ck, p, call.Args[1].X)
         let s = g.newTmp()
-        g.emit(sp("%s = call %%str @honk_int_base(i64 %s, i1 %t, i64 %s, %%str %s)", s, w, boolStr(t == TU64), base, g.strConst(g.c.posText(pos))))
+        g.emit(sp("%s = call %%str @honk_int_base(i64 %s, i1 %t, i64 %s, %%str %s)", s, w, boolStr(t == TU64), base, g.strConst(ck.posText(pos))))
         return s, oneT(TString)
     } else if name == "decode_rune" {
-        let s = g.value(p, call.Args[0].X)
-        let i = g.indexInt(p, call.Args[1].X)
+        let s = g.value(ck, p, call.Args[0].X)
+        let i = g.indexInt(ck, p, call.Args[1].X)
         let v = g.newTmp()
-        g.emit(sp("%s = call { i32, i64 } @honk_decode_rune(%%str %s, i64 %s, %%str %s)", v, s, i, g.strConst(g.c.posText(pos))))
+        g.emit(sp("%s = call { i32, i64 } @honk_decode_rune(%%str %s, i64 %s, %%str %s)", v, s, i, g.strConst(ck.posText(pos))))
         let mut rs []i64
         append(mut rs, TRune)
         append(mut rs, TInt)
         return v, rs
     } else if name == "bytes" {
-        let s = g.value(p, call.Args[0].X)
+        let s = g.value(ck, p, call.Args[0].X)
         let v = g.newTmp()
         g.emit(sp("%s = call %%slice @honk_bytes(%%str %s)", v, s))
-        return v, oneT(g.c.ts.slice(TU8))
+        return v, oneT(g.madeType(ck, "s", TU8))
     } else if name == "rune" {
-        let v, t, _ = g.expr(p, call.Args[0].X)
-        if g.c.ts.u(t) == TRune {
+        let v, t, _ = g.expr(ck, p, call.Args[0].X)
+        if ck.ts.u(t) == TRune {
             return v, clone(ci.Results)
         }
         let mut w = g.newTmp()
         let mut ext = "zext"
-        if g.signed(t) {
+        if g.signed(ck, t) {
             ext = "sext"
         }
-        let lt = g.typeOf(t, pos)
+        let lt = g.typeOf(ck, t, pos)
         if lt == "i64" {
             w = v
         } else {
             g.emit(sp("%s = %s %s %s to i64", w, ext, lt, v))
         }
-        return g.runeOf(w, pos), clone(ci.Results)
+        return g.runeOf(ck, w, pos), clone(ci.Results)
     } else if name == "f64" || name == "float" || name == "f32" {
-        let v, t, _ = g.expr(p, call.Args[0].X)
+        let v, t, _ = g.expr(ck, p, call.Args[0].X)
         let mut to = TFloat
         if name == "f32" {
             to = TF32
         }
-        let tlt = g.llType(to)
-        if g.c.ts.u(t) == to {
+        let tlt = g.llType(ck, to)
+        if ck.ts.u(t) == to {
             return v, clone(ci.Results)
         }
         let r = g.newTmp()
-        if g.c.ts.u(t) == TF32 {
+        if ck.ts.u(t) == TF32 {
             g.emit(sp("%s = fpext float %s to double", r, v)) // exact
-        } else if g.c.ts.u(t) == TFloat {
+        } else if ck.ts.u(t) == TFloat {
             g.emit(sp("%s = fptrunc double %s to float", r, v)) // nearest; too big: an infinity
         } else {
             let mut op = "uitofp"
-            if g.signed(t) {
+            if g.signed(ck, t) {
                 op = "sitofp"
             }
-            g.emit(sp("%s = %s %s %s to %s", r, op, g.typeOf(t, pos), v, tlt))
+            g.emit(sp("%s = %s %s %s to %s", r, op, g.typeOf(ck, t, pos), v, tlt))
         }
         return r, clone(ci.Results)
     }
-    g.errorf(pos, sp("the built-in %s", name))
+    g.errorf(ck, pos, sp("the built-in %s", name))
     return "0", clone(ci.Results)
 }
 
 // minMax folds min/max over its arguments, each evaluated once in order:
 // select on icmp for integers and runes, llvm.minimum/maximum for floats
 // (Go's NaN and -0 rules), honk_str_cmp for strings (the result counted).
-func (g mut Gen) minMax(p load.Program, call syntax.CallExpr, ci CallInfo) string {
+func (g mut Gen) minMax(ck Checker, p load.Program, call syntax.CallExpr, ci CallInfo) string {
     let t = ci.Results[0]
     let pos = call.Pos
-    let lt = g.typeOf(t, pos)
-    let u = g.c.ts.u(t)
+    let lt = g.typeOf(ck, t, pos)
+    let u = ck.ts.u(t)
     let isMin = ci.Name == "min"
-    let mut acc = g.value(p, call.Args[0].X)
+    let mut acc = g.value(ck, p, call.Args[0].X)
     for i in 1..len(call.Args) {
-        let b = g.value(p, call.Args[i].X)
+        let b = g.value(ck, p, call.Args[i].X)
         let v = g.newTmp()
         if u == TFloat || u == TF32 {
             let mut f = "maximum"
@@ -654,7 +654,7 @@ func (g mut Gen) minMax(p load.Program, call syntax.CallExpr, ci CallInfo) strin
                 g.emit(sp("%s = icmp slt i32 %s, 0", better, c))
             } else {
                 let mut pred = "ult"
-                if g.signed(t) {
+                if g.signed(ck, t) {
                     pred = "slt"
                 }
                 g.emit(sp("%s = icmp %s %s %s, %s", better, pred, lt, x, y))
@@ -663,11 +663,11 @@ func (g mut Gen) minMax(p load.Program, call syntax.CallExpr, ci CallInfo) strin
         }
         acc = v
     }
-    if g.needsDrop(t) {
+    if g.needsDrop(ck, t) {
         // a call's result is owned: count the chosen string once more
-        let addr = g.spill(acc, t, false, pos)
+        let addr = g.spill(ck, acc, t, false, pos)
         let v = g.newTmp()
-        g.emit(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(t), addr))
+        g.emit(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(ck, t), addr))
         return v
     }
     return acc
@@ -676,61 +676,61 @@ func (g mut Gen) minMax(p load.Program, call syntax.CallExpr, ci CallInfo) strin
 // toStr converts a printable value to a string (an error prints its
 // message, or error.No), reporting whether the string is a new one the caller
 // owns. A borrowed result stays valid until the end of the statement.
-func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
-    let v, t, owned = g.expr(p, x)
+func (g mut Gen) toStr(ck Checker, p load.Program, x syntax.Expr) (string, bool) {
+    let v, t, owned = g.expr(ck, p, x)
     let pos = exprPos(x)
     let s = g.newTmp()
-    if g.c.ts.u(g.c.ts.strRead(t)) == TString {
+    if ck.ts.u(ck.ts.strRead(t)) == TString {
         return v, owned // (a &string's view is copied by str)
     } else if t == TError {
         if owned {
-            g.spill(v, t, true, pos)
+            g.spill(ck, v, t, true, pos)
         }
         g.emit(sp("%s = call %%str @honk_error_text(%%err %s)", s, v))
         return s, false
-    } else if g.c.ts.u(t) == TBool {
+    } else if ck.ts.u(t) == TBool {
         g.emit(sp("%s = call %%str @honk_bool_str(i1 %s)", s, v))
         return s, false
-    } else if g.c.ts.u(t) == TRune || t == TUntypedRune {
+    } else if ck.ts.u(t) == TRune || t == TUntypedRune {
         g.emit(sp("%s = call %%str @honk_rune_str(i32 %s)", s, v))
-    } else if g.c.ts.u(t) == TFloat || g.c.ts.u(t) == TF32 {
+    } else if ck.ts.u(t) == TFloat || ck.ts.u(t) == TF32 {
         let mut lines []string
-        g.floatText(mut lines, s, v, t)
+        g.floatText(ck, mut lines, s, v, g.newTmp(), t)
         for l in lines {
             g.emit(l)
         }
-    } else if g.stringMethod(t) >= 0 {
+    } else if g.stringMethod(ck, t) >= 0 {
         // a type with String() string formats through it, as with fmt
-        let fd = g.stringMethod(t)
-        let addr = g.spill(v, t, owned, pos)
+        let fd = g.stringMethod(ck, t)
+        let addr = g.spill(ck, v, t, owned, pos)
         let mut arg = "ptr " + addr
-        if !g.byPtr(t) {
+        if !g.byPtr(ck, t) {
             let rv = g.newTmp()
-            g.emit(sp("%s = load %s, ptr %s", rv, g.typeOf(t, pos), addr))
-            arg = sp("%s %s", g.typeOf(t, pos), rv)
+            g.emit(sp("%s = load %s, ptr %s", rv, g.typeOf(ck, t, pos), addr))
+            arg = sp("%s %s", g.typeOf(ck, t, pos), rv)
         }
-        g.emit(sp("%s = call %%str %s(%s)", s, g.fnNameById(fd), arg))
-    } else if g.c.ts.isIntType(t) {
-        g.emit(sp("%s = call %%str @honk_int_str(i64 %s, i1 %t)", s, g.wideInt(v, t, pos), boolStr(t == TU64)))
+        g.emit(sp("%s = call %%str %s(%s)", s, g.fnNameById(ck, fd), arg))
+    } else if ck.ts.isIntType(t) {
+        g.emit(sp("%s = call %%str @honk_int_str(i64 %s, i1 %t)", s, g.wideInt(ck, v, t, pos), boolStr(t == TU64)))
     } else {
         // any other value: as fmt prints it (structs, enums, slices, maps, ...)
-        let addr = g.spill(v, t, owned, pos)
+        let addr = g.spill(ck, v, t, owned, pos)
         let out = g.newStrBuf()
-        g.emit(sp("call void %s(ptr %s, ptr %s, i1 false)", g.textFn(t), out, addr))
+        g.emit(sp("call void %s(ptr %s, ptr %s, i1 false)", g.textFn(ck, t), out, addr))
         g.emit(sp("%s = load %%str, ptr %s", s, out))
     }
     return s, true
 }
 
 // wideInt is v, of the integer type t, as an i64.
-func (g mut Gen) wideInt(v string, t i64, pos syntax.Pos) string {
-    let lt = g.typeOf(t, pos)
+func (g mut Gen) wideInt(ck Checker, v string, t i64, pos syntax.Pos) string {
+    let lt = g.typeOf(ck, t, pos)
     if lt == "i64" {
         return clone(v)
     }
     let w = g.newTmp()
     let mut ext = "zext"
-    if g.signed(t) {
+    if g.signed(ck, t) {
         ext = "sext"
     }
     g.emit(sp("%s = %s %s %s to i64", w, ext, lt, v))
@@ -739,26 +739,26 @@ func (g mut Gen) wideInt(v string, t i64, pos syntax.Pos) string {
 
 // stringMethod is the FuncDecl of t's String() string method with a read
 // receiver, or -1.
-func (g Gen) stringMethod(t i64) i64 {
-    let n = g.c.ts.methodsOf(t)
-    if n < 0 || g.c.ts.named[n].Kind == NIface || !g.c.ts.named[n].Methods.has("String") {
+func (g Gen) stringMethod(ck Checker, t i64) i64 {
+    let n = ck.ts.methodsOf(t)
+    if n < 0 || ck.ts.named[n].Kind == NIface || !ck.ts.named[n].Methods.has("String") {
         return -1
     }
-    let fd, _ = g.c.ts.named[n].Methods.get("String")
-    if !g.c.info.Sigs.has(fd) {
+    let fd, _ = ck.ts.named[n].Methods.get("String")
+    if !ck.info.Sigs.has(fd) {
         return -1
     }
-    let sig, _ = g.c.info.Sigs.get(fd)
-    let ps = g.c.ts.list[sig].Params
-    let rs = g.c.ts.list[sig].Results
-    if len(ps) != 1 || ps[0].Mode != syntax.ModeRead || len(rs) != 1 || g.c.ts.u(rs[0]) != TString {
+    let sig, _ = ck.info.Sigs.get(fd)
+    let ps = ck.ts.list[sig].Params
+    let rs = ck.ts.list[sig].Results
+    if len(ps) != 1 || ps[0].Mode != syntax.ModeRead || len(rs) != 1 || ck.ts.u(rs[0]) != TString {
         return -1
     }
     return fd
 }
 
 // format builds format("...%v...", args) by appending the pieces.
-func (g mut Gen) format(p load.Program, call syntax.CallExpr) string {
+func (g mut Gen) format(ck Checker, p load.Program, call syntax.CallExpr) string {
     let out = g.newStrBuf()
     let mut tmpl = ""
     if call.Args[0].X is syntax.EString(s) {
@@ -766,8 +766,8 @@ func (g mut Gen) format(p load.Program, call syntax.CallExpr) string {
     }
     // the buffer is pending while arguments are made: a goroutine stopped
     // in one of their calls frees what was appended so far
-    let flag = g.pendSlot(out, TString)
-    g.appendTemplate(p, out, tmpl, call)
+    let flag = g.pendSlot(ck, out, TString)
+    g.appendTemplate(ck, p, out, tmpl, call)
     let v = g.newTmp()
     g.emit(sp("%s = load %%str, ptr %s", v, out))
     g.unpend([]string{flag})
@@ -782,8 +782,8 @@ func (g mut Gen) newStrBuf() string {
 }
 
 // appendText appends the text of a printable value to the string at out.
-func (g mut Gen) appendText(p load.Program, out string, x syntax.Expr) {
-    let s, owned = g.toStr(p, x)
+func (g mut Gen) appendText(ck Checker, p load.Program, out string, x syntax.Expr) {
+    let s, owned = g.toStr(ck, p, x)
     g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", out, s))
     if owned {
         g.emit(sp("call void @honk_str_free_val(%%str %s)", s))
@@ -792,7 +792,7 @@ func (g mut Gen) appendText(p load.Program, out string, x syntax.Expr) {
 
 // appendTemplate appends a template of bare %v verbs (plainV), each the
 // next argument's text (after the template); %% is a percent sign.
-func (g mut Gen) appendTemplate(p load.Program, out string, tmpl string, call syntax.CallExpr) {
+func (g mut Gen) appendTemplate(ck Checker, p load.Program, out string, tmpl string, call syntax.CallExpr) {
     let mut piece = ""
     let mut next = 1
     let mut i = 0
@@ -810,7 +810,7 @@ func (g mut Gen) appendTemplate(p load.Program, out string, tmpl string, call sy
                 g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(piece)))
                 piece = ""
             }
-            g.appendText(p, out, call.Args[next].X)
+            g.appendText(ck, p, out, call.Args[next].X)
             next++
         }
         i += 2
@@ -824,11 +824,11 @@ func (g mut Gen) appendTemplate(p load.Program, out string, tmpl string, call sy
 
 // bulkSource is the data pointer and length of the source of copy or
 // append(xs, ys...): a slice (or view) or a string.
-func (g mut Gen) bulkSource(p load.Program, x syntax.Expr, pos syntax.Pos) (string, string) {
-    let t = g.c.typeOf(x)
-    let v = g.value(p, x)
+func (g mut Gen) bulkSource(ck Checker, p load.Program, x syntax.Expr, pos syntax.Pos) (string, string) {
+    let t = ck.typeOf(x)
+    let v = g.value(ck, p, x)
     let mut lt = "%slice"
-    if g.c.ts.u(t) == TString {
+    if ck.ts.u(t) == TString {
         lt = "%str"
     }
     let ptr = g.newTmp()
@@ -841,8 +841,8 @@ func (g mut Gen) bulkSource(p load.Program, x syntax.Expr, pos syntax.Pos) (stri
 // memmove copies n elements of size bytes from src to dst.
 // eachElem counts once more (retain) or drops each of the n elements of
 // type elem at p.
-func (g mut Gen) eachElem(p string, n string, elem i64, retain bool, pos syntax.Pos) {
-    let et = g.typeOf(elem, pos)
+func (g mut Gen) eachElem(ck Checker, p string, n string, elem i64, retain bool, pos syntax.Pos) {
+    let et = g.typeOf(ck, elem, pos)
     let entry = g.curLabel()
     let loop = g.newLabel("each")
     let body = g.newLabel("each.body")
@@ -860,10 +860,10 @@ func (g mut Gen) eachElem(p string, n string, elem i64, retain bool, pos syntax.
     g.emit(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, et, p, i))
     if retain {
         let v = g.newTmp()
-        g.emit(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(elem), ep))
+        g.emit(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(ck, elem), ep))
         g.emit(sp("store %s %s, ptr %s", et, v, ep))
     } else {
-        g.emit(sp("call void %s(ptr %s)", g.dropFn(elem), ep))
+        g.emit(sp("call void %s(ptr %s)", g.dropFn(ck, elem), ep))
     }
     g.emit(sp("%s = add i64 %s, 1", i1, i))
     g.terminate(sp("br label %%%s", loop))
