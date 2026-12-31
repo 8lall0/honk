@@ -93,6 +93,10 @@ a Scanner reads only its operand's token (Go's sees the rest of the input); defi
 
 two channels are equal only when both are absent (Go compares them by identity; Honk has no == on chans); cyclic rc graphs recurse without end (Go tracks visited pointers).
 
+## honk mod compare
+
+compares declarations as written: a constant's changed value is listed as not breaking, a changed inferred type of one too; an embedded field's promoted names, and a type of another module that starts to move, are not followed.
+
 ## encoding/toml
 
 comments and layout are not kept when a file is read and written again; a name in the file that no field has is ignored; a date without an offset is taken as UTC.

@@ -1,0 +1,682 @@
+// honk mod compare: what changed for those who use a module between two of
+// its versions, from its exported declarations alone (read from the source,
+// not checked). Breaking is what can stop a program that compiled.
+module main
+
+import "fmt"
+import "load"
+import "os"
+import "os/exec"
+import "path"
+import "slices"
+import "strings"
+import "syntax"
+
+// apiItem is an exported declaration, or a part of one that changes on its
+// own (a field, a variant).
+struct apiItem {
+    key  string // what it is, for people: "func Area", "field Shape.Side"
+    text string // what users depend on: types, without parameters' names
+    decl string // as written
+}
+
+// apiModule is a directory of a module from elsewhere, by its path in it.
+struct apiModule {
+    dir   string
+    items []apiItem
+    low   bool                         // it uses asm or C functions
+    parts map[string][]syntax.TypeExpr // what each of its types holds, unexported ones too
+    moves map[string]bool              // its interfaces, and types with a drop method
+}
+
+// apiChange is one difference.
+struct apiChange {
+    breaking bool
+    text     string
+}
+
+// compareCmd: honk mod compare [path@]version.
+func compareCmd(args []string) i64 {
+    if len(args) != 1 {
+        eprintln("honk mod compare: say which version to compare with, like v1.2.0, or a required module and its new version, like github.com/user/geo@v1.3.0")
+        return 2
+    }
+    let code, err = compareWith(args[0])
+    if err != error.No {
+        eprintErr(err)
+        return 1
+    }
+    return code
+}
+
+func compareWith(arg string) (i64, error) {
+    let root, ?rerr = load.FindRoot(".")
+    let m, ?merr = load.ReadMod(root)
+    let p, v, isDep = strings.Cut(arg, "@")
+    if isDep || load.IsDepPath(arg) && !load.ValidVersion(arg) {
+        // a required module: the version in use, and the one asked for
+        let k = slices.IndexFunc(m.Requires, func(r load.Require) bool { return r.Path == p })
+        if k < 0 {
+            return 1, error("honk mod compare: honk.mod does not require " + p)
+        }
+        let mut version = clone(v)
+        if version == "" || version == "latest" {
+            let lv, ?lerr = latest(p)
+            version = lv
+        }
+        if !load.ValidVersion(version) {
+            return 1, error("honk mod compare: " + version + " is not a version, like v1.2.3")
+        }
+        let mut sums, ?serr = load.ReadSum(root)
+        let old, ?oerr = fetch(p, m.Requires[k].Version, mut sums)
+        let new_, ?nerr = fetch(p, version, mut sums)
+        return report(p + " " + m.Requires[k].Version, version, "", old, new_)
+    }
+    if !load.ValidVersion(arg) {
+        return 1, error("honk mod compare: " + arg + " is not a version, like v1.2.3")
+    }
+    // this project: its files now, and those of its tag
+    let tmp, ?terr = os.MkdirTemp("", "honk-compare")
+    let code, err = compareTag(root, arg, tmp)
+    let _ = os.RemoveAll(tmp)
+    return code, err
+}
+
+func compareTag(root string, version string, tmp string) (i64, error) {
+    let top, ?terr = gitText(root, "rev-parse", "--show-toplevel")
+    let prefix, ?perr = gitText(root, "rev-parse", "--show-prefix") // of a project below its repository's root
+    let _, tagErr = gitText(root, "rev-parse", "--verify", "--quiet", "refs/tags/" + version)
+    if tagErr != error.No {
+        return 1, error("honk mod compare: this repository has no tag " + version)
+    }
+    let mut cmd = exec.Command("git", "-c", "advice.detachedHead=false", "-c", "core.symlinks=false", "clone", "--quiet", "--shared", "--branch", version, top, tmp + "/was")
+    let out, err = cmd.CombinedOutput()
+    if err != error.No {
+        let text, _ = string(out)
+        return 1, error("honk mod compare: cannot read " + version + ": " + strings.TrimSpace(text))
+    }
+    return report(version, "the files here", version, path.Join(tmp, "was", prefix), root)
+}
+
+func gitText(dir string, args ...string) (string, error) {
+    let mut all = []string{"-C", dir}
+    append(mut all, args...)
+    let mut cmd = exec.Command("git", all...)
+    let out, err = cmd.CombinedOutput()
+    let text, _ = string(out)
+    if err != error.No {
+        return "", error("honk mod compare: git: " + strings.TrimSpace(text))
+    }
+    return strings.TrimSpace(text), error.No
+}
+
+// report prints the differences between the module in old and the one in
+// new_; it is 1 if some are breaking. tag: the version whose next one to
+// name ("": none).
+func report(from string, to string, tag string, old string, new_ string) (i64, error) {
+    let was, ?oerr = readAPI(old)
+    let now, ?nerr = readAPI(new_)
+    let changes = compareAPI(was, now)
+    fmt.Println(from, "->", to)
+    let mut count = 0
+    for breaking in []bool{true, false} {
+        let mut first = true
+        for c in changes {
+            if c.breaking != breaking {
+                continue
+            }
+            if first && breaking {
+                fmt.Println("\nbreaking:")
+            } else if first {
+                fmt.Println("\nnot breaking:")
+            }
+            first = false
+            fmt.Println("    " + c.text)
+            if breaking {
+                count++
+            }
+        }
+    }
+    if len(changes) == 0 {
+        fmt.Println("\nthe exported declarations are the same")
+    }
+    if tag != "" {
+        fmt.Println("\nthe next version is", nextVersion(tag, count > 0, len(changes) > 0))
+    }
+    if count > 0 {
+        return 1, error.No
+    }
+    return 0, error.No
+}
+
+// nextVersion is the version after v by semantic versioning; before v1 a
+// breaking change is a new minor version.
+func nextVersion(v string, breaking bool, more bool) string {
+    let core, _, _ = strings.Cut(v[1:], "-")
+    let mut n [3]i64
+    for i, x in strings.Split(core, ".") {
+        let mut k = 0
+        for c in []u8(x) {
+            k = k * 10 + i64(c - '0')
+        }
+        n[i] = k
+    }
+    if breaking && n[0] > 0 {
+        return fmt.Sprintf("v%v.0.0", n[0] + 1)
+    }
+    if breaking || more && n[0] > 0 {
+        return fmt.Sprintf("v%v.%v.0", n[0], n[1] + 1)
+    }
+    return fmt.Sprintf("v%v.%v.%v", n[0], n[1], n[2] + 1)
+}
+
+// compareAPI lists the differences, module by module.
+func compareAPI(was []apiModule, now []apiModule) []apiChange {
+    let mut out []apiChange
+    for a in was {
+        let mut place = ""
+        if a.dir != "" {
+            place = a.dir + ": "
+        }
+        let k = slices.IndexFunc(now, func(b apiModule) bool { return b.dir == a.dir })
+        if k < 0 {
+            append(mut out, apiChange{ breaking: true, text: "the module " + a.dir + " is gone" })
+            continue
+        }
+        let mut have map[string]i64
+        for i, x in now[k].items {
+            have.set(x.key, i)
+        }
+        let mut had map[string]bool
+        for x in a.items {
+            had.set(x.key, true)
+            let i, there = have.get(x.key)
+            if !there {
+                if strings.HasPrefix(x.key, "copied ") {
+                    let name = clone(x.key[len("copied "):])
+                    if have.has(name) {
+                        append(mut out, apiChange{ breaking: true, text: place + name + " is no longer copied: using it again after passing it on is an error" })
+                    }
+                } else if !partOfGone(x.key, have) {
+                    append(mut out, apiChange{ breaking: true, text: place + strings.Replace(x.key, "needs ", "interface method ", 1) + " is gone" })
+                }
+            } else if now[k].items[i].text != x.text {
+                let value = strings.HasPrefix(x.key, "let ")
+                append(mut out, apiChange{ breaking: !value, text: place + "was  " + x.decl + "\n    " + strings.Repeat(" ", len(place)) + "now  " + now[k].items[i].decl })
+            }
+        }
+        for x in now[k].items {
+            if had.has(x.key) {
+                continue
+            }
+            let owner = ownerKey(x.key)
+            if owner != "" && !had.has(owner) {
+                continue // part of something new
+            }
+            // a match names every variant, and an interface's types have every method
+            let breaking = strings.HasPrefix(x.key, "variant ") || strings.HasPrefix(x.key, "needs ")
+            if breaking && strings.HasPrefix(x.key, "variant ") {
+                append(mut out, apiChange{ breaking: true, text: place + "new " + x.key + ": a match without an else does not name it" })
+            } else if breaking {
+                append(mut out, apiChange{ breaking: true, text: place + "interface " + strings.Replace(x.key[len("needs "):], ".", " asks for a new method, ", 1) + ": types without it no longer fit" })
+            } else if !strings.HasPrefix(x.key, "copied ") {
+                append(mut out, apiChange{ text: place + "new " + x.decl })
+            }
+        }
+        if now[k].low && !a.low {
+            append(mut out, apiChange{ breaking: true, text: place + "it uses asm or C functions now: honk.mod has to allow them" })
+        }
+    }
+    for b in now {
+        if !slices.ContainsFunc(was, func(a apiModule) bool { return a.dir == b.dir }) {
+            append(mut out, apiChange{ text: "new module " + b.dir })
+        }
+    }
+    return out
+}
+
+// ownerKey is the declaration that a part belongs to ("struct Shape" of
+// "field Shape.Side"), or "".
+func ownerKey(key string) string {
+    let kind, rest, _ = strings.Cut(key, " ")
+    let name, _, part = strings.Cut(rest, ".")
+    if !part {
+        return ""
+    }
+    match kind {
+        "field" {
+            return "struct " + name
+        }
+        "variant" {
+            return "enum " + name
+        }
+        "needs" {
+            return "interface " + name
+        }
+        else {
+            return "" // a method: its type can be of any kind
+        }
+    }
+}
+
+// partOfGone: key is a part of a declaration that is itself gone, or says
+// only that a struct was copied, and the struct is gone.
+func partOfGone(key string, have map[string]i64) bool {
+    let owner = ownerKey(key)
+    if owner != "" {
+        return !have.has(owner)
+    }
+    if strings.HasPrefix(key, "method ") {
+        let name, _, _ = strings.Cut(key[len("method "):], ".")
+        for kind in []string{"struct ", "enum ", "type "} {
+            if have.has(kind + name) {
+                return false
+            }
+        }
+        return true
+    }
+    return false
+}
+
+// ---------- reading ----------
+
+// readAPI reads the modules under root that others can import: not its main
+// modules, tests, vendored modules or those with a honk.mod of their own.
+func readAPI(root string) ([]apiModule, error) {
+    let mut out []apiModule
+    let ?err = readDirs(root, "", mut out)
+    slices.SortFunc(mut out, func(a apiModule, b apiModule) i64 { return strings.Compare(a.dir, b.dir) })
+    return out, error.No
+}
+
+func readDirs(root string, rel string, out mut []apiModule) error {
+    let dir = path.Join(root, rel)
+    let entries, ?err = os.ReadDir(dir)
+    let mut m = apiModule{ dir: rel }
+    let mut found = false
+    for e in entries {
+        let n = e.Name()
+        let sub = path.Join(rel, n)
+        if e.IsDir() {
+            if n[0] == '.' || n[0] == '_' || n == "vendor" || n == "testdata" {
+                continue
+            }
+            let _, own_ = os.Stat(path.Join(root, sub, "honk.mod"))
+            if own_ != error.No {
+                let ?serr = readDirs(root, sub, mut out)
+            }
+            continue
+        }
+        if !strings.HasSuffix(n, ".hk") || strings.HasSuffix(n, "_test.hk") {
+            continue
+        }
+        let data, ?ferr = os.ReadFile(path.Join(root, sub))
+        let text, _ = string(data)
+        let f, _, diag, ok = syntax.Parse(1, sub, text, 1)
+        if !ok {
+            eprintln(fmt.Sprintf("honk mod compare: left out: %v:%v:%v: %v", sub, diag.Pos.Line, diag.Pos.Col, diag.Msg))
+            continue
+        }
+        if f.Module != "main" {
+            found = true
+            fileAPI(f, text, mut m)
+        }
+    }
+    if found {
+        for key in []string{"struct ", "enum ", "type "} {
+            for x in clone(m.items) {
+                if strings.HasPrefix(x.key, key) {
+                    let mut seen map[string]bool
+                    if m.copiedType(syntax.TNamed(syntax.NamedType{ Name: clone(x.key[len(key):]) }), mut seen) {
+                        m.put("copied " + x.key, "", "")
+                    }
+                }
+            }
+        }
+        append(mut out, m)
+    }
+    return error.No
+}
+
+// put adds an item, once: a module has a file for each architecture.
+func (m mut apiModule) put(key own string, text own string, decl own string) {
+    if !slices.ContainsFunc(m.items, func(x apiItem) bool { return x.key == key }) {
+        append(mut m.items, apiItem{ key: key, text: text, decl: decl })
+    }
+}
+
+func fileAPI(f syntax.File, src string, m mut apiModule) {
+    let lines = strings.Split(src, "\n")
+    for l in lines {
+        if strings.HasPrefix(strings.TrimSpace(l), "asm {") || strings.HasPrefix(strings.TrimSpace(l), "asm(") {
+            m.low = true
+        }
+    }
+    // names that are the same whatever they are called: imports, type parameters
+    let mut names map[string]string
+    for i in f.Imports {
+        let mut alias = clone(i.Alias)
+        if alias == "" {
+            alias = path.Base(i.Path)
+        }
+        names.set(alias, i.Path)
+    }
+    for s in f.Structs {
+        let mut ts []syntax.TypeExpr
+        for x in s.Fields {
+            append(mut ts, clone(x.Type))
+        }
+        m.parts.set(s.Name, unparam(ts, s.TypeParams))
+    }
+    for e in f.Enums {
+        let mut ts []syntax.TypeExpr
+        for v in e.Variants {
+            for t in v.Fields {
+                append(mut ts, clone(t))
+            }
+        }
+        m.parts.set(e.Name, unparam(ts, e.TypeParams))
+    }
+    for t in f.Types {
+        m.parts.set(t.Name, []syntax.TypeExpr{clone(t.Under)})
+    }
+    for i in f.Interfaces {
+        m.moves.set(i.Name, true)
+    }
+    for d in f.Funcs {
+        if !d.HasBody {
+            m.low = true
+        }
+        if d.HasRecv && d.Name == "drop" {
+            if d.Recv.Type is syntax.TNamed(t) {
+                m.moves.set(t.Name, true)
+            }
+        }
+        if !exported(d.Name) {
+            continue
+        }
+        let decl = signature(lines, d.Pos.Line, d.HasBody)
+        if !d.HasRecv {
+            let ns = withParams(names, d.TypeParams)
+            m.put("func " + d.Name, constraints(ns, d.TypeParams) + funcText(ns, d.Params, d.Results) + fromText(d), decl)
+            continue
+        }
+        let mut ns = clone(names)
+        let mut recv = ""
+        if d.Recv.Type is syntax.TNamed(t) {
+            recv = clone(t.Name)
+            for i, a in t.Args {
+                if a is syntax.TNamed(x) {
+                    ns.set(x.Name, "$" + str(i)) // (c Cache[K, V]) names them itself
+                }
+            }
+        }
+        if exported(recv) {
+            m.put("method " + recv + "." + d.Name, modeText(d.Recv.Mode) + constraints(withParams(ns, d.TypeParams), d.TypeParams) + funcText(withParams(ns, d.TypeParams), d.Params, d.Results) + fromText(d), decl)
+        }
+    }
+    for s in f.Structs {
+        if !exported(s.Name) {
+            continue
+        }
+        let ns = withParams(names, s.TypeParams)
+        m.put("struct " + s.Name, constraints(ns, s.TypeParams), "struct " + s.Name + paramsText(s.TypeParams))
+        for x in s.Fields {
+            if exported(x.Name) {
+                m.put("field " + s.Name + "." + x.Name, typeText(ns, x.Type), "field " + s.Name + "." + x.Name + " " + typeText(names, x.Type))
+            }
+        }
+    }
+    for e in f.Enums {
+        if !exported(e.Name) {
+            continue
+        }
+        let ns = withParams(names, e.TypeParams)
+        m.put("enum " + e.Name, constraints(ns, e.TypeParams), "enum " + e.Name + paramsText(e.TypeParams))
+        for v in e.Variants {
+            m.put("variant " + e.Name + "." + v.Name, typesText(ns, v.Fields), "variant " + e.Name + "." + v.Name + "(" + typesText(names, v.Fields) + ")")
+        }
+    }
+    for i in f.Interfaces {
+        if !exported(i.Name) {
+            continue
+        }
+        let ns = withParams(names, i.TypeParams)
+        let mut embeds []string
+        for x in i.Embeds {
+            append(mut embeds, typeText(ns, syntax.TNamed(clone(x))))
+        }
+        slices.Sort(mut embeds)
+        m.put("interface " + i.Name, constraints(ns, i.TypeParams) + strings.Join(embeds, ", "), "interface " + i.Name + paramsText(i.TypeParams) + " " + strings.Join(embeds, ", "))
+        for x in i.Methods {
+            m.put("needs " + i.Name + "." + x.Name, modeText(x.Recv) + funcText(ns, x.Params, x.Results), "interface " + i.Name + " " + modeText(x.Recv) + x.Name + funcText(names, x.Params, x.Results))
+        }
+    }
+    for t in f.Types {
+        if exported(t.Name) {
+            m.put("type " + t.Name, typeText(names, t.Under), "type " + t.Name + " " + typeText(names, t.Under))
+        }
+    }
+    for c in f.Consts {
+        if exported(c.Name) {
+            let text = strings.TrimSpace(lines[c.Pos.Line - 1])
+            let mut decl = clone(text)
+            if !strings.HasPrefix(decl, "let ") {
+                decl = "let " + decl
+            }
+            let code, _, _ = strings.Cut(decl, " //")
+            m.put("let " + c.Name, strings.Join(strings.Fields(code), " "), strings.TrimSpace(code))
+        }
+    }
+}
+
+func withParams(names map[string]string, params []syntax.TypeParam) map[string]string {
+    let mut out = clone(names)
+    for i, p in params {
+        out.set(p.Name, "$" + str(i))
+    }
+    return out
+}
+
+func constraints(names map[string]string, params []syntax.TypeParam) string {
+    let mut out []string
+    for p in params {
+        append(mut out, typeText(names, p.Constraint))
+    }
+    if len(out) == 0 {
+        return ""
+    }
+    return "[" + strings.Join(out, ", ") + "]"
+}
+
+func paramsText(params []syntax.TypeParam) string {
+    let mut out []string
+    let none map[string]string
+    for p in params {
+        append(mut out, p.Name + " " + typeText(none, p.Constraint))
+    }
+    if len(out) == 0 {
+        return ""
+    }
+    return "[" + strings.Join(out, ", ") + "]"
+}
+
+// funcText is a function's type: (string, mut i64) error.
+func funcText(names map[string]string, params []syntax.Param, results []syntax.TypeExpr) string {
+    let mut ps []syntax.ParamType
+    for p in params {
+        append(mut ps, syntax.ParamType{ Mode: p.Mode, Type: clone(p.Type), Variadic: p.Variadic })
+    }
+    return funcTypeText(names, ps, results)
+}
+
+func funcTypeText(names map[string]string, params []syntax.ParamType, results []syntax.TypeExpr) string {
+    let mut ps []string
+    for p in params {
+        let mut t = modeText(p.Mode)
+        if p.Variadic {
+            t += "..."
+        }
+        append(mut ps, t + typeText(names, p.Type))
+    }
+    let mut out = "(" + strings.Join(ps, ", ") + ")"
+    if len(results) == 1 {
+        out += " " + typeText(names, results[0])
+    } else if len(results) > 1 {
+        out += " (" + typesText(names, results) + ")"
+    }
+    return out
+}
+
+// fromText is what a borrowed result borrows from: which parameters, by
+// their place.
+func fromText(d syntax.FuncDecl) string {
+    let mut out = ""
+    for s in d.From {
+        let k = slices.IndexFunc(d.Params, func(p syntax.Param) bool { return p.Name == s.Name })
+        out += " from " + str(k) + strings.Join(s.Fields, ".")
+    }
+    return out
+}
+
+// modeText is a parameter's mode as written before its type.
+func modeText(m i64) string {
+    if m == syntax.ModeRead {
+        return ""
+    }
+    return syntax.ModeName(m) + " "
+}
+
+func typesText(names map[string]string, ts []syntax.TypeExpr) string {
+    let mut out []string
+    for t in ts {
+        append(mut out, typeText(names, t))
+    }
+    return strings.Join(out, ", ")
+}
+
+// typeText is t with its names replaced by what they stand for in names.
+func typeText(names map[string]string, t syntax.TypeExpr) string {
+    match t {
+        syntax.TNamed(n) {
+            let mut s = clone(n.Name)
+            if n.Mod != "" {
+                let mut mod, known = names.getClone(n.Mod)
+                if !known {
+                    mod = clone(n.Mod)
+                }
+                s = mod + "." + n.Name
+            } else if names.has(n.Name) && len(n.Args) == 0 {
+                let mut x, _ = names.getClone(n.Name)
+                if x[0] == '$' {
+                    s = x
+                }
+            }
+            if len(n.Args) > 0 {
+                s += "[" + typesText(names, n.Args) + "]"
+            }
+            return s
+        }
+        syntax.TPtr(x) {
+            return "*" + typeText(names, x.Elem)
+        }
+        syntax.TSlice(x) {
+            return "[]" + typeText(names, x.Elem)
+        }
+        syntax.TArray(x) {
+            return "[" + lengthText(x.Len) + "]" + typeText(names, x.Elem)
+        }
+        syntax.TMap(x) {
+            return "map[" + typeText(names, x.Key) + "]" + typeText(names, x.Val)
+        }
+        syntax.TChan(x) {
+            return "chan " + typeText(names, x.Elem)
+        }
+        syntax.TRc(x) {
+            return "rc " + typeText(names, x.Elem)
+        }
+        syntax.TWeak(x) {
+            return "weak " + typeText(names, x.Elem)
+        }
+        syntax.TBorrow(x) {
+            if x.Mut {
+                return "&mut " + typeText(names, x.Elem)
+            }
+            return "&" + typeText(names, x.Elem)
+        }
+        syntax.TFunc(x) {
+            return "func" + funcTypeText(names, x.Params, x.Results)
+        }
+        syntax.TNone {
+            return ""
+        }
+    }
+}
+
+func lengthText(e syntax.Expr) string {
+    match e {
+        syntax.EInt(x) {
+            return clone(x.Text)
+        }
+        syntax.EIdent(x) {
+            return clone(x.Name)
+        }
+        syntax.ESelector(x) {
+            return lengthText(x.X) + "." + x.Name
+        }
+        syntax.EBinary(x) {
+            return lengthText(x.L) + x.Op + lengthText(x.R)
+        }
+        else {
+            return "..."
+        }
+    }
+}
+
+// unparam leaves out the types that are type parameters by themselves: they
+// are copied or not as the user's own types are.
+func unparam(ts []syntax.TypeExpr, params []syntax.TypeParam) []syntax.TypeExpr {
+    let mut out []syntax.TypeExpr
+    for t in ts {
+        if t is syntax.TNamed(n) {
+            if slices.ContainsFunc(params, func(p syntax.TypeParam) bool { return p.Name == n.Name }) {
+                continue
+            }
+        }
+        append(mut out, clone(t))
+    }
+    return out
+}
+
+// copiedType: a value of type t is copied, not moved (as the checker's
+// isCopy). shortcut: a type of another module counts as copied; reading that
+// module too would tell.
+func (m apiModule) copiedType(t syntax.TypeExpr, seen mut map[string]bool) bool {
+    match t {
+        syntax.TNamed(n) {
+            if n.Mod != "" || seen.has(n.Name) {
+                return true
+            }
+            if n.Name == "error" || m.moves.has(n.Name) {
+                return false
+            }
+            seen.set(n.Name, true)
+            let ts, _ = m.parts.getClone(n.Name) // (none: a basic type)
+            for x in ts {
+                if !m.copiedType(x, mut seen) {
+                    return false
+                }
+            }
+            return true
+        }
+        syntax.TArray(x) {
+            return m.copiedType(x.Elem, mut seen)
+        }
+        syntax.TChan(_), syntax.TRc(_), syntax.TWeak(_), syntax.TBorrow(_) {
+            return true
+        }
+        else {
+            return false
+        }
+    }
+}

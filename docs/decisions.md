@@ -3355,6 +3355,18 @@ would promise what is not done. `honk fmt` rewrites old files, `honk get`
 keeps the blocks, `honk mod json` prints the file. Not TOML (a second syntax),
 not a build file in Honk (building would run a stranger's code first).
 
+## honk mod compare
+
+**honk mod compare** (2026-12-31, the user's yes, 0.7): `honk mod compare
+v1.2.0` lists what changed in a module's exported declarations since that tag,
+breaking changes first (exit status 1), and names the next version;
+`honk mod compare github.com/user/geo@v1.3.0` says it of an update before it is
+made. It parses the sources (compare.hk), it does not check them: parameters',
+imports' and type parameters' names do not count, types do. Breaking too: a new
+enum variant, a new method of an interface, a type that was copied and now
+moves, asm or C where there was none (honk.mod has to allow it). It never
+changes honk.mod or honk.sum. What functions do, it cannot see.
+
 ## asm
 
 **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
