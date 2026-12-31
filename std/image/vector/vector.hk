@@ -46,6 +46,7 @@ struct Canvas {
     Image   image.Image // of image.RGBA
     Matrix  Matrix      // where paths go
     EvenOdd bool        // what an outline goes round twice is outside
+    Sharp   bool        // a pixel is all in or out: no smooth edges
     Opacity f64         // 1 as the paint is, 0 nothing
     Mask    image.Image // of image.Gray and as large as Image: how much is drawn; of no size, all
     sums    []f32
@@ -513,6 +514,12 @@ func (c mut Canvas) paint(p Path, evenOdd bool, paint Paint) {
         for x in b[0]..b[2] {
             sum += c.sums[(y - b[1]) * wide + x - b[0]]
             let mut part = shown(sum, evenOdd)
+            if c.Sharp {
+                if part < 0.5 {
+                    continue
+                }
+                part = 1.0
+            }
             if part < 0.002 {
                 continue
             }

@@ -1,5 +1,6 @@
 module font
 
+import "encoding/base64"
 import "image/vector"
 import "slices"
 import "testing"
@@ -82,6 +83,18 @@ func TestFind(t mut testing.T) {
     let all = []Face{Face{ Family: "A", Weight: 700 }, Face{ Family: "A", Weight: 400 }, Face{ Family: "A", Weight: 400, Italic: true }, Face{ Family: "A", Weight: 400, Style: "Condensed" }}
     if Find(all, "a", 500, false) != 1 || Find(all, "A", 650, false) != 0 || Find(all, "A", 700, true) != 2 || Find(all, "B", 400, false) != -1 {
         t.Error(Find(all, "a", 500, false), Find(all, "A", 650, false), Find(all, "A", 700, true))
+    }
+}
+
+// a fraction that goes on to an end far outside of the file, found by fuzzing
+let endless = "AAAAAQAIOAAAAAFoAAAAGAAAAP8rAAAAAAAAAAAAAAAAAAAABAACAAAAAAAAAAAAAAAAAAEAAAAACAAAAABbAQD///8/////////AAABAAAAQv//AAAAAAAzaGUAAAABAGhoCEAIAGVhAC8AAQAAAAwA/ysgAAAABAAEAAEAAABC//////////8l/wAAAAgAAAAAExMTExMTExMTExMTExMTExMTEx4TExMTExMTExNwExMTExMTExMTExMTExMTExMTExMTEwAAAGhlAAAAAAAAZwABAP///////wAAAQAAAEL/AgAABwAAM2hlAAAAAQBoaAhACABlYQAvAAEAAAAMAP8rIAAAAAQABAABAAAAQv//////////Jf8AAAAIAAAAABMTExMTExMTExMTExMTExMTExMeExMTExMTExOTcBMTExMTExMTExMTExMTExMTExMTExMAAABoZQAAAAAAAAoAAAAAAAAAAAAAAAAAAAABAAgAAAAACAAAAABj"
+
+func TestEndless(t mut testing.T) {
+    let data, err = base64.StdEncoding.DecodeString(endless)
+    let mut c = Font{ data: data, glyphs: 50 }
+    c.compact(7)
+    if err != error.No || !c.Outline(1).Empty() {
+        t.Error(err)
     }
 }
 
