@@ -1,0 +1,190 @@
+module tiff
+
+import "compress/lzw"
+import "compress/zlib"
+import "encoding/binary"
+import "image"
+
+// Pack is how pixels are packed.
+type Pack i64
+
+let (
+    LZW Pack = iota // read everywhere
+    Deflate         // smaller
+    None
+)
+
+// Encode is m as a file, without a loss.
+func Encode(m image.Image) []u8 {
+    return EncodeAll([]image.Image{clone(m)}, LZW)
+}
+
+// EncodeAll is a file of a page for each picture.
+func EncodeAll(pages []image.Image, pack Pack) []u8 {
+    if len(pages) == 0 {
+        panic("tiff: a file without pages")
+    }
+    let le = binary.LittleEndian
+    let mut out = []u8{'I', 'I', 42, 0, 0, 0, 0, 0}
+    let mut link = 4 // where the next page's place goes
+    for given in pages {
+        // a palette has no opacity in a TIFF
+        let mut m = clone(given)
+        if m.Format == image.Paletted && !m.Opaque() {
+            m = m.To(image.RGBA16)
+        }
+        if m.W < 1 || m.H < 1 || len(m.Pix) != m.W * m.H * m.Format.Size() || len(m.Palette) > 256 {
+            panic("tiff: a picture of no size, or with other pixels or colors than its size says")
+        }
+        let mut samples = 1
+        let mut bits = 8
+        let mut kind = 1
+        let mut extra = false
+        match m.Format {
+            image.Gray16 {
+                bits = 16
+            }
+            image.RGBA, image.RGBA16 {
+                kind = 2
+                samples = 3
+                extra = !m.Opaque()
+                if extra {
+                    samples = 4
+                }
+                if m.Format == image.RGBA16 {
+                    bits = 16
+                }
+            }
+            image.Paletted {
+                kind = 3
+            }
+            image.CMYK {
+                kind = 5
+                samples = 4
+            }
+            else {
+            }
+        }
+        let wide = bits / 8
+        let size = m.Format.Size()
+        let row = m.W * samples * wide
+        let each = max(65536 / row, 1) // rows of a strip
+        let predict = kind != 3 && pack != None
+        let mut from []i64
+        let mut long []i64
+        for let mut y0 = 0; y0 < m.H; y0 += each {
+            let mut strip []u8
+            for y in y0..min(y0 + each, m.H) {
+                let at = len(strip)
+                for x in 0..m.W {
+                    let i = (y * m.W + x) * size
+                    for k in 0..samples {
+                        if wide == 2 {
+                            append(mut strip, m.Pix[i + k * 2 + 1], m.Pix[i + k * 2])
+                        } else {
+                            append(mut strip, m.Pix[i + k])
+                        }
+                    }
+                }
+                if predict {
+                    differ(mut strip, at, samples, wide)
+                }
+            }
+            if pack == LZW {
+                let z, _ = lzw.Compress(strip, lzw.TIFF, 8)
+                strip = z
+            } else if pack == Deflate {
+                let z, _ = zlib.Compress(strip, zlib.DefaultCompression)
+                strip = z
+            }
+            append(mut from, len(out))
+            append(mut long, len(strip))
+            append(mut out, strip...)
+            if len(out) % 2 == 1 {
+                append(mut out, 0)
+            }
+        }
+        let mut tags [][3]i64 // the number, the type, one value or where
+        let add = func(what i64, kind i64, v []i64) {
+            if len(v) == 1 {
+                append(mut tags, [3]i64{what, kind | 1 << 8, v[0]})
+                return
+            }
+            if kind == 3 && len(v) == 2 {
+                append(mut tags, [3]i64{what, kind | 2 << 8, v[0] | v[1] << 16})
+                return
+            }
+            append(mut tags, [3]i64{what, kind | len(v) << 8, len(out)})
+            for n in v {
+                if kind == 3 {
+                    le.AppendUint16(mut out, u16(n))
+                } else {
+                    le.AppendUint32(mut out, u32(n))
+                }
+            }
+            if len(out) % 2 == 1 {
+                append(mut out, 0)
+            }
+        }
+        add(tWidth, 4, []i64{m.W})
+        add(tHeight, 4, []i64{m.H})
+        let mut sizes []i64
+        for _ in 0..samples {
+            append(mut sizes, bits)
+        }
+        add(tBits, 3, sizes)
+        add(tPack, 3, []i64{[3]i64{5, 8, 1}[i64(pack)]})
+        add(tKind, 3, []i64{kind})
+        add(tStrips, 4, from)
+        add(tSamples, 3, []i64{samples})
+        add(tRows, 4, []i64{each})
+        add(tCounts, 4, long)
+        add(tPlanar, 3, []i64{1})
+        if predict {
+            add(tPredict, 3, []i64{2})
+        }
+        if kind == 3 {
+            let mut v = make([]i64, 768)
+            for i, c in m.Palette {
+                v[i] = i64(c.R)
+                v[256 + i] = i64(c.G)
+                v[512 + i] = i64(c.B)
+            }
+            add(tPalette, 3, v)
+        }
+        if extra {
+            add(tExtra, 3, []i64{2})
+        }
+        if len(out) > 0xfffff000 {
+            panic("tiff: a file of more than 4 GB")
+        }
+        le.PutUint32(mut out[link:link + 4], u32(len(out)))
+        le.AppendUint16(mut out, u16(len(tags)))
+        for t in tags {
+            le.AppendUint16(mut out, u16(t[0]))
+            le.AppendUint16(mut out, u16(t[1] & 255))
+            le.AppendUint32(mut out, u32(t[1] >> 8))
+            le.AppendUint32(mut out, u32(t[2]))
+        }
+        link = len(out)
+        le.AppendUint32(mut out, 0)
+    }
+    return out
+}
+
+// differ writes the row from at on as what each sample differs from the one of
+// the pixel before.
+func differ(b mut []u8, at i64, samples i64, wide i64) {
+    let step = samples * wide
+    if wide == 1 {
+        for let mut i = len(b) - 1; i >= at + step; i-- {
+            b[i] = wrapSub(b[i], b[i - step])
+        }
+        return
+    }
+    for let mut i = len(b) - 2; i >= at + step; i -= 2 {
+        let v = i64(b[i]) + i64(b[i + 1]) << 8 - i64(b[i - step]) - i64(b[i - step + 1]) << 8
+        b[i] = u8(v & 255)
+        b[i + 1] = u8(v >> 8 & 255)
+    }
+}

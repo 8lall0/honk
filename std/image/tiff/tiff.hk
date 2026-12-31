@@ -1,0 +1,723 @@
+// Package tiff reads and writes TIFF pictures, of one page or many: gray, in
+// color, with a palette or for print (CMYK), 1 to 16 bits a sample, in strips
+// or tiles, big files (BigTIFF) too. It reads those packed with LZW, Deflate,
+// PackBits, JPEG and the fax codes of scanned papers, and writes LZW, Deflate
+// or none.
+module tiff
+
+import "compress/lzw"
+import "compress/zlib"
+import "errors"
+import "fmt"
+import "image"
+import "image/jpeg"
+import "io"
+import "bytes"
+
+let ErrFormat = error("tiff: not a TIFF file")
+
+func bad(what string) error {
+    return error("tiff: " + what)
+}
+
+// file reads numbers in the order the file has them.
+struct file {
+    data []u8
+    big  bool // the high byte first
+    wide bool // BigTIFF: 8 bytes for places and counts
+}
+
+func (f file) num(at i64, n i64) (i64, error) {
+    if at < 0 || at > len(f.data) - n {
+        return 0, io.ErrUnexpectedEOF
+    }
+    let mut v = u64(0)
+    for k in 0..n {
+        if f.big {
+            v = v << 8 | u64(f.data[at + k])
+        } else {
+            v |= u64(f.data[at + k]) << u64(k * 8)
+        }
+    }
+    if v >> 63 != 0 {
+        return 0, bad("a number too large")
+    }
+    return i64(v), error.No
+}
+
+func open(data []u8) (file, i64, error) {
+    let mut f = file{ data: clone(data) }
+    if len(data) < 8 {
+        return f, 0, ErrFormat
+    }
+    if data[0] == 'M' && data[1] == 'M' {
+        f.big = true
+    } else if data[0] != 'I' || data[1] != 'I' {
+        return f, 0, ErrFormat
+    }
+    let kind, _ = f.num(2, 2)
+    if kind == 42 {
+        let at, _ = f.num(4, 4)
+        return f, at, error.No
+    }
+    if kind == 43 {
+        f.wide = true
+        let at, ?err = f.num(8, 8)
+        return f, at, error.No
+    }
+    return f, 0, ErrFormat
+}
+
+// the numbers of what a page says of itself
+let (
+    tWidth = 256
+    tHeight = 257
+    tBits = 258
+    tPack = 259
+    tKind = 262
+    tFill = 266
+    tStrips = 273
+    tSamples = 277
+    tRows = 278
+    tCounts = 279
+    tPlanar = 284
+    tFax3 = 292
+    tPredict = 317
+    tPalette = 320
+    tTileW = 322
+    tTileH = 323
+    tTiles = 324
+    tTileLens = 325
+    tExtra = 338
+    tFormat = 339
+    tJPEG = 347
+    tHalf = 530
+)
+
+// page is what the file says of one.
+struct page {
+    f    file
+    at   map[i64][3]i64 // of each number: the type, how many, and where
+    next i64
+}
+
+func (f file) page(at i64) (page, error) {
+    let mut p = page{ f: clone(f) }
+    let mut head = 2
+    let mut entry = 12
+    let mut place = 4
+    if f.wide {
+        head = 8
+        entry = 20
+        place = 8
+    }
+    let n, ?err = f.num(at, head)
+    if n > 65535 {
+        return p, bad("a damaged page")
+    }
+    for i in 0..n {
+        let e = at + head + i * entry
+        let what, ?e1 = f.num(e, 2)
+        let kind, ?e2 = f.num(e + 2, 2)
+        let count, ?e3 = f.num(e + 4, place)
+        let mut from = e + 4 + place
+        let size = sizeOf(kind)
+        if size == 0 {
+            continue
+        }
+        if count > len(f.data) / size {
+            return p, io.ErrUnexpectedEOF
+        }
+        if count * size > place {
+            let far, ?e4 = f.num(from, place)
+            from = far
+        }
+        if from > len(f.data) - count * size {
+            return p, io.ErrUnexpectedEOF
+        }
+        p.at.set(what, [3]i64{kind, count, from})
+    }
+    let after, ?e5 = f.num(at + head + n * entry, place)
+    p.next = after
+    return p, error.No
+}
+
+func sizeOf(kind i64) i64 {
+    match kind {
+        1, 2, 6, 7 {
+            return 1
+        }
+        3, 8 {
+            return 2
+        }
+        4, 9, 11, 13 {
+            return 4
+        }
+        5, 10, 12, 16, 17, 18 {
+            return 8
+        }
+        else {
+            return 0
+        }
+    }
+}
+
+// all gives the whole numbers said of what; none when it says nothing.
+func (p page) all(what i64) ([]i64, error) {
+    let mut out []i64
+    let e, ok = p.at.get(what)
+    if !ok {
+        return out, error.No
+    }
+    if e[0] != 1 && e[0] != 3 && e[0] != 4 && e[0] != 13 && e[0] != 16 && e[0] != 18 {
+        return out, bad("a number of a wrong type")
+    }
+    let size = sizeOf(e[0])
+    for i in 0..e[1] {
+        let v, ?err = p.f.num(e[2] + i * size, size)
+        append(mut out, v)
+    }
+    return out, error.No
+}
+
+func (p page) one(what i64, other i64) (i64, error) {
+    let v, ?err = p.all(what)
+    if len(v) == 0 {
+        return other, error.No
+    }
+    return v[0], error.No
+}
+
+func (p page) raw(what i64) []u8 {
+    let e, ok = p.at.get(what)
+    if !ok {
+        return []u8{}
+    }
+    return clone(p.f.data[e[2]:e[2] + e[1] * sizeOf(e[0])])
+}
+
+// Size is how wide and high the file says its first page is.
+func Size(data []u8) (i64, i64, error) {
+    let f, at, ?err = open(data)
+    let p, ?perr = f.page(at)
+    let w, ?werr = p.one(tWidth, 0)
+    let h, ?herr = p.one(tHeight, 0)
+    return w, h, error.No
+}
+
+// Decode reads the first page.
+func Decode(data []u8) (image.Image, error) {
+    let f, at, ?err = open(data)
+    let p, ?perr = f.page(at)
+    return p.read()
+}
+
+// DecodeAll reads all pages.
+func DecodeAll(data []u8) ([]image.Image, error) {
+    let mut out []image.Image
+    let f, first, ?err = open(data)
+    let mut at = first
+    let mut seen = map[i64]bool{}
+    let mut pixels = 0
+    for at != 0 {
+        if seen.has(at) {
+            return out, bad("pages that go round")
+        }
+        seen.set(at, true)
+        let p, ?perr = f.page(at)
+        let m, ?merr = p.read()
+        // (many pages can say they have the same data)
+        pixels += m.W * m.H
+        if pixels > image.MaxPixels {
+            return out, bad("too large")
+        }
+        append(mut out, m)
+        at = p.next
+    }
+    return out, error.No
+}
+
+// shape is how a page's pixels are kept.
+struct shape {
+    w       i64
+    h       i64
+    bits    i64
+    samples i64
+    kind    i64
+    pack    i64
+    predict i64
+    flip    bool // the lowest bit of a byte is its first
+    fax3    i64
+    tables  []u8
+    extra   i64 // what the sample after the colors is: 1, 2 opacity
+}
+
+func (p page) read() (image.Image, error) {
+    let none image.Image
+    let mut s shape
+    let w, ?e1 = p.one(tWidth, 0)
+    let h, ?e2 = p.one(tHeight, 0)
+    if w < 1 || h < 1 {
+        return none, bad("a picture of no size")
+    }
+    if w > image.MaxPixels / h {
+        return none, bad(fmt.Sprintf("too large: %vx%v", w, h))
+    }
+    s.w = w
+    s.h = h
+    let samples, ?e3 = p.one(tSamples, 1)
+    s.samples = samples
+    let mut bits, ?e4 = p.all(tBits)
+    if len(bits) == 0 {
+        append(mut bits, 1)
+    }
+    s.bits = bits[0]
+    for b in bits {
+        if b != s.bits {
+            return none, bad("samples of different sizes")
+        }
+    }
+    let kind, ?e5 = p.one(tKind, 0)
+    s.kind = kind
+    let pack, ?e6 = p.one(tPack, 1)
+    s.pack = pack
+    let predict, ?e7 = p.one(tPredict, 1)
+    s.predict = predict
+    let fill, ?e8 = p.one(tFill, 1)
+    s.flip = fill == 2
+    let fax3, ?e9 = p.one(tFax3, 0)
+    s.fax3 = fax3
+    s.tables = p.raw(tJPEG)
+    let planar, ?e10 = p.one(tPlanar, 1)
+    let format, ?e11 = p.one(tFormat, 1)
+    let extra, ?e12 = p.one(tExtra, 0)
+    if format != 1 && format != 4 {
+        return none, bad("samples that are not whole numbers from 0")
+    }
+    let mut colors = 1
+    match s.kind {
+        0, 1, 3 {
+        }
+        2, 6 {
+            colors = 3
+        }
+        5 {
+            colors = 4
+        }
+        else {
+            return none, bad(fmt.Sprintf("colors of an unknown kind, %v", s.kind))
+        }
+    }
+    if s.samples < colors || s.samples > 16 {
+        return none, bad(fmt.Sprintf("%v samples a pixel", s.samples))
+    }
+    let deep = s.bits == 8 || s.bits == 16
+    let few = s.bits == 1 || s.bits == 2 || s.bits == 4
+    if !deep && !few || few && colors != 1 || s.kind == 3 && s.bits == 16 || s.kind == 6 && s.bits != 8 {
+        return none, bad(fmt.Sprintf("samples of %v bits", s.bits))
+    }
+    if s.samples > colors && (extra == 1 || extra == 2) {
+        s.extra = extra
+    }
+    if s.predict != 1 && (s.predict != 2 || !deep) {
+        return none, bad("a prediction that is not read")
+    }
+
+    // the parts: strips as wide as the picture, or tiles
+    let mut pw = w
+    let mut ph, ?e13 = p.one(tRows, h)
+    let mut from, ?e14 = p.all(tStrips)
+    let mut size, ?e15 = p.all(tCounts)
+    let tiled = p.at.has(tTileW)
+    if tiled {
+        let tw, ?e16 = p.one(tTileW, 0)
+        let th, ?e17 = p.one(tTileH, 0)
+        pw = tw
+        ph = th
+        let tf, ?e18 = p.all(tTiles)
+        let ts, ?e19 = p.all(tTileLens)
+        if len(tf) > 0 {
+            from = tf
+        }
+        if len(ts) > 0 {
+            size = ts
+        }
+    } else {
+        ph = min(ph, h)
+    }
+    if pw < 1 || ph < 1 || pw > 1 << 24 || ph > 1 << 24 {
+        return none, bad("parts of no size")
+    }
+    let across = (w + pw - 1) / pw
+    let down = (h + ph - 1) / ph
+    let mut levels = 1
+    if planar == 2 {
+        levels = s.samples
+    }
+    if len(size) == 0 && len(from) == 1 {
+        append(mut size, len(p.f.data) - min(from[0], len(p.f.data)))
+    }
+    if len(from) < across * down * levels || len(size) < across * down * levels {
+        return none, bad("parts are missing")
+    }
+    let each = s.samples / levels
+    let row = (pw * each * s.bits + 7) / 8
+    if row * ph > image.MaxPixels * 8 {
+        return none, bad("too large")
+    }
+    if s.kind == 6 && s.pack != 7 && (levels != 1 || s.samples != 3) {
+        return none, bad("light and colors apart")
+    }
+    let mut half = [2]i64{1, 1}
+    if s.kind == 6 && s.pack != 7 {
+        let v, ?err = p.all(tHalf)
+        half = [2]i64{2, 2}
+        if len(v) >= 2 {
+            half = [2]i64{v[0], v[1]}
+        }
+        for v in half {
+            if v != 1 && v != 2 && v != 4 {
+                return none, bad("colors of an unknown size")
+            }
+        }
+    }
+
+    // samples of 8 or 16 bits, the high byte first; fewer bits take a byte
+    let wide = max(s.bits / 8, 1)
+    let mut all []u8
+    let mut made = false
+    for level in 0..levels {
+        for ty in 0..down {
+            for tx in 0..across {
+                let i = level * across * down + ty * across + tx
+                let mut rows = ph
+                if !tiled {
+                    rows = min(ph, h - ty * ph)
+                }
+                if from[i] > len(p.f.data) || size[i] > len(p.f.data) - from[i] {
+                    return none, io.ErrUnexpectedEOF
+                }
+                let packed = p.f.data[from[i]:from[i] + size[i]]
+                let mut need = row * rows
+                if s.kind == 6 && s.pack != 7 {
+                    let mw = (pw + half[0] - 1) / half[0]
+                    let mh = (rows + half[1] - 1) / half[1]
+                    need = mw * mh * (half[0] * half[1] + 2)
+                }
+                let mut plain, ?err = s.unpack(packed, need, pw, rows, row, each)
+                if len(plain) < need {
+                    return none, io.ErrUnexpectedEOF
+                }
+                if !made {
+                    // (only now: what the file says of its size may be a lie)
+                    all = make([]u8, w * h * s.samples * wide)
+                    made = true
+                }
+                if s.kind == 6 && s.pack != 7 {
+                    plain = spread(plain, pw, rows, half)
+                }
+                if s.predict == 2 {
+                    s.sum(mut plain, p.f.big, row, rows, each)
+                }
+                for y in 0..min(rows, h - ty * ph) {
+                    for x in 0..min(pw, w - tx * pw) {
+                        for k in 0..each {
+                            let to = (((ty * ph + y) * w + tx * pw + x) * s.samples + level + k) * wide
+                            if s.bits < 8 {
+                                let bit = (x * each + k) * s.bits
+                                all[to] = plain[y * row + bit / 8] >> u8(8 - s.bits - bit % 8) & u8(1 << s.bits - 1)
+                            } else if wide == 1 {
+                                all[to] = plain[y * row + x * each + k]
+                            } else {
+                                let at = y * row + (x * each + k) * 2
+                                if p.f.big || s.pack == 7 {
+                                    all[to] = plain[at]
+                                    all[to + 1] = plain[at + 1]
+                                } else {
+                                    all[to] = plain[at + 1]
+                                    all[to + 1] = plain[at]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return s.color(all, wide, p.raw(tPalette), p.f.big)
+}
+
+// sum undoes a prediction: each sample was written as what it differs from the
+// one of the pixel before.
+func (s shape) sum(b mut []u8, big bool, row i64, rows i64, each i64) {
+    for y in 0..rows {
+        let at = y * row
+        if s.bits == 8 {
+            for x in each..row {
+                b[at + x] = wrapAdd(b[at + x], b[at + x - each])
+            }
+            continue
+        }
+        let mut hi = 1
+        let mut lo = 0
+        if big {
+            hi = 0
+            lo = 1
+        }
+        for let mut x = each * 2; x + 1 < row; x += 2 {
+            let v = i64(b[at + x + hi]) << 8 + i64(b[at + x + lo]) + i64(b[at + x - each * 2 + hi]) << 8 + i64(b[at + x - each * 2 + lo])
+            b[at + x + hi] = u8(v >> 8 & 255)
+            b[at + x + lo] = u8(v & 255)
+        }
+    }
+}
+
+// unpack gives a part's need bytes.
+func (s shape) unpack(packed []u8, need i64, w i64, h i64, row i64, each i64) ([]u8, error) {
+    let mut data = clone(packed)
+    if s.flip && s.pack != 7 {
+        for i in 0..len(data) {
+            data[i] = turned(data[i])
+        }
+    }
+    match s.pack {
+        1 {
+            return data, error.No
+        }
+        2, 3, 4 {
+            if s.bits != 1 || s.samples != 1 {
+                return data, bad("a fax in color")
+            }
+            return fax(data, s.pack, s.fax3, w, h, row)
+        }
+        5 {
+            let mut order = lzw.TIFF
+            if len(data) > 1 && data[0] == 0 && data[1] & 1 == 1 {
+                order = lzw.LSB // as the first programs wrote it
+            }
+            return some(lzw.NewReader(bytes.NewReader(data), order, 8), need)
+        }
+        8, 32946 {
+            let z, ?err = zlib.NewReader(bytes.NewReader(data))
+            return some(z, need)
+        }
+        7 {
+            return s.photo(data, w, h, row, each)
+        }
+        32773 {
+            let mut out []u8
+            let mut i = 0
+            for i < len(data) && len(out) < need {
+                let n = i64(data[i])
+                i++
+                if n < 128 {
+                    if i + n + 1 > len(data) {
+                        return out, io.ErrUnexpectedEOF
+                    }
+                    append(mut out, data[i:i + n + 1]...)
+                    i += n + 1
+                } else if n > 128 {
+                    if i >= len(data) {
+                        return out, io.ErrUnexpectedEOF
+                    }
+                    for _ in 0..257 - n {
+                        append(mut out, data[i])
+                    }
+                    i++
+                }
+            }
+            return out, error.No
+        }
+        else {
+            return data, bad(fmt.Sprintf("packed in a way that is not read, %v", s.pack))
+        }
+    }
+}
+
+// some reads need bytes of r, or as many as there are.
+func some(r own io.Reader, need i64) ([]u8, error) {
+    let mut from = io.LimitReader(r, need)
+    let out, err = io.ReadAll(mut from)
+    if err != error.No && !errors.Is(err, io.ErrUnexpectedEOF) {
+        return out, err
+    }
+    return out, error.No
+}
+
+func turned(b u8) u8 {
+    let mut v = i64(b)
+    v = v >> 4 | (v & 15) << 4
+    v = v >> 2 & 0x33 | (v & 0x33) << 2
+    v = v >> 1 & 0x55 | (v & 0x55) << 1
+    return u8(v)
+}
+
+// photo is a part that is a JPEG file, its tables kept apart.
+func (s shape) photo(data []u8, w i64, h i64, row i64, each i64) ([]u8, error) {
+    if s.bits != 8 {
+        return []u8{}, bad("a JPEG of 16 bits")
+    }
+    let mut one = []u8{0xff, 0xd8}
+    if s.kind != 6 {
+        // the colors are as they are: Adobe's mark says so
+        append(mut one, 0xff, 0xee, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0)
+    }
+    if len(s.tables) > 4 {
+        append(mut one, s.tables[2:len(s.tables) - 2]...)
+    }
+    if len(data) < 2 {
+        return []u8{}, io.ErrUnexpectedEOF
+    }
+    append(mut one, data[2:]...)
+    let m, ?err = jpeg.Decode(one)
+    let size = m.Format.Size()
+    if m.W < w && m.H < h || min(size, 3) != min(each, 3) {
+        return []u8{}, bad("a JPEG of another size")
+    }
+    let mut out = make([]u8, row * h)
+    for y in 0..min(h, m.H) {
+        for x in 0..min(w, m.W) {
+            for k in 0..min(each, size) {
+                let mut v = m.Pix[(y * m.W + x) * size + k]
+                if s.kind == 5 {
+                    v = 255 - v // (Adobe's mark also means that no ink is 255)
+                }
+                out[y * row + x * each + k] = v
+            }
+        }
+    }
+    return out, error.No
+}
+
+// spread gives each pixel its light and colors, and makes them red, green and
+// blue: in the file a few pixels' light is followed by their two colors.
+func spread(b []u8, w i64, h i64, half [2]i64) []u8 {
+    let mut out = make([]u8, w * h * 3)
+    let unit = half[0] * half[1] + 2
+    let across = (w + half[0] - 1) / half[0]
+    for y in 0..h {
+        for x in 0..w {
+            let u = (y / half[1] * across + x / half[0]) * unit
+            let l = i64(b[u + y % half[1] * half[0] + x % half[0]])
+            let cb = i64(b[u + unit - 2]) - 128
+            let cr = i64(b[u + unit - 1]) - 128
+            let to = (y * w + x) * 3
+            out[to] = pinch(l + (91881 * cr + 32768) >> 16)
+            out[to + 1] = pinch(l + (-22554 * cb - 46802 * cr + 32768) >> 16)
+            out[to + 2] = pinch(l + (116130 * cb + 32768) >> 16)
+        }
+    }
+    return out
+}
+
+func pinch(v i64) u8 {
+    return u8(min(max(v, 0), 255))
+}
+
+// color makes the picture of its samples.
+func (s shape) color(all []u8, wide i64, palette []u8, big bool) (image.Image, error) {
+    let none image.Image
+    let n = s.w * s.h
+    let step = s.samples * wide
+    if s.kind == 3 {
+        let many = 1 << s.bits
+        if len(palette) < many * 6 {
+            return none, bad("no palette")
+        }
+        let mut out = image.New(s.w, s.h, image.Paletted)
+        let f = file{ data: clone(palette), big: big }
+        for i in 0..many {
+            let r, _ = f.num(i * 2, 2)
+            let g, _ = f.num((many + i) * 2, 2)
+            let b, _ = f.num((many * 2 + i) * 2, 2)
+            append(mut out.Palette, image.Color{ R: u16(r), G: u16(g), B: u16(b), A: 0xffff })
+        }
+        for i in 0..n {
+            out.Pix[i] = all[i * step]
+        }
+        return out, error.No
+    }
+    let gray = s.kind < 2
+    let mut format = image.RGBA
+    if s.kind == 5 {
+        format = image.CMYK
+    } else if gray && s.extra == 0 {
+        format = image.Gray
+    }
+    if wide == 2 {
+        if format == image.Gray {
+            format = image.Gray16
+        } else {
+            format = image.RGBA16
+        }
+    }
+    let mut out = image.New(s.w, s.h, format)
+    let size = format.Size()
+    let most = 1 << s.bits - 1
+    let get = func(i i64) i64 {
+        if wide == 2 {
+            return i64(all[i]) << 8 | i64(all[i + 1])
+        }
+        if s.bits == 8 {
+            return i64(all[i])
+        }
+        return i64(all[i]) * 255 / most
+    }
+    let full = 256 << ((wide - 1) * 8) - 1
+    let put = func(to i64, v i64, out mut []u8) {
+        if wide == 2 {
+            out[to] = u8(v >> 8)
+            out[to + 1] = u8(v & 255)
+        } else {
+            out[to] = u8(v)
+        }
+    }
+    for i in 0..n {
+        let from = i * step
+        let to = i * size
+        if s.kind == 5 {
+            let mut v [4]i64
+            for k in 0..4 {
+                v[k] = get(from + k * wide)
+            }
+            if wide == 1 {
+                for k in 0..4 {
+                    put(to + k, v[k], mut out.Pix)
+                }
+            } else {
+                // there is no format of CMYK that wide: its colors are kept
+                for k in 0..3 {
+                    put(to + k * 2, ((full - v[k]) * (full - v[3]) + full / 2) / full, mut out.Pix)
+                }
+                put(to + 6, full, mut out.Pix)
+            }
+            continue
+        }
+        let mut alpha = full
+        let mut colors = 3
+        if gray {
+            colors = 1
+        }
+        if s.extra != 0 {
+            alpha = get(from + colors * wide)
+        }
+        for k in 0..colors {
+            let mut v = get(from + k * wide)
+            if s.extra == 1 && alpha > 0 {
+                v = min((v * full + alpha / 2) / alpha, full) // it was multiplied by it
+            }
+            if s.kind == 0 {
+                v = full - v
+            }
+            put(to + k * wide, v, mut out.Pix)
+            if gray && size > wide {
+                put(to + wide, v, mut out.Pix)
+                put(to + wide * 2, v, mut out.Pix)
+            }
+        }
+        if size > wide {
+            put(to + 3 * wide, alpha, mut out.Pix)
+        }
+    }
+    return out, error.No
+}

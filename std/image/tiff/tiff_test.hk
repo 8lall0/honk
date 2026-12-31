@@ -1,0 +1,98 @@
+module tiff
+
+import "bytes"
+import "crypto/sha256"
+import "encoding/base64"
+import "encoding/hex"
+import "image"
+import "testing"
+
+// one fax of 70 x 9 pixels, packed in three ways by libtiff's tiffcp
+let rows = "SUkqAFQAAAAAGKKKKKKKKKKKEADMWYsxZi8ADQEDBAxAATUk4EJwgAMUUUUUUUUUUUIAE1KYsxZizFABNQ4YIGCcACnAhOC4AJrxRRRRRRRRRROACgAAAQMAAQAAAEYAAAABAQMAAQAAAAkAAAADAQMAAQAAAAMAAAAGAQMAAQAAAAEAAAARAQQAAQAAAAgAAAASAQMAAQAAAAEAAAAWAQMAAQAAAAkAAAAXAQQAAQAAAEwAAAAcAQMAAQAAAAEAAAAkAQQAAQAAAAAAAAAAAAAA"
+let group3 = "SUkqAFoAAAAAHFFFFFFFFFFFCABChCBhixihCYAOgIGCBiAAiakJcCFABxRRRRRRRRRRQgAQKKEIGGLGKGADNQ4YIGCcACE8BAMguagAzXiiiiiiiiiiicAACgAAAQMAAQAAAEYAAAABAQMAAQAAAAkAAAADAQMAAQAAAAMAAAAGAQMAAQAAAAEAAAARAQQAAQAAAAgAAAASAQMAAQAAAAEAAAAWAQMAAQAAAAkAAAAXAQQAAQAAAFEAAAAcAQMAAQAAAAEAAAAkAQQAAQAAAAEAAAAAAAAA"
+let group4 = "SUkqAFgAAAAxGIxGIxGIxGIxGIxKKEIGGLGKEJsggchiE1IS4EKDmIxAjQaDRMRiBGg0QUUIQMMWMUOQ4chgkTwEAyC5qTXMRiRoNBoDMRiRoNAUAEAEAAkAAAEDAAEAAABGAAAAAQEDAAEAAAAJAAAAAwEDAAEAAAAEAAAABgEDAAEAAAABAAAAEQEEAAEAAAAIAAAAEgEDAAEAAAABAAAAFgEDAAEAAAAJAAAAFwEEAAEAAABPAAAAHAEDAAEAAAABAAAAAAAAAA=="
+let faxSum = "5eda13b3e546de7c81a1ec1ac86522d9f813fd0b72b39e7ebde61a873c43440f"
+
+func TestFax(t mut testing.T) {
+    for i, text in []string{rows, group3, group4} {
+        let data, _ = base64.StdEncoding.DecodeString(text)
+        let m, err = Decode(data)
+        if err != error.No || m.W != 70 || m.H != 9 || m.Format != image.Gray {
+            t.Fatal(i, m.W, m.H, m.Format, err)
+        }
+        let sum = sha256.Sum256(m.Pix)
+        if hex.EncodeToString(sum[:]) != faxSum {
+            t.Errorf("fax %v is not the picture", i)
+        }
+    }
+}
+
+func made(format image.Format, w i64, h i64, clear bool) image.Image {
+    let mut m = image.New(w, h, format)
+    if format == image.Paletted {
+        for k in 0..200 {
+            append(mut m.Palette, image.Color{ R: u16(k * 300), G: u16(65535 - k * 257), B: 12345, A: 0xffff })
+        }
+    }
+    let size = format.Size()
+    for i in 0..len(m.Pix) {
+        m.Pix[i] = u8((i / size * (i % size + 3) + i * i / 7) % 200)
+        if !clear && (format == image.RGBA && i % 4 == 3 || format == image.RGBA16 && i % 8 > 5) {
+            m.Pix[i] = 255
+        }
+    }
+    return m
+}
+
+func TestThereAndBack(t mut testing.T) {
+    for pack in []Pack{LZW, Deflate, None} {
+        let mut pages []image.Image
+        for format in []image.Format{image.Gray, image.Gray16, image.RGBA, image.RGBA16, image.Paletted, image.CMYK} {
+            for clear in []bool{false, true} {
+                append(mut pages, made(format, 1, 1, clear), made(format, 13, 7, clear), made(format, 300, 230, clear))
+            }
+        }
+        let data = EncodeAll(pages, pack)
+        let back, err = DecodeAll(data)
+        if err != error.No || len(back) != len(pages) {
+            t.Fatal(len(back), err)
+        }
+        for i, m in pages {
+            if back[i].W != m.W || back[i].Format != m.Format || !bytes.Equal(back[i].Pix, m.Pix) {
+                t.Errorf("page %v (%v) is not the same", i, m.Format)
+            }
+        }
+        if back[25].Palette[199] != pages[25].Palette[199] {
+            t.Errorf("the palette: %v", back[25].Palette[199])
+        }
+    }
+}
+
+func TestCut(t mut testing.T) {
+    let data = Encode(made(image.RGBA, 5, 4, true))
+    for n in 0..len(data) {
+        let _, err = Decode(data[:n])
+        if err == error.No && n < len(data) - 4 {
+            t.Errorf("read, cut at %v of %v", n, len(data))
+        }
+    }
+}
+
+func FuzzDecode(f mut testing.F) {
+    for text in []string{rows, group3, group4} {
+        let data, _ = base64.StdEncoding.DecodeString(text)
+        f.Add(data)
+    }
+    f.Add(EncodeAll([]image.Image{made(image.RGBA, 5, 4, true), made(image.Paletted, 3, 3, false)}, LZW))
+    f.Add(EncodeAll([]image.Image{made(image.Gray16, 5, 4, true), made(image.CMYK, 3, 3, false)}, None))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let m, err = Decode(data)
+        if err == error.No && m.W * m.H < 20000 {
+            let back, berr = Decode(Encode(m))
+            if berr != error.No || !bytes.Equal(back.To(image.RGBA16).Pix, m.To(image.RGBA16).Pix) {
+                t.Errorf("not the same again: %v", berr)
+            }
+        }
+        let _, _ = DecodeAll(data)
+    })
+}

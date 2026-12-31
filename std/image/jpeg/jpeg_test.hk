@@ -71,6 +71,15 @@ func TestThereAndBack(t mut testing.T) {
     }
 }
 
+// A scan whose codes are of no table, found by fuzzing.
+func TestNoTable(t mut testing.T) {
+    let data, _ = base64.StdEncoding.DecodeString("/9j/wgARCAANABMDASEAAhEBAxEB/9oACAEBAAEFAg==")
+    let _, err = Decode(data)
+    if err == error.No {
+        t.Errorf("read")
+    }
+}
+
 func FuzzDecode(f mut testing.F) {
     for s in []string{whole, better} {
         let data, _ = base64.StdEncoding.DecodeString(s)
