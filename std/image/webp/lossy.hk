@@ -1,0 +1,855 @@
+module webp
+
+import "image"
+import "io"
+import "math/bits"
+
+// The lossy kind: a key frame of VP8 (RFC 6386). The picture is made of squares
+// of 16 x 16 pixels, each guessed from those above and to the left, and changed
+// by what the file says of 4 x 4 pixels at a time.
+
+// coder reads bits that are not as likely to be 0 as 1.
+struct coder {
+    data []u8
+    i    i64
+    have u64 // n + 8 bits
+    n    i64
+    top  u64 // 128 to 255
+    over i64 // bits read that are not there
+}
+
+func newCoder(data []u8) coder {
+    return coder{ data: clone(data), n: -8, top: 255 }
+}
+
+// bit is a bit that is 0 in odds of 256 cases.
+func (c mut coder) bit(odds u8) i64 {
+    if c.n < 0 {
+        for c.n <= 40 {
+            c.have <<= 8
+            if c.i < len(c.data) {
+                c.have |= u64(c.data[c.i])
+                c.i++
+            } else {
+                c.over += 8
+            }
+            c.n += 8
+        }
+    }
+    let split = 1 + ((c.top - 1) * u64(odds)) >> 8
+    let mut v = 0
+    if c.have >> u64(c.n) >= split {
+        c.have -= split << u64(c.n)
+        c.top -= split
+        v = 1
+    } else {
+        c.top = split
+    }
+    if c.top < 128 {
+        let k = bits.LeadingZeros64(c.top) - 56
+        c.top <<= u64(k)
+        c.n -= k
+    }
+    return v
+}
+
+// num is a number of n bits.
+func (c mut coder) num(n i64) i64 {
+    let mut v = 0
+    for _ in 0..n {
+        v = v << 1 | c.bit(128)
+    }
+    return v
+}
+
+// maybe is one of n bits and a sign, or 0.
+func (c mut coder) maybe(n i64) i64 {
+    if c.bit(128) == 0 {
+        return 0
+    }
+    let v = c.num(n)
+    if c.bit(128) == 1 {
+        return -v
+    }
+    return v
+}
+
+func (c coder) ended() bool {
+    return c.over > c.n + 24
+}
+
+// layer is the light, or one of the two colors: a row above and a column to the
+// left of it are there, with what is guessed from when there is nothing.
+struct layer {
+    pix    []u8
+    stride i64
+    size   i64 // of a square's side
+}
+
+func newLayer(across i64, down i64, size i64) layer {
+    let stride = across * size + 1
+    let mut l = layer{ pix: make([]u8, stride * (down * size + 1)), stride: stride, size: size }
+    for x in 0..stride {
+        l.pix[x] = 127
+    }
+    for y in 1..down * size + 1 {
+        l.pix[y * stride] = 129
+    }
+    return l
+}
+
+// at is where the pixel x, y is.
+func (l layer) at(x i64, y i64) i64 {
+    return (y + 1) * l.stride + x + 1
+}
+
+// the ways to guess
+let (
+    gDC = iota
+    gTM
+    gVE
+    gHE
+    gRD
+    gVR
+    gLD
+    gVL
+    gHD
+    gHU
+)
+
+// square is what the next ones must know of one.
+struct square {
+    modes [4]u8 // of the 4 x 4 pixels at its edge
+    some  [9]u8 // whether they had numbers: 4 of light, 2 and 2 of color, and the light's means
+}
+
+// edge is how strong an edge is smoothed.
+struct edge {
+    most  i64
+    in    i64
+    sharp i64
+    inner bool
+}
+
+struct vp8 {
+    across i64
+    down   i64
+    odds   []u8 // oddsFirst's, as changed
+    layers [3]layer
+    above  []square
+    left   square
+    b      [400]i64 // the numbers: 16 blocks of light, 4 and 4 of color, the means
+}
+
+// zigzag is where in a block each number goes.
+let zigzag = [16]u8{0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15}
+let bands = [17]u8{0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0}
+
+// how likely the bits of the larger numbers are (13.2)
+let large = [44]u8{173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0, 176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0, 180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0, 254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129}
+
+// numbers reads a block's, from first on, into b[at:]; it returns 1 when there
+// was one.
+func numbers(c mut coder, odds []u8, kind i64, near i64, first i64, dc i64, ac i64, b mut [400]i64, at i64) u8 {
+    let mut n = first
+    let base = kind * 264
+    let mut p = base + i64(bands[n]) * 33 + near * 11
+    if c.bit(odds[p]) == 0 {
+        return 0
+    }
+    for n < 16 {
+        n++
+        let band = base + i64(bands[n]) * 33
+        if c.bit(odds[p + 1]) == 0 {
+            p = band
+            continue
+        }
+        let mut v = 1
+        if c.bit(odds[p + 2]) == 0 {
+            p = band + 11
+        } else {
+            if c.bit(odds[p + 3]) == 0 {
+                if c.bit(odds[p + 4]) == 0 {
+                    v = 2
+                } else {
+                    v = 3 + c.bit(odds[p + 5])
+                }
+            } else if c.bit(odds[p + 6]) == 0 {
+                if c.bit(odds[p + 7]) == 0 {
+                    v = 5 + c.bit(159)
+                } else {
+                    v = 7 + 2 * c.bit(165)
+                    v += c.bit(145)
+                }
+            } else {
+                let high = c.bit(odds[p + 8])
+                let which = 2 * high + c.bit(odds[p + 9 + high])
+                v = 0
+                for o in large[which * 11:which * 11 + 11] {
+                    if o == 0 {
+                        break
+                    }
+                    v = v * 2 + c.bit(o)
+                }
+                v += 3 + 8 << which
+            }
+            p = band + 22
+        }
+        let z = i64(zigzag[n - 1])
+        if z == 0 {
+            v *= dc
+        } else {
+            v *= ac
+        }
+        if c.bit(128) == 1 {
+            v = -v
+        }
+        b[at + z] = v
+        if n == 16 || c.bit(odds[p]) == 0 {
+            return 1
+        }
+    }
+    return 1
+}
+
+func byte(v i64) u8 {
+    return u8(min(max(v, 0), 255))
+}
+
+// lossy reads the picture of a VP8 part.
+func lossy(data []u8, w i64, h i64) (image.Image, error) {
+    let none image.Image
+    let size = le24(data, 0) >> 5
+    if 10 + size > len(data) {
+        return none, io.ErrUnexpectedEOF
+    }
+    let mut c = newCoder(data[10:10 + size])
+    let _ = c.num(2)      // the colors' kind, and that no pixel is out of range
+    let mut split = false // in parts of different quality
+    let mut told = false
+    let mut added = true
+    let mut quality [4]i64
+    let mut strength [4]i64
+    let mut partOdds = [3]u8{255, 255, 255}
+    if c.bit(128) == 1 {
+        split = true
+        told = c.bit(128) == 1
+        if c.bit(128) == 1 {
+            added = c.bit(128) == 0
+            for i in 0..4 {
+                quality[i] = c.maybe(7)
+            }
+            for i in 0..4 {
+                strength[i] = c.maybe(6)
+            }
+        }
+        if told {
+            for i in 0..3 {
+                if c.bit(128) == 1 {
+                    partOdds[i] = u8(c.num(8))
+                }
+            }
+        }
+    }
+    let simple = c.bit(128) == 1
+    let level = c.num(6)
+    let sharpness = c.num(3)
+    let mut byKind [2]i64 // for a square guessed from others of the picture, and one guessed 4 x 4 at a time
+    if c.bit(128) == 1 && c.bit(128) == 1 {
+        for i in 0..8 {
+            let v = c.maybe(6)
+            if i % 4 == 0 {
+                byKind[i / 4] = v
+            }
+        }
+    }
+    let many = 1 << c.num(2)
+    let mut coders []coder
+    let mut at = 10 + size + 3 * (many - 1)
+    if at > len(data) {
+        return none, io.ErrUnexpectedEOF
+    }
+    for i in 0..many {
+        let mut n = len(data) - at
+        if i < many - 1 {
+            n = le24(data, 10 + size + 3 * i)
+        }
+        if n > len(data) - at {
+            return none, io.ErrUnexpectedEOF
+        }
+        append(mut coders, newCoder(data[at:at + n]))
+        at += n
+    }
+
+    // what the numbers of each part are multiplied by: light, means, colors
+    let base = c.num(7)
+    let mut more [5]i64
+    for i in 0..5 {
+        more[i] = c.maybe(4)
+    }
+    let mut by [4][6]i64
+    let mut edges [4][2]edge
+    for i in 0..4 {
+        let mut q = base
+        let mut s = level
+        if split {
+            q = quality[i]
+            s = strength[i]
+            if added {
+                q += base
+                s += level
+            }
+        }
+        let dc = func(d i64) i64 { return i64(dcTable[min(max(q + d, 0), 127)]) }
+        let ac = func(d i64) i64 { return i64(acTable[min(max(q + d, 0), 127)]) }
+        by[i] = [6]i64{dc(more[0]), ac(0), dc(more[1]) * 2, max(ac(more[2]) * 155 / 100, 8), min(dc(more[3]), 132), ac(more[4])}
+        for k in 0..2 {
+            let v = min(max(s + byKind[0] + k * byKind[1], 0), 63)
+            if v == 0 {
+                continue
+            }
+            let mut within = v
+            if sharpness > 0 {
+                within >>= 1 + sharpness / 5
+                within = min(within, 9 - sharpness)
+            }
+            within = max(within, 1)
+            let mut e = edge{ most: v * 2 + within, in: within, inner: k == 1 }
+            if v >= 40 {
+                e.sharp = 2
+            } else if v >= 15 {
+                e.sharp = 1
+            }
+            edges[i][k] = e
+        }
+    }
+
+    let _ = c.bit(128) // (for the frames after)
+    let mut d = vp8{ across: (w + 15) / 16, down: (h + 15) / 16, odds: clone(oddsFirst[:]) }
+    for i in 0..len(d.odds) {
+        if c.bit(oddsChange[i]) == 1 {
+            d.odds[i] = u8(c.num(8))
+        }
+    }
+    let mut passes = -1 // how likely a square has no numbers
+    if c.bit(128) == 1 {
+        passes = c.num(8)
+    }
+    if c.ended() {
+        return none, io.ErrUnexpectedEOF
+    }
+    // a square takes some bits: a size that is a lie takes no memory
+    if d.across * d.down / 1024 > len(data) {
+        return none, io.ErrUnexpectedEOF
+    }
+    d.layers = [3]layer{newLayer(d.across, d.down, 16), newLayer(d.across, d.down, 8), newLayer(d.across, d.down, 8)}
+    d.above = make([]square, d.across)
+    let mut smooth = make([]edge, d.across * d.down)
+    for y in 0..d.down {
+        d.left = square{}
+        let k = y & (many - 1)
+        for x in 0..d.across {
+            let mut piece = 0
+            if told {
+                if c.bit(partOdds[0]) == 0 {
+                    piece = c.bit(partOdds[1])
+                } else {
+                    piece = 2 + c.bit(partOdds[2])
+                }
+            }
+            let pass = passes >= 0 && c.bit(u8(passes)) == 1
+            let small, some = d.square(mut c, mut coders[k], x, y, by[piece], pass)
+            let mut e = edges[piece][0]
+            if small {
+                e = edges[piece][1]
+            }
+            e.inner = e.inner || some
+            smooth[y * d.across + x] = e
+        }
+        if c.ended() || coders[k].ended() {
+            return none, io.ErrUnexpectedEOF
+        }
+    }
+    if level > 0 {
+        for y in 0..d.down {
+            for x in 0..d.across {
+                let e = smooth[y * d.across + x]
+                if e.most > 0 {
+                    d.smooth(x, y, e, simple)
+                }
+            }
+        }
+    }
+    return d.colored(w, h), error.No
+}
+
+// square reads and makes one; it returns whether it was guessed 4 x 4 pixels at
+// a time, and whether it had numbers.
+func (d mut vp8) square(c mut coder, r mut coder, x i64, y i64, by [6]i64, pass bool) (bool, bool) {
+    let mut modes [16]u8
+    let mut whole = 0
+    let small = c.bit(145) == 0
+    if small {
+        for j in 0..4 {
+            for i in 0..4 {
+                let m = u8(mode(mut c, d.above[x].modes[i], d.left.modes[j]))
+                modes[j * 4 + i] = m
+                d.above[x].modes[i] = m
+                d.left.modes[j] = m
+            }
+        }
+    } else {
+        if c.bit(156) == 0 {
+            whole = c.bit(163) * gVE
+        } else if c.bit(128) == 0 {
+            whole = gHE
+        } else {
+            whole = gTM
+        }
+        for i in 0..4 {
+            d.above[x].modes[i] = u8(whole)
+            d.left.modes[i] = u8(whole)
+        }
+    }
+    let mut colors = gDC
+    if c.bit(142) == 1 {
+        colors = gVE
+        if c.bit(114) == 1 {
+            colors = gHE + c.bit(183) * (gTM - gHE)
+        }
+    }
+
+    let mut some = false
+    let mut full [24]bool
+    if pass {
+        for i in 0..8 {
+            d.above[x].some[i] = 0
+            d.left.some[i] = 0
+        }
+        if !small {
+            d.above[x].some[8] = 0
+            d.left.some[8] = 0
+        }
+    } else {
+        for i in 0..400 {
+            d.b[i] = 0
+        }
+        let mut kind = 3
+        let mut first = 0
+        if !small {
+            let v = numbers(mut r, d.odds, 1, i64(d.above[x].some[8] + d.left.some[8]), 0, by[2], by[3], mut d.b, 384)
+            d.above[x].some[8] = v
+            d.left.some[8] = v
+            means(mut d.b)
+            kind = 0
+            first = 1
+        }
+        for n in 0..24 {
+            let mut i = n % 4
+            let mut j = n / 4
+            let mut q = 0
+            if n >= 16 {
+                kind = 2
+                first = 0
+                q = 4
+                i = 4 + (n - 16) / 4 * 2 + n % 2
+                j = 4 + (n - 16) / 4 * 2 + n / 2 % 2
+            }
+            let v = numbers(mut r, d.odds, kind, i64(d.above[x].some[i] + d.left.some[j]), first, by[q], by[q + 1], mut d.b, n * 16)
+            d.above[x].some[i] = v
+            d.left.some[j] = v
+            full[n] = v == 1 || d.b[n * 16] != 0
+            some = some || full[n]
+        }
+    }
+
+    // the light
+    let at = d.layers[0].at(x * 16, y * 16)
+    let stride = d.layers[0].stride
+    if small {
+        // to the right above, for the last column's blocks, is the square's own
+        let mut right = [4]u8{127, 127, 127, 127}
+        if y > 0 {
+            for i in 0..4 {
+                right[i] = d.layers[0].pix[at - stride + min(16 + i, (d.across - x) * 16 - 1)]
+            }
+        }
+        for n in 0..16 {
+            let to = at + n / 4 * 4 * stride + n % 4 * 4
+            guess4(mut d.layers[0], to, i64(modes[n]), n % 4 == 3, right)
+            if full[n] {
+                put(mut d.layers[0], to, d.b, n * 16)
+            }
+        }
+    } else {
+        guess(mut d.layers[0], at, whole, x, y)
+        for n in 0..16 {
+            if full[n] {
+                put(mut d.layers[0], at + n / 4 * 4 * stride + n % 4 * 4, d.b, n * 16)
+            }
+        }
+    }
+    for k in 1..3 {
+        let to = d.layers[k].at(x * 8, y * 8)
+        guess(mut d.layers[k], to, colors, x, y)
+        for n in 0..4 {
+            if full[12 + k * 4 + n] {
+                put(mut d.layers[k], to + n / 2 * 4 * d.layers[k].stride + n % 2 * 4, d.b, (12 + k * 4 + n) * 16)
+            }
+        }
+    }
+    return small, some
+}
+
+// mode reads how 4 x 4 pixels are guessed.
+func mode(c mut coder, above u8, left u8) i64 {
+    let p = (i64(above) * 10 + i64(left)) * 9
+    if c.bit(modeOdds[p]) == 0 {
+        return gDC
+    }
+    if c.bit(modeOdds[p + 1]) == 0 {
+        return gTM
+    }
+    if c.bit(modeOdds[p + 2]) == 0 {
+        return gVE
+    }
+    if c.bit(modeOdds[p + 3]) == 0 {
+        if c.bit(modeOdds[p + 4]) == 0 {
+            return gHE
+        }
+        return gRD + c.bit(modeOdds[p + 5])
+    }
+    if c.bit(modeOdds[p + 6]) == 0 {
+        return gLD
+    }
+    if c.bit(modeOdds[p + 7]) == 0 {
+        return gVL
+    }
+    return gHD + c.bit(modeOdds[p + 8])
+}
+
+// means undoes the transform of the 16 blocks' first numbers.
+func means(b mut [400]i64) {
+    for i in 384..388 {
+        let a1 = b[i] + b[i + 12]
+        let b1 = b[i + 4] + b[i + 8]
+        let c1 = b[i + 4] - b[i + 8]
+        let d1 = b[i] - b[i + 12]
+        b[i] = a1 + b1
+        b[i + 4] = c1 + d1
+        b[i + 8] = a1 - b1
+        b[i + 12] = d1 - c1
+    }
+    for k in 0..4 {
+        let i = 384 + k * 4
+        let a1 = b[i] + b[i + 3]
+        let b1 = b[i + 1] + b[i + 2]
+        let c1 = b[i + 1] - b[i + 2]
+        let d1 = b[i] - b[i + 3]
+        b[k * 64] = (a1 + b1 + 3) >> 3
+        b[k * 64 + 16] = (c1 + d1 + 3) >> 3
+        b[k * 64 + 32] = (a1 - b1 + 3) >> 3
+        b[k * 64 + 48] = (d1 - c1 + 3) >> 3
+    }
+}
+
+// put adds a block's numbers, transformed back, to its 4 x 4 pixels.
+func put(l mut layer, at i64, b [400]i64, from i64) {
+    let mut m [16]i64
+    for i in 0..4 {
+        let r = four(b[from + i], b[from + i + 4], b[from + i + 8], b[from + i + 12])
+        for k in 0..4 {
+            m[k * 4 + i] = r[k]
+        }
+    }
+    for y in 0..4 {
+        let r = four(m[y * 4] + 4, m[y * 4 + 1], m[y * 4 + 2], m[y * 4 + 3])
+        for x in 0..4 {
+            let i = at + y * l.stride + x
+            l.pix[i] = byte(i64(l.pix[i]) + r[x] >> 3)
+        }
+    }
+}
+
+func four(v0 i64, v1 i64, v2 i64, v3 i64) [4]i64 {
+    let a = v0 + v2
+    let b = v0 - v2
+    let c = (v1 * 35468) >> 16 - (v3 * 85627) >> 16
+    let d = (v1 * 85627) >> 16 + (v3 * 35468) >> 16
+    return [4]i64{a + d, b + c, b - c, a - d}
+}
+
+// guess fills a square of light or color from the pixels at its edges.
+func guess(l mut layer, at i64, how i64, x i64, y i64) {
+    let n = l.size
+    let s = l.stride
+    if how == gDC {
+        let mut sum = 0
+        let mut many = 0
+        if y > 0 {
+            for i in 0..n {
+                sum += i64(l.pix[at - s + i])
+            }
+            many += n
+        }
+        if x > 0 {
+            for i in 0..n {
+                sum += i64(l.pix[at - 1 + i * s])
+            }
+            many += n
+        }
+        let mut v = 128
+        if many > 0 {
+            v = (sum + many / 2) / many
+        }
+        for j in 0..n {
+            for i in 0..n {
+                l.pix[at + j * s + i] = u8(v)
+            }
+        }
+        return
+    }
+    let corner = i64(l.pix[at - s - 1])
+    for j in 0..n {
+        let left = l.pix[at + j * s - 1]
+        for i in 0..n {
+            let up = l.pix[at - s + i]
+            if how == gVE {
+                l.pix[at + j * s + i] = up
+            } else if how == gHE {
+                l.pix[at + j * s + i] = left
+            } else {
+                l.pix[at + j * s + i] = byte(i64(left) + i64(up) - corner)
+            }
+        }
+    }
+}
+
+// guess4 fills 4 x 4 pixels.
+func guess4(l mut layer, at i64, how i64, last bool, right [4]u8) {
+    let s = l.stride
+    // the edge, from the lowest on the left, over the corner, to the right
+    let mut e [13]i64
+    for i in 0..4 {
+        e[3 - i] = i64(l.pix[at - 1 + i * s])
+        e[5 + i] = i64(l.pix[at - s + i])
+        if last {
+            e[9 + i] = i64(right[i])
+        } else {
+            e[9 + i] = i64(l.pix[at - s + 4 + i])
+        }
+    }
+    e[4] = i64(l.pix[at - s - 1])
+    let two = func(i i64) i64 { return (e[i] + e[i + 1] + 1) >> 1 }
+    let three = func(i i64) i64 { return (e[i] + 2 * e[i + 1] + e[i + 2] + 2) >> 2 }
+    let mut sum = 4
+    for i in 0..4 {
+        sum += e[i] + e[5 + i]
+    }
+    for y in 0..4 {
+        for x in 0..4 {
+            let mut v = 0
+            match how {
+                gDC {
+                    v = sum >> 3
+                }
+                gTM {
+                    v = min(max(e[3 - y] + e[5 + x] - e[4], 0), 255)
+                }
+                gVE {
+                    v = three(4 + x)
+                }
+                gHE {
+                    if y == 3 {
+                        v = (e[1] + 3 * e[0] + 2) >> 2
+                    } else {
+                        v = three(2 - y)
+                    }
+                }
+                gRD {
+                    v = three(3 - y + x)
+                }
+                gLD {
+                    if x + y == 6 {
+                        v = (e[11] + 3 * e[12] + 2) >> 2
+                    } else {
+                        v = three(5 + x + y)
+                    }
+                }
+                gVR {
+                    let k = 2 * x - y
+                    if k < -1 {
+                        v = three(4 + k)
+                    } else if k % 2 == 0 {
+                        v = two(4 + k / 2)
+                    } else {
+                        v = three(3 + (k + 1) / 2)
+                    }
+                }
+                gVL {
+                    if x == 3 && y == 2 {
+                        v = three(9)
+                    } else if x == 3 && y == 3 {
+                        v = three(10)
+                    } else if y % 2 == 0 {
+                        v = two(5 + x + y / 2)
+                    } else {
+                        v = three(5 + x + y / 2)
+                    }
+                }
+                gHD {
+                    let k = 2 * y - x
+                    if k < 0 {
+                        v = three(2 - k)
+                    } else if k % 2 == 0 {
+                        v = two(3 - k / 2)
+                    } else {
+                        v = three(2 - k / 2)
+                    }
+                }
+                else {
+                    let k = 2 * y + x
+                    if k > 5 {
+                        v = e[0]
+                    } else if k == 5 {
+                        v = (e[1] + 3 * e[0] + 2) >> 2
+                    } else if k % 2 == 0 {
+                        v = two(2 - k / 2)
+                    } else {
+                        v = three(1 - k / 2)
+                    }
+                }
+            }
+            l.pix[at + y * s + x] = u8(v)
+        }
+    }
+}
+
+// smooth smooths a square's edges, and those of its blocks.
+func (d mut vp8) smooth(x i64, y i64, e edge, simple bool) {
+    for k in 0..3 {
+        if simple && k > 0 {
+            return
+        }
+        let n = d.layers[k].size
+        let s = d.layers[k].stride
+        let at = d.layers[k].at(x * n, y * n)
+        if x > 0 {
+            line(mut d.layers[k].pix, at, 1, s, n, e.most + 4, e, simple, true)
+        }
+        if e.inner {
+            for let mut i = 4; i < n; i += 4 {
+                line(mut d.layers[k].pix, at + i, 1, s, n, e.most, e, simple, false)
+            }
+        }
+        if y > 0 {
+            line(mut d.layers[k].pix, at, s, 1, n, e.most + 4, e, simple, true)
+        }
+        if e.inner {
+            for let mut i = 4; i < n; i += 4 {
+                line(mut d.layers[k].pix, at + i * s, s, 1, n, e.most, e, simple, false)
+            }
+        }
+    }
+}
+
+func far(a i64, b i64) i64 {
+    return max(a - b, b - a)
+}
+
+func low(v i64) i64 {
+    return min(max(v, -128), 127)
+}
+
+func lower(v i64) i64 {
+    return min(max(v, -16), 15)
+}
+
+// line smooths n pixels along an edge at at, by over which steps across it.
+func line(p mut []u8, at0 i64, by i64, along i64, n i64, most i64, e edge, simple bool, outer bool) {
+    for i in 0..n {
+        let at = at0 + i * along
+        let p1 = i64(p[at - 2 * by])
+        let p0 = i64(p[at - by])
+        let q0 = i64(p[at])
+        let q1 = i64(p[at + by])
+        if far(p0, q0) * 2 + far(p1, q1) / 2 > most {
+            continue
+        }
+        let mut sharp = true
+        if !simple {
+            let p3 = i64(p[at - 4 * by])
+            let p2 = i64(p[at - 3 * by])
+            let q2 = i64(p[at + 2 * by])
+            let q3 = i64(p[at + 3 * by])
+            if far(p3, p2) > e.in || far(p2, p1) > e.in || far(p1, p0) > e.in || far(q3, q2) > e.in || far(q2, q1) > e.in || far(q1, q0) > e.in {
+                continue
+            }
+            sharp = far(p1, p0) > e.sharp || far(q1, q0) > e.sharp
+            if !sharp && outer {
+                let a = low(3 * (q0 - p0) + low(p1 - q1))
+                let a1 = (27 * a + 63) >> 7
+                let a2 = (18 * a + 63) >> 7
+                let a3 = (9 * a + 63) >> 7
+                p[at - 3 * by] = byte(p2 + a3)
+                p[at - 2 * by] = byte(p1 + a2)
+                p[at - by] = byte(p0 + a1)
+                p[at] = byte(q0 - a1)
+                p[at + by] = byte(q1 - a2)
+                p[at + 2 * by] = byte(q2 - a3)
+                continue
+            }
+        }
+        let mut a = 3 * (q0 - p0)
+        if sharp {
+            a += low(p1 - q1)
+        }
+        let a1 = lower((a + 4) >> 3)
+        let a2 = lower((a + 3) >> 3)
+        p[at - by] = byte(p0 + a2)
+        p[at] = byte(q0 - a1)
+        if !sharp {
+            let a3 = (a1 + 1) >> 1
+            p[at - 2 * by] = byte(p1 + a3)
+            p[at + by] = byte(q1 - a3)
+        }
+    }
+}
+
+// colored makes the picture: the colors, half as wide and high, are spread as
+// libwebp spreads them.
+func (d vp8) colored(w i64, h i64) image.Image {
+    let mut out = image.New(w, h, image.RGBA)
+    let cw = (w + 1) / 2
+    let ch = (h + 1) / 2
+    for y in 0..h {
+        let near = y / 2
+        let other = min(max(near - 1 + y % 2 * 2, 0), ch - 1)
+        let light = d.layers[0].at(0, y)
+        let to = y * w * 4
+        for x in 0..w {
+            let mut c [2]i64
+            let a = x / 2
+            let b = a - 1 + x % 2 * 2
+            for k in 0..2 {
+                let row = d.layers[1 + k].at(0, near)
+                let row2 = d.layers[1 + k].at(0, other)
+                let n = i64(d.layers[1 + k].pix[row + a])
+                let v = i64(d.layers[1 + k].pix[row2 + a])
+                if b < 0 || b >= cw || w % 2 == 0 && x == w - 1 {
+                    c[k] = (3 * n + v + 2) >> 2
+                } else {
+                    let hh = i64(d.layers[1 + k].pix[row + b])
+                    let dd = i64(d.layers[1 + k].pix[row2 + b])
+                    c[k] = ((n + dd + 3 * (hh + v) + 8) >> 3 + n) >> 1
+                }
+            }
+            let l = (i64(d.layers[0].pix[light + x]) * 19077) >> 8
+            out.Pix[to + x * 4] = byte((l + (c[1] * 26149) >> 8 - 14234) >> 6)
+            out.Pix[to + x * 4 + 1] = byte((l - (c[0] * 6419) >> 8 - (c[1] * 13320) >> 8 + 8708) >> 6)
+            out.Pix[to + x * 4 + 2] = byte((l + (c[0] * 33050) >> 8 - 17685) >> 6)
+            out.Pix[to + x * 4 + 3] = 255
+        }
+    }
+    return out
+}

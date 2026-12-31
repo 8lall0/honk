@@ -1,0 +1,537 @@
+module webp
+
+import "io"
+
+// The lossless kind (VP8L, RFC 9649): each pixel is a number of 32 bits, opacity,
+// red, green and blue.
+
+// reader reads from the lowest bit on.
+struct reader {
+    data []u8
+    i    i64
+    have u64
+    n    i64
+    over i64 // bits read that are not there
+}
+
+func (b mut reader) fill() {
+    for b.n <= 56 {
+        let mut v = u8(0)
+        if b.i < len(b.data) {
+            v = b.data[b.i]
+            b.i++
+        } else {
+            b.over += 8
+        }
+        b.have |= u64(v) << u64(b.n)
+        b.n += 8
+    }
+}
+
+// read gives n bits, 0 to 24.
+func (b mut reader) read(n i64) i64 {
+    if b.n < n {
+        b.fill()
+    }
+    let v = i64(b.have & (1 << u64(n) - 1))
+    b.have >>= u64(n)
+    b.n -= n
+    return v
+}
+
+// ended reports that more was read than there is.
+func (b reader) ended() bool {
+    return b.over > b.n
+}
+
+// tree is a set of codes: by the next 8 bits, the value << 4 | the length. For
+// longer codes it is, with the highest bit set, where their part starts << 4 |
+// how many bits more tell them apart.
+struct tree {
+    fast []u32
+}
+
+let deeper = u32(1) << 31
+
+// newTree makes the tree of codes of those lengths; false when they do not fit.
+func newTree(sizes []u8) (tree, bool) {
+    let mut count [16]i64
+    let mut one = -1
+    let mut some = 0
+    for i, n in sizes {
+        count[i64(n)]++
+        if n > 0 {
+            one = i
+            some++
+        }
+    }
+    let mut t = tree{}
+    if some == 0 {
+        return t, false
+    }
+    if some == 1 {
+        // it takes no bits
+        t.fast = make([]u32, 256)
+        for i in 0..256 {
+            t.fast[i] = u32(one << 4)
+        }
+        return t, true
+    }
+    let mut next [16]i64
+    let mut code = 0
+    for n in 1..16 {
+        next[n] = code
+        code = (code + count[n]) << 1
+    }
+    if code != 1 << 16 {
+        return t, false // some left, or too many
+    }
+    t.fast = make([]u32, 256)
+    // the longest code behind each first 8 bits
+    let mut deep [256]i64
+    let mut codes = make([]i64, len(sizes))
+    for i, size in sizes {
+        let n = i64(size)
+        if n == 0 {
+            continue
+        }
+        let mut c = next[n]
+        next[n]++
+        let mut back = 0
+        for _ in 0..n {
+            back = back << 1 | c & 1
+            c >>= 1
+        }
+        codes[i] = back
+        if n > 8 {
+            deep[back & 255] = max(deep[back & 255], n - 8)
+        }
+    }
+    for i in 0..256 {
+        if deep[i] > 0 {
+            t.fast[i] = deeper | u32(len(t.fast) << 4 | deep[i])
+            for _ in 0..1 << deep[i] {
+                append(mut t.fast, 0)
+            }
+        }
+    }
+    for i, size in sizes {
+        let n = i64(size)
+        if n == 0 {
+            continue
+        }
+        if n <= 8 {
+            for let mut k = codes[i]; k < 256; k += 1 << n {
+                t.fast[k] = u32(i << 4 | n)
+            }
+            continue
+        }
+        let at = i64(t.fast[codes[i] & 255] & (deeper - 1)) >> 4
+        for let mut k = codes[i] >> 8; k < 1 << deep[codes[i] & 255]; k += 1 << (n - 8) {
+            t.fast[at + k] = u32(i << 4 | n)
+        }
+    }
+    return t, true
+}
+
+func (b mut reader) value(t tree) i64 {
+    if b.n < 15 {
+        b.fill()
+    }
+    let mut e = t.fast[i64(b.have & 255)]
+    if e & deeper != 0 {
+        let rest = i64(b.have >> 8 & (1 << u64(e & 15) - 1))
+        e = t.fast[i64((e & (deeper - 1)) >> 4) + rest]
+    }
+    let n = i64(e & 15)
+    b.have >>= u64(n)
+    b.n -= n
+    return i64(e >> 4)
+}
+
+let order = [19]i64{17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+
+// codes reads the lengths of the codes of size values.
+func (b mut reader) codes(size i64) (tree, error) {
+    let mut sizes = make([]u8, size)
+    if b.read(1) == 1 {
+        let two = b.read(1)
+        let first = b.read(1 + 7 * b.read(1))
+        let mut at = [2]i64{first, first}
+        if two == 1 {
+            at[1] = b.read(8)
+        }
+        if at[0] >= size || at[1] >= size {
+            return tree{}, bad("a damaged code")
+        }
+        sizes[at[0]] = 1
+        sizes[at[1]] = 1
+    } else {
+        let n = 4 + b.read(4)
+        let mut small = make([]u8, 19)
+        for i in 0..n {
+            small[order[i]] = u8(b.read(3))
+        }
+        let t, ok = newTree(small)
+        if !ok {
+            return tree{}, bad("a damaged code")
+        }
+        let mut left = size
+        if b.read(1) == 1 {
+            left = 2 + b.read(2 + 2 * b.read(3))
+        }
+        let mut before = u8(8)
+        let mut i = 0
+        for i < size && left > 0 {
+            left--
+            let v = b.value(t)
+            if v < 16 {
+                sizes[i] = u8(v)
+                i++
+                if v != 0 {
+                    before = u8(v)
+                }
+                continue
+            }
+            let mut again = 0
+            let mut what = u8(0)
+            if v == 16 {
+                again = 3 + b.read(2)
+                what = before
+            } else if v == 17 {
+                again = 3 + b.read(3)
+            } else {
+                again = 11 + b.read(7)
+            }
+            if i + again > size {
+                return tree{}, bad("a damaged code")
+            }
+            for _ in 0..again {
+                sizes[i] = what
+                i++
+            }
+        }
+    }
+    if b.ended() {
+        return tree{}, io.ErrUnexpectedEOF
+    }
+    let t, ok = newTree(sizes)
+    if !ok {
+        return tree{}, bad("a damaged code")
+    }
+    return t, error.No
+}
+
+// near is where the first 120 distances point: 8 rows of 16 at the most.
+let near = [120]u8{24, 7, 23, 25, 40, 6, 39, 41, 22, 26, 38, 42, 56, 5, 55, 57, 21, 27, 54, 58, 37, 43, 72, 4, 71, 73, 20, 28, 53, 59, 70, 74, 36, 44, 88, 69, 75, 52, 60, 3, 87, 89, 19, 29, 86, 90, 35, 45, 68, 76, 85, 91, 51, 61, 104, 2, 103, 105, 18, 30, 102, 106, 34, 46, 84, 92, 67, 77, 101, 107, 50, 62, 120, 1, 119, 121, 83, 93, 17, 31, 100, 108, 66, 78, 118, 122, 33, 47, 117, 123, 49, 63, 99, 109, 82, 94, 0, 116, 124, 65, 79, 16, 32, 98, 110, 48, 115, 125, 81, 95, 64, 114, 126, 97, 111, 80, 113, 127, 96, 112}
+
+func (b mut reader) length(v i64) i64 {
+    if v < 4 {
+        return v + 1
+    }
+    let more = (v - 2) >> 1
+    return (2 + v & 1) << more + b.read(more) + 1
+}
+
+func parts(size i64, by i64) i64 {
+    return (size + 1 << by - 1) >> by
+}
+
+// pixels reads w x h pixels; whole for the picture itself, not one of those that
+// help to read it.
+func (b mut reader) pixels(w i64, h i64, whole bool) ([]u32, error) {
+    let mut out []u32
+    let mut cached = 0
+    if b.read(1) == 1 {
+        cached = b.read(4)
+        if cached < 1 || cached > 11 {
+            return out, bad("a damaged header")
+        }
+    }
+    let mut cache = make([]u32, 1 << cached)
+    let mut groups = 1
+    let mut by = 0
+    let mut which []u32
+    if whole && b.read(1) == 1 {
+        by = 2 + b.read(3)
+        let v, ?err = b.pixels(parts(w, by), parts(h, by), false)
+        which = v
+        for i in 0..len(which) {
+            which[i] = which[i] >> 8 & 0xffff
+            groups = max(groups, i64(which[i]) + 1)
+        }
+    }
+    let mut trees []tree
+    for _ in 0..groups {
+        let mut greens = 280
+        if cached > 0 {
+            greens += 1 << cached
+        }
+        for n in [5]i64{greens, 256, 256, 256, 40} {
+            let t, ?err = b.codes(n)
+            append(mut trees, t)
+        }
+    }
+    out = make([]u32, w * h)
+    let mut i = 0
+    let mut kept = 0 // out[:kept] is in the cache
+    let across = parts(w, by)
+    let mut g = 0
+    let mut x = 0
+    let mut y = 0
+    for i < w * h {
+        if len(which) > 0 {
+            g = i64(which[y >> by * across + x >> by]) * 5
+        }
+        let v = b.value(trees[g])
+        if v < 256 {
+            let r = b.value(trees[g + 1])
+            let bl = b.value(trees[g + 2])
+            let a = b.value(trees[g + 3])
+            out[i] = u32(a << 24 | r << 16 | v << 8 | bl)
+            i++
+            x++
+        } else if v < 280 {
+            let n = b.length(v - 256)
+            let mut from = b.length(b.value(trees[g + 4]))
+            if from > 120 {
+                from -= 120
+            } else {
+                let e = i64(near[from - 1])
+                from = max(e >> 4 * w + 8 - e & 15, 1)
+            }
+            if from > i || n > w * h - i {
+                return out, bad("a copy of what is not there")
+            }
+            for _ in 0..n {
+                out[i] = out[i - from]
+                i++
+            }
+            x += n
+        } else {
+            for kept < i {
+                cache[i64(wrapMul(out[kept], 0x1e35a7bd) >> u32(32 - cached))] = out[kept]
+                kept++
+            }
+            if v - 280 >= len(cache) {
+                return out, bad("a color that was not kept")
+            }
+            out[i] = cache[v - 280]
+            i++
+            x++
+        }
+        for x >= w {
+            x -= w
+            y++
+            if b.ended() {
+                return out, io.ErrUnexpectedEOF
+            }
+        }
+    }
+    if b.ended() {
+        return out, io.ErrUnexpectedEOF
+    }
+    return out, error.No
+}
+
+// change is something done to the pixels to pack them better.
+struct change {
+    kind i64 // 0 predicted, 1 colors from others, 2 green taken away, 3 a palette
+    by   i64
+    w    i64
+    help []u32
+}
+
+// readLossless reads the pixels after the header.
+func (b mut reader) readLossless(w i64, h i64) ([]u32, error) {
+    let mut done []change
+    let mut now = w
+    let mut had [4]bool
+    for b.read(1) == 1 {
+        let mut c = change{ kind: b.read(2), w: now }
+        if had[c.kind] {
+            return []u32{}, bad("the same change twice")
+        }
+        had[c.kind] = true
+        if c.kind < 2 {
+            c.by = 2 + b.read(3)
+            let v, ?err = b.pixels(parts(now, c.by), parts(h, c.by), false)
+            c.help = v
+        } else if c.kind == 3 {
+            let n = b.read(8) + 1
+            let v, ?err = b.pixels(n, 1, false)
+            c.help = v
+            for i in 1..n {
+                c.help[i] = add(c.help[i], c.help[i - 1])
+            }
+            if n <= 2 {
+                c.by = 3
+            } else if n <= 4 {
+                c.by = 2
+            } else if n <= 16 {
+                c.by = 1
+            }
+            now = parts(now, c.by)
+        }
+        append(mut done, c)
+    }
+    let mut p, ?err = b.pixels(now, h, true)
+    for let mut i = len(done) - 1; i >= 0; i-- {
+        match done[i].kind {
+            0 {
+                predicted(mut p, done[i], h)
+            }
+            1 {
+                crossed(mut p, done[i], h)
+            }
+            2 {
+                for k in 0..len(p) {
+                    let g = p[k] >> 8 & 255
+                    p[k] = add(p[k], g << 16 | g)
+                }
+            }
+            else {
+                p = paletted(p, done[i], h)
+            }
+        }
+    }
+    return p, error.No
+}
+
+// add adds each part by itself, round 256.
+func add(a u32, b u32) u32 {
+    return wrapAdd(a & 0xff00ff00, b & 0xff00ff00) & 0xff00ff00 | (a & 0xff00ff + b & 0xff00ff) & 0xff00ff
+}
+
+func half(a u32, b u32) u32 {
+    return (a ^ b) >> 1 & 0x7f7f7f7f + a & b
+}
+
+func part(p u32, k u32) i64 {
+    return i64(p >> k & 255)
+}
+
+func predicted(p mut []u32, c change, h i64) {
+    let w = c.w
+    let across = parts(w, c.by)
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            if y == 0 {
+                if x == 0 {
+                    p[0] = add(p[0], 0xff000000)
+                } else {
+                    p[i] = add(p[i], p[i - 1])
+                }
+                continue
+            }
+            let t = p[i - w]
+            if x == 0 {
+                p[i] = add(p[i], t)
+                continue
+            }
+            let l = p[i - 1]
+            let tl = p[i - w - 1]
+            let tr = p[i - w + 1] // (in the last column the first of this row)
+            let mut v = u32(0xff000000)
+            match c.help[y >> c.by * across + x >> c.by] >> 8 & 15 {
+                1 {
+                    v = l
+                }
+                2 {
+                    v = t
+                }
+                3 {
+                    v = tr
+                }
+                4 {
+                    v = tl
+                }
+                5 {
+                    v = half(half(l, tr), t)
+                }
+                6 {
+                    v = half(l, tl)
+                }
+                7 {
+                    v = half(l, t)
+                }
+                8 {
+                    v = half(tl, t)
+                }
+                9 {
+                    v = half(t, tr)
+                }
+                10 {
+                    v = half(half(l, tl), half(t, tr))
+                }
+                11 {
+                    let mut far = 0
+                    for k in [4]u32{0, 8, 16, 24} {
+                        let a = part(t, k) - part(tl, k)
+                        let b = part(l, k) - part(tl, k)
+                        far += max(a, -a) - max(b, -b)
+                    }
+                    v = t
+                    if far < 0 {
+                        v = l
+                    }
+                }
+                12 {
+                    v = 0
+                    for k in [4]u32{0, 8, 16, 24} {
+                        v |= u32(min(max(part(l, k) + part(t, k) - part(tl, k), 0), 255)) << k
+                    }
+                }
+                13 {
+                    let m = half(l, t)
+                    v = 0
+                    for k in [4]u32{0, 8, 16, 24} {
+                        v |= u32(min(max(part(m, k) + (part(m, k) - part(tl, k)) / 2, 0), 255)) << k
+                    }
+                }
+                else {
+                }
+            }
+            p[i] = add(p[i], v)
+        }
+    }
+}
+
+// signed is a byte that can be below 0.
+func signed(v u32) i64 {
+    let b = i64(v & 255)
+    if b > 127 {
+        return b - 256
+    }
+    return b
+}
+
+func crossed(p mut []u32, c change, h i64) {
+    let across = parts(c.w, c.by)
+    for y in 0..h {
+        for x in 0..c.w {
+            let i = y * c.w + x
+            let e = c.help[y >> c.by * across + x >> c.by]
+            let g = signed(p[i] >> 8)
+            let r = part(p[i], 16) + (signed(e) * g) >> 5
+            let b = part(p[i], 0) + (signed(e >> 8) * g) >> 5 + (signed(e >> 16) * signed(u32(r & 255))) >> 5
+            p[i] = p[i] & 0xff00ff00 | u32(r & 255) << 16 | u32(b & 255)
+        }
+    }
+}
+
+func paletted(p []u32, c change, h i64) []u32 {
+    let mut out = make([]u32, c.w * h)
+    let across = parts(c.w, c.by)
+    let size = 8 >> c.by
+    for y in 0..h {
+        for x in 0..c.w {
+            let v = i64(p[y * across + x >> c.by] >> 8 & 255) >> (x & (1 << c.by - 1) * size) & (1 << size - 1)
+            if v < len(c.help) {
+                out[y * c.w + x] = c.help[v]
+            }
+        }
+    }
+    return out
+}
