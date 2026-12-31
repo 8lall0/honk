@@ -69,7 +69,7 @@ def main():
         if local_path(p):
             sys.exit(f'{p} is local-only: not staged')
     for p in a.paths:
-        if p.lstrip('./') in SPLIT_FILES:
+        if p.lstrip('./') in SPLIT_FILES and git('ls-files', '--', p):  # (a new one has no hunks to leave out)
             stage_split(p.lstrip('./'))
         else:
             git('add', '--', p)
