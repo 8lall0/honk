@@ -494,9 +494,9 @@ let z = None[f64]            // explicit
 if o is Some(v) { ... }
 </code></pre>
 <ul>
-<li>Constraints: <code>any</code>; <code>copy</code> (copy types); <code>comparable</code> (<code>==</code>); <code>ordered</code> (<code>&lt;</code> and <code>==</code>: integers, floats, runes, strings, and the ordered structs, enums and arrays); <code>number</code> (arithmetic: integers and floats); <code>clonable</code> (<code>clone</code>); or an <strong>interface</strong>, whose methods the type must have. Names in a list share the next constraint: <code>[K, V any]</code>.</li>
+<li>Constraints: <code>any</code>; <code>copy</code> (copy types); <code>comparable</code> (<code>==</code>); <code>ordered</code> (<code>&lt;</code> and <code>==</code>: integers, floats, runes, strings, and the ordered structs, enums and arrays); <code>number</code> (arithmetic: integers and floats); <code>clonable</code> (<code>clone</code>); or an <strong>interface</strong>, whose methods the type must have, possibly a generic one that names the parameters: <code>[T Ordered[T]]</code>, <code>[T any, S Source[T]]</code>. Names in a list share the next constraint: <code>[K, V any]</code>.</li>
 <li>A generic body may only do what its constraints promise, and it obeys ownership for every possible type: under <code>any</code>, <code>T</code> is not a copy type, so a read parameter of type <code>T</code> can be read or passed on but not returned or stored (take it <code>own</code>, or require <code>copy</code>). The body is checked once, at its definition.</li>
-<li>Type arguments are inferred from the arguments' types, or written explicitly: <code>f[i64](x)</code>, <code>Pair[string, i64]{...}</code>. A generic function used as a value needs them: <code>let f = Max[i64]</code>.</li>
+<li>Type arguments are inferred from the arguments' types (also through a generic type: <code>T</code> of <code>Box[T]</code> from a <code>Box[i64]</code>, of an interface <code>Source[T]</code> from the methods the argument has), then from what the constraints of the inferred ones say (<code>T</code> of <code>S Source[T]</code>), or written explicitly: <code>f[i64](x)</code>, <code>Pair[string, i64]{...}</code>. A generic function used as a value needs them: <code>let f = Max[i64]</code>.</li>
 <li>A method of a generic struct or enum names the type parameters in its receiver: <code>func (p Pair[K, V]) Key() K</code>. Methods take no type parameters of their own.</li>
 <li>A generic enum's variant finds its instance from explicit type arguments (<code>None[i64]</code>, <code>Some[u8](7)</code>), else from the expected type (a typed <code>let</code>, an assignment, an argument, a return value, a struct field, the right side of <code>==</code>/<code>!=</code> such as <code>o == None</code>, <code>new(None)</code> where a <code>*Option[i64]</code> is expected), else by inference from its payload (<code>Some(42)</code>). A variant that none of these settles is an error (<code>let x = None</code>). In <code>x is Some(v)</code>, the instance is <code>x</code>'s type.</li>
 <li>Each set of type arguments is compiled separately (monomorphization): no boxing and no runtime cost.</li>
@@ -592,6 +592,27 @@ interface ReadWriter {
 <li><strong>The zero value</strong> of an interface type holds nothing: <code>is</code> tests are false, and calling a method panics with <code>call of method M on a zero I</code>.</li>
 <li><code>any</code> is the predeclared empty interface: every value implements it.</li>
 <li>Interface values are not copy types, are not clonable, and have no <code>==</code>. Methods cannot be declared on an interface.</li>
+</ul>
+<p><strong>Generic interfaces</strong> (0.7) take type parameters, as structs and enums do:</p>
+<pre><code>interface Source[T any] {
+    mut next() (T, bool)
+}
+interface Ordered[T any] {
+    before(o T) bool
+}
+interface Pipe[A any, B any] {
+    Sink[A]                                // embeds an instance
+    Source[B]
+}
+
+func all[T any](s mut Source[T]) []T       // a value: one body for each T, calls through it
+func count[T any, S Source[T]](s mut S) i64    // a limit: one body for each S, direct calls
+func least[T Ordered[T]](xs []T) i64       // T compared with its own kind
+</code></pre>
+<ul>
+<li>Each instance is an interface of its own: <code>Count</code> with <code>mut next() (i64, bool)</code> is a <code>Source[i64]</code> and no <code>Source[string]</code>. <code>Source</code> alone is no type.</li>
+<li>A type test may name an instance of any generic type: <code>v is Box[i64](b)</code>, and in a <code>match</code> arm <code>Box[i64](b) { ... }</code> (with its parentheses, <code>_</code> for no name).</li>
+<li>A type that needs a larger instance of itself without end (<code>struct N[T any] { x []N[[]T] }</code>) is an error.</li>
 </ul>
 <h3 id="composite-literals"><a href="#composite-literals">Composite literals</a></h3>
 <p><code>[]T{a, b}</code>, <code>[N]T{a, b}</code>, <code>map[K]V{k: v}</code> and <code>S{x: 1}</code> build values; a defined slice, array or map type writes its name: <code>ObjectIdentifier{1, 2, 840}</code>, <code>Values{&quot;a&quot;: xs}</code>. As in Go, an element of a slice, array or map literal (a key or a value too) may leave out its type when it is itself a composite literal: <code>[]Point{{X: 1, Y: 2}, {X: 3}}</code>, <code>[][]i64{{1, 2}, {}}</code>, <code>map[string][]string{&quot;a&quot;: {&quot;x&quot;}}</code>, <code>map[Point]string{{X: 1}: &quot;one&quot;}</code>. A struct literal's field values keep their types written. A struct literal always names its fields, elided or not: <code>{X: 1, Y: 2}</code>, never <code>{1, 2}</code> (decided: the names stay visible where values are built).</p>
@@ -777,6 +798,7 @@ let mask = 0xFF &lt;&lt; 8                 // private
 let K = [4]u32{0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5}   // a table
 let Origin = Point{ x: 0, y: 0 }      // a struct of copy fields
 let Width = Screen.max.x - Screen.min.x   // fields of struct constants fold
+let Crc = crcTable(0xEDB88320)       // a function run by the compiler
 
 let (                                 // a group: iota counts its lines
     FlagRead u8 = 1 &lt;&lt; iota           // 1
@@ -785,7 +807,8 @@ let (                                 // a group: iota counts its lines
 )
 </code></pre>
 <ul>
-<li>The initializer must be a <strong>constant expression</strong>: literals, other constants, arithmetic, bitwise and comparison operators, conversions, fixed array literals <code>[N]T{...}</code> and struct literals <code>T{...}</code> of constant elements and fields (nested too: <code>[2][3]i8{...}</code>, <code>[2]Point{...}</code>), fields of struct constants, and <code>embed.File(&quot;path&quot;)</code> (a file of the project, read when compiling; see <em>Standard library</em>). No other function calls, no <code>new</code>, <code>make</code> or <code>clone</code>, and no slices.</li>
+<li>The initializer must be a <strong>constant expression</strong>: literals, other constants, arithmetic, bitwise and comparison operators, conversions, fixed array literals <code>[N]T{...}</code> and struct literals <code>T{...}</code> of constant elements and fields (nested too: <code>[2][3]i8{...}</code>, <code>[2]Point{...}</code>), fields of struct constants, and <code>embed.File(&quot;path&quot;)</code> (a file of the project, read when compiling; see <em>Standard library</em>), and calls of functions. No <code>new</code>, <code>make</code> or <code>clone</code> in the expression itself, and no slices.</li>
+<li><strong>Functions run while compiling</strong> (0.7). A constant may be what a function gives: <code>let Table = crcTable(0xEDB88320)</code>. It is an ordinary function, with nothing to mark it, and may be called when the program runs too, with the same answer. It may use variables, loops, <code>if</code>, <code>match</code>, slices, strings, structs, enums, <code>mut</code> parameters, methods, generic functions and other constants; <code>Sqrt</code>, <code>Floor</code>, <code>Ceil</code>, <code>Trunc</code>, <code>Round</code> and <code>Abs</code> of <code>math</code>. It must only compute: files, the clock, random numbers, printing, goroutines, channels, closures, interfaces, boxes, maps, C functions and <code>asm</code> are refused, naming the line. A panic in it (an overflow, an index out of range) is an error of the build. So is taking too long (20 million steps), too much memory (2 million elements) or more than 200 calls in each other. The constant is written in the program as its value: the function itself is there only if the program calls it. Such a constant cannot be an array's length.</li>
 <li>An <strong>array or struct constant</strong> is kept once in the program, read in place: <code>K[i]</code> and <code>Origin.x</code> read it without copying it, and <code>let k = K</code> copies it like any value.</li>
 <li>A <strong>group</strong> <code>let ( ... )</code> declares one constant per line. A line with only a name (and maybe a type) repeats the previous line's expression and type; <code>iota</code> is the line's index in the group (0 first).</li>
 <li>The type must be made of copy types and strings (a copy type, <code>string</code>, or a fixed array or struct of those, without a <code>drop</code> method: <code>let StdEncoding = Encoding{ alphabet: &quot;ABC...&quot;, pad: true }</code>), or <code>error</code> made with <code>error(&quot;literal&quot;)</code>: a <strong>sentinel error</strong> (see Errors). A string in a constant is static, so taking a constant's value costs no allocation. No <code>let mut</code> at module level: there is <strong>no global mutable state</strong>, which is what keeps goroutines race-free.</li>
@@ -978,8 +1001,23 @@ match v {                          // an interface: the held type
     []string(xs) { ... }
     else { ... }
 }
+match shape {
+    Box(Color.Red, 3) { ... }      // patterns inside a pattern (0.7)
+    Box(Color.Mix(k, t), n) if k &gt; n { ... }   // and a condition
+    Box(_, n) { ... }
+    else { ... }
+}
+let word = match n {               // a value (0.7)
+    1 { &quot;one&quot; }
+    2 { return }                   // an arm may leave instead
+    else { str(n) }
+}
 </code></pre>
-<p>The subject is evaluated once, and its temporaries live until the <code>match</code> ends, as an <code>if</code> condition's do (<code>match mk().name { ... }</code> keeps the value made by <code>mk()</code> through the arms; a field of a temporary whose type has a <code>drop</code> method is compared on a copy); the first arm with a matching pattern runs, else the <code>else</code> arm, if any. A pattern is an enum variant (with bindings, exactly like <code>is</code>, so the bindings are borrows of the subject), a type for an interface subject, or a value compared with <code>==</code> (literals, constants, any comparable expression, struct literals too). An arm with several patterns cannot bind names. On an enum subject without <code>else</code>, every variant needs an arm; the same constant in two arms is an error. A <code>match</code> always returns when every arm does and it has an <code>else</code> or covers every variant. <code>break</code> and <code>continue</code> inside an arm apply to the enclosing loop.</p>
+<p>The subject is evaluated once, and its temporaries live until the <code>match</code> ends, as an <code>if</code> condition's do (<code>match mk().name { ... }</code> keeps the value made by <code>mk()</code> through the arms; a field of a temporary whose type has a <code>drop</code> method is compared on a copy); the first arm with a matching pattern runs, else the <code>else</code> arm, if any. A pattern is an enum variant (with bindings, exactly like <code>is</code>, so the bindings are borrows of the subject), a type for an interface subject, or a value compared with <code>==</code> (literals, constants, any comparable expression, struct literals too). An arm with several patterns cannot bind names.</p>
+<p><strong>Patterns inside patterns.</strong> In a variant's parentheses a plain name is a new name, <code>_</code> ignores the field, and anything else must fit it: a literal, a variant with its enum's name (<code>Color.Red</code>, <code>Color.Mix(k, _)</code>, <code>mod.Color.Red</code>), a variant with its fields (<code>Mix(k, _)</code>), a constant of a module (<code>math.Pi</code>), a type for an interface field (<code>i64(n)</code>). <code>Box(Red, n)</code> would be a new name <code>Red</code>, so it is an error when the field's enum has a variant <code>Red</code>. A field that is a box (<code>*Shape</code>) is looked through.</p>
+<p><strong>Conditions.</strong> <code>pattern if cond { ... }</code>: the arm runs if the pattern fits and <code>cond</code>, which may use the pattern's names, is true; otherwise the next arm is tried. With several patterns the condition is for all of them.</p>
+<p><strong>A match as a value</strong> stands alone after <code>=</code> (<code>let x = match ...</code>, <code>x = match ...</code>) or <code>return</code>; it is no operand or argument. The last line of each arm is its value, all of one type: the first arm's, or the one written (<code>let x f64 = match ...</code>). An arm may end in <code>return</code>, <code>break</code>, <code>continue</code>, <code>panic(...)</code> or another match instead. Unless the subject is an enum with every case covered, it needs an <code>else</code>. It is the same as assigning the variable in every arm, so a value moves as it does there; a borrow cannot be given.</p>
+<p>On an enum subject without <code>else</code>, every case must be covered, also inside patterns (<code>missing Box(Green, _)</code>); an arm with a condition covers nothing. The same constant in two arms is an error. A <code>match</code> always returns when every arm does and it has an <code>else</code> or covers every variant. <code>break</code> and <code>continue</code> inside an arm apply to the enclosing loop.</p>
 <h3 id="for"><a href="#for">for</a></h3>
 <p>One loop keyword, four shapes:</p>
 <pre><code>for i in 0..10 { ... }                         // counted: 0 to 9
@@ -1592,7 +1630,7 @@ let serial = thread.NewPool(1)         // one thread: its goroutines take turns
 <li>After a panic the other results are zero values, and everything the call owned is dropped.</li>
 <li>The call may borrow the caller's variables <strong>to read them only</strong>: no <code>mut</code> argument, <code>mut</code> receiver, or closure that changes what it captures, as a panic could leave a value half changed. What it shares by a <code>sync.Mutex</code>, an <code>rc</code> or a channel is as the panic left it.</li>
 <li>The call always runs on the pool, also when <code>main</code> makes it. Apart from that, it takes what <code>p.All</code> takes.</li>
-<li>Not caught: a stack overflow, no memory left, and a second panic in a drop while the first unwinds. They end the program, as everywhere.</li>
+<li>Not caught: a stack overflow, no memory left, and a second panic in a drop while the first unwinds, cloning a closure that cannot be cloned, and a pool or a thread count that is out of range. They end the program, as everywhere.</li>
 </ul>
 <h3 id="threads-thread-spawn"><a href="#threads-thread-spawn">Threads: <code>thread.Spawn</code></a></h3>
 <p><code>thread.Spawn(f(args))</code> runs <code>f</code> on a new <strong>OS thread</strong> of its own, with the same rules as <code>p.Go</code> (copy or <code>own</code> arguments; a <code>chan error</code> for an error-returning <code>f</code>). A thread is not a goroutine and needs no scheduler: a program that uses threads only starts none, and its code carries no preemption checks.</p>
@@ -2557,7 +2595,7 @@ func main() error {
 
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.9, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.10, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>

@@ -15,13 +15,14 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/">Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/" aria-current=page>Boards</a><ul><li><a href="#the-first-program">The first program</a></li><li><a href="#the-matrix">The matrix</a></li><li><a href="#the-board-s-functions">The board&#39;s functions</a></li><li><a href="#voltages">Voltages</a></li><li><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></li><li><a href="#what-is-not-there">What is not there</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/">Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/" aria-current=page>Boards</a><ul><li><a href="#the-first-program">The first program</a></li><li><a href="#the-matrix">The matrix</a></li><li><a href="#the-board-s-functions">The board&#39;s functions</a></li><li><a href="#voltages">Voltages</a></li><li><a href="#parts-on-a-bus-spi-and-i2c">Parts on a bus: SPI and I2C</a></li><li><a href="#wi-fi">Wi-Fi</a></li><li><a href="#bluetooth">Bluetooth</a></li><li><a href="#the-other-chip-s-program">The other chip&#39;s program</a></li><li><a href="#what-is-not-there">What is not there</a></li></ul></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>Honk on an Arduino Uno R4 WiFi</h1>
 <p>Honk programs run on the board's main chip, a Renesas RA4M1 (32 bits, 48 MHz),
-with no operating system. Experimental: tried on one board, on Linux. No Wi-Fi
-and no Bluetooth: they are on the board's other chip. For the Uno before it
+with no operating system. Experimental: tried on one board, on Linux. Wi-Fi and
+Bluetooth work through the board's other chip and the program Arduino put on
+it. For the Uno before it
 (R3), and other 8-bit Arduinos, see <a href="../boards/arduino.html">Arduinos</a>.</p>
 <h2 id="the-first-program"><a href="#the-first-program">The first program</a></h2>
 <p>You need <code>honk</code> and <code>clang</code>; <code>honk run</code> puts the program on the board itself.</p>
@@ -93,12 +94,107 @@ board.</p>
 Their functions are those of the <a href="../boards/pico.html">Pico</a>. The light L is on D13 too: it
 flickers while SPI is used. I2C lines need a resistor each to the part's
 voltage: most parts' boards have them.</p>
+<h2 id="wi-fi"><a href="#wi-fi">Wi-Fi</a></h2>
+<pre><code><span class="k">let</span> net, ?err = machine.WiFi(<span class="s">&#34;network&#34;</span>, <span class="s">&#34;password&#34;</span>)
+<span class="k">let</span> <span class="k">mut</span> c, ?derr = net.Dial(<span class="s">&#34;example.com&#34;</span>, <span class="n">80</span>)
+</code></pre>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>machine.WiFi(name, password)</code></td>
+<td>joins a network, <code>&quot;&quot;</code> for one without a password; up to 20 seconds, then an error that says why</td>
+</tr>
+<tr>
+<td><code>net.IP()</code></td>
+<td>the board's address</td>
+</tr>
+<tr>
+<td><code>net.Dial(host, port)</code></td>
+<td>connects (TCP) to a name or an address</td>
+</tr>
+<tr>
+<td><code>c.Read(mut buf)</code>, <code>c.Write(data)</code>, <code>c.Close()</code></td>
+<td>as any <code>io.Reader</code> and <code>io.Writer</code>; at the end <code>Read</code> gives <code>io.EOF</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Several goroutines can use the network at once. About 7 to 10 KB a second go
+through. <code>examples/uno_r4_wifi_net</code> shows a web page.</p>
+<ul>
+<li><strong>What you send can be read on the way</strong>: there is no TLS yet, so no <code>https</code>.</li>
+<li><strong>The board remembers the password.</strong> The other chip's program keeps the last
+network's name and password in its own memory, whatever language yours is
+written in, and they stay there when you put on another program. Think of it
+before you give the board away.</li>
+<li>The password is in your program too: keep it out of what you publish.</li>
+</ul>
+<h2 id="bluetooth"><a href="#bluetooth">Bluetooth</a></h2>
+<p>The board can be a Bluetooth Low Energy device: a phone or a computer finds it
+by name, connects, and reads, changes and follows its values.</p>
+<pre><code><span class="k">let</span> <span class="k">mut</span> b, ?err = machine.NewBluetooth(<span class="s">&#34;Honk R4&#34;</span>, <span class="s">&#34;19b10000-e8f2-537e-4f6c-d104768a1214&#34;</span>, []machine.BLEValue{
+    machine.BLEValue{ ID: <span class="s">&#34;19b10001-e8f2-537e-4f6c-d104768a1214&#34;</span>, Bytes: []u8{<span class="n">0</span>}, Write: true },
+    machine.BLEValue{ ID: <span class="s">&#34;2A6E&#34;</span>, Bytes: []u8{<span class="n">0</span>, <span class="n">0</span>}, Follow: true },
+})
+<span class="k">for</span> {
+    <span class="k">let</span> i, ?werr = b.Wait(<span class="n">500</span> * time.Millisecond)
+    <span class="k">if</span> i == <span class="n">0</span> {
+        <span class="k">let</span> v = b.Get(<span class="n">0</span>)
+        machine.LED.Set(len(v) &gt; <span class="n">0</span> &amp;&amp; v[<span class="n">0</span>] != <span class="n">0</span>)
+    }
+}
+</code></pre>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Function</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>machine.NewBluetooth(name, service, values)</code></td>
+<td>makes the board known; ids have 4 digits (from the Bluetooth list) or 32 (your own)</td>
+</tr>
+<tr>
+<td><code>b.Wait(d)</code></td>
+<td>answers for <code>d</code>; returns early with the number of a value changed from outside, else -1. Nothing is answered between calls</td>
+</tr>
+<tr>
+<td><code>b.Get(i)</code>, <code>b.Set(i, bytes)</code></td>
+<td>a value; who follows it is told of a <code>Set</code> in the next <code>Wait</code></td>
+</tr>
+<tr>
+<td><code>b.Connected()</code></td>
+<td>whether someone is connected</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>examples/uno_r4_wifi_ble</code> is a light to switch from a phone; the free app nRF
+Connect can do it.</p>
+<ul>
+<li><strong>Anyone near can read the values, and change those with <code>Write</code></strong>: there is no
+pairing. Check what comes in: it may be empty, or longer than
+you expect.</li>
+<li>One connection at a time; the board cannot connect to other devices.</li>
+<li>A program has either Wi-Fi or Bluetooth.</li>
+</ul>
+<h2 id="the-other-chip-s-program"><a href="#the-other-chip-s-program">The other chip's program</a></h2>
+<p>Wi-Fi was tried with Arduino's versions 0.1.0 and 0.6.1, Bluetooth with 0.6.1.
+If the board does not answer, update it: the Arduino IDE has a &quot;Firmware
+Updater&quot; in its Tools menu.</p>
 <h2 id="what-is-not-there"><a href="#what-is-not-there">What is not there</a></h2>
 <ul>
-<li>Wi-Fi, Bluetooth, PWM, the voltage output on A0, the clock with the battery.</li>
+<li>UDP, TLS, waiting for connections, PWM, the voltage output on A0, the clock with the battery.</li>
 <li>A program, what it holds and its stacks must fit in 240 KB of flash and 32 KB
-of memory; <code>main</code> has 8 KB of it, and a goroutine gets what the compiler
-finds it needs, or 8 KB when that cannot be told: few such goroutines fit.
+of memory. <code>main</code> and each goroutine get the stack the compiler finds they
+need, or 8 KB when that cannot be told (a function in them calls itself, as
+<code>fmt.Printf</code>'s do): few such goroutines fit.
 With no memory left a program stops with &quot;out of memory&quot;.</li>
 <li>The chip's unit for decimals is not used: they are worked out in software.</li>
 <li>The Uno R4 Minima has the same chip, but another loader: not supported yet.</li>
@@ -106,7 +202,7 @@ With no memory left a program stops with &quot;out of memory&quot;.</li>
 <h2 id="all"><a href="#all">Every function</a></h2><p><a href="uno_r4_wifi_functions.html">What <code>honk doc board/uno_r4_wifi</code> shows</a>.</p>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.6.9, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.6.10, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>
