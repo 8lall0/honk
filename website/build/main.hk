@@ -54,6 +54,7 @@ struct Page {
 func docPages() []Page {
     return []Page{
         Page{ path: "", name: "Getting started" },
+        Page{ path: "guide.html", name: "Coming from Go or Rust" },
         Page{ path: "card.html", name: "Honk on one page" },
         Page{ path: "spec.html", name: "The language" },
         Page{ path: "asm.html", name: "Assembly and C" },
@@ -194,7 +195,7 @@ func link(href string, up string, folder string) string {
     let mut page = ""
     if name == "docs/" + spec {
         page = "spec.html"
-    } else if name == "docs/card.md" || name == "docs/asm.md" {
+    } else if name == "docs/card.md" || name == "docs/asm.md" || name == "docs/guide.md" {
         page = strings.TrimSuffix(filepath.Base(name), ".md") + ".html"
     }
     for b in boards() {
@@ -364,6 +365,7 @@ func home(s Site) error {
 
 func guides(s mut Site) error {
     let start, ?serr = read("website/start.md")
+    let guide, ?gerr = read("docs/guide.md")
     let card, ?cerr = read("docs/card.md")
     let asmText, ?aerr = read("docs/asm.md")
     let mut language, ?lerr = read("docs/" + spec)
@@ -372,8 +374,8 @@ func guides(s mut Site) error {
     if len(by) > 0 {
         language = language[:by[0]] + "\n" + language[by[1]:]
     }
-    let texts = []string{start, card, asmText, language}
-    for i, p in []Page{Page{ path: "index.html", name: "Getting started" }, Page{ path: "card.html", name: "One page" }, Page{ path: "asm.html", name: "Assembly and C" }, Page{ path: "spec.html", name: "Language" }} {
+    let texts = []string{start, guide, card, asmText, language}
+    for i, p in []Page{Page{ path: "index.html", name: "Getting started" }, Page{ path: "guide.html", name: "From Go or Rust" }, Page{ path: "card.html", name: "One page" }, Page{ path: "asm.html", name: "Assembly and C" }, Page{ path: "spec.html", name: "Language" }} {
         let d, ?err = markdown(mut s, texts[i], "docs/" + p.path, p.name)
         let ?perr = page(s, p.path, d.title, d.html, d.sections, strings.TrimSuffix(p.path, "index.html"))
     }

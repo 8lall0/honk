@@ -108,7 +108,8 @@ Then:
 ./honk run examples/eval                # one of the ~200 examples
 ```
 
-If you know Go or Rust, [Honk on one page](docs/card.md) is the quickest way in.
+If you know Go or Rust, the [guide](docs/guide.md) shows what is new, by examples, and
+[Honk on one page](docs/card.md) has it in tables.
 
 ## The `honk` command
 

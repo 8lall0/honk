@@ -71,6 +71,7 @@ A panic prints its message and place.
 
 ## Next
 
+- [Honk for people who know Go or Rust](guide.html): what is new, by examples
 - [Honk on one page](card.html), for people who know Go or Rust
 - [The language](spec.html), in full
 - [Assembly and C](asm.html), in modules you trust

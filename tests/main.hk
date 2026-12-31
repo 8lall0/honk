@@ -92,6 +92,15 @@ func main() error {
         fmt.Println(fmt.Sprintf("FAIL api: %v", changed))
         failed++
     }
+    if filter == "" || filter == "guide" {
+        for doc in []string{"docs/guide.md", "docs/card.md"} {
+            let wrong = checkGuide(honk, doc, update)
+            if wrong != "" {
+                fmt.Println(fmt.Sprintf("FAIL guide: %v", wrong))
+                failed++
+            }
+        }
+    }
     let unlisted = checkNatives()
     if unlisted != "" {
         fmt.Println(fmt.Sprintf("FAIL natives: %v", unlisted))
@@ -780,6 +789,70 @@ func checkFormat(honk string) string {
         "doc.hk", "test.hk"}
     let out, _, _ = honkRun(honk, args, "")
     return strings.TrimSpace(out)
+}
+
+// checkGuide runs every whole program of a guide and compares what it prints
+// (its compile errors, when it has some) with the text block after it, if
+// there is one; -update writes those.
+func checkGuide(honk string, doc string, update bool) string {
+    let data, _ = os.ReadFile(doc)
+    let text, _ = string(data)
+    let parts = strings.Split(text, "```go\nmodule main\n")
+    let p = thread.NewPool(routine.NumCPU())
+    let done = make(chan guideRun, len(parts))
+    for i in 1..len(parts) {
+        let code, _, _ = strings.Cut(parts[i], "\n```\n")
+        p.Go(runGuide(honk, i, "module main\n" + code + "\n", done))
+    }
+    let mut runs = make([]guideRun, len(parts))
+    for _ in 1..len(parts) {
+        let r, _ = recv(done)
+        runs[r.at] = r
+    }
+    let mut now = clone(parts[0])
+    let mut wrong = ""
+    for i in 1..len(parts) {
+        let code, after, _ = strings.Cut(parts[i], "\n```\n")
+        let mut rest = clone(after)
+        let mut want = ""
+        let shown = strings.HasPrefix(rest, "\n```text\n")
+        if shown {
+            let block, more, _ = strings.Cut(clone(rest[len("\n```text\n"):]), "```\n")
+            want = strings.TrimSuffix(block, "\n")
+            rest = "\n```text\n" + runs[i].got + "\n```\n" + more
+        }
+        if shown && want != runs[i].got || !shown && runs[i].code != 0 {
+            wrong += fmt.Sprintf("\n%v: program %v prints:\n%v", doc, i, runs[i].got)
+        }
+        now += "```go\nmodule main\n" + code + "\n```\n" + rest
+    }
+    if len(parts) == 1 {
+        return doc + " has no programs"
+    }
+    if update && now != text {
+        let _ = os.WriteFile(doc, []u8(now))
+        return ""
+    }
+    return wrong
+}
+
+struct guideRun {
+    at   i64
+    code i64
+    got  string
+}
+
+func runGuide(honk string, at i64, code string, done chan guideRun) {
+    let dir, err = os.MkdirTemp("", "honk-guide")
+    if err != error.No {
+        send(done, guideRun{ at: at, code: 1, got: str(err) })
+        return
+    }
+    let _ = os.WriteFile(dir + "/honk.mod", []u8("module guide\n"))
+    let _ = os.WriteFile(dir + "/main.hk", []u8(code))
+    let out, errs, status = honkRun(honk, []string{"run", dir}, "")
+    let _ = os.RemoveAll(dir)
+    send(done, guideRun{ at: at, code: status, got: strings.TrimRight(strings.ReplaceAll(out + errs, dir + "/", ""), "\n") })
 }
 
 // checkAPI compares the standard library's exported declarations with
