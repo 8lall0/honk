@@ -1,6 +1,7 @@
 module load
 
 import "os"
+import "path"
 import "path/filepath"
 import "testing"
 
@@ -20,7 +21,8 @@ func TestLeftOverlay(t mut testing.T) {
         }
     }
     let mut open map[string]string
-    open.set(filepath.Join(dir, "a_avr.hk"), "module main\n\nfunc New() {\n}\n")
+    // (an editor names files with /, on Windows too)
+    open.set(path.Join(filepath.ToSlash(dir), "a_avr.hk"), "module main\n\nfunc New() {\n}\n")
     let p, errs = LoadModuleOverlay(dir, "linux", "amd64", open)
     if len(errs) > 0 {
         t.Fatal(errs[0].Msg)
