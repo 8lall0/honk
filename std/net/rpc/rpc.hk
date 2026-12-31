@@ -42,9 +42,6 @@ struct response {
     Error         string
 }
 
-struct nothing {
-}
-
 // parcel gathers what goes in one write.
 struct parcel {
     b rc []u8
@@ -96,7 +93,7 @@ func refuse(e mut gob.Encoder, r request, why string) error {
         text = "error" // (an empty one is none)
     }
     let ?err = e.Encode(response{ ServiceMethod: r.ServiceMethod, Seq: r.Seq, Error: text })
-    return e.Encode(nothing{})
+    return e.Encode(false) // (in the result's place: not looked at)
 }
 
 // Serve answers the calls that come from r, on w, until r ends.
