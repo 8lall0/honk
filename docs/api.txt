@@ -309,6 +309,27 @@ compress/gzip
     Header Header
     }
 
+compress/lzw
+    func (z mut Reader) Read(p mut []u8) (i64, error)
+    func (z mut Writer) Write(p []u8) (i64, error)
+    func (z mut Writer) Close() error
+    func (z own Writer) Finish() (io.Writer, error)
+    let LSB Order = iota
+    let MSB
+    let TIFF
+    let ErrWidth = error("lzw: literals of 2 to 8 bits only")
+    let ErrCode = error("lzw: invalid code")
+    let ErrLiteral = error("lzw: a byte larger than the literals")
+    type Order i64
+    func NewReader(r own io.Reader, order Order, litWidth i64) Reader
+    func NewWriter(w own io.Writer, order Order, litWidth i64) Writer
+    func Compress(data []u8, order Order, litWidth i64) ([]u8, error)
+    func Decompress(data []u8, order Order, litWidth i64) ([]u8, error)
+    struct Reader {
+    }
+    struct Writer {
+    }
+
 compress/zlib
     func (z mut Reader) Read(p mut []u8) (i64, error)
     func (z mut Reader) Close() error
@@ -1469,6 +1490,308 @@ hash/fnv
 html
     func EscapeString(s string) string
     func UnescapeString(s string) string
+
+image
+    func (f Format) Size() i64
+    func (f Format) String() string
+    func (a Animation) Each(show func(i64, Image) bool)
+    func (c Color) Gray() u16
+    func (m Image) At(x i64, y i64) Color
+    func (m mut Image) Set(x i64, y i64, c Color)
+    func (m Image) To(format Format) Image
+    func (m Image) ToPalette(palette []Color) Image
+    func (m Image) Opaque() bool
+    func (m Image) Upright() Image
+    func (m Image) Colors(n i64) []Color
+    func (m Image) Dither(palette []Color) Image
+    let Keep Dispose = iota
+    let Erase
+    let Previous
+    let Gray Format = iota
+    let Gray16
+    let RGBA
+    let RGBA16
+    let Paletted
+    let CMYK
+    let MaxPixels = 1 << 28
+    type Dispose i64
+    type Format i64
+    func Over(c Color, below Color) Color
+    func RGB(r u8, g u8, b u8) Color
+    func New(w i64, h i64, format Format) Image
+    func Nearest(palette []Color, c Color) i64
+    struct Frame {
+    Image Image
+    X i64
+    Y i64
+    Delay time.Duration
+    Dispose Dispose
+    Replace bool
+    }
+    struct Animation {
+    W i64
+    H i64
+    Frames []Frame
+    Plays i64
+    }
+    struct Color {
+    R u16
+    G u16
+    B u16
+    A u16
+    }
+    struct Image {
+    W i64
+    H i64
+    Format Format
+    Pix []u8
+    Palette []Color
+    Info Info
+    }
+    struct Info {
+    DPI [2]f64
+    Turn i64
+    Profile []u8
+    Exif []u8
+    XMP []u8
+    Notes []Note
+    }
+    struct Note {
+    Name string
+    Text string
+    }
+
+image/bmp
+    let ErrFormat = error("bmp: not a BMP file")
+    func Size(data []u8) (i64, i64, error)
+    func Decode(data []u8) (image.Image, error)
+    func Encode(m image.Image) []u8
+
+image/draw
+    let Nearest Filter = iota
+    let Bilinear
+    let Smooth
+    let Lanczos
+    type Filter i64
+    func Over(dst mut image.Image, m image.Image, x i64, y i64)
+    func Replace(dst mut image.Image, m image.Image, x i64, y i64)
+    func Masked(dst mut image.Image, m image.Image, mask image.Image, x i64, y i64)
+    func Fill(dst mut image.Image, x i64, y i64, w i64, h i64, c image.Color)
+    func Crop(m image.Image, x i64, y i64, w i64, h i64) image.Image
+    func Turn(m image.Image, quarters i64) image.Image
+    func Mirror(m image.Image) image.Image
+    func Flip(m image.Image) image.Image
+    func Scale(m image.Image, w i64, h i64, f Filter) image.Image
+
+image/font
+    func (f Font) Marks() Marks
+    func (f Font) Index(r rune) i64
+    func (f Font) Advance(g i64) i64
+    func (f Font) Outline(g i64) vector.Path
+    func (f Font) Text(s string, size f64) vector.Path
+    func (f Font) Width(s string, size f64) f64
+    func (f Font) Places(s string) [][2]i64
+    func (f Font) Kern(a i64, b i64) i64
+    func (f Face) Read() (Font, error)
+    func Count(data []u8) i64
+    func Parse(data own []u8, number i64) (Font, error)
+    func Installed() []Face
+    func In(dir string) []Face
+    func Find(faces []Face, family string, weight i64, italic bool) i64
+    struct Font {
+    Family string
+    Style string
+    Weight i64
+    Italic bool
+    Units i64
+    Ascent i64
+    Descent i64
+    LineGap i64
+    }
+    struct Marks {
+    Under i64
+    UnderHigh i64
+    Strike i64
+    StrikeHigh i64
+    Small i64
+    Sub i64
+    Super i64
+    }
+    struct Face {
+    Family string
+    Style string
+    Weight i64
+    Italic bool
+    File string
+    Number i64
+    }
+
+image/gif
+    let ErrFormat = error("gif: not a GIF file")
+    func Size(data []u8) (i64, i64, error)
+    func Decode(data []u8) (image.Image, error)
+    func DecodeAll(data []u8) (image.Animation, error)
+    func Encode(m image.Image) []u8
+    func EncodeAll(a image.Animation) []u8
+
+image/jpeg
+    let DefaultQuality = 75
+    let ErrFormat = error("jpeg: not a JPEG file")
+    func Encode(m image.Image, quality i64) []u8
+    func EncodeWith(m image.Image, o Options) []u8
+    func Size(data []u8) (i64, i64, error)
+    func Decode(data []u8) (image.Image, error)
+    struct Options {
+    Quality i64
+    Sharp bool
+    Progressive bool
+    }
+
+image/palette
+    func Plan9() []image.Color
+    func WebSafe() []image.Color
+
+image/png
+    let ErrFormat = error("png: not a PNG file")
+    let ErrChecksum = error("png: invalid checksum")
+    func Encode(m image.Image) []u8
+    func EncodeLevel(m image.Image, level i64) ([]u8, error)
+    func EncodeAll(a image.Animation) []u8
+    func Size(data []u8) (i64, i64, error)
+    func Decode(data []u8) (image.Image, error)
+    func DecodeAll(data []u8) (image.Animation, error)
+
+image/svg
+    func (d Drawing) Size() (f64, f64)
+    func (d Drawing) Links() []string
+    func (d Drawing) Draw(w i64, h i64) (image.Image, error)
+    func (w mut Writer) Fill(p vector.Path, paint vector.Paint)
+    func (w mut Writer) Stroke(p vector.Path, line vector.Line, paint vector.Paint)
+    func (w mut Writer) Text(x f64, y f64, s string, family string, size f64, paint vector.Paint)
+    func (w mut Writer) Group(m vector.Matrix, opacity f64)
+    func (w mut Writer) End()
+    func (w Writer) Encode() []u8
+    let ErrFormat = error("svg: not an SVG file")
+    let ErrLarge = error("svg: more in it than is drawn: its parts hold one another too many times, or it is too large")
+    func Parse(data []u8) (Drawing, error)
+    func Decode(data []u8) (image.Image, error)
+    func Size(data []u8) (i64, i64, error)
+    func NewWriter(w f64, h f64) Writer
+    struct Drawing {
+    Fonts []font.Face
+    Files map[string][]u8
+    }
+    struct Writer {
+    EvenOdd bool
+    }
+
+image/tiff
+    let LZW Pack = iota
+    let Deflate
+    let None
+    let ErrFormat = error("tiff: not a TIFF file")
+    type Pack i64
+    func Encode(m image.Image) []u8
+    func EncodeAll(pages []image.Image, pack Pack) []u8
+    func Size(data []u8) (i64, i64, error)
+    func Decode(data []u8) (image.Image, error)
+    func DecodeAll(data []u8) ([]image.Image, error)
+
+image/vector
+    func (m Matrix) Then(n Matrix) Matrix
+    func (m Matrix) At(x f64, y f64) (f64, f64)
+    func (m Matrix) Back() (Matrix, bool)
+    func (m Matrix) Scale() f64
+    func (p Path) Outline(l Line, far f64) Path
+    func (p Path) Empty() bool
+    func (p Path) Data() string
+    func (p Path) Last() (f64, f64)
+    func (p mut Path) MoveTo(x f64, y f64)
+    func (p mut Path) LineTo(x f64, y f64)
+    func (p mut Path) QuadTo(x1 f64, y1 f64, x f64, y f64)
+    func (p mut Path) CubicTo(x1 f64, y1 f64, x2 f64, y2 f64, x f64, y f64)
+    func (p mut Path) ArcTo(rx0 f64, ry0 f64, turn f64, long bool, clockwise bool, x f64, y f64)
+    func (p mut Path) Close()
+    func (p mut Path) Rect(x f64, y f64, w f64, h f64)
+    func (p mut Path) RoundRect(x f64, y f64, w f64, h f64, rx0 f64, ry0 f64)
+    func (p mut Path) Ellipse(x f64, y f64, rx f64, ry f64)
+    func (p mut Path) Add(q Path)
+    func (p Path) Under(m Matrix) Path
+    func (p Path) Box() (f64, f64, f64, f64)
+    func (p Path) Length() f64
+    func (p Path) Along(given f64) (f64, f64, f64, bool)
+    func (p Path) Corners() [][4]f64
+    func (c mut Canvas) Fill(p Path, paint Paint)
+    func (c mut Canvas) Stroke(p Path, l Line, paint Paint)
+    let Butt Cap = iota
+    let RoundCap
+    let SquareCap
+    let Miter Join = iota
+    let RoundJoin
+    let Bevel
+    let Same = Matrix{ A: 1.0, D: 1.0 }
+    let Pad Spread = iota
+    let Reflect
+    let Repeat
+    type Cap i64
+    type Join i64
+    type Spread i64
+    func Move(x f64, y f64) Matrix
+    func Zoom(x f64, y f64) Matrix
+    func Rotate(angle f64) Matrix
+    func New(w i64, h i64) Canvas
+    func On(m own image.Image) Canvas
+    func Cover(p Path, w i64, h i64, evenOdd bool) image.Image
+    struct Line {
+    Width f64
+    Cap Cap
+    Join Join
+    Miter f64
+    Dash []f64
+    Skip f64
+    }
+    struct Matrix {
+    A f64
+    B f64
+    C f64
+    D f64
+    E f64
+    F f64
+    }
+    struct Path {
+    }
+    struct Stop {
+    At f64
+    Color image.Color
+    }
+    struct Gradient {
+    Stops []Stop
+    Spread Spread
+    Matrix Matrix
+    }
+    struct Canvas {
+    Image image.Image
+    Matrix Matrix
+    EvenOdd bool
+    Sharp bool
+    Opacity f64
+    Mask image.Image
+    }
+    enum Paint {
+    Solid(image.Color)
+    Linear(Gradient, [4]f64)
+    Radial(Gradient, [6]f64)
+    Picture(image.Image, Matrix, bool)
+    }
+
+image/webp
+    let ErrFormat = error("webp: not a WebP file")
+    func Encode(m image.Image) []u8
+    func EncodeAll(a image.Animation) []u8
+    func EncodeLossy(m image.Image, quality i64) []u8
+    func Size(data []u8) (i64, i64, error)
+    func Decode(data []u8) (image.Image, error)
+    func DecodeAll(data []u8) (image.Animation, error)
 
 interrupt
     func Listen(line u64, size i64) chan u64
@@ -2941,6 +3264,7 @@ simd
     func (a U16x8) Any() bool
     func (a U16x8) All() bool
     func (a U16x8) ReverseBytes() U16x8
+    func (a U16x8) MulHigh(b U16x8) U16x8
     func (a U16x8) Sum() u16
     func (a U16x8) InterleaveLo(b U16x8) U16x8
     func (a U16x8) InterleaveHi(b U16x8) U16x8
@@ -3100,6 +3424,10 @@ simd
     func (a I16x8) Any() bool
     func (a I16x8) All() bool
     func (a I16x8) ReverseBytes() I16x8
+    func (a I16x8) MulHigh(b I16x8) I16x8
+    func (a I16x8) MulPairs(b I16x8) I32x4
+    func (a I16x8) Narrow(b I16x8) I8x16
+    func (a I16x8) NarrowU(b I16x8) U8x16
     func (a I16x8) Sum() i16
     func (a I16x8) InterleaveLo(b I16x8) I16x8
     func (a I16x8) InterleaveHi(b I16x8) I16x8
@@ -3140,6 +3468,7 @@ simd
     func (a I32x4) Any() bool
     func (a I32x4) All() bool
     func (a I32x4) ReverseBytes() I32x4
+    func (a I32x4) Narrow(b I32x4) I16x8
     func (a I32x4) Sum() i32
     func (a I32x4) InterleaveLo(b I32x4) I32x4
     func (a I32x4) InterleaveHi(b I32x4) I32x4

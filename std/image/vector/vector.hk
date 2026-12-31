@@ -9,8 +9,10 @@
 //	let file = png.Encode(c.Image)
 module vector
 
+import "encoding/binary"
 import "image"
 import "math"
+import "simd"
 
 // Spread is what a gradient is past its ends.
 type Spread i64
@@ -50,6 +52,8 @@ struct Canvas {
     Opacity f64         // 1 as the paint is, 0 nothing
     Mask    image.Image // of image.Gray and as large as Image: how much is drawn; of no size, all
     sums    []f32
+    parts   []f32 // of a row, how much of each pixel is inside
+    colors  []u8  // and its color
 }
 
 // New is a clear canvas.
@@ -176,11 +180,10 @@ func gather(p Path, b [4]i64, sums mut []f32) {
     let dx = f64(b[0])
     let dy = f64(b[1])
     for r in p.runs(near) {
-        let n = len(r.at)
-        for i in 0..n {
-            let a = r.at[i]
-            let z = r.at[(i + 1) % n]
+        let mut a = r.at[len(r.at) - 1]
+        for z in r.at {
             edge(mut sums, wide, w, h, a[0] - dx, a[1] - dy, z[0] - dx, z[1] - dy)
+            a = z
         }
     }
 }
@@ -299,9 +302,8 @@ func slant(sums mut []f32, wide i64, dir f64, x0 f64, y0 f64, x1 f64, y1 f64) {
 
 // mixer gives the color of a paint at each pixel.
 struct mixer {
-    first  [4]u8 // before the first stop
-    kind   i64   // 0 one color, 1 linear, 2 radial, 3 a picture
-    colors [][4]u8
+    kind   i64  // 0 one color, 1 linear, 2 radial, 3 a picture
+    colors []u8 // 4 bytes each: steps + 1 of a gradient, then first and clear
     spread Spread
     back   Matrix
     at     [6]f64
@@ -315,11 +317,18 @@ func number(c image.Color) [4]u8 {
 
 // steps is how many colors a gradient is made of.
 let steps = 1024
+let first = steps + 1 // the place of what is before the first stop
+let clear = steps + 2
 
-func (g Gradient) table() [][4]u8 {
-    let mut out = make([][4]u8, steps + 1)
+func (g Gradient) table() []u8 {
+    let mut out = make([]u8, (steps + 3) * 4)
     if len(g.Stops) == 0 {
         return out
+    }
+    let put = func(i i64, c [4]u8) {
+        for k in 0..4 {
+            out[i * 4 + k] = c[k]
+        }
     }
     let mut k = 0
     for i in 0..steps + 1 {
@@ -328,16 +337,23 @@ func (g Gradient) table() [][4]u8 {
             k++
         }
         if k == 0 {
-            out[i] = number(g.Stops[0].Color)
+            put(i, number(g.Stops[0].Color))
         } else if k == len(g.Stops) {
-            out[i] = number(g.Stops[k - 1].Color)
+            put(i, number(g.Stops[k - 1].Color))
         } else {
             let a = g.Stops[k - 1]
             let b = g.Stops[k]
             let f = (t - a.At) / (b.At - a.At)
             let mix = func(x u16, y u16) u8 { return u8((f64(x) + (f64(y) - f64(x)) * f) / 257.0 + 0.5) }
-            out[i] = [4]u8{mix(a.Color.R, b.Color.R), mix(a.Color.G, b.Color.G), mix(a.Color.B, b.Color.B), mix(a.Color.A, b.Color.A)}
+            put(i, [4]u8{mix(a.Color.R, b.Color.R), mix(a.Color.G, b.Color.G), mix(a.Color.B, b.Color.B), mix(a.Color.A, b.Color.A)})
         }
+    }
+    let mut begin = number(g.Stops[0].Color)
+    if g.Spread != Pad {
+        begin = [4]u8{out[0], out[1], out[2], out[3]}
+    }
+    for i in 0..4 {
+        out[first * 4 + i] = begin[i]
     }
     return out
 }
@@ -347,16 +363,12 @@ func (c Canvas) mixer(paint Paint) (mixer, bool) {
     let mut to = c.Matrix
     match paint {
         Solid(color) {
-            m.colors = [][4]u8{number(color)}
+            m.colors = []u8{u8(color.R >> 8), u8(color.G >> 8), u8(color.B >> 8), u8(color.A >> 8)}
             return m, color.A != 0
         }
         Linear(g, at) {
             m.kind = 1
             m.colors = g.table()
-            m.first = m.colors[0]
-            if len(g.Stops) > 0 && g.Spread == Pad {
-                m.first = number(g.Stops[0].Color)
-            }
             m.spread = g.Spread
             m.at = [6]f64{at[0], at[1], at[2], at[3]}
             if g.Matrix != Matrix{} {
@@ -366,10 +378,6 @@ func (c Canvas) mixer(paint Paint) (mixer, bool) {
         Radial(g, at) {
             m.kind = 2
             m.colors = g.table()
-            m.first = m.colors[0]
-            if len(g.Stops) > 0 && g.Spread == Pad {
-                m.first = number(g.Stops[0].Color)
-            }
             m.spread = g.Spread
             m.at = at
             if g.Matrix != Matrix{} {
@@ -391,8 +399,8 @@ func (c Canvas) mixer(paint Paint) (mixer, bool) {
     return m, ok
 }
 
-// place is the color of a gradient at t.
-func (m mixer) place(given f64) [4]u8 {
+// place is where in colors the color of a gradient at t is.
+func (m mixer) place(given f64) i64 {
     let mut t = given
     if m.spread == Repeat {
         t -= math.Floor(t)
@@ -400,63 +408,137 @@ func (m mixer) place(given f64) [4]u8 {
         t = math.Abs(t - 2.0 * math.Floor((t + 1.0) / 2.0))
     }
     if !(t > 0.0) {
-        return m.first
+        return first
     }
-    if t >= 1.0 {
-        return m.colors[steps]
-    }
-    return m.colors[i64(t * f64(steps) + 0.5)]
+    return i64(min(t, 1.0) * f64(steps) + 0.5)
 }
 
-func (m mixer) color(px i64, py i64) [4]u8 {
-    if m.kind == 0 {
-        return m.colors[0]
-    }
-    let x, y = m.back.At(f64(px) + 0.5, f64(py) + 0.5)
-    if m.kind == 1 {
-        let dx = m.at[2] - m.at[0]
-        let dy = m.at[3] - m.at[1]
-        let long = dx * dx + dy * dy
-        if long == 0.0 {
-            return m.colors[steps]
+// row gives the colors of a row of pixels, 4 bytes each, from px on.
+func (m mixer) row(px i64, py i64, out mut []u8) {
+    let n = len(out) / 4
+    let mut x, y = m.back.At(f64(px) + 0.5, f64(py) + 0.5)
+    let dx = m.back.A
+    let dy = m.back.B
+    if m.kind == 3 {
+        for i in 0..n {
+            let c = m.sample(x + dx * f64(i) - 0.5, y + dy * f64(i) - 0.5)
+            for k in 0..4 {
+                out[i * 4 + k] = c[k]
+            }
         }
-        return m.place(((x - m.at[0]) * dx + (y - m.at[1]) * dy) / long)
+        return
     }
-    if m.kind == 2 {
-        // the largest t whose circle, between the two, goes through here
-        let cx = m.at[3] - m.at[0]
-        let cy = m.at[4] - m.at[1]
-        let cr = m.at[5] - m.at[2]
-        let qx = x - m.at[0]
-        let qy = y - m.at[1]
-        let a = cx * cx + cy * cy - cr * cr
-        let b = qx * cx + qy * cy + m.at[2] * cr
-        let c = qx * qx + qy * qy - m.at[2] * m.at[2]
-        if math.Abs(a) < 0.0000000001 {
-            if b == 0.0 {
-                return [4]u8{0, 0, 0, 0}
+    let cx = m.at[3] - m.at[0]
+    let cy = m.at[4] - m.at[1]
+    if m.kind == 1 {
+        let ex = m.at[2] - m.at[0]
+        let ey = m.at[3] - m.at[1]
+        let long = ex * ex + ey * ey
+        if long == 0.0 {
+            for i in 0..n {
+                tint(mut out, i, m.colors, steps)
             }
-            let t = c / (2.0 * b)
-            if m.at[2] + t * cr < 0.0 {
-                return [4]u8{0, 0, 0, 0}
+            return
+        }
+        // t is a straight line along the row
+        let t = ((x - m.at[0]) * ex + (y - m.at[1]) * ey) / long
+        let dt = (dx * ex + dy * ey) / long
+        let mut done = 0
+        if m.spread == Pad {
+            done = n / 4 * 4
+            for let mut i = 0; i < done; i += 4 {
+                tints(mut out, i, m.colors, four(t + dt * f64(i), dt, 1.0))
             }
+        }
+        for i in done..n {
+            tint(mut out, i, m.colors, m.place(t + dt * f64(i)))
+        }
+        return
+    }
+    if cx == 0.0 && cy == 0.0 && m.at[2] == 0.0 && m.at[5] > 0.0 {
+        // circles around one point, most of them
+        let ox = x - m.at[0]
+        let oy = y - m.at[1]
+        let mut done = 0
+        if m.spread == Pad {
+            let scale = 1.0 / m.at[5]
+            done = n / 4 * 4
+            for let mut i = 0; i < done; i += 4 {
+                let qx = four(ox + dx * f64(i), dx, scale)
+                let qy = four(oy + dy * f64(i), dy, scale)
+                tints(mut out, i, m.colors, qx.Mul(qx).Add(qy.Mul(qy)).Sqrt())
+            }
+        }
+        for i in done..n {
+            let qx = ox + dx * f64(i)
+            let qy = oy + dy * f64(i)
+            tint(mut out, i, m.colors, m.place(math.Sqrt(qx * qx + qy * qy) / m.at[5]))
+        }
+        return
+    }
+    for i in 0..n {
+        tint(mut out, i, m.colors, m.circle(x + dx * f64(i) - m.at[0], y + dy * f64(i) - m.at[1], cx, cy))
+    }
+}
+
+// tint makes pixel i of a row the color k.
+func tint(out mut []u8, i i64, colors []u8, k i64) {
+    binary.LittleEndian.PutUint32(mut out[i * 4:i * 4 + 4], binary.LittleEndian.Uint32(colors[k * 4:k * 4 + 4]))
+}
+
+// four is v, v + d, v + 2d and v + 3d, all times scale.
+func four(v f64, d f64, scale f64) simd.F32x4 {
+    let by = simd.SplatF32x4(f32(d * scale)).Mul(simd.F32x4Of([4]f32{0.0, 1.0, 2.0, 3.0}))
+    return simd.SplatF32x4(f32(v * scale)).Add(by)
+}
+
+// tints makes pixels i to i + 3 of a row the colors at t, of a gradient whose
+// ends go on.
+func tints(out mut []u8, i i64, colors []u8, t simd.F32x4) {
+    let zero = simd.SplatF32x4(0.0)
+    let lifts = simd.SplatF32x4(lift)
+    let k = t.Max(zero).Min(simd.SplatF32x4(1.0)).Mul(simd.SplatF32x4(f32(steps))).Add(lifts).AsU32x4().Sub(lifts.AsU32x4())
+    // first where t is not above 0
+    let in = zero.Less(t)
+    let at = k.And(in).Or(simd.SplatU32x4(u32(first)).And(in.Not()))
+    let v = [4]u32{tone(colors, i64(at.Get(0))), tone(colors, i64(at.Get(1))), tone(colors, i64(at.Get(2))), tone(colors, i64(at.Get(3)))}
+    simd.U32x4Of(v).StoreBytes(mut out, i * 4)
+}
+
+func tone(colors []u8, k i64) u32 {
+    return binary.LittleEndian.Uint32(colors[k * 4:k * 4 + 4])
+}
+
+// circle is where in colors that of the largest t is whose circle, between the
+// two, goes through here.
+func (m mixer) circle(qx f64, qy f64, cx f64, cy f64) i64 {
+    let cr = m.at[5] - m.at[2]
+    let a = cx * cx + cy * cy - cr * cr
+    let b = qx * cx + qy * cy + m.at[2] * cr
+    let c = qx * qx + qy * qy - m.at[2] * m.at[2]
+    if math.Abs(a) < 0.0000000001 {
+        if b == 0.0 {
+            return clear
+        }
+        let t = c / (2.0 * b)
+        if m.at[2] + t * cr < 0.0 {
+            return clear
+        }
+        return m.place(t)
+    }
+    let d = b * b - a * c
+    if d < 0.0 {
+        return clear
+    }
+    let root = math.Sqrt(d)
+    let t1 = (b + root) / a
+    let t2 = (b - root) / a
+    for t in [2]f64{max(t1, t2), min(t1, t2)} {
+        if m.at[2] + t * cr >= 0.0 {
             return m.place(t)
         }
-        let d = b * b - a * c
-        if d < 0.0 {
-            return [4]u8{0, 0, 0, 0}
-        }
-        let root = math.Sqrt(d)
-        let t1 = (b + root) / a
-        let t2 = (b - root) / a
-        for t in [2]f64{max(t1, t2), min(t1, t2)} {
-            if m.at[2] + t * cr >= 0.0 {
-                return m.place(t)
-            }
-        }
-        return [4]u8{0, 0, 0, 0}
     }
-    return m.sample(x - 0.5, y - 0.5)
+    return clear
 }
 
 // sample is the picture's color between its pixels.
@@ -515,46 +597,139 @@ func (c mut Canvas) paint(p Path, evenOdd bool, paint Paint) {
         return
     }
     gather(p, b, mut c.sums)
-    let wide = b[2] - b[0] + 2
+    let n = b[2] - b[0]
+    if len(c.parts) < n + 4 {
+        c.parts = make([]f32, n + 4)
+        c.colors = make([]u8, (n + 4) * 4)
+    }
+    if m.kind == 0 {
+        for x in 0..n {
+            for k in 0..4 {
+                c.colors[x * 4 + k] = m.colors[k]
+            }
+        }
+    }
     let opacity = f32(min(max(c.Opacity, 0.0), 1.0))
     let masked = c.Mask.W == w && c.Mask.H == c.Image.H && c.Mask.Format == image.Gray
     for y in b[1]..b[3] {
-        let mut sum = f32(0.0)
-        for x in b[0]..b[2] {
-            sum += c.sums[(y - b[1]) * wide + x - b[0]]
-            let mut part = shown(sum, evenOdd)
-            if c.Sharp {
-                if part < 0.5 {
-                    continue
-                }
-                part = 1.0
-            }
-            if part < 0.002 {
-                continue
-            }
-            part *= opacity
-            if masked {
-                part *= f32(c.Mask.Pix[y * w + x]) / 255.0
-            }
-            let color = m.color(x, y)
-            let a = f32(color[3]) * part
-            let i = (y * w + x) * 4
-            if a >= 254.5 {
-                for k in 0..3 {
-                    c.Image.Pix[i + k] = color[k]
-                }
-                c.Image.Pix[i + 3] = 255
-                continue
-            }
-            if a <= 0.0 {
-                continue
-            }
-            let under = f32(c.Image.Pix[i + 3]) * (1.0 - a / 255.0)
-            let all = a + under
-            for k in 0..3 {
-                c.Image.Pix[i + k] = u8((f32(color[k]) * a + f32(c.Image.Pix[i + k]) * under) / all + 0.5)
-            }
-            c.Image.Pix[i + 3] = u8(all + 0.5)
+        let at = (y - b[1]) * (n + 2)
+        let from, to = cover(mut c.parts, c.sums[at:at + n], evenOdd)
+        if from >= to {
+            continue
         }
+        if c.Sharp {
+            for x in from..to {
+                if c.parts[x] < 0.5 {
+                    c.parts[x] = 0.0
+                } else {
+                    c.parts[x] = 1.0
+                }
+            }
+        }
+        if masked {
+            for x in from..to {
+                c.parts[x] *= f32(c.Mask.Pix[y * w + b[0] + x]) / 255.0
+            }
+        }
+        if m.kind != 0 {
+            m.row(b[0] + from, y, mut c.colors[from * 4:to * 4])
+        }
+        let start = (y * w + b[0]) * 4
+        blend(mut c.Image.Pix[start + from * 4:start + to * 4], c.colors[from * 4:to * 4], c.parts[from:to], opacity)
+    }
+}
+
+// cover makes a row of sums how much of each pixel is inside, and gives from
+// where to where any is.
+func cover(parts mut []f32, sums []f32, evenOdd bool) (i64, i64) {
+    let none = simd.SplatF32x4(0.0)
+    let mut from = len(sums)
+    let mut to = 0
+    let mut sum = f32(0.0)
+    let mut x = 0
+    for x < len(sums) {
+        if x + 4 <= len(sums) && simd.LoadF32x4(sums, x).Equal(none).All() {
+            // no line here: four alike
+            let part = shown(sum, evenOdd)
+            simd.SplatF32x4(part).Store(mut parts, x)
+            x += 4
+            if part >= 0.002 {
+                from = min(from, x - 4)
+                to = x
+            }
+            continue
+        }
+        for _ in 0..min(4, len(sums) - x) {
+            sum += sums[x]
+            let part = shown(sum, evenOdd)
+            parts[x] = part
+            x++
+            if part >= 0.002 {
+                from = min(from, x - 1)
+                to = x
+            }
+        }
+    }
+    return from, to
+}
+
+// what makes a whole number below 2^23 of a f32's lowest bits, and back
+let lift = f32(8388608.0)
+
+// blend puts colors on a row, as much of each as parts says.
+func blend(to mut []u8, colors []u8, parts []f32, opacity f32) {
+    let zero = simd.SplatU8x16(0)
+    let bits = simd.SplatF32x4(lift).AsU32x4()
+    let lifts = simd.SplatF32x4(lift)
+    let low = simd.SplatU32x4(255)
+    let full = simd.SplatU32x4(0xff000000)
+    let whole = simd.SplatF32x4(1.0)
+    let mut x = 0
+    for x < len(parts) {
+        let i = x * 4
+        if x + 4 <= len(parts) && i + 16 <= len(to) && i + 16 <= len(colors) {
+            let v = simd.LoadU32x4Bytes(colors, i)
+            let part = simd.LoadF32x4(parts, x)
+            if opacity == 1.0 && v.And(full).Equal(full).All() && part.Equal(whole).All() {
+                // four that hide what is under them
+                v.StoreBytes(mut to, i)
+                x += 4
+                continue
+            }
+            let u = simd.LoadU32x4Bytes(to, i)
+            if u.And(full).Equal(full).All() {
+                // four on what is not clear
+                let some = simd.SplatF32x4(0.002).Less(part)
+                let a = v.Shr(24).Or(bits).AsF32x4().Sub(lifts).Mul(part).Mul(simd.SplatF32x4(opacity / 255.0)).AsU32x4().And(some).AsF32x4()
+                let mut all = full
+                for k in 0..3 {
+                    let c = v.Shr(k * 8).And(low).Or(bits).AsF32x4().Sub(lifts)
+                    let d = u.Shr(k * 8).And(low).Or(bits).AsF32x4().Sub(lifts)
+                    all = all.Or(c.Sub(d).Mul(a).Add(d).Add(lifts).AsU32x4().And(low).Shl(k * 8))
+                }
+                all.StoreBytes(mut to, i)
+                x += 4
+                continue
+            }
+        }
+        for k in 0..min(4, len(parts) - x) {
+            let i = (x + k) * 4
+            let a = f32(colors[i + 3]) * parts[x + k] * opacity
+            // (below 0.002 of a pixel is an error of the sums)
+            if a <= 0.0 || parts[x + k] < 0.002 {
+                continue
+            }
+            let under = f32(to[i + 3]) * (1.0 - a / 255.0)
+            let all = a + under
+            let one = simd.SplatU32x4(binary.LittleEndian.Uint32(colors[i:i + 4])).AsU8x16().InterleaveLo(zero).AsU16x8().InterleaveLo(zero.AsU16x8())
+            let two = simd.SplatU32x4(binary.LittleEndian.Uint32(to[i:i + 4])).AsU8x16().InterleaveLo(zero).AsU16x8().InterleaveLo(zero.AsU16x8())
+            let c = one.AsU32x4().Or(bits).AsF32x4().Sub(lifts).With(3, all)
+            let d = two.AsU32x4().Or(bits).AsF32x4().Sub(lifts).With(3, all)
+            let mixed = c.Mul(simd.SplatF32x4(a / all)).Add(d.Mul(simd.SplatF32x4(under / all)))
+            let out = mixed.Add(lifts).AsU32x4().And(low).AsI32x4()
+            let bytes = out.Narrow(out)
+            binary.LittleEndian.PutUint32(mut to[i:i + 4], bytes.NarrowU(bytes).AsU32x4().Get(0))
+        }
+        x += 4
     }
 }

@@ -4442,6 +4442,22 @@ own. Templates wait for a design of Honk's.
   (http.Request.MultipartReader); `ReadForm(limit)` keeps a form in memory.
   A body cut in a part's header is an error too, where Go says EOF.
 - **csv.Writer.Flush** gives its error (Go: a second call, Error).
+- **image** (2026-12-31, user's call: full support, nothing lost): one struct
+  whose Format says what its bytes are (Gray, Gray16, RGBA, RGBA16, Paletted,
+  CMYK), where Go has a type for each behind an interface and x/image the rest.
+  A picture keeps its file's form; `To` gives it in another. png, jpeg, gif,
+  webp, bmp and tiff read and write, moving pictures are an image.Animation,
+  and what a file says of its picture (resolution, color profile, which way up)
+  is an image.Info. `image.Decode` does not exist: Go's asks what the program
+  has imported, which is state for the whole program. A size is looked at
+  before memory is taken for it.
+- **image/draw** scales, cuts and turns; **image/vector** fills and strokes
+  paths with smooth edges, **image/font** gives letters as such paths, and
+  **image/svg** (all of SVG 1.1 that does not move) is made of the two. They are
+  apart so that other programs that draw can use them.
+- **png.EncodeLevel** takes the compression's level; Encode is Go's default.
+- **compress/lzw** has GIF's and PDF's order of bits and TIFF's early change of
+  size, which Go keeps in x/image.
 - **docs/api.txt** has every exported declaration; the suite fails when one
   changes, until somebody runs it with -update: from then on it is a
   decision, not an accident.

@@ -119,3 +119,39 @@ func TestStrange(t mut testing.T) {
         c.Matrix = Same
     }
 }
+
+// Four pixels at once are what one at a time is.
+func TestFours(t mut testing.T) {
+    let g = Gradient{ Stops: []Stop{Stop{ At: 0.0, Color: image.RGB(9, 9, 9) }, Stop{ At: 0.0, Color: image.RGB(255, 0, 90) }, Stop{ At: 1.0, Color: image.Color{ B: 0xffff, A: 0x3000 } }} }
+    let mut c = New(64, 8)
+    c.Matrix = Rotate(0.3)
+    for paint in []Paint{Linear(clone(g), [4]f64{10.0, 0.0, 40.0, 5.0}), Radial(g, [6]f64{30.0, 4.0, 0.0, 30.0, 4.0, 25.0})} {
+        let m, _ = c.mixer(paint)
+        for y in 0..8 {
+            let mut four = make([]u8, 64 * 4)
+            m.row(0, y, mut four)
+            let mut under = make([]u8, 64 * 4)
+            let mut parts = make([]f32, 64)
+            for i in 0..len(under) {
+                under[i] = u8(i * 7 % 256)
+                if i % 4 == 3 {
+                    under[i] = 255
+                }
+                parts[i / 4] = f32(i / 4 % 9) / 8.0
+            }
+            let mut mixed = clone(under)
+            blend(mut mixed, four, parts, 0.75)
+            for x in 0..64 {
+                let mut one = make([]u8, 4)
+                m.row(x, y, mut one)
+                let mut alone = clone(under[x * 4:x * 4 + 4])
+                blend(mut alone, one, parts[x:x + 1], 0.75)
+                for k in 0..4 {
+                    if math.Abs(f64(one[k]) - f64(four[x * 4 + k])) > 1.0 || math.Abs(f64(alone[k]) - f64(mixed[x * 4 + k])) > 1.0 {
+                        t.Fatalf("%v,%v: %v %v, %v %v", x, y, one, four[x * 4:x * 4 + 4], alone, mixed[x * 4:x * 4 + 4])
+                    }
+                }
+            }
+        }
+    }
+}

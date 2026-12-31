@@ -169,6 +169,14 @@ the encoder makes about as big an output as the reference at quality 5 and up to
 
 no zlib preset dictionaries; the block writer is not Go's (tokens are Go's at every level but 9's gain test, which uses the real distance code; streams differ by a few bytes: Huffman codes by halving counts, no Huffman-only blocks for match-poor input); gzip Header.Comment/Name only Latin-1 (as Go).
 
+## image
+
+No image.Decode that finds the kind by itself. GIF: 256 colors a frame, chosen for each picture. JPEG: no arithmetic coding, no 12 bits a sample, none of the lossless kind. PNG reading is slower than Rust's png crate (1.5 times: bench/images). simd: AMD64's first 16 byte registers and ARM64's only (no AVX2).
+
+image/font: a variable font only in its first form; no shaping (Arabic, Indic scripts), ligatures, right to left text or color emoji, and so none in image/svg.
+
+image/svg: files in UTF-8 only; no scripts, animations or foreignObject; 1,658 of resvg's 1,861 test pictures come out as its own do.
+
 ## testing
 
 no b.Fatal (benchmarks run on main: t.FailNow there, and in fuzz inputs under libFuzzer, panics); a test's panic fails only that test (Go ends the binary); test binaries always start a pool (stop checks compiled in); no t.Setenv; -bench matches names as -run does (not a regexp), results print when the module's run ends.
