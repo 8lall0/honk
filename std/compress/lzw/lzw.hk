@@ -48,17 +48,19 @@ func newWidths(order Order, lits i64) widths {
 
 // Reader decompresses.
 struct Reader {
-    r      io.Reader
-    order  Order
-    w      widths
-    in     []u8
-    from   i64 // in[from:to] is not looked at yet
-    to     i64
-    bits   u64
-    count  i64
-    last   i64 // the code before, or none
+    r     io.Reader
+    order Order
+    w     widths
+    in    []u8
+    from  i64 // in[from:to] is not looked at yet
+    to    i64
+    bits  u64
+    count i64
+    last  i64 // the code before, or none
+    // a code's bytes are those of the code prefix, 8 or none more for each step back,
+    // and the 1 to 8 in tail
     prefix []u16
-    suffix []u8
+    tail   []u64
     size   []u16 // how many bytes a code is
     out    []u8
     made   i64 // of out
@@ -72,7 +74,7 @@ func NewReader(r own io.Reader, order Order, litWidth i64) Reader {
     if litWidth < 2 || litWidth > 8 {
         return Reader{ r: r, err: ErrWidth }
     }
-    return Reader{ r: r, order: order, w: newWidths(order, litWidth), in: make([]u8, 4096), last: none, prefix: make([]u16, 1 << maxWidth), suffix: make([]u8, 1 << maxWidth), size: make([]u16, 1 << maxWidth), out: make([]u8, 4096 + 1 << maxWidth + 1) }
+    return Reader{ r: r, order: order, w: newWidths(order, litWidth), in: make([]u8, 16384), last: none, prefix: make([]u16, 1 << maxWidth), tail: make([]u64, 1 << maxWidth), size: make([]u16, 1 << maxWidth), out: make([]u8, 4096 + 1 << maxWidth + 16) }
 }
 
 // code reads the next code, none when it cannot (err says why).
@@ -136,88 +138,144 @@ func (z mut Reader) fill() {
     let mut made = 0
     let mut last = z.last
     let mut hi = z.w.hi
+    let mut width = z.w.width
+    let mut bits = z.bits
+    let mut count = z.count
+    let mut from = z.from
+    let mut to = z.to
     let early = z.w.early
-    let mut size = 1 // how long the last was
+    let low = z.order == LSB
+    let mut size = 1      // how long the last was
+    let mut tail = u64(0) // its end, and what is before
+    let mut prefix = 0
     if last >= clear {
         size = i64(z.size[last])
+        tail = z.tail[last]
+        prefix = i64(z.prefix[last])
+    } else if last >= 0 {
+        tail = u64(last)
     }
     for made < 4096 {
-        let code = z.code()
-        if code < clear {
-            // one byte
-            z.out[made] = u8(max(code, 0))
-            if last != none {
-                if code < 0 {
-                    break
-                }
-                z.suffix[hi] = u8(code)
-                z.prefix[hi] = u16(last)
-                z.size[hi] = u16(size + 1)
-            } else if code < 0 {
+        let mut code = 0
+        if count < width && to - from >= 4 {
+            if low {
+                bits |= u64(binary.LittleEndian.Uint32(z.in[from:from + 4])) << count
+            } else {
+                bits = bits << 32 | u64(binary.BigEndian.Uint32(z.in[from:from + 4]))
+            }
+            from += 4
+            count += 32
+        }
+        if count >= width {
+            count -= width
+            if low {
+                code = i64(bits & (1 << width - 1))
+                bits >>= width
+            } else {
+                code = i64(bits >> count)
+                bits &= 1 << count - 1
+            }
+        } else {
+            z.bits = bits
+            z.count = count
+            z.from = from
+            z.w.width = width
+            code = z.code()
+            bits = z.bits
+            count = z.count
+            from = z.from
+            to = z.to
+            if code < 0 {
                 break
             }
-            made++
-            size = 1
-        } else if code <= clear + 1 {
-            if code == clear {
-                z.w.reset()
-                hi = z.w.hi
-                last = none
-                continue
-            }
+        }
+        if code == clear {
+            z.w.reset()
+            hi = z.w.hi
+            width = z.w.width
+            last = none
+            continue
+        }
+        if code == clear + 1 {
             z.err = io.EOF
             break
-        } else {
-            // the code after the last one is that one's bytes and its first again
-            let again = code == hi && last != none
-            if code > hi {
-                z.err = ErrCode
-                break
+        }
+        // the code after the last one is that one's bytes and its first again
+        let again = code == hi && last != none
+        if code > hi {
+            z.err = ErrCode
+            break
+        }
+        // this one's bytes, from the last 8 back (out has room for what is written past)
+        let mut n = 1
+        let mut t = u64(code)
+        let mut p = 0
+        if again {
+            n = size
+            t = tail
+            p = prefix
+        } else if code >= clear {
+            n = i64(z.size[code])
+            t = z.tail[code]
+            p = i64(z.prefix[code])
+        }
+        let whole = n
+        let wholeTail = t
+        let wholePrefix = p
+        let mut at = (n - 1) & -8
+        binary.LittleEndian.PutUint64(mut z.out[made + at:made + at + 8], t)
+        for at > 0 {
+            at -= 8
+            t = z.tail[p]
+            if p < clear {
+                t = u64(p)
             }
-            let mut c = code
-            let mut n = 1
-            if again {
-                c = last
-                n = size
+            binary.LittleEndian.PutUint64(mut z.out[made + at:made + at + 8], t)
+            p = i64(z.prefix[p])
+        }
+        let first = u64(z.out[made])
+        if last != none {
+            // the new code: the last one's bytes and first
+            let k = size & 7
+            if k == 0 {
+                tail = first
+                prefix = last
             } else {
-                n = i64(z.size[c])
+                tail |= first << (k * 8)
             }
-            // the last byte first; no code is longer than there are codes
-            let whole = n
-            for c >= clear {
-                n--
-                z.out[made + n] = z.suffix[c]
-                c = i64(z.prefix[c])
-            }
-            z.out[made] = u8(c)
-            made += whole
-            if last != none {
-                z.suffix[hi] = u8(c)
-                z.prefix[hi] = u16(last)
-                z.size[hi] = u16(size + 1)
-            }
-            size = whole
-            if again {
-                z.out[made] = u8(c)
-                made++
-                size++
-            }
+            z.tail[hi] = tail
+            z.prefix[hi] = u16(prefix)
+            z.size[hi] = u16(size + 1)
+        }
+        made += whole
+        size = whole
+        if again {
+            z.out[made] = u8(first)
+            made++
+            size++
+        } else {
+            tail = wholeTail
+            prefix = wholePrefix
         }
         last = code
         hi++
-        if hi + early >= 1 << z.w.width {
-            if z.w.width == maxWidth {
+        if hi + early >= 1 << width {
+            if width == maxWidth {
                 // full: no more codes are made until a clear
                 last = none
                 hi--
             } else {
-                z.w.width++
+                width++
             }
         }
     }
+    z.bits = bits
+    z.count = count
+    z.from = from
     z.made = made
     z.last = last
     z.w.hi = hi
+    z.w.width = width
 }
 
 func (z mut Reader) Read(p mut []u8) (i64, error) {
@@ -321,39 +379,110 @@ func (z mut Writer) Write(p []u8) (i64, error) {
             }
         }
     }
-    for b in p {
-        if z.saved == none {
-            z.put(1 << z.widths.lits)
-            z.saved = i64(b)
-            continue
-        }
-        let key = z.saved << 8 | i64(b)
-        let mut at = (key >> 12 ^ key) & (1 << 14 - 1)
-        let mut found = none
-        for z.table[at] != 0 {
-            if i64(z.table[at] >> 12) == key {
-                found = i64(z.table[at] & 4095)
-                break
-            }
-            at = (at + 1) & (1 << 14 - 1)
-        }
-        if found != none {
-            z.saved = found
-            continue
-        }
-        z.put(z.saved)
-        z.saved = i64(b)
-        if z.grow() {
-            z.table[at] = u32(key << 12 | z.widths.hi)
-        }
-        if len(z.out) >= 4096 {
-            let ferr = z.flush()
-            if ferr != error.No {
-                return 0, ferr
-            }
-        }
+    if len(p) == 0 {
+        return 0, error.No
     }
+    let mut i = 0
+    if z.saved == none {
+        z.put(1 << z.widths.lits)
+        z.saved = i64(p[0])
+        i = 1
+    }
+    // held here, not in z, they stay in registers
+    let low = z.order == LSB
+    let mut saved = z.saved
+    let mut hi = z.widths.hi
+    let mut width = z.widths.width
+    let mut bits = z.bits
+    let mut count = z.count
+    let mut at = len(z.out)
+    let early = z.widths.early
+    let mut out = take(mut z.out)
+    grow_to(mut out, at + 8192)
+    for i < len(p) {
+        let b = i64(p[i])
+        i++
+        let key = saved << 8 | b
+        let mut slot = (key >> 12 ^ key) & (1 << 14 - 1)
+        let mut e = i64(z.table[slot])
+        for e != 0 && e >> 12 != key {
+            slot = (slot + 1) & (1 << 14 - 1)
+            e = i64(z.table[slot])
+        }
+        if e != 0 {
+            saved = e & 4095
+            continue
+        }
+        // 32 bits go out at a time
+        if low {
+            bits |= u64(saved) << count
+            count += width
+            if count >= 32 {
+                binary.LittleEndian.PutUint32(mut out[at:at + 4], u32(bits & 0xffffffff))
+                at += 4
+                bits >>= 32
+                count -= 32
+            }
+        } else {
+            bits = bits << width | u64(saved)
+            count += width
+            if count >= 32 {
+                count -= 32
+                binary.BigEndian.PutUint32(mut out[at:at + 4], u32(bits >> count & 0xffffffff))
+                at += 4
+                bits &= 1 << count - 1
+            }
+        }
+        saved = b
+        hi++
+        if hi == 1 << maxWidth - 1 - early {
+            // no more codes: all start again
+            truncate(mut out, at)
+            z.out = take(mut out)
+            z.bits = bits
+            z.count = count
+            z.widths.width = width
+            z.put(1 << z.widths.lits)
+            z.widths.reset()
+            for k in 0..len(z.table) {
+                z.table[k] = 0
+            }
+            hi = z.widths.hi
+            width = z.widths.width
+            bits = z.bits
+            count = z.count
+            if len(z.out) >= 4096 {
+                let ferr = z.flush()
+                if ferr != error.No {
+                    return 0, ferr
+                }
+            }
+            at = len(z.out)
+            out = take(mut z.out)
+            grow_to(mut out, at + 8192) // (4096 codes of 12 bits fit)
+            continue
+        }
+        if hi + early >= 1 << width {
+            width++
+        }
+        z.table[slot] = u32(key << 12 | hi)
+    }
+    truncate(mut out, at)
+    z.out = out
+    z.saved = saved
+    z.widths.hi = hi
+    z.widths.width = width
+    z.bits = bits
+    z.count = count
     return len(p), error.No
+}
+
+func grow_to(b mut []u8, n i64) {
+    if len(b) < n {
+        let mut more = make([]u8, n)
+        copy(mut more, b)
+        b = more
+    }
 }
 
 // Close writes the end of the data; it does not close the writer below.
@@ -400,5 +529,13 @@ func Compress(data []u8, order Order, litWidth i64) ([]u8, error) {
 // Decompress is the data that was compressed.
 func Decompress(data []u8, order Order, litWidth i64) ([]u8, error) {
     let mut z = NewReader(bytes.NewReader(clone(data)), order, litWidth)
-    return io.ReadAll(mut z)
+    let mut out = make([]u8, 0)
+    for z.err == error.No {
+        z.fill()
+        append(mut out, z.out[:z.made]...)
+    }
+    if errors.Is(z.err, io.EOF) {
+        return out, error.No
+    }
+    return out, clone(z.err)
 }

@@ -11,20 +11,43 @@ module ascii85
 import "encoding/binary"
 import "strings"
 
+// pairs is each number of two digits, as its letters.
+let pairs = makePairs()
+
+func makePairs() [7225]u16 {
+    let mut p [7225]u16
+    for i in 0..7225 {
+        p[i] = u16(i / 85 + '!') | u16(i % 85 + '!') << 8
+    }
+    return p
+}
+
 // EncodeToString is src in ascii85; 4 bytes of zero are the letter z.
 func EncodeToString(src []u8) string {
     let mut out = make([]u8, MaxEncodedLen(len(src)))
     let mut at = 0
     let mut i = 0
     for i < len(src) {
+        if i + 4 <= len(src) && at + 8 <= len(out) {
+            let v = binary.BigEndian.Uint32(src[i:i + 4])
+            i += 4
+            if v == 0 {
+                out[at] = 'z'
+                at++
+                continue
+            }
+            // the first letter, and two pairs
+            let first = v / (7225 * 7225)
+            let rest = v % (7225 * 7225)
+            let four = u64(pairs[rest / 7225]) | u64(pairs[rest % 7225]) << 16
+            binary.LittleEndian.PutUint64(mut out[at:at + 8], u64(first + '!') | four << 8)
+            at += 5
+            continue
+        }
         let n = min(4, len(src) - i)
         let mut v = u32(0)
-        if n == 4 {
-            v = binary.BigEndian.Uint32(src[i:i + 4])
-        } else {
-            for k in 0..n {
-                v |= u32(src[i + k]) << (24 - 8 * k)
-            }
+        for k in 0..n {
+            v |= u32(src[i + k]) << (24 - 8 * k)
         }
         i += n
         if v == 0 && n == 4 {
@@ -61,47 +84,79 @@ func DecodeString(s string) ([]u8, error) {
         from = strings.Index(s, "<~") + 2
         to = strings.LastIndex(s, "~>")
     }
-    let mut out []u8
+    let zeros = strings.Count(s, "z") // (each is four bytes)
+    let mut out = make([]u8, max(0, to - from - zeros) / 5 * 4 + zeros * 4 + 8)
+    let mut at = 0
     let mut v = 0
     let mut n = 0
-    for i in from..to {
+    let mut i = from - 1
+    for i + 1 < to {
+        i++
+        for n == 0 && i + 5 <= to {
+            let a = wrapSub(s[i], u8('!'))
+            let b = wrapSub(s[i + 1], u8('!'))
+            let c = wrapSub(s[i + 2], u8('!'))
+            let d = wrapSub(s[i + 3], u8('!'))
+            let e = wrapSub(s[i + 4], u8('!'))
+            if a > 84 || b > 84 || c > 84 || d > 84 || e > 84 {
+                break
+            }
+            let w = (u64(a) * 7225 + u64(b) * 85 + u64(c)) * 7225 + u64(d) * 85 + u64(e)
+            if w > 0xffffffff {
+                break
+            }
+            binary.BigEndian.PutUint32(mut out[at:at + 4], u32(w))
+            at += 4
+            i += 5
+        }
+        if i == to {
+            break
+        }
         let c = s[i]
         if c <= ' ' {
             continue
         }
         if c == 'z' && n == 0 {
-            append(mut out, 0, 0, 0, 0)
+            at += 4 // (zeros already)
             continue
         }
         if c < '!' || c > 'u' {
-            return out, corrupt(i)
+            return first(out, at), corrupt(i)
         }
         v = v * 85 + i64(c - '!')
         n++
         if n == 5 {
             if v > 0xffffffff {
-                return out, corrupt(i)
+                return first(out, at), corrupt(i)
             }
-            append(mut out, u8(v >> 24), u8(v >> 16 & 255), u8(v >> 8 & 255), u8(v & 255))
+            binary.BigEndian.PutUint32(mut out[at:at + 4], u32(v))
+            at += 4
             v = 0
             n = 0
         }
     }
     if n == 1 {
-        return out, corrupt(to) // (one letter is no byte)
+        return first(out, at), corrupt(to) // (one letter is no byte)
     }
     if n > 1 {
         for _ in n..5 {
             v = v * 85 + 84
         }
         if v > 0xffffffff {
-            return out, corrupt(to)
+            return first(out, at), corrupt(to)
         }
         for k in 0..n - 1 {
-            append(mut out, u8(v >> (24 - 8 * k) & 255))
+            out[at] = u8(v >> (24 - 8 * k) & 255)
+            at++
         }
     }
-    return out, error.No
+    return first(out, at), error.No
+}
+
+func first(b own []u8, n i64) []u8 {
+    let mut out = b
+    truncate(mut out, n)
+    return out
 }
 
 func corrupt(at i64) error {

@@ -41,6 +41,10 @@ func (a Complex) Scale(by f64) Complex {
 
 // Div is a / b, also where the squares of b's parts would not fit.
 func (a Complex) Div(b Complex) Complex {
+    let size = b.Re * b.Re + b.Im * b.Im
+    if size > 1e-100 && size < 1e100 && math.Abs(a.Re) + math.Abs(a.Im) < 1e100 {
+        return Of((a.Re * b.Re + a.Im * b.Im) / size, (a.Im * b.Re - a.Re * b.Im) / size)
+    }
     // (R. L. Smith)
     if math.Abs(b.Re) >= math.Abs(b.Im) {
         let r = b.Im / b.Re

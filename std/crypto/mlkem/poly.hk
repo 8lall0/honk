@@ -1,205 +1,437 @@
 module mlkem
 
+import "crypto/internal/cpu"
 import "crypto/sha3"
+import "encoding/binary"
+import "simd"
 
-// A polynomial of 256 numbers below q. No branch and no index depends on a
-// secret one, and there are no divisions (their time may depend on the numbers).
-type poly [256]u32
+// A polynomial of 256 numbers mod q, each standing for what it is mod q: from -q
+// to q, and below q and not negative (exact) where they are packed. No branch and
+// no index depends on a secret one, and there are no divisions (their time may
+// depend on the numbers). Eight are worked on at a time.
+type poly [256]i16
 
-let q u32 = 3329
+let q i16 = 3329
 
-// once is x less q if that is not negative, for x below 2q.
-func once(x u32) u32 {
-    let y = wrapSub(x, q)
-    return wrapAdd(y, (y >> 31) * q)
+// signed is x's low 16 bits.
+func signed(x i64) i16 {
+    let y = x & 0xffff
+    if y >= 0x8000 {
+        return i16(y - 0x10000)
+    }
+    return i16(y)
 }
 
-// reduce is x mod q, for x below 2q² (Barrett).
-func reduce(x u32) u32 {
-    let n = u32(u64(x) * 5039 >> 24)
-    return once(wrapSub(x, wrapMul(n, q)))
+// A factor is kept as z = x·2^16 mod q, and z/q mod 2^16: times is Montgomery's.
+func scaled(x i64) i16 {
+    let y = (x << 16) % 3329
+    if y > 1664 {
+        return i16(y - 3329)
+    }
+    return i16(y)
 }
 
-func power(e i64) u32 {
-    let mut x u32 = 1
-    for _ in 0..e {
-        x = x * 17 % q
+func over(z i16) i16 {
+    return signed(i64(z) * -3327)
+}
+
+// root is 17 to the power of i's 7 bits turned around, times 2 and plus more.
+func root(i i64, times i64, more i64) i64 {
+    let mut e = 0
+    for b in 0..7 {
+        e |= (i >> b & 1) << (6 - b)
+    }
+    let mut x = 1
+    for _ in 0..e * times + more {
+        x = x * 17 % 3329
     }
     return x
 }
 
-func reversed(i i64) i64 {
-    let mut r = 0
-    for b in 0..7 {
-        r |= (i >> b & 1) << (6 - b)
+// factors are the numbers of ntt: those of the layers that work on whole vectors,
+// and as the lanes of vectors those of the last two (in fours, then in twos).
+struct factors {
+    z  [64]i16
+    zo [64]i16
+    f  [128]i16
+    fo [128]i16
+    t  [128]i16
+    to [128]i16
+}
+
+func forward(back bool) factors {
+    let mut f factors
+    for i in 1..64 {
+        let mut k = i
+        if back {
+            // the same of a layer from its other end, negative
+            let mut n = 1
+            for n * 2 <= i {
+                n *= 2
+            }
+            k = 3 * n - 1 - i
+        }
+        f.z[i] = scaled(root(k, 1, 0))
+        f.zo[i] = over(f.z[i])
+    }
+    for i in 0..128 {
+        let mut k = 32 + i / 4
+        let mut m = 64 + i / 2
+        if back {
+            k = 63 - i / 4
+            m = 127 - i / 2
+        }
+        f.f[i] = scaled(root(k, 1, 0))
+        f.fo[i] = over(f.f[i])
+        f.t[i] = scaled(root(m, 1, 0))
+        f.to[i] = over(f.t[i])
+    }
+    return f
+}
+
+// pairFactors are 1 and 17^(2·reversed(i)+1) in turns: what the second numbers of
+// a product's pairs are multiplied by.
+func pairFactors() [256]i16 {
+    let mut g [256]i16
+    for i in 0..128 {
+        g[2 * i] = scaled(1)
+        g[2 * i + 1] = scaled(root(i, 2, 1))
+    }
+    return g
+}
+
+func overs(g [256]i16) [256]i16 {
+    let mut o [256]i16
+    for i in 0..256 {
+        o[i] = over(g[i])
+    }
+    return o
+}
+
+let there = forward(false)
+let back_ = forward(true)
+let gamma = pairFactors()
+let gammaO = overs(gamma)
+
+// times is a·x, from -q to q, for a of any size: z and o are the factor x.
+func times(a simd.I16x8, z simd.I16x8, o simd.I16x8) simd.I16x8 {
+    return a.MulHigh(z).Sub(a.Mul(o).MulHigh(simd.SplatI16x8(q)))
+}
+
+func timesAll(f mut poly, x i64) {
+    let z = simd.SplatI16x8(scaled(x))
+    let o = simd.SplatI16x8(over(scaled(x)))
+    for let mut j = 0; j < 256; j += 8 {
+        times(simd.LoadI16x8(f[:], j), z, o).Store(mut f[:], j)
+    }
+}
+
+// reduce is a from 0 to q, for a of any size (Barrett).
+func reduce(a simd.I16x8) simd.I16x8 {
+    return a.Sub(a.MulHigh(simd.SplatI16x8(20159)).Shr(10).Mul(simd.SplatI16x8(q)))
+}
+
+// exact makes f's numbers, of any size, those below q and not negative.
+func exact(f mut poly) {
+    let qs = simd.SplatI16x8(q)
+    for let mut j = 0; j < 256; j += 8 {
+        let a = reduce(simd.LoadI16x8(f[:], j)).Sub(qs)
+        a.Add(a.Shr(15).And(qs)).Store(mut f[:], j)
+    }
+}
+
+func low4(a simd.I16x8, b simd.I16x8) simd.I16x8 {
+    return a.AsU64x2().InterleaveLo(b.AsU64x2()).AsI16x8()
+}
+
+func high4(a simd.I16x8, b simd.I16x8) simd.I16x8 {
+    return a.AsU64x2().InterleaveHi(b.AsU64x2()).AsI16x8()
+}
+
+func low2(a simd.I16x8, b simd.I16x8) simd.I16x8 {
+    return a.AsU32x4().InterleaveLo(b.AsU32x4()).AsI16x8()
+}
+
+func high2(a simd.I16x8, b simd.I16x8) simd.I16x8 {
+    return a.AsU32x4().InterleaveHi(b.AsU32x4()).AsI16x8()
+}
+
+// ntt transforms f (algorithm 9); its numbers are from 0 to q then.
+func ntt(f mut poly) {
+    // every layer makes them q larger at most: 8q in the end, less than 2^15
+    let mut i = 1
+    for let mut n = 128; n >= 8; n /= 2 {
+        for let mut start = 0; start < 256; start += 2 * n {
+            let z = simd.SplatI16x8(there.z[i & 63])
+            let o = simd.SplatI16x8(there.zo[i & 63])
+            i++
+            for let mut j = start; j < start + n; j += 8 {
+                let a = simd.LoadI16x8(f[:], j)
+                let b = times(simd.LoadI16x8(f[:], j + n), z, o)
+                a.Add(b).Store(mut f[:], j)
+                a.Sub(b).Store(mut f[:], j + n)
+            }
+        }
+    }
+    for let mut j = 0; j < 256; j += 16 {
+        // with the pairs of numbers called 0 to 7: 0123 4567
+        let v = simd.LoadI16x8(f[:], j)
+        let w = simd.LoadI16x8(f[:], j + 8)
+        let k = j / 2
+        let mut a = low4(v, w)
+        let mut b = times(high4(v, w), simd.LoadI16x8(there.f[:], k), simd.LoadI16x8(there.fo[:], k))
+        let c = a.Add(b) // 0145
+        let d = a.Sub(b) // 2367
+        let x = low2(c, d)
+        let y = high2(c, d)
+        a = low4(x, y) // 0246
+        b = times(high4(x, y), simd.LoadI16x8(there.t[:], k), simd.LoadI16x8(there.to[:], k))
+        let e = reduce(a.Add(b))
+        let g = reduce(a.Sub(b))
+        low2(e, g).Store(mut f[:], j)
+        high2(e, g).Store(mut f[:], j + 8)
+    }
+}
+
+// back undoes ntt (algorithm 10), and dot's 2^-16. f's numbers are from -q to q,
+// before and after.
+func back(f mut poly) {
+    for let mut j = 0; j < 256; j += 16 {
+        let v = simd.LoadI16x8(f[:], j)
+        let w = simd.LoadI16x8(f[:], j + 8)
+        let k = j / 2
+        let x = low2(v, w)
+        let y = high2(v, w)
+        let a = low2(x, y)  // 0246
+        let b = high2(x, y) // 1357
+        let c = a.Add(b)
+        let d = times(b.Sub(a), simd.LoadI16x8(back_.t[:], k), simd.LoadI16x8(back_.to[:], k))
+        let e = low2(c, d)
+        let g = high2(c, d)
+        let l = low4(e, g)  // 0145
+        let h = high4(e, g) // 2367
+        let m = l.Add(h)
+        let n = times(h.Sub(l), simd.LoadI16x8(back_.f[:], k), simd.LoadI16x8(back_.fo[:], k))
+        low4(m, n).Store(mut f[:], j)
+        high4(m, n).Store(mut f[:], j + 8)
+    }
+    // 4q now; every layer doubles them, up to 8q
+    for let mut n = 8; n <= 128; n *= 2 {
+        let mut i = 128 / n
+        for let mut start = 0; start < 256; start += 2 * n {
+            let z = simd.SplatI16x8(back_.z[i & 63])
+            let o = simd.SplatI16x8(back_.zo[i & 63])
+            i++
+            for let mut j = start; j < start + n; j += 8 {
+                let a = simd.LoadI16x8(f[:], j)
+                let b = simd.LoadI16x8(f[:], j + n)
+                let mut sum = a.Add(b)
+                if n == 8 || n == 64 {
+                    sum = reduce(sum)
+                }
+                sum.Store(mut f[:], j)
+                times(b.Sub(a), z, o).Store(mut f[:], j + n)
+            }
+        }
+    }
+    timesAll(mut f, 3303 << 16 % 3329) // 1/128
+}
+
+// ready is a transformed polynomial as dot takes it.
+struct ready {
+    a poly // the second of each pair times its gamma
+    b poly // the pairs turned around
+}
+
+func prepare(f poly) ready {
+    let mut r ready
+    for let mut j = 0; j < 256; j += 8 {
+        let v = simd.LoadI16x8(f[:], j)
+        times(v, simd.LoadI16x8(gamma[:], j), simd.LoadI16x8(gammaO[:], j)).Store(mut r.a[:], j)
+        v.AsU32x4().RotateLeft(16).AsI16x8().Store(mut r.b[:], j)
     }
     return r
 }
 
-func roots() [128]u32 {
-    let mut z [128]u32
-    for i in 0..128 {
-        z[i] = power(reversed(i))
-    }
-    return z
-}
-
-func gammas() [128]u32 {
-    let mut z [128]u32
-    for i in 0..128 {
-        z[i] = power(2 * reversed(i) + 1)
-    }
-    return z
-}
-
-let zetas = roots()
-let gamma = gammas()
-
-// ntt transforms f (algorithm 9).
-func ntt(f mut poly) {
-    let mut i = 1
-    for let mut n = 128; n >= 2; n /= 2 {
-        for let mut start = 0; start < 256; start += 2 * n {
-            let z = zetas[i & 127]
-            i++
-            for j in start..min(start + n, 256 - n) {
-                let t = reduce(z * f[j + n])
-                f[j + n] = once(f[j] + q - t)
-                f[j] = once(f[j] + t)
-            }
+// dot is the products of the polynomials a[at], a[at+step] ... and those of b,
+// four at most, added up (algorithm 11), times 2^-16.
+func dot(a []poly, at i64, step i64, b []ready) poly {
+    let mut f poly
+    let low = simd.SplatU32x4(0xffff).AsI16x8()
+    let qs = simd.SplatI16x8(q).And(low)
+    let os = simd.SplatI16x8(-3327).And(low)
+    for let mut j = 0; j < 256; j += 8 {
+        let mut c simd.I32x4
+        let mut d simd.I32x4
+        for i in 0..len(b) {
+            let v = simd.LoadI16x8(a[at + i * step][:], j)
+            c = c.Add(v.MulPairs(simd.LoadI16x8(b[i].a[:], j)))
+            d = d.Add(v.MulPairs(simd.LoadI16x8(b[i].b[:], j)))
         }
+        // both are 2^16 times what they stand for then
+        c = c.Sub(c.AsI16x8().Mul(os).MulPairs(qs))
+        d = d.Sub(d.AsI16x8().Mul(os).MulPairs(qs))
+        c.AsU32x4().Shr(16).Or(d.AsU32x4()).AsI16x8().Store(mut f[:], j)
     }
-}
-
-// back undoes ntt (algorithm 10).
-func back(f mut poly) {
-    let mut i = 127
-    for let mut n = 2; n <= 128; n *= 2 {
-        for let mut start = 0; start < 256; start += 2 * n {
-            let z = zetas[i & 127]
-            i--
-            for j in start..min(start + n, 256 - n) {
-                let t = f[j]
-                f[j] = once(t + f[j + n])
-                f[j + n] = reduce(z * (f[j + n] + q - t))
-            }
-        }
-    }
-    for i in 0..256 {
-        f[i] = reduce(f[i] * 3303)
-    }
-}
-
-// addMul adds a times b, all transformed (algorithm 11).
-func addMul(f mut poly, a poly, b poly) {
-    for i in 0..128 {
-        let a0 = a[2 * i]
-        let a1 = a[2 * i + 1]
-        let b0 = b[2 * i]
-        let b1 = b[2 * i + 1]
-        f[2 * i] = once(f[2 * i] + reduce(a0 * b0 + reduce(a1 * b1) * gamma[i]))
-        f[2 * i + 1] = once(f[2 * i + 1] + reduce(a0 * b1 + a1 * b0))
-    }
+    return f
 }
 
 func add(f mut poly, a poly) {
     for i in 0..256 {
-        f[i] = once(f[i] + a[i])
+        f[i] = wrapAdd(f[i], a[i])
     }
 }
 
-// compress makes numbers of d bits of f's: x·2^d/q to the nearest.
+// compress makes numbers of d bits of f's exact ones: x·2^d/q to the nearest.
 func compress(f mut poly, d i64) {
     for i in 0..256 {
-        let x = u64(f[i]) << u64(d) + 1664
-        f[i] = u32(x * 330282857 >> 40) & (1 << u32(d) - 1)
+        let x = u64(f[i] & 4095) << u64(d) + 1664
+        f[i] = i16(x * 330282857 >> 40 & (1 << u64(d) - 1))
     }
 }
 
 // expand is compress backwards.
 func expand(f mut poly, d i64) {
     for i in 0..256 {
-        f[i] = (f[i] * q + 1 << u32(d - 1)) >> u32(d)
+        f[i] = i16((u32(f[i] & 4095) * 3329 + 1 << u32(d - 1)) >> u32(d) & 4095)
     }
 }
 
-// pack appends f's numbers, of d bits each.
+// pack appends f's exact numbers, of d bits each, 12 at most.
 func pack(b mut []u8, f poly, d i64) {
+    let mut out [384]u8
+    let mut at = 0
     let mut acc u64 = 0
-    let mut n = 0
-    for x in f {
-        acc |= u64(x) << u64(n)
-        n += d
-        for n >= 8 {
-            append(mut b, u8(acc & 255))
-            acc >>= 8
-            n -= 8
+    let mut n u64 = 0
+    let bits = u64(d)
+    for let mut i = 0; i < 256; i += 2 {
+        acc |= (u64(f[i] & 4095) | u64(f[i + 1] & 4095) << bits) << n
+        n += 2 * bits
+        if n >= 32 {
+            binary.LittleEndian.PutUint32(mut out[at:at + 4], u32(acc & 0xffffffff))
+            at += 4
+            acc >>= 32
+            n -= 32
         }
     }
+    append(mut b, out[:at]...)
 }
 
 // unpack reads 256 numbers of d bits, of 32·d bytes.
 func unpack(b []u8, d i64) poly {
     let mut f poly
     let mut acc u64 = 0
-    let mut n = 0
+    let mut n u64 = 0
     let mut at = 0
+    let bits = u64(d)
+    let mask = u64(1) << bits - 1
     for i in 0..256 {
-        for n < d {
-            acc |= u64(b[at]) << u64(n)
-            at++
-            n += 8
+        if n < bits {
+            acc |= u64(binary.LittleEndian.Uint32(b[at:at + 4])) << n
+            at += 4
+            n += 32
         }
-        f[i] = u32(acc & (1 << u64(d) - 1))
-        acc >>= u64(d)
-        n -= d
+        f[i] = i16(acc & mask & 4095)
+        acc >>= bits
+        n -= bits
     }
     return f
 }
 
-// small is a polynomial of small numbers, -2 to 2, made of a secret seed
-// (algorithm 8, for η = 2).
-func small(seed []u8, number i64) poly {
-    let mut in = clone(seed[:32])
-    append(mut in, u8(number))
-    let b = sha3.SumSHAKE256(in, 128)
-    let mut f poly
-    for i, x in b {
-        // two bits less two bits, twice
-        let ones = u32(x & 0x55) + u32(x >> 1 & 0x55)
-        f[2 * i] = once(q + (ones & 3) - (ones >> 2 & 3))
-        f[2 * i + 1] = once(q + (ones >> 4 & 3) - (ones >> 6))
+// small is how many asked for, polynomials of small numbers, -2 to 2, made of a
+// secret seed and the numbers from first on (algorithm 8, for η = 2).
+func small(seed []u8, first i64, count i64) []poly {
+    let mut a = make([]poly, count)
+    let fast = cpu.AVX2()
+    let mut b = make([]u8, 4 * 136)
+    for let mut i = 0; i < count; i += 4 {
+        let mut in []u8
+        for s in 0..4 {
+            append(mut in, seed[:32]...)
+            append(mut in, u8(first + i + s))
+        }
+        let mut four = sha3.newFour(136, in, fast)
+        four.next(mut b, 0)
+        for s in 0..min(4, count - i) {
+            for w in 0..16 {
+                // two bits less two bits, twice in a byte
+                let at = 136 * s + 8 * w
+                let x = binary.LittleEndian.Uint64(b[at:at + 8])
+                let ones = x & 0x5555555555555555 + x >> 1 & 0x5555555555555555
+                let v = ones & 0x3333333333333333 + 0x3333333333333333 - ones >> 2 & 0x3333333333333333
+                for k in 0..16 {
+                    a[i + s][16 * w + k] = i16(v >> u64(4 * k) & 15) - 3
+                }
+            }
+        }
     }
-    return f
+    return a
+}
+
+// sift adds to the n numbers of f those of b that are below q, up to 256, and
+// says how many there are.
+func sift(f mut [258]i16, n i64, b []u8) i64 {
+    let mut have = n
+    let mut at = 0
+    // all are written, and only counted when they are right: no guess of the
+    // processor's is wrong then
+    for at + 8 <= len(b) && have <= 252 {
+        let mut w = binary.LittleEndian.Uint64(b[at:at + 8])
+        at += 6
+        for _ in 0..4 {
+            let x = i16(w & 4095)
+            w >>= 12
+            f[have] = x
+            have += i64(wrapSub(x, q) >> 15 & 1)
+        }
+    }
+    for at + 3 <= len(b) && have < 256 {
+        let three = b[at:at + 3]
+        at += 3
+        let x = i16(three[0]) | i16(three[1] & 15) << 8
+        let y = i16(three[1] >> 4) | i16(three[2]) << 4
+        f[have] = x
+        have += i64(wrapSub(x, q) >> 15 & 1)
+        f[have] = y
+        have += i64(wrapSub(y, q) >> 15 & 1)
+    }
+    return have
 }
 
 // matrix is the k×k polynomials made of a public seed (algorithm 7), by rows.
 func matrix(k i64, seed []u8) []poly {
-    let mut a []poly
-    for i in 0..k {
-        for j in 0..k {
-            let mut h = sha3.NewSHAKE128()
-            let _, _ = h.Write(seed[:32])
-            let _, _ = h.Write([]u8{u8(j), u8(i)})
-            let mut f poly
-            let mut n = 0
-            let mut b = make([]u8, 168)
-            for n < 256 {
-                let _, _ = h.Read(mut b)
-                for let mut at = 0; at < 168 && n < 256; at += 3 {
-                    let x = u32(b[at]) | u32(b[at + 1] & 15) << 8
-                    let y = u32(b[at + 1] >> 4) | u32(b[at + 2]) << 4
-                    if x < q {
-                        f[n] = x
-                        n++
-                    }
-                    if y < q && n < 256 {
-                        f[n] = y
-                        n++
-                    }
+    let mut a = make([]poly, k * k)
+    let fast = cpu.AVX2()
+    let each = 504 // nearly always enough
+    let mut b = make([]u8, 4 * each)
+    for let mut i = 0; i < k * k; i += 4 {
+        let mut in []u8
+        for s in i..i + 4 {
+            append(mut in, seed[:32]...)
+            append(mut in, u8(s % k), u8(s / k))
+        }
+        let mut four = sha3.newFour(168, in, fast)
+        if k * k - i == 1 {
+            b = sha3.SumSHAKE128(in[:34], each)
+        } else {
+            for let mut at = 0; at < each; at += 168 {
+                four.next(mut b, at)
+            }
+        }
+        for s in 0..min(4, k * k - i) {
+            let mut f [258]i16
+            let mut n = sift(mut f, 0, b[s * each:(s + 1) * each])
+            if n < 256 {
+                let mut h = sha3.NewSHAKE128()
+                let _, _ = h.Write(in[34 * s:34 * (s + 1)])
+                let mut more = make([]u8, each)
+                let _, _ = h.Read(mut more)
+                for n < 256 {
+                    let _, _ = h.Read(mut more)
+                    n = sift(mut f, n, more)
                 }
             }
-            append(mut a, f)
+            copy(mut a[i + s][:], f[:256])
         }
     }
     return a

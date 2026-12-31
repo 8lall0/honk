@@ -111,16 +111,20 @@ func fromSeed(k i64, seed []u8) DecapsulationKey {
     let a = matrix(k, g[:32])
     let mut b []u8
     let mut t []poly
+    let mut secret []ready
+    let noise = small(g[32:], 0, 2 * k)
     for i in 0..k {
-        append(mut key.secret, small(g[32:], i))
+        append(mut key.secret, noise[i])
         ntt(mut key.secret[i])
+        append(mut secret, prepare(key.secret[i]))
     }
     for i in 0..k {
-        let mut e = small(g[32:], k + i)
+        let mut e = noise[k + i]
         ntt(mut e)
-        for j in 0..k {
-            addMul(mut e, a[i * k + j], key.secret[j])
-        }
+        let mut as_ = dot(a, i * k, 1, secret)
+        timesAll(mut as_, 1 << 16 % 3329)
+        add(mut e, as_)
+        exact(mut e)
         pack(mut b, e, 12)
         append(mut t, e)
     }
@@ -172,31 +176,29 @@ func (key EncapsulationKey) encrypt(m []u8, r []u8) []u8 {
         du = 11
         dv = 5
     }
-    let mut y []poly
+    let mut y []ready
+    let noise = small(r, 0, 2 * k + 1)
     for i in 0..k {
-        append(mut y, small(r, i))
-        ntt(mut y[i])
+        let mut s = noise[i]
+        ntt(mut s)
+        append(mut y, prepare(s))
     }
     let mut out []u8
     for i in 0..k {
-        let mut u poly
-        for j in 0..k {
-            addMul(mut u, key.a[j * k + i], y[j])
-        }
+        let mut u = dot(key.a, i, k, y)
         back(mut u)
-        add(mut u, small(r, k + i))
+        add(mut u, noise[k + i])
+        exact(mut u)
         compress(mut u, du)
         pack(mut out, u, du)
     }
-    let mut v poly
-    for j in 0..k {
-        addMul(mut v, key.t[j], y[j])
-    }
+    let mut v = dot(key.t, 0, 1, y)
     back(mut v)
-    add(mut v, small(r, 2 * k))
+    add(mut v, noise[2 * k])
     let mut message = unpack(m, 1)
     expand(mut message, 1)
     add(mut v, message)
+    exact(mut v)
     compress(mut v, dv)
     pack(mut out, v, dv)
     return out
@@ -216,19 +218,21 @@ func (key DecapsulationKey) Decapsulate(ciphertext []u8) ([]u8, error) {
         return []u8{}, error("mlkem: invalid ciphertext length")
     }
     // K-PKE.Decrypt
-    let mut w poly
+    let mut us []ready
     for i in 0..k {
         let mut u = unpack(ciphertext[32 * du * i:32 * du * (i + 1)], du)
         expand(mut u, du)
         ntt(mut u)
-        addMul(mut w, key.secret[i], u)
+        append(mut us, prepare(u))
     }
+    let mut w = dot(key.secret, 0, 1, us)
     back(mut w)
     let mut v = unpack(ciphertext[32 * du * k:], dv)
     expand(mut v, dv)
     for i in 0..256 {
-        v[i] = once(v[i] + q - w[i])
+        v[i] = wrapSub(v[i], w[i])
     }
+    exact(mut v)
     compress(mut v, 1)
     let mut m []u8
     pack(mut m, v, 1)

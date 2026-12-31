@@ -10,6 +10,7 @@
 // is of no use elsewhere; it may be empty.
 module mldsa
 
+import "crypto/internal/cpu"
 import "crypto/rand"
 import "crypto/sha3"
 import "crypto/subtle"
@@ -89,8 +90,9 @@ func NewPrivateKey(p Parameters, seed []u8) (PrivateKey, error) {
     let g = sha3.SumSHAKE256(in, 128)
     key.k = clone(g[96:])
     let a = matrix(g[:32], p.k, p.l)
+    let secret = small(g[32:96], p.l + p.k, p.eta)
     for j in 0..p.l {
-        append(mut key.s1, small(g[32:96], j, p.eta))
+        append(mut key.s1, secret[j])
         ntt(mut key.s1[j])
     }
     let mut b = clone(g[:32])
@@ -100,7 +102,7 @@ func NewPrivateKey(p Parameters, seed []u8) (PrivateKey, error) {
             addMul(mut s, a[i * p.l + j], key.s1[j])
         }
         let mut t = back(s)
-        let mut e = small(g[32:96], p.l + i, p.eta)
+        let mut e = secret[p.l + i]
         add(mut t, e)
         let mut t0 poly
         let mut t1 poly
@@ -193,13 +195,18 @@ func (key PrivateKey) sign(message []u8, context string, random []u8) ([]u8, err
     let secret = hashed(64, key.k, random, mu)
     let top = u32(1) << u32(p.g1)
     let mut round = 0
+    let fast = cpu.AVX2()
     for {
         let mut y []poly
         let mut yt []poly
+        let mut b []u8
+        let each = 680 // 5 blocks: more than 32·(g1 + 1)
         for j in 0..p.l {
             let n = round + j
-            let b = hashed(32 * (p.g1 + 1), secret, []u8{u8(n & 255), u8(n >> 8)})
-            append(mut y, from(top, unpack(b, p.g1 + 1)))
+            if j & 3 == 0 {
+                b = fours(secret, [4]i64{n, n + 1, n + 2, n + 3}, 136, each, fast)
+            }
+            append(mut y, from(top, unpack(b[j & 3 * each:], p.g1 + 1)))
             append(mut yt, y[j])
             ntt(mut yt[j])
         }

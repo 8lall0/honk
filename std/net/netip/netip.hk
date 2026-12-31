@@ -158,10 +158,18 @@ func four(s string) (u64, string) {
 
 // six reads an IPv6 address, or says why not.
 func six(all string) (Addr, string) {
-    let s, zone, zoned = strings.Cut(all, "%")
-    if zoned && zone == "" {
-        return Addr{}, "zone must be a non-empty string"
+    let mut zone = ""
+    let mut end = 0
+    for end < len(all) && all[end] != '%' {
+        end++
     }
+    if end < len(all) {
+        zone = clone(all[end + 1:])
+        if zone == "" {
+            return Addr{}, "zone must be a non-empty string"
+        }
+    }
+    let s = all[:end]
     let mut groups [8]u64
     let mut n = 0
     let mut gap = -1 // before which group :: is
@@ -242,16 +250,25 @@ func six(all string) (Addr, string) {
 }
 
 func digit(c u8) u8 {
-    if c >= '0' && c <= '9' {
-        return c - '0'
+    return digits[c]
+}
+
+// digits is each byte's value as a hexadecimal digit, 255 for others.
+let digits = makeDigits()
+
+func makeDigits() [256]u8 {
+    let mut d [256]u8
+    for i in 0..256 {
+        d[i] = 255
     }
-    if c >= 'a' && c <= 'f' {
-        return c - 'a' + 10
+    for i in 0..10 {
+        d['0' + i] = u8(i)
     }
-    if c >= 'A' && c <= 'F' {
-        return c - 'A' + 10
+    for i in 0..6 {
+        d['a' + i] = u8(10 + i)
+        d['A' + i] = u8(10 + i)
     }
-    return 255
+    return d
 }
 
 // IsValid reports whether a is an address; 0.0.0.0 is one.
@@ -469,7 +486,43 @@ func (a Addr) Prefix(n i64) (Prefix, error) {
 }
 
 func dotted(v u64) string {
-    return format("%v.%v.%v.%v", v >> 24 & 255, v >> 16 & 255, v >> 8 & 255, v & 255)
+    let mut b [16]u8
+    let n = putDotted(mut b[:], 0, v)
+    let s, _ = string(clone(b[:n]))
+    return s
+}
+
+func putDotted(b mut []u8, from i64, v u64) i64 {
+    let mut n = from
+    for shift in [4]i64{24, 16, 8, 0} {
+        if n > from {
+            b[n] = '.'
+            n++
+        }
+        let x = u8(v >> shift & 255)
+        if x >= 100 {
+            b[n] = '0' + x / 100
+            n++
+        }
+        if x >= 10 {
+            b[n] = '0' + x / 10 % 10
+            n++
+        }
+        b[n] = '0' + x % 10
+        n++
+    }
+    return n
+}
+
+func putHex(b mut []u8, from i64, v u64) i64 {
+    let mut n = from
+    for shift in [4]i64{12, 8, 4, 0} {
+        if v >> shift != 0 || shift == 0 {
+            b[n] = "0123456789abcdef"[i64(v >> shift & 15)]
+            n++
+        }
+    }
+    return n
 }
 
 func (a Addr) group(i i64) u64 {
@@ -488,10 +541,14 @@ func (a Addr) String() string {
     if a.kind == 4 {
         return dotted(a.lo)
     }
-    let mut out strings.Builder
+    let mut b [48]u8
+    let mut n = 0
     if a.Is4In6() {
-        out.WriteString("::ffff:")
-        out.WriteString(dotted(a.lo & 0xffffffff))
+        for c in "::ffff:" {
+            b[n] = u8(c)
+            n++
+        }
+        n = putDotted(mut b[:], n, a.lo & 0xffffffff)
     } else {
         // the longest run of zeros, two at least, is ::
         let mut from = 8
@@ -511,22 +568,25 @@ func (a Addr) String() string {
         let mut k = 0
         for k < 8 {
             if k == from {
-                out.WriteString("::")
+                b[n] = ':'
+                b[n + 1] = ':'
+                n += 2
                 k = to
                 continue
             }
             if k > 0 && k != to {
-                out.WriteString(":")
+                b[n] = ':'
+                n++
             }
-            out.WriteString(strconv.FormatUint(a.group(k), 16))
+            n = putHex(mut b[:], n, a.group(k))
             k++
         }
     }
+    let s, _ = string(clone(b[:n]))
     if a.zone != "" {
-        out.WriteString("%")
-        out.WriteString(a.zone)
+        return s + "%" + a.zone
     }
-    return out.String()
+    return s
 }
 
 // StringExpanded is String with all of an IPv6 address's digits.
