@@ -1,6 +1,5 @@
 module webp
 
-import "encoding/binary"
 import "image"
 import "math"
 
@@ -30,16 +29,15 @@ func EncodeLossy(m image.Image, quality i64) []u8 {
         }
         data = again
     }
-    let le = binary.LittleEndian
     let mut out = clone([]u8("RIFF"))
     append(mut out, 0, 0, 0, 0)
     append(mut out, []u8("WEBP")...)
+    let mut flags = u8(0)
     if !m.Opaque() {
-        append(mut out, []u8("VP8X")...)
-        le.AppendUint32(mut out, 10)
-        append(mut out, 0x10, 0, 0, 0)
-        num24(mut out, m.W - 1)
-        num24(mut out, m.H - 1)
+        flags = 0x10
+    }
+    flags = profiled(mut out, m, flags)
+    if flags & 0x10 != 0 {
         let mut p = make([]u32, m.W * m.H)
         for i in 0..len(p) {
             p[i] = 0xff000000 | u32(m.Pix[i * 4 + 3]) << 8
@@ -48,19 +46,10 @@ func EncodeLossy(m image.Image, quality i64) []u8 {
         w.put(1, 8)
         w.lossless(p, m.W, m.H)
         w.end()
-        append(mut out, []u8("ALPH")...)
-        le.AppendUint32(mut out, u32(len(w.out)))
-        append(mut out, w.out...)
-        if len(w.out) % 2 == 1 {
-            append(mut out, 0)
-        }
+        putPart(mut out, "ALPH", w.out)
     }
-    append(mut out, []u8("VP8 ")...)
-    le.AppendUint32(mut out, u32(len(data)))
-    append(mut out, data...)
-    if len(data) % 2 == 1 {
-        append(mut out, 0)
-    }
+    putPart(mut out, "VP8 ", data)
+    described(mut out, m.Info, flags)
     return ended(out)
 }
 

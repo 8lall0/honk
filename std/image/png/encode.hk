@@ -4,6 +4,7 @@ import "compress/zlib"
 import "encoding/binary"
 import "hash/crc32"
 import "image"
+import "time"
 
 // Encode is m as a file, without a loss, in m's own form; without opacity when
 // nothing shows through it. PNG has no CMYK: that is written in color.
@@ -11,6 +12,107 @@ func Encode(m image.Image) []u8 {
     if m.Format == image.CMYK {
         return Encode(m.To(image.RGBA))
     }
+    let d, colors, clear = form(m, m.Opaque())
+    let mut out = start(d, colors, clear, m.Info)
+    chunk(mut out, "IDAT", packed(m, d))
+    chunk(mut out, "IEND", []u8{})
+    return out
+}
+
+// EncodeAll is a as a moving picture (APNG), without a loss. Those that cannot
+// show it moving show the first frame.
+func EncodeAll(a image.Animation) []u8 {
+    if len(a.Frames) == 0 || a.W < 1 || a.H < 1 {
+        panic("png: a picture without frames, or of no size")
+    }
+    // all frames are of one form: the first's when they are alike, else color
+    let f = a.Frames[0]
+    let whole = f.X == 0 && f.Y == 0 && f.Image.W == a.W && f.Image.H == a.H
+    let mut to = f.Image.Format
+    let mut opaque = whole
+    let mut deep = false
+    let mut same = whole && to != image.CMYK
+    for g in a.Frames {
+        if g.X < 0 || g.Y < 0 || g.X + g.Image.W > a.W || g.Y + g.Image.H > a.H {
+            panic("png: a frame outside of the picture")
+        }
+        opaque = opaque && g.Image.Opaque()
+        deep = deep || g.Image.Format == image.RGBA16 || g.Image.Format == image.Gray16
+        same = same && g.Image.Format == to && len(g.Image.Palette) == len(f.Image.Palette)
+        for i in 0..min(len(g.Image.Palette), len(f.Image.Palette)) {
+            same = same && g.Image.Palette[i] == f.Image.Palette[i]
+        }
+    }
+    if !same {
+        to = image.RGBA
+        if deep {
+            to = image.RGBA16
+        }
+    }
+    let mut first = f.Image.To(to)
+    if !whole {
+        // the first frame is as large as the picture
+        first = image.New(a.W, a.H, to)
+        first.Info = clone(f.Image.Info)
+        for y in 0..f.Image.H {
+            for x in 0..f.Image.W {
+                first.Set(f.X + x, f.Y + y, f.Image.At(x, y))
+            }
+        }
+    }
+    let d, colors, clear = form(first, opaque)
+    let mut out = start(d, colors, clear, first.Info)
+    let be = binary.BigEndian
+    let mut b []u8
+    be.AppendUint32(mut b, u32(len(a.Frames)))
+    be.AppendUint32(mut b, u32(min(max(a.Plays, 0), 0x7fffffff)))
+    chunk(mut out, "acTL", b)
+    let mut turn = u32(0)
+    for i, g in a.Frames {
+        let mut m = clone(first)
+        let mut at = [2]i64{0, 0}
+        if i > 0 {
+            m = g.Image.To(to)
+            at = [2]i64{g.X, g.Y}
+        }
+        truncate(mut b, 0)
+        be.AppendUint32(mut b, turn)
+        turn++
+        for v in [4]i64{m.W, m.H, at[0], at[1]} {
+            be.AppendUint32(mut b, u32(v))
+        }
+        let mut under = 1000
+        for under > 1 && i64(g.Delay / time.Millisecond) * under / 1000 > 65535 {
+            under /= 10
+        }
+        be.AppendUint16(mut b, u16(min(max(i64(g.Delay / time.Millisecond) * under / 1000, 0), 65535)))
+        be.AppendUint16(mut b, u16(under))
+        append(mut b, [3]u8{0, 1, 2}[i64(g.Dispose)])
+        if g.Replace || i == 0 {
+            append(mut b, 0)
+        } else {
+            append(mut b, 1)
+        }
+        chunk(mut out, "fcTL", b)
+        let mut h = d
+        h.w = m.W
+        h.h = m.H
+        if i == 0 {
+            chunk(mut out, "IDAT", packed(m, h))
+        } else {
+            truncate(mut b, 0)
+            be.AppendUint32(mut b, turn)
+            turn++
+            append(mut b, packed(m, h)...)
+            chunk(mut out, "fdAT", b)
+        }
+    }
+    chunk(mut out, "IEND", []u8{})
+    return out
+}
+
+// form is how m is written: its kind, and the palette and what is clear of it.
+func form(m image.Image, opaque bool) (head, []u8, []u8) {
     let pixel = m.Format.Size()
     if m.W < 1 || m.H < 1 || m.W > 0x7fffffff || m.H > 0x7fffffff || len(m.Pix) != m.W * m.H * pixel {
         panic("png: a picture of no size, or with other pixels than its size says")
@@ -18,7 +120,6 @@ func Encode(m image.Image) []u8 {
     let mut d = head{ w: m.W, h: m.H, bits: 8, channels: 1 }
     let mut colors []u8
     let mut clear []u8
-    let opaque = m.Opaque()
     match m.Format {
         image.Gray {
         }
@@ -60,6 +161,12 @@ func Encode(m image.Image) []u8 {
             }
         }
     }
+    return d, colors, clear
+}
+
+// packed is m's pixels as the file has them.
+func packed(m image.Image, d head) []u8 {
+    let pixel = m.Format.Size()
     let size = (m.W * d.bits * d.channels + 7) / 8
     let step = max(d.bits * d.channels / 8, 1)
     let mut raw []u8
@@ -103,22 +210,25 @@ func Encode(m image.Image) []u8 {
         append(mut raw, best...)
         swap(mut row, mut above)
     }
-    let mut out []u8
-    append(mut out, magic[:]...)
+    let z, _ = zlib.Compress(raw, zlib.DefaultCompression) // (only a wrong level fails)
+    return z
+}
+
+// start is the file up to the pixels.
+func start(d head, colors []u8, clear []u8, info image.Info) []u8 {
+    let mut out = clone(magic[:])
     let mut first []u8
-    binary.BigEndian.AppendUint32(mut first, u32(m.W))
-    binary.BigEndian.AppendUint32(mut first, u32(m.H))
+    binary.BigEndian.AppendUint32(mut first, u32(d.w))
+    binary.BigEndian.AppendUint32(mut first, u32(d.h))
     append(mut first, u8(d.bits), u8(d.kind), 0, 0, 0)
     chunk(mut out, "IHDR", first)
+    putInfo(mut out, info)
     if d.kind == 3 {
         chunk(mut out, "PLTE", colors)
         if len(clear) > 0 {
             chunk(mut out, "tRNS", clear)
         }
     }
-    let packed, _ = zlib.Compress(raw, zlib.DefaultCompression) // (only a wrong level fails)
-    chunk(mut out, "IDAT", packed)
-    chunk(mut out, "IEND", []u8{})
     return out
 }
 

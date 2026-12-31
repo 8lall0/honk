@@ -10,7 +10,9 @@ func Encode(m image.Image) []u8 {
     let mut out = clone([]u8("RIFF"))
     append(mut out, 0, 0, 0, 0)
     append(mut out, []u8("WEBP")...)
+    let flags = profiled(mut out, m, 0)
     still(mut out, m)
+    described(mut out, m.Info, flags)
     return ended(out)
 }
 
@@ -22,12 +24,13 @@ func EncodeAll(a image.Animation) []u8 {
     }
     let mut out = clone([]u8("RIFF"))
     append(mut out, 0, 0, 0, 0)
-    append(mut out, []u8("WEBPVP8X")...)
+    append(mut out, []u8("WEBP")...)
     let le = binary.LittleEndian
-    le.AppendUint32(mut out, 10)
-    append(mut out, 0x12, 0, 0, 0) // it moves, and there may be opacity
-    num24(mut out, a.W - 1)
-    num24(mut out, a.H - 1)
+    let info = a.Frames[0].Image.Info
+    extended(mut out, 0x12 | said(info), a.W, a.H) // it moves, and there may be opacity
+    if len(info.Profile) > 0 {
+        putPart(mut out, "ICCP", info.Profile)
+    }
     append(mut out, []u8("ANIM")...)
     le.AppendUint32(mut out, 6)
     le.AppendUint32(mut out, 0)
@@ -57,7 +60,70 @@ func EncodeAll(a image.Animation) []u8 {
             return true
         })
     }
+    described(mut out, info, 1)
     return ended(out)
+}
+
+// said is the bits of what Info has that a file can hold.
+func said(i image.Info) u8 {
+    let mut bits = u8(0)
+    if len(i.Profile) > 0 {
+        bits |= 0x20
+    }
+    if len(i.exif()) > 0 {
+        bits |= 8
+    }
+    if len(i.XMP) > 0 {
+        bits |= 4
+    }
+    return bits
+}
+
+// putPart writes a part of the file.
+func putPart(out mut []u8, name string, b []u8) {
+    append(mut out, []u8(name)...)
+    binary.LittleEndian.AppendUint32(mut out, u32(len(b)))
+    append(mut out, b...)
+    if len(b) % 2 == 1 {
+        append(mut out, 0)
+    }
+}
+
+func extended(out mut []u8, flags u8, w i64, h i64) {
+    let mut b = []u8{flags, 0, 0, 0}
+    num24(mut b, w - 1)
+    num24(mut b, h - 1)
+    putPart(mut out, "VP8X", b)
+}
+
+// profiled starts a file that has more than pixels, and says whether it has.
+func profiled(out mut []u8, m image.Image, more u8) u8 {
+    let mut flags = more | said(m.Info)
+    if flags == 0 {
+        return 0
+    }
+    if !m.Opaque() {
+        flags |= 0x10
+    }
+    extended(mut out, flags, m.W, m.H)
+    if len(m.Info.Profile) > 0 {
+        putPart(mut out, "ICCP", m.Info.Profile)
+    }
+    return flags
+}
+
+// described writes what comes after the pixels.
+func described(out mut []u8, i image.Info, flags u8) {
+    if flags == 0 {
+        return
+    }
+    let e = i.exif()
+    if len(e) > 0 {
+        putPart(mut out, "EXIF", e)
+    }
+    if len(i.XMP) > 0 {
+        putPart(mut out, "XMP ", i.XMP)
+    }
 }
 
 func num24(out mut []u8, v i64) {
@@ -110,12 +176,7 @@ func still(out mut []u8, m image.Image) {
     }
     w.lossless(p, m.W, m.H)
     w.end()
-    append(mut out, []u8("VP8L")...)
-    binary.LittleEndian.AppendUint32(mut out, u32(len(w.out)))
-    append(mut out, w.out...)
-    if len(w.out) % 2 == 1 {
-        append(mut out, 0)
-    }
+    putPart(mut out, "VP8L", w.out)
 }
 
 func numbered(m image.Image) []u32 {

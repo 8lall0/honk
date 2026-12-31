@@ -1,0 +1,140 @@
+module png
+
+import "bytes"
+import "compress/zlib"
+import "encoding/binary"
+import "image"
+import "io"
+import "math"
+
+// informed keeps what a part of the file says that Info has a place for. One
+// that is damaged is passed over: the picture is whole without it.
+func informed(name string, b []u8, i mut image.Info) {
+    match name {
+        "pHYs" {
+            if len(b) == 9 && b[8] == 1 {
+                i.DPI = [2]f64{f64(be32(b, 0)) * 0.0254, f64(be32(b, 4)) * 0.0254}
+            }
+        }
+        "eXIf" {
+            i.setExif(b)
+        }
+        "iCCP" {
+            let at = bytes.IndexByte(b, 0)
+            if at > 0 && at + 2 < len(b) {
+                i.Profile = opened(b[at + 2:])
+            }
+        }
+        "tEXt" {
+            let at = bytes.IndexByte(b, 0)
+            if at > 0 {
+                append(mut i.Notes, image.Note{ Name: image.latin1(b[:at]), Text: image.latin1(b[at + 1:]) })
+            }
+        }
+        "zTXt" {
+            let at = bytes.IndexByte(b, 0)
+            if at > 0 && at + 2 < len(b) {
+                append(mut i.Notes, image.Note{ Name: image.latin1(b[:at]), Text: image.latin1(opened(b[at + 2:])) })
+            }
+        }
+        "iTXt" {
+            let at = bytes.IndexByte(b, 0)
+            if at < 1 || at + 3 > len(b) {
+                return
+            }
+            let mut from = at + 3
+            for _ in 0..2 { // the language, and the name in it
+                let n = bytes.IndexByte(b[from:], 0)
+                if n < 0 {
+                    return
+                }
+                from += n + 1
+            }
+            let mut text = clone(b[from:])
+            if b[at + 1] == 1 {
+                text = opened(text)
+            }
+            let key = image.latin1(b[:at])
+            if key == "XML:com.adobe.xmp" {
+                i.XMP = text
+            } else {
+                i.noted(key, text)
+            }
+        }
+        else {
+        }
+    }
+}
+
+// opened unpacks at most 64 MB; nothing of what is damaged.
+func opened(b []u8) []u8 {
+    let mut z, err = zlib.NewReader(bytes.NewReader(clone(b)))
+    if err != error.No {
+        return []u8{}
+    }
+    let mut some = io.LimitReader(z, 1 << 26)
+    let out, rerr = io.ReadAll(mut some)
+    if rerr != error.No {
+        return []u8{}
+    }
+    return out
+}
+
+func putInfo(out mut []u8, i image.Info) {
+    if len(i.Profile) > 0 {
+        let mut b = clone([]u8("ICC profile"))
+        append(mut b, 0, 0)
+        let packed, _ = zlib.Compress(i.Profile, zlib.DefaultCompression)
+        append(mut b, packed...)
+        chunk(mut out, "iCCP", b)
+    }
+    if i.DPI[0] > 0.0 {
+        let mut b []u8
+        for v in i.DPI {
+            let mut d = v
+            if !(d > 0.0) {
+                d = i.DPI[0]
+            }
+            binary.BigEndian.AppendUint32(mut b, u32(min(math.Round(d / 0.0254), 2147483647.0)))
+        }
+        append(mut b, 1)
+        chunk(mut out, "pHYs", b)
+    }
+    let e = i.exif()
+    if len(e) > 0 {
+        chunk(mut out, "eXIf", e)
+    }
+    if len(i.XMP) > 0 {
+        text(mut out, "XML:com.adobe.xmp", i.XMP)
+    }
+    for n in i.Notes {
+        // a name is 1 to 79 plain letters
+        let mut key = ""
+        for c in n.Name {
+            if c >= ' ' && c <= '~' && len(key) < 79 {
+                key += str(c)
+            }
+        }
+        if key == "" {
+            key = "Comment"
+        }
+        text(mut out, key, []u8(n.Text))
+    }
+}
+
+func text(out mut []u8, name string, b []u8) {
+    let mut all = clone([]u8(name))
+    append(mut all, 0)
+    let mut plain = true
+    for c in b {
+        plain = plain && c < 127 && (c >= ' ' || c == '\n')
+    }
+    if plain && name != "XML:com.adobe.xmp" {
+        append(mut all, b...)
+        chunk(mut out, "tEXt", all)
+        return
+    }
+    append(mut all, 0, 0, 0, 0)
+    append(mut all, b...)
+    chunk(mut out, "iTXt", all)
+}

@@ -100,6 +100,7 @@ struct Image {
     Format  Format
     Pix     []u8
     Palette []Color // of a Paletted one, at most 256
+    Info    Info
 }
 
 // MaxPixels is the most a picture read from a file can have: a file of a few
@@ -241,6 +242,10 @@ func (m Image) To(format Format) Image {
         panic("image: a palette is needed: ToPalette(colors)")
     }
     let mut out = New(m.W, m.H, format)
+    out.Info = clone(m.Info)
+    if (m.Format == CMYK) != (format == CMYK) || (m.Format == Gray || m.Format == Gray16) != (format == Gray || format == Gray16) {
+        out.Info.Profile = []u8{} // it was of other colors
+    }
     let from = m.Format.Size()
     let to = format.Size()
     for i in 0..m.W * m.H {
@@ -256,6 +261,7 @@ func (m Image) ToPalette(palette []Color) Image {
     }
     let mut out = New(m.W, m.H, Paletted)
     out.Palette = clone(palette)
+    out.Info = clone(m.Info)
     let from = m.Format.Size()
     let mut f = newFinder(palette)
     for i in 0..m.W * m.H {

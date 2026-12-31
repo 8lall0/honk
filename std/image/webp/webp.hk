@@ -1,4 +1,4 @@
-// Package webp reads WebP pictures: lossless and lossy, with opacity, moving.
+// Package webp reads and writes WebP pictures: lossless and lossy, with opacity, moving.
 module webp
 
 import "bytes"
@@ -126,6 +126,7 @@ func read(data []u8, first bool) (image.Animation, error) {
     let mut moving = false
     let mut i = 0
     let mut pixels = 0
+    let info = informed(b)
     for i < len(b) {
         let at = i
         let name, from, to, ?cerr = chunk(b, mut i)
@@ -156,16 +157,44 @@ func read(data []u8, first bool) (image.Animation, error) {
                 return a, bad("a picture of another size than the file says")
             }
             append(mut a.Frames, image.Frame{ Image: m })
+            a.Frames[0].Image.Info = info
             return a, error.No
         }
         if first && len(a.Frames) == 1 {
+            a.Frames[0].Image.Info = info
             return a, error.No
         }
     }
     if len(a.Frames) == 0 {
         return a, bad("no picture in it")
     }
+    a.Frames[0].Image.Info = info
     return a, error.No
+}
+
+// informed is what the parts beside the pixels say.
+func informed(b []u8) image.Info {
+    let mut out image.Info
+    let mut i = 0
+    for i < len(b) {
+        let name, from, to, err = chunk(b, mut i)
+        if err != error.No {
+            break
+        }
+        if name == "ICCP" {
+            out.Profile = clone(b[from:to])
+        } else if name == "XMP " {
+            out.XMP = clone(b[from:to])
+        } else if name == "EXIF" {
+            // some write JPEG's name before it
+            if bytes.HasPrefix(b[from:to], []u8("Exif\0\0")) {
+                out.setExif(b[from + 6:to])
+            } else {
+                out.setExif(b[from:to])
+            }
+        }
+    }
+    return out
 }
 
 // picture reads the first pixels of b's parts, and the opacity before them.

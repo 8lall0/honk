@@ -7,6 +7,7 @@ import "encoding/binary"
 import "fmt"
 import "image"
 import "io"
+import "math"
 
 let ErrFormat = error("bmp: not a BMP file")
 
@@ -136,6 +137,30 @@ func Size(data []u8) (i64, i64, error) {
     return d.w, d.h, err
 }
 
+// informed is what the header says beside the picture's form: how many pixels a
+// meter has, and a profile.
+func informed(b []u8) image.Info {
+    let mut out image.Info
+    let size = le32(b, 14)
+    if size < 40 {
+        return out
+    }
+    for k in 0..2 {
+        let v = signed(b, 38 + k * 4)
+        if v > 0 {
+            out.DPI[k] = f64(v) * 0.0254
+        }
+    }
+    if size >= 124 && le32(b, 70) == 0x4d424544 {
+        let at = 14 + le32(b, 126)
+        let n = le32(b, 130)
+        if at + n <= len(b) {
+            out.Profile = clone(b[at:at + n])
+        }
+    }
+    return out
+}
+
 // Decode reads the picture of a file: Paletted up to 8 bits a pixel, RGBA with
 // more. Opacity is only there when the file says which bits it has.
 func Decode(data []u8) (image.Image, error) {
@@ -163,6 +188,7 @@ func Decode(data []u8) (image.Image, error) {
             return none, io.ErrUnexpectedEOF
         }
         let mut out = image.New(d.w, d.h, image.Paletted)
+        out.Info = informed(data)
         for i in 0..n {
             let at = d.table + i * d.entry
             append(mut out.Palette, image.RGB(data[at + 2], data[at + 1], data[at]))
@@ -187,6 +213,7 @@ func Decode(data []u8) (image.Image, error) {
         return out, error.No
     }
     let mut out = image.New(d.w, d.h, image.RGBA)
+    out.Info = informed(data)
     let step = d.bits / 8
     if step == 3 || d.masks == [4]i64{0xff0000, 0xff00, 0xff, 0} {
         for y in 0..d.h {
@@ -356,8 +383,13 @@ func Encode(m image.Image) []u8 {
         le.AppendUint32(mut out, 0)
     }
     le.AppendUint32(mut out, u32(stride * m.H))
-    le.AppendUint32(mut out, 2835) // 72 dots an inch
-    le.AppendUint32(mut out, 2835)
+    for v in m.Info.DPI {
+        let mut d = 72.0
+        if v > 0.0 {
+            d = v
+        }
+        le.AppendUint32(mut out, u32(min(math.Round(d / 0.0254), 2147483647.0)))
+    }
     le.AppendUint32(mut out, u32(len(colors)))
     le.AppendUint32(mut out, 0)
     if step == 4 {

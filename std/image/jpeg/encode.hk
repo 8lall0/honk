@@ -48,8 +48,10 @@ func EncodeWith(m image.Image, o Options) []u8 {
         // no ink is 255, as Adobe's programs have it and others expect it
         part(mut out, 0xee, []u8{'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0})
     } else {
-        part(mut out, 0xe0, []u8{'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0})
+        let dpi = density(m.Info)
+        part(mut out, 0xe0, []u8{'J', 'F', 'I', 'F', 0, 1, 1, dpi[0], dpi[1], dpi[2], dpi[3], dpi[4], 0, 0})
     }
+    putInfo(mut out, m.Info)
     for k in 0..2 {
         if k == 1 && n != 3 {
             break

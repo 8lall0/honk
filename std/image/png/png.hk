@@ -1,7 +1,8 @@
 // Package png reads and writes PNG pictures, all kinds of them: gray, colors
 // or a palette, 1 to 16 bits a sample, interlaced or not. A picture keeps its
 // file's form: image.Gray, Gray16 or Paletted, and RGBA or RGBA16 for those in
-// color or that something shows through.
+// color or that something shows through. Moving ones (APNG) are an
+// image.Animation.
 module png
 
 import "bytes"
@@ -12,6 +13,7 @@ import "fmt"
 import "hash/crc32"
 import "image"
 import "io"
+import "time"
 
 let ErrFormat = error("png: not a PNG file")
 let ErrChecksum = error("png: invalid checksum")
@@ -101,58 +103,155 @@ func Size(data []u8) (i64, i64, error) {
     return d.w, d.h, err
 }
 
-// Decode reads the picture of a file.
+// Decode reads the picture of a file; of a moving one, the picture for those
+// that do not show it moving, mostly the first.
 func Decode(data []u8) (image.Image, error) {
-    let none image.Image
+    let mut a, ?err = read(data, false)
+    return take(mut a.Frames[0].Image), error.No
+}
+
+// DecodeAll reads all frames of a moving picture (APNG); one that does not move
+// has one.
+func DecodeAll(data []u8) (image.Animation, error) {
+    return read(data, true)
+}
+
+// read reads the picture, or all frames.
+func read(data []u8, all bool) (image.Animation, error) {
     let d, ?err = readHead(data)
+    let mut a = image.Animation{ W: d.w, H: d.h, Plays: 1 }
     if d.w > image.MaxPixels / d.h {
-        return none, bad(fmt.Sprintf("too large: %vx%v", d.w, d.h))
+        return a, bad(fmt.Sprintf("too large: %vx%v", d.w, d.h))
     }
     let mut packed []u8
     let mut colors []image.Color
     let mut clear []u8 // tRNS
+    let mut info image.Info
+    let mut moves = false
+    let mut next = image.Frame{} // what the last fcTL said
+    let mut nw = 0               // its size, 0 when it has none yet
+    let mut nh = 0
+    let mut seen = false
+    let mut total = 0
     let mut i = 33
     for {
         if i + 12 > len(data) {
-            return none, io.ErrUnexpectedEOF
+            return a, io.ErrUnexpectedEOF
         }
         let n = be32(data, i)
         if n > len(data) - i - 12 {
-            return none, io.ErrUnexpectedEOF
+            return a, io.ErrUnexpectedEOF
         }
-        let name = data[i + 4:i + 8]
+        let name = image.latin1(data[i + 4:i + 8])
         let part = data[i + 8:i + 8 + n]
         if u32(be32(data, i + 8 + n)) != crc32.ChecksumIEEE(data[i + 4:i + 8 + n]) {
-            return none, ErrChecksum
+            return a, ErrChecksum
         }
         i += 12 + n
-        if bytes.Equal(name, []u8("IDAT")) {
-            append(mut packed, part...)
-        } else if bytes.Equal(name, []u8("PLTE")) {
-            if n % 3 != 0 || n > 768 {
-                return none, bad("a damaged palette")
+        // a frame's end: the next one's start, or the file's
+        if (name == "fcTL" && all || name == "IEND") && len(packed) > 0 {
+            if moves && all && nw == 0 {
+                truncate(mut packed, 0) // the picture for others
+            } else {
+                let mut h = d
+                if nw > 0 && all {
+                    h.w = nw
+                    h.h = nh
+                }
+                total += h.w * h.h
+                if total > image.MaxPixels {
+                    return a, bad("too large")
+                }
+                let m, ?merr = picture(h, take(mut packed), colors, clear)
+                next.Image = m
+                append(mut a.Frames, take(mut next))
+                nw = 0
             }
-            truncate(mut colors, 0)
-            for let mut k = 0; k < n; k += 3 {
-                append(mut colors, image.RGB(part[k], part[k + 1], part[k + 2]))
+        }
+        match name {
+            "IDAT" {
+                seen = true
+                if all || len(a.Frames) == 0 {
+                    append(mut packed, part...)
+                }
             }
-        } else if bytes.Equal(name, []u8("tRNS")) {
-            clear = clone(part)
-        } else if bytes.Equal(name, []u8("IEND")) {
-            break
-        } else if name[0] & 32 == 0 {
-            return none, bad(fmt.Sprintf("an unknown part, %q", name))
+            "fdAT" {
+                if all && nw > 0 && n >= 4 {
+                    append(mut packed, part[4:]...)
+                }
+            }
+            "acTL" {
+                if n >= 8 && !seen {
+                    moves = true
+                    a.Plays = be32(part, 4)
+                }
+            }
+            "fcTL" {
+                if all && moves {
+                    if n < 26 {
+                        return a, bad("a damaged frame")
+                    }
+                    nw = be32(part, 4)
+                    nh = be32(part, 8)
+                    next.X = be32(part, 12)
+                    next.Y = be32(part, 16)
+                    if nw < 1 || nh < 1 || next.X + nw > d.w || next.Y + nh > d.h || !seen && (nw != d.w || nh != d.h) {
+                        return a, bad("a frame of no size, or outside of the picture")
+                    }
+                    let mut under = i64(part[22]) << 8 | i64(part[23])
+                    if under == 0 {
+                        under = 100
+                    }
+                    next.Delay = time.Second * time.Duration(i64(part[20]) << 8 | i64(part[21])) / time.Duration(under)
+                    next.Dispose = image.Keep
+                    if part[24] == 1 {
+                        next.Dispose = image.Erase
+                    } else if part[24] == 2 {
+                        next.Dispose = image.Previous
+                    }
+                    next.Replace = part[25] == 0
+                }
+            }
+            "PLTE" {
+                if n % 3 != 0 || n > 768 {
+                    return a, bad("a damaged palette")
+                }
+                truncate(mut colors, 0)
+                for let mut k = 0; k < n; k += 3 {
+                    append(mut colors, image.RGB(part[k], part[k + 1], part[k + 2]))
+                }
+            }
+            "tRNS" {
+                clear = clone(part)
+            }
+            "IEND" {
+                break
+            }
+            else {
+                if data[i - n - 8] & 32 == 0 {
+                    return a, bad(fmt.Sprintf("an unknown part, %q", name))
+                }
+                informed(name, part, mut info)
+            }
         }
     }
+    if len(a.Frames) == 0 {
+        return a, bad("no picture in it")
+    }
+    a.Frames[0].Image.Info = info
+    return a, error.No
+}
+
+// picture unpacks the pixels of a frame.
+func picture(d head, packed own []u8, given []image.Color, clear []u8) (image.Image, error) {
+    let none image.Image
+    let mut colors = clone(given)
     if d.kind == 3 {
         for k in 0..min(len(clear), len(colors)) {
             colors[k].A = u16(clear[k]) * 257
         }
     } else if len(clear) != 0 && (d.kind & hasAlpha != 0 || len(clear) != d.channels * 2) {
         return none, bad("a damaged tRNS")
-    }
-    if len(packed) == 0 {
-        return none, bad("no picture in it")
     }
     // a byte packed holds at most 1032: a size that is a lie takes no memory
     if (d.w * d.bits * d.channels + 7) / 8 * d.h / 1032 > len(packed) {

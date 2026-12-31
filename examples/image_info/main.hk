@@ -1,0 +1,81 @@
+// What a file says of its picture beside the pixels, kept from one kind of file
+// to another; and a picture that moves, written and read by three of them.
+module main
+
+import "fmt"
+import "image"
+import "image/bmp"
+import "image/gif"
+import "image/jpeg"
+import "image/png"
+import "image/tiff"
+import "image/webp"
+import "time"
+
+func say(name string, m image.Image, err error) {
+    if err != error.No {
+        fmt.Println(name, err)
+        return
+    }
+    let i = m.Info
+    let xmp, _ = string(i.XMP)
+    fmt.Printf("%-5v %v x %v %v, DPI %.0f %.0f, turn %v, profile %v, exif %v, xmp %q\n", name, m.W, m.H, m.Format, i.DPI[0], i.DPI[1], i.Turn, len(i.Profile), len(i.Exif), xmp)
+    for n in i.Notes {
+        fmt.Printf("      %v: %q\n", n.Name, n.Text)
+    }
+    let up = m.Upright()
+    fmt.Println("      upright", up.W, up.H, up.At(0, 0) == m.At(0, m.H - 1), up.Info.Turn)
+}
+
+func frame(c image.Color, x i64) image.Frame {
+    let mut m = image.New(4, 4, image.RGBA)
+    for y in 0..4 {
+        m.Set(x, y, c)
+    }
+    return image.Frame{ Image: m, Delay: 120 * time.Millisecond, Dispose: image.Erase }
+}
+
+func moving(name string, a image.Animation, err error) {
+    fmt.Println(name, a.W, a.H, len(a.Frames), a.Plays, err)
+    a.Each(func(i i64, m image.Image) bool {
+        fmt.Println("     ", i, a.Frames[i].Delay, m.At(i, 2) == image.RGB(200, u8(i * 100), 0), m.At(3, 0).A)
+        return true
+    })
+}
+
+func main() {
+    let mut m = image.New(3, 2, image.RGBA)
+    for y in 0..2 {
+        for x in 0..3 {
+            m.Set(x, y, image.RGB(u8(x * 60), u8(y * 200), 40))
+        }
+    }
+    m.Info.DPI = [2]f64{300.0, 150.0}
+    m.Info.Turn = 6 // the camera was held on its side
+    m.Info.Profile = make([]u8, 500)
+    m.Info.XMP = clone([]u8("<x/>"))
+    append(mut m.Info.Notes, image.Note{ Name: "Title", Text: "a goose" }, image.Note{ Name: "Comment", Text: "è bella" })
+
+    let a, aerr = png.Decode(png.Encode(m))
+    say("PNG", a, aerr)
+    let b, berr = jpeg.Decode(jpeg.Encode(a, 95))
+    say("JPEG", b, berr)
+    let c, cerr = tiff.Decode(tiff.Encode(b))
+    say("TIFF", c, cerr)
+    let d, derr = webp.Decode(webp.Encode(c))
+    say("WebP", d, derr)
+    let l, lerr = webp.Decode(webp.EncodeLossy(c, 90))
+    say("lossy", l, lerr)
+    let e, eerr = gif.Decode(gif.Encode(a))
+    say("GIF", e, eerr)
+    let f, ferr = bmp.Decode(bmp.Encode(a))
+    say("BMP", f, ferr)
+
+    let film = image.Animation{ W: 4, H: 4, Plays: 2, Frames: []image.Frame{frame(image.RGB(200, 0, 0), 0), frame(image.RGB(200, 100, 0), 1), frame(image.RGB(200, 200, 0), 2)} }
+    let p, perr = png.DecodeAll(png.EncodeAll(film))
+    moving("PNG", p, perr)
+    let g, gerr = gif.DecodeAll(gif.EncodeAll(film))
+    moving("GIF", g, gerr)
+    let w, werr = webp.DecodeAll(webp.EncodeAll(film))
+    moving("WebP", w, werr)
+}

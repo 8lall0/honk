@@ -1,0 +1,83 @@
+module jpeg
+
+import "bytes"
+import "image"
+import "math"
+
+let exifName = "Exif\0\0"
+let xmpName = "http://ns.adobe.com/xap/1.0/\0"
+let profileName = "ICC_PROFILE\0"
+
+// informed keeps what a part of the file says that Info has a place for.
+func informed(marker u8, b []u8, i mut image.Info) {
+    if marker == 0xe0 && len(b) >= 12 && bytes.HasPrefix(b, []u8("JFIF\0")) {
+        if b[7] == 1 || b[7] == 2 {
+            i.DPI = [2]f64{f64(be16(b, 8)), f64(be16(b, 10))}
+            if b[7] == 2 { // a centimeter
+                i.DPI = [2]f64{i.DPI[0] * 2.54, i.DPI[1] * 2.54}
+            }
+        }
+    } else if marker == 0xe1 && bytes.HasPrefix(b, []u8(exifName)) {
+        i.setExif(b[len(exifName):])
+    } else if marker == 0xe1 && bytes.HasPrefix(b, []u8(xmpName)) {
+        i.XMP = clone(b[len(xmpName):])
+    } else if marker == 0xe2 && bytes.HasPrefix(b, []u8(profileName)) && len(b) > 14 {
+        append(mut i.Profile, b[14:]...) // (the pieces are in their order)
+    } else if marker == 0xfe {
+        i.noted("Comment", b)
+    }
+}
+
+// most is how much one part of the file holds.
+let most = 65533
+
+// putInfo writes them; Exif and XMP data that one part cannot hold are left out.
+func putInfo(out mut []u8, i image.Info) {
+    let e = i.exif()
+    if len(e) > 0 && len(e) + len(exifName) <= most {
+        let mut b = clone([]u8(exifName))
+        append(mut b, e...)
+        part(mut out, 0xe1, b)
+    }
+    if len(i.XMP) > 0 && len(i.XMP) + len(xmpName) <= most {
+        let mut b = clone([]u8(xmpName))
+        append(mut b, i.XMP...)
+        part(mut out, 0xe1, b)
+    }
+    let each = most - 14
+    let n = (len(i.Profile) + each - 1) / each
+    if n < 256 {
+        for k in 0..n {
+            let mut b = clone([]u8(profileName))
+            append(mut b, u8(k + 1), u8(n))
+            append(mut b, i.Profile[k * each:min((k + 1) * each, len(i.Profile))]...)
+            part(mut out, 0xe2, b)
+        }
+    }
+    for note in i.Notes {
+        let mut text = note.Text
+        if note.Name != "Comment" {
+            text = note.Name + ": " + text
+        }
+        let b = []u8(text)
+        for let mut at = 0; at < len(b); at += most {
+            part(mut out, 0xfe, b[at:min(at + most, len(b))])
+        }
+    }
+}
+
+// density is DPI as the file's first part has it.
+func density(i image.Info) [5]u8 {
+    if !(i.DPI[0] > 0.0) {
+        return [5]u8{0, 0, 1, 0, 1}
+    }
+    let mut v [2]i64
+    for k in 0..2 {
+        let mut d = i.DPI[k]
+        if !(d > 0.0) {
+            d = i.DPI[0]
+        }
+        v[k] = i64(max(min(math.Round(d), 65535.0), 1.0))
+    }
+    return [5]u8{1, u8(v[0] >> 8), u8(v[0] & 255), u8(v[1] >> 8), u8(v[1] & 255)}
+}

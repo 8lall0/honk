@@ -1,0 +1,53 @@
+module tiff
+
+import "bytes"
+import "image"
+
+let (
+    tTurn = 274
+    tDensity = 282 // across, and 283 down
+    tUnit = 296
+    tXMP = 700
+    tProfile = 34675
+)
+
+struct noteTag {
+    tag  i64
+    name string
+}
+
+let noteTags = [6]noteTag{noteTag{ tag: 270, name: "Comment" }, noteTag{ tag: 269, name: "Title" }, noteTag{ tag: 305, name: "Software" }, noteTag{ tag: 306, name: "Creation Time" }, noteTag{ tag: 315, name: "Author" }, noteTag{ tag: 33432, name: "Copyright" }}
+
+// informed is what the page says beside its picture. What is damaged is passed
+// over.
+func (p page) informed() image.Info {
+    let mut out image.Info
+    let turn, terr = p.one(tTurn, 0)
+    if terr == error.No && turn >= 2 && turn <= 8 {
+        out.Turn = turn
+    }
+    let unit, _ = p.one(tUnit, 2)
+    for k in 0..2 {
+        let e, ok = p.at.get(tDensity + k)
+        if ok && e[0] == 5 && e[1] >= 1 && (unit == 2 || unit == 3) {
+            let over, _ = p.f.num(e[2], 4)
+            let under, _ = p.f.num(e[2] + 4, 4)
+            if over > 0 && under > 0 {
+                out.DPI[k] = f64(over) / f64(under)
+                if unit == 3 {
+                    out.DPI[k] *= 2.54
+                }
+            }
+        }
+    }
+    out.XMP = p.raw(tXMP)
+    out.Profile = p.raw(tProfile)
+    for t in noteTags {
+        let mut b = p.raw(t.tag)
+        b = clone(bytes.TrimRight(b, "\0"))
+        if len(b) > 0 {
+            out.noted(t.name, b)
+        }
+    }
+    return out
+}

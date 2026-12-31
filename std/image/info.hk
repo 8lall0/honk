@@ -1,0 +1,223 @@
+module image
+
+import "encoding/binary"
+
+// Info is what a file says of its picture beside the pixels. Reading fills it,
+// and writing puts it in the file, also in one of another kind. PNG and JPEG
+// take all of it; TIFF all but Exif, WebP all but DPI and Notes, GIF Profile, XMP
+// and Notes, BMP DPI.
+struct Info {
+    DPI     [2]f64 // pixels an inch, across and down; 0 when the file does not say
+    Turn    i64    // how it is to be seen, as Exif numbers it, 1 to 8: Upright does it; 0 is as it is
+    Profile []u8   // what its colors mean: an ICC profile
+    Exif    []u8   // of a camera: from its "II" or "MM" on
+    XMP     []u8   // an XML text
+    Notes   []Note
+}
+
+// Note is a text in a file, such as Title, Author, Copyright or Comment.
+struct Note {
+    Name string
+    Text string
+}
+
+// Upright is the picture turned as its Info says; a camera held on its side
+// writes a picture that lies.
+func (m Image) Upright() Image {
+    let how = m.Info.Turn
+    let mut out = clone(m)
+    out.Info.Turn = 0
+    if how < 2 || how > 8 {
+        return out
+    }
+    if how >= 5 {
+        out.W = m.H
+        out.H = m.W
+        out.Info.DPI = [2]f64{m.Info.DPI[1], m.Info.DPI[0]}
+    }
+    let size = m.Format.Size()
+    for y in 0..out.H {
+        for x in 0..out.W {
+            let mut fx = x
+            let mut fy = y
+            if how >= 5 {
+                fx = y
+                fy = x
+            }
+            if how == 2 || how == 3 || how == 7 || how == 8 {
+                fx = m.W - 1 - fx
+            }
+            if how == 3 || how == 4 || how == 6 || how == 7 {
+                fy = m.H - 1 - fy
+            }
+            let from = (fy * m.W + fx) * size
+            let to = (y * out.W + x) * size
+            for k in 0..size {
+                out.Pix[to + k] = m.Pix[from + k]
+            }
+        }
+    }
+    return out
+}
+
+// exifNum reads n bytes at i; -1 outside of the data.
+func exifNum(b []u8, i i64, n i64) i64 {
+    if i < 0 || i + n > len(b) {
+        return -1
+    }
+    let mut v = 0
+    for k in 0..n {
+        if b[0] == 'M' {
+            v = v << 8 | i64(b[i + k])
+        } else {
+            v |= i64(b[i + k]) << (k * 8)
+        }
+    }
+    return v
+}
+
+// exifPlace is where the first list of Exif data starts, or -1.
+func exifPlace(b []u8) i64 {
+    if len(b) < 8 || b[0] != b[1] || b[0] != 'I' && b[0] != 'M' || exifNum(b, 2, 2) != 42 {
+        return -1
+    }
+    let at = exifNum(b, 4, 4)
+    if at < 8 || exifNum(b, at, 2) < 0 || at + 2 + exifNum(b, at, 2) * 12 > len(b) {
+        return -1
+    }
+    return at
+}
+
+// exifFind is where in the first list what is said of that number is, or -1.
+func exifFind(b []u8, what i64) i64 {
+    let at = exifPlace(b)
+    if at < 0 {
+        return -1
+    }
+    for i in 0..exifNum(b, at, 2) {
+        if exifNum(b, at + 2 + i * 12, 2) == what {
+            return at + 2 + i * 12
+        }
+    }
+    return -1
+}
+
+// setExif keeps Exif data, and what it says that Info has too.
+func (i mut Info) setExif(b []u8) {
+    if exifPlace(b) < 0 {
+        return
+    }
+    i.Exif = clone(b)
+    let at = exifFind(b, 0x112)
+    if at >= 0 {
+        let v = exifNum(b, at + 8, 2)
+        if v >= 2 && v <= 8 {
+            i.Turn = v
+        }
+    }
+    if i.DPI[0] == 0.0 {
+        let mut unit = 2
+        let u = exifFind(b, 0x128)
+        if u >= 0 {
+            unit = exifNum(b, u + 8, 2)
+        }
+        for k in 0..2 {
+            let r = exifFind(b, 0x11a + k)
+            if r >= 0 && (unit == 2 || unit == 3) {
+                let far = exifNum(b, r + 8, 4)
+                let over = exifNum(b, far, 4)
+                let under = exifNum(b, far + 4, 4)
+                if over > 0 && under > 0 {
+                    i.DPI[k] = f64(over) / f64(under)
+                    if unit == 3 {
+                        i.DPI[k] *= 2.54
+                    }
+                }
+            }
+        }
+    }
+}
+
+// exif is Info's Exif with its Turn in it; empty when there is nothing to say.
+func (i Info) exif() []u8 {
+    let mut b = clone(i.Exif)
+    let turn = u16(min(max(i.Turn, 1), 8))
+    let le = binary.LittleEndian
+    if exifPlace(b) < 0 {
+        if turn == 1 {
+            return []u8{}
+        }
+        b = []u8{'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, u8(turn), 0, 0, 0, 0, 0, 0, 0}
+        return b
+    }
+    let big = b[0] == 'M'
+    let mut value = [4]u8{u8(turn), 0, 0, 0}
+    if big {
+        value = [4]u8{0, u8(turn), 0, 0}
+    }
+    let at = exifFind(b, 0x112)
+    if at >= 0 {
+        copy(mut b[at + 8:at + 12], value[:])
+        return b
+    }
+    if turn == 1 {
+        return b
+    }
+    // a list with one more, after all the rest: the others' places stay
+    let old = exifPlace(b)
+    let n = exifNum(b, old, 2)
+    if len(b) % 2 == 1 {
+        append(mut b, 0)
+    }
+    let to = len(b)
+    if big {
+        binary.BigEndian.PutUint32(mut b[4:8], u32(to))
+        binary.BigEndian.AppendUint16(mut b, u16(n + 1))
+    } else {
+        le.PutUint32(mut b[4:8], u32(to))
+        le.AppendUint16(mut b, u16(n + 1))
+    }
+    let mut put = false
+    for k in 0..n + 1 {
+        if !put && (k == n || exifNum(b, old + 2 + k * 12, 2) > 0x112) {
+            put = true
+            if big {
+                append(mut b, 1, 0x12, 0, 3, 0, 0, 0, 1)
+            } else {
+                append(mut b, 0x12, 1, 3, 0, 1, 0, 0, 0)
+            }
+            append(mut b, value[:]...)
+        }
+        if k < n {
+            let one = clone(b[old + 2 + k * 12:old + 14 + k * 12])
+            append(mut b, one...)
+        }
+    }
+    let after = old + 2 + n * 12
+    if after + 4 <= to {
+        let link = clone(b[after:after + 4])
+        append(mut b, link...)
+    } else {
+        append(mut b, 0, 0, 0, 0)
+    }
+    return b
+}
+
+// latin1 is a text of one byte a letter.
+func latin1(b []u8) string {
+    let mut out = ""
+    for c in b {
+        out += str(rune(c))
+    }
+    return out
+}
+
+// noted puts a text in Info, when it is one.
+func (i mut Info) noted(name string, b []u8) {
+    let text, err = string(b)
+    if err == error.No {
+        append(mut i.Notes, Note{ Name: name, Text: text })
+    } else {
+        append(mut i.Notes, Note{ Name: name, Text: latin1(b) })
+    }
+}

@@ -119,12 +119,14 @@ func Decode(data []u8) (image.Image, error) {
     let mut d = decoder{ adobe: -1 }
     let mut i = 2
     let mut scans = 0
+    let mut info image.Info
     for {
         let m, from, to, err = next(data, mut i)
         if err != error.No {
             return none, err
         }
         let part = data[from:to]
+        informed(m, part, mut info)
         if m == 0xd9 {
             break
         } else if m == 0xda {
@@ -167,7 +169,9 @@ func Decode(data []u8) (image.Image, error) {
     if d.progressive {
         let ?err = d.finish()
     }
-    return d.whole(), error.No
+    let mut out = d.whole()
+    out.Info = info
+    return out, error.No
 }
 
 // header is the size and the components.

@@ -1,9 +1,12 @@
 module tiff
 
+import "cmp"
 import "compress/lzw"
 import "compress/zlib"
 import "encoding/binary"
 import "image"
+import "math"
+import "slices"
 
 // Pack is how pixels are packed.
 type Pack i64
@@ -105,43 +108,22 @@ func EncodeAll(pages []image.Image, pack Pack) []u8 {
             }
         }
         let mut tags [][3]i64 // the number, the type, one value or where
-        let add = func(what i64, kind i64, v []i64) {
-            if len(v) == 1 {
-                append(mut tags, [3]i64{what, kind | 1 << 8, v[0]})
-                return
-            }
-            if kind == 3 && len(v) == 2 {
-                append(mut tags, [3]i64{what, kind | 2 << 8, v[0] | v[1] << 16})
-                return
-            }
-            append(mut tags, [3]i64{what, kind | len(v) << 8, len(out)})
-            for n in v {
-                if kind == 3 {
-                    le.AppendUint16(mut out, u16(n))
-                } else {
-                    le.AppendUint32(mut out, u32(n))
-                }
-            }
-            if len(out) % 2 == 1 {
-                append(mut out, 0)
-            }
-        }
-        add(tWidth, 4, []i64{m.W})
-        add(tHeight, 4, []i64{m.H})
+        add(mut out, mut tags, tWidth, 4, []i64{m.W})
+        add(mut out, mut tags, tHeight, 4, []i64{m.H})
         let mut sizes []i64
         for _ in 0..samples {
             append(mut sizes, bits)
         }
-        add(tBits, 3, sizes)
-        add(tPack, 3, []i64{[3]i64{5, 8, 1}[i64(pack)]})
-        add(tKind, 3, []i64{kind})
-        add(tStrips, 4, from)
-        add(tSamples, 3, []i64{samples})
-        add(tRows, 4, []i64{each})
-        add(tCounts, 4, long)
-        add(tPlanar, 3, []i64{1})
+        add(mut out, mut tags, tBits, 3, sizes)
+        add(mut out, mut tags, tPack, 3, []i64{[3]i64{5, 8, 1}[i64(pack)]})
+        add(mut out, mut tags, tKind, 3, []i64{kind})
+        add(mut out, mut tags, tStrips, 4, from)
+        add(mut out, mut tags, tSamples, 3, []i64{samples})
+        add(mut out, mut tags, tRows, 4, []i64{each})
+        add(mut out, mut tags, tCounts, 4, long)
+        add(mut out, mut tags, tPlanar, 3, []i64{1})
         if predict {
-            add(tPredict, 3, []i64{2})
+            add(mut out, mut tags, tPredict, 3, []i64{2})
         }
         if kind == 3 {
             let mut v = make([]i64, 768)
@@ -150,11 +132,58 @@ func EncodeAll(pages []image.Image, pack Pack) []u8 {
                 v[256 + i] = i64(c.G)
                 v[512 + i] = i64(c.B)
             }
-            add(tPalette, 3, v)
+            add(mut out, mut tags, tPalette, 3, v)
         }
         if extra {
-            add(tExtra, 3, []i64{2})
+            add(mut out, mut tags, tExtra, 3, []i64{2})
         }
+        if m.Info.Turn > 1 && m.Info.Turn <= 8 {
+            add(mut out, mut tags, tTurn, 3, []i64{m.Info.Turn})
+        }
+        if m.Info.DPI[0] > 0.0 {
+            for k in 0..2 {
+                let mut d = m.Info.DPI[k]
+                if !(d > 0.0) {
+                    d = m.Info.DPI[0]
+                }
+                let mut b []u8
+                le.AppendUint32(mut b, u32(min(math.Round(d * 10000.0), 4294967295.0)))
+                le.AppendUint32(mut b, 10000)
+                raw(mut out, mut tags, tDensity + k, 5, b)
+            }
+            add(mut out, mut tags, tUnit, 3, []i64{2})
+        }
+        if len(m.Info.XMP) > 0 {
+            raw(mut out, mut tags, tXMP, 1, m.Info.XMP)
+        }
+        if len(m.Info.Profile) > 0 {
+            raw(mut out, mut tags, tProfile, 7, m.Info.Profile)
+        }
+        for t in noteTags {
+            // those of other names go with the comment
+            let mut b []u8
+            for n in m.Info.Notes {
+                let mut known = false
+                for o in noteTags {
+                    known = known || o.name == n.Name
+                }
+                if n.Name == t.name || t.name == "Comment" && !known {
+                    if len(b) > 0 {
+                        append(mut b, '\n')
+                    }
+                    if n.Name != t.name {
+                        append(mut b, []u8(n.Name + ": ")...)
+                    }
+                    append(mut b, []u8(n.Text)...)
+                }
+            }
+            if len(b) > 0 {
+                append(mut b, 0)
+                raw(mut out, mut tags, t.tag, 2, b)
+            }
+        }
+        // a page's list is in the order of the numbers
+        slices.SortFunc(mut tags, func(a [3]i64, b [3]i64) i64 { return cmp.Compare(a[0], b[0]) })
         if len(out) > 0xfffff000 {
             panic("tiff: a file of more than 4 GB")
         }
@@ -170,6 +199,36 @@ func EncodeAll(pages []image.Image, pack Pack) []u8 {
         le.AppendUint32(mut out, 0)
     }
     return out
+}
+
+// add writes what a page says of one thing, as whole numbers.
+func add(out mut []u8, tags mut [][3]i64, what i64, kind i64, v []i64) {
+    let mut b []u8
+    for n in v {
+        if kind == 3 {
+            binary.LittleEndian.AppendUint16(mut b, u16(n))
+        } else {
+            binary.LittleEndian.AppendUint32(mut b, u32(n))
+        }
+    }
+    raw(mut out, mut tags, what, kind, b)
+}
+
+// raw writes it as its bytes: up to 4 are in the page's list itself.
+func raw(out mut []u8, tags mut [][3]i64, what i64, kind i64, b []u8) {
+    let mut at = 0
+    if len(b) <= 4 {
+        for i, c in b {
+            at |= i64(c) << (i * 8)
+        }
+    } else {
+        at = len(out)
+        append(mut out, b...)
+        if len(out) % 2 == 1 {
+            append(mut out, 0)
+        }
+    }
+    append(mut tags, [3]i64{what, kind | len(b) / sizeOf(kind) << 8, at})
 }
 
 // differ writes the row from at on as what each sample differs from the one of

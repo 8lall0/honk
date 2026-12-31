@@ -104,6 +104,7 @@ func read(data []u8, first bool) (image.Animation, error) {
     }
     let mut next = image.Frame{} // what is said of the frame that follows
     let mut clear = -1
+    let mut info image.Info
     for i < len(data) {
         let what = data[i]
         i++
@@ -111,6 +112,7 @@ func read(data []u8, first bool) (image.Animation, error) {
             if len(a.Frames) == 0 {
                 return a, bad("no picture in it")
             }
+            a.Frames[0].Image.Info = info
             return a, error.No
         }
         let mut part []u8
@@ -119,6 +121,7 @@ func read(data []u8, first bool) (image.Animation, error) {
                 break
             }
             let kind = data[i]
+            let from = i + 1
             let end, ?berr = blocks(data, i + 1, mut part)
             i = end
             if kind == 0xf9 && len(part) >= 4 {
@@ -143,6 +146,13 @@ func read(data []u8, first bool) (image.Animation, error) {
                 if a.Plays > 0 {
                     a.Plays++ // it says how many more times
                 }
+            } else if kind == 0xfe {
+                info.noted("Comment", part)
+            } else if kind == 0xff && bytes.HasPrefix(part, []u8(profileName)) {
+                info.Profile = clone(part[11:])
+            } else if kind == 0xff && bytes.HasPrefix(part, []u8(xmpName)) && end - from >= 12 + 258 {
+                // a text and not blocks: 258 bytes after it make it end as one
+                info.XMP = clone(data[from + 12:end - 258])
             }
             continue
         }
@@ -207,6 +217,7 @@ func read(data []u8, first bool) (image.Animation, error) {
         }
         append(mut a.Frames, f)
         if first {
+            a.Frames[0].Image.Info = info
             return a, error.No
         }
     }
@@ -248,11 +259,51 @@ func EncodeAll(a image.Animation) []u8 {
         put16(mut out, min(max(a.Plays - 1, 0), 65535))
         append(mut out, 0)
     }
+    putInfo(mut out, a.Frames[0].Image.Info)
     for f in a.Frames {
         frame(mut out, a, f)
     }
     append(mut out, 0x3b)
     return out
+}
+
+let profileName = "ICCRGBG1012"
+let xmpName = "XMP DataXMP"
+
+func putInfo(out mut []u8, i image.Info) {
+    if len(i.Profile) > 0 {
+        append(mut out, 0x21, 0xff, 11)
+        append(mut out, []u8(profileName)...)
+        putBlocks(mut out, i.Profile)
+    }
+    if len(i.XMP) > 0 && bytes.IndexByte(i.XMP, 0) < 0 {
+        append(mut out, 0x21, 0xff, 11)
+        append(mut out, []u8(xmpName)...)
+        append(mut out, i.XMP...)
+        append(mut out, 1)
+        for let mut v = 255; v >= 0; v-- {
+            append(mut out, u8(v))
+        }
+        append(mut out, 0)
+    }
+    for n in i.Notes {
+        let mut text = n.Text
+        if n.Name != "Comment" {
+            text = n.Name + ": " + text
+        }
+        append(mut out, 0x21, 0xfe)
+        putBlocks(mut out, []u8(text))
+    }
+}
+
+// putBlocks writes data as blocks of at most 255 bytes, and the end.
+func putBlocks(out mut []u8, b []u8) {
+    for let mut i = 0; i < len(b); i += 255 {
+        let n = min(len(b) - i, 255)
+        append(mut out, u8(n))
+        append(mut out, b[i:i + n]...)
+    }
+    append(mut out, 0)
 }
 
 func put16(out mut []u8, v i64) {
@@ -323,10 +374,5 @@ func frame(out mut []u8, a image.Animation, f image.Frame) {
     let lits = max(bits, 2)
     append(mut out, u8(lits))
     let packed, _ = lzw.Compress(m.Pix, lzw.LSB, lits) // (each is one of the palette's)
-    for let mut i = 0; i < len(packed); i += 255 {
-        let n = min(len(packed) - i, 255)
-        append(mut out, u8(n))
-        append(mut out, packed[i:i + n]...)
-    }
-    append(mut out, 0)
+    putBlocks(mut out, packed)
 }
