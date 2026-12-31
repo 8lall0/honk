@@ -140,6 +140,11 @@ func NewReader(r own io.Reader) Reader {
     return Reader{ r: r, in: make([]u8, 0), kind: -1 }
 }
 
+// newWhole reads a stream that is all there: with fill, the output stays in win.
+func newWhole(data own []u8) Reader {
+    return Reader{ r: bytes.NewBuffer([]u8{}), in: data, eof: true, kind: -1 }
+}
+
 func (f mut Reader) moreInput() bool {
     if f.eof {
         return false
@@ -431,10 +436,11 @@ let soon = 2048
 // takes (6 bits, as a shift looks at); for one or two literals 8 or 16 from bit 8
 // on, and themselves from bit 16 on; for a length long, how many extra bits from
 // bit 8 on, and what is added to them from bit 16 on. One of dists: the bits it
-// takes, the extra bits from bit 6 on, and what is added from bit 10 on.
+// takes, the extra bits from bit 6 on, and what is added from bit 10 on. Longer codes
+// have their entries behind these (see behind).
 struct tables {
-    lits  [2048]u32
-    dists [2048]u32
+    lits  [4096]u32
+    dists [2560]u32
 }
 
 // started is for a new block, after a long one taken to be long too.
@@ -453,7 +459,7 @@ func (f mut Reader) quicken() {
         f.sets = make([]tables, 1)
     }
     let t = mut f.sets[0]
-    for i in 0..len(t.lits) {
+    for i in 0..1 << fastBits {
         let e = i64(f.lit.fast[i])
         let n = e & 15
         let s = e >> 4
@@ -474,9 +480,61 @@ func (f mut Reader) quicken() {
             t.dists[i] = u32(distBase[d >> 4] << 10 | distExtra[d >> 4] << 6 | d & 15)
         }
     }
+    // longer codes: by their next 4 bits, further on
+    behind(f.lit, mut t.lits[:], func(at i64) u32 { return u32(at << 16) | u32(deep) }, func(s i64, n i64) u32 {
+        if s < 256 {
+            return u32(s << 16 | 8 << 8 | n)
+        }
+        if s > 256 && s < 286 {
+            return u32(lengthBase[s - 257] << 16 | lengthExtra[s - 257] << 8 | long | n)
+        }
+        return 0
+    })
+    behind(f.dist, mut t.dists[:], func(at i64) u32 { return u32(at << 10 | 32) }, func(s i64, n i64) u32 {
+        if s < 30 {
+            return u32(distBase[s] << 10 | distExtra[s] << 6 | n)
+        }
+        return 0
+    })
+}
+
+// behind puts h's codes of more than fastBits bits after a table of the others: an
+// entry of the table says where, with way, the 16 that go on from it are. Those for
+// which there is no room are left to fill.
+func behind(h huff, t mut []u32, way func(i64) u32, entry func(i64, i64) u32) {
+    let mut code = 0
+    let mut k = 0
+    let mut next = 1 << fastBits
+    let mut last = -1 // the table's entry whose 16 are at next - 16: codes come in order
+    for n in 1..16 {
+        for _ in 0..h.count[n] {
+            if n > fastBits {
+                let back = reverse(code, n)
+                let low = back & (1 << fastBits - 1)
+                if low != last {
+                    if next + 16 > len(t) {
+                        return
+                    }
+                    for i in next..next + 16 {
+                        t[i] = 0
+                    }
+                    t[low] = way(next)
+                    last = low
+                    next += 16
+                }
+                for let mut i = back >> fastBits; i < 16; i += 1 << (n - fastBits) {
+                    t[next - 16 + i] = entry(h.syms[k], n)
+                }
+            }
+            code++
+            k++
+        }
+        code <<= 1
+    }
 }
 
 let long = 1 << 13
+let deep = 1 << 14 // the code is longer: where to look on is in the upper half
 
 // rush is run's loop with those tables, for as long as they do: where it stops,
 // run goes on.
@@ -498,7 +556,7 @@ func rush(win mut []u8, in []u8, t tables, w0 i64, stop i64, pos0 i64, b0 u64, n
         let mut many = u64(e >> 8 & 24)
         if many != 0 {
             b >>= u64(e & 63)
-            nb = wrapSub(nb, u64(e & 63))
+            nb = wrapSub(nb, u64(e & 31))
             e = t.lits[i64(b & mask)]
             for _ in 0..3 {
                 let n = u64(e >> 8 & 24)
@@ -508,13 +566,13 @@ func rush(win mut []u8, in []u8, t tables, w0 i64, stop i64, pos0 i64, b0 u64, n
                 all |= u64(e >> 16) << (many & 63)
                 many += n
                 b >>= u64(e & 63)
-                nb = wrapSub(nb, u64(e & 63))
+                nb = wrapSub(nb, u64(e & 31))
                 e = t.lits[i64(b & mask)]
             }
             binary.LittleEndian.PutUint64(mut win[w:w + 8], all)
             w += i64(many >> 3)
         }
-        if e & u32(long) == 0 {
+        if e & u32(long | deep) == 0 {
             if e == 0 {
                 break
             }
@@ -528,11 +586,27 @@ func rush(win mut []u8, in []u8, t tables, w0 i64, stop i64, pos0 i64, b0 u64, n
             pos += i64((63 - nb & 63) >> 3)
             nb |= 56
         }
+        if e & u32(deep) != 0 {
+            e = t.lits[i64(e >> 16) + i64(b >> u64(fastBits) & 15)]
+            if e & u32(long) == 0 {
+                if e == 0 {
+                    break
+                }
+                win[w] = u8(e >> 16)
+                w++
+                b >>= u64(e & 63)
+                nb = wrapSub(nb, u64(e & 31))
+                continue
+            }
+        }
         let mut mb = b >> u64(e & 63)
         let lx = u64(e >> 8 & 7)
         let length = i64(e >> 16) + i64(mb & (1 << lx - 1))
         mb >>= lx
-        let g = t.dists[i64(mb & mask)]
+        let mut g = t.dists[i64(mb & mask)]
+        if g & 32 != 0 {
+            g = t.dists[i64(g >> 10) + i64(mb >> u64(fastBits) & 15)]
+        }
         let dx = u64(g >> 6 & 15)
         mb >>= u64(g & 63)
         let d = i64(g >> 10) + i64(mb & (1 << dx - 1))
@@ -572,7 +646,7 @@ func (f mut Reader) run(want i64) {
     // room for what is wanted, and over it for 8 literals and one match,
     // whose copy may write 8 bytes too many
     let over = 8 + 258 + 8
-    let mut room = min(end - w, 32768) + over
+    let mut room = min(end - w, 1024) + over
     for room > 0 {
         let n = min(room, len(zeroMatch))
         append(mut f.win, zeroMatch[0:n]...)

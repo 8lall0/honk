@@ -7,9 +7,11 @@ module zlib
 
 import "bytes"
 import "compress/flate"
+import "encoding/binary"
 import "errors"
 import "hash/adler32"
 import "io"
+import "slices"
 
 let ErrChecksum = error("zlib: invalid checksum")
 let ErrDictionary = error("zlib: invalid dictionary")
@@ -33,7 +35,12 @@ struct Reader {
 
 // NewReader reads the stream's header from r.
 func NewReader(r own io.Reader) (Reader, error) {
-    let mut zr = Reader{ z: flate.NewReader(r), sum: adler32.New() }
+    return opened(flate.NewReader(r))
+}
+
+// opened reads the header.
+func opened(z own flate.Reader) (Reader, error) {
+    let mut zr = Reader{ z: z, sum: adler32.New() }
     let h = zr.z.rawBytes(2)
     if len(h) < 2 {
         if len(h) == 0 {
@@ -173,4 +180,28 @@ func Compress(data []u8, level i64) ([]u8, error) {
 func Decompress(data []u8) ([]u8, error) {
     let mut z, ?err = NewReader(bytes.NewBuffer(clone(data)))
     return io.ReadAll(mut z)
+}
+
+// unpack is the first most bytes of a stream, which others of std have whole; fewer
+// when it ends before. The checksum is looked at when the stream ends there.
+func unpack(data own []u8, most i64) ([]u8, error) {
+    let mut z, ?err = opened(flate.newWhole(data))
+    slices.Grow(mut z.z.win, most + 512) // what fill may need over it
+    z.z.fill(most)
+    let mut out = take(mut z.z.win)
+    if z.z.err != error.No {
+        return out, clone(z.z.err)
+    }
+    if len(out) >= most {
+        truncate(mut out, most)
+        return out, error.No
+    }
+    let t = z.z.rawBytes(4)
+    if len(t) < 4 {
+        return out, io.ErrUnexpectedEOF
+    }
+    if binary.BigEndian.Uint32(t) != adler32.Checksum(out) {
+        return out, ErrChecksum
+    }
+    return out, error.No
 }
