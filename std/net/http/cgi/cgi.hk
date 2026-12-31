@@ -1,0 +1,332 @@
+// Package cgi is the Common Gateway Interface (RFC 3875), as Go's: a web server
+// that starts a program for each request. Both sides are here.
+//
+// A program some web server starts:
+//
+//     let mut mux = http.NewServeMux()
+//     mux.HandleFunc("/", hello)
+//     let ?err = cgi.Serve(mux)
+//
+// A server that starts programs:
+//
+//     let h = cgi.Handler{ Path: "/usr/lib/cgi-bin/hello", Root: "/hello" }
+//     mux.HandleFunc("/hello/", func(w mut http.ResponseWriter, r mut http.Request) { h.ServeHTTP(mut w, mut r) })
+//
+// A program for each request takes its time: a server of its own (net/http), or
+// net/http/fcgi, answers faster.
+module cgi
+
+import "crypto/tls"
+import "errors"
+import "fmt"
+import "io"
+import "net"
+import "net/http"
+import "net/textproto"
+import "net/url"
+import "os"
+import "os/exec"
+import "path/filepath"
+import "strconv"
+import "strings"
+
+// Request is the request in this program's environment and standard input.
+func Request() (http.Request, error) {
+    let mut vars map[string]string
+    for kv in os.Environ() {
+        let k, v, ok = strings.Cut(kv, "=")
+        if ok {
+            vars.set(clone(k), clone(v))
+        }
+    }
+    let mut r, ?err = RequestFromMap(vars)
+    if r.ContentLength > 0 {
+        r.Body = http.NewBodyReader(io.LimitReader(os.Stdin(), r.ContentLength))
+    }
+    return r, error.No
+}
+
+// RequestFromMap is the request that variables of CGI describe, without its body.
+func RequestFromMap(vars map[string]string) (http.Request, error) {
+    let var = func(name string) string {
+        let v, _ = vars.getClone(name)
+        return v
+    }
+    let method = var("REQUEST_METHOD")
+    if method == "" {
+        return http.Request{}, error("cgi: no REQUEST_METHOD in environment")
+    }
+    let proto = var("SERVER_PROTOCOL")
+    let mut major = 1
+    let mut minor = 0
+    if proto != "INCLUDED" { // (a server side include's)
+        let a, b, ok = strings.Cut(strings.TrimPrefix(proto, "HTTP/"), ".")
+        let x, e1 = strconv.Atoi(a)
+        let y, e2 = strconv.Atoi(b)
+        if proto == "HTTP/2" || proto == "HTTP/3" { // (written so by some servers)
+            major = i64(proto[5] - '0')
+        } else if !ok || !strings.HasPrefix(proto, "HTTP/") || e1 != error.No || e2 != error.No {
+            return http.Request{}, error("cgi: invalid SERVER_PROTOCOL version")
+        } else {
+            major = x
+            minor = y
+        }
+    }
+    let mut r = http.Request{ Method: method, Proto: proto, ProtoMajor: major, ProtoMinor: minor, Close: true, Host: var("HTTP_HOST") }
+    let length = var("CONTENT_LENGTH")
+    if length != "" {
+        let n, err = strconv.ParseInt(length, 10)
+        if err != error.No || n < 0 {
+            return http.Request{}, error("cgi: bad CONTENT_LENGTH in environment: " + length)
+        }
+        r.ContentLength = n
+    }
+    if var("CONTENT_TYPE") != "" {
+        r.Header.Set("Content-Type", var("CONTENT_TYPE"))
+    }
+    for k, v in vars {
+        if strings.HasPrefix(k, "HTTP_") && k != "HTTP_HOST" {
+            r.Header.Add(strings.ReplaceAll(k[5:], "_", "-"), v)
+        }
+    }
+    let mut target = var("REQUEST_URI")
+    if target == "" {
+        target = var("SCRIPT_NAME") + var("PATH_INFO")
+        if var("QUERY_STRING") != "" {
+            target += "?" + var("QUERY_STRING")
+        }
+    }
+    r.RequestURI = clone(target)
+    let https = var("HTTPS")
+    let mut scheme = "http://"
+    if https == "on" || https == "ON" || https == "1" {
+        r.TLS = tls.ConnectionState{ HandshakeComplete: true }
+        scheme = "https://"
+    }
+    if r.Host != "" && !strings.Contains(target, "://") {
+        target = scheme + r.Host + target
+    }
+    let u, uerr = url.Parse(target)
+    if uerr != error.No {
+        return http.Request{}, error("cgi: not a URL: " + target)
+    }
+    r.URL = u
+    let port, _ = strconv.Atoi(var("REMOTE_PORT"))
+    r.RemoteAddr = net.JoinHostPort(var("REMOTE_ADDR"), str(port))
+    return r, error.No
+}
+
+// Serve answers this program's request with handler.
+func Serve(handler own http.ServeMux) error {
+    let r, ?err = Request()
+    let mut w = http.newGatewayWriter(r.Method, os.Stdout())
+    handler.ServeHTTP(mut w, r)
+    w.Flush()
+    return clone(w.err)
+}
+
+// Handler answers a request by starting a program for it.
+struct Handler {
+    Path string // the program
+    // Root is the start of the URL's path that names the program; the rest is its
+    // PATH_INFO. "" is "/".
+    Root string
+    // Dir is where the program runs ("": where it is).
+    Dir        string
+    Env        []string // variables of its own, "key=value"
+    InheritEnv []string // the names of this program's variables it gets (PATH it gets anyway)
+    Args       []string
+}
+
+// (what the systems need to find libraries and themselves, as Go's)
+let inherited = [9]string{"LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SystemRoot", "COMSPEC", "PATHEXT", "WINDIR", "TEMP", "TMP", "PERL5LIB"}
+
+// ServeHTTP starts the program with r and gives its answer to w as it comes. What it
+// writes to standard error goes to this program's. An answer that only names another
+// path (a Location of no host) goes to the client, as a redirect.
+func (h Handler) ServeHTTP(w mut http.ResponseWriter, r mut http.Request) {
+    if r.ContentLength < 0 {
+        http.Error(mut w, "Chunked request bodies are not supported by CGI.", http.StatusBadRequest)
+        return
+    }
+    let vars = h.variables(r)
+    for v in vars {
+        if strings.Contains(v, "\0") {
+            http.Error(mut w, "Bad Request", http.StatusBadRequest)
+            return
+        }
+    }
+    let err = h.run(mut w, mut r, vars)
+    if err != error.No {
+        let mut e = os.Stderr()
+        let _, _ = fmt.Fprintln(mut e, "cgi: " + h.Path + ": " + str(err))
+        if w.status == 0 {
+            http.Error(mut w, "Internal Server Error", http.StatusInternalServerError)
+        } else {
+            w.Abort() // (the client must not take it for whole)
+        }
+    }
+}
+
+// variables is the program's environment.
+func (h Handler) variables(r http.Request) []string {
+    let root = strings.TrimRight(h.Root, "/")
+    let secure = r.TLS.Version != 0
+    let mut port = "80"
+    if secure {
+        port = "443"
+    }
+    let mut name = clone(r.Host)
+    let host, p, perr = net.SplitHostPort(r.Host)
+    if perr == error.No {
+        name = host
+        port = p
+    }
+    let mut from = clone(r.RemoteAddr)
+    let mut out = []string{"SERVER_SOFTWARE=honk", "SERVER_PROTOCOL=HTTP/1.1", "GATEWAY_INTERFACE=CGI/1.1", "HTTP_HOST=" + r.Host, "SERVER_NAME=" + name,
+        "SERVER_PORT=" + port, "REQUEST_METHOD=" + r.Method, "QUERY_STRING=" + r.URL.RawQuery, "REQUEST_URI=" + r.URL.RequestURI(),
+        "PATH_INFO=" + strings.TrimPrefix(r.URL.Path, root), "SCRIPT_NAME=" + root, "SCRIPT_FILENAME=" + h.Path}
+    let ip, rport, rerr = net.SplitHostPort(r.RemoteAddr)
+    if rerr == error.No {
+        from = ip
+        append(mut out, "REMOTE_PORT=" + rport)
+    }
+    append(mut out, "REMOTE_ADDR=" + from)
+    append(mut out, "REMOTE_HOST=" + from)
+    if secure {
+        append(mut out, "HTTPS=on")
+    }
+    for k, vs in r.Header {
+        // (Proxy would be HTTP_PROXY, which programs take for their own; a _ could
+        // pass for the - of another field)
+        if k == "Proxy" || k == "Host" || strings.Contains(k, "_") {
+            continue
+        }
+        let mut sep = ", "
+        if k == "Cookie" {
+            sep = "; "
+        }
+        append(mut out, "HTTP_" + strings.ReplaceAll(strings.ToUpper(k), "-", "_") + "=" + strings.Join(vs, sep))
+    }
+    if r.ContentLength > 0 {
+        append(mut out, "CONTENT_LENGTH=" + str(r.ContentLength))
+    }
+    if r.Header.Get("Content-Type") != "" {
+        append(mut out, "CONTENT_TYPE=" + r.Header.Get("Content-Type"))
+    }
+    let mut path = os.Getenv("PATH")
+    if path == "" {
+        path = "/bin:/usr/bin:/usr/local/bin"
+    }
+    append(mut out, "PATH=" + path)
+    for n in h.InheritEnv {
+        inherit(mut out, n)
+    }
+    for n in inherited {
+        inherit(mut out, n)
+    }
+    return with(out, h.Env)
+}
+
+func inherit(out mut []string, name string) {
+    let v = os.Getenv(name)
+    if v != "" {
+        append(mut out, name + "=" + v)
+    }
+}
+
+// with is vars and more, the later of two of one name.
+func with(vars []string, more []string) []string {
+    let mut all map[string]string
+    for list in 0..2 {
+        let mut some = clone(vars)
+        if list == 1 {
+            some = clone(more)
+        }
+        for v in some {
+            let k, _, _ = strings.Cut(v, "=")
+            all.set(clone(k), clone(v))
+        }
+    }
+    let mut out []string
+    for _, v in all {
+        append(mut out, clone(v))
+    }
+    return out
+}
+
+func (h Handler) run(w mut http.ResponseWriter, r mut http.Request, vars []string) error {
+    let mut c = exec.Command(h.Path, h.Args...)
+    c.Env = clone(vars)
+    c.Dir = clone(h.Dir)
+    if h.Dir == "" {
+        c.Path, _ = filepath.Abs(h.Path)
+        c.Dir = filepath.Dir(c.Path)
+    }
+    c.Stderr = os.Stderr()
+    if r.ContentLength > 0 {
+        c.Stdin = take(mut r.Body)
+    }
+    let said, ?perr = c.StdoutPipe()
+    let ?serr = c.Start()
+    let err = answer(mut w, said)
+    if err != error.No {
+        let _ = c.Process.Kill()
+    }
+    // (how the program ended is its own affair once it has answered)
+    let _ = c.Wait()
+    return err
+}
+
+// answer reads what a program says and gives it to w.
+func answer(w mut http.ResponseWriter, said own io.Reader) error {
+    let mut in = textproto.NewReader(said)
+    let mut status = 0
+    let mut any = false
+    let h, herr = in.Header()
+    if herr != error.No {
+        return error("not a CGI answer: " + str(herr))
+    }
+    for k in h.Keys() {
+        for v in h.Values(k) {
+            any = true
+            if k == "Status" {
+                let code, _, _ = strings.Cut(strings.TrimSpace(v), " ")
+                let n, err = strconv.Atoi(code)
+                if err != error.No || n < 100 || n > 999 {
+                    return error("bogus status: " + v)
+                }
+                status = n
+            } else {
+                w.Header.Add(k, v)
+            }
+        }
+    }
+    if !any {
+        return error("no header")
+    }
+    if status == 0 && w.Header.Get("Location") != "" {
+        status = http.StatusFound
+    }
+    if status == 0 && w.Header.Get("Content-Type") == "" {
+        return error("missing required Content-Type in headers")
+    }
+    if status == 0 {
+        status = http.StatusOK
+    }
+    w.WriteHeader(status)
+    let mut buf = make([]u8, 32768)
+    for {
+        let n, err = in.Read(mut buf)
+        if n > 0 {
+            let _, ?werr = w.Write(buf[:n])
+            w.Flush() // (it may be waiting for the client's sight of it)
+        }
+        if errors.Is(err, io.EOF) {
+            return error.No
+        }
+        if err != error.No {
+            return err
+        }
+    }
+}

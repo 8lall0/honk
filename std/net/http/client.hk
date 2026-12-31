@@ -55,7 +55,13 @@ struct Client {
     // ("http://name:password@host:3128"; ""; none). https goes through it
     // as a tunnel it cannot read. The usual variable is read like this:
     // http.Client{ Proxy: os.Getenv("HTTPS_PROXY") }.
-    Proxy  string
+    Proxy string
+    // Trace is told of each step of a request as it is taken: what it is about, and
+    // its error if it failed. To see where the time goes:
+    //     let start = time.Now()
+    //     let c = http.Client{ Trace: func(s http.TraceStep, about string, err error) { fmt.Println(time.Since(start), s, about, err) } }
+    // HTTP/3 tells only TraceAnswered.
+    Trace  func(TraceStep, string, error)
     pool   sync.Mutex[idlePool]
     pooled bool
 }
@@ -215,7 +221,7 @@ func proxyAuth(h mut Header, u url.URL) {
 // tunnel is a connection to addr through the proxy (CONNECT).
 func (c Client) tunnel(addr string, timeout time.Duration, dl time.Time) (net.Conn, error) {
     let u, at, ?err = proxyAt(c.Proxy)
-    let mut cn, ?derr = net.DialTimeout("tcp", at, timeout)
+    let mut cn, ?derr = c.connect(at, timeout)
     let ?serr = cn.SetDeadline(dl)
     let mut h Header
     proxyAuth(mut h, u)
@@ -312,6 +318,7 @@ func (c Client) Do(req Request) (Response, error) {
         }
         let once = sent.Body.streamed()
         let mut resp, err = c.roundTrip(mut sent, dl)
+        c.trace(TraceAnswered, resp.Status, err)
         if err != error.No {
             let cerr = overErr(req.Context)
             if cerr != error.No {
@@ -420,6 +427,7 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
         if haveH2 && !upgrade {
             let r, sent = h2Do(h, req, dl)
             if sent && (r.err == error.No || !r.unprocessed) {
+                c.trace(TraceReused, addr, error.No)
                 if r.err != error.No {
                     return Response{}, r.err
                 }
@@ -429,6 +437,7 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
         let mut conn, rd, found = c.takeIdle(key)
         rd.watch(req.Context, dl)
         if found {
+            c.trace(TraceReused, addr, error.No)
             if !dl.IsZero() {
                 let _ = conn.SetDeadline(dl)
             }
@@ -469,23 +478,33 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
             config.ServerName = req.URL.Hostname()
         }
         config.NextProtos = protos
+        let mut cn net.Conn
         if c.Proxy == "" {
-            let tc, ?terr = tls.DialTimeout("tcp", addr, config, timeout)
-            alpn = tc.ConnectionState().NegotiatedProtocol
-            conn = tc
+            let direct, ?derr = c.connect(addr, timeout)
+            cn = direct
+            let _ = cn.SetDeadline(dl)
         } else {
-            let cn, ?perr = c.tunnel(addr, timeout, dl)
-            let mut tc = tls.Client(cn, config)
-            let ?herr = tc.Handshake()
-            alpn = tc.ConnectionState().NegotiatedProtocol
-            conn = tc
+            let through, ?perr = c.tunnel(addr, timeout, dl)
+            cn = through
         }
+        c.trace(TraceSecure, config.ServerName, error.No)
+        let mut tc = tls.Client(cn, config)
+        let herr = tc.Handshake()
+        alpn = tc.ConnectionState().NegotiatedProtocol
+        c.trace(TraceSecured, alpn, herr)
+        if herr != error.No {
+            return Response{}, herr
+        }
+        if c.Proxy == "" {
+            let _ = tc.SetDeadline(time.Time{})
+        }
+        conn = tc
     } else if c.Proxy == "" {
-        let cn, ?err = net.DialTimeout("tcp", addr, timeout)
+        let cn, ?err = c.connect(addr, timeout)
         conn = cn
     } else {
         let u, at, ?perr = proxyAt(c.Proxy)
-        let cn, ?err = net.DialTimeout("tcp", at, timeout)
+        let cn, ?err = c.connect(at, timeout)
         conn = cn
         req.proxied = true
         proxyAuth(mut req.Header, u)

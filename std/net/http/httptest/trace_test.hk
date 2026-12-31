@@ -1,0 +1,44 @@
+module httptest
+
+import "io"
+import "net/http"
+import "strings"
+import "testing"
+
+func TestTrace(t mut testing.T) error {
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/", func(w mut http.ResponseWriter, r mut http.Request) { let _, _ = w.Write([]u8("hi")) })
+    let mut plain = NewServer(clone(mux))
+    let mut secure = NewTLSServer(mux)
+    for s in 0..2 {
+        let mut target = clone(plain.URL)
+        let mut c = plain.Client()
+        let mut want = "TraceResolve TraceResolved TraceConnect TraceConnected TraceAnswered TraceReused TraceAnswered"
+        if s == 1 {
+            target = clone(secure.URL)
+            c = secure.Client()
+            want = "TraceResolve TraceResolved TraceConnect TraceConnected TraceSecure TraceSecured TraceAnswered TraceReused TraceAnswered"
+        }
+        let seen = rc([]string{})
+        let log = clone(seen)
+        c.Trace = func(step http.TraceStep, about string, err error) {
+            if err != error.No {
+                log.update(func(l mut []string) { append(mut l, about + " " + str(err)) })
+            }
+            log.update(func(l mut []string) { append(mut l, str(step)) })
+        }
+        for _ in 0..2 {
+            let mut r, ?err = c.Get(target)
+            let b, ?berr = io.ReadAll(mut r.Body)
+            if len(b) != 2 {
+                t.Errorf("%v", b)
+            }
+        }
+        if strings.ReplaceAll(strings.Join(seen.get(), " "), "http.", "") != want {
+            t.Errorf("%v: %v", target, seen.get())
+        }
+    }
+    plain.Close()
+    secure.Close()
+    return error.No
+}

@@ -1,0 +1,73 @@
+module cgi
+
+import "net/http/httptest"
+import "strings"
+import "testing"
+
+func TestRequestFromMap(t mut testing.T) error {
+    let mut vars map[string]string
+    for v in [12]string{"SERVER_PROTOCOL=HTTP/1.1", "REQUEST_METHOD=GET", "HTTP_HOST=example.com", "HTTP_REFERER=elsewhere", "HTTP_USER_AGENT=goclient",
+        "HTTP_FOO_BAR=baz", "REQUEST_URI=/path?a=b", "CONTENT_LENGTH=123", "CONTENT_TYPE=text/xml", "REMOTE_ADDR=5.6.7.8", "REMOTE_PORT=54321", "HTTPS=1"} {
+        let k, val, _ = strings.Cut(v, "=")
+        vars.set(clone(k), clone(val))
+    }
+    let r, ?err = RequestFromMap(vars)
+    if r.Method != "GET" || r.URL.String() != "https://example.com/path?a=b" || r.Header.Get("Foo-Bar") != "baz" || r.Header.Get("User-Agent") != "goclient" ||
+        r.Header.Get("Content-Type") != "text/xml" || r.ContentLength != 123 || r.RemoteAddr != "5.6.7.8:54321" || r.Host != "example.com" || !r.TLS.HandshakeComplete {
+        t.Errorf("%v %v %v", r.Method, r.URL.String(), r.Header)
+    }
+    for bad in [4]string{"CONTENT_LENGTH=-1", "CONTENT_LENGTH=x", "SERVER_PROTOCOL=FTP", "REQUEST_METHOD="} {
+        let k, v, _ = strings.Cut(bad, "=")
+        let mut m = clone(vars)
+        m.set(clone(k), clone(v))
+        let _, e = RequestFromMap(m)
+        if e == error.No {
+            t.Errorf("%v", bad)
+        }
+    }
+    return error.No
+}
+
+func TestAnswer(t mut testing.T) {
+    let says = [8][2]string{
+        {"Content-Type: a/b\r\nX: 1\nX: 2\n\nbody\n", "200 body\n [\"1\" \"2\"] error.No"},
+        {"Status: 404 Gone away\nContent-Type: a/b\n\n", "404  [] error.No"},
+        {"Location: /x\n\n", "302  [] error.No"},
+        {"Status: 99\n\nbody", "200  [] bogus status: 99"},
+        {"X: 1\n\nbody", "200  [\"1\"] missing required Content-Type in headers"},
+        {"\nbody", "200  [] no header"},
+        {"", "200  [] "},
+        {"no colon\n\n", "200  [] "},
+    }
+    for s in says {
+        let mut w = httptest.NewRecorder()
+        let err = answer(mut w, strings.NewReader(s[0]))
+        let body, _ = string(w.BodyBytes())
+        let got = str(w.Code()) + " " + body + " " + str(w.Header.Values("X")) + " " + str(err)
+        if !strings.HasPrefix(got, s[1]) || err == error.No && !strings.HasSuffix(s[1], "error.No") {
+            t.Errorf("%q: %q", s[0], got)
+        }
+    }
+}
+
+func TestVariables(t mut testing.T) {
+    let mut r = httptest.NewRequest("POST", "http://ex.org:81/run/a%20b?q=1", []u8("hi"))
+    r.Header.Set("Proxy", "http://evil")
+    r.Header.Set("X_Real", "1")
+    r.Header.Add("Cookie", "a=1")
+    r.Header.Add("Cookie", "b=2")
+    let all = "\n" + strings.Join(Handler{ Path: "/bin/x", Root: "/run/", Env: []string{"SERVER_PORT=9", "MINE=1"} }.variables(r), "\n") + "\n"
+    for v in [8]string{"PATH_INFO=/a b", "SCRIPT_NAME=/run", "SERVER_PORT=9", "MINE=1", "SERVER_NAME=ex.org", "HTTP_COOKIE=a=1; b=2", "CONTENT_LENGTH=2", "QUERY_STRING=q=1"} {
+        if !strings.Contains(all, "\n" + v + "\n") {
+            t.Errorf("no %v in %v", v, all)
+        }
+    }
+    if strings.Contains(all, "HTTP_PROXY") || strings.Contains(all, "X_REAL") || strings.Contains(all, "SERVER_PORT=81") {
+        t.Errorf("%v", all)
+    }
+    let mut w = httptest.NewRecorder()
+    Handler{ Path: "/no/such/program" }.ServeHTTP(mut w, mut r)
+    if w.Code() != 500 {
+        t.Errorf("%v", w.Code())
+    }
+}

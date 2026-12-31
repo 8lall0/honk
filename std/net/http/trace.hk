@@ -1,0 +1,58 @@
+module http
+
+import "net"
+import "reflect"
+import "strings"
+import "time"
+
+// TraceStep is a step of a request that Client.Trace hears of (Go's
+// net/http/httptrace).
+enum TraceStep {
+    TraceReused    // an open connection is used again: the next is TraceAnswered
+    TraceResolve   // looking up a host
+    TraceResolved  // its addresses, or an error
+    TraceConnect   // to an address
+    TraceConnected // or not: an error (another address may follow)
+    TraceSecure    // the TLS handshake with a server
+    TraceSecured   // the protocol agreed on ("h2", "http/1.1"), or an error
+    TraceAnswered  // the answer's header came: its status, or an error
+}
+
+func (c Client) trace(step TraceStep, about string, err error) {
+    if !reflect.IsZero(c.Trace) {
+        c.Trace(step, about, err)
+    }
+}
+
+// connect is net.DialTimeout; told step by step if there is a Trace.
+func (c Client) connect(addr string, timeout time.Duration) (net.Conn, error) {
+    if reflect.IsZero(c.Trace) {
+        return net.DialTimeout("tcp", addr, timeout)
+    }
+    let start = time.Now()
+    let host, port, ?err = net.SplitHostPort(addr)
+    c.trace(TraceResolve, host, error.No)
+    let ips, lerr = net.LookupHost(host)
+    c.trace(TraceResolved, strings.Join(ips, " "), lerr)
+    if lerr != error.No {
+        return net.Conn{}, lerr
+    }
+    let mut first error
+    for ip in ips {
+        let mut left = timeout
+        if timeout > 0 {
+            left = max(timeout - time.Since(start), 1) // (0 would be no limit)
+        }
+        let at = net.JoinHostPort(ip, port)
+        c.trace(TraceConnect, at, error.No)
+        let conn, derr = net.DialTimeout("tcp", at, left)
+        c.trace(TraceConnected, at, derr)
+        if derr == error.No {
+            return conn, error.No
+        }
+        if first == error.No {
+            first = derr
+        }
+    }
+    return net.Conn{}, first
+}

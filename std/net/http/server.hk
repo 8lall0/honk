@@ -296,6 +296,8 @@ struct ResponseWriter {
     abort      bool      // the stream is to be reset (the deadline passed)
     rec        bool      // newRecorder's: the body stays in buf
     flushed    bool      // a recorder's Flush was called
+    gateway    bool      // newGatewayWriter's: the response goes to out as CGI has it
+    out        io.Writer
 }
 
 // WriteHeader sends the status code (once: later calls are ignored).
@@ -334,6 +336,16 @@ func (w mut ResponseWriter) Write(data []u8) (i64, error) {
     }
     if w.rec {
         append(mut w.buf, data...)
+        return len(data), error.No
+    }
+    if w.gateway {
+        append(mut w.buf, data...)
+        if len(w.buf) >= 16384 {
+            w.gatewayFlush()
+            if w.err != error.No {
+                return 0, clone(w.err)
+            }
+        }
         return len(data), error.No
     }
     if w.h2 {
@@ -382,6 +394,10 @@ func (w mut ResponseWriter) Flush() {
     }
     if w.rec {
         w.flushed = true
+        return
+    }
+    if w.gateway {
+        w.gatewayFlush()
         return
     }
     if w.h2 {

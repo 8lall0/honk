@@ -1,0 +1,32 @@
+module http
+
+import "io"
+
+// newGatewayWriter is a ResponseWriter that writes the response to out as a CGI
+// program does (net/http/cgi, net/http/fcgi): a Status field, the header, the body.
+// Its handler done, the caller calls Flush.
+func newGatewayWriter(method string, out own io.Writer) ResponseWriter {
+    return ResponseWriter{ gateway: true, method: method, out: out, clen: -1, is11: true }
+}
+
+func (w mut ResponseWriter) gatewayFlush() {
+    if w.err != error.No {
+        return
+    }
+    let body = take(mut w.buf)
+    let mut all []u8
+    if !w.sent {
+        w.sent = true
+        if len(body) > 0 && !w.Header.Has("Content-Type") && !w.Header.Has("Content-Encoding") {
+            w.Header.Set("Content-Type", DetectContentType(body))
+        }
+        all = []u8(format("Status: %v %v\r\n%v\r\n", w.status, StatusText(w.status), w.Header.text([]string{"Status"})))
+    }
+    if w.method != "HEAD" {
+        append(mut all, body...)
+    }
+    if len(all) > 0 {
+        let _, err = w.out.Write(all)
+        w.err = err
+    }
+}

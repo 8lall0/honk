@@ -1,0 +1,140 @@
+module fcgi
+
+import "fmt"
+import "io"
+import "math/rand"
+import "net"
+import "net/http"
+import "strings"
+import "testing"
+import "thread"
+import "time"
+
+func app(w mut http.ResponseWriter, r mut http.Request) {
+    let b, err = io.ReadAll(mut r.Body)
+    let user, ok = Env(r, "REMOTE_USER")
+    let text, _ = string(b)
+    let _, _ = fmt.Fprint(mut w, r.Method, " ", r.URL.Path, " ", text, " ", err, " ", user, ok)
+}
+
+func rec(b mut []u8, kind i64, id i64, data []u8, pad i64) {
+    append(mut b, 1, u8(kind), 0, u8(id), u8(len(data) >> 8), u8(len(data) & 255), u8(pad), 0)
+    append(mut b, data...)
+    for _ in 0..pad {
+        append(mut b, 9)
+    }
+}
+
+func vars(path string) []u8 {
+    let mut b []u8
+    for v in [5]string{"REQUEST_METHOD=POST", "SERVER_PROTOCOL=HTTP/1.1", "REMOTE_USER=ada", "REQUEST_URI=" + path, "LONG=" + strings.Repeat("x", 300)} {
+        let k, val, _ = strings.Cut(v, "=")
+        append(mut b, u8(len(k)))
+        if len(val) < 128 {
+            append(mut b, u8(len(val)))
+        } else {
+            append(mut b, 128, 0, u8(len(val) >> 8), u8(len(val) & 255))
+        }
+        append(mut b, []u8(k)...)
+        append(mut b, []u8(val)...)
+    }
+    return b
+}
+
+func begin(b mut []u8, id i64, role u8, keep u8) {
+    rec(mut b, typeBegin, id, []u8{0, role, keep, 0, 0, 0, 0, 0}, 0)
+}
+
+func request(b mut []u8, id i64, path string, parts []string, keep u8) {
+    begin(mut b, id, 1, keep)
+    let v = vars(path)
+    rec(mut b, typeParams, id, v[:50], 5)
+    rec(mut b, typeParams, id, v[50:], 0)
+    rec(mut b, typeParams, id, []u8{}, 0)
+    for p in parts {
+        rec(mut b, typeStdin, id, []u8(p), 3)
+    }
+    rec(mut b, typeStdin, id, []u8{}, 0)
+}
+
+// said is what the program answers to b: its records, one a line.
+func said(at string, b []u8) (string, error) {
+    let mut c, ?err = net.Dial("tcp", at)
+    let _ = c.SetDeadline(time.Now().Add(10 * time.Second))
+    let _, _ = c.Write(b)
+    let _ = c.CloseWrite()
+    let all, _ = io.ReadAll(mut c)
+    let mut out = ""
+    let mut i = 0
+    for i + 8 <= len(all) {
+        let n = i64(all[i + 4]) << 8 | i64(all[i + 5])
+        let text, terr = string(clone(all[i + 8:i + 8 + n]))
+        if i64(all[i + 1]) == typeStdout && terr == error.No {
+            out += fmt.Sprintf("%v %v %q\n", all[i + 1], all[i + 3], text)
+        } else {
+            out += fmt.Sprintf("%v %v %v\n", all[i + 1], all[i + 3], all[i + 8:i + 8 + n])
+        }
+        i += 8 + n + i64(all[i + 6])
+    }
+    return out, error.No
+}
+
+func listen(l own net.Listener, p thread.Pool) {
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/", app)
+    let _ = ServeOn(l, mux, p)
+}
+
+func TestServe(t mut testing.T) error {
+    let l, ?err = net.Listen("tcp", "127.0.0.1:0")
+    let at = l.Addr()
+    let p = thread.NewPool(4)
+    p.Go(listen(l, p))
+    let answer = func(id i64, text string) string {
+        return fmt.Sprintf("6 %v %q\n6 %v \"\"\n3 %v [0 0 0 0 0 0 0 0]\n", id,
+            "Status: 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + text, id, id)
+    }
+    // two on one connection, a question before them
+    let mut b []u8
+    rec(mut b, typeGetValues, 0, []u8("\u{f}\0FCGI_MPXS_CONNS"), 0)
+    rec(mut b, 77, 0, []u8{}, 0)
+    request(mut b, 1, "/a", []string{"one ", "two"}, 1)
+    request(mut b, 2, "/b", []string{}, 0)
+    let got, ?e1 = said(at, b)
+    let want = "10 0 [15 1 70 67 71 73 95 77 80 88 83 95 67 79 78 78 83 48]\n11 0 [77 0 0 0 0 0 0 0]\n" + answer(1, "POST /a one two error.No adatrue") + answer(2, "POST /b  error.No adatrue")
+    if got != want {
+        t.Errorf("got\n%v\nwant\n%v", got, want)
+    }
+    // another role; a request inside another; one given up
+    b = []u8{}
+    begin(mut b, 1, 2, 1)
+    begin(mut b, 1, 1, 1)
+    begin(mut b, 3, 1, 1)
+    rec(mut b, typeAbort, 1, []u8{}, 0)
+    begin(mut b, 4, 1, 0)
+    rec(mut b, typeParams, 4, vars("/c"), 0)
+    rec(mut b, typeParams, 4, []u8{}, 0)
+    rec(mut b, typeStdin, 4, []u8("half"), 0)
+    rec(mut b, typeAbort, 4, []u8{}, 0)
+    let got2, ?e2 = said(at, b)
+    let want2 = "3 1 [0 0 0 0 3 0 0 0]\n3 3 [0 0 0 0 1 0 0 0]\n3 1 [0 0 0 0 0 0 0 0]\n" + answer(4, "POST /c half fcgi: request aborted by web server adatrue")
+    if got2 != want2 {
+        t.Errorf("got\n%v\nwant\n%v", got2, want2)
+    }
+    // damaged: the program goes on
+    let mut whole []u8
+    request(mut whole, 1, "/a", []string{"one ", "two"}, 0)
+    let mut r = rand.New(1, 2)
+    for _ in 0..300 {
+        let mut bad = clone(whole[:r.Int64N(len(whole)) + 1])
+        for _ in 0..3 {
+            bad[r.Int64N(len(bad))] = u8(r.Int64N(256))
+        }
+        let _, ?e3 = said(at, bad)
+    }
+    let last, ?e4 = said(at, whole)
+    if last != answer(1, "POST /a one two error.No adatrue") {
+        t.Errorf("%v", last)
+    }
+    return error.No
+}

@@ -1,0 +1,358 @@
+// Package fcgi is FastCGI's responder, as Go's: a program that answers requests a
+// web server (nginx, Apache, Caddy) passes on over a socket.
+//
+//     let mut mux = http.NewServeMux()
+//     mux.HandleFunc("/", hello)
+//     let l, ?err = net.Listen("tcp", "127.0.0.1:9000")    // or "unix", "/run/hello.sock"
+//     let ?err2 = fcgi.Serve(l, mux)
+//
+// Whoever can connect can say anything of a request, the client's address too:
+// listen only where the web server is. A connection has one request at a time, and
+// may have others after it.
+module fcgi
+
+import "context"
+import "errors"
+import "io"
+import "net"
+import "net/http"
+import "net/http/cgi"
+import "routine"
+import "sync"
+import "thread"
+import "time"
+
+// ErrRequestAborted is the error of reading the body of a request the web server
+// gave up.
+let ErrRequestAborted = error("fcgi: request aborted by web server")
+
+// ErrConnClosed is the error of reading the body of a request whose connection ended.
+let ErrConnClosed = error("fcgi: connection to web server closed")
+
+// (the types of records)
+let typeBegin = 1
+let typeAbort = 2
+let typeEnd = 3
+let typeParams = 4
+let typeStdin = 5
+let typeStdout = 6
+let typeGetValues = 9
+let typeGetValuesResult = 10
+let typeUnknown = 11
+
+let statusComplete = u8(0)
+let statusCannotMultiplex = u8(1)
+let statusUnknownRole = u8(3)
+
+let maxParams = 1 << 20
+let maxRecord = 65528 // (a multiple of 8: no padding)
+
+struct record {
+    kind i64
+    id   i64
+    data []u8
+}
+
+// Serve answers the requests of each connection to l with handler, one thread for
+// each CPU; it returns only on error.
+func Serve(l own net.Listener, handler own http.ServeMux) error {
+    return ServeOn(l, handler, thread.NewPool(routine.NumCPU()))
+}
+
+// ServeOn is Serve on the threads of pool.
+func ServeOn(l own net.Listener, handler own http.ServeMux, pool thread.Pool) error {
+    let mut ln = l
+    for {
+        let c, err = ln.Accept()
+        if err == error.No {
+            pool.Go(serve(c, clone(handler)))
+        } else if errors.Is(err, net.ErrClosed) {
+            return err
+        } else {
+            time.Sleep(5 * time.Millisecond) // (too many open files...)
+        }
+    }
+}
+
+// line is a connection: its halves are for the handler's body and its response.
+struct line {
+    in  sync.Mutex[incoming]
+    out sync.Mutex[net.WriteHalf]
+}
+
+struct incoming {
+    r    net.ReadHalf
+    buf  []u8 // read, not used yet from at on
+    at   i64
+    id   i64  // the request being answered, 0 for none
+    left []u8 // of its body, from used on
+    used i64
+    over bool // no more of its body
+    gone bool // the connection is of no more use
+}
+
+func serve(conn own net.Conn, handler own http.ServeMux) {
+    let mut c = conn
+    let r, w, err = c.Split()
+    if err != error.No {
+        return
+    }
+    let l = line{ in: sync.NewMutex(incoming{ r: r }), out: sync.NewMutex(w) }
+    let mut keep = true
+    for keep {
+        let mut vars map[string]string
+        let mut id = 0
+        l.in.Lock(func(in mut incoming) {
+            id = in.begin(l.out, mut vars, mut keep)
+        })
+        if id == 0 {
+            return
+        }
+        l.answer(id, vars, handler)
+    }
+}
+
+// begin reads to the end of the next request's variables, and gives its id: 0 if
+// there is none.
+func (in mut incoming) begin(out sync.Mutex[net.WriteHalf], vars mut map[string]string, keep mut bool) i64 {
+    let mut params []u8
+    in.id = 0
+    for !in.gone {
+        let r, err = in.next(out)
+        if err != error.No {
+            return 0
+        }
+        if r.kind == typeBegin && len(r.data) == 8 && in.id == 0 && r.id != 0 {
+            if i64(r.data[0]) << 8 | i64(r.data[1]) != 1 {
+                let _ = put(out, typeEnd, r.id, []u8{0, 0, 0, 0, statusUnknownRole, 0, 0, 0})
+                if r.data[2] & 1 == 0 {
+                    return 0
+                }
+                continue
+            }
+            in.id = r.id
+            keep = r.data[2] & 1 == 1
+        } else if r.kind == typeAbort && r.id == in.id && in.id != 0 {
+            let _ = put(out, typeEnd, r.id, []u8{0, 0, 0, 0, statusComplete, 0, 0, 0})
+            if !keep {
+                return 0
+            }
+            in.id = 0
+            truncate(mut params, 0)
+        } else if r.kind == typeParams && r.id == in.id && in.id != 0 {
+            if len(r.data) > 0 {
+                append(mut params, r.data...)
+                if len(params) > maxParams {
+                    return 0
+                }
+                continue
+            }
+            if !pairs(params, mut vars) {
+                return 0
+            }
+            in.over = false
+            truncate(mut in.left, 0)
+            in.used = 0
+            return in.id
+        }
+        // (anything else is what is left of a request answered already)
+    }
+    return 0
+}
+
+// next reads a record. Those about the connection, or other requests, it answers.
+func (in mut incoming) next(out sync.Mutex[net.WriteHalf]) (record, error) {
+    for {
+        let ?err = in.fill(8)
+        let at = in.at
+        let kind = i64(in.buf[at + 1])
+        let id = i64(in.buf[at + 2]) << 8 | i64(in.buf[at + 3])
+        let n = i64(in.buf[at + 4]) << 8 | i64(in.buf[at + 5])
+        let pad = i64(in.buf[at + 6])
+        if in.buf[at] != 1 {
+            in.gone = true
+            return record{}, error("fcgi: invalid header version")
+        }
+        let ?err2 = in.fill(8 + n + pad)
+        let r = record{ kind: kind, id: id, data: clone(in.buf[in.at + 8:in.at + 8 + n]) }
+        in.at += 8 + n + pad
+        if kind == typeGetValues {
+            values(out, r.data)
+        } else if kind == typeBegin && in.id != 0 && id != in.id {
+            let _ = put(out, typeEnd, id, []u8{0, 0, 0, 0, statusCannotMultiplex, 0, 0, 0})
+        } else if id == 0 {
+            let _ = put(out, typeUnknown, 0, []u8{u8(kind), 0, 0, 0, 0, 0, 0, 0})
+        } else {
+            return r, error.No
+        }
+    }
+}
+
+// fill reads until n bytes are there to use.
+func (in mut incoming) fill(n i64) error {
+    if in.at > 0 && in.at + n > len(in.buf) {
+        in.buf = clone(in.buf[in.at:])
+        in.at = 0
+    }
+    let mut some = make([]u8, 0)
+    for len(in.buf) - in.at < n {
+        if len(some) == 0 {
+            some = make([]u8, 8192)
+        }
+        let got, err = in.r.Read(mut some)
+        append(mut in.buf, some[:got]...)
+        if err != error.No && len(in.buf) - in.at < n {
+            in.gone = true
+            return ErrConnClosed
+        }
+    }
+    return error.No
+}
+
+// body reads the request's.
+struct body {
+    l line
+}
+
+func (b mut body) Read(p mut []u8) (i64, error) {
+    let room = len(p)
+    let mut got []u8
+    let mut err error
+    b.l.in.Lock(func(in mut incoming) {
+        for in.used == len(in.left) && !in.over {
+            let mut r, e = in.next(b.l.out)
+            if e != error.No {
+                err = e
+                in.over = true
+                return
+            }
+            if r.id != in.id {
+                continue
+            }
+            if r.kind == typeAbort {
+                err = ErrRequestAborted
+                in.over = true
+                return
+            }
+            if r.kind == typeStdin {
+                in.left = take(mut r.data)
+                in.used = 0
+                in.over = len(in.left) == 0
+            }
+        }
+        if in.used == len(in.left) {
+            err = io.EOF
+            return
+        }
+        let n = min(room, len(in.left) - in.used)
+        got = clone(in.left[in.used:in.used + n])
+        in.used += n
+    })
+    for i in 0..len(got) {
+        p[i] = got[i]
+    }
+    return len(got), err
+}
+
+// output takes the response.
+struct output {
+    l  line
+    id i64
+}
+
+func (o mut output) Write(p []u8) (i64, error) {
+    let mut err error
+    for let mut at = 0; at < len(p) && err == error.No; at += maxRecord {
+        err = put(o.l.out, typeStdout, o.id, p[at:min(len(p), at + maxRecord)])
+    }
+    return len(p), err
+}
+
+func (l line) answer(id i64, vars map[string]string, handler http.ServeMux) {
+    let made, err = cgi.RequestFromMap(vars)
+    let mut r = made
+    let mut w = http.newGatewayWriter(r.Method, output{ l: clone(l), id: id })
+    if err != error.No {
+        http.Error(mut w, "Bad Request", http.StatusBadRequest)
+    } else {
+        for k, v in vars {
+            r.Context = context.WithValue(r.Context, "fcgi " + k, v)
+        }
+        r.Body = http.NewBodyReader(body{ l: clone(l) })
+        handler.ServeHTTP(mut w, r)
+    }
+    w.Flush()
+    if w.abort {
+        // (the web server sees that it is not whole)
+        l.in.Lock(func(in mut incoming) { in.gone = true })
+        return
+    }
+    let _ = put(l.out, typeStdout, id, []u8{})
+    let _ = put(l.out, typeEnd, id, []u8{0, 0, 0, 0, statusComplete, 0, 0, 0})
+}
+
+// Env is a variable the web server gave with r ("REMOTE_USER", "DOCUMENT_ROOT"...).
+func Env(r http.Request, name string) (string, bool) {
+    return r.Context.Value("fcgi " + name)
+}
+
+func put(out sync.Mutex[net.WriteHalf], kind i64, id i64, data []u8) error {
+    let pad = -len(data) & 7
+    let mut b = []u8{1, u8(kind), u8(id >> 8), u8(id & 255), u8(len(data) >> 8), u8(len(data) & 255), u8(pad), 0}
+    append(mut b, data...)
+    for _ in 0..pad {
+        append(mut b, 0)
+    }
+    let mut err error
+    out.Lock(func(w mut net.WriteHalf) {
+        let _, e = w.Write(b)
+        err = e
+    })
+    return err
+}
+
+// values answers what the web server asks of this program.
+func values(out sync.Mutex[net.WriteHalf], asked []u8) {
+    let mut names map[string]string
+    let mut b []u8
+    let _ = pairs(asked, mut names)
+    if names.has("FCGI_MPXS_CONNS") {
+        append(mut b, 15, 1)
+        append(mut b, []u8("FCGI_MPXS_CONNS0")...)
+    }
+    let _ = put(out, typeGetValuesResult, 0, b)
+}
+
+// pairs reads names and values, each after its length.
+func pairs(b []u8, all mut map[string]string) bool {
+    let mut at = 0
+    for at < len(b) {
+        let n, a1 = size(b, at)
+        let v, a2 = size(b, a1)
+        if a2 > len(b) || n > len(b) - a2 || v > len(b) - a2 - n {
+            return false
+        }
+        let name, e1 = string(clone(b[a2:a2 + n]))
+        let value, e2 = string(clone(b[a2 + n:a2 + n + v]))
+        // (one that is not text is left out)
+        if e1 == error.No && e2 == error.No {
+            all.set(name, value)
+        }
+        at = a2 + n + v
+    }
+    return true
+}
+
+// size reads a length, and where it ends: past b if it is not all there.
+func size(b []u8, at i64) (i64, i64) {
+    if at >= len(b) {
+        return 0, len(b) + 1
+    }
+    if b[at] < 128 {
+        return i64(b[at]), at + 1
+    }
+    if at + 4 > len(b) {
+        return 0, len(b) + 1
+    }
+    return i64(b[at] & 127) << 24 | i64(b[at + 1]) << 16 | i64(b[at + 2]) << 8 | i64(b[at + 3]), at + 4
+}
