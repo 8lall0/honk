@@ -1,0 +1,189 @@
+module textproto
+
+import "bytes"
+import "errors"
+import "io"
+import "strings"
+import "testing"
+
+// slow gives a text byte by byte.
+struct slow {
+    s  string
+    at i64
+}
+
+func (s mut slow) Read(p mut []u8) (i64, error) {
+    if s.at == len(s.s) {
+        return 0, clone(io.EOF)
+    }
+    p[0] = s.s[s.at]
+    s.at++
+    return 1, error.No
+}
+
+func TestAnswer(t mut testing.T) {
+    let cases = [11][3]string{
+        {"250 done\r\n", "2", "250 done error.No"},
+        {"250\n", "250", "250  error.No"},
+        {"250-one\r\n250-two\r\n250 three\r\n", "25", "250 one\ntwo\nthree error.No"},
+        {"220-FTP\r\nhello\r\n 221 not yet\r\n220 end\r\n", "0", "220 FTP\nhello\n 221 not yet\nend error.No"},
+        {"550 no such user\r\n", "2", "550 no such user 550 no such user"},
+        {"hello\r\n", "0", "0  textproto: not an answer: hello"},
+        {"250x\r\n", "0", "0  textproto: not an answer: 250x"},
+        {"099 x\r\n", "0", "0  textproto: not an answer: 099 x"},
+        {"250-one\r\n", "0", "0  EOF"},
+        {"250 on", "0", "0  unexpected EOF"},
+        {"", "0", "0  EOF"},
+    }
+    for c in cases {
+        let mut want = 0
+        for r in c[1] {
+            want = want * 10 + i64(r - '0')
+        }
+        let mut r = NewReader(slow{ s: c[0] })
+        let code, text, err = r.Answer(want)
+        let got = str(code) + " " + text + " " + str(err)
+        if got != c[2] {
+            t.Errorf("%q: %q, not %q", c[0], got, c[2])
+        }
+    }
+    let mut r = NewReader(strings.NewReader("421 bye\n"))
+    let _, _, err = r.Answer(2)
+    let e, ok = errors.As[Error](err)
+    if !ok || e.Code != 421 {
+        t.Errorf("%v", err)
+    }
+}
+
+func TestHeader(t mut testing.T) {
+    let mut r = NewReader(slow{ s: "subject: one\r\n  and two \r\nX-A:1\nx-a: 2\r\n\r\nthe body" })
+    let h, err = r.Header()
+    let body, berr = io.ReadAll(mut r)
+    if err != error.No || berr != error.No || h.Get("Subject") != "one and two" || str(h.Values("X-A")) != str([]string{"1", "2"}) || !bytes.Equal(body, []u8("the body")) {
+        t.Errorf("%v %v %v", h, err, berr)
+    }
+    for bad in []string{" a: b\n\n", "no colon\n\n", "a b: c\n\n", ": c\n\n", "a : b\n\n", "a: b\n", "a: b", strings.Repeat("a: b\n", 10001) + "\n"} {
+        let mut r = NewReader(strings.NewReader(bad))
+        let _, err = r.Header()
+        if err == error.No {
+            t.Errorf("%.20q: no error", bad)
+        }
+    }
+}
+
+func TestTooLong(t mut testing.T) {
+    let long = strings.Repeat("a", 3000)
+    let what = []string{long, long + "\n", "a: " + long + "\n\n", "250 " + long + "\n", strings.Repeat("250-abc\r\n", 400), strings.Repeat("k: v\n", 400), strings.Repeat("\n", 3000)}
+    for i, s in what {
+        let mut n = 0
+        for part in 0..4 {
+            let mut r = NewReader(strings.NewReader(s))
+            r.Max = 1000
+            let mut err error
+            match part {
+                0 { let _, e = r.Line(); err = e }
+                1 { let _, e = r.Header(); err = e }
+                2 { let _, _, e = r.Answer(0); err = e }
+                else { let _, e = r.Dot(); err = e }
+            }
+            if errors.Is(err, ErrTooLong) {
+                n++
+            }
+        }
+        if n == 0 {
+            t.Errorf("%v: never too long", i)
+        }
+    }
+    let mut r = NewReader(strings.NewReader(strings.Repeat("a", 1000) + "\r\nb\n"))
+    r.Max = 1000
+    let a, err = r.Line()
+    let b, err2 = r.Line()
+    if len(a) != 1000 || err != error.No || b != "b" || err2 != error.No {
+        t.Errorf("%v %v %v %v", len(a), err, b, err2)
+    }
+}
+
+func TestDot(t mut testing.T) {
+    let cases = [6][2]string{
+        {"", ".\r\n"},
+        {"a", "a\r\n.\r\n"},
+        {"a\n.\n..b\n", "a\r\n..\r\n...b\r\n.\r\n"},
+        {"a\r\nb\n", "a\r\nb\r\n.\r\n"},
+        {"\n.", "\r\n..\r\n.\r\n"},
+        {"\r\n", "\r\n.\r\n"},
+    }
+    for c in cases {
+        let sent, _ = string(Dotted([]u8(c[0])))
+        if sent != c[1] {
+            t.Errorf("%q: %q", c[0], sent)
+        }
+        let mut r = NewReader(slow{ s: sent + "next\n" })
+        let got, err = r.Dot()
+        let next, nerr = r.Line()
+        let mut want = strings.ReplaceAll(c[0], "\r\n", "\n")
+        if want != "" && !strings.HasSuffix(want, "\n") {
+            want += "\n"
+        }
+        let text, _ = string(got)
+        if text != want || err != error.No || next != "next" || nerr != error.No {
+            t.Errorf("%q: read %q, %v; then %q, %v", c[0], text, err, next, nerr)
+        }
+    }
+    let mut r = NewReader(strings.NewReader("a\nb\n"))
+    let _, err = r.Dot()
+    if !errors.Is(err, io.ErrUnexpectedEOF) {
+        t.Errorf("no end: %v", err)
+    }
+}
+
+// both ends of a connection, one after the other
+struct ends {
+    says strings.Reader
+    got  rc []u8
+}
+
+func (e mut ends) Read(p mut []u8) (i64, error) {
+    return e.says.Read(mut p)
+}
+
+func (e mut ends) Write(p []u8) (i64, error) {
+    e.got.update(func(g mut []u8) { append(mut g, p...) })
+    return len(p), error.No
+}
+
+func TestConn(t mut testing.T) {
+    let got = rc([]u8{})
+    let mut c = NewConn(ends{ says: strings.NewReader("220 hi\r\n250 ok\r\n"), got: clone(got) })
+    let _, hi, e1 = c.R.Answer(220)
+    let e2 = c.Send("MAIL FROM:<a@b>")
+    let e3 = c.Send("RCPT TO:<x>\r\nDATA")
+    let e4 = c.SendDot([]u8(".x"))
+    let mut sent = ""
+    got.read(func(g []u8) {
+        let s, _ = string(g)
+        sent = s
+    })
+    if hi != "hi" || e1 != error.No || e2 != error.No || e3 == error.No || e4 != error.No || sent != "MAIL FROM:<a@b>\r\n..x\r\n.\r\n" {
+        t.Errorf("%v %v %v %v %v %q", hi, e1, e2, e3, e4, sent)
+    }
+}
+
+func FuzzReader(f mut testing.F) {
+    f.Add([]u8("250-a\r\n250 b\r\na: b\n c\n\n.x\n.\n"))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let mut r = NewReader(bytes.NewReader(clone(data)))
+        r.Max = 100
+        for _ in 0..20 {
+            let _, _, _ = r.Answer(0)
+            let _, _ = r.Header()
+            let d, err = r.Dot()
+            if len(d) > 100 {
+                t.Error("longer than Max")
+            }
+            if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+                return
+            }
+            let _, _ = r.Line()
+        }
+    })
+}

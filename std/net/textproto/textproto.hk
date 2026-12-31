@@ -1,0 +1,370 @@
+// Package textproto speaks the protocols made of lines, as SMTP, NNTP, FTP and
+// POP3 are: commands, answers with a code, headers, and texts that end with a dot.
+//
+//     let mut c = textproto.NewConn(conn)
+//     let _, hello, ?err = c.R.Answer(2)          // 2xx, else an Error
+//     let ?err2 = c.Send("MAIL FROM:<zoe@example.com>")
+//     let _, _, ?err3 = c.R.Answer(250)
+//
+// The other side is not trusted: what is longer than the Reader's Max is an
+// error, and a command with a line's end in it is not sent.
+module textproto
+
+import "bytes"
+import "errors"
+import "io"
+import "mime/multipart"
+import "strings"
+
+// ErrTooLong is of a line, a header, an answer or a text longer than Max.
+let ErrTooLong = error("textproto: too long")
+
+// the most lines of a header
+let maxLines = 10000
+
+// Error is an answer with another code than the one wanted (errors.As finds
+// it).
+struct Error {
+    Code i64
+    Text string
+}
+
+func (e Error) Error() string {
+    return format("%v %v", e.Code, e.Text)
+}
+
+enum source {
+    in(io.Reader)
+    both(io.ReadWriter)
+}
+
+// Reader reads lines, and what is made of them. It reads ahead: what comes after
+// them is to be read from it (Read).
+struct Reader {
+    // the most bytes of one thing read: a line, a header, an answer, a text
+    Max i64
+
+    src source
+    buf []u8
+    at  i64 // of what is not read yet, in buf
+}
+
+// NewReader is a Reader of r, whose Max is 1 MB.
+func NewReader(r own io.Reader) Reader {
+    return Reader{ Max: 1 << 20, src: source.in(r) }
+}
+
+// fill reads more; it is an EOF if there is none.
+func (r mut Reader) fill() error {
+    if r.at == len(r.buf) {
+        truncate(mut r.buf, 0)
+        r.at = 0
+    } else if r.at > 65536 {
+        r.buf = clone(r.buf[r.at:])
+        r.at = 0
+    }
+    let mut p = make([]u8, 4096)
+    for _ in 0..100 {
+        let mut n = 0
+        let mut err error
+        match r.src {
+            source.in(s) {
+                n, err = s.Read(mut p)
+            }
+            source.both(s) {
+                n, err = s.Read(mut p)
+            }
+        }
+        append(mut r.buf, p[:n]...)
+        if n > 0 {
+            return error.No
+        }
+        if err != error.No {
+            return err
+        }
+    }
+    return clone(io.ErrNoProgress)
+}
+
+// Read reads bytes as they are: what follows the lines, a body of a known length.
+func (r mut Reader) Read(p mut []u8) (i64, error) {
+    if len(p) == 0 {
+        return 0, error.No
+    }
+    if r.at == len(r.buf) {
+        let ?err = r.fill()
+    }
+    let n = min(len(p), len(r.buf) - r.at)
+    copy(mut p[:n], r.buf[r.at:r.at + n])
+    r.at += n
+    return n, error.No
+}
+
+// line is the next line with at most max bytes.
+func (r mut Reader) line(max i64) ([]u8, error) {
+    let mut seen = 0
+    for {
+        let i = bytes.IndexByte(r.buf[r.at + seen:], '\n')
+        if i >= 0 {
+            let mut end = r.at + seen + i
+            let next = end + 1
+            if end > r.at && r.buf[end - 1] == '\r' {
+                end--
+            }
+            if end - r.at > max {
+                return []u8{}, clone(ErrTooLong)
+            }
+            let l = clone(r.buf[r.at:end])
+            r.at = next
+            return l, error.No
+        }
+        seen = len(r.buf) - r.at
+        if seen > max + 1 {
+            return []u8{}, clone(ErrTooLong)
+        }
+        let err = r.fill()
+        if err != error.No {
+            if seen > 0 && errors.Is(err, io.EOF) {
+                return []u8{}, clone(io.ErrUnexpectedEOF)
+            }
+            return []u8{}, err
+        }
+    }
+}
+
+func text(l []u8) (string, error) {
+    let s, err = string(l)
+    if err != error.No {
+        return "", error("textproto: a line that is not UTF-8")
+    }
+    return s, error.No
+}
+
+// Line is the next line, without its end (\n or \r\n). The end of the input in
+// the middle of one is an io.ErrUnexpectedEOF.
+func (r mut Reader) Line() (string, error) {
+    let l, ?err = r.line(r.Max)
+    return text(l)
+}
+
+func blank(c u8) bool {
+    return c == ' ' || c == '\t'
+}
+
+// Header reads a header as MIME's: lines "Key: value", some going on in the next
+// one (it starts with a space), until an empty line.
+func (r mut Reader) Header() (multipart.Header, error) {
+    let mut h multipart.Header
+    let mut key = ""
+    let mut value = ""
+    let mut left = r.Max
+    let mut lines = 0
+    for {
+        let l, ?err = r.line(left)
+        lines++
+        if lines > maxLines {
+            return h, clone(ErrTooLong)
+        }
+        left -= len(l) + 2
+        if left < 0 {
+            return h, clone(ErrTooLong)
+        }
+        let s, ?terr = text(l)
+        if s != "" && blank(s[0]) {
+            if key == "" {
+                return h, error("textproto: a header that starts with a space")
+            }
+            value += " " + strings.Trim(s, " \t")
+            continue
+        }
+        if key != "" {
+            h.Add(key, strings.Trim(value, " \t"))
+        }
+        if s == "" {
+            return h, error.No
+        }
+        let k, v, ok = strings.Cut(s, ":")
+        if !ok || !token(k) {
+            return h, error(format("textproto: not a line of a header: %v", str(shown(s))))
+        }
+        key = k
+        value = v
+    }
+}
+
+// shown is what an error shows of a line.
+func shown(s string) string {
+    if len(s) <= 60 {
+        return clone(s)
+    }
+    let mut n = 60
+    for n > 0 && s[n] & 0xC0 == 0x80 {
+        n--
+    }
+    return s[:n] + "..."
+}
+
+// token reports whether k can be a header's key.
+func token(k string) bool {
+    for i in 0..len(k) {
+        let c = k[i]
+        if c <= ' ' || c >= 127 || strings.IndexByte("()<>@,;:\\\"/[]?={}", c) >= 0 {
+            return false
+        }
+    }
+    return k != ""
+}
+
+// Answer reads an answer, "250 done", or of several lines "250-one", "250 two",
+// whose text then has these lines. want is the code it must have, or how it must
+// start: 2 for 2xx, 25 for 25x; 0 is any. Another one is an Error.
+func (r mut Reader) Answer(want i64) (i64, string, error) {
+    let mut code = 0
+    let mut out = ""
+    let mut left = r.Max
+    let mut first = true
+    for {
+        let l, ?err = r.line(left)
+        left -= len(l) + 2
+        if left < 0 {
+            return 0, "", clone(ErrTooLong)
+        }
+        let s, ?terr = text(l)
+        let c = codeOf(s)
+        let last = len(s) == 3 || len(s) > 3 && s[3] == ' '
+        if first {
+            first = false
+            if c < 0 || !last && s[3] != '-' {
+                return 0, "", error("textproto: not an answer: " + str(shown(s)))
+            }
+            code = c
+            out = rest(s)
+            if last {
+                break
+            }
+            continue
+        }
+        if c == code && last {
+            out += "\n" + rest(s)
+            break
+        }
+        if c == code && s[3] == '-' {
+            out += "\n" + rest(s)
+        } else {
+            out += "\n" + s // (as it is: FTP's servers do so)
+        }
+    }
+    if want > 0 && code != want && code / 10 != want && code / 100 != want {
+        return code, out, errors.From(Error{ Code: code, Text: clone(out) })
+    }
+    return code, out, error.No
+}
+
+func rest(s string) string {
+    if len(s) <= 4 {
+        return ""
+    }
+    return clone(s[4:])
+}
+
+// codeOf is the code a line starts with, or -1.
+func codeOf(s string) i64 {
+    if len(s) < 3 {
+        return -1
+    }
+    let mut n = 0
+    for i in 0..3 {
+        if s[i] < '0' || s[i] > '9' {
+            return -1
+        }
+        n = n * 10 + i64(s[i] - '0')
+    }
+    if n < 100 {
+        return -1
+    }
+    return n
+}
+
+// Dot reads a text up to the line that is only a dot; its lines end with \n, and
+// those that started with a dot have lost the one put before it (WriteDot).
+func (r mut Reader) Dot() ([]u8, error) {
+    let mut out []u8
+    for {
+        let l, err = r.line(r.Max - len(out))
+        if err != error.No {
+            if errors.Is(err, io.EOF) {
+                return out, clone(io.ErrUnexpectedEOF)
+            }
+            return out, err
+        }
+        let mut from = 0
+        if len(l) > 0 && l[0] == '.' {
+            if len(l) == 1 {
+                return out, error.No
+            }
+            from = 1
+        }
+        if len(out) + len(l) + 1 > r.Max {
+            return out, clone(ErrTooLong)
+        }
+        append(mut out, l[from:]...)
+        append(mut out, '\n')
+    }
+}
+
+// Conn is a connection of such a protocol: R reads what comes.
+struct Conn {
+    R Reader
+}
+
+// NewConn is a Conn on a connection (a net.Conn, a tls.Conn).
+func NewConn(rw own io.ReadWriter) Conn {
+    return Conn{ R: Reader{ Max: 1 << 20, src: source.both(rw) } }
+}
+
+func (c mut Conn) write(p []u8) error {
+    match c.R.src {
+        source.both(w) {
+            let _, ?err = w.Write(p)
+        }
+        source.in(_) {
+        }
+    }
+    return error.No
+}
+
+// Send sends a line. One with a line's end in it is an error: what comes from
+// elsewhere, an address or a name, cannot add a command.
+func (c mut Conn) Send(line string) error {
+    if strings.ContainsAny(line, "\r\n") {
+        return error("textproto: a line's end inside a line")
+    }
+    return c.write([]u8(line + "\r\n"))
+}
+
+// SendDot sends a text as Dot reads it (Dotted).
+func (c mut Conn) SendDot(data []u8) error {
+    return c.write(Dotted(data))
+}
+
+// Dotted is a text as these protocols send it: lines ending with \r\n, those
+// that start with a dot with one more, then a line that is only a dot.
+func Dotted(data []u8) []u8 {
+    let mut out []u8
+    let mut start = true
+    for i, c in data {
+        if start && c == '.' {
+            append(mut out, '.')
+        }
+        if c == '\n' && (i == 0 || data[i - 1] != '\r') {
+            append(mut out, '\r')
+        }
+        append(mut out, c)
+        start = c == '\n'
+    }
+    if !start {
+        append(mut out, '\r', '\n')
+    }
+    append(mut out, '.', '\r', '\n')
+    return out
+}
