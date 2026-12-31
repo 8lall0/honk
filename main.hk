@@ -632,7 +632,8 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
     let mut extra []string
     if arch != "arm64" {
         // smallest code; division and decimals, which these cores have no
-        // instructions for, are libgcc's (RISC-V, Xtensa: soft.c's), memory and
+        // instructions for, are libgcc's (RISC-V, Xtensa: soft.c's; ARM:
+        // soft.c's floor and the like, which libgcc lacks), memory and
         // atomics rt.c's
         rtPath = out + ".honk.c"
         append(mut extra, clone(rtPath)) // before libgcc: its memcpy and the like come first
@@ -680,7 +681,7 @@ func clangFreestanding(ir string, out string, arch string, explicit string, plat
         rt = embed.File("std/internal/arm/rt.c")
         if arch == "avr" {
             rt = embed.File("std/internal/riscv/soft.c") + embed.File("std/internal/avr/rt.c")
-        } else if arch != "armv6m" {
+        } else {
             rt += embed.File("std/internal/riscv/soft.c")
         }
         let rerr = os.WriteFile(rtPath, []u8(rt))

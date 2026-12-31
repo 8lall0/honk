@@ -242,6 +242,14 @@ func (g mut Gen) nativeBody(key string) string {
     if strings.HasPrefix(key, "std/math.") {
         let name = clone(key[9:len(key)])
         let f = mathFn(name)
+        if name == "Round" && g.arch == "wasm64" {
+            // no instruction rounds a half away from zero, and there is no
+            // libm to call. x - trunc(x) is exact; the sign keeps -0.0
+            g.useIntrinsic("declare double @llvm.trunc.f64(double)")
+            g.useIntrinsic("declare double @llvm.fabs.f64(double)")
+            g.useIntrinsic("declare double @llvm.copysign.f64(double, double)")
+            return "\n  %t = call double @llvm.trunc.f64(double %p0)\n  %d = fsub double %p0, %t\n  %a = call double @llvm.fabs.f64(double %d)\n  %half = fcmp oge double %a, 5.0e-1\n  %one = select i1 %half, double 1.0, double 0.0\n  %u = call double @llvm.fabs.f64(double %t)\n  %v = fadd double %u, %one\n  %r = call double @llvm.copysign.f64(double %v, double %p0)\n  ret double %r"
+        }
         if isMath2(name) {
             g.useIntrinsic(sp("declare double @%s(double, double)", f))
             return sp("\n  %%r = call double @%s(double %%p0, double %%p1)\n  ret double %%r", f)

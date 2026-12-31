@@ -75,6 +75,8 @@ wasm() {
         ./honk build -os wasm -arch $arch -noopt -o "$LOG/stack.wasm" tests/wasm/stack || return 1
         node "$LOG/honk.js" "$LOG/stack.wasm" 2>&1 | grep -q 'stack overflow in main.big' || { echo "$arch: a frame larger than a goroutine's stack was not stopped"; return 1; }
     done
+    ./honk build -os wasm -o "$LOG/check.wasm" playground || return 1
+    node --stack-size=7000 tests/wasm/playground.mjs "$LOG/honk.js" "$LOG/check.wasm" || return 1
     set --
     command -v google-chrome-stable >/dev/null && set -- chrome
     command -v firefox >/dev/null && set -- "$@" firefox

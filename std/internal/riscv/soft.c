@@ -1,5 +1,5 @@
 // What a chip without a floating-point unit (RISC-V's rv32imac, the ESP32-S3,
-// AVR, whose int is 16 bits) computes by calls: f64 and f32 (IEEE 754, rounded to nearest, ties to even) and 64-bit
+// AVR, whose int is 16 bits; on ARM a part) computes by calls: f64 and f32 (IEEE 754, rounded to nearest, ties to even) and 64-bit
 // division. The names are the compiler's; a value travels as its bits.
 // scripts/soft.sh compares every function with the host's processor.
 #ifdef __AVR__
@@ -51,7 +51,7 @@ static u64 pack(u64 sign, int e, u64 m) {
 }
 
 // the same as an f32
-static u32 pack32(u64 sign, int e, u64 m) {
+__attribute__((unused)) static u32 pack32(u64 sign, int e, u64 m) {
     u32 s = (u32)(sign >> 32);
     e -= 1023 - 127;
     if (e <= 0) {
@@ -79,6 +79,12 @@ static int split(u64 a, u64 *m) {
     return 1 - n;
 }
 
+#ifdef __arm__ // arithmetic is libgcc's there: only what it lacks, trunc to fmaximum
+#define __adddf3 __aeabi_dadd
+#define __subdf3 __aeabi_dsub
+u64 __adddf3(u64 a, u64 b);
+u64 __subdf3(u64 a, u64 b);
+#else
 u64 __adddf3(u64 a, u64 b) {
     if ((a & ~SIGN) < (b & ~SIGN)) {
         u64 t = a;
@@ -161,6 +167,8 @@ u64 __divdf3(u64 a, u64 b) {
     return pack(sign, e, q | (m != 0));
 }
 
+#endif
+
 // a towards 0
 u64 trunc(u64 a) {
     int e = (int)(a >> 52 & 0x7ff) - 1023;
@@ -212,6 +220,7 @@ static int order(u64 a, u64 b, int other) {
     if ((a ^ b) & SIGN) return a & SIGN ? -1 : 1;
     return (a < b) == !(a & SIGN) ? -1 : 1;
 }
+#ifndef __arm__
 int __eqdf2(u64 a, u64 b) { return order(a, b, 1); }
 int __nedf2(u64 a, u64 b) { return order(a, b, 1); }
 int __ltdf2(u64 a, u64 b) { return order(a, b, 1); }
@@ -219,15 +228,17 @@ int __ledf2(u64 a, u64 b) { return order(a, b, 1); }
 int __gtdf2(u64 a, u64 b) { return order(a, b, -1); }
 int __gedf2(u64 a, u64 b) { return order(a, b, -1); }
 int __unorddf2(u64 a, u64 b) { return (a & ~SIGN) > INF || (b & ~SIGN) > INF; }
+#endif
 
 // the smaller and the larger one; -0 is below 0, not a number wins
 u64 fminimum(u64 a, u64 b) {
-    if (__unorddf2(a, b)) return __adddf3(a, b);
+    if ((a & ~SIGN) > INF || (b & ~SIGN) > INF) return __adddf3(a, b);
     int o = order(a, b, 0);
     return o ? (o < 0 ? a : b) : a | b;
 }
 u64 fmaximum(u64 a, u64 b) { return fminimum(a ^ SIGN, b ^ SIGN) ^ SIGN; }
 
+#ifndef __arm__
 u64 __extendsfdf2(u32 a) {
     u64 sign = (u64)(a & SIGN32) << 32;
     u32 x = a << 1 >> 1;
@@ -348,4 +359,5 @@ i64 __ashrdi3(i64 v, int n) {
     if (!n) return v;
     return (i64)((u64)(u32)(hi >> n) << 32 | ((u32)hi << (32 - n) | lo >> n));
 }
+#endif
 #endif
