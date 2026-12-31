@@ -108,6 +108,7 @@ a line here, the spec in step.
 | `docs/` | decisions.md, implementation.md (runtime/backend/std internals), limits.md, guide.md (its programs run in the suite, `-run guide`), safety.md, natives.md (each std native's safety argument; the suite checks every key has a row), the spec |
 | `proof/` | Lean 4: soundness (`check_sound`), Verify.lean (honkverify), Interp.lean; `tla/` runtime protocols (channels, park/wake, run queues, hosting, wakers, pools, shutdown) |
 | `seed/` | the compiler as LLVM IR per OS |
+| `editors/jetbrains/` | JetBrains plugin (Kotlin, Gradle + IntelliJ Platform Gradle Plugin 2.x; `./gradlew buildPlugin -PideLocalPath=<installed IDE>`, JBR as JAVA_HOME): own lexer (HonkLexer: asm bodies end at a line holding only `}`, like syntax/lexer.hk) and a flat PSI, annotator for decl/call colors, `honk check` as an ExternalAnnotator (saved files; restarted on save), `honk fmt` as an AsyncDocumentFormattingService, completion ported from the VS Code extension over `honk symbols` (cached per dir, refreshed in the background), a run configuration + producer + `func main` gutter; `./gradlew test -PhonkPath=...` runs a headless IDE against the real compiler |
 
 The backend lives in the checker's module to read its private state. The
 checker never holds the AST: methods take `p load.Program` as a read

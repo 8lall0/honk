@@ -1,0 +1,44 @@
+<idea-plugin>
+    <id>io.github.8lall0.honk</id>
+    <name>Honk</name>
+    <vendor url="https://github.com/8lall0/honk">8lall0</vendor>
+    <description><![CDATA[
+Support for the <a href="https://github.com/8lall0/honk">Honk</a> language (<code>.hk</code> files):
+<ul>
+  <li>syntax highlighting (configurable in Settings | Editor | Color Scheme | Honk), comments, brace and quote matching</li>
+  <li>errors from <code>honk check</code> on the module of the file, refreshed when a file is saved</li>
+  <li>Reformat Code with <code>honk fmt</code></li>
+  <li>completion from <code>honk symbols</code>: members after a dot, the module's and imported modules' declarations,
+      variables in scope, keywords, built-ins, import paths</li>
+  <li>a Honk run configuration (<code>honk run</code>) and a run icon on <code>func main</code></li>
+</ul>
+The <code>honk</code> compiler must be installed (Settings | Languages &amp; Frameworks | Honk sets its path and the clang it uses).
+]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.lang</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileType name="Honk" implementationClass="honk.jetbrains.HonkFileType" fieldName="INSTANCE" language="Honk" extensions="hk"/>
+        <lang.parserDefinition language="Honk" implementationClass="honk.jetbrains.HonkParserDefinition"/>
+        <lang.syntaxHighlighterFactory language="Honk" implementationClass="honk.jetbrains.HonkSyntaxHighlighterFactory"/>
+        <lang.commenter language="Honk" implementationClass="honk.jetbrains.HonkCommenter"/>
+        <lang.braceMatcher language="Honk" implementationClass="honk.jetbrains.HonkBraceMatcher"/>
+        <lang.quoteHandler language="Honk" implementationClass="honk.jetbrains.HonkQuoteHandler"/>
+        <annotator language="Honk" implementationClass="honk.jetbrains.HonkAnnotator"/>
+        <externalAnnotator language="Honk" implementationClass="honk.jetbrains.HonkCheckAnnotator"/>
+        <formattingService implementation="honk.jetbrains.HonkFormattingService"/>
+        <completion.contributor language="Honk" implementationClass="honk.jetbrains.HonkCompletionContributor"/>
+        <typedHandler implementation="honk.jetbrains.HonkTypedHandler"/>
+        <colorSettingsPage implementation="honk.jetbrains.HonkColorSettingsPage"/>
+        <applicationConfigurable parentId="language" instance="honk.jetbrains.HonkConfigurable" id="honk.settings" displayName="Honk"/>
+        <configurationType implementation="honk.jetbrains.HonkRunConfigurationType"/>
+        <runConfigurationProducer implementation="honk.jetbrains.HonkRunConfigurationProducer"/>
+        <runLineMarkerContributor language="Honk" implementationClass="honk.jetbrains.HonkRunLineMarker"/>
+        <notificationGroup id="Honk" displayType="BALLOON"/>
+    </extensions>
+
+    <applicationListeners>
+        <listener class="honk.jetbrains.HonkSaveListener" topic="com.intellij.openapi.fileEditor.FileDocumentManagerListener"/>
+    </applicationListeners>
+</idea-plugin>

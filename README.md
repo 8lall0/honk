@@ -180,8 +180,10 @@ language: there is no global state (no global `rand` or `flag` set), and
 
 - **VS Code**: `editors/vscode`, a client for `honk lsp`.
 - **Zed**: `editors/zed`, a Tree-sitter grammar plus the language server.
+- **JetBrains** (CLion and the others): `editors/jetbrains`, highlighting,
+  `honk check` on save, `honk fmt`, completion and run configurations.
 
-Both give diagnostics, go to definition, references, hover, completion and
+The first two give diagnostics, go to definition, references, hover, completion and
 formatting. See each editor's README to install it.
 
 ## How it is tested

@@ -4,16 +4,15 @@
   commit.py [-n] -m MESSAGE PATHS...   stage PATHS, check, commit
   commit.py --check-index              exit 2 if the index holds local-only work
 
-Local-only work (never committed, the user's call): editors/jetbrains/,
-packaging/, .idea/, and the hunks of README.md / CLAUDE.md that describe
+Local-only work (never committed, the user's call): packaging/, .idea/, and the hunks of README.md / CLAUDE.md that describe
 them. For those two files only the other hunks are staged (git apply
 --cached), so the local rows stay in the working tree. Other paths are
 added as given; there is no "all" mode. The Co-Authored-By trailer is
 added when the message lacks it. -n stages and shows the index, no commit."""
 import argparse, re, subprocess, sys
 
-LOCAL_DIRS = ('editors/jetbrains', 'packaging', '.idea')
-LOCAL_WORDS = re.compile(r'jetbrains|JetBrains|PKGBUILD|packaging/|Arch Linux|makepkg|\.idea')
+LOCAL_DIRS = ('packaging', '.idea')
+LOCAL_WORDS = re.compile(r'PKGBUILD|packaging/|Arch Linux|makepkg|\.idea')
 SPLIT_FILES = ('README.md', 'CLAUDE.md')
 TRAILER = 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>'
 
@@ -48,7 +47,7 @@ def check_index():
     for f in SPLIT_FILES:
         _, hs = hunks(git('diff', '--cached', '--', f))
         if any(local_hunk(h) for h in hs):
-            bad.append(f + ' (a hunk about jetbrains/packaging)')
+            bad.append(f + ' (a hunk about packaging)')
     return bad
 
 def main():

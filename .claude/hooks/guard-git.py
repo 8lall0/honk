@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PreToolUse hook (Bash): stop the git commands that would commit local-
-only work (editors/jetbrains/, packaging/, .idea/, their README/CLAUDE.md
+only work (packaging/, .idea/, their README/CLAUDE.md
 hunks). Exit 2 blocks the command and tells Claude why; .claude/tools/
 commit.py is the way to commit."""
 import json, os, re, subprocess, sys
@@ -23,8 +23,8 @@ for m in re.finditer(r'\bgit\s+(?:-C\s+\S+\s+)?(add|commit|stash)\b([^;&|\n]*)',
     if verb == 'add':
         if re.search(r'\s(-A|--all|-u|--update|\.|:/|\*)\s', args):
             block('git add of everything')
-        if re.search(r'(^|\s|/)(editors/jetbrains|packaging|\.idea)(/|\s)', args):
-            block('editors/jetbrains, packaging and .idea are local-only')
+        if re.search(r'(^|\s|/)(packaging|\.idea)(/|\s)', args):
+            block('packaging and .idea are local-only')
         if re.search(r'\s(\./)?(README|CLAUDE)\.md\s', args):
             block('README.md/CLAUDE.md carry local-only hunks: stage them with commit.py')
     if verb == 'commit':

@@ -1,6 +1,6 @@
 ---
 name: honk-commit
-description: Commit work in the Honk repository without the user's local-only files and hunks (editors/jetbrains, packaging, .idea, their README/CLAUDE.md rows). Use for every Honk commit, only when the user asked for one.
+description: Commit work in the Honk repository without the user's local-only files and hunks (packaging, .idea, their README/CLAUDE.md rows). Use for every Honk commit, only when the user asked for one.
 ---
 
 # Committing in Honk
@@ -14,7 +14,7 @@ python3 .claude/tools/commit.py -m "MESSAGE" PATHS...       # stage, check, comm
 ```
 
 - PATHS are explicit: directories (`check syntax std/reflect`) or files.
-- README.md and CLAUDE.md are staged hunk by hunk: hunks about jetbrains /
+- README.md and CLAUDE.md are staged hunk by hunk: hunks about
   packaging / Arch stay in the working tree. Check the "kept N hunks out"
   line is what you expect.
 - The Co-Authored-By trailer is added when missing.

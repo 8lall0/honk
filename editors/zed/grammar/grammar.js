@@ -89,6 +89,7 @@ module.exports = grammar({
     interface_declaration: $ => seq(
       'interface',
       field('name', $.identifier),
+      optional(field('type_parameters', $.bracket_group)),
       field('body', $.block),
     ),
 

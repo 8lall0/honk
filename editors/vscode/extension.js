@@ -16,17 +16,16 @@ const reported = new Map();
 // module directory -> parsed `honk symbols` output
 const symbolCache = new Map();
 
-const KEYWORDS = ['module', 'import', 'func', 'struct', 'enum', 'interface', 'let', 'mut', 'if', 'else', 'for',
-    'break', 'continue', 'return', 'is', 'own', 'go', 'select', 'asm', 'true', 'false', 'nil'];
+const KEYWORDS = ['module', 'import', 'func', 'struct', 'enum', 'interface', 'type', 'let', 'mut', 'if', 'else', 'for', 'in',
+    'break', 'continue', 'return', 'is', 'own', 'match', 'select', 'asm', 'true', 'false'];
 const TYPES = ['i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'f32', 'f64', 'bool', 'rune', 'string',
     'error', 'any', 'chan', 'map'];
 const BUILTINS = {
-    len: 'len(x) i64', append: 'append(mut xs, v)', truncate: 'truncate(mut xs, n)', make: 'make([]T, n) / make(chan T, n)',
-    new: 'new(v) *T', clone: 'clone(x) T', take: 'take(mut x) T', unbox: 'unbox(own p) T', substr: 'substr(s, i, j) string',
-    concat: 'concat(a, b) string', str: 'str(x) string', str_base: 'str_base(n, base) string', format: 'format("{}", ...) string',
-    decode_rune: 'decode_rune(s, i) (rune, i64)', append_rune: 'append_rune(mut s, r)', bytes: 'bytes(s) []u8',
-    wrap: 'wrap(own err, msg) error', send: 'send(ch, v)', recv: 'recv(ch) (T, bool)', close: 'close(ch)',
-    wrap_add: 'wrap_add(a, b)', wrap_sub: 'wrap_sub(a, b)', wrap_mul: 'wrap_mul(a, b)',
+    len: 'len(x) i64', append: 'append(mut xs, v)', copy: 'copy(mut dst, src) i64', truncate: 'truncate(mut xs, n)',
+    swap: 'swap(mut xs, i, j)', make: 'make([]T, n) / make(chan T, n)', new: 'new(v) *T', rc: 'rc(v) rc T',
+    clone: 'clone(x) T', take: 'take(mut x) T', unbox: 'unbox(own p) T', str: 'str(x) string', min: 'min(a, b)',
+    max: 'max(a, b)', panic: 'panic(msg)', send: 'send(ch, v)', recv: 'recv(ch) (T, bool)', close: 'close(ch)',
+    wrapAdd: 'wrapAdd(a, b)', wrapSub: 'wrapSub(a, b)', wrapMul: 'wrapMul(a, b)',
 };
 
 function config() {

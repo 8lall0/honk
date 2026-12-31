@@ -123,6 +123,12 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## Gradle
+
+`editors/jetbrains/gradlew`, `gradlew.bat` and `gradle/wrapper/gradle-wrapper.jar`: the
+Gradle wrapper 9.8.2, unchanged, under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0).
+
 ## Tree-sitter
 
 `editors/zed/grammar/src`: the generated parser and its headers.
