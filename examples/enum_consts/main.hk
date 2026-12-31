@@ -1,0 +1,76 @@
+// Constants of enums: a variant without values, by itself, in an array and in a
+// struct.
+module main
+
+import "fmt"
+
+enum Color {
+    Red
+    Green
+    Blue(i64)
+    Mixed(u8, f64)
+}
+
+enum Option[T any] {
+    None
+    Some(T)
+}
+
+enum Way {
+    Up
+    Down
+}
+
+let Default = Green
+let Same = Default
+let Nothing Option[i64] = None
+let Ways = [2]Way{Up, Down}
+let Table = [2][2]Color{{Green, Red}, { Default, Same }}
+
+struct Style {
+    name  string
+    color Color
+    way   Way
+    next  Option[i64]
+}
+
+let Plain = Style{ name: "plain", color: Default, way: Down }
+let Styles = [2]Style{Plain, Style{ name: "red", color: Red, next: None }}
+
+func name(c Color) string {
+    match c {
+        Red { return "red" }
+        Green { return "green" }
+        Blue(n) { return "blue " + str(n) }
+        Mixed(_, _) { return "mixed" }
+    }
+}
+
+// a function run while compiling
+func downs() i64 {
+    let mut n = 0
+    for w in Ways {
+        if w is Down {
+            n++
+        }
+    }
+    if Plain.color is Green {
+        n += 10
+    }
+    return n
+}
+
+let Downs = downs()
+
+func main() {
+    fmt.Println(Default, Same, Nothing, Ways, Table, Plain, Downs)
+    for s in Styles {
+        fmt.Println(s.name, name(s.color), s.way, s.next)
+    }
+    let mut c = Default
+    fmt.Println(c == Green, c is Red, name(Table[0][1]))
+    c = Blue(3)
+    let mut s = Plain
+    s.color = c
+    fmt.Println(name(s.color), name(Plain.color), name(Default))
+}

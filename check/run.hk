@@ -329,6 +329,13 @@ func (r mut runner) zero(c Checker, t i64, pos syntax.Pos) rval {
         }
         return list(l)
     }
+    if n >= 0 && c.ts.named[n].Kind == NEnum && !c.userDrop(t) {
+        let mut l []rval // the first variant's
+        for ft in c.ts.named[n].VFields[0] {
+            append(mut l, r.zero(c, ft, pos))
+        }
+        return list(l)
+    }
     if u == TBool || u == TRune || c.ts.kind(u) == KBasic && c.ts.list[u].IsInt {
         return num(0)
     }

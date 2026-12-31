@@ -1517,8 +1517,8 @@ func (g mut Gen) constText(ck Checker, v CVal, pos syntax.Pos) (string, i64) {
     return "0", TInt
 }
 
-// isArrayConst reports whether constant declaration k is an array or a
-// struct (a global read in place).
+// isArrayConst reports whether constant declaration k is an array, a
+// struct or an enum (a global read in place).
 func (g mut Gen) isArrayConst(ck Checker, k i64) bool {
     let t, _ = ck.info.ConstTypes.get(k)
     return g.isAggConstType(ck, t)
@@ -1529,7 +1529,7 @@ func (g Gen) isAggConstType(ck Checker, t i64) bool {
         return true
     }
     let n = ck.ts.namedOf(t)
-    return n >= 0 && ck.ts.named[n].Kind == NStruct
+    return n >= 0 && (ck.ts.named[n].Kind == NStruct || ck.ts.named[n].Kind == NEnum)
 }
 
 // constArray is the global holding array constant k (emitted once):
@@ -1549,7 +1549,7 @@ func (g mut Gen) constArray(ck Checker, p load.Program, k i64) (string, i64) {
 
 // constArrayText is the LLVM constant of array or struct expression e of
 // type t: a [N]T{...} literal (missing elements zero), a T{...} literal
-// (missing fields zero), or another such constant.
+// (missing fields zero), a variant without values, or another such constant.
 func (g mut Gen) constArrayText(ck Checker, p load.Program, e syntax.Expr, t i64) string {
     let mut sym = -1
     match e {
@@ -1568,6 +1568,15 @@ func (g mut Gen) constArrayText(ck Checker, p load.Program, e syntax.Expr, t i64
     }
     if sym >= 0 && ck.syms[sym].Kind == SymConst {
         return g.constArrayText(ck, p, ck.constInit(p, ck.syms[sym].Const), t)
+    }
+    if sym >= 0 && ck.syms[sym].Kind == SymVariant {
+        let mut index = ck.syms[sym].VIndex
+        if ck.info.GenVariants.has(exprId(e)) {
+            let vr, _ = ck.info.GenVariants.get(exprId(e))
+            index = vr.Index
+        }
+        let lt = g.llType(ck, t) // { i64, the values }
+        return sp("{ i64 %d, %s zeroinitializer }", str(index), lt[strings.Index(lt, ", ") + 2:len(lt) - 2])
     }
     if e is syntax.EArrayLit(a) {
         let et = ck.ts.elem(t)

@@ -38,6 +38,9 @@ Since 2026-11-12 (user's call) also with string fields and elements
 (`constData`: copy types and strings, no drop method; strings static,
 so a value taken out owns nothing: gexpr's `isConstRef` lets it move);
 base64.StdEncoding & co. and time.UTC/Local became constants.
+**Enum constants** (2026-12-31): a variant without values, `let Default =
+Green`, also in arrays and structs, of an enum that is a copy type (accepted
+before, but clang refused what was built). One with values, `Blue(3)`, is not.
 **Functions run while compiling** (2026-12-30, 0.7; the user's yes to the
 plan): a constant's value may call functions, `let Table = crcTable(0xEDB)`.
 No keyword and no second kind of function (C++'s constexpr, Rust's const fn
