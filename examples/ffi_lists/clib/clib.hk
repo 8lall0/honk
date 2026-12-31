@@ -1,0 +1,41 @@
+// Package clib gives lists of more than bytes to C's own functions.
+module clib
+
+// Point is C's struct { int16_t x; double y; uint8_t tag[3]; }.
+struct Point {
+    X   i16
+    Y   f64
+    Tag [3]u8
+}
+
+func qsort(base mut []i32, n u64, size u64, cmp func(i64, i64) i32)
+func memcpy(dst mut []Point, src []Point, n u64) i64
+func memmove(dst mut i32, src i64, n u64) i64
+func memcmp(a []f64, b []f64, n u64) i32
+
+func byValue(a i64, b i64) i32 {
+    let mut x i32
+    let mut y i32
+    let _ = memmove(mut x, a, 4)
+    let _ = memmove(mut y, b, 4)
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0
+}
+
+func Sort(xs mut []i32) {
+    qsort(mut xs, u64(len(xs)), 4, byValue)
+}
+
+// Copy copies as many points as both have.
+func Copy(dst mut []Point, src []Point) {
+    let _ = memcpy(mut dst, src, u64(min(len(dst), len(src))) * 24)
+}
+
+func Same(a []f64, b []f64) bool {
+    return len(a) == len(b) && memcmp(a, b, u64(len(a)) * 8) == 0
+}

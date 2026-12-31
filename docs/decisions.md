@@ -3757,6 +3757,9 @@ float) float`) is implemented natively by the backend (see std
 natives above). Only in trusted modules, only plain
 functions (no methods); keyed `"<module path>.<name>"`. In a project
 module (not std) a bodyless function is a C function instead (FFI).
+Its lists are of scalars, or of structs and arrays made only of scalars
+(2026-12-31; `[]u8` alone until then, which made goosedit send its vertices
+to Vulkan as bytes): the buffer as it is, the length on its own.
 
 ## SIMD
 

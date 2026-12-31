@@ -3,8 +3,8 @@
 // natives) is a C function of the same name, linked from libc or from a
 // library named by a 'link' line in honk.mod. Its parameters are
 // integers, float (a C double), bool, rune, a read string (passed as a
-// NUL-terminated copy, a const char *), a []u8 (read or mut: its buffer,
-// an unsigned char *), a mut scalar (a pointer to it: an out parameter),
+// NUL-terminated copy, a const char *), a []T of what C lays out the same,
+// scalars or structs of them (read or mut: its buffer, a T *), a mut scalar (a pointer to it: an out parameter),
 // a struct or [N]T made only of scalars (a pointer to it, const if
 // read: Honk lays them out as C does), or an own struct of scalars (by
 // value); its result, if any, is a scalar or a struct of scalars. Structs
@@ -59,10 +59,10 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
         if c.ts.kind(t) == KFunc && m == syntax.ModeRead && c.ffiCallback(t) {
             continue
         }
-        if c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8 && m != syntax.ModeOwn {
+        if c.ts.kind(t) == KSlice && c.ffiPlain(c.ts.elem(t)) && m != syntax.ModeOwn {
             continue
         }
-        c.errorf(fd.Params[i].Pos, fmt.Sprintf("C function %v: parameter %v cannot be %v%v (scalars, a read string, a []u8, structs and arrays of scalars; own: a struct of scalars by value)", fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(t)))
+        c.errorf(fd.Params[i].Pos, fmt.Sprintf("C function %v: parameter %v cannot be %v%v (scalars, a read string, structs, arrays and slices of scalars; own: a struct of scalars by value)", fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(t)))
     }
     let rs = clone(c.ts.list[sig].Results)
     if len(rs) > 1 || (len(rs) == 1 && !c.ffiScalar(rs[0]) && !c.ffiByValue(rs[0])) {

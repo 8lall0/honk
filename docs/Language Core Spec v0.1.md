@@ -1733,7 +1733,7 @@ func Upper(r rune) rune {        // export a safe wrapper
 | `f32` | `float` (also inside structs: two `f32`s share a register where the C ABI says so) |
 | `bool` | `_Bool` |
 | `s string` (read) | `const char *`: a NUL-terminated copy, freed after the call |
-| `b []u8` (read or `mut`, also a view) | `unsigned char *`: the buffer itself (pass its length separately) |
+| `b []u8`, `xs []T` of scalars, or of structs or arrays made only of scalars (read or `mut`, also a view) | `unsigned char *`, `T *`: the buffer itself (pass its length separately; an empty one may be `NULL`) |
 | `x mut i32`, `f mut f64`, ... | `int32_t *`, `double *`: an out parameter |
 | `p Point`, `p mut Point`, `a [16]u8` (a struct or array made only of scalars) | `const struct Point *`, `struct Point *`, `const uint8_t *`: Honk lays them out as C does |
 | `p own Point` (a struct made only of scalars, with no `drop`) | `struct Point`, **by value**, in the registers or memory the target's C ABI says |
