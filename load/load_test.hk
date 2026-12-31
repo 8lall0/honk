@@ -1,0 +1,39 @@
+module load
+
+import "os"
+import "path/filepath"
+import "testing"
+
+// A file for another target is looked at as an editor has it, not as it was
+// saved.
+func TestLeftOverlay(t mut testing.T) {
+    let dir = t.TempDir()
+    for f in [][2]string{
+        [2]string{"honk.mod", "module p\n"},
+        [2]string{"main.hk", "module main\n\nfunc main() {\n}\n"},
+        [2]string{"a_avr.hk", "module main\n\nfunc Old() {\n}\n"},
+        [2]string{"b_avr.hk", "module main\n\nfunc Saved() {\n}\n"},
+    } {
+        let err = os.WriteFile(filepath.Join(dir, f[0]), []u8(f[1]))
+        if err != error.No {
+            t.Fatal(err)
+        }
+    }
+    let mut open map[string]string
+    open.set(filepath.Join(dir, "a_avr.hk"), "module main\n\nfunc New() {\n}\n")
+    let p, errs = LoadModuleOverlay(dir, "linux", "amd64", open)
+    if len(errs) > 0 {
+        t.Fatal(errs[0].Msg)
+    }
+    let mut got = ""
+    for f in p.Modules[p.Main].Left {
+        for name in []string{"Old", "New", "Saved"} {
+            if f.Declares(name) {
+                got += f.Shown + " " + name + ";"
+            }
+        }
+    }
+    if got != "a_avr.hk New;b_avr.hk Saved;" {
+        t.Errorf("got %v", got)
+    }
+}

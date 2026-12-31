@@ -35,13 +35,14 @@ struct Module {
 struct LeftFile {
     Path  string
     Shown string
-    Text  string // the standard library's, which may not be on disk
+    Known bool // Text has what it holds: the standard library's, or an editor's unsaved text
+    Text  string
 }
 
 // Declares reports whether the file declares name, "Type.Method" for a
 // method, even if the file has mistakes.
 func (f LeftFile) Declares(name string) bool {
-    if f.Text != "" {
+    if f.Known {
         return syntax.Declares(f.Text, name)
     }
     let data, err = os.ReadFile(f.Path)
@@ -1105,8 +1106,16 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
         if !keptFor(n, l.goos, l.arch) && !strings.HasSuffix(n, "_test.hk") {
             let full = path.Join(dir, n)
             let mut left = LeftFile{ Path: full, Shown: full }
-            if std {
+            if l.overlay.has(full) {
+                let text, _ = l.overlay.get(full)
+                left.Known = true
+                left.Text = clone(text)
+            } else if std {
+                left.Known = true
                 left.Text = l.stdSource(full)
+            }
+            if std {
+                // shown by its path in the library
             } else if IsDepPath(importPath) {
                 left.Shown = l.depDisplay(importPath, n)
             } else {
