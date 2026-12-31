@@ -1,0 +1,91 @@
+module gif
+
+import "bytes"
+import "image"
+import "testing"
+import "time"
+
+func moving() image.Animation {
+    let colors = []image.Color{image.RGB(255, 0, 0), image.RGB(0, 255, 0), image.RGB(1, 2, 3), image.Color{}}
+    let mut a = image.Animation{ W: 9, H: 7, Plays: 3 }
+    for i, dispose in []image.Dispose{image.Keep, image.Previous, image.Erase, image.Keep} {
+        let mut m = image.New(9 - i, 7 - i, image.Paletted)
+        m.Palette = clone(colors)
+        for k in 0..len(m.Pix) {
+            m.Pix[k] = u8((k * (i + 1) + k / 5) % 4)
+        }
+        append(mut a.Frames, image.Frame{ Image: m, X: i, Y: i / 2, Delay: time.Duration(i * 70) * time.Millisecond, Dispose: dispose })
+    }
+    return a
+}
+
+func TestThereAndBack(t mut testing.T) {
+    let a = moving()
+    let data = EncodeAll(a)
+    let b, err = DecodeAll(data)
+    if err != error.No || b.W != 9 || b.H != 7 || b.Plays != 3 || len(b.Frames) != 4 {
+        t.Fatal(b.W, b.H, b.Plays, len(b.Frames), err)
+    }
+    for i, f in a.Frames {
+        let g = b.Frames[i]
+        if g.X != f.X || g.Y != f.Y || g.Delay != f.Delay || g.Dispose != f.Dispose || !bytes.Equal(g.Image.Pix, f.Image.Pix) || g.Image.Palette[0] != f.Image.Palette[0] || g.Image.Palette[3].A != 0 {
+            t.Errorf("frame %v is not the same", i)
+        }
+    }
+    for n in 0..len(data) {
+        let _, cerr = DecodeAll(data[:n])
+        if cerr == error.No {
+            t.Errorf("read, cut at %v", n)
+        }
+    }
+    let mut last []u8
+    let mut count = 0
+    b.Each(func(i i64, m image.Image) bool {
+        count++
+        last = clone(m.Pix)
+        return true
+    })
+    // frame 1 was taken back and frame 2 erased: under frame 3 is frame 0
+    let p = a.Frames[3].Image
+    if count != 4 || last[3] != 255 && p.Pix[0] != 3 {
+        t.Errorf("%v shown, %v", count, last[:4])
+    }
+}
+
+func TestManyColors(t mut testing.T) {
+    let mut m = image.New(64, 64, image.RGBA)
+    for y in 0..64 {
+        for x in 0..64 {
+            m.Set(x, y, image.RGB(u8(x * 4), u8(y * 4), u8((x + y) * 2)))
+        }
+    }
+    m.Set(5, 5, image.Color{})
+    let back, err = Decode(Encode(m))
+    if err != error.No || len(back.Palette) != 256 || back.At(5, 5).A != 0 {
+        t.Fatal(len(back.Palette), back.At(5, 5), err)
+    }
+    let mut far = 0
+    for y in 0..64 {
+        for x in 0..64 {
+            let d = i64(back.At(x, y).R >> 8) - i64(m.At(x, y).R >> 8)
+            far += d
+        }
+    }
+    if far / 4096 > 1 || far / 4096 < -1 {
+        t.Errorf("the reds are %v off", far / 4096)
+    }
+}
+
+func FuzzDecode(f mut testing.F) {
+    f.Add(EncodeAll(moving()))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let a, err = DecodeAll(data)
+        if err == error.No && a.W * a.H < 100000 && len(a.Frames) < 50 {
+            let b, berr = DecodeAll(EncodeAll(a))
+            if berr != error.No || len(b.Frames) != len(a.Frames) {
+                t.Errorf("not the same again: %v", berr)
+            }
+        }
+        let _, _ = Decode(data)
+    })
+}

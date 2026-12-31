@@ -1,0 +1,332 @@
+// Package gif reads and writes GIF pictures, moving ones too. GIF has at most
+// 256 colors a frame, each seen or clear: a picture with more is given the
+// nearest ones when it is written.
+//
+//	let a, ?err = gif.DecodeAll(data)
+//	a.Each(func(i i64, m image.Image) bool { ... return true })
+module gif
+
+import "bytes"
+import "compress/lzw"
+import "encoding/binary"
+import "errors"
+import "fmt"
+import "image"
+import "io"
+import "time"
+
+let ErrFormat = error("gif: not a GIF file")
+
+func bad(what string) error {
+    return error("gif: " + what)
+}
+
+func le16(b []u8, i i64) i64 {
+    return i64(binary.LittleEndian.Uint16(b[i:i + 2]))
+}
+
+// Size is how wide and high the file says its picture is.
+func Size(data []u8) (i64, i64, error) {
+    if len(data) < 6 || !bytes.Equal(data[:6], []u8("GIF87a")) && !bytes.Equal(data[:6], []u8("GIF89a")) {
+        return 0, 0, ErrFormat
+    }
+    if len(data) < 13 {
+        return 0, 0, io.ErrUnexpectedEOF
+    }
+    return le16(data, 6), le16(data, 8), error.No
+}
+
+// Decode reads the picture, of a moving one what is seen first.
+func Decode(data []u8) (image.Image, error) {
+    let mut a, ?err = read(data, true)
+    let f = a.Frames[0]
+    if f.X == 0 && f.Y == 0 && f.Image.W == a.W && f.Image.H == a.H {
+        return clone(f.Image), error.No
+    }
+    let mut out image.Image
+    a.Each(func(i i64, m image.Image) bool {
+        out = clone(m)
+        return false
+    })
+    return out, error.No
+}
+
+// DecodeAll reads all of the frames.
+func DecodeAll(data []u8) (image.Animation, error) {
+    return read(data, false)
+}
+
+// table reads a palette whose size is in the low bits of flags.
+func table(data []u8, i i64, flags i64) ([]image.Color, error) {
+    let n = 2 << (flags & 7)
+    let mut out []image.Color
+    if i + n * 3 > len(data) {
+        return out, io.ErrUnexpectedEOF
+    }
+    for k in 0..n {
+        append(mut out, image.RGB(data[i + k * 3], data[i + k * 3 + 1], data[i + k * 3 + 2]))
+    }
+    return out, error.No
+}
+
+// blocks puts the data of the blocks from i on in out; it returns where they end.
+func blocks(data []u8, from i64, out mut []u8) (i64, error) {
+    let mut i = from
+    for i < len(data) {
+        let n = i64(data[i])
+        i++
+        if n == 0 {
+            return i, error.No
+        }
+        if i + n > len(data) {
+            break
+        }
+        append(mut out, data[i:i + n]...)
+        i += n
+    }
+    return i, io.ErrUnexpectedEOF
+}
+
+func read(data []u8, first bool) (image.Animation, error) {
+    let mut a = image.Animation{ Plays: 1 }
+    let w, h, ?err = Size(data)
+    a.W = w
+    a.H = h
+    if w * h > image.MaxPixels {
+        return a, bad(fmt.Sprintf("too large: %vx%v", w, h))
+    }
+    let mut i = 13
+    let mut global []image.Color
+    if data[10] & 128 != 0 {
+        let colors, ?terr = table(data, i, i64(data[10]))
+        i += len(colors) * 3
+        global = colors
+    }
+    let mut next = image.Frame{} // what is said of the frame that follows
+    let mut clear = -1
+    for i < len(data) {
+        let what = data[i]
+        i++
+        if what == 0x3b {
+            if len(a.Frames) == 0 {
+                return a, bad("no picture in it")
+            }
+            return a, error.No
+        }
+        let mut part []u8
+        if what == 0x21 {
+            if i >= len(data) {
+                break
+            }
+            let kind = data[i]
+            let end, ?berr = blocks(data, i + 1, mut part)
+            i = end
+            if kind == 0xf9 && len(part) >= 4 {
+                next.Delay = time.Duration(le16(part, 1)) * 10 * time.Millisecond
+                next.Dispose = image.Keep
+                match part[0] >> 2 & 7 {
+                    2 {
+                        next.Dispose = image.Erase
+                    }
+                    3 {
+                        next.Dispose = image.Previous
+                    }
+                    else {
+                    }
+                }
+                clear = -1
+                if part[0] & 1 != 0 {
+                    clear = i64(part[3])
+                }
+            } else if kind == 0xff && len(part) >= 14 && bytes.Equal(part[:11], []u8("NETSCAPE2.0")) && part[11] == 1 {
+                a.Plays = le16(part, 12)
+                if a.Plays > 0 {
+                    a.Plays++ // it says how many more times
+                }
+            }
+            continue
+        }
+        if what != 0x2c {
+            return a, bad(fmt.Sprintf("an unknown part, %#x", what))
+        }
+        if i + 9 > len(data) {
+            break
+        }
+        let mut f = take(mut next)
+        f.X = le16(data, i)
+        f.Y = le16(data, i + 2)
+        let fw = le16(data, i + 4)
+        let fh = le16(data, i + 6)
+        let flags = data[i + 8]
+        i += 9
+        if f.X + fw > w || f.Y + fh > h {
+            return a, bad("a frame outside of the picture")
+        }
+        let mut colors = clone(global)
+        if flags & 128 != 0 {
+            let mine, ?terr = table(data, i, i64(flags))
+            i += len(mine) * 3
+            colors = mine
+        }
+        if clear >= 0 {
+            for len(colors) <= clear {
+                append(mut colors, image.Color{})
+            }
+            colors[clear].A = 0
+        }
+        clear = -1
+        if i >= len(data) {
+            break
+        }
+        let lits = i64(data[i])
+        let end, ?berr = blocks(data, i + 1, mut part)
+        i = end
+        if lits < 2 || lits > 8 {
+            return a, bad("pixels of an unknown size")
+        }
+        if fw * fh / 4096 > len(part) {
+            return a, io.ErrUnexpectedEOF // a byte packed holds less
+        }
+        f.Image = image.New(fw, fh, image.Paletted)
+        let mut z = lzw.NewReader(bytes.NewReader(take(mut part)), lzw.LSB, lits)
+        let _, zerr = io.ReadFull(mut z, mut f.Image.Pix)
+        if zerr != error.No {
+            if errors.Is(zerr, io.EOF) {
+                return a, io.ErrUnexpectedEOF
+            }
+            return a, zerr
+        }
+        for p in f.Image.Pix {
+            if i64(p) >= len(colors) {
+                return a, bad("a color that is not in the palette")
+            }
+        }
+        f.Image.Palette = colors
+        if flags & 64 != 0 {
+            f.Image.Pix = straight(f.Image.Pix, fw, fh)
+        }
+        append(mut a.Frames, f)
+        if first {
+            return a, error.No
+        }
+    }
+    return a, io.ErrUnexpectedEOF
+}
+
+// straight puts the rows of an interlaced picture in their order.
+func straight(pix []u8, w i64, h i64) []u8 {
+    let mut out = make([]u8, len(pix))
+    let mut from = 0
+    for p in [4][2]i64{[2]i64{0, 8}, [2]i64{4, 8}, [2]i64{2, 4}, [2]i64{1, 2}} {
+        for let mut y = p[0]; y < h; y += p[1] {
+            copy(mut out[y * w:(y + 1) * w], pix[from:from + w])
+            from += w
+        }
+    }
+    return out
+}
+
+// Encode is m as a file.
+func Encode(m image.Image) []u8 {
+    return EncodeAll(image.Animation{ W: m.W, H: m.H, Frames: []image.Frame{image.Frame{ Image: clone(m) }}, Plays: 1 })
+}
+
+// EncodeAll is a as a file. Delays are written in hundredths of a second. A
+// color is clear when it is less than half seen.
+func EncodeAll(a image.Animation) []u8 {
+    if a.W < 0 || a.H < 0 || a.W > 65535 || a.H > 65535 || len(a.Frames) == 0 {
+        panic("gif: a picture without frames, or larger than 65535 pixels")
+    }
+    let mut out = clone([]u8("GIF89a"))
+    put16(mut out, a.W)
+    put16(mut out, a.H)
+    append(mut out, 0x70, 0, 0) // each frame has its own colors
+    if a.Plays != 1 {
+        append(mut out, 0x21, 0xff, 11)
+        append(mut out, []u8("NETSCAPE2.0")...)
+        append(mut out, 3, 1)
+        put16(mut out, min(max(a.Plays - 1, 0), 65535))
+        append(mut out, 0)
+    }
+    for f in a.Frames {
+        frame(mut out, a, f)
+    }
+    append(mut out, 0x3b)
+    return out
+}
+
+func put16(out mut []u8, v i64) {
+    append(mut out, u8(v & 255), u8(v >> 8 & 255))
+}
+
+func frame(out mut []u8, a image.Animation, f image.Frame) {
+    let mut m = clone(f.Image)
+    if f.X < 0 || f.Y < 0 || f.X + m.W > a.W || f.Y + m.H > a.H {
+        panic("gif: a frame outside of the picture")
+    }
+    if m.Format != image.Paletted {
+        m = m.Dither(m.Colors(256))
+    }
+    if len(m.Palette) < 1 || len(m.Palette) > 256 || len(m.Pix) != m.W * m.H {
+        panic("gif: a palette has 1 to 256 colors, and a pixel one byte")
+    }
+    let mut clear = -1
+    for i, c in m.Palette {
+        if c.A < 0x8000 {
+            clear = i
+            break
+        }
+    }
+    let mut to = make([]u8, 256) // the numbers in the file: one is clear
+    for i, c in m.Palette {
+        to[i] = u8(i)
+        if c.A < 0x8000 {
+            to[i] = u8(clear)
+        }
+    }
+    for i in 0..len(m.Pix) {
+        if i64(m.Pix[i]) >= len(m.Palette) {
+            panic("gif: a color that is not in the palette")
+        }
+        m.Pix[i] = to[i64(m.Pix[i])]
+    }
+    let mut dispose = 1
+    if f.Dispose == image.Erase {
+        dispose = 2
+    } else if f.Dispose == image.Previous {
+        dispose = 3
+    }
+    let mut seen = 0
+    if clear >= 0 {
+        seen = 1
+    }
+    append(mut out, 0x21, 0xf9, 4, u8(dispose << 2 | seen))
+    put16(mut out, min(max(i64(f.Delay / (10 * time.Millisecond)), 0), 65535))
+    append(mut out, u8(max(clear, 0)), 0)
+    append(mut out, 0x2c)
+    put16(mut out, f.X)
+    put16(mut out, f.Y)
+    put16(mut out, m.W)
+    put16(mut out, m.H)
+    let mut bits = 1
+    for 1 << bits < len(m.Palette) {
+        bits++
+    }
+    append(mut out, u8(128 | bits - 1))
+    for i in 0..1 << bits {
+        let mut c = image.Color{}
+        if i < len(m.Palette) {
+            c = m.Palette[i]
+        }
+        append(mut out, u8(c.R >> 8), u8(c.G >> 8), u8(c.B >> 8))
+    }
+    let lits = max(bits, 2)
+    append(mut out, u8(lits))
+    let packed, _ = lzw.Compress(m.Pix, lzw.LSB, lits) // (each is one of the palette's)
+    for let mut i = 0; i < len(packed); i += 255 {
+        let n = min(len(packed) - i, 255)
+        append(mut out, u8(n))
+        append(mut out, packed[i:i + n]...)
+    }
+    append(mut out, 0)
+}

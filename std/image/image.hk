@@ -257,15 +257,9 @@ func (m Image) ToPalette(palette []Color) Image {
     let mut out = New(m.W, m.H, Paletted)
     out.Palette = clone(palette)
     let from = m.Format.Size()
-    let mut last = Color{}
-    let mut which = -1
+    let mut f = newFinder(palette)
     for i in 0..m.W * m.H {
-        let c = m.color(i * from)
-        if which < 0 || c != last {
-            which = Nearest(palette, c)
-            last = c
-        }
-        out.Pix[i] = u8(which)
+        out.Pix[i] = u8(f.find(m.color(i * from)))
     }
     return out
 }

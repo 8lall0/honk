@@ -1,0 +1,82 @@
+module image
+
+import "time"
+
+// Dispose is what happens to a frame's place before the next one is drawn.
+type Dispose i64
+
+let (
+    Keep Dispose = iota // it stays
+    Erase               // it becomes clear
+    Previous            // what was there before comes back
+)
+
+// Frame is one picture of an animation, drawn with its corner at X, Y.
+struct Frame {
+    Image   Image
+    X       i64
+    Y       i64
+    Delay   time.Duration // how long it is shown
+    Dispose Dispose
+    Replace bool // its clear pixels too take the place of what is below
+}
+
+// Animation is a moving picture as its file has it: the frames are often only
+// the part that changes. Each gives them whole. image/gif and image/png read
+// and write it.
+struct Animation {
+    W      i64
+    H      i64
+    Frames []Frame
+    Plays  i64 // how many times it is shown, 0 for ever
+}
+
+// Each gives show every frame's number and the whole picture (RGBA) that is
+// seen then; it stops when show returns false.
+func (a Animation) Each(show func(i64, Image) bool) {
+    let mut seen = New(a.W, a.H, RGBA)
+    for i, f in a.Frames {
+        let mut before = Image{}
+        if f.Dispose == Previous {
+            before = clone(seen)
+        }
+        paint(mut seen, f)
+        if !show(i, seen) {
+            return
+        }
+        if f.Dispose == Previous {
+            seen = before
+        } else if f.Dispose == Erase {
+            for y in max(f.Y, 0)..min(f.Y + f.Image.H, a.H) {
+                for x in max(f.X, 0)..min(f.X + f.Image.W, a.W) {
+                    seen.Set(x, y, Color{})
+                }
+            }
+        }
+    }
+}
+
+func paint(seen mut Image, f Frame) {
+    for y in max(f.Y, 0)..min(f.Y + f.Image.H, seen.H) {
+        for x in max(f.X, 0)..min(f.X + f.Image.W, seen.W) {
+            let c = f.Image.At(x - f.X, y - f.Y)
+            if f.Replace || c.A == 0xffff {
+                seen.Set(x, y, c)
+            } else if c.A != 0 {
+                seen.Set(x, y, Over(c, seen.At(x, y)))
+            }
+        }
+    }
+}
+
+// Over is what is seen of a color c in front of another, below.
+func Over(c Color, below Color) Color {
+    let a = i64(c.A)
+    let rest = i64(below.A) * (0xffff - a) / 0xffff
+    let all = a + rest
+    if all == 0 {
+        return Color{}
+    }
+    let mix = func(x u16, y u16) u16 { return u16((i64(x) * a + i64(y) * rest + all / 2) / all) }
+    return Color{ R: mix(c.R, below.R), G: mix(c.G, below.G), B: mix(c.B, below.B), A: u16(all) }
+}

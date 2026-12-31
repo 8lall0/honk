@@ -1,0 +1,185 @@
+module image
+
+import "slices"
+
+// Colors is a palette of at most n colors (1 to 256) for m: exactly m's when it
+// has no more, else each the mean of a part of them, cut in two where they
+// differ most (median cut). Pixels less than half seen share one clear color,
+// the last.
+func (m Image) Colors(n i64) []Color {
+    if n < 1 || n > 256 {
+        panic("image: a palette has 1 to 256 colors")
+    }
+    // the colors, of 8 bits a part, each with how many pixels it has below it
+    let mut all []u64
+    let size = m.Format.Size()
+    let mut clear = false
+    for i in 0..m.W * m.H {
+        let c = m.color(i * size)
+        if c.A < 0x8000 {
+            clear = true
+        } else {
+            append(mut all, u64(narrow(c.R)) << 48 | u64(narrow(c.G)) << 40 | u64(narrow(c.B)) << 32 | 1)
+        }
+    }
+    slices.Sort(mut all)
+    let mut kept = 0
+    for i in 0..len(all) {
+        if kept > 0 && all[kept - 1] >> 32 == all[i] >> 32 {
+            all[kept - 1]++
+        } else {
+            all[kept] = all[i]
+            kept++
+        }
+    }
+    truncate(mut all, kept)
+    let mut most = n
+    if clear && n > 1 {
+        most--
+    }
+    let mut out []Color
+    if len(all) > 0 {
+        let mut parts = []part{partOf(all, 0, len(all))}
+        for len(parts) < most {
+            let mut at = 0
+            for i, p in parts {
+                if p.differ > parts[at].differ {
+                    at = i
+                }
+            }
+            let p = parts[at]
+            if p.differ == 0 {
+                break
+            }
+            let by = u64(p.shift)
+            slices.SortFunc(mut all[p.from:p.to], func(a u64, b u64) i64 {
+                return i64(a >> by & 255) - i64(b >> by & 255)
+            })
+            let mut half = 0
+            let mut cut = p.from
+            for cut < p.to - 1 && (cut == p.from || half < p.pixels / 2) {
+                half += i64(all[cut] & 0xffffffff)
+                cut++
+            }
+            parts[at] = partOf(all, p.from, cut)
+            append(mut parts, partOf(all, cut, p.to))
+        }
+        for p in parts {
+            let mut sum [3]i64
+            for v in all[p.from:p.to] {
+                let times = i64(v & 0xffffffff)
+                sum[0] += i64(v >> 48) * times
+                sum[1] += i64(v >> 40 & 255) * times
+                sum[2] += i64(v >> 32 & 255) * times
+            }
+            let mean = func(v i64) u8 { return u8((v + p.pixels / 2) / p.pixels) }
+            append(mut out, RGB(mean(sum[0]), mean(sum[1]), mean(sum[2])))
+        }
+    }
+    if clear && len(out) < n || len(out) == 0 {
+        append(mut out, Color{})
+    }
+    return out
+}
+
+// part is all[from:to], some of the colors.
+struct part {
+    from   i64
+    to     i64
+    pixels i64
+    shift  i64 // where the part of a color is that differs most
+    differ i64 // how much, times the pixels
+}
+
+func partOf(all []u64, from i64, to i64) part {
+    let mut p = part{ from: from, to: to }
+    let mut low = [3]i64{255, 255, 255}
+    let mut high [3]i64
+    for v in all[from:to] {
+        p.pixels += i64(v & 0xffffffff)
+        for k in 0..3 {
+            let c = i64(v >> u64(32 + k * 8) & 255)
+            low[k] = min(low[k], c)
+            high[k] = max(high[k], c)
+        }
+    }
+    let mut widest = -1
+    for k in 0..3 {
+        if high[k] - low[k] > widest {
+            widest = high[k] - low[k]
+            p.shift = 32 + k * 8
+        }
+    }
+    p.differ = widest * p.pixels
+    return p
+}
+
+// finder finds the nearest color, and remembers those it found.
+struct finder {
+    colors []Color
+    of     []Color // the color asked for
+    found  []i64   // its nearest's number, -1 before
+}
+
+func newFinder(colors []Color) finder {
+    let mut f = finder{ colors: clone(colors), of: make([]Color, 4096), found: make([]i64, 4096) }
+    for i in 0..4096 {
+        f.found[i] = -1
+    }
+    return f
+}
+
+func (f mut finder) find(c Color) i64 {
+    let at = (i64(c.R >> 8) * 7 + i64(c.G >> 8) * 61 + i64(c.B >> 8) * 509) & 4095
+    if f.found[at] < 0 || f.of[at] != c {
+        f.found[at] = Nearest(f.colors, c)
+        f.of[at] = c
+    }
+    return f.found[at]
+}
+
+// Dither is ToPalette for photographs: what a pixel loses is given to those
+// beside it, so from afar the colors look right (Floyd and Steinberg's way).
+func (m Image) Dither(palette []Color) Image {
+    if len(palette) < 1 || len(palette) > 256 {
+        panic("image: a palette has 1 to 256 colors")
+    }
+    let mut out = New(m.W, m.H, Paletted)
+    out.Palette = clone(palette)
+    let mut f = newFinder(palette)
+    let size = m.Format.Size()
+    // what this row and the next are owed, in 16ths, a pixel more on both sides
+    let mut now = make([][3]i64, m.W + 2)
+    let mut next = make([][3]i64, m.W + 2)
+    for y in 0..m.H {
+        for x in 0..m.W {
+            let c = m.color((y * m.W + x) * size)
+            let was = [3]i64{i64(c.R), i64(c.G), i64(c.B)}
+            let mut want [3]i64
+            for k in 0..3 {
+                want[k] = min(max(was[k] + now[x + 1][k] / 16, 0), 0xffff)
+            }
+            let i = f.find(Color{ R: u16(want[0]), G: u16(want[1]), B: u16(want[2]), A: c.A })
+            out.Pix[y * m.W + x] = u8(i)
+            let got = palette[i]
+            if c.A == 0 || got.A == 0 {
+                continue
+            }
+            let near = [3]i64{i64(got.R), i64(got.G), i64(got.B)}
+            for k in 0..3 {
+                let lost = want[k] - near[k]
+                now[x + 2][k] += lost * 7
+                next[x][k] += lost * 3
+                next[x + 1][k] += lost * 5
+                next[x + 2][k] += lost
+            }
+        }
+        let done = take(mut now)
+        now = take(mut next)
+        next = done
+        for x in 0..m.W + 2 {
+            next[x] = [3]i64{0, 0, 0}
+        }
+    }
+    return out
+}
