@@ -15,7 +15,7 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="guide.html">Coming from Go or Rust</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="safety.html">What is proven, tested, trusted</a></li><li><a href="spec.html">The language</a></li><li><a href="asm.html" aria-current=page>Assembly and C</a><ul><li><a href="#say-which-module-you-trust">Say which module you trust</a></li><li><a href="#a-first-function">A first function</a></li><li><a href="#one-file-for-each-processor">One file for each processor</a></li><li><a href="#c-functions">C functions</a></li><li><a href="#what-is-trusted-in-a-list">What is trusted, in a list</a></li></ul></li><li><a href="std/">Standard library</a></li><li><a href="commands.html">Commands</a></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="guide.html">Coming from Go or Rust</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="safety.html">What is proven, tested, trusted</a></li><li><a href="spec.html">The language</a></li><li><a href="asm.html" aria-current=page>Assembly and C</a><ul><li><a href="#say-which-module-you-trust">Say which module you trust</a></li><li><a href="#a-first-function">A first function</a></li><li><a href="#one-file-for-each-processor">One file for each processor</a></li><li><a href="#one-file-for-each-system">One file for each system</a></li><li><a href="#c-functions">C functions</a></li><li><a href="#what-is-trusted-in-a-list">What is trusted, in a list</a></li></ul></li><li><a href="std/">Standard library</a></li><li><a href="commands.html">Commands</a></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>Assembly and C</h1>
@@ -96,6 +96,19 @@ processor only: <code>fast_amd64.hk</code>, <code>fast_arm64.hk</code>,
 <code>fast_riscv64.hk</code>, <code>fast_wasm64.hk</code>. Each
 needs the same functions; where you have no assembly, write the function in
 plain Honk.</p>
+<h2 id="one-file-for-each-system"><a href="#one-file-for-each-system">One file for each system</a></h2>
+<p><code>window_linux.hk</code>, <code>window_windows.hk</code> and <code>window_darwin.hk</code> are used on that
+system only, and <code>fast_windows_arm64.hk</code> only on Windows on arm64. A library
+can be for some systems too, in honk.mod:</p>
+<pre><code>link xcb {
+    os linux
+}
+
+link user32 {
+    os windows
+}
+</code></pre>
+<p>To check the files of another system: <code>HONK_OS=windows honk check</code>.</p>
 <h2 id="c-functions"><a href="#c-functions">C functions</a></h2>
 <p>In a module with <code>allow c</code>, a function with no body is the C function of that name:</p>
 <pre><code><span class="k">module</span> clib
@@ -115,7 +128,7 @@ assembly or C: the ones outside what Honk promises about memory.</p>
 
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.7.1, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>

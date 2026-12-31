@@ -1806,9 +1806,10 @@ func main() {
 </code></pre>
 <p><strong>Rules</strong></p>
 <ul>
-<li><strong>Root:</strong> <code>honk.mod</code> marks the root: <code>module &lt;project name&gt;</code>, then optionally <code>honk &lt;version&gt;</code> (the Honk it is written for; an older one refuses to build it), <code>require &lt;path&gt; &lt;version&gt;</code> lines for modules from elsewhere, <code>replace &lt;path&gt; =&gt; &lt;dir&gt;</code> lines, <code>dir &lt;directory&gt;</code> lines, <code>link &lt;lib&gt;</code> lines for C libraries (see C functions) and one <code>platform</code> line. A line may open a block of options, one a line up to <code>}</code> (or a single one, <code>{ allow asm }</code>): <code>allow asm</code> and <code>allow c</code> for a <code>require</code> or a <code>dir</code> (see asm), <code>noserial</code> for a board. <code>honk fmt</code> formats it. Honk looks for it in the run directory and its parents.</li>
+<li><strong>Root:</strong> <code>honk.mod</code> marks the root: <code>module &lt;project name&gt;</code>, then optionally <code>honk &lt;version&gt;</code> (the Honk it is written for; an older one refuses to build it), <code>require &lt;path&gt; &lt;version&gt;</code> lines for modules from elsewhere, <code>replace &lt;path&gt; =&gt; &lt;dir&gt;</code> lines, <code>dir &lt;directory&gt;</code> lines, <code>link &lt;lib&gt;</code> lines for C libraries (see C functions) and one <code>platform</code> line. A line may open a block of options, one a line up to <code>}</code> (or a single one, <code>{ allow asm }</code>): <code>allow asm</code> and <code>allow c</code> for a <code>require</code> or a <code>dir</code> (see asm), <code>noserial</code> for a board, and for a <code>link</code> the systems it is for (<code>os windows</code>, <code>os linux darwin</code>; without it, all). <code>honk fmt</code> formats it. Honk looks for it in the run directory and its parents.</li>
 <li><strong>One directory, one module.</strong> All <code>.hk</code> files in a directory form one module and must declare the same name; a file declaring a different name is an error. An imported module's name must match its directory's last segment.</li>
 <li><strong>Imports</strong> are paths relative to the root: <code>import &quot;geometry&quot;</code>, <code>import &quot;util/text&quot;</code>. A module is referred to by its last segment (<code>text.Banner</code>), or by an alias: <code>import t &quot;util/text&quot;</code>. Imports are per file.</li>
+<li><strong>Files for one target:</strong> a file whose name ends in a system (<code>_linux.hk</code>, <code>_windows.hk</code>, <code>_darwin.hk</code>), a processor (<code>_amd64.hk</code>, <code>_arm64.hk</code>, ...) or both, the system first (<code>_windows_arm64.hk</code>), is part of its module only for that target; <code>_test</code> comes last (<code>_windows_test.hk</code>). The files of a target are compiled together: none takes the place of another, so two that declare a name are an error, and so is a name no file of the target declares (the error names the files for other targets that do). A name with nothing before the ending (<code>windows.hk</code>) is an ordinary file. A program for a board or a page has no system. The target is the host's, or <code>$HONK_OS</code> and <code>$HONK_ARCH</code>; <code>honk check</code> checks one target at a time.</li>
 <li><strong>Modules from elsewhere</strong> are git repositories at a path whose first segment is a host (<code>github.com/user/geo</code>), at a semantic version tag. <code>honk get github.com/user/geo@v1.2.0</code> adds them: <code>honk.mod</code> lists every module of the build (<code>require github.com/user/geo v1.2.0</code>; those only needed by others marked <code>// indirect</code>), each at the highest version anything requires (minimal version selection, as Go's), and <code>honk.sum</code> holds each module's tree hash. An import path starting with a host is a module's directory (<code>import &quot;github.com/user/geo/shapes&quot;</code>); inside such a module, plain paths are its own directories. Building never downloads: modules come from the module cache (where <code>honk get</code> and <code>honk mod download</code> put them, checked against <code>honk.sum</code>) or from <code>vendor/</code> (<code>honk mod vendor</code>); <code>honk mod tidy</code> drops the requirements no import needs. A module from elsewhere is trusted (asm, C functions) only if the project's <code>honk.mod</code> allows it, in the block of its <code>require</code> line, and only the project's <code>honk.mod</code> links C libraries. A required module imports only modules its own <code>honk.mod</code> requires. <code>replace github.com/user/geo =&gt; ../geo</code> in the project's <code>honk.mod</code> reads a required module from a local directory with its own <code>honk.mod</code> (to work on it locally), with no <code>honk.sum</code> entry; a dependency's replace lines are ignored. <code>honk mod compare v1.2.0</code> lists what changed for users since a tag, and <code>honk mod compare github.com/user/geo@v1.3.0</code> what an update would change here, breaking changes first.</li>
 <li>Export by capitalization applies to functions, methods, types, struct fields and constants. Enum variants share their enum's visibility, so <code>is</code> chains work across modules: <code>if s is geometry.Circle(r)</code>.</li>
 <li>Outside its module, a struct literal can set only exported fields; private ones start at zero. This is how a module guards its invariants.</li>
@@ -1907,7 +1908,7 @@ func Add(a i64, b i64) i64 {
 <p>So a block can compute anything from its <code>in</code> registers and the memory it is given into its <code>out</code> registers and the memory given <code>mut</code>, and nothing else. What the instructions compute is not checked, and neither are the offsets: staying within <code>len(x)</code> is the text's business (pass the length in a register).</p>
 </li>
 <li>
-<p>Architecture-specific code goes in files suffixed with the target (<code>_amd64.hk</code>, <code>_arm64.hk</code>), compiled only for that target. Files without a suffix compile everywhere. The target is the host's by default and set with <code>honk run -arch</code> / <code>honk check -arch</code>.</p>
+<p>Architecture-specific code goes in files suffixed with the target (<code>_amd64.hk</code>, <code>_arm64.hk</code>), compiled only for that target (see Files for one target). Files without a suffix compile everywhere. The target is the host's by default and set with <code>honk run -arch</code> / <code>honk check -arch</code>.</p>
 </li>
 <li>
 <p>Memory safety holds for all code <strong>outside</strong> <code>asm</code> blocks, and the check above keeps a block to the memory of its operands (within bounds only as far as its text is right); searching for <code>asm</code> gives the list of code to audit by hand.</p>
@@ -1948,7 +1949,7 @@ require github.com/user/fast v1.2.0 {
 </code></pre>
 <p>Its code comes from outside the language. In the standard library, the compiler emits its body in LLVM IR over the runtime and libc; this is how the standard library reaches the operating system. Methods cannot be native, and declaring one outside a trusted module is a compile error.</p>
 <h3 id="c-functions-ffi"><a href="#c-functions-ffi">C functions (FFI)</a></h3>
-<p>In a module with <code>allow c</code>, a function without a body is a <strong>C function of the same name</strong>, from libc or from a library named in <code>honk.mod</code> (a <code>link</code> line needs a trusted module in the program, like a C function: linking runs the library's own code, such as its constructors):</p>
+<p>In a module with <code>allow c</code>, a function without a body is a <strong>C function of the same name</strong>, from libc or from a library named in <code>honk.mod</code> (a <code>link</code> line needs a module allowed to use C, as linking runs the library's own code, such as its constructors; a program that does not import such a module is not linked with it):</p>
 <pre><code>// honk.mod
 module app
 link sqlite3                     // passed to clang as -lsqlite3
@@ -1993,8 +1994,8 @@ func Upper(r rune) rune {        // export a safe wrapper
 <td><code>const char *</code>: a NUL-terminated copy, freed after the call</td>
 </tr>
 <tr>
-<td><code>b []u8</code> (read or <code>mut</code>, also a view)</td>
-<td><code>unsigned char *</code>: the buffer itself (pass its length separately)</td>
+<td><code>b []u8</code>, <code>xs []T</code> of scalars, or of structs or arrays made only of scalars (read or <code>mut</code>, also a view)</td>
+<td><code>unsigned char *</code>, <code>T *</code>: the buffer itself (pass its length separately; an empty one may be <code>NULL</code>)</td>
 </tr>
 <tr>
 <td><code>x mut i32</code>, <code>f mut f64</code>, ...</td>
@@ -2366,10 +2367,11 @@ qsort(mut xs, 8, 4, byValue)
 <li><strong>Network addresses</strong> are strings (<code>&quot;127.0.0.1:8080&quot;</code>), not <code>net.Addr</code> values.</li>
 </ul>
 <h3 id="embedding-files"><a href="#embedding-files">Embedding files</a></h3>
-<p>The <code>embed</code> module puts files of the project into the program when it is compiled, like Go's <code>embed</code> package. Paths are <strong>string literals</strong>, relative to the project root (the directory of <code>honk.mod</code>, like imports), with <code>/</code>; they cannot leave the project. A missing or unreadable file, or a file that is not UTF-8 text, is a compile error.</p>
+<p>The <code>embed</code> module puts files of the project into the program when it is compiled, like Go's <code>embed</code> package. Paths are <strong>string literals</strong>, relative to the project root (the directory of <code>honk.mod</code>, like imports), with <code>/</code>; they cannot leave the project. A missing or unreadable file, or a file that is not UTF-8 text for <code>File</code> and <code>Dir</code>, is a compile error.</p>
 <pre><code>import &quot;embed&quot;
 
 let usage = embed.File(&quot;usage.txt&quot;)   // a constant: the file's contents
+let icon = embed.Bytes(&quot;icon.png&quot;)    // []u8, not a constant: a copy of any file's bytes
 let pages = embed.Dir(&quot;docs&quot;)         // []embed.Entry{Path, Data}, every file below docs/, sorted by path
                                       // (but names starting with . or _, and testdata directories)
 </code></pre>
@@ -2563,7 +2565,7 @@ func main() error {
 <td></td>
 </tr>
 <tr>
-<td>modules: <code>honk.mod</code>, one directory per module, imports, exports, <code>_amd64</code>/<code>_arm64</code> files</td>
+<td>modules: <code>honk.mod</code>, one directory per module, imports, exports, files for one system or processor</td>
 <td></td>
 </tr>
 <tr>
@@ -2606,7 +2608,7 @@ func main() error {
 
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.7.1, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>
