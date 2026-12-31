@@ -2,6 +2,7 @@ module webp
 
 import "encoding/binary"
 import "image"
+import "math/bits"
 import "slices"
 import "time"
 
@@ -333,10 +334,13 @@ struct step {
 // steps finds what comes again.
 func steps(p []u32, width i64) []step {
     let mut out []step
-    let slots = 1 << 16
-    let mut first = make([]i64, slots) // by two pixels, 1 + the last place that had them
-    let mut before = make([]i64, len(p))
-    let slot = func(i i64) i64 { return i64(wrapMul(u64(p[i]) << 32 | u64(p[i + 1]), 0x9e3779b97f4a7c15) >> 48) }
+    // as many slots as pixels, about: less than that and most of what is looked at is
+    // of others
+    let power = min(max(bits.Len64(u64(len(p))), 8), 20)
+    let slots = 1 << power
+    let mut first = make([]u32, slots) // by three pixels, 1 + the last place that had them
+    let mut before = make([]u32, len(p))
+    let slot = func(i i64) i64 { return i64(wrapMul(wrapMul(u64(p[i]) << 32 | u64(p[i + 1]), 0x9e3779b97f4a7c15) ^ u64(p[i + 2]), 0xff51afd7ed558ccd) >> u64(64 - power)) }
     let long = func(a i64, i i64) i64 {
         let most = min(len(p) - i, 4096)
         let mut n = 0
@@ -358,8 +362,8 @@ func steps(p []u32, width i64) []step {
                 }
             }
         }
-        if i + 1 < len(p) {
-            let mut at = first[slot(i)]
+        if i + 2 < len(p) {
+            let mut at = i64(first[slot(i)])
             let mut tries = 48
             for at > 0 && tries > 0 && i - at + 1 <= 1 << 20 - 120 && best < 4096 {
                 let a = at - 1
@@ -370,7 +374,7 @@ func steps(p []u32, width i64) []step {
                         from = i - a
                     }
                 }
-                at = before[a]
+                at = i64(before[a])
                 tries--
             }
         }
@@ -381,10 +385,10 @@ func steps(p []u32, width i64) []step {
         } else {
             append(mut out, step{ v: i64(p[i]) })
         }
-        for k in i..min(i + n, len(p) - 1) {
+        for k in i..min(i + n, len(p) - 2) {
             let s = slot(k)
             before[k] = first[s]
-            first[s] = k + 1
+            first[s] = u32(k + 1)
         }
         i += n
     }

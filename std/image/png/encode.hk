@@ -4,19 +4,28 @@ import "compress/zlib"
 import "encoding/binary"
 import "hash/crc32"
 import "image"
+import "simd"
 import "time"
 
 // Encode is m as a file, without a loss, in m's own form; without opacity when
 // nothing shows through it. PNG has no CMYK: that is written in color.
 func Encode(m image.Image) []u8 {
+    let out, _ = EncodeLevel(m, zlib.DefaultCompression) // (only a wrong level fails)
+    return out
+}
+
+// EncodeLevel is Encode with a level of compress/zlib: zlib.BestSpeed for a file
+// soon made, zlib.BestCompression for a small one.
+func EncodeLevel(m image.Image, level i64) ([]u8, error) {
     if m.Format == image.CMYK {
-        return Encode(m.To(image.RGBA))
+        return EncodeLevel(m.To(image.RGBA), level)
     }
     let d, colors, clear = form(m, m.Opaque())
     let mut out = start(d, colors, clear, m.Info)
-    chunk(mut out, "IDAT", packed(m, d))
+    let data, ?err = packed(m, d, level)
+    chunk(mut out, "IDAT", data)
     chunk(mut out, "IEND", []u8{})
-    return out
+    return out, error.No
 }
 
 // EncodeAll is a as a moving picture (APNG), without a loss. Those that cannot
@@ -97,13 +106,14 @@ func EncodeAll(a image.Animation) []u8 {
         let mut h = d
         h.w = m.W
         h.h = m.H
+        let data, _ = packed(m, h, zlib.DefaultCompression)
         if i == 0 {
-            chunk(mut out, "IDAT", packed(m, h))
+            chunk(mut out, "IDAT", data)
         } else {
             truncate(mut b, 0)
             be.AppendUint32(mut b, turn)
             turn++
-            append(mut b, packed(m, h)...)
+            append(mut b, data...)
             chunk(mut out, "fdAT", b)
         }
     }
@@ -165,14 +175,13 @@ func form(m image.Image, opaque bool) (head, []u8, []u8) {
 }
 
 // packed is m's pixels as the file has them.
-func packed(m image.Image, d head) []u8 {
+func packed(m image.Image, d head, level i64) ([]u8, error) {
     let pixel = m.Format.Size()
     let size = (m.W * d.bits * d.channels + 7) / 8
     let step = max(d.bits * d.channels / 8, 1)
     let mut raw []u8
     let mut row = make([]u8, size)
     let mut above = make([]u8, size)
-    let mut tried = make([]u8, size)
     let mut best = make([]u8, size)
     for y in 0..m.H {
         let line = m.Pix[y * m.W * pixel:(y + 1) * m.W * pixel]
@@ -195,23 +204,15 @@ func packed(m image.Image, d head) []u8 {
         // the filter that leaves the smallest numbers packs best, mostly; not
         // for the numbers of a palette
         let mut how = 0
-        let mut least = filter(mut best, row, above, 0, step)
         if d.kind != 3 {
-            for f in 1..5 {
-                let sum = filter(mut tried, row, above, f, step)
-                if sum < least {
-                    least = sum
-                    how = f
-                    swap(mut tried, mut best)
-                }
-            }
+            how = smallest(row, above, step)
         }
+        filter(mut best, row, above, how, step)
         append(mut raw, u8(how))
         append(mut raw, best...)
         swap(mut row, mut above)
     }
-    let z, _ = zlib.Compress(raw, zlib.DefaultCompression) // (only a wrong level fails)
-    return z
+    return zlib.Compress(raw, level)
 }
 
 // start is the file up to the pixels.
@@ -245,37 +246,129 @@ func chunk(out mut []u8, name string, data []u8) {
     binary.BigEndian.AppendUint32(mut out, sum)
 }
 
-// filter does filter how to row, into out; it returns how large what is left
-// is, as numbers around 0.
-func filter(out mut []u8, row []u8, above []u8, how i64, step i64) i64 {
-    let mut sum = 0
-    for i in 0..len(row) {
-        let mut left = u8(0)
-        let mut corner = u8(0)
-        if i >= step {
-            left = row[i - step]
-            corner = above[i - step]
+// smallest is the filter that leaves the smallest numbers, the first of those.
+func smallest(row []u8, above []u8, step i64) i64 {
+    let mut sums [5]i64
+    let done = far(row, above, step, mut sums)
+    for how in 0..5 {
+        for i in 0..len(row) {
+            if i >= step && i < done {
+                continue
+            }
+            let v = i64(left(row, above, how, step, i))
+            sums[how] += min(v, 256 - v)
         }
-        let mut guess = u8(0)
+    }
+    let mut best = 0
+    for how, n in sums {
+        if n < sums[best] {
+            best = how
+        }
+    }
+    return best
+}
+
+// far adds to sums how far from 0 is what each filter leaves, for as many bytes
+// from step on as go 16 at a time; it returns where it stopped.
+func far(row []u8, above []u8, step i64, sums mut [5]i64) i64 {
+    let zero = simd.SplatU8x16(0)
+    let none = simd.SplatU16x8(0)
+    let mut i = step
+    for i + 16 <= len(row) {
+        let mut all = [5]simd.U16x8{none, none, none, none, none}
+        // (as many as 16 bits hold)
+        for _ in 0..128 {
+            if i + 16 > len(row) {
+                break
+            }
+            let v = simd.LoadU8x16(row, i)
+            let a = simd.LoadU8x16(row, i - step)
+            let b = simd.LoadU8x16(above, i)
+            let c = simd.LoadU8x16(above, i - step)
+            let rest = [5]simd.U8x16{v, v.Sub(a), v.Sub(b), v.Sub(middle(a, b)), v.Sub(nearest16(a, b, c))}
+            for how in 0..5 {
+                let n = rest[how].Min(zero.Sub(rest[how]))
+                all[how] = all[how].Add(n.InterleaveLo(zero).AsU16x8()).Add(n.InterleaveHi(zero).AsU16x8())
+            }
+            i += 16
+        }
+        for how in 0..5 {
+            sums[how] += i64(all[how].InterleaveLo(none).AsU32x4().Add(all[how].InterleaveHi(none).AsU32x4()).Sum())
+        }
+    }
+    return i
+}
+
+// middle is the mean of each two bytes, rounded down.
+func middle(a simd.U8x16, b simd.U8x16) simd.U8x16 {
+    return a.And(b).Add(a.Xor(b).Shr(1))
+}
+
+func nearest16(a simd.U8x16, b simd.U8x16, c simd.U8x16) simd.U8x16 {
+    let zero = simd.SplatU8x16(0)
+    let lo = nearest(a.InterleaveLo(zero).AsI16x8(), b.InterleaveLo(zero).AsI16x8(), c.InterleaveLo(zero).AsI16x8())
+    let hi = nearest(a.InterleaveHi(zero).AsI16x8(), b.InterleaveHi(zero).AsI16x8(), c.InterleaveHi(zero).AsI16x8())
+    return lo.NarrowU(hi)
+}
+
+// left is what filter how leaves of byte i.
+func left(row []u8, above []u8, how i64, step i64, i i64) u8 {
+    let mut a = u8(0)
+    let mut c = u8(0)
+    if i >= step {
+        a = row[i - step]
+        c = above[i - step]
+    }
+    let mut guess = u8(0)
+    match how {
+        1 {
+            guess = a
+        }
+        2 {
+            guess = above[i]
+        }
+        3 {
+            guess = u8((i64(a) + i64(above[i])) / 2)
+        }
+        4 {
+            guess = paeth(a, above[i], c)
+        }
+        else {
+        }
+    }
+    return wrapSub(row[i], guess)
+}
+
+// filter does filter how to row, into out.
+func filter(out mut []u8, row []u8, above []u8, how i64, step i64) {
+    let mut i = 0
+    for i < min(step, len(row)) {
+        out[i] = left(row, above, how, step, i)
+        i++
+    }
+    for i + 16 <= len(row) {
+        let mut v = simd.LoadU8x16(row, i)
         match how {
             1 {
-                guess = left
+                v = v.Sub(simd.LoadU8x16(row, i - step))
             }
             2 {
-                guess = above[i]
+                v = v.Sub(simd.LoadU8x16(above, i))
             }
             3 {
-                guess = u8((i64(left) + i64(above[i])) / 2)
+                v = v.Sub(middle(simd.LoadU8x16(row, i - step), simd.LoadU8x16(above, i)))
             }
             4 {
-                guess = paeth(left, above[i], corner)
+                v = v.Sub(nearest16(simd.LoadU8x16(row, i - step), simd.LoadU8x16(above, i), simd.LoadU8x16(above, i - step)))
             }
             else {
             }
         }
-        let v = wrapSub(row[i], guess)
-        out[i] = v
-        sum += min(i64(v), 256 - i64(v))
+        v.Store(mut out, i)
+        i += 16
     }
-    return sum
+    for i < len(row) {
+        out[i] = left(row, above, how, step, i)
+        i++
+    }
 }
