@@ -1,0 +1,86 @@
+module hpke
+
+import "bytes"
+import "crypto/sha256"
+import "embed"
+import "encoding/hex"
+import "strings"
+import "testing"
+
+let kems = [8]KEM{X25519, P256, P384, MLKEM768, MLKEM1024, MLKEM768X25519, MLKEM768P256, MLKEM1024P384}
+let kdfs = [5]KDF{HKDFSHA256, HKDFSHA384, HKDFSHA512, SHAKE128, SHAKE256}
+let aeads = [4]AEAD{AES128GCM, AES256GCM, ChaCha20Poly1305, ExportOnly}
+
+func unhex(s string) []u8 {
+    let b, _ = hex.DecodeString(strings.TrimSuffix(s, "-"))
+    return b
+}
+
+// Messages that Go's crypto/hpke made: "kem kdf aead secret sha256(public key)
+// info sent one two export".
+func TestGo(t mut testing.T) {
+    let mut n = 0
+    for line in strings.Split(strings.TrimSpace(embed.File("std/crypto/hpke/testdata/go.txt")), "\n") {
+        let f = strings.Fields(line)
+        for kem in kems {
+            for kdf in kdfs {
+                for aead in aeads {
+                    if str(kem.ID()) != f[0] || str(kdf.ID()) != f[1] || str(aead.ID()) != f[2] {
+                        continue
+                    }
+                    n++
+                    let key, err = DeriveKey(kem, unhex(f[3]))
+                    let sum = sha256.Sum256(key.PublicKey().Bytes())
+                    let mut r, rerr = NewRecipient(unhex(f[6]), key, kdf, aead, unhex(f[5]))
+                    let x, xerr = r.Export("use", 40)
+                    if err != error.No || rerr != error.No || xerr != error.No || !bytes.Equal(sum[:], unhex(f[4])) || !bytes.Equal(x, unhex(f[9])) {
+                        t.Errorf("%v %v %v: %v %v %v", kem, kdf, aead, err, rerr, xerr)
+                        continue
+                    }
+                    if aead is ExportOnly {
+                        continue
+                    }
+                    let one, e1 = r.Open([]u8("known"), unhex(f[7]))
+                    let bad, e2 = r.Open([]u8("other"), unhex(f[8]))
+                    let two_, e3 = r.Open([]u8{}, unhex(f[8]))
+                    if !bytes.Equal(one, []u8("one")) || !bytes.Equal(two_, []u8("two")) || e1 != error.No || e2 == error.No || len(bad) != 0 || e3 != error.No {
+                        t.Errorf("%v %v %v: %v %v %v", kem, kdf, aead, e1, e2, e3)
+                    }
+                }
+            }
+        }
+    }
+    if n != 12 {
+        t.Error(n)
+    }
+}
+
+func TestBothWays(t mut testing.T) {
+    for i, kem in kems {
+        let key, err = GenerateKey(kem)
+        let public, perr = NewPublicKey(kem, key.PublicKey().Bytes())
+        let again, aerr = NewPrivateKey(kem, key.Bytes())
+        let kdf = kdfs[i % 5]
+        let c, serr = Seal(public, kdf, AES256GCM, []u8("info"), []u8("a message"))
+        let m, oerr = Open(again, kdf, AES256GCM, []u8("info"), c)
+        if err != error.No || perr != error.No || aerr != error.No || serr != error.No || oerr != error.No || !bytes.Equal(m, []u8("a message")) {
+            t.Errorf("%v: %v %v %v %v %v", kem, err, perr, aerr, serr, oerr)
+        }
+        for let mut at = 0; at < len(c); at += 97 {
+            let mut other = clone(c)
+            other[at] ^= 4
+            let _, e = Open(again, kdf, AES256GCM, []u8("info"), other)
+            if e == error.No {
+                t.Errorf("%v: changed at %v", kem, at)
+            }
+        }
+        let _, e1 = Open(again, kdf, AES256GCM, []u8("other"), c)
+        let _, e2 = Open(again, kdf, AES256GCM, []u8("info"), c[:20])
+        let _, e3 = NewPublicKey(kem, c[:20])
+        let _, e4 = NewPrivateKey(kem, c[:20])
+        let _, e5 = Seal(public, kdf, ExportOnly, []u8{}, []u8("x"))
+        if e1 == error.No || e2 == error.No || e3 == error.No || e4 == error.No || e5 == error.No {
+            t.Errorf("%v: %v %v %v %v %v", kem, e1, e2, e3, e4, e5)
+        }
+    }
+}

@@ -1,0 +1,544 @@
+// Package hpke encrypts for the owner of a public key (HPKE, RFC 9180, and
+// draft-ietf-hpke-pq for the keys that stand a quantum computer).
+//
+//     let key, ?err = hpke.GenerateKey(hpke.MLKEM768X25519)
+//     let sent, ?err2 = hpke.Seal(public, hpke.HKDFSHA256, hpke.AES128GCM, info, message)
+//     let message, ?err3 = hpke.Open(key, hpke.HKDFSHA256, hpke.AES128GCM, info, sent)
+//
+// info is what both sides know, a protocol's name: it is not sent, and must be the
+// same. Nothing says who the sender is. For several messages there are a Sender
+// and a Recipient.
+module hpke
+
+import "crypto/aes"
+import "crypto/chacha20poly1305"
+import "crypto/cipher"
+import "crypto/ecdh"
+import "crypto/hkdf"
+import "crypto/mlkem"
+import "crypto/rand"
+import "crypto/sha256"
+import "crypto/sha3"
+import "crypto/sha512"
+import "hash"
+
+// KEM is the kind of a key.
+enum KEM {
+    X25519
+    P256
+    P384
+    MLKEM768
+    MLKEM1024
+    MLKEM768X25519 // both at once: safe as long as one of them is
+    MLKEM768P256
+    MLKEM1024P384
+}
+
+// KDF is how the keys of the messages are made.
+enum KDF {
+    HKDFSHA256
+    HKDFSHA384
+    HKDFSHA512
+    SHAKE128
+    SHAKE256
+}
+
+// AEAD is how messages are encrypted.
+enum AEAD {
+    AES128GCM
+    AES256GCM
+    ChaCha20Poly1305
+    ExportOnly // not at all: only Export
+}
+
+// ID is the kind's number in the standard.
+func (k KEM) ID() i64 {
+    match k {
+        P256 { return 0x10 }
+        P384 { return 0x11 }
+        X25519 { return 0x20 }
+        MLKEM768 { return 0x41 }
+        MLKEM1024 { return 0x42 }
+        MLKEM768P256 { return 0x50 }
+        MLKEM1024P384 { return 0x51 }
+        MLKEM768X25519 { return 0x647a }
+    }
+}
+
+func (k KDF) ID() i64 {
+    match k {
+        HKDFSHA256 { return 1 }
+        HKDFSHA384 { return 2 }
+        HKDFSHA512 { return 3 }
+        SHAKE128 { return 16 }
+        SHAKE256 { return 17 }
+    }
+}
+
+func (a AEAD) ID() i64 {
+    match a {
+        AES128GCM { return 1 }
+        AES256GCM { return 2 }
+        ChaCha20Poly1305 { return 3 }
+        ExportOnly { return 0xffff }
+    }
+}
+
+// parts of a kind of key: the curve, if it has one; 768, 1024 or 0; the hash of a
+// curve's own, the label of a double one
+struct kind {
+    curve []ecdh.Curve
+    pq    i64
+    label string
+}
+
+func (k KEM) kind() kind {
+    match k {
+        P256 { return kind{ curve: []ecdh.Curve{ecdh.P256()} } }
+        P384 { return kind{ curve: []ecdh.Curve{ecdh.P384()} } }
+        X25519 { return kind{ curve: []ecdh.Curve{ecdh.X25519()} } }
+        MLKEM768 { return kind{ pq: 768 } }
+        MLKEM1024 { return kind{ pq: 1024 } }
+        MLKEM768P256 { return kind{ curve: []ecdh.Curve{ecdh.P256()}, pq: 768, label: "MLKEM768-P256" } }
+        MLKEM1024P384 { return kind{ curve: []ecdh.Curve{ecdh.P384()}, pq: 1024, label: "MLKEM1024-P384" } }
+        MLKEM768X25519 { return kind{ curve: []ecdh.Curve{ecdh.X25519()}, pq: 768, label: "\\.//^\\" } }
+    }
+}
+
+// point is the bytes of a public key of the curve.
+func (k KEM) point() i64 {
+    match k {
+        X25519, MLKEM768X25519 { return 32 }
+        P256, MLKEM768P256 { return 65 }
+        P384, MLKEM1024P384 { return 97 }
+        MLKEM768, MLKEM1024 { return 0 }
+    }
+}
+
+// scalar is the bytes of a secret key of the curve.
+func (k KEM) scalar() i64 {
+    if k is P384 || k is MLKEM1024P384 {
+        return 48
+    }
+    return 32
+}
+
+// sent is how many bytes of a message are for the key.
+func (k KEM) sent() i64 {
+    match k.kind().pq {
+        768 { return mlkem.CiphertextSize768 + k.point() }
+        1024 { return mlkem.CiphertextSize1024 + k.point() }
+        else { return k.point() }
+    }
+}
+
+// PublicKey encrypts.
+struct PublicKey {
+    kem   KEM
+    curve []ecdh.PublicKey         // one or none
+    pq    []mlkem.EncapsulationKey // one or none
+}
+
+// PrivateKey decrypts.
+struct PrivateKey {
+    kem   KEM
+    bytes []u8
+    curve []ecdh.PrivateKey
+    pq    []mlkem.DecapsulationKey
+}
+
+// GenerateKey makes a key.
+func GenerateKey(kem KEM) (PrivateKey, error) {
+    let mut seed = make([]u8, 64)
+    let _, ?err = rand.Read(mut seed)
+    return DeriveKey(kem, seed)
+}
+
+// DeriveKey is the key made of a secret (DeriveKeyPair), at least as long as the
+// keys of its kind.
+func DeriveKey(kem KEM, secret []u8) (PrivateKey, error) {
+    let k = kem.kind()
+    let suite = joined([]u8("KEM"), two(kem.ID()))
+    if k.pq > 0 {
+        let mut n = 64
+        if len(k.curve) > 0 {
+            n = 32
+        }
+        return NewPrivateKey(kem, once(SHAKE256, suite, secret, "DeriveKeyPair", []u8{}, n))
+    }
+    let kdf = kem.curveKDF()
+    let prk, ?err = extract(kdf, suite, []u8{}, "dkp_prk", secret)
+    if kem is X25519 {
+        let s, ?xerr = expand(kdf, suite, prk, "sk", []u8{}, 32)
+        return NewPrivateKey(kem, s)
+    }
+    for n in 0..256 {
+        let s, ?serr = expand(kdf, suite, prk, "candidate", []u8{u8(n)}, kem.scalar())
+        let key, kerr = NewPrivateKey(kem, s)
+        if kerr == error.No {
+            return key, error.No
+        }
+    }
+    return PrivateKey{}, error("hpke: no key of this secret")
+}
+
+// curveKDF is the KDF a curve's keys use themselves, whatever the messages do.
+func (k KEM) curveKDF() KDF {
+    if k is P384 {
+        return HKDFSHA384
+    }
+    return HKDFSHA256
+}
+
+// NewPrivateKey is the key whose Bytes are b.
+func NewPrivateKey(kem KEM, b []u8) (PrivateKey, error) {
+    let k = kem.kind()
+    let mut key = PrivateKey{ kem: kem, bytes: clone(b) }
+    let mut seed = clone(b)
+    let mut more = sha3.NewSHAKE256()
+    if k.pq > 0 && len(k.curve) > 0 {
+        if len(b) != 32 {
+            return key, error("hpke: invalid private key length")
+        }
+        let _, _ = more.Write(b)
+        seed = make([]u8, 64)
+        let _, _ = more.Read(mut seed)
+    }
+    if k.pq == 768 {
+        let p, ?err = mlkem.NewDecapsulationKey768(seed)
+        append(mut key.pq, p)
+    } else if k.pq == 1024 {
+        let p, ?err = mlkem.NewDecapsulationKey1024(seed)
+        append(mut key.pq, p)
+    }
+    if len(k.curve) == 0 {
+        return key, error.No
+    }
+    if k.pq == 0 {
+        let c, ?err = k.curve[0].NewPrivateKey(b)
+        append(mut key.curve, c)
+        if kem is X25519 {
+            // (RFC 9180, 7.1.2 wants it so)
+            key.bytes[0] &= 248
+            key.bytes[31] = key.bytes[31] & 127 | 64
+        }
+        return key, error.No
+    }
+    for {
+        let mut s = make([]u8, kem.scalar())
+        let _, _ = more.Read(mut s)
+        let c, err = k.curve[0].NewPrivateKey(s)
+        if err == error.No {
+            append(mut key.curve, c)
+            return key, error.No
+        }
+    }
+}
+
+// NewPublicKey reads a public key, which may come from anyone.
+func NewPublicKey(kem KEM, b []u8) (PublicKey, error) {
+    let k = kem.kind()
+    let mut key = PublicKey{ kem: kem }
+    let n = len(b) - kem.point()
+    if n < 0 {
+        return key, error("hpke: invalid public key length")
+    }
+    if k.pq == 768 {
+        let p, ?err = mlkem.NewEncapsulationKey768(b[:n])
+        append(mut key.pq, p)
+    } else if k.pq == 1024 {
+        let p, ?err = mlkem.NewEncapsulationKey1024(b[:n])
+        append(mut key.pq, p)
+    } else if n > 0 {
+        return key, error("hpke: invalid public key length")
+    }
+    if len(k.curve) > 0 {
+        let c, ?err = k.curve[0].NewPublicKey(b[n:])
+        append(mut key.curve, c)
+    }
+    return key, error.No
+}
+
+func (k PrivateKey) KEM() KEM {
+    return k.kem
+}
+
+func (k PublicKey) KEM() KEM {
+    return k.kem
+}
+
+// Bytes is the key, to keep secret.
+func (k PrivateKey) Bytes() []u8 {
+    return clone(k.bytes)
+}
+
+func (k PrivateKey) PublicKey() PublicKey {
+    let mut p = PublicKey{ kem: k.kem }
+    for c in k.curve {
+        append(mut p.curve, c.PublicKey())
+    }
+    for q in k.pq {
+        append(mut p.pq, q.EncapsulationKey())
+    }
+    return p
+}
+
+// Bytes is the key as it is sent.
+func (k PublicKey) Bytes() []u8 {
+    let mut b []u8
+    for q in k.pq {
+        append(mut b, q.Bytes()...)
+    }
+    for c in k.curve {
+        append(mut b, c.Bytes()...)
+    }
+    return b
+}
+
+// encap makes a secret, and what the owner of the key takes it from.
+func (k PublicKey) encap() ([]u8, []u8, error) {
+    let mut pq []u8
+    let mut sent []u8
+    for q in k.pq {
+        let s, c, ?err = q.Encapsulate()
+        pq = s
+        sent = c
+    }
+    if len(k.curve) == 0 {
+        return pq, sent, error.No
+    }
+    let e, ?err = k.curve[0].Curve().GenerateKey()
+    let s, ?derr = e.ECDH(k.curve[0])
+    let mine = e.PublicKey().Bytes()
+    append(mut sent, mine...)
+    let secret, ?serr = k.kem.secret(pq, s, mine, k.curve[0].Bytes())
+    return secret, sent, error.No
+}
+
+func (k PrivateKey) decap(sent []u8) ([]u8, error) {
+    if len(sent) != k.kem.sent() {
+        return []u8{}, error("hpke: invalid encapsulated key length")
+    }
+    let n = len(sent) - k.kem.point()
+    let mut pq []u8
+    for q in k.pq {
+        let s, ?err = q.Decapsulate(sent[:n])
+        pq = s
+    }
+    if len(k.curve) == 0 {
+        return pq, error.No
+    }
+    let theirs, ?err = k.curve[0].Curve().NewPublicKey(sent[n:])
+    let s, ?derr = k.curve[0].ECDH(theirs)
+    return k.kem.secret(pq, s, sent[n:], k.curve[0].PublicKey().Bytes())
+}
+
+// secret is made of what the curve gave, s, and of the other if there is one.
+func (k KEM) secret(pq []u8, s []u8, sent []u8, key []u8) ([]u8, error) {
+    if len(pq) > 0 {
+        let sum = sha3.Sum256(joined(pq, s, sent, key, []u8(k.kind().label)))
+        return clone(sum[:]), error.No
+    }
+    let suite = joined([]u8("KEM"), two(k.ID()))
+    let prk, ?err = extract(k.curveKDF(), suite, []u8{}, "eae_prk", s)
+    return expand(k.curveKDF(), suite, prk, "shared_secret", joined(sent, key), k.curveKDF().size())
+}
+
+// ---------- the KDFs ----------
+
+func (k KDF) size() i64 {
+    match k {
+        HKDFSHA256, SHAKE128 { return 32 }
+        HKDFSHA384 { return 48 }
+        HKDFSHA512, SHAKE256 { return 64 }
+    }
+}
+
+func (k KDF) hash() func() hash.Hash {
+    match k {
+        HKDFSHA384 { return sha512.New384 }
+        HKDFSHA512 { return sha512.New }
+        else { return sha256.New }
+    }
+}
+
+func two(n i64) []u8 {
+    return []u8{u8(n >> 8), u8(n & 255)}
+}
+
+func joined(parts ...[]u8) []u8 {
+    let mut b []u8
+    for p in parts {
+        append(mut b, p...)
+    }
+    return b
+}
+
+func extract(k KDF, suite []u8, salt []u8, label string, key []u8) ([]u8, error) {
+    return hkdf.Extract(k.hash(), joined([]u8("HPKE-v1"), suite, []u8(clone(label)), key), salt)
+}
+
+func expand(k KDF, suite []u8, key []u8, label string, info []u8, n i64) ([]u8, error) {
+    return hkdf.Expand(k.hash(), key, joined(two(n), []u8("HPKE-v1"), suite, []u8(clone(label)), info), n)
+}
+
+// once is LabeledDerive, of the KDFs that do all in one step.
+func once(k KDF, suite []u8, key []u8, label string, context []u8, n i64) []u8 {
+    let in = joined(key, []u8("HPKE-v1"), suite, two(len(label)), []u8(clone(label)), two(n), context)
+    if k is SHAKE128 {
+        return sha3.SumSHAKE128(in, n)
+    }
+    return sha3.SumSHAKE256(in, n)
+}
+
+// ---------- messages ----------
+
+struct context {
+    kdf    KDF
+    suite  []u8
+    aead   []cipher.AEAD // none for ExportOnly
+    nonce  []u8
+    count  i64
+    export []u8
+}
+
+func (a AEAD) sizes() (i64, i64) {
+    match a {
+        AES128GCM { return 16, 12 }
+        AES256GCM, ChaCha20Poly1305 { return 32, 12 }
+        ExportOnly { return 0, 0 }
+    }
+}
+
+func newContext(secret []u8, kem KEM, kdf KDF, aead AEAD, info []u8) (context, error) {
+    let suite = joined([]u8("HPKE"), two(kem.ID()), two(kdf.ID()), two(aead.ID()))
+    let nk, nn = aead.sizes()
+    let mut c = context{ kdf: kdf, suite: clone(suite) }
+    let mut key []u8
+    if kdf is SHAKE128 || kdf is SHAKE256 {
+        if len(info) > 65535 {
+            return c, error("hpke: info longer than 65535 bytes")
+        }
+        let all = once(kdf, suite, joined([]u8{0, 0}, two(len(secret)), secret), "secret", joined([]u8{0, 0, 0}, two(len(info)), info), nk + nn + kdf.size())
+        key = clone(all[:nk])
+        c.nonce = clone(all[nk:nk + nn])
+        c.export = clone(all[nk + nn:])
+    } else {
+        let id, ?err = extract(kdf, suite, []u8{}, "psk_id_hash", []u8{})
+        let about, ?err2 = extract(kdf, suite, []u8{}, "info_hash", info)
+        let all = joined([]u8{0}, id, about)
+        let s, ?err3 = extract(kdf, suite, secret, "secret", []u8{})
+        let k, ?err4 = expand(kdf, suite, s, "key", all, nk)
+        let n, ?err5 = expand(kdf, suite, s, "base_nonce", all, nn)
+        let e, ?err6 = expand(kdf, suite, s, "exp", all, kdf.size())
+        key = k
+        c.nonce = n
+        c.export = e
+    }
+    match aead {
+        AES128GCM, AES256GCM {
+            let b, ?err = aes.NewCipher(key)
+            let g, ?gerr = cipher.NewGCM(b)
+            append(mut c.aead, g)
+        }
+        ChaCha20Poly1305 {
+            let a, ?err = chacha20poly1305.New(key)
+            append(mut c.aead, a)
+        }
+        ExportOnly {
+        }
+    }
+    return c, error.No
+}
+
+// next is the nonce of the next message.
+func (c context) next() []u8 {
+    let mut n = clone(c.nonce)
+    for i in 0..8 {
+        n[len(n) - 1 - i] ^= u8(c.count >> (8 * i) & 255)
+    }
+    return n
+}
+
+func (c context) secret(what string, n i64) ([]u8, error) {
+    if n < 0 || n > 65535 {
+        return []u8{}, error("hpke: invalid length")
+    }
+    if c.kdf is SHAKE128 || c.kdf is SHAKE256 {
+        return once(c.kdf, c.suite, c.export, "sec", []u8(clone(what)), n), error.No
+    }
+    return expand(c.kdf, c.suite, c.export, "sec", []u8(clone(what)), n)
+}
+
+// Sender encrypts messages for one Recipient.
+struct Sender {
+    c context
+}
+
+// Recipient decrypts them, in the order they were made.
+struct Recipient {
+    c context
+}
+
+// NewSender is a Sender to the owner of key, and what NewRecipient needs there: it is
+// sent before the first message.
+func NewSender(key PublicKey, kdf KDF, aead AEAD, info []u8) (Sender, []u8, error) {
+    let secret, sent, ?err = key.encap()
+    let c, ?cerr = newContext(secret, key.kem, kdf, aead, info)
+    return Sender{ c: c }, sent, error.No
+}
+
+// NewRecipient is the other side of a Sender, from what NewSender gave to send.
+func NewRecipient(sent []u8, key PrivateKey, kdf KDF, aead AEAD, info []u8) (Recipient, error) {
+    let secret, ?err = key.decap(sent)
+    let c, ?cerr = newContext(secret, key.kem, kdf, aead, info)
+    return Recipient{ c: c }, error.No
+}
+
+// Seal encrypts the next message. known is what goes with it in the open: changed on
+// the way, the message does not open.
+func (s mut Sender) Seal(known []u8, message []u8) ([]u8, error) {
+    if len(s.c.aead) == 0 {
+        return []u8{}, error("hpke: ExportOnly has no messages")
+    }
+    let out = s.c.aead[0].Seal([]u8{}, s.c.next(), message, known)
+    s.c.count++
+    return out, error.No
+}
+
+// Open decrypts the next message; after an error it still waits for that one.
+func (r mut Recipient) Open(known []u8, sealed []u8) ([]u8, error) {
+    if len(r.c.aead) == 0 {
+        return []u8{}, error("hpke: ExportOnly has no messages")
+    }
+    let out, ?err = r.c.aead[0].Open([]u8{}, r.c.next(), sealed, known)
+    r.c.count++
+    return out, error.No
+}
+
+// Export is a secret of n bytes both sides have, one for each use named.
+func (s Sender) Export(use string, n i64) ([]u8, error) {
+    return s.c.secret(use, n)
+}
+
+// Export is a secret of n bytes both sides have, one for each use named.
+func (r Recipient) Export(use string, n i64) ([]u8, error) {
+    return r.c.secret(use, n)
+}
+
+// Seal encrypts one message for the owner of key.
+func Seal(key PublicKey, kdf KDF, aead AEAD, info []u8, message []u8) ([]u8, error) {
+    let mut s, sent, ?err = NewSender(key, kdf, aead, info)
+    let c, ?serr = s.Seal([]u8{}, message)
+    return joined(sent, c), error.No
+}
+
+// Open decrypts what Seal gave.
+func Open(key PrivateKey, kdf KDF, aead AEAD, info []u8, sealed []u8) ([]u8, error) {
+    let n = key.kem.sent()
+    if len(sealed) < n {
+        return []u8{}, error("hpke: too short")
+    }
+    let mut r, ?err = NewRecipient(sealed[:n], key, kdf, aead, info)
+    return r.Open([]u8{}, sealed[n:])
+}
