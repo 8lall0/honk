@@ -2,6 +2,7 @@ module draw
 
 import "image"
 import "math"
+import "simd"
 
 // Filter is how pixels are made from those near them.
 type Filter i64
@@ -156,11 +157,13 @@ func add(sum mut []f32, row []f32, v f32) {
 // read gives a row as numbers, the colors times the opacity.
 func read(m image.Image, y i64, n i64, deep bool, clear bool, line mut []f32) {
     let at = y * m.W * n
-    for i in 0..m.W * n {
-        if deep {
+    if deep {
+        for i in 0..m.W * n {
             line[i] = f32(i64(m.Pix[(at + i) * 2]) << 8 | i64(m.Pix[(at + i) * 2 + 1]))
-        } else {
-            line[i] = f32(m.Pix[at + i])
+        }
+    } else {
+        for i, v in m.Pix[at:at + m.W * n] {
+            line[i] = f32(v)
         }
     }
     if clear {
@@ -182,22 +185,11 @@ func narrow(line []f32, across []share, n i64) []f32 {
     let mut out = make([]f32, len(across) * n)
     for x, s in across {
         if n == 4 {
-            let mut a = f32(0.0)
-            let mut b = f32(0.0)
-            let mut c = f32(0.0)
-            let mut d = f32(0.0)
-            let mut i = s.from * 4
-            for v in s.parts {
-                a += line[i] * v
-                b += line[i + 1] * v
-                c += line[i + 2] * v
-                d += line[i + 3] * v
-                i += 4
+            let mut all = simd.SplatF32x4(0.0)
+            for k, v in s.parts {
+                all = all.Add(simd.LoadF32x4(line, (s.from + k) * 4).Mul(simd.SplatF32x4(v)))
             }
-            out[x * 4] = a
-            out[x * 4 + 1] = b
-            out[x * 4 + 2] = c
-            out[x * 4 + 3] = d
+            all.Store(mut out, x * 4)
         } else {
             let mut a = f32(0.0)
             for k, v in s.parts {
@@ -209,7 +201,17 @@ func narrow(line []f32, across []share, n i64) []f32 {
     return out
 }
 
+func rounded(out mut []u8, row []f32) {
+    for i in 0..min(len(out), len(row)) {
+        out[i] = u8(i32(min(max(row[i], 0.0), 255.0) + 0.5))
+    }
+}
+
 func write(out mut image.Image, y i64, n i64, deep bool, clear bool, row []f32) {
+    if !deep && !clear {
+        rounded(mut out.Pix[y * out.W * n:(y + 1) * out.W * n], row)
+        return
+    }
     let mut most = f32(255.0)
     if deep {
         most = 65535.0

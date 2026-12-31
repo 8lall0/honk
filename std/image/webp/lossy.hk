@@ -3,6 +3,7 @@ module webp
 import "image"
 import "io"
 import "math/bits"
+import "simd"
 
 // The lossy kind: a key frame of VP8 (RFC 6386). The picture is made of squares
 // of 16 x 16 pixels, each guessed from those above and to the left, and changed
@@ -22,34 +23,67 @@ func newCoder(data []u8) coder {
     return coder{ data: clone(data), n: -8, top: 255 }
 }
 
+// heat is what of a coder changes with every bit.
+struct heat {
+    have u64
+    n    i64
+    top  u64
+}
+
+func (c mut coder) keep(h heat) {
+    c.have = h.have
+    c.n = h.n
+    c.top = h.top
+}
+
+// more is have and n with bits again.
+func (c mut coder) more(have0 u64, n0 i64) (u64, i64) {
+    let mut have = have0
+    let mut n = n0
+    if c.i + 4 <= len(c.data) {
+        let i = c.i
+        let v = u64(c.data[i]) << 24 | u64(c.data[i + 1]) << 16 | u64(c.data[i + 2]) << 8 | u64(c.data[i + 3])
+        c.i += 4
+        return have << 32 | v, n + 32
+    }
+    for n <= 40 {
+        have <<= 8
+        if c.i < len(c.data) {
+            have |= u64(c.data[c.i])
+            c.i++
+        } else {
+            c.over += 8
+        }
+        n += 8
+    }
+    return have, n
+}
+
+// bit is kept small, to be made part of what calls it.
+func (h mut heat) bit(c mut coder, odds u8) i64 {
+    if h.n < 0 {
+        h.have, h.n = c.more(h.have, h.n)
+    }
+    let split = 1 + wrapMul(wrapSub(h.top, 1), u64(odds)) >> 8
+    let there = split << u64(h.n & 63)
+    let mut v = 0
+    let mut top = split
+    if h.have >= there {
+        h.have = wrapSub(h.have, there)
+        top = wrapSub(h.top, split)
+        v = 1
+    }
+    let k = (bits.LeadingZeros64(top) - 56) & 7
+    h.top = top << u64(k)
+    h.n = wrapSub(h.n, k)
+    return v
+}
+
 // bit is a bit that is 0 in odds of 256 cases.
 func (c mut coder) bit(odds u8) i64 {
-    if c.n < 0 {
-        for c.n <= 40 {
-            c.have <<= 8
-            if c.i < len(c.data) {
-                c.have |= u64(c.data[c.i])
-                c.i++
-            } else {
-                c.over += 8
-            }
-            c.n += 8
-        }
-    }
-    let split = 1 + ((c.top - 1) * u64(odds)) >> 8
-    let mut v = 0
-    if c.have >> u64(c.n) >= split {
-        c.have -= split << u64(c.n)
-        c.top -= split
-        v = 1
-    } else {
-        c.top = split
-    }
-    if c.top < 128 {
-        let k = bits.LeadingZeros64(c.top) - 56
-        c.top <<= u64(k)
-        c.n -= k
-    }
+    let mut h = heat{ have: c.have, n: c.n, top: c.top }
+    let v = h.bit(mut c, odds)
+    c.keep(h)
     return v
 }
 
@@ -150,46 +184,49 @@ let large = [44]u8{173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0, 176, 155, 140, 135, 0,
 
 // numbers reads a block's, from first on, into b[at:]; it returns 1 when there
 // was one.
-func numbers(c mut coder, odds []u8, kind i64, near i64, first i64, dc i64, ac i64, b mut [400]i64, at i64) u8 {
+func numbers(d mut coder, odds []u8, kind i64, near i64, first i64, dc i64, ac i64, b mut [400]i64, at i64) u8 {
+    // held here, not in d, they stay in registers
+    let mut h = heat{ have: d.have, n: d.n, top: d.top }
     let mut n = first
     let base = kind * 264
     let mut p = base + i64(bands[n]) * 33 + near * 11
-    if c.bit(odds[p]) == 0 {
+    if h.bit(mut d, odds[p]) == 0 {
+        d.keep(h)
         return 0
     }
     for n < 16 {
         n++
         let band = base + i64(bands[n]) * 33
-        if c.bit(odds[p + 1]) == 0 {
+        if h.bit(mut d, odds[p + 1]) == 0 {
             p = band
             continue
         }
         let mut v = 1
-        if c.bit(odds[p + 2]) == 0 {
+        if h.bit(mut d, odds[p + 2]) == 0 {
             p = band + 11
         } else {
-            if c.bit(odds[p + 3]) == 0 {
-                if c.bit(odds[p + 4]) == 0 {
+            if h.bit(mut d, odds[p + 3]) == 0 {
+                if h.bit(mut d, odds[p + 4]) == 0 {
                     v = 2
                 } else {
-                    v = 3 + c.bit(odds[p + 5])
+                    v = 3 + h.bit(mut d, odds[p + 5])
                 }
-            } else if c.bit(odds[p + 6]) == 0 {
-                if c.bit(odds[p + 7]) == 0 {
-                    v = 5 + c.bit(159)
+            } else if h.bit(mut d, odds[p + 6]) == 0 {
+                if h.bit(mut d, odds[p + 7]) == 0 {
+                    v = 5 + h.bit(mut d, 159)
                 } else {
-                    v = 7 + 2 * c.bit(165)
-                    v += c.bit(145)
+                    v = 7 + 2 * h.bit(mut d, 165)
+                    v += h.bit(mut d, 145)
                 }
             } else {
-                let high = c.bit(odds[p + 8])
-                let which = 2 * high + c.bit(odds[p + 9 + high])
+                let high = h.bit(mut d, odds[p + 8])
+                let which = 2 * high + h.bit(mut d, odds[p + 9 + high])
                 v = 0
                 for o in large[which * 11:which * 11 + 11] {
                     if o == 0 {
                         break
                     }
-                    v = v * 2 + c.bit(o)
+                    v = v * 2 + h.bit(mut d, o)
                 }
                 v += 3 + 8 << which
             }
@@ -201,14 +238,16 @@ func numbers(c mut coder, odds []u8, kind i64, near i64, first i64, dc i64, ac i
         } else {
             v *= ac
         }
-        if c.bit(128) == 1 {
+        if h.bit(mut d, 128) == 1 {
             v = -v
         }
         b[at + z] = v
-        if n == 16 || c.bit(odds[p]) == 0 {
+        if n == 16 || h.bit(mut d, odds[p]) == 0 {
+            d.keep(h)
             return 1
         }
     }
+    d.keep(h)
     return 1
 }
 
@@ -765,8 +804,113 @@ func lower(v i64) i64 {
     return min(max(v, -16), 15)
 }
 
+// wide are eight bytes as numbers.
+func wide(p []u8, at i64) simd.I16x8 {
+    let v = u64(p[at]) | u64(p[at + 1]) << 8 | u64(p[at + 2]) << 16 | u64(p[at + 3]) << 24 | u64(p[at + 4]) << 32 | u64(p[at + 5]) << 40 | u64(p[at + 6]) << 48 | u64(p[at + 7]) << 56
+    return simd.SplatU64x2(v).AsU8x16().InterleaveLo(simd.SplatU8x16(0)).AsI16x8()
+}
+
+// thin puts numbers of 0 to 255 back as bytes.
+func thin(v simd.I16x8, p mut []u8, at i64) {
+    let a = v.Array()
+    let mut b [8]u8
+    for i in 0..8 {
+        b[i] = u8(a[i] & 255)
+    }
+    copy(mut p[at:at + 8], b[:])
+}
+
+// turned makes rows columns.
+func turned(v [8]simd.I16x8) [8]simd.I16x8 {
+    let a = [8]simd.I16x8{v[0].InterleaveLo(v[4]), v[0].InterleaveHi(v[4]), v[1].InterleaveLo(v[5]), v[1].InterleaveHi(v[5]), v[2].InterleaveLo(v[6]), v[2].InterleaveHi(v[6]), v[3].InterleaveLo(v[7]), v[3].InterleaveHi(v[7])}
+    let b = [8]simd.I16x8{a[0].InterleaveLo(a[4]), a[0].InterleaveHi(a[4]), a[1].InterleaveLo(a[5]), a[1].InterleaveHi(a[5]), a[2].InterleaveLo(a[6]), a[2].InterleaveHi(a[6]), a[3].InterleaveLo(a[7]), a[3].InterleaveHi(a[7])}
+    return [8]simd.I16x8{b[0].InterleaveLo(b[4]), b[0].InterleaveHi(b[4]), b[1].InterleaveLo(b[5]), b[1].InterleaveHi(b[5]), b[2].InterleaveLo(b[6]), b[2].InterleaveHi(b[6]), b[3].InterleaveLo(b[7]), b[3].InterleaveHi(b[7])}
+}
+
+// every is n eight times.
+func every(n i64) simd.I16x8 {
+    return simd.SplatI16x8(i16(n))
+}
+
+// soft smooths what is on both sides of an edge, between v[3] and v[4], as line
+// does; false when there was nothing to.
+func soft(v mut [8]simd.I16x8, most i64, e edge, outer bool) bool {
+    let apart = func(a simd.I16x8, b simd.I16x8) simd.I16x8 { return a.Sub(b).Max(b.Sub(a)) }
+    let low = func(a simd.I16x8) simd.I16x8 { return a.Max(every(-128)).Min(every(127)) }
+    let byte_ = func(a simd.I16x8) simd.I16x8 { return a.Max(every(0)).Min(every(255)) }
+    let pick = func(m simd.I16x8, a simd.I16x8, b simd.I16x8) simd.I16x8 { return a.And(m).Or(b.AndNot(m)) }
+    let p1 = v[2]
+    let p0 = v[3]
+    let q0 = v[4]
+    let q1 = v[5]
+    let hard = apart(p1, p0).Max(apart(q1, q0))
+    let calm = apart(v[0], v[1]).Max(apart(v[1], p1)).Max(apart(v[7], v[6])).Max(apart(v[6], q1)).Max(hard)
+    // those left as they are
+    let skip = every(most).Less(apart(p0, q0).Shl(1).Add(apart(p1, q1).Shr(1))).Or(every(e.in).Less(calm)).AsI16x8()
+    if skip.All() {
+        return false
+    }
+    let sharp = every(e.sharp).Less(hard).AsI16x8()
+    let d = q0.Sub(p0).Mul(every(3))
+    let g = low(p1.Sub(q1))
+    // sharp ones, and inside of a square: the nearest move, and two more when not
+    let a = d.Add(g.And(sharp))
+    let a1 = low(a.Add(every(4))).Shr(3)
+    let a2 = low(a.Add(every(3))).Shr(3)
+    let mut r = [6]simd.I16x8{v[1], p1, byte_(p0.Add(a2)), byte_(q0.Sub(a1)), q1, v[6]}
+    if outer {
+        let w = low(d.Add(g))
+        let w1 = w.Mul(every(27)).Add(every(63)).Shr(7)
+        let w2 = w.Mul(every(18)).Add(every(63)).Shr(7)
+        let w3 = w.Mul(every(9)).Add(every(63)).Shr(7)
+        r[0] = pick(sharp, r[0], byte_(v[1].Add(w3)))
+        r[1] = pick(sharp, r[1], byte_(p1.Add(w2)))
+        r[2] = pick(sharp, r[2], byte_(p0.Add(w1)))
+        r[3] = pick(sharp, r[3], byte_(q0.Sub(w1)))
+        r[4] = pick(sharp, r[4], byte_(q1.Sub(w2)))
+        r[5] = pick(sharp, r[5], byte_(v[6].Sub(w3)))
+    } else {
+        let a3 = a1.Add(every(1)).Shr(1)
+        r[1] = pick(sharp, r[1], byte_(p1.Add(a3)))
+        r[4] = pick(sharp, r[4], byte_(q1.Sub(a3)))
+    }
+    for k in 0..6 {
+        v[k + 1] = pick(skip, v[k + 1], r[k])
+    }
+    return true
+}
+
 // line smooths n pixels along an edge at at, by over which steps across it.
 func line(p mut []u8, at0 i64, by i64, along i64, n i64, most i64, e edge, simple bool, outer bool) {
+    if !simple {
+        // eight at a time: a color's edge, or half of one of the light's
+        for let mut i = 0; i + 8 <= n; i += 8 {
+            if along == 1 {
+                let mut v [8]simd.I16x8
+                for k in 0..8 {
+                    v[k] = wide(p, at0 + i + (k - 4) * by)
+                }
+                if soft(mut v, most, e, outer) {
+                    for k in 1..7 {
+                        thin(v[k], mut p, at0 + i + (k - 4) * by)
+                    }
+                }
+            } else {
+                let mut v [8]simd.I16x8
+                for k in 0..8 {
+                    v[k] = wide(p, at0 + (i + k) * along - 4)
+                }
+                v = turned(v)
+                if soft(mut v, most, e, outer) {
+                    v = turned(v)
+                    for k in 0..8 {
+                        thin(v[k], mut p, at0 + (i + k) * along - 4)
+                    }
+                }
+            }
+        }
+        return
+    }
     for i in 0..n {
         let at = at0 + i * along
         let p1 = i64(p[at - 2 * by])
@@ -816,18 +960,90 @@ func line(p mut []u8, at0 i64, by i64, along i64, n i64, most i64, e edge, simpl
     }
 }
 
+// spread makes a row of a color twice as wide, all but its ends: a is the row
+// nearest, b the other.
+func spread(out mut []u8, a []u8, b []u8) {
+    let zero = simd.SplatU8x16(0)
+    let three = simd.SplatU16x8(3)
+    let eight = simd.SplatU16x8(8)
+    let get = func(s []u8, x i64) simd.U16x8 { return simd.LoadU8x16(s, x).InterleaveLo(zero).AsU16x8() }
+    let mix = func(n simd.U16x8, v simd.U16x8, hh simd.U16x8, dd simd.U16x8) simd.U16x8 { return n.Add(dd).Add(hh.Add(v).Mul(three)).Add(eight).Shr(3).Add(n).Shr(1) }
+    let mut x = 1
+    for x + 17 <= len(a) {
+        let n = get(a, x)
+        let v = get(b, x)
+        let even = mix(n, v, get(a, x - 1), get(b, x - 1))
+        let odd = mix(n, v, get(a, x + 1), get(b, x + 1))
+        even.Or(odd.Shl(8)).StoreBytes(mut out, x * 2)
+        x += 8
+    }
+}
+
+// toned makes pixels of light and colors, 16 at a time while spread made them;
+// it returns how many.
+func toned(out mut []u8, l []u8, u []u8, v []u8) i64 {
+    let zero = simd.SplatU8x16(0)
+    let none = simd.SplatU16x8(0)
+    // the last that spread made is before this
+    let end = min(len(l), ((len(l) + 1) / 2 - 17) / 8 * 16)
+    let mut x = 0
+    for x + 16 <= end {
+        let a = simd.LoadU8x16(l, x)
+        let b = simd.LoadU8x16(u, x)
+        let c = simd.LoadU8x16(v, x)
+        let ls = [2]simd.U16x8{a.InterleaveLo(zero).AsU16x8(), a.InterleaveHi(zero).AsU16x8()}
+        let us = [2]simd.U16x8{b.InterleaveLo(zero).AsU16x8(), b.InterleaveHi(zero).AsU16x8()}
+        let vs = [2]simd.U16x8{c.InterleaveLo(zero).AsU16x8(), c.InterleaveHi(zero).AsU16x8()}
+        for k in 0..2 {
+            four4(mut out, (x + k * 8) * 4, ls[k].InterleaveLo(none).AsI32x4(), us[k].InterleaveLo(none).AsI32x4(), vs[k].InterleaveLo(none).AsI32x4())
+            four4(mut out, (x + k * 8 + 4) * 4, ls[k].InterleaveHi(none).AsI32x4(), us[k].InterleaveHi(none).AsI32x4(), vs[k].InterleaveHi(none).AsI32x4())
+        }
+        x += 16
+    }
+    return x
+}
+
+func four4(out mut []u8, at i64, y simd.I32x4, u simd.I32x4, v simd.I32x4) {
+    let by = func(a simd.I32x4, k i32) simd.I32x4 { return a.Mul(simd.SplatI32x4(k)).Shr(8) }
+    let most = simd.SplatI32x4(255)
+    let zero = simd.SplatI32x4(0)
+    let l = by(y, 19077)
+    let red = l.Add(by(v, 26149)).Sub(simd.SplatI32x4(14234)).Shr(6).Max(zero).Min(most)
+    let green = l.Sub(by(u, 6419)).Sub(by(v, 13320)).Add(simd.SplatI32x4(8708)).Shr(6).Max(zero).Min(most)
+    let blue = l.Add(by(u, 33050)).Sub(simd.SplatI32x4(17685)).Shr(6).Max(zero).Min(most)
+    red.Or(green.Shl(8)).Or(blue.Shl(16)).Or(simd.SplatI32x4(-16777216)).StoreBytes(mut out, at)
+}
+
 // colored makes the picture: the colors, half as wide and high, are spread as
 // libwebp spreads them.
 func (d vp8) colored(w i64, h i64) image.Image {
     let mut out = image.New(w, h, image.RGBA)
     let cw = (w + 1) / 2
     let ch = (h + 1) / 2
+    let mut rows = [2][]u8{make([]u8, cw * 2 + 32), make([]u8, cw * 2 + 32)}
     for y in 0..h {
         let near = y / 2
         let other = min(max(near - 1 + y % 2 * 2, 0), ch - 1)
         let light = d.layers[0].at(0, y)
         let to = y * w * 4
-        for x in 0..w {
+        // most of a row at a time, and what is left one by one
+        let mut done = 0
+        if cw > 32 {
+            for k in 0..2 {
+                let l = d.layers[1 + k]
+                spread(mut rows[k], l.pix[l.at(0, near):l.at(0, near) + cw], l.pix[l.at(0, other):l.at(0, other) + cw])
+            }
+            done = toned(mut out.Pix[to:to + w * 4], d.layers[0].pix[light:light + w], rows[0], rows[1])
+        }
+        for i in 0..w - done + 2 {
+            // the first two, and those from done on
+            let mut x = done + i - 2
+            if i < 2 {
+                x = i
+            }
+            if x >= w {
+                continue
+            }
             let mut c [2]i64
             let a = x / 2
             let b = a - 1 + x % 2 * 2

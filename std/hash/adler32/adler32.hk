@@ -3,6 +3,7 @@
 module adler32
 
 import "hash"
+import "simd"
 
 let Size = 4
 let mod u32 = 65521
@@ -27,6 +28,31 @@ func update(d u32, p []u8) u32 {
         let mut end = i + 5552
         if end > len(p) {
             end = len(p)
+        }
+        if i + 32 <= end {
+            // 16 at a time: s2 counts each as many times as bytes come after it
+            let zero = simd.SplatU8x16(0)
+            let none = simd.SplatU16x8(0)
+            let first = simd.U16x8Of([8]u16{16, 15, 14, 13, 12, 11, 10, 9})
+            let last = simd.U16x8Of([8]u16{8, 7, 6, 5, 4, 3, 2, 1})
+            let mut a = simd.SplatU32x4(0)
+            let mut before = simd.SplatU32x4(0)
+            let mut b = simd.SplatU32x4(0)
+            let from = i
+            for i + 16 <= end {
+                let v = simd.LoadU8x16(p, i)
+                let lo = v.InterleaveLo(zero).AsU16x8()
+                let hi = v.InterleaveHi(zero).AsU16x8()
+                let all = lo.Add(hi)
+                let more = lo.Mul(first).Add(hi.Mul(last))
+                before = before.Add(a)
+                a = a.Add(all.InterleaveLo(none).AsU32x4()).Add(all.InterleaveHi(none).AsU32x4())
+                b = b.Add(more.InterleaveLo(none).AsU32x4()).Add(more.InterleaveHi(none).AsU32x4())
+                i += 16
+            }
+            // (the sum of all is as it would be, below 2^32)
+            s2 = u32((u64(s2) + u64(s1) * u64(i - from) + u64(before.Sum()) * 16 + u64(b.Sum())) % u64(mod))
+            s1 += a.Sum()
         }
         for i < end {
             s1 += u32(p[i])

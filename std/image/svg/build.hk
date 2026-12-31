@@ -8,7 +8,7 @@ import "strings"
 
 // what a picture may be made of, for one that holds itself in itself again and
 // again to end
-let mostThings = 1000000
+let mostThings = 100000
 
 // thing is what is drawn: a group, a path or a picture. An element that is used
 // many times is as many of them.
@@ -42,6 +42,7 @@ let (
 )
 
 struct builder {
+    most  i64  // when more than mostThings: a large file may have many
     plain bool // no markers
     files map[string][]u8
     size  [2]f64
@@ -52,7 +53,7 @@ struct builder {
 
 func (b mut builder) more() bool {
     b.count++
-    return b.count <= mostThings && b.deep < 200
+    return b.count <= max(b.most, mostThings) && b.deep < 200
 }
 
 func group(n i64, l look, view [2]f64) thing {

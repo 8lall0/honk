@@ -104,7 +104,7 @@ func (d Drawing) Draw(w i64, h i64) (image.Image, error) {
     let mut p = painter{ canvas: vector.New(w, h) }
     p.faces = clone(d.Fonts)
     p.files = clone(d.Files)
-    let mut b = builder{ size: [2]f64{d.w, d.h}, files: clone(d.Files) }
+    let mut b = builder{ most: len(d.tree.nodes) * 10, size: [2]f64{d.w, d.h}, files: clone(d.Files) }
     let back, ok = parseColor(d.tree.says(0, "background-color"))
     if ok {
         let mut r vector.Path
@@ -113,7 +113,7 @@ func (d Drawing) Draw(w i64, h i64) (image.Image, error) {
     }
     let all = b.root(d.tree, mut p)
     p.paint(d.tree, all, vector.Zoom(f64(w) / d.w, f64(h) / d.h))
-    if b.count > mostThings || p.work > mostWork {
+    if b.count > max(b.most, mostThings) || p.work > mostWork {
         return image.Image{}, ErrLarge
     }
     return take(mut p.canvas.Image), error.No

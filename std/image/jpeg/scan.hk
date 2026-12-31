@@ -60,6 +60,22 @@ func (s mut source) fill(data []u8) {
     }
 }
 
+// held is fill for bits that are held elsewhere.
+func (s mut source) held(data []u8, bits0 u64, n0 i64) (u64, i64) {
+    if s.i + 4 <= len(data) && n0 <= 32 {
+        let v = u64(data[s.i]) << 24 | u64(data[s.i + 1]) << 16 | u64(data[s.i + 2]) << 8 | u64(data[s.i + 3])
+        // none of them 0xff
+        if wrapSub(v ^ 0xffffffff, 0x01010101) & v & 0x80808080 == 0 {
+            s.i += 4
+            return bits0 | v << u64(32 - n0), n0 + 32
+        }
+    }
+    s.bits = bits0
+    s.n = n0
+    s.fill(data)
+    return s.bits, s.n
+}
+
 // take gives n bits, 1 to 16.
 func (s mut source) take(data []u8, n i64) i64 {
     if s.n < n {
@@ -161,7 +177,7 @@ func (d mut decoder) scan(part []u8, data []u8, from i64) (i64, error) {
             return 0, bad("no quantization table")
         }
     }
-    let mut block [64]i64
+    let mut block [64]i32
     let mut run = 0 // blocks that have nothing more
     let mut left = d.restart
     for u in 0..units {
@@ -257,14 +273,37 @@ func (s mut source) first(data []u8, t huff, p mut plane, at i64, high i64, low 
     return error.No
 }
 
+// small is v, which a damaged file may have made larger than it can be.
+func small(v i64) i32 {
+    return i32(min(max(v, -0x7fffffff), 0x7fffffff))
+}
+
 // block reads a whole block and makes its pixels; b is all 0, before and after.
-func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, at i64, b mut [64]i64) error {
+func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, at i64, b mut [64]i32) error {
     let ?err = s.change(data, dc, mut p)
-    b[0] = p.dc * q[0]
+    b[0] = small(p.dc * q[0])
     let mut z = 1
     let mut last = 0
+    // held here, not in s, they stay in registers
+    let mut hold = s.bits
+    let mut have = s.n
     for z < 64 {
-        let c = s.code(data, ac)
+        // enough for a code and its number
+        if have < 32 {
+            hold, have = s.held(data, hold, have)
+        }
+        let f = i64(ac.fast[i64(hold >> 55)])
+        let mut c = f & 255
+        if f != 0 {
+            hold <<= u64(f >> 8)
+            have -= f >> 8
+        } else {
+            s.bits = hold
+            s.n = have
+            c = s.code(data, ac)
+            hold = s.bits
+            have = s.n
+        }
         let size = c & 15
         if size == 0 {
             if c != 0xf0 {
@@ -277,10 +316,20 @@ func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, a
         if z > 63 {
             return bad("a block too long")
         }
-        b[i64(zigzag[z])] = s.number(data, size) * q[z]
+        // as many bits; those that start with 0 are below 0
+        let raw = i64(hold >> u64(64 - size))
+        hold <<= u64(size)
+        have -= size
+        let mut v = raw
+        if raw >> (size - 1) == 0 {
+            v = raw - 1 << size + 1
+        }
+        b[i64(zigzag[z])] = small(v * q[z])
         last = z
         z++
     }
+    s.bits = hold
+    s.n = have
     idct(mut p.pix, (at / p.across * p.across * 8 + at % p.across) * 8, p.across * 8, mut b, last)
     return error.No
 }

@@ -1,0 +1,29 @@
+module adler32
+
+import "testing"
+
+// the fast way gives what the plain one does, at every length and fed in pieces.
+func TestUpdate(t mut testing.T) {
+    let mut data = make([]u8, 12000)
+    for i in 0..len(data) {
+        data[i] = u8(255 - i * i % 7)
+    }
+    for n in 0..len(data) {
+        if n > 200 && n % 397 != 0 {
+            continue
+        }
+        let mut a = u32(1)
+        let mut b = u32(0)
+        for v in data[:n] {
+            a = (a + u32(v)) % mod
+            b = (b + a) % mod
+        }
+        let want = b << 16 | a
+        if update(1, data[:n]) != want {
+            t.Fatal(n, "not the same")
+        }
+        if update(update(1, data[:n / 3]), data[n / 3:n]) != want {
+            t.Fatal(n, "not the same in pieces")
+        }
+    }
+}
