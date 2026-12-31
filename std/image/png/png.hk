@@ -151,6 +151,9 @@ func Decode(data []u8) (image.Image, error) {
     } else if len(clear) != 0 && (d.kind & hasAlpha != 0 || len(clear) != d.channels * 2) {
         return none, bad("a damaged tRNS")
     }
+    if len(packed) == 0 {
+        return none, bad("no picture in it")
+    }
     // a byte packed holds at most 1032: a size that is a lie takes no memory
     if (d.w * d.bits * d.channels + 7) / 8 * d.h / 1032 > len(packed) {
         return none, io.ErrUnexpectedEOF

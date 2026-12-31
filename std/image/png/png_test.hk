@@ -101,6 +101,13 @@ func TestHuge(t mut testing.T) {
             t.Errorf("read %v", size)
         }
     }
+    // none in it is not only io.EOF, which would look like a good end
+    let mut bare = clone(Encode(m)[:33])
+    chunk(mut bare, "IEND", []u8{})
+    let _, berr = Decode(bare)
+    if berr == error.No || errors.Is(berr, io.EOF) {
+        t.Errorf("without a picture: %v", berr)
+    }
     let _, _, err = Size([]u8("GIF89a and more"))
     if !errors.Is(err, ErrFormat) {
         t.Errorf("%v", err)
