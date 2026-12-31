@@ -111,7 +111,7 @@ encoding/xml and gob encode an embedded struct as a nested element/field (Go fla
 
 ## embed
 
-embed.File and embed.Dir take text (UTF-8) only: an image or a font is read at run time.
+embed.Dir takes text (UTF-8) only: a folder of images needs an embed.Bytes for each. embed.Bytes is no constant: each call makes a copy.
 
 ## Method values
 

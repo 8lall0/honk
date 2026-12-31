@@ -1447,7 +1447,23 @@ func (g mut Gen) strConst(s string) string {
     return v
 }
 
+// bytesConst is a constant with b's bytes, as a %str that need not be text:
+// only for what copies it (honk_bytes).
+func (g mut Gen) bytesConst(b []u8) string {
+    let text = llEscapeBytes(b)
+    let name = sp("@.bytes.%s", contentName(text))
+    if !g.strs.has(name) {
+        g.strs.set(name, name)
+        g.global(sp("%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", name, str(len(b)), text))
+    }
+    return sp("{ ptr %s, i64 %d, i64 0 }", name, str(len(b)))
+}
+
 func llEscape(s string) string {
+    return llEscapeBytes([]u8(s))
+}
+
+func llEscapeBytes(s []u8) string {
     let hex = "0123456789ABCDEF"
     let mut out []u8
     for i in 0..len(s) {

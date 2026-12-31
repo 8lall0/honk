@@ -1880,12 +1880,13 @@ Where it differs from Go, the language is the reason:
 
 ### Embedding files
 
-The `embed` module puts files of the project into the program when it is compiled, like Go's `embed` package. Paths are **string literals**, relative to the project root (the directory of `honk.mod`, like imports), with `/`; they cannot leave the project. A missing or unreadable file, or a file that is not UTF-8 text, is a compile error.
+The `embed` module puts files of the project into the program when it is compiled, like Go's `embed` package. Paths are **string literals**, relative to the project root (the directory of `honk.mod`, like imports), with `/`; they cannot leave the project. A missing or unreadable file, or a file that is not UTF-8 text for `File` and `Dir`, is a compile error.
 
 ```
 import "embed"
 
 let usage = embed.File("usage.txt")   // a constant: the file's contents
+let icon = embed.Bytes("icon.png")    // []u8, not a constant: a copy of any file's bytes
 let pages = embed.Dir("docs")         // []embed.Entry{Path, Data}, every file below docs/, sorted by path
                                       // (but names starting with . or _, and testdata directories)
 ```

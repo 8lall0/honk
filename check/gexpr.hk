@@ -1963,6 +1963,12 @@ func (g mut Gen) call(ck Checker, p load.Program, call syntax.CallExpr) (string,
             g.panicIf(ck, g.shareElem(ck, p, d.a, d.b), d.msg, d.pos)
         }
     }
+    if ck.info.EmbedBytes.has(call.Id) {
+        let mut data, _ = ck.info.EmbedBytes.getClone(call.Id)
+        let r = g.newTmp()
+        g.emit(sp("%s = call %%slice @honk_bytes(%%str %s)", r, g.bytesConst(data)))
+        return r, clone(ci.Results)
+    }
     if ck.info.EmbedDirs.has(call.Id) {
         return g.embedDir(ck, call, ci), clone(ci.Results)
     }

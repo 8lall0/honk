@@ -64,6 +64,7 @@ Tests: `examples/brotli_port`, `examples/compress_port`, `examples/cookie_port`
 
 | native | signature | kind | note |
 | --- | --- | --- | --- |
+| `std/embed.Bytes` | `func Bytes(path string) []u8` | RA | a copy of a constant of the program, the file's bytes (read at check time) |
 | `std/embed.Dir` | `func Dir(path string) []Entry` | RA |  |
 | `std/embed.File` | `func File(path string) string` | RA | the file's bytes are a constant of the program (read at check time) |
 

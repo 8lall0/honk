@@ -63,7 +63,8 @@ consuming one needs no clone and no `own` (own.hk omove, call.hk).
 (also in constants), `embed.Dir("d") []embed.Entry{Path, Data}` (recursive,
 sorted). Literal, root-relative paths (no `..`); read at check time
 (`Checker.embedCall` → `Info.Embeds`/`EmbedDirs`); the backend emits static
-strings. Text must be UTF-8.
+strings. Text must be UTF-8. `embed.Bytes("p") []u8` (2026-12-31) takes any
+file, for icons and fonts: a copy at each call, as a `[]u8` is owned.
 `let mut f, ?err = g()`: mut applies to the named variables only.
 
 ## Unused names

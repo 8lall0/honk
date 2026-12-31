@@ -1045,7 +1045,7 @@ func (c mut Checker) goParam(pos syntax.Pos, form string, runner string, name st
     }
 }
 
-// embedCall reads what embed.File or embed.Dir names, when compiling.
+// embedCall reads what embed.File, embed.Bytes or embed.Dir names, when compiling.
 func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname string) {
     let mut rel = ""
     if len(call.Args) == 1 {
@@ -1070,6 +1070,15 @@ func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname strin
             return
         }
         c.info.Embeds.set(call.Id, text)
+        return
+    }
+    if fname == "Bytes" {
+        let data, err = os.ReadFile(full)
+        if err != error.No {
+            c.errorf(call.Pos, fmt.Sprintf("embed.Bytes: cannot read %v: %v", clean, err))
+            return
+        }
+        c.info.EmbedBytes.set(call.Id, data)
         return
     }
     let mut files []EmbedFile
@@ -1121,7 +1130,7 @@ func readText(file string) (string, string) {
     }
     let s, serr = string(data)
     if serr != error.No {
-        return "", "not valid UTF-8 text"
+        return "", "not valid UTF-8 text (embed.Bytes takes any file)"
     }
     return s, ""
 }
