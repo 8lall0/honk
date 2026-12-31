@@ -1,0 +1,349 @@
+module sql
+
+import "database/sql/driver"
+import "errors"
+import "sync"
+import "testing"
+import "thread"
+import "time"
+
+// world is a pretend database: numbers, that are there once committed.
+struct world {
+    kept   []i64
+    open   i64 // connections
+    most   i64
+    made   i64
+    ends   i64 // Ends that are due
+    broken i64 // connections up to this one have ended
+}
+
+// fake is a connection to it. Its statements are "add" with a number, "all",
+// "row" with values, "fail", "late" (an error after a row).
+struct fake {
+    w    sync.Mutex[world]
+    id   i64
+    tx   bool
+    mine []i64
+    rows [][]driver.Value
+    late bool
+    n    i64
+}
+
+func (c mut fake) Query(statement string, args []driver.Value) ([]string, error) {
+    let mut err = error.No
+    let id = c.id
+    let mut kept []i64
+    c.w.Lock(func(w mut world) {
+        if id <= w.broken {
+            err = driver.ErrBad
+        } else if statement == "fail" {
+            err = error("no such table")
+        } else {
+            w.ends++
+        }
+        kept = clone(w.kept)
+    })
+    if err != error.No {
+        return []string{}, err
+    }
+    c.rows = [][]driver.Value{}
+    c.late = statement == "late"
+    c.n = 0
+    match statement {
+        "add" {
+            if args[0] is driver.Int(n) {
+                append(mut c.mine, n)
+                c.n = 1
+            }
+            return []string{}, error.No
+        }
+        "row" {
+            append(mut c.rows, clone(args))
+            return []string{"a", "made_at", "Note"}, error.No
+        }
+        else {
+            for n in kept {
+                append(mut c.rows, []driver.Value{driver.Int(n)})
+            }
+            return []string{"n"}, error.No
+        }
+    }
+}
+
+func (c mut fake) Next() ([]driver.Value, bool, error) {
+    if len(c.rows) == 0 {
+        if c.late {
+            return []driver.Value{}, false, error("cut")
+        }
+        return []driver.Value{}, false, error.No
+    }
+    let mut rows = take(mut c.rows)
+    let first = take(mut rows[0])
+    for i in 1..len(rows) {
+        append(mut c.rows, take(mut rows[i]))
+    }
+    return first, true, error.No
+}
+
+func (c mut fake) End() (driver.Result, error) {
+    let mut mine []i64
+    if !c.tx {
+        mine = take(mut c.mine)
+    }
+    c.w.Lock(func(w mut world) {
+        w.ends--
+        append(mut w.kept, mine...)
+    })
+    return driver.Result{ Changes: c.n, LastID: 7 }, error.No
+}
+
+func (c mut fake) Tx(step driver.Step) error {
+    let id = c.id
+    let mut err = error.No
+    let mut mine []i64
+    if step == driver.Commit {
+        mine = take(mut c.mine)
+    }
+    c.w.Lock(func(w mut world) {
+        if id <= w.broken {
+            err = driver.ErrBad
+        }
+        append(mut w.kept, mine...)
+    })
+    c.mine = []i64{}
+    c.tx = step == driver.Begin && err == error.No
+    return err
+}
+
+func (c fake) Ready() bool {
+    return !c.tx
+}
+
+func (c mut fake) Close() error {
+    c.w.Lock(func(w mut world) { w.open-- })
+    return error.No
+}
+
+func connect(m sync.Mutex[world]) func() (driver.Conn, error) {
+    let w = clone(m)
+    return func() (driver.Conn, error) {
+        let mut id = 0
+        w.Lock(func(w mut world) {
+            w.made++
+            w.open++
+            w.most = max(w.most, w.open)
+            id = w.made
+        })
+        return fake{ w: clone(w), id: id }, error.No
+    }
+}
+
+func look(m sync.Mutex[world]) world {
+    let mut out world
+    m.Lock(func(w mut world) { out = clone(w) })
+    return out
+}
+
+struct thing {
+    A      i32
+    MadeAt time.Time
+    Note   Null[string]
+}
+
+func TestValues(t mut testing.T) {
+    let w = sync.NewMutex(world{})
+    let db = Open(connect(w))
+    let day = time.Date(2026, 12, 31, 1, 2, 3, 0, time.UTC)
+    let one, err = One[thing](db, "row", 5, day, Null[string]{ V: "x", Valid: true })
+    if err != error.No || one.A != 5 || !one.MadeAt.Equal(day) || !one.Note.Valid || one.Note.V != "x" {
+        t.Errorf("%v %v", one, err)
+    }
+    let two, _ = One[thing](db, "row", 5, "2026-12-31 01:02:03", Null[string]{})
+    if two.Note.Valid || !two.MadeAt.Equal(day) {
+        t.Errorf("%v", two)
+    }
+    let _, big = One[thing](db, "row", 5000000000, day, "")
+    let _, none = One[thing](db, "row", Null[i64]{}, day, "")
+    let _, when = One[thing](db, "row", 5, "today", "")
+    let _, few = One[i64](db, "row", 5, day, "")
+    let _, kind = db.Exec("row", []string{"a"})
+    let _, empty = One[i64](db, "all")
+    if big == error.No || none == error.No || when == error.No || few == error.No || kind == error.No || !errors.Is(empty, ErrNoRows) {
+        t.Errorf("%v; %v; %v; %v; %v; %v", big, none, when, few, kind, empty)
+    }
+    let _, late = Query[i64](db, "late")
+    let _, fail = Query[i64](db, "fail")
+    if str(late) != "cut" || str(fail) != "no such table" {
+        t.Errorf("%v; %v", late, fail)
+    }
+    let l = look(w)
+    if l.ends != 0 || l.made != 1 {
+        t.Errorf("%v ends due, %v connections", l.ends, l.made)
+    }
+}
+
+func TestTx(t mut testing.T) {
+    let w = sync.NewMutex(world{})
+    let db = Open(connect(w))
+    let good = db.Tx(func(tx Tx) error {
+        let r, ?err = tx.Exec("add", 1)
+        let _, ?e2 = tx.Exec("add", 2)
+        if r.Changes != 1 || r.LastID != 7 {
+            return error("result")
+        }
+        return error.No
+    })
+    let bad = db.Tx(func(tx Tx) error {
+        let _, ?err = tx.Exec("add", 3)
+        return error("changed my mind")
+    })
+    let mut late []Rows
+    let mut stale []Tx
+    let _ = db.Tx(func(tx Tx) error {
+        let mut a, ?err = tx.Rows("all")
+        let b, ?berr = tx.Rows("all")
+        if a.Next() || !errors.Is(a.Err(), ErrClosed) {
+            return error("two at once")
+        }
+        append(mut late, b)
+        append(mut stale, clone(tx))
+        return error.No
+    })
+    let _, after = stale[0].Exec("add", 4)
+    if late[0].Next() || !errors.Is(late[0].Err(), ErrClosed) || !errors.Is(after, ErrClosed) {
+        t.Error("used after the end")
+    }
+    let all, _ = Query[i64](db, "all")
+    if good != error.No || str(bad) != "changed my mind" || str(all) != "[1 2]" {
+        t.Errorf("%v %v %v", good, bad, all)
+    }
+    // a panic leaves nothing, nor a connection
+    let p = thread.NewPool(1)
+    let _, perr = p.Try(panics(db))
+    if perr == error.No {
+        t.Error("no panic")
+    }
+    let l = look(w)
+    if str(l.kept) != "[1 2]" || l.ends != 0 {
+        t.Errorf("%v", l)
+    }
+    let _ = db.Close()
+    let _, closed = db.Exec("add", 1)
+    if !errors.Is(closed, ErrClosed) || look(w).open != 0 {
+        t.Errorf("%v, %v open", closed, look(w).open)
+    }
+}
+
+func TestEnded(t mut testing.T) {
+    let w = sync.NewMutex(world{})
+    let db = Open(connect(w))
+    let _, _ = db.Exec("add", 1)
+    w.Lock(func(w mut world) { w.broken = w.made })
+    let _, err = db.Exec("add", 2)
+    w.Lock(func(w mut world) { w.broken = w.made })
+    let terr = db.Tx(func(tx Tx) error {
+        let _, ?err = tx.Exec("add", 3)
+        return error.No
+    })
+    let l = look(w)
+    if err != error.No || terr != error.No || str(l.kept) != "[1 2 3]" || l.made != 3 || l.open != 1 {
+        t.Errorf("%v %v %v", err, terr, l)
+    }
+    // one that never works is not tried for ever
+    w.Lock(func(w mut world) { w.broken = 1000 })
+    let _, never = db.Exec("add", 4)
+    if !errors.Is(never, driver.ErrBad) {
+        t.Errorf("%v", never)
+    }
+}
+
+func panics(db DB) i64 {
+    let _ = db.Tx(func(tx Tx) error {
+        let _, _ = tx.Exec("add", 9)
+        panic("oh")
+    })
+    return 0
+}
+
+func use(db own DB, n i64, wg own sync.WaitGroup) {
+    for i in 0..50 {
+        let _, _ = db.Exec("add", n * 1000 + i)
+        if i % 2 == 0 {
+            let mut rows, _ = db.Rows("all")
+            let _ = rows.Next() // and dropped before the end
+        }
+        let _ = db.Tx(func(tx Tx) error {
+            let _, _ = tx.Exec("add", -1)
+            return error("no")
+        })
+    }
+    wg.Done()
+}
+
+func TestShared(t mut testing.T) {
+    let w = sync.NewMutex(world{})
+    let db = OpenWith(connect(w), Config{ MaxOpen: 3 })
+    let p = thread.NewPool(4)
+    let wg = sync.NewWaitGroup()
+    for n in 0..20 {
+        wg.Add(1)
+        p.Go(use(clone(db), n, clone(wg)))
+    }
+    wg.Wait()
+    let l = look(w)
+    if len(l.kept) != 1000 || l.most > 3 || l.ends != 0 {
+        t.Errorf("%v kept, %v at once, %v ends due", len(l.kept), l.most, l.ends)
+    }
+}
+
+func TestAge(t mut testing.T) {
+    let w = sync.NewMutex(world{})
+    let db = OpenWith(connect(w), Config{ MaxIdle: time.Millisecond })
+    let _, _ = db.Exec("add", 1)
+    time.Sleep(5 * time.Millisecond)
+    let _, _ = db.Exec("add", 1)
+    let l = look(w)
+    if l.made != 2 || l.open != 1 {
+        t.Errorf("%v", l)
+    }
+}
+
+struct every {
+    A      f64
+    MadeAt bool
+    Note   []u8
+}
+
+struct small {
+    A      u8
+    MadeAt i16
+    Note   u16
+}
+
+struct more {
+    A      u32
+    MadeAt string
+    Note   driver.Value
+}
+
+func TestKinds(t mut testing.T) {
+    let db = Open(connect(sync.NewMutex(world{})))
+    let a, e1 = One[every](db, "row", "12.50", true, []u8{0, 255})
+    let b, e2 = One[every](db, "row", 3, 0, "hi")
+    let c, e3 = One[small](db, "row", 255, -32768, 65535)
+    let d, e4 = One[more](db, "row", 4294967295, 1.5, f32(0.25))
+    if str(a) != str(every{ A: 12.5, MadeAt: true, Note: []u8{0, 255} }) || b.A != 3.0 || b.MadeAt || str(b.Note) != "[104 105]" || c.A != 255 || c.MadeAt != -32768 || c.Note != 65535 || d.A != 4294967295 || d.MadeAt != "1.5" || !(d.Note is driver.Float) {
+        t.Errorf("%v %v %v %v", a, b, c, d)
+    }
+    for e in []error{e1, e2, e3, e4} {
+        if e != error.No {
+            t.Error(e)
+        }
+    }
+    let _, under = One[small](db, "row", -1, 0, 0)
+    let _, word = One[every](db, "row", "x", true, "")
+    let _, notext = One[more](db, "row", 1, []u8{255}, 0)
+    if under == error.No || word == error.No || notext == error.No {
+        t.Errorf("%v; %v; %v", under, word, notext)
+    }
+}

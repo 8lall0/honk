@@ -1,0 +1,89 @@
+// SQLite as a driver of database/sql.
+module sqlite
+
+import "database/sql/driver"
+
+// conn is one connection, and the statement it is at.
+struct conn {
+    db   DB
+    rows Rows
+}
+
+// Driver is what sql.Open takes, for the database in the file name (Open).
+// Each connection to ":memory:" would be a database of its own: use Open.
+func Driver(name string) func() (driver.Conn, error) {
+    let file = clone(name)
+    return func() (driver.Conn, error) {
+        let db, ?err = Open(file)
+        return conn{ db: db }, error.No
+    }
+}
+
+func (c mut conn) Query(statement string, args []driver.Value) ([]string, error) {
+    let mut st, ?err = c.db.Prepare(statement)
+    let mut all []any
+    for a in args {
+        match a {
+            driver.Null { append(mut all, Null[i64]{}) }
+            driver.Int(v) { append(mut all, v) }
+            driver.Float(v) { append(mut all, v) }
+            driver.Bool(v) { append(mut all, v) }
+            driver.Text(v) { append(mut all, clone(v)) }
+            driver.Bytes(v) { append(mut all, clone(v)) }
+            driver.Time(v) { append(mut all, v) }
+        }
+    }
+    let ?berr = st.bind(all)
+    c.rows = Rows{ st: st }
+    return c.rows.Columns(), error.No
+}
+
+func (c mut conn) Next() ([]driver.Value, bool, error) {
+    if !c.rows.Next() {
+        return []driver.Value{}, false, c.rows.Err()
+    }
+    let mut out []driver.Value
+    for i in 0..i64(sqlite3_column_count(c.rows.st.h)) {
+        match sqlite3_column_type(c.rows.st.h, i32(i)) {
+            1 { append(mut out, driver.Int(c.rows.Int(i))) }
+            2 { append(mut out, driver.Float(c.rows.Float(i))) }
+            3 { append(mut out, driver.Text(c.rows.Text(i))) }
+            4 { append(mut out, driver.Bytes(c.rows.Bytes(i))) }
+            else { append(mut out, driver.Null) }
+        }
+    }
+    return out, true, error.No
+}
+
+func (c mut conn) End() (driver.Result, error) {
+    let mut rows = take(mut c.rows)
+    // a statement does all its work at the first step; the rows not read are left
+    if !rows.on && !rows.done {
+        let _ = rows.Next()
+    }
+    let ?err = rows.Err()
+    return driver.Result{ Changes: sqlite3_changes64(c.db.h), LastID: sqlite3_last_insert_rowid(c.db.h) }, error.No
+}
+
+func (c mut conn) Tx(step driver.Step) error {
+    match step {
+        driver.Begin { return c.db.Script("begin immediate") }
+        driver.Commit {
+            let err = c.db.Script("commit")
+            if err != error.No && !c.Ready() {
+                let _ = c.db.Script("rollback")
+            }
+            return err
+        }
+        else { return c.db.Script("rollback") }
+    }
+}
+
+func (c conn) Ready() bool {
+    return c.db.h != 0 && sqlite3_get_autocommit(c.db.h) != 0
+}
+
+func (c mut conn) Close() error {
+    c.rows = Rows{}
+    return c.db.Close()
+}

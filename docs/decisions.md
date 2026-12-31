@@ -4430,8 +4430,21 @@ own. Templates wait for a design of Honk's.
   library: it needs the system's libsqlite3 (`link sqlite3`) and a module the
   project trusts. `sqlite.Query[Item](mut db, "select ...", args...)` gives
   structs, whose fields and columns must be the same; a null needs a
-  `sqlite.Null`. Refused: database/sql, an interface for drivers there is one
-  of, and its Scan into loose variables.
+  `sqlite.Null`.
+- **database/sql** (2026-12-31, user's call; refused before): a pool of
+  connections, `sql.Query[Item](db, ...)` and `One` into structs, `db.Tx(f)`.
+  A driver (database/sql/driver) is a function that makes connections, and a
+  connection an interface of six methods with one statement at a time; Go has
+  some twenty optional interfaces. Different: no Scan into loose variables, a
+  Tx cannot be forgotten (f's end is its end), a connection that Rows hold goes
+  back when they are dropped, at most 32 at once if nothing is said (Go: no
+  limit). Refused: Stmt (a driver may keep statements itself), contexts in each
+  call (a driver has its time limits), named arguments, several result sets.
+  examples/sqlite has a driver.
+- **net/netip** as Go's, but `::%eth0` is unspecified there too (Go says a
+  global address: a filter that keeps requests from the computer itself would
+  let it through). **os/user** reads /etc/passwd and /etc/group, then asks getent
+  (id on a Mac) for a network's users; on Windows there is only Current.
 - **big.Float** rounds to the nearest, a tie to the even one, and nothing
   else; an operation's precision is the larger of its operands'. No
   infinities, no negative zero, no Accuracy (dividing by zero panics, as an

@@ -1,0 +1,321 @@
+// Package sql is how programs use SQL databases, whichever they are: a driver
+// (database/sql/driver) knows how to talk to one.
+//
+//	let db = sql.Open(sqlite.Driver("shop.db"))
+//	let _, ?err = db.Exec("insert into item (name, price) values (?, ?)", "pen", 1.5)
+//
+//	struct Item { Name string; Price f64 }
+//	let items, ?qerr = sql.Query[Item](db, "select name, price from item where price < ?", 2.0)
+//
+// What a program knows only when it runs goes in the arguments, never in the
+// text of a statement: that is what SQL injection is. How their places are
+// written (?, $1) is the database's matter.
+module sql
+
+import "database/sql/driver"
+import "errors"
+import "sync"
+import "time"
+
+// ErrNoRows is the error of One when there is nothing.
+let ErrNoRows = error("sql: no rows")
+
+// ErrClosed is the error of a DB after Close, of a Tx after its end, and of Rows
+// after another statement in their transaction.
+let ErrClosed = error("sql: closed")
+
+// Config is how many connections a DB keeps, and how long.
+struct Config {
+    MaxOpen i64           // at once, others wait for one; 0 is 32
+    MaxIdle time.Duration // one not used for so long is closed; 0 is 5 minutes
+    MaxAge  time.Duration // one is not used again so long after it was made; 0 is always
+}
+
+// Result is what a statement did.
+struct Result {
+    Changes i64 // rows inserted, updated or deleted
+    LastID  i64 // the number of the last row inserted, of databases that have one
+}
+
+// line is a connection, and since when.
+struct line {
+    conn driver.Conn
+    made time.Time
+    used time.Time
+}
+
+struct pool {
+    idle   []line // the last one used is the last
+    closed bool
+}
+
+// session is a connection in use.
+struct session {
+    line []line // one, or none after the end
+    turn i64    // which statement it is at
+    busy bool   // that statement has not ended
+    bad  bool   // the connection had ended
+}
+
+// DB is a database: a pool of connections, made as they are needed. It is a
+// handle: copies share the pool, and goroutines may use them at once.
+struct DB {
+    connect func() (driver.Conn, error)
+    pool    sync.Mutex[pool]
+    places  chan bool // has one for each connection in use
+    config  Config
+}
+
+// Tx is a transaction, on one connection.
+struct Tx {
+    s sync.Mutex[session]
+}
+
+// Runner is what statements run on: a DB or a Tx.
+interface Runner {
+    Exec(statement string, args ...any) (Result, error)
+    Rows(statement string, args ...any) (Rows, error)
+}
+
+// lease is a connection taken from a DB, given back when dropped.
+struct lease {
+    db DB
+    s  sync.Mutex[session]
+}
+
+// Open is the database of a driver. Nothing is connected yet: Ping tries.
+func Open(connect own func() (driver.Conn, error)) DB {
+    return OpenWith(connect, Config{})
+}
+
+// OpenWith is Open with a Config.
+func OpenWith(connect own func() (driver.Conn, error), c Config) DB {
+    let mut config = c
+    if config.MaxOpen <= 0 {
+        config.MaxOpen = 32
+    }
+    if config.MaxIdle <= 0 {
+        config.MaxIdle = 5 * time.Minute
+    }
+    return DB{ connect: connect, pool: sync.NewMutex(pool{}), places: make(chan bool, config.MaxOpen), config: config }
+}
+
+// Close closes the connections: those in use, once they are not. Nothing can be
+// run after it.
+func (d DB) Close() error {
+    let mut old []line
+    d.pool.Lock(func(p mut pool) {
+        p.closed = true
+        old = take(mut p.idle)
+    })
+    let mut err = error.No
+    for l in mut old {
+        let e = l.conn.Close()
+        if err == error.No {
+            err = e
+        }
+    }
+    return err
+}
+
+// lease takes a connection that was used before, or makes one if there is none.
+// If fresh those there are taken for ended, as one of them was: the database was
+// started again, maybe. It waits while too many are in use.
+func (d DB) lease(fresh bool) (lease, error) {
+    send(d.places, true)
+    // from here on its drop gives the place back
+    let l = lease{ db: clone(d), s: sync.NewMutex(session{}) }
+    let mut old []line // too old, closed after the lock
+    let mut got []line
+    let mut closed = false
+    d.pool.Lock(func(p mut pool) {
+        closed = p.closed
+        let mut idle = take(mut p.idle)
+        let mut kept []line
+        for i in 0..len(idle) {
+            if fresh || !d.fits(idle[i]) {
+                append(mut old, take(mut idle[i]))
+            } else {
+                append(mut kept, take(mut idle[i]))
+            }
+        }
+        if len(kept) > 0 {
+            append(mut got, take(mut kept[len(kept) - 1]))
+            truncate(mut kept, len(kept) - 1)
+        }
+        p.idle = kept
+    })
+    for q in mut old {
+        let _ = q.conn.Close()
+    }
+    if closed {
+        return l, ErrClosed
+    }
+    if len(got) == 0 {
+        let c, ?err = d.connect()
+        let now = time.Now()
+        append(mut got, line{ conn: c, made: now, used: now })
+    }
+    l.s.Lock(func(s mut session) { s.line = take(mut got) })
+    return l, error.No
+}
+
+func (d DB) fits(l line) bool {
+    return time.Since(l.used) < d.config.MaxIdle && (d.config.MaxAge <= 0 || time.Since(l.made) < d.config.MaxAge)
+}
+
+func (l mut lease) drop() {
+    let mut got []line
+    let mut bad = false
+    l.s.Lock(func(s mut session) {
+        s.end()
+        bad = s.bad
+        got = take(mut s.line)
+    })
+    if len(got) > 0 && !bad && got[0].conn.Ready() && l.db.fits(got[0]) {
+        got[0].used = time.Now()
+        l.db.pool.Lock(func(p mut pool) {
+            if !p.closed {
+                append(mut p.idle, take(mut got[0]))
+                truncate(mut got, 0)
+            }
+        })
+    }
+    for q in mut got {
+        let _ = q.conn.Close()
+    }
+    let _, _ = recv(l.db.places)
+}
+
+// end ends the statement the session is at, if any.
+func (s mut session) end() {
+    if s.busy {
+        s.busy = false
+        let _, _ = s.line[0].conn.End()
+    }
+}
+
+// start runs a statement: its rows' columns, and which turn it is.
+func start(m sync.Mutex[session], statement string, args []driver.Value) ([]string, i64, error) {
+    let mut columns []string
+    let mut turn = 0
+    let mut err = ErrClosed
+    m.Lock(func(s mut session) {
+        if len(s.line) == 0 {
+            return
+        }
+        s.end()
+        let c, e = s.line[0].conn.Query(statement, args)
+        s.turn++
+        turn = s.turn
+        columns = c
+        s.busy = e == error.No
+        s.bad = errors.Is(e, driver.ErrBad)
+        err = e
+    })
+    return columns, turn, err
+}
+
+// exec runs a statement to its end.
+func exec(m sync.Mutex[session], statement string, args []driver.Value) (Result, error) {
+    let _, _, ?err = start(m, statement, args)
+    let mut r driver.Result
+    let mut end = ErrClosed
+    m.Lock(func(s mut session) {
+        s.busy = false
+        r, end = s.line[0].conn.End()
+    })
+    return Result{ Changes: r.Changes, LastID: r.LastID }, end
+}
+
+// begin leases a connection and runs first on it, on another one if it had
+// ended.
+func (d DB) begin(first func(sync.Mutex[session]) error) (lease, error) {
+    let mut fresh = false
+    for {
+        let l, err = d.lease(fresh)
+        if err != error.No {
+            return l, err
+        }
+        let ferr = first(l.s)
+        if fresh || !errors.Is(ferr, driver.ErrBad) {
+            return l, ferr
+        }
+        fresh = true
+    }
+}
+
+// Ping reports whether the database can be reached.
+func (d DB) Ping() error {
+    let _, ?err = d.Exec("select 1")
+    return error.No
+}
+
+// Exec runs one statement and leaves out its rows, if any. The arguments are
+// numbers, bools, texts, []u8, time.Time, or a Null of those.
+func (d DB) Exec(statement string, args ...any) (Result, error) {
+    let v, ?err = values(args)
+    let mut r Result
+    let _, ?serr = d.begin(func(m sync.Mutex[session]) error {
+        let done, ?eerr = exec(m, statement, v)
+        r = done
+        return error.No
+    })
+    return r, error.No
+}
+
+// Rows runs one statement and gives its rows one by one. A connection is theirs
+// until the last one was read, or they are dropped: a goroutine that has some and
+// runs another statement needs two, of the MaxOpen there are.
+func (d DB) Rows(statement string, args ...any) (Rows, error) {
+    let v, ?err = values(args)
+    let mut columns []string
+    let mut turn = 0
+    let l, ?serr = d.begin(func(m sync.Mutex[session]) error {
+        let c, n, ?err = start(m, statement, v)
+        columns = c
+        turn = n
+        return error.No
+    })
+    return Rows{ s: clone(l.s), held: []lease{l}, columns: columns, turn: turn }, error.No
+}
+
+// Tx runs f in a transaction: all that it does stays if it gives error.No,
+// nothing otherwise, or when it panics. In f statements are run on its Tx, not
+// on the DB, that would use another connection.
+func (d DB) Tx(f func(Tx) error) error {
+    let l, ?err = d.begin(func(m sync.Mutex[session]) error { return step(m, driver.Begin) })
+    // (when f panics the lease's drop finds a transaction open, and closes the
+    // connection: the database undoes it)
+    let ferr = f(Tx{ s: clone(l.s) })
+    if ferr != error.No {
+        let _ = step(l.s, driver.Rollback)
+        return ferr
+    }
+    return step(l.s, driver.Commit)
+}
+
+func step(m sync.Mutex[session], what driver.Step) error {
+    let mut err = ErrClosed
+    m.Lock(func(s mut session) {
+        if len(s.line) > 0 {
+            s.end()
+            err = s.line[0].conn.Tx(what)
+            s.bad = errors.Is(err, driver.ErrBad)
+        }
+    })
+    return err
+}
+
+// Exec is DB.Exec in the transaction.
+func (t Tx) Exec(statement string, args ...any) (Result, error) {
+    let v, ?err = values(args)
+    return exec(t.s, statement, v)
+}
+
+// Rows is DB.Rows in the transaction. The next statement in it ends them.
+func (t Tx) Rows(statement string, args ...any) (Rows, error) {
+    let v, ?err = values(args)
+    let columns, turn, ?serr = start(t.s, statement, v)
+    return Rows{ s: clone(t.s), columns: columns, turn: turn }, error.No
+}

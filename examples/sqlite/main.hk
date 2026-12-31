@@ -1,11 +1,13 @@
 // SQLite: tables, arguments, rows as structs, transactions.
 module main
 
+import "database/sql"
 import "errors"
 import "fmt"
 import "os"
 import "path/filepath"
 import "sqlite"
+import "thread"
 import "time"
 
 struct Item {
@@ -20,10 +22,60 @@ func main() {
     let dir, _ = os.MkdirTemp("", "sqlite")
     let file = filepath.Join(dir, "shop.db")
     run(file)
+    let serr = pooled(file)
+    fmt.Println(serr)
     let _, missing = sqlite.OpenReadOnly(filepath.Join(dir, "none.db"))
     let e, found = errors.As[sqlite.Error](missing)
     fmt.Println(found, e.Code)
     let _ = os.RemoveAll(dir)
+}
+
+// many adds rows from a goroutine.
+func many(db own sql.DB, from i64) i64 {
+    let mut done = 0
+    for i in 0..100 {
+        let r, err = db.Exec("insert into sale values (1, ?)", from + i)
+        if err == error.No {
+            done += r.Changes
+        }
+    }
+    return done
+}
+
+struct Priced {
+    Name   string
+    Price  f64
+    Note   sql.Null[string]
+    MadeAt time.Time
+}
+
+// pooled does it through database/sql: the same for every database, and several
+// goroutines at once.
+func pooled(file string) error {
+    let db = sql.OpenWith(sqlite.Driver(file), sql.Config{ MaxOpen: 4 })
+    let ?perr = db.Ping()
+    let items, ?err = sql.Query[Priced](db, "select name, price, note, made_at from item where price < ? order by id", 2)
+    for it in items {
+        fmt.Println(it.Name, it.Price, it.Note.Valid, it.MadeAt.Format(time.RFC3339))
+    }
+    let _, ?derr = db.Exec("delete from sale")
+    let p = thread.NewPool(4)
+    let a, b, c = p.All(many(clone(db), 0), many(clone(db), 1000), many(clone(db), 2000))
+    let n, ?nerr = sql.One[i64](db, "select count(*) from sale")
+    fmt.Println(a + b + c, n)
+    let terr = db.Tx(func(tx sql.Tx) error {
+        let _, ?e1 = tx.Exec("delete from sale")
+        let _, ?e2 = tx.Exec("insert into sale values (77, 1)")
+        return error.No
+    })
+    let still, ?merr = sql.One[i64](db, "select count(*) from sale")
+    fmt.Println(terr, still)
+    let mut rows, ?rerr = db.Rows("with recursive n(i) as (select 1 union all select i + 1 from n) select i, null, 'a' || i, 0.5 from n")
+    for rows.Next() {
+        fmt.Println(rows.Columns(), rows.Value(0), rows.Value(1), rows.Value(2), rows.Value(3))
+        break // (there is no end to them)
+    }
+    return db.Close()
 }
 
 func run(file string) {

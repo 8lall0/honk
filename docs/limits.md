@@ -169,6 +169,14 @@ the encoder makes about as big an output as the reference at quality 5 and up to
 
 no zlib preset dictionaries; the block writer is not Go's (tokens are Go's at every level but 9's gain test, which uses the real distance code; streams differ by a few bytes: Huffman codes by halving counts, no Huffman-only blocks for match-poor input); gzip Header.Comment/Name only Latin-1 (as Go).
 
+## database/sql
+
+No driver in the library (examples/sqlite has one); no contexts or time limits of its own, prepared statements are a driver's matter.
+
+## os/user
+
+On Windows only Current, without the groups.
+
 ## image
 
 No image.Decode that finds the kind by itself. GIF: 256 colors a frame, chosen for each picture. JPEG: no arithmetic coding, no 12 bits a sample, none of the lossless kind. PNG reading is slower than Rust's png crate (1.5 times: bench/images). simd: AMD64's first 16 byte registers and ARM64's only (no AVX2).
