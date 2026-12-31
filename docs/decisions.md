@@ -102,7 +102,11 @@ the place is found once (a call in it runs once), and a v that changes
 x invalidates the borrow, an error (own.hk's oborrowUse has its own
 message for `.c` names), where x = x op v read x first and lost the
 change. The source form is checked first (closure captures come from
-its uses). Writing to a borrow binding (`t = v` for `let t = mut
+its uses). Through a local borrow (`let t = mut w.l[0]; t.x += f(1)`) the
+expansion's own borrow ended `t`; since 2026-12-31 it is left out there when
+no call in `v` can change a variable (`quiet`: functions by name, nothing
+`mut`, no closure or borrow given) and the place calls nothing but `len`.
+Writing to a borrow binding (`t = v` for `let t = mut
 place`) now checks that the borrow is still valid: it was a hole (a
 write after `append` reallocated could land in freed memory).
 Related backend fix: `a && x is V(b)` made b's address in the right

@@ -556,7 +556,8 @@ func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {
         // (the source is checked too: its uses inside a closure are what
         // makes the closure capture them)
         if s.Value is syntax.EBinary(b) {
-            if hasCall(s.Target) || hasCall(b.R) {
+            let plain = c.throughBorrow(s.Target) && c.quiet(s.Target, true) && c.quiet(b.R, false)
+            if (hasCall(s.Target) || hasCall(b.R)) && !plain {
                 c.compoundAssign(p, s, b.R)
             }
         }
@@ -584,6 +585,74 @@ func (c mut Checker) compoundAssign(p load.Program, s syntax.AssignStmt, v synta
     let x = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts })
     c.info.Ranges.set(s.Id, rc(clone(x)))
     c.stmt(p, x)
+}
+
+// throughBorrow reports whether place x is reached through a borrow (let t =
+// mut place). A borrow of x made there would end t.
+func (c Checker) throughBorrow(x syntax.Expr) bool {
+    let pl = c.placeOf(x)
+    return pl.isPlace && pl.root >= 0 && c.syms[pl.root].Borrow
+}
+
+// quiet reports whether no call in x can change a variable: each is of a
+// function by name, is given nothing mut, and no closure or borrow through
+// which it could. With twice the only calls are of len: x can be worked out
+// again. x op= v is then x = x op v.
+func (c Checker) quiet(x syntax.Expr, twice bool) bool {
+    match x {
+        syntax.EIdent(_), syntax.EInt(_), syntax.EFloat(_), syntax.EString(_), syntax.ERune(_), syntax.EBool(_) {
+            return true
+        }
+        syntax.ESelector(se) {
+            return c.quiet(se.X, twice)
+        }
+        syntax.EIndex(ix) {
+            return c.quiet(ix.X, twice) && c.quiet(ix.Index, twice)
+        }
+        syntax.EBinary(b) {
+            return c.quiet(b.L, twice) && c.quiet(b.R, twice)
+        }
+        syntax.EUnary(u) {
+            return c.quiet(u.X, twice)
+        }
+        syntax.ECall(call) {
+            let ci, ok = c.info.Calls.getClone(call.Id)
+            if !ok || ci.Kind != CallFunc && ci.Kind != CallMethod && ci.Kind != CallBuiltin {
+                return false
+            }
+            if twice && (ci.Kind != CallBuiltin || exprString(call.Fun) != "len") {
+                return false
+            }
+            if ci.Kind == CallMethod {
+                if ci.Recv.Mode == syntax.ModeMut {
+                    return false
+                }
+                if call.Fun is syntax.ESelector(se) {
+                    if !c.quiet(se.X, twice) || c.reaches(se.X) {
+                        return false
+                    }
+                } else {
+                    return false
+                }
+            }
+            for a in call.Args {
+                if a.Mode == syntax.ModeMut || !c.quiet(a.X, twice) || c.reaches(a.X) {
+                    return false
+                }
+            }
+            return true
+        }
+        else {
+            return false
+        }
+    }
+}
+
+// reaches reports whether a function given the value x could change something
+// outside it: x is a closure, or holds a borrow.
+func (c Checker) reaches(x syntax.Expr) bool {
+    let t = c.typeOf(x)
+    return t >= 0 && (c.ts.list[t].Kind == KFunc || c.ts.holdsBorrow(t))
 }
 
 // isCompoundTemp reports whether x is compoundAssign's borrow.

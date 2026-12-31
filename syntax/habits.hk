@@ -149,12 +149,11 @@ func (ps parser) habitText(msg string) string {
     if t == "{" && atTop {
         return "the brace goes on the line of what it opens: func main() {"
     }
-    if t == "if" || start == "let" && prev == "match" {
-        let mut w = t
-        if prev == "match" {
-            w = prev
-        }
-        return fmt.Sprintf("%v is not a value here: let mut y i64, then assign y in each branch (a match may stand alone after = or return)", w)
+    if prev == "match" && start != "match" {
+        return "match gives a value only right after = or return: write let y = match ... first, then use y"
+    }
+    if t == "if" {
+        return "if is not a value here: let mut y i64, then assign y in each branch (a match may stand alone after = or return)"
     }
     if t == "mut" && start == "mut" {
         return "write let mut x = ..."

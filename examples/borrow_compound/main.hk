@@ -1,0 +1,60 @@
+module main
+
+// x op= f() through a local borrow leaves the borrow usable.
+
+import "fmt"
+
+struct Thing {
+    x  i64
+    s  string
+    xs []i64
+}
+
+struct World {
+    things []Thing
+}
+
+func (t mut Thing) double() {
+    t.x *= 2
+}
+
+func (t Thing) half() i64 {
+    return t.x / 2
+}
+
+func id(a i64) i64 {
+    return a
+}
+
+func size(t Thing) i64 {
+    return len(t.xs) + len(t.s)
+}
+
+func (w mut World) work() {
+    let t = mut w.things[0]
+    t.x += id(1)
+    t.double()
+    t.x -= id(t.half()) * 2 + id(3)
+    t.s += fmt.Sprintf("<%v>", t.x)
+    t.s += string(clone(t.s))
+    t.xs[len(t.xs) - 3] <<= id(2)
+    t.xs[0] *= size(t)
+    t.x |= t.half()
+    t.x++
+}
+
+func main() {
+    let mut w = World{ things: []Thing{Thing{ x: 5, xs: []i64{1, 2, 3} }, Thing{ x: 9 }} }
+    w.work()
+    fmt.Println(w.things[0].x, w.things[0].s, w.things[0].xs)
+    for t in mut w.things {
+        t.x += id(1)
+        t.double()
+        t.x += id(1)
+    }
+    let xs = mut w.things[1].xs
+    append(mut xs, 7)
+    xs[0] += id(3)
+    xs[0] += id(3)
+    fmt.Println(w.things[0].x, w.things[1].x, w.things[1].xs)
+}

@@ -424,4 +424,4 @@ rename refuses, with the reason, what it cannot rename everywhere: an enum's var
 
 ## Local borrows
 
-after `let t = mut w.l[0]`, a compound assignment that calls a function (`t.x += f()`) ends `t`, and so does writing through a borrow made from `t` (`let c = mut t.x`): a later use of `t` is refused. Write `t.x = t.x + f()`.
+after `let t = mut w.l[0]`, writing through a borrow made from `t` (`let c = mut t.x`) ends `t`: a later use of `t` is refused. So does `t.x op= v` where the place calls a function other than `len` (`t.xs[f()] += 1`), or where `v` calls a closure or an interface's method, or passes one: write `let i = f()` or `let n = v` first.
