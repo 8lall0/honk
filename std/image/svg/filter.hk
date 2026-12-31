@@ -1,7 +1,817 @@
 module svg
 
+import "image"
 import "image/vector"
+import "math"
+import "slices"
+import "strings"
 
-func (p mut painter) filter(t tree, x thing, m vector.Matrix) bool {
+// plane is a picture while it is filtered: red, green, blue and how much is
+// covered, 0 to 1, the colors times that. light tells that they count light.
+struct plane {
+    w     i64
+    h     i64
+    px    []f32
+    light bool
+}
+
+struct filterer {
+    w       i64
+    h       i64
+    place   vector.Matrix // from the element's places to the plane's
+    sx      f64
+    sy      f64
+    box     [4]f64 // of the element
+    boxed   bool
+    region  [4]i64 // all of the filter, in pixels
+    names   []string
+    made    []plane
+    source  plane
+    regions [][4]i64
+    last    i64 // which of made, -1 for the source
+}
+
+func blank(w i64, h i64, light bool) plane {
+    return plane{ w: w, h: h, px: make([]f32, w * h * 4), light: light }
+}
+
+func fromImage(m image.Image) plane {
+    let mut p = blank(m.W, m.H, false)
+    for i in 0..m.W * m.H {
+        let a = f32(m.Pix[i * 4 + 3]) / 255.0
+        if a > 0.0 {
+            for j in 0..3 {
+                p.px[i * 4 + j] = f32(m.Pix[i * 4 + j]) / 255.0 * a
+            }
+            p.px[i * 4 + 3] = a
+        }
+    }
+    return p
+}
+
+func (p plane) image() image.Image {
+    let mut m = image.New(p.w, p.h, image.RGBA)
+    for i in 0..p.w * p.h {
+        let a = min(max(p.px[i * 4 + 3], 0.0), 1.0)
+        if a > 0.0 {
+            for j in 0..3 {
+                m.Pix[i * 4 + j] = u8(min(max(p.px[i * 4 + j] / a, 0.0), 1.0) * 255.0 + 0.5)
+            }
+            m.Pix[i * 4 + 3] = u8(a * 255.0 + 0.5)
+        }
+    }
+    return m
+}
+
+// counted gives p counting light, or not.
+func (p plane) counted(light bool) plane {
+    let mut q = clone(p)
+    if p.light == light {
+        return q
+    }
+    q.light = light
+    // 4096 steps are more than can be seen
+    let mut table = make([]f32, 4097)
+    for i in 0..4097 {
+        let v = f64(i) / 4096.0
+        if !light {
+            table[i] = f32(dark(v))
+        } else if v <= 0.04045 {
+            table[i] = f32(v / 12.92)
+        } else {
+            table[i] = f32(math.Pow((v + 0.055) / 1.055, 2.4))
+        }
+    }
+    for i in 0..p.w * p.h {
+        let a = p.px[i * 4 + 3]
+        if a <= 0.0 {
+            continue
+        }
+        for j in 0..3 {
+            let v = min(max(p.px[i * 4 + j] / a, 0.0), 1.0) * 4096.0
+            let k = min(i64(v), 4095)
+            q.px[i * 4 + j] = (table[k] + (table[k + 1] - table[k]) * (v - f32(k))) * a
+        }
+    }
+    return q
+}
+
+func (p mut plane) crop(r [4]i64) {
+    for y in 0..p.h {
+        let inside = y >= r[1] && y < r[3]
+        for x in 0..p.w {
+            if !inside || x < r[0] || x >= r[2] {
+                let i = (y * p.w + x) * 4
+                for j in 0..4 {
+                    p.px[i + j] = 0.0
+                }
+            }
+        }
+    }
+}
+
+// filtered draws x through its filter; false when it is not drawn at all.
+func (p mut painter) filtered(t tree, x thing, m vector.Matrix) bool {
+    let mut s = strings.TrimSpace(x.filter)
+    let big = [4]i64{0, 0, p.canvas.Image.W, p.canvas.Image.H}
+    let mut turned = m.B != 0.0 || m.C != 0.0
+    let sx = math.Hypot(m.A, m.B)
+    let sy = math.Hypot(m.C, m.D)
+    if !(sx > 0.0 && sy > 0.0) || sx - sx != 0.0 || sy - sy != 0.0 {
+        return false
+    }
+    let box, boxed = x.mine()
+    let mut space = m
+    if turned {
+        space = vector.Zoom(sx, sy)
+    }
+    for s != "" {
+        let id, rest, linked = address(s)
+        let mut region [4]f64
+        let mut n = -1
+        let mut how = ""
+        let mut args = ""
+        if linked {
+            s = rest
+            n = t.id(id)
+            if n < 0 || t.nodes[n].name != "filter" {
+                // as browsers do: one that is not there does nothing
+                p.content(t, x, m, 1.0)
+                return true
+            }
+            let user = t.nodes[n].get("filterUnits") == "userSpaceOnUse"
+            if !user && (!boxed || !(box[2] > box[0]) || !(box[3] > box[1])) {
+                return false
+            }
+            let mut u [2]f64
+            u[0] = 1.0
+            u[1] = 1.0
+            if user {
+                u = x.view
+            }
+            let get = func(name string, axis i64, other f64) f64 { return t.length(n, name, u[axis], x.look, other * u[axis]) }
+            region = [4]f64{get("x", 0, -0.1), get("y", 1, -0.1), get("width", 0, 1.2), get("height", 1, 1.2)}
+            if !(region[2] > 0.0 && region[3] > 0.0) {
+                return false
+            }
+            if !user {
+                let bw = box[2] - box[0]
+                let bh = box[3] - box[1]
+                region = [4]f64{box[0] + region[0] * bw, box[1] + region[1] * bh, region[2] * bw, region[3] * bh}
+            }
+        } else {
+            let open = strings.IndexByte(s, '(')
+            if open < 0 {
+                p.content(t, x, m, 1.0)
+                return true
+            }
+            let mut deep = 0
+            let mut close = -1
+            for i in open..len(s) {
+                if s[i] == '(' {
+                    deep++
+                } else if s[i] == ')' {
+                    deep--
+                    if deep == 0 {
+                        close = i
+                        break
+                    }
+                }
+            }
+            if close < 0 {
+                p.content(t, x, m, 1.0)
+                return true
+            }
+            how = strings.TrimSpace(s[:open])
+            args = strings.TrimSpace(s[open + 1:close])
+            s = strings.TrimSpace(s[close + 1:])
+            if !boxed {
+                return false
+            }
+            // all of it, and what a blur or a shadow puts around
+            let wide = max(box[2] - box[0], box[3] - box[1]) + 200.0 / min(sx, sy)
+            region = [4]f64{box[0] - wide, box[1] - wide, box[2] - box[0] + 2.0 * wide, box[3] - box[1] + 2.0 * wide}
+        }
+        // the same, in pixels
+        let mut r vector.Path
+        r.Rect(region[0], region[1], region[2], region[3])
+        let x0, y0, x1, y1 = r.Under(space).Box()
+        let lim = f64(max(big[2], big[3])) * 2.0 + 100.0
+        let mut from = [2]f64{max(math.Floor(x0 + 0.0001), -lim), max(math.Floor(y0 + 0.0001), -lim)}
+        let mut to = [2]f64{min(math.Ceil(x1 - 0.0001), lim), min(math.Ceil(y1 - 0.0001), lim)}
+        if turned {
+            from = [2]f64{math.Floor(x0), math.Floor(y0)}
+            to = [2]f64{min(math.Ceil(x1), from[0] + 2.0 * lim), min(math.Ceil(y1), from[1] + 2.0 * lim)}
+        }
+        let w = i64(max(min(to[0] - from[0], 100000.0), 0.0))
+        let h = i64(max(min(to[1] - from[1], 100000.0), 0.0))
+        if w < 1 || h < 1 || w > image.MaxPixels / h {
+            return false
+        }
+        let place = space.Then(vector.Move(-from[0], -from[1]))
+        let old = take(mut p.canvas.Image)
+        p.canvas.Image = image.New(w, h, image.RGBA)
+        p.work += w * h * 4
+        // what is drawn is the element, or what the filter before made of it
+        if p.before.W > 0 {
+            let q = take(mut p.before)
+            p.canvas.Matrix = vector.Same
+            let mut all vector.Path
+            all.Rect(0.0, 0.0, f64(w), f64(h))
+            p.canvas.Fill(all, vector.Picture(q, p.beforeAt.Then(place), false))
+        } else {
+            p.content(t, x, place, 1.0)
+        }
+        let source = fromImage(p.canvas.Image)
+        let mut f = filterer{ w: w, h: h, place: place, sx: sx, sy: sy, box: box, boxed: boxed, region: [4]i64{0, 0, w, h}, source: source, last: -1 }
+        let mut ok = true
+        if n >= 0 {
+            ok = p.primitives(t, x, n, mut f)
+        } else {
+            ok = f.shortcut(how, args, x.look)
+        }
+        p.canvas.Image = old
+        if !ok {
+            return n < 0 && false
+        }
+        let done = f.out().counted(false).image()
+        let back, can = place.Back()
+        if !can {
+            return false
+        }
+        if s != "" {
+            p.before = done
+            p.beforeAt = back
+            continue
+        }
+        let mut all vector.Path
+        all.Rect(0.0, 0.0, f64(w), f64(h))
+        p.canvas.Matrix = vector.Same
+        if turned {
+            p.canvas.Matrix = back.Then(m)
+            p.canvas.Fill(all, vector.Picture(done, vector.Same, false))
+        } else {
+            // pixel by pixel
+            let dx = i64(from[0])
+            let dy = i64(from[1])
+            for y in max(dy, 0)..min(dy + h, big[3]) {
+                let a = max(dx, 0)
+                let b = min(dx + w, big[2])
+                if b > a {
+                    let k = ((y - dy) * w + a - dx) * 4
+                    copy(mut p.canvas.Image.Pix[(y * big[2] + a) * 4:(y * big[2] + b) * 4], done.Pix[k:k + (b - a) * 4])
+                }
+            }
+        }
+    }
+    return true
+}
+
+func (f filterer) out() plane {
+    if f.last < 0 {
+        return clone(f.source)
+    }
+    return clone(f.made[f.last])
+}
+
+func (f mut filterer) keep(q own plane, name string) {
+    append(mut f.names, name)
+    append(mut f.made, q)
+    f.last = len(f.made) - 1
+}
+
+// given is what an "in" names.
+func (f filterer) given(t tree, n i64, what string, x thing, light bool) plane {
+    let name = strings.TrimSpace(t.nodes[n].get(what))
+    match name {
+        "" {
+            return f.out().counted(light)
+        }
+        "SourceGraphic" {
+            return f.source.counted(light)
+        }
+        "SourceAlpha" {
+            let mut q = clone(f.source)
+            for i in 0..q.w * q.h {
+                for j in 0..3 {
+                    q.px[i * 4 + j] = 0.0
+                }
+            }
+            q.light = light
+            return q
+        }
+        "BackgroundImage", "BackgroundAlpha" {
+            return blank(f.w, f.h, light)
+        }
+        "FillPaint", "StrokePaint" {
+            let mut i = x.look.fill
+            let mut a = x.look.fillA
+            if name == "StrokePaint" {
+                i = x.look.stroke
+                a = x.look.strokeA
+            }
+            let mut q = blank(f.w, f.h, false)
+            if i.kind != inkNone {
+                q.flood(i.color, a)
+            }
+            return q.counted(light)
+        }
+        else {
+        }
+    }
+    for let mut i = len(f.names) - 1; i >= 0; i-- {
+        if f.names[i] == name {
+            return f.made[i].counted(light)
+        }
+    }
+    return f.out().counted(light)
+}
+
+func (q mut plane) flood(c image.Color, opacity f64) {
+    let a = f32(f64(c.A) / 65535.0 * opacity)
+    let v = [4]f32{f32(c.R) / 65535.0 * a, f32(c.G) / 65535.0 * a, f32(c.B) / 65535.0 * a, a}
+    for i in 0..q.w * q.h {
+        for j in 0..4 {
+            q.px[i * 4 + j] = v[j]
+        }
+    }
+}
+
+// colorOf is flood-color or lighting-color, with the opacity it has.
+func (t tree) colorOf(n i64, name string, other image.Color) image.Color {
+    let s = t.says(n, name)
+    if strings.EqualFold(s, "currentColor") {
+        return t.currentColor(n)
+    }
+    let c, ok = parseColor(s)
+    if !ok {
+        return other
+    }
+    return c
+}
+
+func (p mut painter) primitives(t tree, x thing, n0 i64, f mut filterer) bool {
+    // the children are of the first in the chain that has some
+    let mut n = n0
+    for k in t.chainOf(n0) {
+        if slices.ContainsFunc(t.nodes[k].in, func(c i64) bool { return strings.HasPrefix(t.nodes[c].name, "fe") }) {
+            n = k
+            break
+        }
+    }
+    let inBox = t.nodes[n0].get("primitiveUnits") == "objectBoundingBox"
+    let bw = f.box[2] - f.box[0]
+    let bh = f.box[3] - f.box[1]
+    if inBox && !f.boxed {
+        return false
+    }
+    let mut any = false
+    let l0 = t.above(n)
+    for k in t.nodes[n].in {
+        let name = clone(t.nodes[k].name)
+        if !strings.HasPrefix(name, "fe") {
+            continue
+        }
+        any = true
+        p.work += f.w * f.h * 4
+        if p.work > mostWork || len(f.made) > 200 {
+            return false
+        }
+        let l = t.looks(k, t.looks(n, l0, x.view), x.view)
+        let light = l.linear
+        // where it works
+        let mut r = f.region
+        let mut said = [4]f64{0.0, 0.0, 0.0, 0.0}
+        let mut has [4]bool
+        for i, what in [4]string{"x", "y", "width", "height"} {
+            let v, ok = parseLength(t.nodes[k].get(what))
+            if ok {
+                has[i] = true
+                if inBox {
+                    said[i] = v.in(1.0, 1.0) * [4]f64{bw, bh, bw, bh}[i]
+                    if i < 2 {
+                        said[i] += f.box[i]
+                    }
+                } else {
+                    said[i] = v.in(x.view[i % 2], l.size)
+                }
+            }
+        }
+        let back, _ = f.place.Back()
+        let ux0, uy0 = back.At(f64(r[0]), f64(r[1]))
+        let ux1, uy1 = back.At(f64(r[2]), f64(r[3]))
+        let left = [2]f64{ux0, uy0}
+        let right = [2]f64{ux1, uy1}
+        let mut user [4]f64
+        for i in 0..2 {
+            let mut a = left[i]
+            if has[i] {
+                a = said[i]
+            }
+            let mut b = right[i]
+            if has[i + 2] {
+                b = a + said[i + 2]
+            }
+            user[i] = a
+            user[i + 2] = b
+        }
+        let px0, py0 = f.place.At(user[0], user[1])
+        let px1, py1 = f.place.At(user[2], user[3])
+        if has[0] || has[1] || has[2] || has[3] {
+            let limit = func(v f64, to i64) i64 { return i64(min(max(v, 0.0), f64(to))) }
+            r = [4]i64{limit(math.Round(px0), f.w), limit(math.Round(py0), f.h), limit(math.Round(px1), f.w), limit(math.Round(py1), f.h)}
+        }
+        // a number for each axis, in pixels
+        let pair = func(what string, other f64) [2]f64 {
+            let v = numbers(t.nodes[k].get(what))
+            let mut a = [2]f64{other, other}
+            if len(v) > 0 {
+                a = [2]f64{v[0], v[len(v) - 1]}
+                if len(v) > 1 {
+                    a[1] = v[1]
+                }
+            }
+            if inBox {
+                a = [2]f64{a[0] * bw, a[1] * bh}
+            }
+            return [2]f64{a[0] * f.sx, a[1] * f.sy}
+        }
+        let num = func(what string, other f64) f64 {
+            let v, _, ok = number(t.nodes[k].get(what), 0)
+            if !ok {
+                return other
+            }
+            return v
+        }
+        let mut q = blank(f.w, f.h, light)
+        match name {
+            "feFlood" {
+                q.light = false
+                q.flood(t.colorOf(k, "flood-color", image.RGB(0, 0, 0)), share(t.says(k, "flood-opacity"), 1.0))
+            }
+            "feOffset" {
+                let d = [2]f64{num("dx", 0.0), num("dy", 0.0)}
+                let mut a = [2]f64{d[0] * f.sx, d[1] * f.sy}
+                if inBox {
+                    a = [2]f64{a[0] * bw, a[1] * bh}
+                }
+                q = f.given(t, k, "in", x, light).moved(a[0], a[1])
+            }
+            "feGaussianBlur" {
+                let d = pair("stdDeviation", 0.0)
+                q = f.given(t, k, "in", x, light)
+                if d[0] >= 0.0 && d[1] >= 0.0 {
+                    q.blur(d[0], d[1])
+                }
+            }
+            "feDropShadow" {
+                let d = pair("stdDeviation", 2.0)
+                let mut a = [2]f64{num("dx", 2.0) * f.sx, num("dy", 2.0) * f.sy}
+                if inBox {
+                    a = [2]f64{a[0] * bw, a[1] * bh}
+                }
+                q = f.given(t, k, "in", x, light).shadow(d, a, t.colorOf(k, "flood-color", image.RGB(0, 0, 0)), share(t.says(k, "flood-opacity"), 1.0))
+            }
+            "feMerge" {
+                for c in t.nodes[k].in {
+                    if t.nodes[c].name == "feMergeNode" {
+                        q.over(f.given(t, c, "in", x, light))
+                    }
+                }
+            }
+            "feBlend" {
+                let a = f.given(t, k, "in", x, light)
+                q = f.given(t, k, "in2", x, light)
+                q.blended(a, t.nodes[k].get("mode"))
+            }
+            "feComposite" {
+                let a = f.given(t, k, "in", x, light)
+                let b = f.given(t, k, "in2", x, light)
+                q = a.composed(b, t.nodes[k].get("operator"), [4]f64{num("k1", 0.0), num("k2", 0.0), num("k3", 0.0), num("k4", 0.0)})
+            }
+            "feColorMatrix" {
+                q = f.given(t, k, "in", x, light)
+                let v = numbers(t.nodes[k].get("values"))
+                let c, ok = colorMatrix(t.nodes[k].get("type"), v)
+                if ok {
+                    q.colors(c)
+                }
+            }
+            "feComponentTransfer" {
+                q = f.given(t, k, "in", x, light)
+                let mut tables [][]f32
+                for part_ in [4]string{"feFuncR", "feFuncG", "feFuncB", "feFuncA"} {
+                    let mut at = -1
+                    for c in t.nodes[k].in {
+                        if t.nodes[c].name == part_ {
+                            at = c
+                        }
+                    }
+                    append(mut tables, t.curve(at))
+                }
+                q.curves(tables)
+            }
+            "feMorphology" {
+                let d = pair("radius", 0.0)
+                q = f.given(t, k, "in", x, light)
+                if d[0] < 0.0 || d[1] < 0.0 || d[0] == 0.0 && d[1] == 0.0 {
+                    if !(d[0] == 0.0 && d[1] == 0.0) {
+                        q = blank(f.w, f.h, light)
+                    }
+                } else {
+                    q.spread(i64(min(math.Ceil(d[0]), f64(f.w))), i64(min(math.Ceil(d[1]), f64(f.h))), t.nodes[k].get("operator") == "dilate")
+                }
+            }
+            "feTile" {
+                let a = f.given(t, k, "in", x, light)
+                q = a.tiled(f.lastRegion(t, k), r)
+            }
+            "feImage" {
+                let old = take(mut p.canvas.Image)
+                p.canvas.Image = image.New(f.w, f.h, image.RGBA)
+                p.pictured(t, k, x, l, f, user)
+                q = fromImage(p.canvas.Image)
+                p.canvas.Image = old
+            }
+            "feTurbulence" {
+                let v = numbers(t.nodes[k].get("baseFrequency"))
+                let mut fr = [2]f64{0.0, 0.0}
+                if len(v) > 0 {
+                    fr = [2]f64{v[0], v[0]}
+                }
+                if len(v) > 1 {
+                    fr[1] = v[1]
+                }
+                if fr[0] >= 0.0 && fr[1] >= 0.0 {
+                    q.noise(back, fr, i64(min(max(num("numOctaves", 1.0), 0.0), 20.0)), num("seed", 0.0), t.nodes[k].get("stitchTiles") == "stitch", t.nodes[k].get("type") == "fractalNoise", user, r)
+                }
+            }
+            "feDisplacementMap" {
+                let a = f.given(t, k, "in", x, light)
+                let b = f.given(t, k, "in2", x, light)
+                let mut s = [2]f64{num("scale", 0.0) * f.sx, num("scale", 0.0) * f.sy}
+                if inBox {
+                    s = [2]f64{s[0] * bw, s[1] * bh}
+                }
+                q = a.displaced(b, s, channel(t.nodes[k].get("xChannelSelector")), channel(t.nodes[k].get("yChannelSelector")))
+            }
+            "feConvolveMatrix" {
+                q = f.given(t, k, "in", x, light)
+                let orders = numbers(t.nodes[k].get("order"))
+                let mut o = [2]f64{3.0, 3.0}
+                if len(orders) > 0 {
+                    o = [2]f64{orders[0], orders[len(orders) - 1]}
+                }
+                let cells = numbers(t.nodes[k].get("kernelMatrix"))
+                let whole_ = o[0] == math.Floor(o[0]) && o[1] == math.Floor(o[1]) && o[0] > 0.0 && o[1] > 0.0 && o[0] * o[1] <= 10000.0
+                if whole_ && len(cells) == i64(o[0]) * i64(o[1]) {
+                    let mut sum = 0.0
+                    for c in cells {
+                        sum += c
+                    }
+                    if sum == 0.0 {
+                        sum = 1.0
+                    }
+                    let mut div = num("divisor", sum)
+                    if div == 0.0 {
+                        div = sum
+                    }
+                    let tx = num("targetX", math.Floor(o[0] / 2.0))
+                    let ty = num("targetY", math.Floor(o[1] / 2.0))
+                    if tx >= 0.0 && ty >= 0.0 && tx < o[0] && ty < o[1] {
+                        q.convolve(cells, i64(o[0]), i64(o[1]), i64(tx), i64(ty), div, num("bias", 0.0), t.nodes[k].get("edgeMode"), t.nodes[k].get("preserveAlpha") == "true")
+                    } else {
+                        q = blank(f.w, f.h, light)
+                    }
+                } else {
+                    q = blank(f.w, f.h, light)
+                }
+            }
+            "feDiffuseLighting", "feSpecularLighting" {
+                let a = f.given(t, k, "in", x, light)
+                let mut lamp = -1
+                for c in t.nodes[k].in {
+                    let kind = t.nodes[c].name
+                    if lamp < 0 && (kind == "feDistantLight" || kind == "fePointLight" || kind == "feSpotLight") {
+                        lamp = c
+                    }
+                }
+                if lamp >= 0 {
+                    let mut c = blank(1, 1, false)
+                    c.flood(t.colorOf(k, "lighting-color", image.RGB(255, 255, 255)), 1.0)
+                    let cc = c.counted(light)
+                    let special = name == "feSpecularLighting"
+                    let mut much = num("diffuseConstant", 1.0)
+                    if special {
+                        much = num("specularConstant", 1.0)
+                    }
+                    let shine = num("specularExponent", 1.0)
+                    if !(special && (shine < 1.0 || shine > 128.0)) && much >= 0.0 {
+                        q = a.lit(t.lamp(lamp, f, inBox), num("surfaceScale", 1.0), much, shine, special, [3]f64{f64(cc.px[0]), f64(cc.px[1]), f64(cc.px[2])}, r)
+                    }
+                } else {
+                    q = blank(f.w, f.h, light)
+                }
+            }
+            else {
+                q = f.given(t, k, "in", x, light)
+            }
+        }
+        q.crop(r)
+        append(mut f.regions, r)
+        f.keep(q, strings.TrimSpace(t.nodes[k].get("result")))
+    }
+    return any
+}
+
+// lastRegion is where what a feTile repeats was made.
+func (f filterer) lastRegion(t tree, k i64) [4]i64 {
+    let name = strings.TrimSpace(t.nodes[k].get("in"))
+    if name == "SourceGraphic" || name == "SourceAlpha" {
+        return f.region
+    }
+    for let mut i = len(f.names) - 1; i >= 0; i-- {
+        if f.names[i] == name && name != "" {
+            return f.regions[i]
+        }
+    }
+    if f.last < 0 {
+        return f.region
+    }
+    return f.regions[f.last]
+}
+
+// chainOf is a filter and those it takes from.
+func (t tree) chainOf(n i64) []i64 {
+    let mut out = []i64{n}
+    for len(out) < 50 {
+        let k = t.link(out[len(out) - 1])
+        if k < 0 || t.nodes[k].name != "filter" || slices.Contains(out, k) {
+            break
+        }
+        append(mut out, k)
+    }
+    return out
+}
+
+// pictured draws what a feImage names.
+func (p mut painter) pictured(t tree, k i64, x thing, l look, f filterer, user [4]f64) {
+    let mut b = builder{ files: clone(p.files) }
+    let mut g = group(k, l, x.view)
+    let to = t.link(k)
+    if to >= 0 {
+        if p.busyWith(k) {
+            return
+        }
+        // an element, where it would be, or in the place said
+        let mut m = vector.Same
+        if t.nodes[k].attrs.has("x") || t.nodes[k].attrs.has("y") {
+            m = vector.Move(user[0], user[1])
+        }
+        if t.nodes[k].get("x") == "" && t.nodes[k].get("y") == "" {
+            m = vector.Same
+        }
+        g.matrix = m
+        b.element(t, to, t.above(to), x.view, mut g, mut p)
+        append(mut p.busy, k)
+        p.paint(t, g, f.place)
+        truncate(mut p.busy, len(p.busy) - 1)
+        return
+    }
+    let data = b.read(t.nodes[k].get("href"))
+    if len(data) == 0 {
+        return
+    }
+    let w, h, ok = pictureSize(data)
+    if !ok {
+        return
+    }
+    let mut one = group(k, l, x.view)
+    one.kind = aPicture
+    one.file = data
+    let iw = user[2] - user[0]
+    let ih = user[3] - user[1]
+    if !(iw > 0.0 && ih > 0.0) {
+        return
+    }
+    let m, _ = fit(t.nodes[k].get("preserveAspectRatio"), 0.0, 0.0, w, h, iw, ih)
+    one.matrix = m.Then(vector.Move(user[0], user[1]))
+    one.box = [4]f64{0.0, 0.0, w, h}
+    one.look.hidden = false
+    p.paint(t, one, f.place)
+}
+
+// shortcut is a filter as CSS writes it: blur(2px).
+func (f mut filterer) shortcut(how string, args string, l look) bool {
+    let one = func(other f64) (f64, bool) {
+        if args == "" {
+            return other, true
+        }
+        let v, ok = parseLength(args)
+        return v.in(1.0, 1.0), ok && (v.unit == "" || v.unit == "%") && v.v >= 0.0
+    }
+    let mut q = clone(f.source)
+    match how {
+        "blur" {
+            let v, ok = parseLength(args)
+            if args != "" && (!ok || v.unit == "%" || v.v < 0.0) {
+                return true
+            }
+            q.blur(v.in(0.0, l.size) * f.sx, v.in(0.0, l.size) * f.sy)
+        }
+        "drop-shadow" {
+            // a color before or after the lengths
+            let mut c = l.color
+            let mut v []f64
+            let mut i = 0
+            for i < len(args) {
+                i = comma(args, i)
+                let n, to, ok = lengthAt(args, i)
+                if ok {
+                    append(mut v, n.in(0.0, l.size))
+                    i = to
+                    continue
+                }
+                let mut end = i
+                let mut deep = 0
+                for end < len(args) && (deep > 0 || !space(args[end])) {
+                    if args[end] == '(' {
+                        deep++
+                    } else if args[end] == ')' {
+                        deep--
+                    }
+                    end++
+                }
+                if end > i {
+                    let said, good = parseColor(args[i:end])
+                    if good {
+                        c = said
+                    } else if !strings.EqualFold(args[i:end], "currentcolor") {
+                        return true
+                    }
+                }
+                i = end
+            }
+            if len(v) < 2 {
+                return true
+            }
+            append(mut v, 0.0)
+            q = q.shadow([2]f64{v[2] * f.sx, v[2] * f.sy}, [2]f64{v[0] * f.sx, v[1] * f.sy}, c, 1.0)
+        }
+        "hue-rotate" {
+            let m, ok = transform("rotate(" + args + ")")
+            if args != "" && !ok {
+                return true
+            }
+            let c, _ = colorMatrix("hueRotate", []f64{math.Atan2(m.B, m.A) * 180.0 / math.Pi})
+            q.colors(c)
+        }
+        "opacity" {
+            let v, ok = one(1.0)
+            if ok {
+                for i in 0..len(q.px) {
+                    q.px[i] *= f32(min(v, 1.0))
+                }
+            }
+        }
+        "saturate" {
+            let v, ok = one(1.0)
+            if ok {
+                let c, _ = colorMatrix("saturate", []f64{v})
+                q.colors(c)
+            }
+        }
+        "grayscale" {
+            let v, ok = one(1.0)
+            if ok {
+                let c, _ = colorMatrix("saturate", []f64{1.0 - min(v, 1.0)})
+                q.colors(c)
+            }
+        }
+        "sepia" {
+            let v, ok = one(1.0)
+            if ok {
+                let a = 1.0 - min(v, 1.0)
+                q.colors([20]f64{0.393 + 0.607 * a, 0.769 - 0.769 * a, 0.189 - 0.189 * a, 0.0, 0.0, 0.349 - 0.349 * a, 0.686 + 0.314 * a, 0.168 - 0.168 * a, 0.0, 0.0, 0.272 - 0.272 * a, 0.534 - 0.534 * a, 0.131 + 0.869 * a, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0})
+            }
+        }
+        "brightness", "contrast", "invert" {
+            let v, ok = one(1.0)
+            if ok {
+                let mut a = v
+                let mut b = 0.0
+                if how == "contrast" {
+                    b = 0.5 - 0.5 * v
+                } else if how == "invert" {
+                    a = 1.0 - 2.0 * min(v, 1.0)
+                    b = min(v, 1.0)
+                }
+                q.colors([20]f64{a, 0.0, 0.0, 0.0, b, 0.0, a, 0.0, 0.0, b, 0.0, 0.0, a, 0.0, b, 0.0, 0.0, 0.0, 1.0, 0.0})
+            }
+        }
+        else {
+        }
+    }
+    f.keep(q, "")
     return true
 }

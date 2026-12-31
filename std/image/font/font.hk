@@ -40,6 +40,46 @@ struct Font {
     kern    i64     // or the older one, 0 when there is none
 }
 
+// Marks is where lines and small letters go, in the font's units, up from where
+// the letters stand.
+struct Marks {
+    Under      i64 // the middle of the line below
+    UnderHigh  i64 // how thick it is
+    Strike     i64 // the top of the line through
+    StrikeHigh i64
+    Small      i64 // how high an x is
+    Sub        i64 // how far down a small letter below goes, and up one above
+    Super      i64
+}
+
+// Marks says them; those the font does not say are worked out of its size.
+func (f Font) Marks() Marks {
+    let mut m = Marks{ Under: -f.Units / 10, UnderHigh: f.Units / 20, Sub: f.Units / 5, Super: f.Units * 2 / 5 }
+    let post = f.table("post")
+    if post != 0 && f.i16at(post + 10) > 0 {
+        m.Under = f.i16at(post + 8)
+        m.UnderHigh = f.i16at(post + 10)
+    }
+    let os2 = f.table("OS/2")
+    if os2 != 0 {
+        m.Sub = f.i16at(os2 + 16)
+        m.Super = f.i16at(os2 + 24)
+        m.StrikeHigh = f.i16at(os2 + 26)
+        m.Strike = f.i16at(os2 + 28)
+        if f.u16at(os2) >= 2 {
+            m.Small = f.i16at(os2 + 86)
+        }
+    }
+    if m.Small <= 0 {
+        m.Small = (f.Ascent - f.Descent) * 45 / 100
+    }
+    if m.StrikeHigh <= 0 {
+        m.StrikeHigh = m.UnderHigh
+        m.Strike = m.Small / 2
+    }
+    return m
+}
+
 struct point {
     x  f64
     y  f64

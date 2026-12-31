@@ -15,16 +15,25 @@ import "strings"
 // how many pixels all layers may have together
 let mostWork = 1 << 35
 
+// frame is what a marker or a use is for, whose paints those in it may take.
+struct frame {
+    of thing
+    to vector.Matrix
+}
+
 struct painter {
-    files  map[string][]u8
-    canvas vector.Canvas
-    busy   []i64 // the masks, patterns and clips being drawn
-    work   i64
-    faces  []font.Face
-    looked bool // for the computer's fonts
-    fonts  []font.Font
-    known  map[string]i64 // which of fonts a family, weight and slant is, -1 for none
-    inside i64            // how many pictures it is in
+    files    map[string][]u8
+    canvas   vector.Canvas
+    busy     []i64 // the masks, patterns and clips being drawn
+    work     i64
+    faces    []font.Face
+    looked   bool // for the computer's fonts
+    fonts    []font.Font
+    known    map[string]i64 // which of fonts a family, weight and slant is, -1 for none
+    before   image.Image    // what one filter made, for the next
+    beforeAt vector.Matrix
+    around   []frame
+    inside   i64 // how many pictures it is in
 }
 
 // bounds is the box of a thing in the places of what holds it; false for one that
@@ -112,10 +121,12 @@ func (p mut painter) paint(t tree, x thing, m vector.Matrix) {
         return
     }
     let mut old = p.layer()
-    p.content(t, x, to, 1.0)
     let mut ok = true
     if x.filter != "" {
-        ok = p.filter(t, x, to)
+        ok = p.filtered(t, x, to)
+        p.before = image.Image{}
+    } else {
+        p.content(t, x, to, 1.0)
     }
     if ok && x.cut {
         let mut r vector.Path
@@ -162,8 +173,14 @@ func (p mut painter) content(t tree, x thing, m vector.Matrix, opacity f64) {
         p.picture(x, m)
         return
     }
+    if len(x.for_) > 0 {
+        append(mut p.around, frame{ of: clone(x.for_[0]), to: m })
+    }
     for k in x.in {
         p.paint(t, k, m)
+    }
+    if len(x.for_) > 0 {
+        truncate(mut p.around, len(p.around) - 1)
     }
 }
 
@@ -188,11 +205,22 @@ func (p mut painter) shape(t tree, x thing, m vector.Matrix, opacity f64) {
         }
         let mut c = vector.Solid(i.color)
         if i.kind == inkLink {
-            let made, ok = p.linked(t, i, x, m)
-            if !ok {
-                continue
+            if i.from != 0 && len(p.around) > 0 {
+                // as the one it is for has it: its box and places
+                let f = clone(p.around[len(p.around) - 1])
+                let made, ok = p.linked(t, i, f.of, f.to)
+                let back, can = m.Back()
+                if !ok || !can {
+                    continue
+                }
+                c = under(made, f.to.Then(back))
+            } else {
+                let made, ok = p.linked(t, i, x, m)
+                if !ok {
+                    continue
+                }
+                c = made
             }
-            c = made
         }
         p.canvas.Matrix = m
         p.canvas.Opacity = opacity * a
@@ -242,6 +270,28 @@ func byLight(stops []vector.Stop) []vector.Stop {
         }
     }
     return out
+}
+
+// under is a paint in other places.
+func under(p vector.Paint, m vector.Matrix) vector.Paint {
+    match p {
+        vector.Linear(g, at) {
+            let mut h = clone(g)
+            h.Matrix = g.Matrix.Then(m)
+            return vector.Linear(h, at)
+        }
+        vector.Radial(g, at) {
+            let mut h = clone(g)
+            h.Matrix = g.Matrix.Then(m)
+            return vector.Radial(h, at)
+        }
+        vector.Picture(q, at, again) {
+            return vector.Picture(clone(q), at.Then(m), again)
+        }
+        else {
+            return clone(p)
+        }
+    }
 }
 
 // chain is an element and those it takes from with href, of the same kinds.
@@ -546,7 +596,7 @@ func (p mut painter) clip(t tree, k i64, x thing, m vector.Matrix) (image.Image,
                 continue
             }
         }
-        let mut b = builder{ files: clone(p.files) }
+        let mut b = builder{ plain: true, files: clone(p.files) }
         let mut g = group(k, l, x.view)
         b.element(t, c, l, x.view, mut g, mut p)
         for one in g.in {

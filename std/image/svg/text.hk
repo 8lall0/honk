@@ -1,4 +1,740 @@
 module svg
 
+import "image/font"
+import "image/vector"
+import "math"
+import "slices"
+import "strings"
+
+// letter is one character of a text.
+struct letter {
+    r     rune
+    span  i64
+    font  i64
+    glyph i64
+    x     f64 // where it is put
+    y     f64
+    turn  f64
+    wide  f64
+    size  f64
+    set   [2]bool       // x or y are said for it, and start a new piece
+    at    [2]f64        // to these
+    by    [2]f64        // dx and dy
+    gone  bool          // off its path
+    grow  f64           // for lengthAdjust
+    place vector.Matrix // from the letter's own places, in pixels and y down, to the text's
+}
+
+// span is what the letters of one element share.
+struct span {
+    n     i64
+    look  look
+    shift f64 // how far up
+    lines []rail
+    on    i64 // its textPath, -1 for none
+}
+
+// rail is a line under, over or through letters, painted as the element that
+// says it.
+struct rail {
+    what string
+    look look
+    n    i64
+}
+
+// stretch is the letters of an element, for what it says of each.
+struct stretch {
+    n    i64
+    from i64
+    to   i64
+    look look
+}
+
+struct words {
+    letters []letter
+    spans   []span
+    parts   []stretch
+    fresh   bool // nothing yet, or a space is the last: more spaces are none
+}
+
+func generic(name string) []string {
+    match strings.ToLower(name) {
+        "sans-serif", "system-ui", "ui-sans-serif" {
+            return []string{"Noto Sans", "DejaVu Sans", "Liberation Sans", "Arial", "Segoe UI", "Helvetica", "Helvetica Neue"}
+        }
+        "serif", "ui-serif" {
+            return []string{"Noto Serif", "DejaVu Serif", "Liberation Serif", "Times New Roman", "Times"}
+        }
+        "monospace", "ui-monospace" {
+            return []string{"Noto Sans Mono", "Noto Mono", "DejaVu Sans Mono", "Liberation Mono", "Consolas", "Menlo", "Courier New"}
+        }
+        "cursive" {
+            return []string{"Comic Sans MS", "Apple Chancery", "Yellowtail", "URW Chancery L"}
+        }
+        "fantasy" {
+            return []string{"Impact", "Papyrus", "Sedgwick Ave Display"}
+        }
+        else {
+            return []string{name}
+        }
+    }
+}
+
+// load reads one of the faces, once; -1 when it cannot be.
+func (p mut painter) load(face i64) i64 {
+    let key = "#" + str(face)
+    if p.known.has(key) {
+        let v, _ = p.known.get(key)
+        return v
+    }
+    let mut at = -1
+    if len(p.fonts) < 200 {
+        let f, err = p.faces[face].Read()
+        if err == error.No {
+            at = len(p.fonts)
+            append(mut p.fonts, f)
+        }
+    }
+    p.known.set(key, at)
+    return at
+}
+
+// fontFor is the font that draws r as l asks, and its glyph; -1 for none.
+func (p mut painter) fontFor(r rune, l look) (i64, i64) {
+    if !p.looked {
+        p.looked = true
+        if len(p.faces) == 0 {
+            p.faces = font.Installed()
+        }
+    }
+    let key = l.family + "|" + str(l.weight) + "|" + str(l.italic) + "|"
+    let mut first = -1
+    for name in strings.Split(l.family + ",serif,sans-serif", ",") {
+        for one in generic(strings.Trim(strings.TrimSpace(name), "\"'")) {
+            let k = key + one
+            let mut face = -1
+            if p.known.has(k) {
+                face, _ = p.known.get(k)
+            } else {
+                face = font.Find(p.faces, one, l.weight, l.italic)
+                p.known.set(k, face)
+            }
+            if face < 0 {
+                continue
+            }
+            let at = p.load(face)
+            if at < 0 {
+                continue
+            }
+            if first < 0 {
+                first = at
+            }
+            let g = p.fonts[at].Index(r)
+            if g != 0 {
+                return at, g
+            }
+        }
+    }
+    // any other that has it
+    let rk = key + "=" + str(i64(r))
+    if p.known.has(rk) {
+        let at, _ = p.known.get(rk)
+        if at >= 0 {
+            return at, p.fonts[at].Index(r)
+        }
+        return first, 0
+    }
+    for i in 0..len(p.faces) {
+        let at = p.load(i)
+        if at >= 0 && p.fonts[at].Index(r) != 0 {
+            p.known.set(rk, at)
+            return at, p.fonts[at].Index(r)
+        }
+    }
+    p.known.set(rk, -1)
+    return first, 0
+}
+
+func lengths(s string, all f64, em f64) []f64 {
+    let mut out []f64
+    let mut i = 0
+    for {
+        let l, to, ok = lengthAt(s, i)
+        if !ok {
+            return out
+        }
+        append(mut out, l.in(all, em))
+        i = comma(s, to)
+    }
+}
+
+// raised is how far up an element's letters go from those around it.
+func (p mut painter) raised(t tree, n i64, l look, was look) f64 {
+    let s = t.says(n, "baseline-shift")
+    if s == "" || s == "baseline" {
+        return 0.0
+    }
+    let v, ok = parseLength(s)
+    if ok {
+        return v.in(was.size, l.size)
+    }
+    let f, _ = p.fontFor('x', was)
+    if f < 0 {
+        return 0.0
+    }
+    let m = p.fonts[f].Marks()
+    let k = was.size / f64(p.fonts[f].Units)
+    if s == "sub" {
+        return -f64(m.Sub) * k
+    }
+    if s == "super" {
+        return f64(m.Super) * k
+    }
+    return 0.0
+}
+
+// base is how far down the letters of a font go for the line they stand on to
+// be another.
+func base(f font.Font, name string, size f64) f64 {
+    let k = size / f64(f.Units)
+    let up = f64(f.Ascent) * k
+    let down = f64(f.Descent) * k
+    match name {
+        "middle" {
+            return f64(f.Marks().Small) * k / 2.0
+        }
+        "central" {
+            return (up + down) / 2.0
+        }
+        "hanging" {
+            return up * 0.8
+        }
+        "mathematical" {
+            return up * 0.5
+        }
+        "text-before-edge", "before-edge", "text-top", "top" {
+            return up
+        }
+        "text-after-edge", "after-edge", "ideographic", "text-bottom", "bottom" {
+            return down
+        }
+        else {
+            return 0.0
+        }
+    }
+}
+
+func rails(t tree, n i64, l look, out mut []rail) {
+    let s = t.says(n, "text-decoration") + " " + t.says(n, "text-decoration-line")
+    for what in [3]string{"underline", "overline", "line-through"} {
+        if slices.Contains(strings.Fields(s), what) {
+            append(mut out, rail{ what: what, look: clone(l), n: n })
+        }
+    }
+}
+
+func (b mut builder) collect(t tree, n i64, l look, view [2]f64, shift f64, lines []rail, on i64, w mut words, p mut painter) {
+    let from = len(w.letters)
+    let mut mine = -1
+    let at = len(w.parts)
+    append(mut w.parts, stretch{ n: n, from: from, look: clone(l) })
+    for k in t.nodes[n].in {
+        let name = clone(t.nodes[k].name)
+        if name == "" {
+            if mine < 0 || w.spans[len(w.spans) - 1].n != n {
+                mine = len(w.spans)
+                append(mut w.spans, span{ n: n, look: clone(l), shift: shift, lines: clone(lines), on: on })
+            }
+            for _, r0 in t.nodes[k].text {
+                let mut r = r0
+                if r == '\n' || r == '\t' || r == '\r' {
+                    r = ' '
+                }
+                if r == ' ' && !l.keep && w.fresh {
+                    continue
+                }
+                w.fresh = r == ' '
+                if !b.more() {
+                    return
+                }
+                append(mut w.letters, letter{ r: r, span: mine, size: l.size, grow: 1.0 })
+            }
+            continue
+        }
+        if name != "tspan" && name != "a" && name != "textPath" && name != "tref" || !b.more() {
+            continue
+        }
+        let kl = t.looks(k, l, view)
+        if t.says(k, "display") == "none" || !t.allowed(k) {
+            continue
+        }
+        let mut kr = clone(lines)
+        rails(t, k, kl, mut kr)
+        let ks = shift + p.raised(t, k, kl, l)
+        let mut kon = on
+        if name == "textPath" {
+            if t.nodes[n].name != "text" {
+                continue
+            }
+            kon = k
+            if !t.nodes[k].attrs.has("path") {
+                let to = t.link(k)
+                if to < 0 || !shapes(t.nodes[to].name) {
+                    continue
+                }
+            }
+        }
+        if name == "tref" {
+            let to = t.link(k)
+            if to < 0 || strings.Contains(t.nodes[to].name, " ") || !strings.HasPrefix(t.nodes[to].name, "t") {
+                continue
+            }
+            let mut all = ""
+            t.words(to, mut all, 0)
+            let kfrom = len(w.letters)
+            let sp = len(w.spans)
+            append(mut w.spans, span{ n: k, look: clone(kl), shift: ks, lines: kr, on: on })
+            for _, r0 in all {
+                let mut r = r0
+                if r == '\n' || r == '\t' || r == '\r' {
+                    r = ' '
+                }
+                if r == ' ' && !kl.keep && w.fresh {
+                    continue
+                }
+                w.fresh = r == ' '
+                if b.more() {
+                    append(mut w.letters, letter{ r: r, span: sp, size: kl.size, grow: 1.0 })
+                }
+            }
+            append(mut w.parts, stretch{ n: k, from: kfrom, to: len(w.letters), look: clone(kl) })
+            continue
+        }
+        b.deep++
+        b.collect(t, k, kl, view, ks, kr, kon, mut w, mut p)
+        b.deep--
+    }
+    w.parts[at].to = len(w.letters)
+}
+
+// words is all the text in an element.
+func (t tree) words(n i64, out mut string, deep i64) {
+    if deep > 100 {
+        return
+    }
+    if t.nodes[n].name == "" {
+        out += t.nodes[n].text
+    }
+    for k in t.nodes[n].in {
+        t.words(k, mut out, deep + 1)
+    }
+}
+
+// upright are the letters that stand in a text from the top down; others lie.
+func upright(c rune) bool {
+    let r = i64(c)
+    return r >= 0x1100 && r <= 0x11ff || r >= 0x2e80 && r <= 0xa4cf || r >= 0xac00 && r <= 0xd7ff || r >= 0xf900 && r <= 0xfaff || r >= 0xfe30 && r <= 0xfe4f || r >= 0xff00 && r <= 0xff60 || r >= 0xffe0 && r <= 0xffe6 || r >= 0x1f000 && r <= 0x3ffff
+}
+
 func (b mut builder) text(t tree, n i64, l look, view [2]f64, g mut thing, p mut painter) {
+    let mut w words
+    w.fresh = true
+    let mut lines []rail
+    // what the elements around say too
+    let mut ups []i64
+    let mut u = t.nodes[n].up
+    for u >= 0 {
+        append(mut ups, u)
+        u = t.nodes[u].up
+    }
+    slices.Reverse(mut ups)
+    for k in ups {
+        if t.nodes[k].attrs.has("text-decoration") {
+            rails(t, k, l, mut lines)
+        }
+    }
+    rails(t, n, l, mut lines)
+    b.collect(t, n, l, view, 0.0, lines, -1, mut w, mut p)
+    if len(w.letters) > 0 && w.letters[len(w.letters) - 1].r == ' ' && !w.spans[w.letters[len(w.letters) - 1].span].look.keep {
+        truncate(mut w.letters, len(w.letters) - 1)
+        for i in 0..len(w.parts) {
+            w.parts[i].to = min(w.parts[i].to, len(w.letters))
+            w.parts[i].from = min(w.parts[i].from, len(w.letters))
+        }
+    }
+    let count = len(w.letters)
+    if count == 0 {
+        return
+    }
+    let down = l.down
+    // what is said for each, the inner elements last
+    for o in w.parts {
+        let many = o.to - o.from
+        let onPath = t.nodes[o.n].name == "textPath"
+        for axis, name in [2]string{"x", "y"} {
+            if !onPath {
+                for i, v in lengths(t.nodes[o.n].get(name), view[axis], o.look.size) {
+                    if i < many {
+                        w.letters[o.from + i].set[axis] = true
+                        w.letters[o.from + i].at[axis] = v
+                    }
+                }
+            }
+            for i, v in lengths(t.nodes[o.n].get("d" + name), view[axis], o.look.size) {
+                if i < many {
+                    w.letters[o.from + i].by[axis] = v
+                }
+            }
+        }
+        if t.nodes[o.n].attrs.has("rotate") {
+            let mut v = lengths(t.nodes[o.n].get("rotate"), 0.0, 0.0)
+            if strings.ContainsAny(t.nodes[o.n].get("rotate"), "%m") {
+                v = []f64{}
+            }
+            for i in 0..many {
+                if len(v) > 0 {
+                    w.letters[o.from + i].turn = v[min(i, len(v) - 1)] * math.Pi / 180.0
+                }
+            }
+        }
+    }
+    for i in 0..count {
+        let s = w.spans[w.letters[i].span].look
+        let f, glyph = p.fontFor(w.letters[i].r, s)
+        w.letters[i].font = f
+        w.letters[i].glyph = glyph
+        if f >= 0 {
+            w.letters[i].wide = f64(p.fonts[f].Advance(glyph)) * s.size / f64(p.fonts[f].Units)
+            if down && upright(w.letters[i].r) {
+                w.letters[i].wide = s.size
+            }
+        }
+    }
+    // one after the other; along is the way they go
+    let mut along = 0
+    if down {
+        along = 1
+    }
+    let mut c [2]f64
+    let mut starts []i64
+    let mut on = -1
+    let mut mark = [2]f64{0.0, 0.0}
+    for i in 0..count {
+        let sp = w.letters[i].span
+        let s = w.spans[sp].look
+        let path = w.spans[sp].on
+        let mut fresh = i == 0
+        if path != on {
+            fresh = true
+            if path >= 0 {
+                mark = c
+                c = [2]f64{t.start(path, view, s.size), 0.0}
+                along = 0
+            } else {
+                // after a path: from where it ended
+                let q, ok = t.track(on, view)
+                if ok {
+                    let x, y, _, good = q.Along(q.Length())
+                    if good {
+                        mark = [2]f64{x, y}
+                    }
+                }
+                c = mark
+                if down {
+                    along = 1
+                }
+            }
+            on = path
+        }
+        for axis in 0..2 {
+            if w.letters[i].set[axis] && (on < 0 || axis == along) {
+                c[axis] = w.letters[i].at[axis]
+                fresh = true
+            }
+        }
+        if fresh {
+            append(mut starts, i)
+        } else if i > 0 && w.letters[i].font == w.letters[i - 1].font && w.letters[i].font >= 0 && w.letters[i].size == w.letters[i - 1].size && !(down && upright(w.letters[i].r)) {
+            c[along] += f64(p.fonts[w.letters[i].font].Kern(w.letters[i - 1].glyph, w.letters[i].glyph)) * s.size / f64(p.fonts[w.letters[i].font].Units)
+        }
+        c[0] += w.letters[i].by[0]
+        c[1] += w.letters[i].by[1]
+        w.letters[i].x = c[0]
+        w.letters[i].y = c[1]
+        c[along] += w.letters[i].wide + s.letter
+        if w.letters[i].r == ' ' || i64(w.letters[i].r) == 0xa0 {
+            c[along] += s.word
+        }
+    }
+    append(mut starts, count)
+    along = 0
+    if down {
+        along = 1
+    }
+    let where = func(q letter, axis i64) f64 {
+        if axis == 1 {
+            return q.y
+        }
+        return q.x
+    }
+    // textLength
+    for o in w.parts {
+        if !t.nodes[o.n].attrs.has("textLength") || o.to <= o.from {
+            continue
+        }
+        let v, ok = parseLength(t.nodes[o.n].get("textLength"))
+        if !ok || v.v < 0.0 {
+            continue
+        }
+        let want = v.in(view[along], o.look.size)
+        let last = o.to - 1
+        let from = where(w.letters[o.from], along)
+        let have = where(w.letters[last], along) + w.letters[last].wide - from
+        let more = want - have
+        let whole = t.nodes[o.n].get("lengthAdjust") == "spacingAndGlyphs"
+        if have <= 0.0 {
+            continue
+        }
+        for i in o.from..count {
+            let mut by = more
+            if i < o.to {
+                if whole {
+                    by = (where(w.letters[i], along) - from) * (want / have - 1.0)
+                    w.letters[i].wide *= want / have
+                    w.letters[i].grow *= want / have
+                } else if o.to - o.from > 1 {
+                    by = more * f64(i - o.from) / f64(o.to - o.from - 1)
+                } else {
+                    by = 0.0
+                }
+            } else if slices.Contains(starts, i) {
+                break
+            }
+            if along == 1 {
+                w.letters[i].y += by
+            } else {
+                w.letters[i].x += by
+            }
+        }
+    }
+    // each piece about where it starts
+    for k in 0..len(starts) - 1 {
+        let from = starts[k]
+        let last = starts[k + 1] - 1
+        let s = w.spans[w.letters[from].span].look
+        let mut a = along
+        if w.spans[w.letters[from].span].on >= 0 {
+            a = 0
+        }
+        let begin = where(w.letters[from], a)
+        let mut lo = begin
+        let mut hi = begin
+        for i in from..last + 1 {
+            lo = min(lo, where(w.letters[i], a))
+            hi = max(hi, where(w.letters[i], a) + w.letters[i].wide)
+        }
+        let mut by = begin - lo
+        if s.anchor == "middle" {
+            by = begin - (lo + hi) / 2.0
+        } else if s.anchor == "end" {
+            by = begin - hi
+        }
+        for i in from..last + 1 {
+            if a == 1 {
+                w.letters[i].y += by
+            } else {
+                w.letters[i].x += by
+            }
+        }
+    }
+    b.put(t, n, view, down, mut w, mut g, mut p)
+}
+
+// track is the outline a textPath goes along.
+func (t tree) track(n i64, view [2]f64) (vector.Path, bool) {
+    if n < 0 {
+        return vector.Path{}, false
+    }
+    if t.nodes[n].attrs.has("path") {
+        let q = outline(t.nodes[n].get("path"))
+        if !q.Empty() {
+            return q, true
+        }
+    }
+    let to = t.link(n)
+    if to < 0 || !shapes(t.nodes[to].name) {
+        return vector.Path{}, false
+    }
+    let q = t.shape(to, t.above(to), view)
+    let m, _ = transform(t.nodes[to].get("transform"))
+    return q.Under(m), !q.Empty()
+}
+
+// start is a textPath's startOffset.
+func (t tree) start(n i64, view [2]f64, em f64) f64 {
+    let l, ok = parseLength(t.nodes[n].get("startOffset"))
+    if !ok {
+        return 0.0
+    }
+    let q, _ = t.track(n, view)
+    let long = q.Length()
+    if l.unit == "%" {
+        return long * l.v / 100.0
+    }
+    let to = t.link(n)
+    if to >= 0 {
+        let said, _, good = number(t.nodes[to].get("pathLength"), 0)
+        if good && said > 0.0 {
+            return l.in(0.0, em) * long / said
+        }
+    }
+    return l.in(0.0, em)
+}
+
+func (b mut builder) put(t tree, n i64, view [2]f64, down bool, w mut words, g mut thing, p mut painter) {
+    let mut box [4]f64
+    let mut some = false
+    let mut trackOf = -1
+    let mut track vector.Path
+    let mut long = 0.0
+    for i in 0..len(w.letters) {
+        let q = clone(w.letters[i])
+        if q.font < 0 {
+            continue
+        }
+        let s = clone(w.spans[q.span])
+        let up = f64(p.fonts[q.font].Ascent) * q.size / f64(p.fonts[q.font].Units)
+        let low = f64(p.fonts[q.font].Descent) * q.size / f64(p.fonts[q.font].Units)
+        let mut line = clone(s.look.baseline)
+        let said = t.says(s.n, "alignment-baseline")
+        if said != "" && said != "auto" && t.nodes[s.n].name != "text" {
+            line = said
+        }
+        let off = base(p.fonts[q.font], line, q.size) - s.shift
+        let mut m = vector.Rotate(q.turn)
+        if s.on >= 0 {
+            if trackOf != s.on {
+                trackOf = s.on
+                let tr, _ = t.track(s.on, view)
+                track = tr
+                long = track.Length()
+            }
+            let mid = q.x + q.wide / 2.0
+            let x, y, a, ok = track.Along(mid)
+            if !ok || mid < 0.0 || mid > long {
+                w.letters[i].gone = true
+                continue
+            }
+            m = m.Then(vector.Move(-q.wide / 2.0, q.y + off)).Then(vector.Rotate(a)).Then(vector.Move(x, y))
+        } else if down && upright(q.r) {
+            let real = f64(p.fonts[q.font].Advance(q.glyph)) * q.size / f64(p.fonts[q.font].Units)
+            m = vector.Move(-real / 2.0, (q.size + up + low) / 2.0).Then(m).Then(vector.Move(q.x - off, q.y))
+        } else if down {
+            m = vector.Move(0.0, (up + low) / 2.0 + off).Then(m).Then(vector.Rotate(math.Pi / 2.0)).Then(vector.Move(q.x, q.y))
+        } else {
+            m = m.Then(vector.Move(q.x, q.y + off))
+        }
+        w.letters[i].place = m
+        let mut r vector.Path
+        let mut wide = q.wide
+        if down && upright(q.r) {
+            wide = q.size
+        }
+        r.Rect(0.0, -up, wide, up - low)
+        let x0, y0, x1, y1 = r.Under(m).Box()
+        if !some {
+            box = [4]f64{x0, y0, x1, y1}
+        } else {
+            box = [4]f64{min(box[0], x0), min(box[1], y0), max(box[2], x1), max(box[3], y1)}
+        }
+        some = true
+    }
+    let count = len(w.letters)
+    let mut i = 0
+    for i < count {
+        // the letters of one element
+        let mut to = i + 1
+        for to < count && w.letters[to].span == w.letters[i].span {
+            to++
+        }
+        let s = clone(w.spans[w.letters[i].span])
+        let mut path vector.Path
+        for k in i..to {
+            let q = w.letters[k]
+            if q.font < 0 || q.gone {
+                continue
+            }
+            let z = q.size / f64(p.fonts[q.font].Units)
+            path.Add(p.fonts[q.font].Outline(q.glyph).Under(vector.Zoom(z * q.grow, z).Then(q.place)))
+        }
+        for turn in 0..3 {
+            if turn == 1 {
+                if !path.Empty() {
+                    let mut one = group(s.n, s.look, view)
+                    one.kind = aPath
+                    one.path = clone(path)
+                    one.letters = true
+                    one.text = box
+                    append(mut g.in, one)
+                }
+                continue
+            }
+            for r in s.lines {
+                if (r.what == "line-through") != (turn == 2) {
+                    continue
+                }
+                let mut one = group(r.n, r.look, view)
+                one.kind = aPath
+                one.letters = true
+                one.text = box
+                b.rail(r, w.letters[i:to], down, mut one.path, mut p)
+                if !one.path.Empty() {
+                    append(mut g.in, one)
+                }
+            }
+        }
+        i = to
+    }
+}
+
+// rail draws the line of letters, one for those that stand on the same.
+func (b builder) rail(r rail, letters []letter, down bool, out mut vector.Path, p mut painter) {
+    let f, _ = p.fontFor('x', r.look)
+    if f < 0 {
+        return
+    }
+    let k = r.look.size / f64(p.fonts[f].Units)
+    let m = p.fonts[f].Marks()
+    let mut high = f64(m.UnderHigh) * k
+    let mut y = -f64(m.Under) * k - high / 2.0
+    if r.what == "overline" {
+        y = -f64(p.fonts[f].Ascent) * k
+    } else if r.what == "line-through" {
+        high = f64(m.StrikeHigh) * k
+        y = -f64(m.Strike) * k
+    }
+    let mut i = 0
+    for i < len(letters) {
+        let q = letters[i]
+        if q.gone || q.font < 0 {
+            i++
+            continue
+        }
+        let mut wide = q.wide
+        let mut to = i + 1
+        for to < len(letters) && !letters[to].gone && letters[to].place.A == q.place.A && letters[to].place.B == q.place.B {
+            // in the first one's places
+            let back, ok = q.place.Back()
+            let x, yy = back.At(letters[to].place.E, letters[to].place.F)
+            if !ok || math.Abs(yy) > 0.001 {
+                break
+            }
+            wide = x + letters[to].wide
+            to++
+        }
+        let mut one vector.Path
+        one.Rect(0.0, y, wide, high)
+        out.Add(one.Under(q.place))
+        i = to
+    }
 }

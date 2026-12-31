@@ -40,6 +40,13 @@ func Installed() []Face {
     return out
 }
 
+// In is the fonts of a folder and those in it.
+func In(dir string) []Face {
+    let mut out []Face
+    within(dir, 0, mut out)
+    return out
+}
+
 func within(dir string, depth i64, out mut []Face) {
     let list, err = os.ReadDir(dir)
     if err != error.No || depth > 8 {
@@ -130,8 +137,7 @@ func Find(faces []Face, family string, weight i64, italic bool) i64 {
             far += 10000
         }
         // the plain one before Condensed and such
-        let plain = []string{"", "regular", "book", "roman", "normal", "bold", "italic", "oblique", "bold italic", "bold oblique", "medium", "light"}
-        if !slices.Contains(plain, strings.ToLower(f.Style)) {
+        if slices.ContainsFunc([]string{"cond", "narrow", "compressed", "expanded", "extended", "wide"}, func(w string) bool { return strings.Contains(strings.ToLower(f.Style), w) }) {
             far += 2000
         }
         if best < 0 || far < least {

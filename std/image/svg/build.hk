@@ -31,6 +31,7 @@ struct thing {
     file    []u8   // of a picture
     text    [4]f64 // the box of a text, when it has one
     letters bool
+    for_    []thing // what those in it are for, one or none
 }
 
 let (
@@ -40,6 +41,7 @@ let (
 )
 
 struct builder {
+    plain bool // no markers
     files map[string][]u8
     size  [2]f64
     count i64
@@ -307,6 +309,10 @@ func (b mut builder) use(t tree, n i64, l look, view [2]f64, g mut thing, p mut 
         b.element(t, k, il, view, mut inside, mut p)
     }
     truncate(mut b.busy, len(b.busy) - 1)
+    if l.fill.kind == inkLink || l.stroke.kind == inkLink {
+        let all = clone(inside)
+        inside.for_ = []thing{all}
+    }
     append(mut g.in, inside)
 }
 
@@ -385,6 +391,9 @@ func (b mut builder) drawn(t tree, n i64, path vector.Path, l look, view [2]f64,
     one.path = clone(path)
     if len(l.line.Dash) > 0 && t.nodes[n].attrs.has("pathLength") {
         let said, _, ok = number(t.nodes[n].get("pathLength"), 0)
+        if ok && said == 0.0 {
+            one.look.line.Dash = []f64{}
+        }
         if ok && said > 0.0 {
             let more = path.Length() / said
             for i in 0..len(one.look.line.Dash) {
@@ -396,12 +405,28 @@ func (b mut builder) drawn(t tree, n i64, path vector.Path, l look, view [2]f64,
     let name = t.nodes[n].name
     let marked = (name == "path" || name == "line" || name == "polyline" || name == "polygon") && (l.marks[0] != "" || l.marks[1] != "" || l.marks[2] != "")
     let mut marks = group(n, l, view)
-    if marked {
+    if marked && !b.plain {
         b.markers(t, path, l, view, mut marks, mut p)
     }
     if len(marks.in) > 0 && strings.HasPrefix(l.order, "markers") {
         append(mut g.in, take(mut marks))
         append(mut g.in, one)
+        return
+    }
+    // markers between the two ways to paint
+    let order = strings.Fields(l.order)
+    if len(marks.in) > 0 && (len(order) > 1 && order[1] == "markers") {
+        let mut other = clone(one)
+        if order[0] == "stroke" {
+            one.look.fill = ink{}
+            other.look.stroke = ink{}
+        } else {
+            one.look.stroke = ink{}
+            other.look.fill = ink{}
+        }
+        append(mut g.in, one)
+        append(mut g.in, take(mut marks))
+        append(mut g.in, other)
         return
     }
     append(mut g.in, one)
@@ -487,6 +512,7 @@ func (b mut builder) markers(t tree, path vector.Path, l look, view [2]f64, g mu
             }
             let mut outer = group(k, ml, view)
             outer.look.context = [2]ink{l.fill, l.stroke}
+            outer.for_ = []thing{alone(k, path, l, view)}
             outer.matrix = vector.Move(-rx, -ry).Then(vector.Rotate(a)).Then(vector.Zoom(scale, scale)).Then(vector.Move(c[0], c[1]))
             outer.opacity = share(t.says(k, "opacity"), 1.0)
             let over = t.says(k, "overflow")
@@ -506,6 +532,14 @@ func (b mut builder) markers(t tree, path vector.Path, l look, view [2]f64, g mu
             append(mut g.in, outer)
         }
     }
+}
+
+// alone is a path that is not drawn, only measured.
+func alone(n i64, path vector.Path, l look, view [2]f64) thing {
+    let mut one = group(n, l, view)
+    one.kind = aPath
+    one.path = clone(path)
+    return one
 }
 
 // above is the look of what an element is in.

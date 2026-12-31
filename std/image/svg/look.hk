@@ -201,9 +201,10 @@ func (t tree) looks(n i64, was look, view [2]f64) look {
     l.line.Skip = t.said(n, "stroke-dashoffset", view, l.size, was.line.Skip)
     let miter = t.says(n, "stroke-miterlimit")
     if miter != "" {
-        let v, _, ok = number(miter, 0)
-        if ok {
-            l.line.Miter = v
+        let v, ok = parseLength(miter)
+        l.line.Miter = 4.0
+        if ok && v.unit == "" && v.v >= 1.0 {
+            l.line.Miter = v.v
         }
     }
     match t.says(n, "stroke-linecap") {
@@ -337,8 +338,9 @@ func (t tree) looks(n i64, was look, view [2]f64) look {
     if t.says(n, "word-spacing") == "normal" {
         l.word = 0.0
     }
-    l.letter = t.said(n, "letter-spacing", view, l.size, l.letter)
-    l.word = t.said(n, "word-spacing", view, l.size, l.word)
+    let alike = [2]f64{l.size, l.size} // a percentage is of the text's size
+    l.letter = t.said(n, "letter-spacing", alike, l.size, l.letter)
+    l.word = t.said(n, "word-spacing", alike, l.size, l.word)
     let keep = t.says(n, "xml:space")
     if keep != "" {
         l.keep = keep == "preserve"
@@ -367,9 +369,9 @@ func (t tree) looks(n i64, was look, view [2]f64) look {
 }
 
 func textSize(s string, was f64) f64 {
-    let names = [7]string{"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large"}
-    let sizes = [7]f64{9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0}
-    for i in 0..7 {
+    let names = [8]string{"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"}
+    let sizes = [8]f64{9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0}
+    for i in 0..8 {
         if s == names[i] {
             return sizes[i]
         }
