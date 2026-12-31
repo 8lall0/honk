@@ -1,0 +1,254 @@
+module mldsa
+
+import "crypto/sha3"
+
+// A polynomial of 256 numbers below q.
+type poly [256]u32
+
+// sum adds up products, which reduce brings back below q (times 2^-32).
+type sum [256]u64
+
+let q u32 = 8380417
+let q64 u64 = 8380417
+
+// once is x less q if that is not negative, for x below 2q.
+func once(x u32) u32 {
+    let y = wrapSub(x, q)
+    return wrapAdd(y, (y >> 31) * q)
+}
+
+// reduce is x·2^-32 mod q, for x below 2^54 (Montgomery).
+func reduce(x u64) u32 {
+    let m = wrapMul(u32(x & 0xffffffff), 4236238847) // -1/q mod 2^32
+    return once(u32((x + u64(m) * q64) >> 32))
+}
+
+func times(a u32, b u32) u32 {
+    return reduce(u64(a) * u64(b))
+}
+
+func roots() [256]u32 {
+    let mut z [256]u32
+    for i in 0..256 {
+        let mut e = 0
+        for b in 0..8 {
+            e |= (i >> b & 1) << (7 - b)
+        }
+        let mut x u64 = 1 << 32 % q64
+        for _ in 0..e {
+            x = x * 1753 % q64
+        }
+        z[i] = u32(x)
+    }
+    return z
+}
+
+// 1753 to the power of i's bits turned around, times 2^32
+let zetas = roots()
+
+// ntt transforms f (algorithm 41).
+func ntt(f mut poly) {
+    let mut i = 1
+    for let mut n = 128; n >= 1; n /= 2 {
+        for let mut start = 0; start < 256; start += 2 * n {
+            let z = zetas[i & 255]
+            i++
+            for j in start..min(start + n, 256 - n) {
+                let t = times(z, f[j + n])
+                f[j + n] = once(f[j] + q - t)
+                f[j] = once(f[j] + t)
+            }
+        }
+    }
+}
+
+// back undoes ntt (algorithm 42), on a sum of products.
+func back(s sum) poly {
+    let mut f poly
+    for i in 0..256 {
+        f[i] = reduce(s[i])
+    }
+    let mut i = 255
+    for let mut n = 1; n <= 128; n *= 2 {
+        for let mut start = 0; start < 256; start += 2 * n {
+            let z = q - zetas[i & 255]
+            i--
+            for j in start..min(start + n, 256 - n) {
+                let t = f[j]
+                f[j] = once(t + f[j + n])
+                f[j + n] = times(z, t + q - f[j + n])
+            }
+        }
+    }
+    for i in 0..256 {
+        f[i] = times(f[i], 41978) // 2^64 / 256
+    }
+    return f
+}
+
+// addMul adds a times b, both transformed; eight at most in one sum.
+func addMul(s mut sum, a poly, b poly) {
+    for i in 0..256 {
+        s[i] += u64(a[i]) * u64(b[i])
+    }
+}
+
+func add(f mut poly, a poly) {
+    for i in 0..256 {
+        f[i] = once(f[i] + a[i])
+    }
+}
+
+func sub(f mut poly, a poly) {
+    for i in 0..256 {
+        f[i] = once(f[i] + q - a[i])
+    }
+}
+
+// size is the largest of f's numbers, those above q/2 being negative ones.
+func size(f poly) u32 {
+    let mut top u32 = 0
+    for x in f {
+        // (a branch on it is no secret: what is too large is thrown away)
+        top = max(top, min(x, q - x))
+    }
+    return top
+}
+
+// high is the number of g2's twofold that is nearest to x (HighBits), without a
+// branch or a division.
+func high(x u32, g2 u32) u32 {
+    let a = (x + 127) >> 7
+    if g2 == 261888 {
+        return (a * 1025 + 1 << 21) >> 22 & 15
+    }
+    let b = (a * 11275 + 1 << 23) >> 24
+    return b * (wrapSub(b, 44) >> 31)
+}
+
+// low is what is left (LowBits), below q as the others.
+func low(x u32, h u32, g2 u32) u32 {
+    return once(x + q - h * 2 * g2)
+}
+
+// pack appends f's numbers, of d bits each.
+func pack(b mut []u8, f poly, d i64) {
+    let mut acc u64 = 0
+    let mut n = 0
+    for x in f {
+        acc |= u64(x) << u64(n)
+        n += d
+        for n >= 8 {
+            append(mut b, u8(acc & 255))
+            acc >>= 8
+            n -= 8
+        }
+    }
+}
+
+// unpack reads 256 numbers of d bits, of 32·d bytes.
+func unpack(b []u8, d i64) poly {
+    let mut f poly
+    let mut acc u64 = 0
+    let mut n = 0
+    let mut at = 0
+    for i in 0..256 {
+        for n < d {
+            acc |= u64(b[at]) << u64(n)
+            at++
+            n += 8
+        }
+        f[i] = u32(acc & (1 << u64(d) - 1))
+        acc >>= u64(d)
+        n -= d
+    }
+    return f
+}
+
+// from is top less each of f's numbers: how those of either sign are packed.
+func from(top u32, f poly) poly {
+    let mut g poly
+    for i in 0..256 {
+        g[i] = once(top + q - f[i])
+    }
+    return g
+}
+
+// matrix is the k×l polynomials made of a public seed (algorithm 32), by rows.
+func matrix(seed []u8, k i64, l i64) []poly {
+    let mut a []poly
+    for i in 0..k {
+        for j in 0..l {
+            let mut h = sha3.NewSHAKE128()
+            let _, _ = h.Write(seed)
+            let _, _ = h.Write([]u8{u8(j), u8(i)})
+            let mut f poly
+            let mut n = 0
+            let mut b = make([]u8, 168)
+            for n < 256 {
+                let _, _ = h.Read(mut b)
+                for let mut at = 0; at < 168 && n < 256; at += 3 {
+                    let x = u32(b[at]) | u32(b[at + 1]) << 8 | u32(b[at + 2] & 127) << 16
+                    if x < q {
+                        f[n] = x
+                        n++
+                    }
+                }
+            }
+            append(mut a, f)
+        }
+    }
+    return a
+}
+
+// small is a polynomial of numbers from -eta to eta made of a secret seed
+// (algorithm 31).
+func small(seed []u8, number i64, eta u32) poly {
+    let mut h = sha3.NewSHAKE256()
+    let _, _ = h.Write(seed)
+    let _, _ = h.Write([]u8{u8(number), 0})
+    let mut f poly
+    let mut n = 0
+    let mut b = make([]u8, 136)
+    for n < 256 {
+        let _, _ = h.Read(mut b)
+        for x in b {
+            for half in [2]u32{u32(x & 15), u32(x >> 4)} {
+                if n == 256 || eta == 2 && half == 15 || eta == 4 && half > 8 {
+                    continue
+                }
+                let mut v = half
+                if eta == 2 {
+                    v = half - (half * 205 >> 10) * 5 // half % 5
+                }
+                f[n] = once(q + eta - v)
+                n++
+            }
+        }
+    }
+    return f
+}
+
+// ball is a polynomial of tau ones and minus ones (algorithm 29).
+func ball(seed []u8, tau i64) poly {
+    let mut h = sha3.NewSHAKE256()
+    let _, _ = h.Write(seed)
+    let mut signs = make([]u8, 8)
+    let _, _ = h.Read(mut signs)
+    let mut f poly
+    let mut b = make([]u8, 1)
+    for i in 256 - tau..256 {
+        let _, _ = h.Read(mut b)
+        for i64(b[0]) > i {
+            let _, _ = h.Read(mut b)
+        }
+        let j = i64(b[0])
+        let k = i + tau - 256
+        f[i] = f[j]
+        f[j] = 1
+        if signs[k / 8] >> u8(k % 8) & 1 == 1 {
+            f[j] = q - 1
+        }
+    }
+    return f
+}

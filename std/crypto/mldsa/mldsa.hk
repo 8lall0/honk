@@ -1,0 +1,336 @@
+// Package mldsa is ML-DSA (FIPS 204, Dilithium): signatures that a quantum computer
+// could not forge either. They are long, 2 to 5 KB.
+//
+//     let key, ?err = mldsa.GenerateKey(mldsa.MLDSA44)
+//     let sig, ?err2 = key.Sign(message, "")
+//     let public, ?err3 = mldsa.NewPublicKey(mldsa.MLDSA44, sent)   // key.PublicKey().Bytes()
+//     let ok = public.Verify(message, sig, "")
+//
+// The last argument says what a signature is for, "myapp login", so that it
+// is of no use elsewhere; it may be empty.
+module mldsa
+
+import "crypto/rand"
+import "crypto/sha3"
+import "crypto/subtle"
+
+// Parameters is one of the sizes FIPS 204 has.
+struct Parameters {
+    k     i64
+    l     i64
+    eta   u32
+    tau   i64
+    g1    i64 // log2 of γ1
+    g2    u32
+    omega i64
+    hash  i64 // bytes of c
+}
+
+// MLDSA44 is the size for most.
+let MLDSA44 = Parameters{ k: 4, l: 4, eta: 2, tau: 39, g1: 17, g2: 95232, omega: 80, hash: 32 }
+let MLDSA65 = Parameters{ k: 6, l: 5, eta: 4, tau: 49, g1: 19, g2: 261888, omega: 55, hash: 48 }
+let MLDSA87 = Parameters{ k: 8, l: 7, eta: 2, tau: 60, g1: 19, g2: 261888, omega: 75, hash: 64 }
+
+// PrivateKeySize is that of a private key's Bytes.
+let PrivateKeySize = 32
+
+func (p Parameters) PublicKeySize() i64 {
+    return 32 + 320 * p.k
+}
+
+func (p Parameters) SignatureSize() i64 {
+    return p.hash + 32 * (p.g1 + 1) * p.l + p.omega + p.k
+}
+
+// String is its name, "ML-DSA-44".
+func (p Parameters) String() string {
+    return format("ML-DSA-%v%v", p.k, p.l)
+}
+
+func (p Parameters) beta() u32 {
+    return u32(p.tau) * p.eta
+}
+
+// PublicKey says whether a signature is of its private key.
+struct PublicKey {
+    p     Parameters
+    bytes []u8
+    hash  []u8   // of bytes
+    a     []poly // transformed
+    t     []poly // -t1·2^13, transformed
+}
+
+// PrivateKey signs.
+struct PrivateKey {
+    seed   [32]u8
+    k      []u8
+    public PublicKey
+    s1     []poly // transformed, as the next two
+    s2     []poly
+    t0     []poly
+}
+
+// GenerateKey makes a key.
+func GenerateKey(p Parameters) (PrivateKey, error) {
+    let mut seed = make([]u8, 32)
+    let _, ?err = rand.Read(mut seed)
+    return NewPrivateKey(p, seed)
+}
+
+// NewPrivateKey is the key whose Bytes are seed.
+func NewPrivateKey(p Parameters, seed []u8) (PrivateKey, error) {
+    let mut key PrivateKey
+    if len(seed) != PrivateKeySize {
+        return key, error("mldsa: invalid private key length")
+    }
+    copy(mut key.seed[:], seed)
+    let mut in = clone(seed)
+    append(mut in, u8(p.k), u8(p.l))
+    let g = sha3.SumSHAKE256(in, 128)
+    key.k = clone(g[96:])
+    let a = matrix(g[:32], p.k, p.l)
+    for j in 0..p.l {
+        append(mut key.s1, small(g[32:96], j, p.eta))
+        ntt(mut key.s1[j])
+    }
+    let mut b = clone(g[:32])
+    for i in 0..p.k {
+        let mut s sum
+        for j in 0..p.l {
+            addMul(mut s, a[i * p.l + j], key.s1[j])
+        }
+        let mut t = back(s)
+        let mut e = small(g[32:96], p.l + i, p.eta)
+        add(mut t, e)
+        let mut t0 poly
+        let mut t1 poly
+        for x in 0..256 {
+            t1[x] = (t[x] + 4095) >> 13
+            t0[x] = once(t[x] + q - t1[x] << 13)
+        }
+        pack(mut b, t1, 10)
+        ntt(mut e)
+        ntt(mut t0)
+        append(mut key.s2, e)
+        append(mut key.t0, t0)
+    }
+    key.public = public(p, b, a)
+    return key, error.No
+}
+
+// NewPublicKey reads a public key, which may come from anyone.
+func NewPublicKey(p Parameters, key []u8) (PublicKey, error) {
+    if len(key) != p.PublicKeySize() {
+        return PublicKey{}, error("mldsa: invalid public key length")
+    }
+    return public(p, key, matrix(key[:32], p.k, p.l)), error.No
+}
+
+func public(p Parameters, key []u8, a own []poly) PublicKey {
+    let mut t []poly
+    for i in 0..p.k {
+        let mut f = unpack(key[32 + 320 * i:32 + 320 * (i + 1)], 10)
+        for x in 0..256 {
+            f[x] = once(q - f[x] << 13)
+        }
+        ntt(mut f)
+        append(mut t, f)
+    }
+    return PublicKey{ p: p, bytes: clone(key), hash: sha3.SumSHAKE256(key, 64), a: a, t: t }
+}
+
+// Bytes is the key: 32 bytes to keep secret.
+func (key PrivateKey) Bytes() []u8 {
+    return clone(key.seed[:])
+}
+
+func (key PrivateKey) PublicKey() PublicKey {
+    return clone(key.public)
+}
+
+// Bytes is the key as it is sent.
+func (key PublicKey) Bytes() []u8 {
+    return clone(key.bytes)
+}
+
+func (key PublicKey) Parameters() Parameters {
+    return key.p
+}
+
+// digest is μ, what is signed.
+func (key PublicKey) digest(message []u8, context string) []u8 {
+    let mut h = sha3.NewSHAKE256()
+    let _, _ = h.Write(key.hash)
+    let _, _ = h.Write([]u8{0, u8(len(context))})
+    let _, _ = h.Write([]u8(clone(context)))
+    let _, _ = h.Write(message)
+    let mut out = make([]u8, 64)
+    let _, _ = h.Read(mut out)
+    return out
+}
+
+func hashed(length i64, parts ...[]u8) []u8 {
+    let mut in []u8
+    for p in parts {
+        append(mut in, p...)
+    }
+    return sha3.SumSHAKE256(in, length)
+}
+
+// Sign makes a signature of message. context is at most 255 bytes.
+func (key PrivateKey) Sign(message []u8, context string) ([]u8, error) {
+    let mut random = make([]u8, 32)
+    let _, ?err = rand.Read(mut random)
+    return key.sign(message, context, random)
+}
+
+func (key PrivateKey) sign(message []u8, context string, random []u8) ([]u8, error) {
+    if len(context) > 255 {
+        return []u8{}, error("mldsa: a context longer than 255 bytes")
+    }
+    let p = key.public.p
+    let mu = key.public.digest(message, context)
+    let secret = hashed(64, key.k, random, mu)
+    let top = u32(1) << u32(p.g1)
+    let mut round = 0
+    for {
+        let mut y []poly
+        let mut yt []poly
+        for j in 0..p.l {
+            let n = round + j
+            let b = hashed(32 * (p.g1 + 1), secret, []u8{u8(n & 255), u8(n >> 8)})
+            append(mut y, from(top, unpack(b, p.g1 + 1)))
+            append(mut yt, y[j])
+            ntt(mut yt[j])
+        }
+        let mut w []poly
+        let mut w1 []u8
+        for i in 0..p.k {
+            let mut s sum
+            for j in 0..p.l {
+                addMul(mut s, key.public.a[i * p.l + j], yt[j])
+            }
+            append(mut w, back(s))
+            pack(mut w1, highs(w[i], p.g2), bits(p.g2))
+        }
+        round += p.l
+        let mut sig = hashed(p.hash, mu, w1)
+        let mut c = ball(sig, p.tau)
+        ntt(mut c)
+
+        let mut good = true
+        for j in 0..p.l {
+            let mut s sum
+            addMul(mut s, c, key.s1[j])
+            add(mut y[j], back(s))
+            good = good && size(y[j]) < top - p.beta()
+            pack(mut sig, from(top, y[j]), p.g1 + 1)
+        }
+        let mut hints = make([]u8, p.omega + p.k)
+        let mut ones = 0
+        for let mut i = 0; i < p.k && good; i++ {
+            let mut s sum
+            addMul(mut s, c, key.s2[i])
+            sub(mut w[i], back(s))
+            let h = highs(w[i], p.g2)
+            let mut t sum
+            addMul(mut t, c, key.t0[i])
+            let ct = back(t)
+            for x in 0..256 {
+                let r0 = low(w[i][x], h[x], p.g2)
+                good = good && min(r0, q - r0) < p.g2 - p.beta()
+            }
+            good = good && size(ct) < p.g2
+            for x in 0..256 {
+                if high(once(w[i][x] + ct[x]), p.g2) != h[x] {
+                    if ones < p.omega {
+                        hints[ones] = u8(x)
+                    }
+                    ones++
+                }
+            }
+            hints[p.omega + i] = u8(min(ones, p.omega))
+        }
+        if good && ones <= p.omega {
+            append(mut sig, hints...)
+            return sig, error.No
+        }
+    }
+}
+
+// highs is high of each of f's.
+func highs(f poly, g2 u32) poly {
+    let mut h poly
+    for i in 0..256 {
+        h[i] = high(f[i], g2)
+    }
+    return h
+}
+
+// bits is how many a high takes.
+func bits(g2 u32) i64 {
+    if g2 == 261888 {
+        return 4
+    }
+    return 6
+}
+
+// Verify reports whether sig is a signature of message, for context, by the owner
+// of the key.
+func (key PublicKey) Verify(message []u8, sig []u8, context string) bool {
+    let p = key.p
+    if len(sig) != p.SignatureSize() || len(context) > 255 {
+        return false
+    }
+    let top = u32(1) << u32(p.g1)
+    let each = 32 * (p.g1 + 1)
+    let mut z []poly
+    for j in 0..p.l {
+        append(mut z, from(top, unpack(sig[p.hash + each * j:p.hash + each * (j + 1)], p.g1 + 1)))
+        if size(z[j]) >= top - p.beta() {
+            return false
+        }
+        ntt(mut z[j])
+    }
+    let hints = sig[p.hash + each * p.l:]
+    let mut c = ball(sig[:p.hash], p.tau)
+    ntt(mut c)
+    let mut w1 []u8
+    let mut at = 0
+    for i in 0..p.k {
+        let mut s sum
+        for j in 0..p.l {
+            addMul(mut s, key.a[i * p.l + j], z[j])
+        }
+        addMul(mut s, c, key.t[i])
+        let w = back(s)
+        let mut h = highs(w, p.g2)
+        // the places to correct, in order and each once: a signature has one form
+        let end = i64(hints[p.omega + i])
+        if end < at || end > p.omega {
+            return false
+        }
+        for k in at..end {
+            if k > at && hints[k] <= hints[k - 1] {
+                return false
+            }
+            let x = i64(hints[k])
+            let m = (q - 1) / (2 * p.g2)
+            let r0 = low(w[x], h[x], p.g2)
+            if r0 > 0 && r0 <= q / 2 {
+                h[x] = (h[x] + 1) % m
+            } else {
+                h[x] = (h[x] + m - 1) % m
+            }
+        }
+        at = end
+        pack(mut w1, h, bits(p.g2))
+    }
+    for k in at..p.omega {
+        if hints[k] != 0 {
+            return false
+        }
+    }
+    let mu = key.digest(message, context)
+    return subtle.ConstantTimeCompare(hashed(p.hash, mu, w1), sig[:p.hash]) == 1
+}

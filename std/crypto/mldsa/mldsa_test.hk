@@ -1,0 +1,100 @@
+module mldsa
+
+import "bytes"
+import "crypto/sha3"
+import "encoding/hex"
+import "testing"
+
+let sizes = [3]Parameters{MLDSA44, MLDSA65, MLDSA87}
+
+// Keys and signatures of ten seeds, in one sum; Go's crypto/mldsa has the same.
+func TestSum(t mut testing.T) {
+    let mut in = sha3.NewSHAKE128()
+    let mut out = sha3.New256()
+    for i in 0..10 {
+        let mut seed = make([]u8, 32)
+        let _, _ = in.Read(mut seed)
+        let mut m = make([]u8, 3 * i)
+        let _, _ = in.Read(mut m)
+        for p in sizes {
+            let key, err = NewPrivateKey(p, seed)
+            let sig, serr = key.sign(m, "c" + str(i), make([]u8, 32))
+            let public, perr = NewPublicKey(p, key.PublicKey().Bytes())
+            if err != error.No || serr != error.No || perr != error.No || len(sig) != p.SignatureSize() || !public.Verify(m, sig, "c" + str(i)) {
+                t.Fatalf("%v, %v: %v %v %v", i, p, err, serr, perr)
+            }
+            let _, _ = out.Write(public.Bytes())
+            let _, _ = out.Write(sig)
+        }
+    }
+    let sum = hex.EncodeToString(out.Sum([]u8{}))
+    if sum != "80953ed13783020ba1f5186ed9531a8835fdbb9645b5223c123b52d4adb4498f" {
+        t.Error(sum)
+    }
+}
+
+func TestBad(t mut testing.T) {
+    let m = []u8("a message")
+    for p in sizes {
+        let key, _ = GenerateKey(p)
+        let public = key.PublicKey()
+        let sig, err = key.Sign(m, "")
+        let again, _ = key.Sign(m, "")
+        if err != error.No || !public.Verify(m, sig, "") || !public.Verify(m, again, "") || bytes.Equal(sig, again) {
+            t.Errorf("%v: %v", p, err)
+        }
+        if public.Verify([]u8("another"), sig, "") || public.Verify(m, sig, "x") || public.Verify(m, sig[1:], "") || public.Verify(m, []u8{}, "") {
+            t.Errorf("%v: a wrong one is good", p)
+        }
+        // each part, a bit changed
+        for let mut at = 0; at < len(sig); at += 61 {
+            let mut other = clone(sig)
+            other[at] ^= 1 << u8(at % 8)
+            if public.Verify(m, other, "") {
+                t.Errorf("%v: changed at %v", p, at)
+            }
+        }
+        // the same places to correct, written in another way
+        let ends = len(sig) - p.k
+        let used = i64(sig[len(sig) - 1])
+        if used < p.omega {
+            let mut other = clone(sig)
+            other[ends - 1] = 1
+            if public.Verify(m, other, "") {
+                t.Errorf("%v: something after the last place", p)
+            }
+        }
+        if used >= 2 && sig[ends] >= 2 {
+            let mut other = clone(sig)
+            swap(mut other, ends - p.omega, ends - p.omega + 1)
+            if public.Verify(m, other, "") {
+                t.Errorf("%v: places not in order", p)
+            }
+        }
+        let _, e1 = key.Sign(m, str(make([]u8, 200)))
+        let _, e2 = NewPublicKey(p, m)
+        let _, e3 = NewPrivateKey(p, m)
+        if e1 == error.No || e2 == error.No || e3 == error.No {
+            t.Errorf("%v %v %v", e1, e2, e3)
+        }
+    }
+    if str(MLDSA65) != "ML-DSA-65" {
+        t.Error(MLDSA65)
+    }
+}
+
+func BenchmarkSign(b mut testing.B) {
+    let key, _ = GenerateKey(MLDSA44)
+    for _ in 0..b.N {
+        let _, _ = key.Sign([]u8("a message"), "")
+    }
+}
+
+func BenchmarkVerify(b mut testing.B) {
+    let key, _ = GenerateKey(MLDSA44)
+    let sig, _ = key.Sign([]u8("a message"), "")
+    let public = key.PublicKey()
+    for _ in 0..b.N {
+        let _ = public.Verify([]u8("a message"), sig, "")
+    }
+}
