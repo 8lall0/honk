@@ -1,0 +1,78 @@
+module lzw
+
+import "bytes"
+import "errors"
+import "io"
+import "testing"
+
+func TestThereAndBack(t mut testing.T) {
+    for order in []Order{LSB, MSB, TIFF} {
+        for lits in 2..9 {
+            for n in []i64{0, 1, 2, 3, 255, 4097, 60000} {
+                for kind in 0..3 {
+                    let mut data = make([]u8, n)
+                    let mut x = 7
+                    for i in 0..n {
+                        x = (x * 1103515245 + 12345) % 2147483648
+                        if kind == 1 {
+                            data[i] = u8(x >> 16 & (1 << lits - 1))
+                        } else if kind == 2 {
+                            data[i] = u8((i / 50 + i % 7) & (1 << lits - 1))
+                        }
+                    }
+                    let z, err = Compress(data, order, lits)
+                    if err != error.No {
+                        t.Fatal(err)
+                    }
+                    let back, berr = Decompress(z, order, lits)
+                    if berr != error.No || !bytes.Equal(back, data) {
+                        t.Fatal("not the same:", i64(order), lits, n, kind, berr)
+                    }
+                    if n < 300 && len(z) > 1 {
+                        let _, cerr = Decompress(z[:len(z) - 2], order, lits)
+                        if !errors.Is(cerr, io.ErrUnexpectedEOF) {
+                            t.Errorf("cut: %v", cerr)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+func TestBad(t mut testing.T) {
+    let _, err = Compress([]u8{1, 4}, LSB, 2)
+    if !errors.Is(err, ErrLiteral) {
+        t.Errorf("%v", err)
+    }
+    let _, werr = Decompress([]u8{1}, LSB, 9)
+    if !errors.Is(werr, ErrWidth) {
+        t.Errorf("%v", werr)
+    }
+    // a clear, then the code after the last one
+    let _, cerr = Decompress([]u8{0x34, 0xff}, LSB, 2)
+    if !errors.Is(cerr, ErrCode) {
+        t.Errorf("%v", cerr)
+    }
+}
+
+func FuzzDecompress(f mut testing.F) {
+    f.Add([]u8{0x80, 0x00, 0x20, 0x10})
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        for order in []Order{LSB, MSB, TIFF} {
+            for lits in []i64{2, 8} {
+                let _, _ = Decompress(data, order, lits)
+                let mask = 1 << lits - 1
+                let mut plain = clone(data)
+                for i in 0..len(plain) {
+                    plain[i] &= u8(mask)
+                }
+                let z, _ = Compress(plain, order, lits)
+                let back, err = Decompress(z, order, lits)
+                if err != error.No || !bytes.Equal(back, plain) {
+                    t.Errorf("%v %v: %v", i64(order), lits, err)
+                }
+            }
+        }
+    })
+}

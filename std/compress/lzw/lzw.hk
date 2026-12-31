@@ -1,0 +1,358 @@
+// Package lzw reads and writes Lempel-Ziv-Welch data, Go's compress/lzw: that
+// of GIF and PDF, with codes that grow up to 12 bits, and that of TIFF, which
+// Go keeps in another package. Compress and Decompress work in memory.
+module lzw
+
+import "bytes"
+import "errors"
+import "io"
+
+// Order is how the codes are laid in the bytes.
+type Order i64
+
+let (
+    LSB Order = iota // the lowest bits first: GIF
+    MSB              // the highest first: PDF
+    TIFF             // the highest first, each width left one code early
+)
+
+let ErrWidth = error("lzw: literals of 2 to 8 bits only")
+let ErrCode = error("lzw: invalid code")
+let ErrLiteral = error("lzw: a byte larger than the literals")
+
+let maxWidth = 12
+let none = -1
+
+// widths follows how many codes there are, the same way on both sides.
+struct widths {
+    lits  i64 // bits of a literal
+    early i64 // 1 for TIFF
+    width i64
+    hi    i64 // the last code there is
+}
+
+func (w mut widths) reset() {
+    w.width = w.lits + 1
+    w.hi = 1 << w.lits + 1
+}
+
+func newWidths(order Order, lits i64) widths {
+    let mut w = widths{ lits: lits }
+    if order == TIFF {
+        w.early = 1
+    }
+    w.reset()
+    return w
+}
+
+// Reader decompresses.
+struct Reader {
+    r      io.Reader
+    order  Order
+    w      widths
+    in     []u8
+    from   i64 // in[from:to] is not looked at yet
+    to     i64
+    bits   u64
+    count  i64
+    last   i64 // the code before, or none
+    prefix []u16
+    suffix []u8
+    turned []u8 // a code's bytes, the last one first
+    out    []u8
+    given  i64 // of out
+    err    error
+}
+
+// NewReader decompresses r, whose literals have litWidth bits: 8 but for GIF
+// pictures of few colors. It may read more of r than the data needs.
+func NewReader(r own io.Reader, order Order, litWidth i64) Reader {
+    if litWidth < 2 || litWidth > 8 {
+        return Reader{ r: r, err: ErrWidth }
+    }
+    return Reader{ r: r, order: order, w: newWidths(order, litWidth), in: make([]u8, 4096), last: none, prefix: make([]u16, 1 << maxWidth), suffix: make([]u8, 1 << maxWidth) }
+}
+
+// code reads the next code, none when it cannot (err says why).
+func (z mut Reader) code() i64 {
+    let n = z.w.width
+    for z.count < n {
+        let mut empty = 0
+        for z.from == z.to {
+            let got, err = z.r.Read(mut z.in)
+            z.from = 0
+            z.to = got
+            empty++
+            if got == 0 && err != error.No {
+                if errors.Is(err, io.EOF) {
+                    z.err = io.ErrUnexpectedEOF
+                } else {
+                    z.err = err
+                }
+                return none
+            }
+            if empty > 100 {
+                z.err = io.ErrNoProgress
+                return none
+            }
+        }
+        if z.order == LSB {
+            z.bits |= u64(z.in[z.from]) << z.count
+        } else {
+            z.bits = z.bits << 8 | u64(z.in[z.from])
+        }
+        z.from++
+        z.count += 8
+    }
+    z.count -= n
+    if z.order == LSB {
+        let c = z.bits & (1 << n - 1)
+        z.bits >>= n
+        return i64(c)
+    }
+    let c = z.bits >> z.count
+    z.bits &= 1 << z.count - 1
+    return i64(c)
+}
+
+// fill decompresses some more into out.
+func (z mut Reader) fill() {
+    truncate(mut z.out, 0)
+    z.given = 0
+    let clear = 1 << z.w.lits
+    for len(z.out) < 4096 {
+        let code = z.code()
+        if code == none {
+            return
+        }
+        if code == clear {
+            z.w.reset()
+            z.last = none
+            continue
+        }
+        if code == clear + 1 {
+            z.err = io.EOF
+            return
+        }
+        if code > z.w.hi {
+            z.err = ErrCode
+            return
+        }
+        // the code after the last one is that one's bytes and its first again
+        let mut c = code
+        let again = code == z.w.hi && z.last != none
+        if again {
+            c = z.last
+        }
+        truncate(mut z.turned, 0)
+        for c >= clear {
+            append(mut z.turned, z.suffix[c])
+            c = i64(z.prefix[c])
+        }
+        append(mut z.out, u8(c))
+        for let mut i = len(z.turned) - 1; i >= 0; i-- {
+            append(mut z.out, z.turned[i])
+        }
+        if again {
+            append(mut z.out, u8(c))
+        }
+        if z.last != none {
+            z.suffix[z.w.hi] = u8(c)
+            z.prefix[z.w.hi] = u16(z.last)
+        }
+        z.last = code
+        z.w.hi++
+        if z.w.hi + z.w.early >= 1 << z.w.width {
+            if z.w.width == maxWidth {
+                // full: no more codes are made until a clear
+                z.last = none
+                z.w.hi--
+            } else {
+                z.w.width++
+            }
+        }
+    }
+}
+
+func (z mut Reader) Read(p mut []u8) (i64, error) {
+    if len(p) == 0 {
+        return 0, error.No
+    }
+    for z.given == len(z.out) {
+        if z.err != error.No {
+            return 0, clone(z.err)
+        }
+        z.fill()
+    }
+    let n = copy(mut p, z.out[z.given:])
+    z.given += n
+    return n, error.No
+}
+
+// Writer compresses.
+struct Writer {
+    w      io.Writer
+    order  Order
+    widths widths
+    bits   u64
+    count  i64
+    saved  i64   // the code of the bytes not written yet, or none
+    table  []u32 // of 1 << 14: a code and the byte after it, << 12, and their code; 0 is free
+    out    []u8
+    closed bool
+    err    error
+}
+
+// NewWriter compresses into w bytes of litWidth bits, 2 to 8. Close or Finish
+// writes the end.
+func NewWriter(w own io.Writer, order Order, litWidth i64) Writer {
+    if litWidth < 2 || litWidth > 8 {
+        return Writer{ w: w, err: ErrWidth }
+    }
+    return Writer{ w: w, order: order, widths: newWidths(order, litWidth), saved: none, table: make([]u32, 1 << 14) }
+}
+
+func (z mut Writer) put(code i64) {
+    let n = z.widths.width
+    if z.order == LSB {
+        z.bits |= u64(code) << z.count
+        z.count += n
+        for z.count >= 8 {
+            append(mut z.out, u8(z.bits & 255))
+            z.bits >>= 8
+            z.count -= 8
+        }
+        return
+    }
+    z.bits = z.bits << n | u64(code)
+    z.count += n
+    for z.count >= 8 {
+        z.count -= 8
+        append(mut z.out, u8(z.bits >> z.count & 255))
+    }
+    z.bits &= 1 << z.count - 1
+}
+
+// grow counts the code that the reader makes now; false when there were no more
+// and all start again.
+func (z mut Writer) grow() bool {
+    z.widths.hi++
+    if z.widths.hi == 1 << maxWidth - 1 - z.widths.early {
+        z.put(1 << z.widths.lits)
+        z.widths.reset()
+        for i in 0..len(z.table) {
+            z.table[i] = 0
+        }
+        return false
+    }
+    if z.widths.hi + z.widths.early >= 1 << z.widths.width {
+        z.widths.width++
+    }
+    return true
+}
+
+func (z mut Writer) flush() error {
+    let _, err = z.w.Write(z.out)
+    truncate(mut z.out, 0)
+    if err != error.No {
+        z.err = err
+    }
+    return clone(z.err)
+}
+
+func (z mut Writer) Write(p []u8) (i64, error) {
+    if z.err != error.No {
+        return 0, clone(z.err)
+    }
+    if z.closed {
+        return 0, io.ErrClosedPipe
+    }
+    if z.widths.lits < 8 {
+        for b in p {
+            if i64(b) >> z.widths.lits != 0 {
+                z.err = ErrLiteral
+                return 0, ErrLiteral
+            }
+        }
+    }
+    for b in p {
+        if z.saved == none {
+            z.put(1 << z.widths.lits)
+            z.saved = i64(b)
+            continue
+        }
+        let key = z.saved << 8 | i64(b)
+        let mut at = (key >> 12 ^ key) & (1 << 14 - 1)
+        let mut found = none
+        for z.table[at] != 0 {
+            if i64(z.table[at] >> 12) == key {
+                found = i64(z.table[at] & 4095)
+                break
+            }
+            at = (at + 1) & (1 << 14 - 1)
+        }
+        if found != none {
+            z.saved = found
+            continue
+        }
+        z.put(z.saved)
+        z.saved = i64(b)
+        if z.grow() {
+            z.table[at] = u32(key << 12 | z.widths.hi)
+        }
+        if len(z.out) >= 4096 {
+            let ferr = z.flush()
+            if ferr != error.No {
+                return 0, ferr
+            }
+        }
+    }
+    return len(p), error.No
+}
+
+// Close writes the end of the data; it does not close the writer below.
+func (z mut Writer) Close() error {
+    if z.closed || z.err != error.No {
+        return clone(z.err)
+    }
+    z.closed = true
+    if z.saved == none {
+        z.put(1 << z.widths.lits)
+    } else {
+        z.put(z.saved)
+        let _ = z.grow()
+    }
+    z.put(1 << z.widths.lits + 1)
+    if z.count > 0 {
+        if z.order == LSB {
+            append(mut z.out, u8(z.bits & 255))
+        } else {
+            append(mut z.out, u8(z.bits << (8 - z.count) & 255))
+        }
+    }
+    return z.flush()
+}
+
+// Finish closes and gives the writer below back.
+func (z own Writer) Finish() (io.Writer, error) {
+    let mut zz = z
+    let err = zz.Close()
+    return zz.w, err
+}
+
+// Compress is data compressed.
+func Compress(data []u8, order Order, litWidth i64) ([]u8, error) {
+    let mut z = NewWriter(bytes.NewBuffer(make([]u8, 0)), order, litWidth)
+    let _, ?err = z.Write(data)
+    let w, ?ferr = z.Finish()
+    if w is bytes.Buffer(b) {
+        return b.Bytes(), error.No
+    }
+    return []u8{}, error.No
+}
+
+// Decompress is the data that was compressed.
+func Decompress(data []u8, order Order, litWidth i64) ([]u8, error) {
+    let mut z = NewReader(bytes.NewReader(clone(data)), order, litWidth)
+    return io.ReadAll(mut z)
+}
