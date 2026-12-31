@@ -1,0 +1,96 @@
+// The Go twin of main.hk (scripts/vsgo.sh). Go has no SVG and does not write WebP.
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/color/palette"
+	"image/draw"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"time"
+
+	"golang.org/x/image/bmp"
+	xdraw "golang.org/x/image/draw"
+	"golang.org/x/image/tiff"
+	"golang.org/x/image/webp"
+)
+
+var _ = palette.Plan9
+
+func bench(name string, f func()) {
+	best := 1e18
+	for i := 0; i < 7; i++ {
+		t := time.Now()
+		f()
+		best = min(best, float64(time.Since(t))/1e6)
+	}
+	fmt.Printf("%s %.2f ms less\n", name, best)
+}
+
+func size(name string, n int) { fmt.Printf("%s_size %.1f KB less\n", name, float64(n)/1024) }
+
+func read(n string) []byte {
+	b, err := os.ReadFile(os.Getenv("BENCH_DATA") + "/" + n)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// all of them end as RGBA pixels, as Honk's and Rust's do
+func rgba(m image.Image, err error) *image.NRGBA {
+	if err != nil {
+		panic(err)
+	}
+	if n, ok := m.(*image.NRGBA); ok {
+		return n
+	}
+	d := image.NewNRGBA(m.Bounds())
+	draw.Draw(d, d.Rect, m, m.Bounds().Min, draw.Src)
+	return d
+}
+
+func main() {
+	type dec struct {
+		name, file string
+		f          func(b []byte) (image.Image, error)
+	}
+	for _, d := range []dec{
+		{"png_read", "p.png", func(b []byte) (image.Image, error) { return png.Decode(bytes.NewReader(b)) }},
+		{"jpeg_read", "p.jpg", func(b []byte) (image.Image, error) { return jpeg.Decode(bytes.NewReader(b)) }},
+		{"jpeg_progressive_read", "prog.jpg", func(b []byte) (image.Image, error) { return jpeg.Decode(bytes.NewReader(b)) }},
+		{"gif_read", "p.gif", func(b []byte) (image.Image, error) { return gif.Decode(bytes.NewReader(b)) }},
+		{"bmp_read", "p.bmp", func(b []byte) (image.Image, error) { return bmp.Decode(bytes.NewReader(b)) }},
+		{"tiff_read", "p.tiff", func(b []byte) (image.Image, error) { return tiff.Decode(bytes.NewReader(b)) }},
+		{"webp_lossless_read", "l.webp", func(b []byte) (image.Image, error) { return webp.Decode(bytes.NewReader(b)) }},
+		{"webp_lossy_read", "y.webp", func(b []byte) (image.Image, error) { return webp.Decode(bytes.NewReader(b)) }},
+	} {
+		b := read(d.file)
+		bench(d.name, func() { rgba(d.f(b)) })
+	}
+	p, err := png.Decode(bytes.NewReader(read("p.png")))
+	src := rgba(p, err)
+	var o bytes.Buffer
+	bench("png_write", func() { o.Reset(); png.Encode(&o, src) })
+	size("png_write", o.Len())
+	bench("png_write_fast", func() { o.Reset(); (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&o, src) })
+	size("png_write_fast", o.Len())
+	bench("jpeg_write", func() { o.Reset(); jpeg.Encode(&o, src, &jpeg.Options{Quality: 85}) })
+	size("jpeg_write", o.Len())
+	bench("gif_write", func() { o.Reset(); gif.Encode(&o, src, nil) })
+	size("gif_write", o.Len())
+	bench("scale_smooth_down", func() {
+		d := image.NewNRGBA(image.Rect(0, 0, 600, 400))
+		xdraw.CatmullRom.Scale(d, d.Rect, src, src.Rect, draw.Src, nil)
+	})
+	bench("scale_up", func() {
+		d := image.NewNRGBA(image.Rect(0, 0, 3000, 2000))
+		xdraw.BiLinear.Scale(d, d.Rect, src, src.Rect, draw.Src, nil)
+	})
+	dst := image.NewRGBA(src.Rect)
+	bench("draw_over", func() { draw.Draw(dst, dst.Rect, src, image.Point{}, draw.Over) })
+}

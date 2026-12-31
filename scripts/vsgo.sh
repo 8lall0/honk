@@ -11,12 +11,14 @@
 # VS=rust: the other side is bench/<b>/main.rs.txt, the Rust twin, built
 # with cargo --release --offline (its crates are its "// cargo:" lines,
 # from the cargo cache; the cached versions are used).
+# A bench with a make/ has it write the files both sides read, to $BENCH_DATA.
 set -eu
 export LC_ALL=C # times and awk read decimal points
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HONK=${HONK:-$ROOT/honk}
 RUNS=${BENCH_RUNS:-3}
 XCRYPTO=${XCRYPTO:-v0.59.0} # golang.org/x/crypto (chacha20poly1305): a version in the module cache
+XIMAGE=${XIMAGE:-v0.49.0} # golang.org/x/image, as well
 export HONKROOT="$ROOT"
 cd "$ROOT"
 T=$(mktemp -d /var/tmp/honk-vsgo.XXXXXX)
@@ -31,6 +33,11 @@ OTHER=go
 [ "${VS:-}" = rust ] && OTHER=rust
 for b in "$@"; do
     "$HONK" build -o "$T/$b.honk" "bench/$b"
+    if [ -d "bench/$b/make" ]; then # what the sides read
+        export BENCH_DATA="$T/data"
+        mkdir -p "$BENCH_DATA"
+        "$HONK" build -o "$T/make" "bench/$b/make" && "$T/make" "$BENCH_DATA"
+    fi
     if [ -n "${BEFORE:-}" ]; then
         "$BEFORE" build -o "$T/$b.go" "bench/$b"
         continue
@@ -50,6 +57,7 @@ for b in "$@"; do
     (cd "$T/go_$b" && printf 'module vsgo\n\ngo 1.24\n' > go.mod &&
         export GOPROXY=off GOSUMDB=off &&
         if grep -q golang.org/x/crypto main.go; then go get "golang.org/x/crypto@$XCRYPTO" 2>/dev/null; fi &&
+        if grep -q golang.org/x/image main.go; then go get "golang.org/x/image@$XIMAGE" 2>/dev/null; fi &&
         GOFLAGS=-mod=mod go mod tidy && go build -o "$T/$b.go" .)
 done
 : > "$T/honk.raw"

@@ -6,16 +6,24 @@ import "io"
 
 // huff is a table of codes.
 struct huff {
-    fast [512]u16 // by the next 9 bits: the code's length << 8 | its value, 0 when it is longer
-    soon [512]u32 // of the same codes: the zeros before a number << 24 | the number's
-    // bits << 16 | the code's << 8 | both's
+    fast []u16 // by the next 9 bits: the code's length << 8 | its value, 0 when it is longer
+    // of the same codes: the zeros before a number << 24 | the number's bits << 16
+    // | the code's << 8 | both's
+    soon []u32
     most [18]i64 // the last code of each length, + 1, moved up to 16 bits
     skip [17]i64 // from a code to its value's place
     vals []u8
 }
 
+// noHuff is a table without codes. (The large parts are kept elsewhere: a
+// decoder is made and given back whole.)
+func noHuff() huff {
+    return huff{ fast: make([]u16, 512), soon: make([]u32, 512) }
+}
+
 func newHuff(counts []u8, vals []u8) (huff, bool) {
-    let mut t = huff{ vals: clone(vals) }
+    let mut t = noHuff()
+    append(mut t.vals, vals...)
     let mut code = 0
     let mut at = 0
     for n in 1..17 {

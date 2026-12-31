@@ -1,0 +1,119 @@
+// The image packages: pictures read, written, scaled, put on one another and drawn
+// from SVG. The files are those make/ writes, in the directory $BENCH_DATA
+// (scripts/vsgo.sh does both); best of 7. Lines "name value unit better".
+module main
+
+import "fmt"
+import "image"
+import "image/bmp"
+import "image/draw"
+import "image/gif"
+import "image/jpeg"
+import "compress/zlib"
+import "image/png"
+import "image/svg"
+import "image/tiff"
+import "image/webp"
+import "os"
+import "time"
+
+func bench(name string, f func()) {
+    let mut best = 1.0e18
+    for _ in 0..7 {
+        let t = time.Now()
+        f()
+        best = min(best, f64(time.Since(t)) / 1000000.0)
+    }
+    fmt.Printf("%s %.2f ms less\n", name, best)
+}
+
+func size(name string, n i64) {
+    fmt.Printf("%s_size %.1f KB less\n", name, f64(n) / 1024.0)
+}
+
+func read(name string) []u8 {
+    let b, err = os.ReadFile(os.Getenv("BENCH_DATA") + "/" + name)
+    if err != error.No {
+        panic("no file")
+    }
+    return b
+}
+
+func check(m image.Image, err error) {
+    if err != error.No || m.W < 1 {
+        panic("bad")
+    }
+}
+
+func main() {
+    let png_ = read("p.png")
+    let m, _ = png.Decode(png_)
+    bench("png_read", func() {
+        let q, err = png.Decode(png_)
+        check(q, err)
+    })
+    let jpg = read("p.jpg")
+    bench("jpeg_read", func() {
+        let q, err = jpeg.Decode(jpg)
+        check(q, err)
+    })
+    let prog = read("prog.jpg")
+    bench("jpeg_progressive_read", func() {
+        let q, err = jpeg.Decode(prog)
+        check(q, err)
+    })
+    let g = read("p.gif")
+    bench("gif_read", func() {
+        let q, err = gif.Decode(g)
+        check(q, err)
+    })
+    let b = read("p.bmp")
+    bench("bmp_read", func() {
+        let q, err = bmp.Decode(b)
+        check(q, err)
+    })
+    let tf = read("p.tiff")
+    bench("tiff_read", func() {
+        let q, err = tiff.Decode(tf)
+        check(q, err)
+    })
+    let wl = read("l.webp")
+    bench("webp_lossless_read", func() {
+        let q, err = webp.Decode(wl)
+        check(q, err)
+    })
+    let wy = read("y.webp")
+    bench("webp_lossy_read", func() {
+        let q, err = webp.Decode(wy)
+        check(q, err)
+    })
+    let mut n = 0
+    bench("png_write", func() { n = len(png.Encode(m)) })
+    size("png_write", n)
+    bench("png_write_fast", func() {
+        let b, _ = png.EncodeLevel(m, zlib.BestSpeed)
+        n = len(b)
+    })
+    size("png_write_fast", n)
+    bench("jpeg_write", func() { n = len(jpeg.Encode(m, 85)) })
+    size("jpeg_write", n)
+    bench("gif_write", func() { n = len(gif.Encode(m)) })
+    size("gif_write", n)
+    bench("webp_lossless_write", func() { n = len(webp.Encode(m)) })
+    size("webp_lossless_write", n)
+    bench("scale_smooth_down", func() { n = draw.Scale(m, 600, 400, draw.Smooth).W })
+    bench("scale_up", func() { n = draw.Scale(m, 3000, 2000, draw.Bilinear).W })
+    let mut dst = image.New(1500, 1000, image.RGBA)
+    bench("draw_over", func() { draw.Over(mut dst, m, 0, 0) })
+    for name in [2]string{"shapes", "soft"} {
+        let s = read(name + ".svg")
+        bench("svg_" + name, func() {
+            let d, err = svg.Parse(s)
+            let q, derr = d.Draw(1000, 1000)
+            if err != error.No {
+                panic("svg")
+            }
+            check(q, derr)
+        })
+    }
+}

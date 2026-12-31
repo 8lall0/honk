@@ -1,0 +1,121 @@
+// Writes the files of bench/images into the directory given: a picture like a
+// photo (hills of light, edges, grain) in each format, and two drawings.
+module main
+
+import "image"
+import "image/bmp"
+import "image/gif"
+import "image/jpeg"
+import "image/png"
+import "image/svg"
+import "image/tiff"
+import "image/vector"
+import "image/webp"
+import "math"
+import "os"
+
+let W = 1500
+let H = 1000
+
+// noise is a number from 0 to 1 for a place, always the same.
+func noise(x i64, y i64, seed i64) f64 {
+    let mut v = wrapMul(u64(x + 70000), 0x9e3779b97f4a7c15) ^ wrapMul(u64(y + 70000), 0xc2b2ae3d27d4eb4f) ^ wrapMul(u64(seed + 1), 0x165667b19e3779f9)
+    v = wrapMul(v ^ v >> 29, 0xbf58476d1ce4e5b9)
+    return f64((v ^ v >> 32) & 0xffff) / 65535.0
+}
+
+// hills is noise made smooth, a hill every size pixels.
+func hills(x i64, y i64, size i64, seed i64) f64 {
+    let ease = func(t f64) f64 { return t * t * (3.0 - 2.0 * t) }
+    let fx = ease(f64(x % size) / f64(size))
+    let fy = ease(f64(y % size) / f64(size))
+    let gx = x / size
+    let gy = y / size
+    let a = noise(gx, gy, seed) * (1.0 - fx) + noise(gx + 1, gy, seed) * fx
+    let b = noise(gx, gy + 1, seed) * (1.0 - fx) + noise(gx + 1, gy + 1, seed) * fx
+    return a * (1.0 - fy) + b * fy
+}
+
+func photo() image.Image {
+    let mut m = image.New(W, H, image.RGBA)
+    for y in 0..H {
+        for x in 0..W {
+            let i = (y * W + x) * 4
+            let land = 0.55 * hills(x, y, 211, 1) + 0.3 * hills(x, y, 67, 2) + 0.15 * hills(x, y, 19, 3)
+            let mut fine = 0.5 * hills(x, y, 7, 4) + 0.5 * hills(x, y, 3, 5) - 0.5
+            // some of it is out of focus, or sky
+            if land > 0.55 {
+                fine *= 0.1
+            }
+            for k in 0..3 {
+                let tint = hills(x, y, 301, 10 + k)
+                let grain = (noise(x, y, 20 + k) - 0.5) * 5.0
+                let mut v = 255.0 * (0.65 * land + 0.35 * tint) + 70.0 * fine + grain
+                if land > 0.55 {
+                    v = v * 0.5 + 90.0 + 15.0 * f64(k)
+                }
+                m.Pix[i + k] = u8(min(max(v, 0.0), 255.0))
+            }
+            m.Pix[i + 3] = 255
+        }
+    }
+    return m
+}
+
+func leaf(x f64, y f64, r f64, turn f64) vector.Path {
+    let mut p vector.Path
+    for k in 0..5 {
+        let a = turn + f64(k) * 1.2566
+        let b = a + 0.6283
+        if k == 0 {
+            p.MoveTo(x + r * math.Cos(a), y + r * math.Sin(a))
+        }
+        let c = a + 1.2566
+        p.CubicTo(x + r * 1.5 * math.Cos(a + 0.2), y + r * 1.5 * math.Sin(a + 0.2), x + r * 0.3 * math.Cos(b), y + r * 0.3 * math.Sin(b), x + r * math.Cos(c), y + r * math.Sin(c))
+    }
+    p.Close()
+    return p
+}
+
+// drawing has many shapes: plain ones, or large ones filled softly, half seen.
+func drawing(soft bool) []u8 {
+    let mut w = svg.NewWriter(1000.0, 1000.0)
+    let mut many = 6000
+    let mut size = 14.0
+    if soft {
+        many = 400
+        size = 120.0
+    }
+    for i in 0..many {
+        let x = noise(i, 0, 30) * 1000.0
+        let y = noise(i, 1, 30) * 1000.0
+        let r = size * (0.4 + noise(i, 2, 30))
+        let p = leaf(x, y, r, noise(i, 3, 30) * 6.0)
+        let c = image.Color{ R: u16(noise(i, 4, 30) * 65535.0), G: u16(noise(i, 5, 30) * 65535.0), B: u16(noise(i, 6, 30) * 65535.0), A: 0xffff }
+        if soft {
+            let end = image.Color{ R: c.B, G: c.R, B: c.G, A: 0x5000 }
+            w.Fill(p, vector.Radial(vector.Gradient{ Stops: []vector.Stop{vector.Stop{ At: 0.0, Color: c }, vector.Stop{ At: 1.0, Color: end }} }, [6]f64{x, y, 0.0, x, y, r * 1.2}))
+        } else {
+            w.Fill(p, vector.Solid(c))
+            if i % 3 == 0 {
+                w.Stroke(p, vector.Line{ Width: 1.5 }, vector.Solid(image.Color{ A: 0xffff }))
+            }
+        }
+    }
+    return w.Encode()
+}
+
+func main() error {
+    let dir = os.Args()[1] + "/"
+    let m = photo()
+    let ?e0 = os.WriteFile(dir + "p.png", png.Encode(m))
+    let ?e1 = os.WriteFile(dir + "p.jpg", jpeg.Encode(m, 85))
+    let ?e2 = os.WriteFile(dir + "prog.jpg", jpeg.EncodeWith(m, jpeg.Options{ Quality: 85, Progressive: true }))
+    let ?e3 = os.WriteFile(dir + "p.gif", gif.Encode(m))
+    let ?e4 = os.WriteFile(dir + "p.bmp", bmp.Encode(m))
+    let ?e5 = os.WriteFile(dir + "p.tiff", tiff.EncodeAll([]image.Image{clone(m)}, tiff.LZW))
+    let ?e6 = os.WriteFile(dir + "l.webp", webp.Encode(m))
+    let ?e7 = os.WriteFile(dir + "y.webp", webp.EncodeLossy(m, 80))
+    let ?e8 = os.WriteFile(dir + "shapes.svg", drawing(false))
+    return os.WriteFile(dir + "soft.svg", drawing(true))
+}

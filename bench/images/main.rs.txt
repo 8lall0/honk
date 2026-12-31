@@ -1,0 +1,89 @@
+// The Rust twin of main.hk (scripts/vsgo.sh with VS=rust).
+// cargo: image = "0.25"
+// cargo: resvg = "0.45"
+use image::{codecs, imageops, DynamicImage, ImageEncoder, RgbaImage};
+use std::time::Instant;
+
+fn bench(name: &str, mut f: impl FnMut()) {
+    let mut best = f64::MAX;
+    for _ in 0..7 {
+        let t = Instant::now();
+        f();
+        best = best.min(t.elapsed().as_secs_f64() * 1e3);
+    }
+    println!("{name} {best:.2} ms less");
+}
+
+fn size(name: &str, n: usize) {
+    println!("{name}_size {:.1} KB less", n as f64 / 1024.0);
+}
+
+fn read(n: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/{n}", std::env::var("BENCH_DATA").unwrap())).unwrap()
+}
+
+fn main() {
+    for (name, file) in [
+        ("png_read", "p.png"),
+        ("jpeg_read", "p.jpg"),
+        ("jpeg_progressive_read", "prog.jpg"),
+        ("gif_read", "p.gif"),
+        ("bmp_read", "p.bmp"),
+        ("tiff_read", "p.tiff"),
+        ("webp_lossless_read", "l.webp"),
+        ("webp_lossy_read", "y.webp"),
+    ] {
+        let b = read(file);
+        bench(name, || {
+            let m = image::load_from_memory(&b).unwrap().into_rgba8();
+            std::hint::black_box(&m);
+        });
+    }
+    let src: RgbaImage = image::load_from_memory(&read("p.png")).unwrap().into_rgba8();
+    let rgb = DynamicImage::ImageRgba8(src.clone()).into_rgb8();
+    let mut o: Vec<u8> = vec![];
+    use codecs::png::{CompressionType, FilterType, PngEncoder};
+    bench("png_write", || {
+        o.clear();
+        PngEncoder::new_with_quality(&mut o, CompressionType::Default, FilterType::Adaptive).write_image(&src, 1500, 1000, image::ExtendedColorType::Rgba8).unwrap()
+    });
+    size("png_write", o.len());
+    bench("png_write_fast", || {
+        o.clear();
+        PngEncoder::new(&mut o).write_image(&src, 1500, 1000, image::ExtendedColorType::Rgba8).unwrap()
+    });
+    size("png_write_fast", o.len());
+    bench("jpeg_write", || {
+        o.clear();
+        codecs::jpeg::JpegEncoder::new_with_quality(&mut o, 85).encode_image(&rgb).unwrap()
+    });
+    size("jpeg_write", o.len());
+    bench("gif_write", || {
+        o.clear();
+        codecs::gif::GifEncoder::new(&mut o).encode(&src, 1500, 1000, image::ExtendedColorType::Rgba8).unwrap()
+    });
+    size("gif_write", o.len());
+    bench("webp_lossless_write", || {
+        o.clear();
+        codecs::webp::WebPEncoder::new_lossless(&mut o).encode(&src, 1500, 1000, image::ExtendedColorType::Rgba8).unwrap()
+    });
+    size("webp_lossless_write", o.len());
+    bench("scale_smooth_down", || {
+        std::hint::black_box(imageops::resize(&src, 600, 400, imageops::FilterType::CatmullRom));
+    });
+    bench("scale_up", || {
+        std::hint::black_box(imageops::resize(&src, 3000, 2000, imageops::FilterType::Triangle));
+    });
+    let mut dst = RgbaImage::new(1500, 1000);
+    bench("draw_over", || imageops::overlay(&mut dst, &src, 0, 0));
+    for n in ["shapes", "soft"] {
+        let s = read(&format!("{n}.svg"));
+        bench(&format!("svg_{n}"), || {
+            let t = resvg::usvg::Tree::from_data(&s, &Default::default()).unwrap();
+            let mut p = resvg::tiny_skia::Pixmap::new(1000, 1000).unwrap();
+            let z = t.size();
+            resvg::render(&t, resvg::tiny_skia::Transform::from_scale(1000.0 / z.width(), 1000.0 / z.height()), &mut p.as_mut());
+            std::hint::black_box(&p);
+        });
+    }
+}
