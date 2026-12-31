@@ -41,7 +41,7 @@ jobs:
           v=$(./honk.exe version | tr -d '\r' | awk '{print $2}'); n=honk-$v-windows-amd64
           mkdir -p dist/$n/docs/boards
           cp honk.exe honkverify.exe README.md LICENSE THIRD_PARTY_NOTICES.md dist/$n/
-          cp docs/card.md docs/guide.md docs/asm.md dist/$n/docs/; cp docs/boards/*.md dist/$n/docs/boards/
+          cp docs/card.md docs/guide.md docs/asm.md docs/safety.md dist/$n/docs/; cp docs/boards/*.md dist/$n/docs/boards/
           cd dist; zip -qr $n.zip $n; sha256sum $n.zip | sed 's/ \*/  /' > $n.zip.sha256; rm -r $n; ls -l; cat *.sha256
       - uses: actions/upload-artifact@v4
         with:
@@ -75,8 +75,8 @@ jobs:
             $d = Join-Path $env:GITHUB_WORKSPACE "examples\$e"
             honk run $d > $null; if ($LASTEXITCODE -ne 0) { throw "$e fails" }
           }
-          honk test (Join-Path $env:GITHUB_WORKSPACE 'std\encoding\json')
-          if ($LASTEXITCODE -ne 0) { throw 'honk test failed' }
+          $out = honk test (Join-Path $env:GITHUB_WORKSPACE 'std\crypto\sha256')
+          if ($LASTEXITCODE -ne 0 -or "$out" -notmatch '^ok') { throw "honk test: $out" }
           # a second time: an update, with the clang kept
           Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'website\install.ps1') | Invoke-Expression
       - name: a new terminal finds it, and a changed file is refused
