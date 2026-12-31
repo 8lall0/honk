@@ -1,7 +1,9 @@
 module jpeg
 
+import "encoding/binary"
 import "image"
 import "math/bits"
+import "simd"
 
 let DefaultQuality = 75
 
@@ -121,7 +123,7 @@ func split(m image.Image, half bool) decoder {
         let at = y * wide
         let row = m.Pix[y * m.W * step:(y + 1) * m.W * step]
         if n == 3 {
-            for x in 0..m.W {
+            for x in lighted(row, mut d.planes, at, m.W)..m.W {
                 let r = i64(row[x * 4])
                 let g = i64(row[x * 4 + 1])
                 let b = i64(row[x * 4 + 2])
@@ -184,38 +186,75 @@ func halve(p mut plane) {
 // numbers transforms the blocks and divides them by q's.
 func numbers(p mut plane, q [64]i64) {
     p.coef = make([]i16, p.across * p.down * 64)
-    let mut b [64]i64
-    // to multiply is faster than to divide, and as exact for numbers this small
-    let mut backs [64]u64
-    let mut halves [64]i64
-    let mut order [64]i64
+    // to multiply is faster than to divide, and as exact: what is divided has 14
+    // bits, and the second number is less than twice 1 << by's bits
+    let mut backs [64]u16
+    let mut downs [64]u16
+    let mut halves [64]u16
     for z in 0..64 {
-        order[z] = i64(zigzag[z])
-        let by = q[order[z]] * 8
-        halves[z] = by / 2
-        backs[z] = u64((1 << 40 + by - 1) / by)
+        let by = q[z] * 8 // the transform is 8 times too large
+        let n = 63 - bits.LeadingZeros64(u64(by - 1))
+        halves[z] = u16(by / 2)
+        backs[z] = u16((1 << (16 + n) + by - 1) / by)
+        downs[z] = u16(1 << (16 - n))
     }
     let stride = p.across * 8
+    let zero = simd.SplatU8x16(0)
+    let middle = simd.SplatI16x8(128)
+    let mut found [64]i16
     for i in 0..p.across * p.down {
         let at = (i / p.across * stride + i % p.across) * 8
+        let mut v [8]simd.I16x8
         for y in 0..8 {
-            for x in 0..8 {
-                b[y * 8 + x] = i64(p.pix[at + y * stride + x]) - 128
-            }
+            let eight = binary.LittleEndian.Uint64(p.pix[at + y * stride:at + y * stride + 8])
+            v[y] = simd.SplatU64x2(eight).AsU8x16().InterleaveLo(zero).AsI16x8().Sub(middle)
         }
-        fdct(mut b)
-        for z in 0..64 {
+        v = forth(turned(v), 1 << 10, 11)
+        v = forth(turned(v), 1 << 14, 15)
+        for y in 0..8 {
             // the nearest whole number of q's
-            let v = b[order[z]]
-            let n = u64(max(v, -v) + halves[z]) & 0xfffffff
-            let c = i64(wrapMul(n, backs[z]) >> 40)
-            if v < 0 {
-                p.coef[i * 64 + z] = i16(-c)
-            } else {
-                p.coef[i * 64 + z] = i16(c)
-            }
+            let sign = v[y].Shr(15)
+            let n = v[y].Xor(sign).Sub(sign).AsU16x8().Add(simd.LoadU16x8(halves[:], y * 8))
+            let c = n.MulHigh(simd.LoadU16x8(backs[:], y * 8)).MulHigh(simd.LoadU16x8(downs[:], y * 8)).AsI16x8()
+            c.Xor(sign).Sub(sign).Store(mut found[:], y * 8)
+        }
+        for z in 0..64 {
+            p.coef[i * 64 + z] = found[i64(zigzag[z])]
         }
     }
+}
+
+// lighted makes light and colors of a row, 16 pixels at a time; how many it did.
+func lighted(row []u8, planes mut []plane, at i64, w i64) i64 {
+    let low = simd.SplatU32x4(0xff)
+    let r1 = pair(19595, 19235) // 38470 of green by halves
+    let g1 = pair(19235, 7471)
+    let r2 = pair(-11059, -21709)
+    let g3 = pair(-27439, -5329)
+    let half = simd.SplatI32x4(32768)
+    let middle = simd.SplatI32x4(8421375)
+    let mut x = 0
+    for x + 16 <= w {
+        let mut a [4]simd.I32x4
+        let mut b [4]simd.I32x4
+        let mut c [4]simd.I32x4
+        for k in 0..4 {
+            let v = simd.LoadU32x4Bytes(row, (x + k * 4) * 4)
+            let red = v.And(low)
+            let green = v.Shr(8).And(low)
+            let blue = v.Shr(16).And(low)
+            let rg = red.Or(green.Shl(16)).AsI16x8()
+            let gb = green.Or(blue.Shl(16)).AsI16x8()
+            a[k] = rg.MulPairs(r1).Add(gb.MulPairs(g1)).Add(half).Shr(16)
+            b[k] = rg.MulPairs(r2).Add(blue.Shl(15).AsI32x4()).Add(middle).Shr(16)
+            c[k] = gb.MulPairs(g3).Add(red.Shl(15).AsI32x4()).Add(middle).Shr(16)
+        }
+        a[0].Narrow(a[1]).NarrowU(a[2].Narrow(a[3])).Store(mut planes[0].pix, at + x)
+        b[0].Narrow(b[1]).NarrowU(b[2].Narrow(b[3])).Store(mut planes[1].pix, at + x)
+        c[0].Narrow(c[1]).NarrowU(c[2].Narrow(c[3])).Store(mut planes[2].pix, at + x)
+        x += 16
+    }
+    return x
 }
 
 // sink takes a scan twice: first it counts what comes, then writes it.
@@ -224,50 +263,66 @@ struct sink {
     codes  [4][256]i64
     sizes  [4][256]i64
     write  bool
-    out    []u8
+    out    []u8 // more than is written
+    at     i64
     bits   u64
     n      i64
 }
 
 func (s mut sink) symbol(t i64, v i64) {
-    if !s.write {
-        s.counts[t][v]++
-        return
-    }
-    s.put(s.codes[t][v], s.sizes[t][v])
+    s.says(t, v, 0, 0)
 }
 
+// says puts a symbol, and n bits after it.
+func (s mut sink) says(t i64, v i64, more i64, n i64) {
+    if s.write {
+        s.put(s.codes[t][v] << n | more, s.sizes[t][v] + n)
+    } else {
+        s.counts[t][v]++
+    }
+}
+
+// put takes 32 bits at the most.
 func (s mut sink) put(v i64, n i64) {
-    if !s.write || n == 0 {
+    if !s.write {
         return
     }
     s.bits = s.bits << u64(n) | u64(v)
     s.n += n
     if s.n >= 32 {
-        s.flush()
+        let four = u32(s.bits >> u64(s.n - 32) & 0xffffffff)
+        if four & wrapSub(^four, 0x01010101) & 0x80808080 == 0 && // no byte of ones
+            s.at + 4 <= len(s.out) {
+            binary.BigEndian.PutUint32(mut s.out[s.at:s.at + 4], four)
+            s.at += 4
+            s.n -= 32
+        } else {
+            s.flush()
+        }
     }
 }
 
 // flush puts the whole bytes there are.
 func (s mut sink) flush() {
+    if s.at + 16 > len(s.out) {
+        let more = len(s.out) + 4096
+        append(mut s.out, make([]u8, more)...)
+    }
     for s.n >= 8 {
         s.n -= 8
         let b = u8(s.bits >> u64(s.n) & 255)
-        append(mut s.out, b)
+        s.out[s.at] = b
+        s.at++
         if b == 255 {
-            append(mut s.out, 0)
+            s.out[s.at] = 0
+            s.at++
         }
     }
-    s.bits &= 1 << u64(s.n) - 1
 }
 
-// number puts one whose size was just said.
-func (s mut sink) number(v i64, size i64) {
-    if v < 0 {
-        s.put(v + 1 << size - 1, size)
-    } else {
-        s.put(v, size)
-    }
+// number is one's bits after its size.
+func number(v i64, size i64) i64 {
+    return v + (v >> 63) & (1 << size - 1)
 }
 
 func sizeOf(v i64) i64 {
@@ -322,7 +377,7 @@ func (d mut decoder) write(out mut []u8, k i64, first i64, last i64) {
         s.put(1 << (8 - s.n) - 1, 8 - s.n)
         s.flush()
     }
-    append(mut out, s.out...)
+    append(mut out, s.out[:s.at]...)
 }
 
 func (d mut decoder) pass(s mut sink, k i64, first i64, last i64) {
@@ -364,8 +419,7 @@ func (d mut decoder) pass(s mut sink, k i64, first i64, last i64) {
                     let change = dc - d.planes[i].dc
                     d.planes[i].dc = dc
                     let size = sizeOf(change)
-                    s.symbol(q, size)
-                    s.number(change, size)
+                    s.says(q, size, number(change, size), size)
                     if last > 0 {
                         let _ = s.rest(d.planes[i].coef[at:at + 64], 2 + q, 1, last, 0, false)
                     }
@@ -378,28 +432,33 @@ func (d mut decoder) pass(s mut sink, k i64, first i64, last i64) {
 // rest is a block's numbers first to last; run is how many blocks before it had
 // none left, not said yet, when runs may be.
 func (s mut sink) rest(coef []i16, t i64, first i64, last i64, run0 i64, runs bool) i64 {
+    // which are not 0
+    let zero = simd.SplatI16x8(0)
+    let mut some = u64(0)
+    for k in 0..8 {
+        some |= (simd.LoadI16x8(coef, k * 8).Equal(zero).Mask() ^ 255) << u64(k * 8)
+    }
+    some = some >> u64(first) << u64(first) << u64(63 - last) >> u64(63 - last)
     let mut run = run0
-    let mut zeros = 0
-    for z in first..last + 1 {
-        let v = i64(coef[z])
-        if v == 0 {
-            zeros++
-            continue
-        }
-        if run > 0 {
-            s.end(t, run)
-            run = 0
-        }
+    let mut z = first
+    if some != 0 && run > 0 {
+        s.end(t, run)
+        run = 0
+    }
+    for some != 0 {
+        let at = bits.TrailingZeros64(some)
+        some &= some - 1
+        let mut zeros = at - z
         for zeros > 15 {
             s.symbol(t, 0xf0)
             zeros -= 16
         }
+        let v = i64(coef[at])
         let size = sizeOf(v)
-        s.symbol(t, zeros << 4 | size)
-        s.number(v, size)
-        zeros = 0
+        s.says(t, zeros << 4 | size, number(v, size), size)
+        z = at + 1
     }
-    if zeros > 0 {
+    if z <= last {
         run++
         if !runs || run == 32767 {
             s.end(t, run)
@@ -415,8 +474,7 @@ func (s mut sink) end(t i64, run i64) {
         return
     }
     let bits = sizeOf(run) - 1
-    s.symbol(t, bits << 4)
-    s.put(run - 1 << bits, bits)
+    s.says(t, bits << 4, run - 1 << bits, bits)
 }
 
 // plan makes the shortest codes for how often each value comes, of 16 bits at
@@ -501,41 +559,32 @@ func plan(often [257]i64) ([]u8, []u8) {
     return counts, vals
 }
 
-// fdct is the transform, 8 times too large.
-func fdct(b mut [64]i64) {
-    for y in 0..8 {
-        let r = into([8]i64{b[y * 8], b[y * 8 + 1], b[y * 8 + 2], b[y * 8 + 3], b[y * 8 + 4], b[y * 8 + 5], b[y * 8 + 6], b[y * 8 + 7]})
-        for x in 0..8 {
-            b[y * 8 + x] = (r[x] + 1 << 10) >> 11
-        }
-    }
-    for x in 0..8 {
-        let r = into([8]i64{b[x], b[x + 8], b[x + 16], b[x + 24], b[x + 32], b[x + 40], b[x + 48], b[x + 56]})
-        for y in 0..8 {
-            b[y * 8 + x] = (r[y] + 1 << 14) >> 15
-        }
-    }
+// forth is the transform of eight columns, 13 bits more, of which down are dropped.
+func forth(v [8]simd.I16x8, half i32, down i64) [8]simd.I16x8 {
+    let t0 = v[0].Add(v[7])
+    let t7 = v[0].Sub(v[7])
+    let t1 = v[1].Add(v[6])
+    let t6 = v[1].Sub(v[6])
+    let t2 = v[2].Add(v[5])
+    let t5 = v[2].Sub(v[5])
+    let t3 = v[3].Add(v[4])
+    let t4 = v[3].Sub(v[4])
+    let e0 = t0.Add(t3)
+    let e3 = t0.Sub(t3)
+    let e1 = t1.Add(t2)
+    let e2 = t1.Sub(t2)
+    return joined(forthHalf(e0.InterleaveLo(e1), e2.InterleaveLo(e3), t4.InterleaveLo(t5), t6.InterleaveLo(t7), half, down), forthHalf(e0.InterleaveHi(e1), e2.InterleaveHi(e3), t4.InterleaveHi(t5), t6.InterleaveHi(t7), half, down))
 }
 
-// into is the transform of one row or column, 13 bits more.
-func into(v [8]i64) [8]i64 {
-    let t0 = v[0] + v[7]
-    let t7 = v[0] - v[7]
-    let t1 = v[1] + v[6]
-    let t6 = v[1] - v[6]
-    let t2 = v[2] + v[5]
-    let t5 = v[2] - v[5]
-    let t3 = v[3] + v[4]
-    let t4 = v[3] - v[4]
-    let e0 = t0 + t3
-    let e3 = t0 - t3
-    let e1 = t1 + t2
-    let e2 = t1 - t2
-    let z1 = (e2 + e3) * c0541
-    let z5 = (t4 + t6 + t5 + t7) * c1175
-    let a = (t4 + t7) * -c0899
-    let b = (t5 + t6) * -c2562
-    let c = (t4 + t6) * -c1961 + z5
-    let d = (t5 + t7) * -c0390 + z5
-    return [8]i64{(e0 + e1) << 13, t7 * c1501 + a + d, z1 + e3 * c0765, t6 * c3072 + b + c, (e0 - e1) << 13, t5 * c2053 + b + d, z1 - e2 * c1847, t4 * c0298 + a + c}
+func forthHalf(e01 simd.I16x8, e23 simd.I16x8, t45 simd.I16x8, t67 simd.I16x8, half i32, down i64) [8]simd.I32x4 {
+    let add = simd.SplatI32x4(half)
+    let r0 = e01.MulPairs(pair(8192, 8192))
+    let r4 = e01.MulPairs(pair(8192, -8192))
+    let r2 = e23.MulPairs(pair(c0541, c0541 + c0765))
+    let r6 = e23.MulPairs(pair(c0541 - c1847, c0541))
+    let r1 = t45.MulPairs(pair(c1175 - c0899, c1175 - c0390)).Add(t67.MulPairs(pair(c1175, c1501 - c0899 - c0390 + c1175)))
+    let r3 = t45.MulPairs(pair(c1175 - c1961, c1175 - c2562)).Add(t67.MulPairs(pair(c3072 - c2562 - c1961 + c1175, c1175)))
+    let r5 = t45.MulPairs(pair(c1175, c2053 - c2562 - c0390 + c1175)).Add(t67.MulPairs(pair(c1175 - c2562, c1175 - c0390)))
+    let r7 = t45.MulPairs(pair(c0298 - c0899 - c1961 + c1175, c1175)).Add(t67.MulPairs(pair(c1175 - c1961, c1175 - c0899)))
+    return [8]simd.I32x4{r0.Add(add).Shr(down), r1.Add(add).Shr(down), r2.Add(add).Shr(down), r3.Add(add).Shr(down), r4.Add(add).Shr(down), r5.Add(add).Shr(down), r6.Add(add).Shr(down), r7.Add(add).Shr(down)}
 }
