@@ -61,7 +61,17 @@ func FuzzDecompress(f mut testing.F) {
     f.Fuzz(func(t mut testing.T, data []u8) {
         for order in []Order{LSB, MSB, TIFF} {
             for lits in []i64{2, 8} {
-                let _, _ = Decompress(data, order, lits)
+                // whole and as a stream, the same
+                let all, aerr = Decompress(data, order, lits)
+                let mut z0 = NewReader(bytes.NewReader(clone(data)), order, lits)
+                let some, serr = io.ReadAll(mut z0)
+                if !bytes.Equal(all, some) || str(aerr) != str(serr) {
+                    t.Errorf("%v %v: %v bytes and %v as a stream, %v and %v", i64(order), lits, len(all), len(some), aerr, serr)
+                }
+                let half, _ = unpack(data, order, lits, len(all) / 2)
+                if !bytes.Equal(half, all[:len(all) / 2]) {
+                    t.Errorf("%v %v: not the same half", i64(order), lits)
+                }
                 let mask = 1 << lits - 1
                 let mut plain = clone(data)
                 for i in 0..len(plain) {

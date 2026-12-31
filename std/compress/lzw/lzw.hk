@@ -7,6 +7,7 @@ import "bytes"
 import "encoding/binary"
 import "errors"
 import "io"
+import "math/bits"
 
 // Order is how the codes are laid in the bytes.
 type Order i64
@@ -528,14 +529,119 @@ func Compress(data []u8, order Order, litWidth i64) ([]u8, error) {
 
 // Decompress is the data that was compressed.
 func Decompress(data []u8, order Order, litWidth i64) ([]u8, error) {
-    let mut z = NewReader(bytes.NewReader(clone(data)), order, litWidth)
-    let mut out = make([]u8, 0)
-    for z.err == error.No {
-        z.fill()
-        append(mut out, z.out[:z.made]...)
+    return unpack(data, order, litWidth, -1)
+}
+
+// phrase is what a code stands for: its first 8 bytes, how many it has, and where in
+// what is unpacked all of them are (a letter of its own is nowhere).
+struct phrase {
+    head u64
+    n    i64
+    at   i64
+}
+
+// unpack is Decompress, of no more than most bytes when most is not -1: what comes
+// after them is not looked at.
+func unpack(data []u8, order Order, litWidth i64, most i64) ([]u8, error) {
+    if litWidth < 2 || litWidth > 8 {
+        return []u8{}, ErrWidth
     }
-    if errors.Is(z.err, io.EOF) {
-        return out, error.No
+    let mut w = newWidths(order, litWidth)
+    let clear = 1 << litWidth
+    let mut known = make([]phrase, 1 << maxWidth)
+    for c in 0..clear {
+        known[c] = phrase{ head: u64(c), n: 1 }
     }
-    return out, clone(z.err)
+    let low = order == LSB
+    let mut hi = w.hi
+    let mut width = w.width
+    let mut last = phrase{} // n is 0 when there is none
+    let over = 1 << maxWidth + 16
+    let mut out []u8
+    if most >= 0 {
+        out = make([]u8, min(most, len(data) * 4) + over)
+    } else {
+        out = make([]u8, len(data) * 4 + over)
+    }
+    let mut made = 0
+    let mut at = 0 // in bits
+    let end = len(data) * 8
+    let mut err error
+    for made != most {
+        if made + over > len(out) {
+            let more = len(out)
+            append(mut out, make([]u8, more)...)
+        }
+        if at + width > end {
+            err = io.ErrUnexpectedEOF
+            break
+        }
+        let i = at >> 3
+        let mut v = u64(0)
+        if i + 8 <= len(data) {
+            v = binary.LittleEndian.Uint64(data[i:i + 8])
+        } else {
+            for k in i..len(data) {
+                v |= u64(data[k]) << u64((k - i) * 8)
+            }
+        }
+        let mut code = 0
+        if low {
+            code = i64(v >> u64(at & 7) & (1 << width - 1))
+        } else {
+            code = i64(bits.ReverseBytes64(v) << u64(at & 7) >> u64(64 - width))
+        }
+        at += width
+        if code == clear {
+            w.reset()
+            hi = w.hi
+            width = w.width
+            last.n = 0
+            continue
+        }
+        if code == clear + 1 {
+            break
+        }
+        if last.n > 0 {
+            // the last one, and the byte after it: the first of this one, which may
+            // be the same
+            let mut head = last.head
+            if last.n < 8 {
+                let mut next = head
+                if code != hi {
+                    next = known[code].head
+                }
+                head |= next & 255 << u64(last.n * 8)
+            }
+            if code <= hi {
+                known[hi] = phrase{ head: head, n: last.n + 1, at: made - last.n }
+            }
+        }
+        if code > hi {
+            err = ErrCode
+            break
+        }
+        let p = known[code]
+        binary.LittleEndian.PutUint64(mut out[made:made + 8], p.head)
+        for let mut k = 8; k < p.n; k += 8 {
+            let more = binary.LittleEndian.Uint64(out[p.at + k:p.at + k + 8])
+            binary.LittleEndian.PutUint64(mut out[made + k:made + k + 8], more)
+        }
+        made += p.n
+        last = p
+        hi++
+        if hi + w.early >= 1 << width {
+            if width == maxWidth {
+                last.n = 0
+                hi--
+            } else {
+                width++
+            }
+        }
+        if most >= 0 && made > most {
+            made = most
+        }
+    }
+    truncate(mut out, made)
+    return out, err
 }

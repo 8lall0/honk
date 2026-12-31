@@ -503,7 +503,11 @@ func (s shape) unpack(packed []u8, need i64, w i64, h i64, row i64, each i64) ([
             if len(data) > 1 && data[0] == 0 && data[1] & 1 == 1 {
                 order = lzw.LSB // as the first programs wrote it
             }
-            return some(lzw.NewReader(bytes.NewReader(data), order, 8), need)
+            let out, err = lzw.unpack(data, order, 8, need)
+            if err != error.No && !errors.Is(err, io.ErrUnexpectedEOF) {
+                return out, err
+            }
+            return out, error.No
         }
         8, 32946 {
             let z, ?err = zlib.NewReader(bytes.NewReader(data))

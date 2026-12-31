@@ -9,7 +9,6 @@ module gif
 import "bytes"
 import "compress/lzw"
 import "encoding/binary"
-import "errors"
 import "fmt"
 import "image"
 import "io"
@@ -198,14 +197,12 @@ func read(data []u8, first bool) (image.Animation, error) {
             return a, io.ErrUnexpectedEOF // a byte packed holds less
         }
         f.Image = image.New(fw, fh, image.Paletted)
-        let mut z = lzw.NewReader(bytes.NewReader(take(mut part)), lzw.LSB, lits)
-        let _, zerr = io.ReadFull(mut z, mut f.Image.Pix)
-        if zerr != error.No {
-            if errors.Is(zerr, io.EOF) {
-                return a, io.ErrUnexpectedEOF
-            }
-            return a, zerr
+        let pix, ?zerr = lzw.unpack(part, lzw.LSB, lits, fw * fh)
+        if len(pix) < fw * fh {
+            return a, io.ErrUnexpectedEOF
         }
+        truncate(mut part, 0)
+        f.Image.Pix = pix
         for p in f.Image.Pix {
             if i64(p) >= len(colors) {
                 return a, bad("a color that is not in the palette")
