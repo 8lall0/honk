@@ -1,5 +1,7 @@
 module jpeg
 
+import "math/bits"
+import "simd"
 import "io"
 
 // huff is a table of codes.
@@ -228,11 +230,11 @@ func (d mut decoder) scan(part []u8, data []u8, from i64) (i64, error) {
                     } else if first == 0 {
                         let ?err = s.first(data, d.dc[dc], mut d.planes[w], at, high, low)
                     } else if high != 0 {
-                        run = s.refine(data, d.ac[ac], mut d.planes[w].coef, at * 64, first, last, low, run)
+                        run = s.refine(data, d.ac[ac], mut d.planes[w].coef[at * 64:at * 64 + 64], first, last, low, run)
                     } else if run > 0 {
                         run--
                     } else {
-                        run = s.start(data, d.ac[ac], mut d.planes[w].coef, at * 64, first, last, low)
+                        run = s.start(data, d.ac[ac], mut d.planes[w].coef[at * 64:at * 64 + 64], first, last, low)
                     }
                 }
             }
@@ -362,99 +364,153 @@ func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, a
 
 // start reads a block's numbers first to last for the first time; it returns
 // how many blocks after it have none.
-func (s mut source) start(data []u8, t huff, coef mut []i16, at i64, first i64, last i64, low i64) i64 {
+func (s mut source) start(data []u8, t huff, coef mut []i16, first i64, last i64, low i64) i64 {
     let mut z = first
+    let mut hold = s.bits
+    let mut have = s.n
+    let mut run = 0
     for z <= last {
-        let c = s.code(data, t)
-        let size = c & 15
+        // enough for a code and its number
+        if have < 32 {
+            hold, have = s.held(data, hold, have)
+        }
+        let e = i64(t.soon[i64(hold >> 55)])
+        let mut c = e >> 24 << 4 | e >> 16 & 15
+        if e != 0 {
+            hold <<= u64(e >> 8 & 15)
+            have -= e >> 8 & 15
+        } else {
+            s.bits = hold
+            s.n = have
+            c = s.code(data, t)
+            hold = s.bits
+            have = s.n
+        }
+        let size = u64(c & 15)
         if size == 0 {
-            if c != 0xf0 {
-                let more = c >> 4
-                let mut run = 1 << more - 1
-                if more > 0 {
-                    run += s.take(data, more)
-                }
-                return run
+            if c == 0xf0 {
+                z += 16
+                continue
             }
-            z += 16
-            continue
+            let more = c >> 4
+            run = 1 << more - 1 + i64(hold >> 1 >> u64(63 - more))
+            hold <<= u64(more)
+            have -= more
+            break
         }
         z += c >> 4
-        let v = s.number(data, size) << low
+        let v = (i64(hold >> (64 - size)) - (1 << size - 1) & (i64(hold >> 63) - 1)) << low
+        hold <<= size
+        have -= i64(size)
         if z > last || v < -32768 || v > 32767 {
             s.extra = 1000
             return 0
         }
-        coef[at + z] = i16(v)
+        coef[z] = i16(v)
         z++
     }
-    return 0
+    s.bits = hold
+    s.n = have
+    return run
 }
 
 // refine reads one bit more of a block's numbers.
-func (s mut source) refine(data []u8, t huff, coef mut []i16, at i64, first i64, last i64, low i64, run0 i64) i64 {
+func (s mut source) refine(data []u8, t huff, coef mut []i16, first i64, last i64, low i64, run0 i64) i64 {
     let mut run = run0
     let mut z = first
     let bit = 1 << low
+    let set = there(coef) << u64(63 - last) >> u64(63 - last)
+    let mut hold = s.bits
+    let mut have = s.n
     if run == 0 {
         for z <= last {
-            let c = s.code(data, t)
+            // enough for a code and what follows it
+            if have < 32 {
+                hold, have = s.held(data, hold, have)
+            }
+            let e = i64(t.soon[i64(hold >> 55)])
+            let mut c = e >> 24 << 4 | e >> 16 & 15
+            if e != 0 {
+                hold <<= u64(e >> 8 & 15)
+                have -= e >> 8 & 15
+            } else {
+                s.bits = hold
+                s.n = have
+                c = s.code(data, t)
+                hold = s.bits
+                have = s.n
+            }
             let mut zeros = c >> 4
             let mut v = 0
             if c & 15 == 0 {
                 if zeros != 15 {
-                    run = 1 << zeros
-                    if zeros > 0 {
-                        run += s.take(data, zeros)
-                    }
+                    run = 1 << zeros + i64(hold >> 1 >> u64(63 - zeros))
+                    hold <<= u64(zeros)
+                    have -= zeros
                     break
                 }
-            } else if s.take(data, 1) == 1 {
-                v = 1 << low
             } else {
-                v = -1 << low
+                v = bit * (i64(hold >> 63) * 2 - 1)
+                hold <<= 1
+                have--
             }
+            // over so many that are 0, to the next one that is
             for z <= last {
-                if coef[at + z] != 0 {
-                    s.more(data, mut coef[at + z], bit)
-                } else {
-                    if zeros == 0 {
-                        coef[at + z] = i16(v)
-                        z++
-                        break
+                let next = z + bits.TrailingZeros64(^set >> u64(z))
+                for z < next && z <= last {
+                    if have < 1 {
+                        hold, have = s.held(data, hold, have)
                     }
-                    zeros--
+                    more(mut coef[z], i64(hold >> 63), bit)
+                    hold <<= 1
+                    have--
+                    z++
+                }
+                if z > last {
+                    break
                 }
                 z++
+                if zeros == 0 {
+                    coef[z - 1] = i16(v)
+                    break
+                }
+                zeros--
             }
         }
     }
     if run > 0 {
-        for z <= last {
-            if coef[at + z] != 0 {
-                s.more(data, mut coef[at + z], bit)
+        let mut left = set >> u64(z) << u64(z)
+        if z > 63 {
+            left = 0
+        }
+        for left != 0 {
+            if have < 1 {
+                hold, have = s.held(data, hold, have)
             }
-            z++
+            more(mut coef[bits.TrailingZeros64(left)], i64(hold >> 63), bit)
+            hold <<= 1
+            have--
+            left &= left - 1
         }
         run--
     }
+    s.bits = hold
+    s.n = have
     return run
 }
 
-func (s mut source) more(data []u8, c mut i16, bit i64) {
-    if s.n < 1 {
-        s.fill(data)
+// there has a bit for each of a block's numbers that is not 0.
+func there(coef []i16) u64 {
+    let mut set = u64(0)
+    for k in 0..4 {
+        set |= simd.LoadI16x8(coef, k * 16).Narrow(simd.LoadI16x8(coef, k * 16 + 8)).Mask() << u64(k * 16)
     }
-    let yes = s.bits >> 63
-    s.bits <<= 1
-    s.n = wrapSub(s.n, 1)
+    return set
+}
+
+// more adds bit, away from 0, to a number that has it not yet, if yes is 1.
+func more(c mut i16, yes i64, bit i64) {
     let v = i64(c)
-    if yes == 0 || v & bit != 0 {
-        return
-    }
-    if v > 0 {
-        c = i16(min(v + bit, 32767))
-    } else {
-        c = i16(max(v - bit, -32768))
-    }
+    let by = -yes & ^v & bit
+    c = i16(min(max(v + by * (v >> 63 | 1), -32768), 32767))
 }

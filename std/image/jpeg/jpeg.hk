@@ -7,6 +7,7 @@ import "bytes"
 import "fmt"
 import "image"
 import "io"
+import "math/bits"
 
 let ErrFormat = error("jpeg: not a JPEG file")
 
@@ -305,13 +306,13 @@ func (d mut decoder) finish() error {
             return bad("no quantization table")
         }
         for i in 0..p.across * p.down {
-            let mut last = 0
-            for z in 0..64 {
-                let v = i64(p.coef[i * 64 + z])
-                if v != 0 {
-                    block[i64(zigzag[z])] = small(v * d.quant[p.q][z])
-                    last = z
-                }
+            let coef = p.coef[i * 64:i * 64 + 64]
+            let mut left = there(coef)
+            let last = max(63 - bits.LeadingZeros64(left), 0)
+            for left != 0 {
+                let z = bits.TrailingZeros64(left)
+                block[i64(zigzag[z])] = small(i64(coef[z]) * d.quant[p.q][z])
+                left &= left - 1
             }
             idct(mut p.pix, (i / p.across * p.across * 8 + i % p.across) * 8, p.across * 8, mut block, last)
         }
