@@ -13,4 +13,5 @@ SECTIONS {
   __heap_start = __bss_end;
   __heap_end = 0x20002000;
   __stack_top = 0x20004000;
+  ASSERT(__data_load + SIZEOF(.data) <= 0x40000, "the program does not fit the 256 KB of flash")
 }

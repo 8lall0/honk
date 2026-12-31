@@ -91,23 +91,39 @@ i64 __moddi3(i64 a, i64 b) {
         __asm__ volatile("cli" ::: "memory"); \
         u64 old = *p; \
         *p = OP; \
+        __asm__ volatile("" ::: "memory"); \
         *(volatile unsigned char *)0x5F = s; \
         return old; \
     }
 MASKED(add, old + v)
 MASKED(sub, old - v)
 
-u64 swap(u64 *p, u64 was, u64 v) __asm__("__sync_val_compare_and_swap_8");
-u64 swap(u64 *p, u64 was, u64 v) {
-    unsigned char s = *(volatile unsigned char *)0x5F;
-    __asm__ volatile("cli" ::: "memory");
-    u64 old = *p;
-    if (old == was) {
-        *p = v;
+// a pointer (2 bytes) and an i64: put v there if it holds was, or whatever it holds
+#define SWAPS(T, N, SIZE) \
+    T swap##N(T *p, T was, T v) __asm__("__sync_val_compare_and_swap_" SIZE); \
+    T swap##N(T *p, T was, T v) { \
+        unsigned char s = *(volatile unsigned char *)0x5F; \
+        __asm__ volatile("cli" ::: "memory"); \
+        T old = *p; \
+        if (old == was) { \
+            *p = v; \
+        } \
+        __asm__ volatile("" ::: "memory"); \
+        *(volatile unsigned char *)0x5F = s; \
+        return old; \
+    } \
+    T put##N(T *p, T v) __asm__("__sync_lock_test_and_set_" SIZE); \
+    T put##N(T *p, T v) { \
+        unsigned char s = *(volatile unsigned char *)0x5F; \
+        __asm__ volatile("cli" ::: "memory"); \
+        T old = *p; \
+        *p = v; \
+        __asm__ volatile("" ::: "memory"); \
+        *(volatile unsigned char *)0x5F = s; \
+        return old; \
     }
-    *(volatile unsigned char *)0x5F = s;
-    return old;
-}
+SWAPS(u16, 2, "2")
+SWAPS(u64, 8, "8")
 
 // (honk's IR takes an i32 from it, wider than this chip's int)
 long compare(const void *a, const void *b, u64 n) __asm__("honk_c_memcmp");
@@ -176,6 +192,13 @@ u64 __divmodsi4(long a, long b) {
         r = -r;
     }
     return (u64)r << 32 | q;
+}
+
+// a * b for an i32 whose overflow is looked at
+long __mulosi4(long a, long b, int *over) {
+    i64 r = (i64)a * b;
+    *over = r > 0x7fffffffll || r < -0x80000000ll;
+    return (long)r;
 }
 
 u32 __mulsi3(u32 a, u32 b) {

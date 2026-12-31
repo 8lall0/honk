@@ -11,27 +11,32 @@ HONK_ARCH=riscv32 bare.py ...: the same on the 32-bit RISC-V one
 (examples/bare_riscv/board, scripts/riscv-ok.txt).
 HONK_ARCH=avr bare.py ...: the same on an Arduino Mega's 8-bit chip
 (examples/bare_avr/board, scripts/avr-ok.txt), what does not fit it apart.
+HONK_ARCH=armv6m bare.py ...: the same on a Cortex-M0 with 16 KB
+(examples/bare_m0/board, scripts/arm-ok.txt), what does not fit it apart.
 HONK_OS=wasm bare.py ...: the same in Node, with -os wasm (scripts/wasm-ok.txt);
 HONK_ARCH=wasm64 too: with 64-bit memory. scripts/browsers.mjs takes it as well."""
-import os, subprocess, sys, concurrent.futures as cf
+import os, re, subprocess, sys, concurrent.futures as cf
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 honk = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(root, "honk")
 filt = sys.argv[2] if len(sys.argv) > 2 else ""
 wasm = os.environ.get("HONK_OS") == "wasm"
 arch = "" if wasm else os.environ.pop("HONK_ARCH", "")
-riscv, avr = arch == "riscv32", arch == "avr"
+riscv, avr, arm = arch == "riscv32", arch == "avr", arch == "armv6m"
 env = dict(os.environ, HONKROOT=root) if wasm else dict(os.environ, HONK_PLATFORM=os.path.join(root, "examples/bare_virt/board"),
            HONK_EXEC=os.path.join(root, "scripts/qemu-virt.sh"), HONKROOT=root)
 if riscv:
     env.update(HONK_PLATFORM=os.path.join(root, "examples/bare_riscv/board"), HONK_PLATFORM_ARCH="riscv32", HONK_EXEC=os.path.join(root, "scripts/qemu-riscv.sh"))
 if avr:
     env.update(HONK_PLATFORM=os.path.join(root, "examples/bare_avr/board"), HONK_PLATFORM_ARCH="avr", HONK_EXEC=os.path.join(root, "scripts/qemu-avr.py"))
+if arm: # (QEMU ends it by a reset: always exit code 0)
+    env.update(HONK_PLATFORM=os.path.join(root, "examples/bare_m0/board"), HONK_PLATFORM_ARCH="armv6m", HONK_EXEC=os.path.join(root, "scripts/qemu-microbit.sh"))
 
 # what docs/limits.md says is not there, and what takes too long
 NOT_WASM = {"time_format": "time zones: only UTC", "dns_lookup": "no interfaces, no multicast", "exec_pipes": "no pipes"}
-NOT_BARE = {"big_more": "2 minutes in QEMU alone"}
-NOT_AVR = {"native": "over a million calls, too slow in the emulator", "native_more": "right, but over 30 s", "rand_port": "right, but over 30 s", "sort_numbers": "17010 lists, over 100 s", "map_delete": "more than 8 KB, after a minute"}
+NO_C = {"ffi": "calls C's library"}
+NOT_BARE = {**NO_C, "big_more": "2 minutes in QEMU alone"}
+NOT_AVR = {**NO_C, "native": "over a million calls, too slow in the emulator", "native_more": "right, but over 30 s", "rand_port": "right, but over 30 s", "sort_numbers": "17010 lists, over 100 s", "map_delete": "more than 8 KB, after a minute"}
 
 def expected(d):
     text = open(os.path.join(d, "expected.out"), encoding="utf-8", errors="replace").read()
@@ -57,14 +62,22 @@ def one(name):
         return name, "timeout", ""
     out = r.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
     err = r.stderr.decode("utf-8", "replace")
+    lacks = re.search(r"undefined (?:symbol: |reference to `)(\w+)", err)
+    if lacks: # (a helper the target lacks)
+        return name, "differ", lacks[0]
     if r.returncode != 0 and ("honk build" in err or "do not fit an AVR" in err or ".hk:" in err and r.stdout == b""):
         if avr and ".s:" in err and ": error: " in err: # (honk's or LLVM's assembly is wrong: not a matter of size)
             return name, "differ", next(l for l in err.splitlines() if ": error: " in l)
         return name, "hosted", err.strip().splitlines()[0] if err.strip() else ""
     want, code, werr = expected(d)
     # one UART: the board writes stdout and stderr to the same place
-    if avr and ("panic: out of memory" in out or "panic: stack overflow" in out):
-        return name, "hosted", "8 KB of memory are too few"
+    if (avr or arm) and ("panic: out of memory" in out or "panic: stack overflow" in out):
+        return name, "hosted", "its memory is too small"
+    sp = re.search(r"Lockup[^$]*?R13=([0-9a-f]{8})", err)
+    if arm and sp and int(sp[1], 16) < 0x20000000: # (below the RAM)
+        return name, "hosted", "a frame larger than its stack"
+    if arm:
+        code = 0
     if wasm and out == want and err == werr and r.returncode == code:
         return name, "ok", ""
     if not wasm and (out == want or out == want + werr) and r.returncode == code:
@@ -91,7 +104,7 @@ for kind in ("ok", "differ", "timeout", "hosted", "skip"):
         for n, why in items:
             print(f"  {n}: {why}")
 bad = bool(res.get("differ") or res.get("timeout"))
-okfile = os.path.join(root, "scripts", "wasm-ok.txt" if wasm else "riscv-ok.txt" if riscv else "avr-ok.txt" if avr else "bare-ok.txt")
+okfile = os.path.join(root, "scripts", "wasm-ok.txt" if wasm else "riscv-ok.txt" if riscv else "avr-ok.txt" if avr else "arm-ok.txt" if arm else "bare-ok.txt")
 if not filt and os.path.exists(okfile):
     want = {l.strip() for l in open(okfile) if l.strip() and not l.startswith("#")}
     got = {n for n, _ in res.get("ok", [])}

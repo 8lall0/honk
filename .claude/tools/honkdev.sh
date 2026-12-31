@@ -61,6 +61,10 @@ bare() {
     command -v qemu-system-riscv32 >/dev/null || return 0
     scripts/soft.sh 2 >/dev/null && HONK_ARCH=riscv32 python3 scripts/bare.py ./honk | grep -v '^  new'
     [ "${PIPESTATUS[0]}" = 0 ] || return 1
+    if command -v qemu-system-arm >/dev/null; then
+        HONK_ARCH=armv6m python3 scripts/bare.py ./honk | grep -v '^  new'
+        [ "${PIPESTATUS[0]}" = 0 ] || return 1
+    fi
     command -v qemu-system-avr >/dev/null || return 0
     HONK_ARCH=avr python3 scripts/bare.py ./honk | grep -v '^  new'
     [ "${PIPESTATUS[0]}" = 0 ] || return 1

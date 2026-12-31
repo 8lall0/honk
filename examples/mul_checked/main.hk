@@ -1,0 +1,26 @@
+// Multiplications at the edge of an i32, the last one past it: a chip that
+// multiplies fewer bits at once does the check with a helper.
+module main
+
+import "fmt"
+
+// num reads a number while the program runs (constants are checked before).
+func num(s string) i32 {
+    let mut v = i64(0)
+    for i in 0..len(s) {
+        if s[i] != '-' {
+            v = v * 10 + i64(s[i] - '0')
+        }
+    }
+    if s[0] == '-' {
+        v = -v
+    }
+    return i32(v)
+}
+
+func main() {
+    let min = num("-2147483648")
+    fmt.Println(num("46340") * num("46340"), num("-46341") * num("46340"), num("65536") * num("-32768"))
+    fmt.Println(min * num("1"), num("0") * min, num("-7") * num("-9"), num("715827882") * num("3"))
+    fmt.Println(min * num("-1"))
+}

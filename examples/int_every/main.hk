@@ -1,0 +1,104 @@
+// Every operation of the compiler's own on every kind of number, with values
+// the C compiler cannot know: on a target without an instruction for one, a
+// helper its libraries lack does not link.
+module main
+
+import "fmt"
+import "math/bits"
+import "strconv"
+
+func i8s(x i8, y i8, k i64) {
+    fmt.Println("i8", x / y, x % y, x & y, x | y, x ^ y, x << k, x >> k, x < y, max(x, y), min(x, y))
+    fmt.Println(wrapAdd(x, x), wrapSub(y, x), wrapMul(x, x), x / y * y + x % y == x, -x)
+    fmt.Println(i64(f64(x) / 4096), f32(y), i8(f64(y)), i8(f32(y)))
+}
+
+func i16s(x i16, y i16, k i64) {
+    fmt.Println("i16", x / y, x % y, x & y, x | y, x ^ y, x << k, x >> k, x < y, max(x, y), min(x, y))
+    fmt.Println(wrapAdd(x, x), wrapSub(y, x), wrapMul(x, x), x / y * y + x % y == x, -x)
+    fmt.Println(i64(f64(x) / 4096), f32(y), i16(f64(y)), i16(f32(y)))
+}
+
+func i32s(x i32, y i32, k i64) {
+    fmt.Println("i32", x / y, x % y, x & y, x | y, x ^ y, x << k, x >> k, x < y, max(x, y), min(x, y))
+    fmt.Println(wrapAdd(x, x), wrapSub(y, x), wrapMul(x, x), x / y * y + x % y == x, -x)
+    fmt.Println(i64(f64(x) / 4096), f32(y), i32(f64(y)), i32(f32(y)))
+}
+
+func i64s(x i64, y i64, k i64) {
+    fmt.Println("i64", x / y, x % y, x & y, x | y, x ^ y, x << k, x >> k, x < y, max(x, y), min(x, y))
+    fmt.Println(wrapAdd(x, x), wrapSub(y, x), wrapMul(x, x), x / y * y + x % y == x, -x)
+    fmt.Println(i64(f64(x) / 4096), f32(y), i64(f64(y)), i64(f32(y)))
+}
+
+func u8s(x u8, y u8, k i64) {
+    fmt.Println("u8", x / y, x % y, x & y, x | y, x ^ y, x << k, x >> k, x < y, max(x, y), min(x, y))
+    fmt.Println(wrapAdd(x, x), wrapSub(y, x), wrapMul(x, x), x / y * y + x % y == x, ^x)
+    fmt.Println(i64(f64(x) / 4096), f32(y), u8(f64(y)), u8(f32(y)))
+}
+
+func u16s(x u16, y u16, k i64) {
+    fmt.Println("u16", x / y, x % y, x & y, x | y, x ^ y, x << k, x >> k, x < y, max(x, y), min(x, y))
+    fmt.Println(wrapAdd(x, x), wrapSub(y, x), wrapMul(x, x), x / y * y + x % y == x, ^x)
+    fmt.Println(i64(f64(x) / 4096), f32(y), u16(f64(y)), u16(f32(y)))
+}
+
+func u32s(x u32, y u32, k i64) {
+    fmt.Println("u32", x / y, x % y, x & y, x | y, x ^ y, x << k, x >> k, x < y, max(x, y), min(x, y))
+    fmt.Println(wrapAdd(x, x), wrapSub(y, x), wrapMul(x, x), x / y * y + x % y == x, ^x)
+    fmt.Println(i64(f64(x) / 4096), f32(y), u32(f64(y)), u32(f32(y)))
+}
+
+func u64s(x u64, y u64, k i64) {
+    fmt.Println("u64", x / y, x % y, x & y, x | y, x ^ y, x << k, x >> k, x < y, max(x, y), min(x, y))
+    fmt.Println(wrapAdd(x, x), wrapSub(y, x), wrapMul(x, x), x / y * y + x % y == x, ^x)
+    fmt.Println(i64(f64(x) / 4096), f32(y), u64(f64(y)), u64(f32(y)))
+}
+
+func main() {
+    let k, _ = strconv.ParseInt("3", 10)
+    let i8a, _ = strconv.ParseInt("-7", 10)
+    let i8b, _ = strconv.ParseInt("3", 10)
+    i8s(i8(i8a), i8(i8b), k)
+    let i16a, _ = strconv.ParseInt("-3001", 10)
+    let i16b, _ = strconv.ParseInt("7", 10)
+    i16s(i16(i16a), i16(i16b), k)
+    let i32a, _ = strconv.ParseInt("-700001", 10)
+    let i32b, _ = strconv.ParseInt("1009", 10)
+    i32s(i32(i32a), i32(i32b), k)
+    let i64a, _ = strconv.ParseInt("-7000000000001", 10)
+    let i64b, _ = strconv.ParseInt("100003", 10)
+    i64s(i64(i64a), i64(i64b), k)
+    let u8a, _ = strconv.ParseUint("250", 10)
+    let u8b, _ = strconv.ParseUint("3", 10)
+    u8s(u8(u8a), u8(u8b), k)
+    let u16a, _ = strconv.ParseUint("60001", 10)
+    let u16b, _ = strconv.ParseUint("7", 10)
+    u16s(u16(u16a), u16(u16b), k)
+    let u32a, _ = strconv.ParseUint("4000000007", 10)
+    let u32b, _ = strconv.ParseUint("1009", 10)
+    u32s(u32(u32a), u32(u32b), k)
+    let u64a, _ = strconv.ParseUint("17000000000000000003", 10)
+    let u64b, _ = strconv.ParseUint("100003", 10)
+    u64s(u64(u64a), u64(u64b), k)
+    let u = u64a
+    let v = u32(u32a)
+    let hi1, lo1 = bits.Mul64(u, u)
+    fmt.Println(hi1, lo1)
+    let hi2, lo2 = bits.Mul32(v, v)
+    fmt.Println(hi2, lo2)
+    let hi3, lo3 = bits.Add64(u, u, 1)
+    fmt.Println(hi3, lo3)
+    let hi4, lo4 = bits.Sub64(1, u, 1)
+    fmt.Println(hi4, lo4)
+    let hi5, lo5 = bits.Div64(5, u, u)
+    fmt.Println(hi5, lo5)
+    fmt.Println(bits.LeadingZeros64(u >> 9), bits.LeadingZeros32(v >> 9), bits.TrailingZeros64(u << 9), bits.TrailingZeros32(v << 9))
+    fmt.Println(bits.OnesCount64(u), bits.OnesCount32(v), bits.Len64(u), bits.Len32(v))
+    fmt.Println(bits.RotateLeft64(u, k), bits.RotateLeft32(v, k), bits.ReverseBytes64(u), bits.ReverseBytes32(v))
+    fmt.Println(bits.Reverse64(u), bits.Reverse32(v), bits.Reverse16(u16(u16a)), bits.Reverse8(u8(u8a)))
+    let f, _ = strconv.ParseFloat("2.75")
+    let g = f32(f)
+    fmt.Println(g + g, g - 5, g * g, g / 3, -g, g < 3, g == 2.75, f64(g) == f)
+    fmt.Println(f + f, f - 5, f * f, f / 3, -f, f < 3, f != 2.75, i32(f), u8(g))
+}
