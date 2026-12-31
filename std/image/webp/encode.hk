@@ -1,0 +1,644 @@
+module webp
+
+import "encoding/binary"
+import "image"
+import "slices"
+import "time"
+
+// Encode is m as a file, without a loss.
+func Encode(m image.Image) []u8 {
+    let mut out = clone([]u8("RIFF"))
+    append(mut out, 0, 0, 0, 0)
+    append(mut out, []u8("WEBP")...)
+    still(mut out, m)
+    return ended(out)
+}
+
+// EncodeAll is a as a file, without a loss. Delays are written in thousandths of
+// a second.
+func EncodeAll(a image.Animation) []u8 {
+    if len(a.Frames) == 0 || a.W < 1 || a.H < 1 || a.W > 1 << 14 || a.H > 1 << 14 {
+        panic("webp: a picture without frames, or larger than 16384 pixels")
+    }
+    let mut out = clone([]u8("RIFF"))
+    append(mut out, 0, 0, 0, 0)
+    append(mut out, []u8("WEBPVP8X")...)
+    let le = binary.LittleEndian
+    le.AppendUint32(mut out, 10)
+    append(mut out, 0x12, 0, 0, 0) // it moves, and there may be opacity
+    num24(mut out, a.W - 1)
+    num24(mut out, a.H - 1)
+    append(mut out, []u8("ANIM")...)
+    le.AppendUint32(mut out, 6)
+    le.AppendUint32(mut out, 0)
+    le.AppendUint16(mut out, u16(min(max(a.Plays, 0), 65535)))
+    // places are even here, and nothing comes back: else each frame is whole
+    let mut plain = true
+    for f in a.Frames {
+        if f.X < 0 || f.Y < 0 || f.X + f.Image.W > a.W || f.Y + f.Image.H > a.H {
+            panic("webp: a frame outside of the picture")
+        }
+        plain = plain && f.X % 2 == 0 && f.Y % 2 == 0 && f.Dispose != image.Previous
+    }
+    if plain {
+        for f in a.Frames {
+            let mut how = u8(0)
+            if f.Dispose == image.Erase {
+                how |= 1
+            }
+            if f.Replace {
+                how |= 2
+            }
+            moving(mut out, f.Image, f.X, f.Y, f.Delay, how)
+        }
+    } else {
+        a.Each(func(i i64, m image.Image) bool {
+            moving(mut out, m, 0, 0, a.Frames[i].Delay, 2)
+            return true
+        })
+    }
+    return ended(out)
+}
+
+func num24(out mut []u8, v i64) {
+    append(mut out, u8(v & 255), u8(v >> 8 & 255), u8(v >> 16 & 255))
+}
+
+// ended writes how long the file is.
+func ended(given own []u8) []u8 {
+    let mut out = given
+    if len(out) > 0xfffffff0 {
+        panic("webp: a file of more than 4 GB")
+    }
+    binary.LittleEndian.PutUint32(mut out[4:8], u32(len(out) - 8))
+    return out
+}
+
+func moving(out mut []u8, m image.Image, x i64, y i64, delay time.Duration, how u8) {
+    let at = len(out)
+    append(mut out, []u8("ANMF")...)
+    append(mut out, 0, 0, 0, 0)
+    num24(mut out, x / 2)
+    num24(mut out, y / 2)
+    num24(mut out, m.W - 1)
+    num24(mut out, m.H - 1)
+    num24(mut out, min(max(i64(delay / time.Millisecond), 0), 1 << 24 - 1))
+    append(mut out, how)
+    still(mut out, m)
+    binary.LittleEndian.PutUint32(mut out[at + 4:at + 8], u32(len(out) - at - 8))
+}
+
+// still writes m's pixels as a part.
+func still(out mut []u8, m image.Image) {
+    if m.W < 1 || m.H < 1 || m.W > 1 << 14 || m.H > 1 << 14 || len(m.Pix) != m.W * m.H * m.Format.Size() {
+        panic("webp: a picture of no size, larger than 16384 pixels, or with other pixels than its size says")
+    }
+    let mut p []u32
+    if m.Format == image.RGBA {
+        p = numbered(m)
+    } else {
+        p = numbered(m.To(image.RGBA))
+    }
+    let mut w = writer{}
+    w.put(0x2f, 8)
+    w.put(m.W - 1, 14)
+    w.put(m.H - 1, 14)
+    if m.Opaque() {
+        w.put(0, 4)
+    } else {
+        w.put(1, 4)
+    }
+    w.lossless(p, m.W, m.H)
+    w.end()
+    append(mut out, []u8("VP8L")...)
+    binary.LittleEndian.AppendUint32(mut out, u32(len(w.out)))
+    append(mut out, w.out...)
+    if len(w.out) % 2 == 1 {
+        append(mut out, 0)
+    }
+}
+
+func numbered(m image.Image) []u32 {
+    let mut p = make([]u32, m.W * m.H)
+    for i in 0..len(p) {
+        p[i] = u32(m.Pix[i * 4 + 3]) << 24 | u32(m.Pix[i * 4]) << 16 | u32(m.Pix[i * 4 + 1]) << 8 | u32(m.Pix[i * 4 + 2])
+    }
+    return p
+}
+
+// writer puts bits from the lowest on.
+struct writer {
+    out  []u8
+    have u64
+    n    i64
+}
+
+func (w mut writer) put(v i64, n i64) {
+    w.have |= u64(v) << u64(w.n)
+    w.n += n
+    for w.n >= 8 {
+        append(mut w.out, u8(w.have & 255))
+        w.have >>= 8
+        w.n -= 8
+    }
+}
+
+func (w mut writer) end() {
+    if w.n > 0 {
+        append(mut w.out, u8(w.have & 255))
+        w.have = 0
+        w.n = 0
+    }
+}
+
+func (w mut writer) lossless(given []u32, width i64, h i64) {
+    let mut p = clone(given)
+    let mut sorted = clone(given)
+    slices.Sort(mut sorted)
+    slices.Compact(mut sorted)
+    let colors = sorted
+    if len(colors) <= 256 {
+        w.put(1, 1)
+        w.put(3, 2)
+        w.put(len(colors) - 1, 8)
+        let mut help = clone(colors)
+        for let mut i = len(help) - 1; i > 0; i-- {
+            help[i] = less(help[i], help[i - 1])
+        }
+        w.pixels(help, len(help), false)
+        let mut by = 0
+        if len(colors) <= 2 {
+            by = 3
+        } else if len(colors) <= 4 {
+            by = 2
+        } else if len(colors) <= 16 {
+            by = 1
+        }
+        let across = parts(width, by)
+        let mut small = make([]u32, across * h)
+        let mut last = 0
+        for i in 0..len(p) {
+            if colors[last] != p[i] {
+                let at, _ = slices.BinarySearch(colors, p[i])
+                last = at
+            }
+            let x = i % width
+            small[i / width * across + x >> by] |= u32(last) << u32(8 + (x & (1 << by - 1)) * (8 >> by))
+        }
+        for i in 0..len(small) {
+            small[i] |= 0xff000000
+        }
+        w.put(0, 1)
+        w.pixels(small, across, true)
+        return
+    }
+    for i in 0..len(p) {
+        let g = p[i] >> 8 & 255
+        p[i] = less(p[i], g << 16 | g)
+    }
+    w.put(1, 1)
+    w.put(2, 2)
+    // each square of 16 pixels is guessed in the way that leaves the least
+    let by = 4
+    let across = parts(width, by)
+    let mut ways = make([]u32, across * parts(h, by))
+    let mut left = make([]u32, len(p))
+    for ty in 0..parts(h, by) {
+        for tx in 0..across {
+            let mut best = u32(0)
+            let mut least = -1
+            for how in 0..14 {
+                let mut sum = 0
+                for y in max(ty << by, 1)..min((ty + 1) << by, h) {
+                    for x in max(tx << by, 1)..min((tx + 1) << by, width) {
+                        let i = y * width + x
+                        sum += size(less(p[i], guessed(u32(how), p[i - 1], p[i - width], p[i - width - 1], p[i - width + 1])))
+                    }
+                    if least >= 0 && sum >= least {
+                        break
+                    }
+                }
+                if least < 0 || sum < least {
+                    least = sum
+                    best = u32(how)
+                }
+            }
+            ways[ty * across + tx] = 0xff000000 | best << 8
+        }
+    }
+    for y in 0..h {
+        for x in 0..width {
+            let i = y * width + x
+            if x == 0 && y == 0 {
+                left[i] = less(p[i], 0xff000000)
+            } else if y == 0 {
+                left[i] = less(p[i], p[i - 1])
+            } else if x == 0 {
+                left[i] = less(p[i], p[i - width])
+            } else {
+                left[i] = less(p[i], guessed(ways[y >> by * across + x >> by] >> 8 & 15, p[i - 1], p[i - width], p[i - width - 1], p[i - width + 1]))
+            }
+        }
+    }
+    w.put(1, 1)
+    w.put(0, 2)
+    w.put(by - 2, 3)
+    w.pixels(ways, across, false)
+    w.put(0, 1)
+    w.pixels(left, width, true)
+}
+
+// less takes each part away by itself, round 256.
+func less(a u32, b u32) u32 {
+    return wrapSub(a | 0xff00ff, b & 0xff00ff00) & 0xff00ff00 | wrapSub(a | 0xff00ff00, b & 0xff00ff) & 0xff00ff
+}
+
+// size is how far from 0 the parts of a pixel are.
+func size(v u32) i64 {
+    let mut sum = 0
+    for k in [4]u32{0, 8, 16, 24} {
+        let b = part(v, k)
+        sum += min(b, 256 - b)
+    }
+    return sum
+}
+
+// step is a pixel, or when n is not 0 a copy of n pixels from v before.
+struct step {
+    n i64
+    v i64
+}
+
+// steps finds what comes again.
+func steps(p []u32, width i64) []step {
+    let mut out []step
+    let slots = 1 << 16
+    let mut first = make([]i64, slots) // by two pixels, 1 + the last place that had them
+    let mut before = make([]i64, len(p))
+    let slot = func(i i64) i64 { return i64(wrapMul(u64(p[i]) << 32 | u64(p[i + 1]), 0x9e3779b97f4a7c15) >> 48) }
+    let long = func(a i64, i i64) i64 {
+        let most = min(len(p) - i, 4096)
+        let mut n = 0
+        for n < most && p[a + n] == p[i + n] {
+            n++
+        }
+        return n
+    }
+    let mut i = 0
+    for i < len(p) {
+        let mut best = 0
+        let mut from = 0
+        for d in [2]i64{1, width} {
+            if d <= i {
+                let n = long(i - d, i)
+                if n > best {
+                    best = n
+                    from = d
+                }
+            }
+        }
+        if i + 1 < len(p) {
+            let mut at = first[slot(i)]
+            let mut tries = 48
+            for at > 0 && tries > 0 && i - at + 1 <= 1 << 20 - 120 && best < 4096 {
+                let a = at - 1
+                if i + best < len(p) && p[a + best] == p[i + best] {
+                    let n = long(a, i)
+                    if n > best {
+                        best = n
+                        from = i - a
+                    }
+                }
+                at = before[a]
+                tries--
+            }
+        }
+        let mut n = 1
+        if best >= 3 {
+            append(mut out, step{ n: best, v: from })
+            n = best
+        } else {
+            append(mut out, step{ v: i64(p[i]) })
+        }
+        for k in i..min(i + n, len(p) - 1) {
+            let s = slot(k)
+            before[k] = first[s]
+            first[s] = k + 1
+        }
+        i += n
+    }
+    return out
+}
+
+// symbol gives the code of a length or distance, and the bits after it.
+func symbol(v i64) (i64, i64, i64) {
+    let d = v - 1
+    if d < 4 {
+        return d, 0, 0
+    }
+    let mut high = 2
+    for d >> (high + 1) > 0 {
+        high++
+    }
+    return 2 * high + d >> (high - 1) & 1, high - 1, d & (1 << (high - 1) - 1)
+}
+
+func (w mut writer) pixels(p []u32, width i64, whole bool) {
+    let found = steps(p, width)
+    let mut close = map[i64]i64{} // the distances that have a short name
+    for i, e in near {
+        let d = max(i64(e) >> 4 * width + 8 - i64(e) & 15, 1)
+        if !close.has(d) {
+            close.set(d, i + 1)
+        }
+    }
+    // with the last colors kept, and without
+    let mut best writer
+    for cached in [2]i64{0, 9} {
+        if cached > 0 && (!whole || len(p) < 256) {
+            break
+        }
+        let mut t = clone(w)
+        t.out = []u8{}
+        t.write(p, found, close, cached, whole)
+        if cached == 0 || len(t.out) < len(best.out) {
+            best = t
+        }
+    }
+    append(mut w.out, best.out...)
+    w.have = best.have
+    w.n = best.n
+}
+
+func (w mut writer) write(p []u32, found []step, close map[i64]i64, cached i64, whole bool) {
+    let mut freq = [][]i64{make([]i64, 280), make([]i64, 256), make([]i64, 256), make([]i64, 256), make([]i64, 40)}
+    if cached > 0 {
+        w.put(1, 1)
+        w.put(cached, 4)
+        for _ in 0..1 << cached {
+            append(mut freq[0], 0)
+        }
+    } else {
+        w.put(0, 1)
+    }
+    if whole {
+        w.put(0, 1)
+    }
+    let mut codes [][]i64
+    let mut sizes [][]u8
+    // counted first, then written
+    for turn in 0..2 {
+        if turn == 1 {
+            for f in freq {
+                let mut s = lengths(f, 15)
+                w.tree(mut s)
+                append(mut codes, coded(s))
+                append(mut sizes, s)
+            }
+        }
+        let mut cache = make([]u32, 1 << cached)
+        let mut at = 0
+        for s in found {
+            if s.n == 0 {
+                let v = u32(s.v)
+                let slot = i64(wrapMul(v, 0x1e35a7bd) >> u32(32 - max(cached, 1)))
+                if cached > 0 && cache[slot] == v {
+                    if turn == 0 {
+                        freq[0][280 + slot]++
+                    } else {
+                        w.put(codes[0][280 + slot], i64(sizes[0][280 + slot]))
+                    }
+                } else {
+                    for k, shift in [4]i64{8, 16, 0, 24} {
+                        let b = s.v >> shift & 255
+                        if turn == 0 {
+                            freq[k][b]++
+                        } else {
+                            w.put(codes[k][b], i64(sizes[k][b]))
+                        }
+                    }
+                }
+            } else {
+                let a, more, rest = symbol(s.n)
+                let mut d = s.v + 120
+                if close.has(s.v) {
+                    let name, _ = close.get(s.v)
+                    d = name
+                }
+                let b, more2, rest2 = symbol(d)
+                if turn == 0 {
+                    freq[0][256 + a]++
+                    freq[4][b]++
+                } else {
+                    w.put(codes[0][256 + a], i64(sizes[0][256 + a]))
+                    w.put(rest, more)
+                    w.put(codes[4][b], i64(sizes[4][b]))
+                    w.put(rest2, more2)
+                }
+            }
+            let end = at + max(s.n, 1)
+            if cached > 0 {
+                for i in at..end {
+                    cache[i64(wrapMul(p[i], 0x1e35a7bd) >> u32(32 - cached))] = p[i]
+                }
+            }
+            at = end
+        }
+    }
+}
+
+// lengths gives each value's code its length, most at the longest, for how often
+// they come; one alone has 0.
+func lengths(freq []i64, most i64) []u8 {
+    let mut out = make([]u8, len(freq))
+    let mut used []i64
+    for i, f in freq {
+        if f > 0 {
+            append(mut used, i)
+        }
+    }
+    if len(used) == 0 {
+        return out
+    }
+    if len(used) == 1 {
+        out[used[0]] = 1
+        return out
+    }
+    let mut least = 1
+    for {
+        // the rarest two are joined, again and again; if a code gets too long the
+        // rare ones are taken for less rare
+        let mut leaves []i64
+        for i in used {
+            append(mut leaves, max(freq[i], least) << 16 | i)
+        }
+        slices.Sort(mut leaves)
+        let n = len(leaves)
+        let mut weight = make([]i64, 2 * n - 1)
+        let mut above = make([]i64, 2 * n - 1)
+        for i in 0..n {
+            weight[i] = leaves[i] >> 16
+        }
+        let mut a = 0
+        let mut b = n
+        for made in n..2 * n - 1 {
+            for _ in 0..2 {
+                let mut c = b
+                if a < n && (b >= made || weight[a] <= weight[b]) {
+                    c = a
+                    a++
+                } else {
+                    b++
+                }
+                weight[made] += weight[c]
+                above[c] = made
+            }
+        }
+        let mut deep = make([]i64, 2 * n - 1)
+        let mut deepest = 0
+        for let mut i = 2 * n - 3; i >= 0; i-- {
+            deep[i] = deep[above[i]] + 1
+            deepest = max(deepest, deep[i])
+        }
+        if deepest <= most {
+            for i in 0..n {
+                out[leaves[i] & 0xffff] = u8(deep[i])
+            }
+            return out
+        }
+        least *= 2
+    }
+}
+
+// coded gives the codes of those lengths, the first bit the lowest.
+func coded(sizes []u8) []i64 {
+    let mut out = make([]i64, len(sizes))
+    let mut some = 0
+    for s in sizes {
+        if s > 0 {
+            some++
+        }
+    }
+    if some < 2 {
+        return out
+    }
+    let mut code = 0
+    for n in 1..16 {
+        for i, s in sizes {
+            if i64(s) == n {
+                let mut c = code
+                for _ in 0..n {
+                    out[i] = out[i] << 1 | c & 1
+                    c >>= 1
+                }
+                code++
+            }
+        }
+        code <<= 1
+    }
+    return out
+}
+
+// tree writes the lengths of a set of codes. (One alone takes no bits after.)
+func (w mut writer) tree(sizes mut []u8) {
+    let mut used []i64
+    for i, s in sizes {
+        if s > 0 {
+            append(mut used, i)
+        }
+    }
+    if len(used) == 0 {
+        append(mut used, 0)
+    }
+    if len(used) <= 2 && used[len(used) - 1] < 256 {
+        w.put(1, 1)
+        w.put(len(used) - 1, 1)
+        if used[0] < 2 {
+            w.put(0, 1)
+            w.put(used[0], 1)
+        } else {
+            w.put(1, 1)
+            w.put(used[0], 8)
+        }
+        if len(used) == 2 {
+            w.put(used[1], 8)
+        } else {
+            sizes[used[0]] = 0
+        }
+        return
+    }
+    // the lengths, runs of them told at once
+    let mut says [][2]i64
+    let mut i = 0
+    let mut before = u8(8)
+    for i < len(sizes) {
+        let mut n = 1
+        for i + n < len(sizes) && sizes[i + n] == sizes[i] {
+            n++
+        }
+        i += n
+        let v = sizes[i - 1]
+        if v == 0 {
+            for n >= 3 {
+                let k = min(n, 138)
+                if k > 10 {
+                    append(mut says, [2]i64{18, k - 11})
+                } else {
+                    append(mut says, [2]i64{17, k - 3})
+                }
+                n -= k
+            }
+        } else {
+            if v != before {
+                append(mut says, [2]i64{i64(v), 0})
+                before = v
+                n--
+            }
+            for n >= 3 {
+                let k = min(n, 6)
+                append(mut says, [2]i64{16, k - 3})
+                n -= k
+            }
+        }
+        for _ in 0..n {
+            append(mut says, [2]i64{i64(v), 0})
+        }
+    }
+    let mut freq = make([]i64, 19)
+    for s in says {
+        freq[s[0]]++
+    }
+    let small = lengths(freq, 7)
+    let codes = coded(small)
+    let mut many = 19
+    for many > 4 && small[order[many - 1]] == 0 {
+        many--
+    }
+    w.put(0, 1)
+    w.put(many - 4, 4)
+    for k in 0..many {
+        w.put(i64(small[order[k]]), 3)
+    }
+    w.put(0, 1)
+    let mut kinds = 0
+    for f in freq {
+        if f > 0 {
+            kinds++
+        }
+    }
+    for s in says {
+        if kinds > 1 {
+            w.put(codes[s[0]], i64(small[s[0]]))
+        }
+        if s[0] == 16 {
+            w.put(s[1], 2)
+        } else if s[0] == 17 {
+            w.put(s[1], 3)
+        } else if s[0] == 18 {
+            w.put(s[1], 7)
+        }
+    }
+    if len(used) == 1 {
+        sizes[used[0]] = 0
+    }
+}

@@ -1,0 +1,801 @@
+module webp
+
+import "encoding/binary"
+import "image"
+import "math"
+
+// The lossy writer: a key frame of VP8 with one part. Each square is guessed in
+// the way that costs least, counting both what is lost and the bits.
+
+// EncodeLossy is m as a file that only looks like it, of a quality from 0 to
+// 100; opacity stays exact.
+func EncodeLossy(m image.Image, quality i64) []u8 {
+    if quality < 0 || quality > 100 {
+        panic("webp: the quality is from 0 to 100")
+    }
+    if m.W < 1 || m.H < 1 || m.W > 16383 || m.H > 16383 || len(m.Pix) != m.W * m.H * m.Format.Size() {
+        panic("webp: a picture of no size, larger than 16383 pixels, or with other pixels than its size says")
+    }
+    if m.Format != image.RGBA {
+        return EncodeLossy(m.To(image.RGBA), quality)
+    }
+    let mut data []u8
+    // the ways to guess must fit in 512 KB: a huge picture has the simple ones
+    let first, fits = shrink(m, quality, true)
+    data = first
+    if !fits {
+        let again, ok = shrink(m, quality, false)
+        if !ok {
+            return Encode(m)
+        }
+        data = again
+    }
+    let le = binary.LittleEndian
+    let mut out = clone([]u8("RIFF"))
+    append(mut out, 0, 0, 0, 0)
+    append(mut out, []u8("WEBP")...)
+    if !m.Opaque() {
+        append(mut out, []u8("VP8X")...)
+        le.AppendUint32(mut out, 10)
+        append(mut out, 0x10, 0, 0, 0)
+        num24(mut out, m.W - 1)
+        num24(mut out, m.H - 1)
+        let mut p = make([]u32, m.W * m.H)
+        for i in 0..len(p) {
+            p[i] = 0xff000000 | u32(m.Pix[i * 4 + 3]) << 8
+        }
+        let mut w = writer{}
+        w.put(1, 8)
+        w.lossless(p, m.W, m.H)
+        w.end()
+        append(mut out, []u8("ALPH")...)
+        le.AppendUint32(mut out, u32(len(w.out)))
+        append(mut out, w.out...)
+        if len(w.out) % 2 == 1 {
+            append(mut out, 0)
+        }
+    }
+    append(mut out, []u8("VP8 ")...)
+    le.AppendUint32(mut out, u32(len(data)))
+    append(mut out, data...)
+    if len(data) % 2 == 1 {
+        append(mut out, 0)
+    }
+    return ended(out)
+}
+
+// odd writes bits that are not as likely to be 0 as 1; or counts, at which odds
+// each was asked for.
+struct odd {
+    out   []u8
+    low   u64
+    top   u64
+    n     i64
+    count [][2]i64 // by the number of the odds, when it only counts
+}
+
+func newOdd() odd {
+    return odd{ top: 255, n: 24 }
+}
+
+// bit writes v, 0 in odds of 256 cases.
+func (o mut odd) bit(v i64, odds u8) {
+    let split = 1 + ((o.top - 1) * u64(odds)) >> 8
+    if v == 1 {
+        o.low += split
+        o.top -= split
+    } else {
+        o.top = split
+    }
+    for o.top < 128 {
+        o.top <<= 1
+        o.low <<= 1
+        if o.low >> 32 != 0 {
+            // one more: the bytes before take it
+            let mut i = len(o.out) - 1
+            for i >= 0 && o.out[i] == 255 {
+                o.out[i] = 0
+                i--
+            }
+            if i >= 0 {
+                o.out[i]++
+            }
+            o.low &= 0xffffffff
+        }
+        o.n--
+        if o.n == 0 {
+            append(mut o.out, u8(o.low >> 24 & 255))
+            o.low &= 0xffffff
+            o.n = 8
+        }
+    }
+}
+
+func (o mut odd) num(v i64, n i64) {
+    for let mut i = n - 1; i >= 0; i-- {
+        o.bit(v >> i & 1, 128)
+    }
+}
+
+func (o mut odd) end() {
+    // enough zeros push out all that is there
+    for _ in 0..40 {
+        o.bit(0, 128)
+    }
+}
+
+// asked is bit with the odds of number i of table.
+func (o mut odd) asked(v i64, table []u8, i i64) {
+    if len(o.count) > 0 {
+        o.count[i][v]++
+        return
+    }
+    o.bit(v, table[i])
+}
+
+func (o mut odd) plain(v i64, odds u8) {
+    if len(o.count) == 0 {
+        o.bit(v, odds)
+    }
+}
+
+// say writes a block's numbers, as numbers reads them; it returns 1 when there
+// was one.
+func (o mut odd) say(b []i16, table []u8, kind i64, near i64, first i64) u8 {
+    let mut last = 15
+    for last >= first && b[last] == 0 {
+        last--
+    }
+    let base = kind * 264
+    let mut p = base + i64(bands[first]) * 33 + near * 11
+    if last < first {
+        o.asked(0, table, p)
+        return 0
+    }
+    o.asked(1, table, p)
+    for n in first..last + 1 {
+        let band = base + i64(bands[n + 1]) * 33
+        let v = max(i64(b[n]), -i64(b[n]))
+        if v == 0 {
+            o.asked(0, table, p + 1)
+            p = band
+            continue
+        }
+        o.asked(1, table, p + 1)
+        if v == 1 {
+            o.asked(0, table, p + 2)
+        } else {
+            o.asked(1, table, p + 2)
+            if v < 5 {
+                o.asked(0, table, p + 3)
+                if v == 2 {
+                    o.asked(0, table, p + 4)
+                } else {
+                    o.asked(1, table, p + 4)
+                    o.asked(v - 3, table, p + 5)
+                }
+            } else if v < 11 {
+                o.asked(1, table, p + 3)
+                o.asked(0, table, p + 6)
+                if v < 7 {
+                    o.asked(0, table, p + 7)
+                    o.plain(v - 5, 159)
+                } else {
+                    o.asked(1, table, p + 7)
+                    o.plain((v - 7) >> 1, 165)
+                    o.plain((v - 7) & 1, 145)
+                }
+            } else {
+                o.asked(1, table, p + 3)
+                o.asked(1, table, p + 6)
+                let mut which = 0
+                for which < 3 && v >= 3 + 16 << which {
+                    which++
+                }
+                o.asked(which >> 1, table, p + 8)
+                o.asked(which & 1, table, p + 9 + which >> 1)
+                let rest = v - 3 - 8 << which
+                let mut many = 3 + which
+                if which == 3 {
+                    many = 11
+                }
+                for i in 0..many {
+                    o.plain(rest >> (many - 1 - i) & 1, large[which * 11 + i])
+                }
+            }
+        }
+        if v == 1 {
+            p = band + 11
+        } else {
+            p = band + 22
+        }
+        if b[n] < 0 {
+            o.plain(1, 128)
+        } else {
+            o.plain(0, 128)
+        }
+        if n < 15 {
+            if n == last {
+                o.asked(0, table, p)
+            } else {
+                o.asked(1, table, p)
+            }
+        }
+    }
+    return 1
+}
+
+// made is what was chosen for a square.
+struct made {
+    small  bool
+    whole  i64
+    modes  [16]u8
+    colors i64
+    b      []i16 // the numbers as written: 16 blocks of light, 4 and 4 of color, the means
+    some   bool
+}
+
+// maker is what the squares are made with.
+struct maker {
+    d     vp8
+    src   [3]layer
+    by    [6]i64
+    price i64 // of a bit, 256 times
+}
+
+// into transforms the difference of 4 x 4 pixels and what was guessed.
+func into(src layer, l layer, at i64, b mut [16]i64) {
+    let mut t [16]i64
+    for y in 0..4 {
+        let i = at + y * l.stride
+        let d0 = i64(src.pix[i]) - i64(l.pix[i])
+        let d1 = i64(src.pix[i + 1]) - i64(l.pix[i + 1])
+        let d2 = i64(src.pix[i + 2]) - i64(l.pix[i + 2])
+        let d3 = i64(src.pix[i + 3]) - i64(l.pix[i + 3])
+        let a0 = d0 + d3
+        let a1 = d1 + d2
+        let a2 = d1 - d2
+        let a3 = d0 - d3
+        t[y * 4] = (a0 + a1) * 8
+        t[y * 4 + 1] = (a2 * 2217 + a3 * 5352 + 1812) >> 9
+        t[y * 4 + 2] = (a0 - a1) * 8
+        t[y * 4 + 3] = (a3 * 2217 - a2 * 5352 + 937) >> 9
+    }
+    for x in 0..4 {
+        let a0 = t[x] + t[x + 12]
+        let a1 = t[x + 4] + t[x + 8]
+        let a2 = t[x + 4] - t[x + 8]
+        let a3 = t[x] - t[x + 12]
+        b[x] = (a0 + a1 + 7) >> 4
+        b[x + 4] = (a2 * 2217 + a3 * 5352 + 12000) >> 16
+        if a3 != 0 {
+            b[x + 4]++
+        }
+        b[x + 8] = (a0 - a1 + 7) >> 4
+        b[x + 12] = (a3 * 2217 - a2 * 5352 + 51000) >> 16
+    }
+}
+
+// divided divides a number; what is left is dropped a little more than half the
+// time, as a 0 costs less.
+func divided(v i64, by i64, part i64) i64 {
+    let a = min((max(v, -v) + by * part / 256) / by, 2047)
+    if v < 0 {
+        return -a
+    }
+    return a
+}
+
+// cost is about how many bits a number takes, 256 times.
+func cost(v i64) i64 {
+    let mut a = max(v, -v)
+    if a == 0 {
+        return 100
+    }
+    let mut used = 700
+    for a > 1 {
+        a >>= 1
+        used += 450
+    }
+    return used
+}
+
+// block writes the numbers of a block in out, and puts them in full, multiplied
+// back; it returns what they cost.
+func block(b [16]i64, first i64, dc i64, ac i64, out mut []i16, at i64, full mut [400]i64) i64 {
+    let mut sum = 0
+    let mut zeros = 0
+    for n in first..16 {
+        let z = i64(zigzag[n])
+        let mut by = ac
+        let mut part = 110
+        if z == 0 {
+            by = dc
+            part = 124
+        }
+        let v = divided(b[z], by, part)
+        out[at + n] = i16(v)
+        full[at + z] = v * by
+        if v == 0 {
+            zeros += cost(0)
+        } else {
+            sum += zeros + cost(v)
+            zeros = 0
+        }
+    }
+    return sum
+}
+
+// lost is how much pixels differ from the source, squared.
+func lost(src layer, l layer, at i64, n i64) i64 {
+    let mut sum = 0
+    for y in 0..n {
+        for x in 0..n {
+            let i = at + y * l.stride + x
+            let d = i64(src.pix[i]) - i64(l.pix[i])
+            sum += d * d
+        }
+    }
+    return sum
+}
+
+func (k mut maker) keep(which i64, at i64, n i64) []u8 {
+    let mut out = make([]u8, n * n)
+    let s = k.d.layers[which].stride
+    for y in 0..n {
+        for x in 0..n {
+            out[y * n + x] = k.d.layers[which].pix[at + y * s + x]
+        }
+    }
+    return out
+}
+
+func (k mut maker) back(which i64, at i64, n i64, pix []u8) {
+    let s = k.d.layers[which].stride
+    for y in 0..n {
+        for x in 0..n {
+            k.d.layers[which].pix[at + y * s + x] = pix[y * n + x]
+        }
+    }
+}
+
+// whole makes the light guessed at once in the best of four ways.
+func (k mut maker) whole(x i64, y i64, out mut made) i64 {
+    let at = k.d.layers[0].at(x * 16, y * 16)
+    let s = k.d.layers[0].stride
+    let mut best = -1
+    let mut pix []u8
+    for how in 0..4 {
+        guess(mut k.d.layers[0], at, how, x, y)
+        let mut full [400]i64
+        let mut b = make([]i16, 400)
+        let mut first [16]i64
+        let mut used = 512
+        for n in 0..16 {
+            let mut t [16]i64
+            into(k.src[0], k.d.layers[0], at + n / 4 * 4 * s + n % 4 * 4, mut t)
+            first[n] = t[0]
+            used += block(t, 1, k.by[0], k.by[1], mut b, n * 16, mut full)
+        }
+        let mut m [16]i64
+        for i in 0..4 {
+            let a0 = first[i * 4] + first[i * 4 + 2]
+            let a1 = first[i * 4 + 1] + first[i * 4 + 3]
+            let a2 = first[i * 4 + 1] - first[i * 4 + 3]
+            let a3 = first[i * 4] - first[i * 4 + 2]
+            m[i * 4] = a0 + a1
+            m[i * 4 + 1] = a3 + a2
+            m[i * 4 + 2] = a3 - a2
+            m[i * 4 + 3] = a0 - a1
+        }
+        for i in 0..4 {
+            let a0 = m[i] + m[i + 8]
+            let a1 = m[i + 4] + m[i + 12]
+            let a2 = m[i + 4] - m[i + 12]
+            let a3 = m[i] - m[i + 8]
+            m[i] = (a0 + a1) >> 1
+            m[i + 4] = (a3 + a2) >> 1
+            m[i + 8] = (a3 - a2) >> 1
+            m[i + 12] = (a0 - a1) >> 1
+        }
+        used += block(m, 0, k.by[2], k.by[3], mut b, 384, mut full)
+        means(mut full)
+        for n in 0..16 {
+            put(mut k.d.layers[0], at + n / 4 * 4 * s + n % 4 * 4, full, n * 16)
+        }
+        let all = lost(k.src[0], k.d.layers[0], at, 16) * 256 + used * k.price / 256
+        if best < 0 || all < best {
+            best = all
+            out.whole = how
+            out.b = b
+            pix = k.keep(0, at, 16)
+        }
+    }
+    k.back(0, at, 16, pix)
+    return best
+}
+
+// blocks makes the light guessed 4 x 4 pixels at a time; it gives up, with -1,
+// when that costs more than most.
+func (k mut maker) blocks(x i64, y i64, most i64, out mut made) i64 {
+    let at = k.d.layers[0].at(x * 16, y * 16)
+    let s = k.d.layers[0].stride
+    let mut right = [4]u8{127, 127, 127, 127}
+    if y > 0 {
+        for i in 0..4 {
+            right[i] = k.d.layers[0].pix[at - s + min(16 + i, (k.d.across - x) * 16 - 1)]
+        }
+    }
+    let mut above = k.d.above[x].modes
+    let mut left = k.d.left.modes
+    let mut all = 512 * k.price / 256
+    let mut b = make([]i16, 400)
+    for n in 0..16 {
+        let to = at + n / 4 * 4 * s + n % 4 * 4
+        let mut best = -1
+        let mut pix []u8
+        for how in 0..10 {
+            guess4(mut k.d.layers[0], to, how, n % 4 == 3, right)
+            let mut t [16]i64
+            into(k.src[0], k.d.layers[0], to, mut t)
+            let mut full [400]i64
+            let mut one = make([]i16, 16)
+            let mut used = block(t, 0, k.by[0], k.by[1], mut one, 0, mut full)
+            used += way(how, above[n % 4], left[n / 4])
+            put(mut k.d.layers[0], to, full, 0)
+            let c = lost(k.src[0], k.d.layers[0], to, 4) * 256 + used * k.price / 256
+            if best < 0 || c < best {
+                best = c
+                out.modes[n] = u8(how)
+                copy(mut b[n * 16:n * 16 + 16], one)
+                pix = k.keep(0, to, 4)
+            }
+        }
+        k.back(0, to, 4, pix)
+        above[n % 4] = out.modes[n]
+        left[n / 4] = out.modes[n]
+        all += best
+        if all > most {
+            return -1
+        }
+    }
+    out.b = b
+    return all
+}
+
+// asks gives the odds asked for a way to guess, and the answers.
+func asks(how i64) ([]i64, []i64) {
+    match how {
+        gDC {
+            return []i64{0}, []i64{0}
+        }
+        gTM {
+            return []i64{0, 1}, []i64{1, 0}
+        }
+        gVE {
+            return []i64{0, 1, 2}, []i64{1, 1, 0}
+        }
+        gHE {
+            return []i64{0, 1, 2, 3, 4}, []i64{1, 1, 1, 0, 0}
+        }
+        gRD {
+            return []i64{0, 1, 2, 3, 4, 5}, []i64{1, 1, 1, 0, 1, 0}
+        }
+        gVR {
+            return []i64{0, 1, 2, 3, 4, 5}, []i64{1, 1, 1, 0, 1, 1}
+        }
+        gLD {
+            return []i64{0, 1, 2, 3, 6}, []i64{1, 1, 1, 1, 0}
+        }
+        gVL {
+            return []i64{0, 1, 2, 3, 6, 7}, []i64{1, 1, 1, 1, 1, 0}
+        }
+        gHD {
+            return []i64{0, 1, 2, 3, 6, 7, 8}, []i64{1, 1, 1, 1, 1, 1, 0}
+        }
+        else {
+            return []i64{0, 1, 2, 3, 6, 7, 8}, []i64{1, 1, 1, 1, 1, 1, 1}
+        }
+    }
+}
+
+// way is how many bits a way to guess takes, 256 times.
+func way(how i64, above u8, left u8) i64 {
+    let p = (i64(above) * 10 + i64(left)) * 9
+    let which, answers = asks(how)
+    let mut odds = 1.0
+    for i, q in which {
+        let zero = f64(modeOdds[p + q]) / 256.0
+        if answers[i] == 0 {
+            odds *= zero
+        } else {
+            odds *= 1.0 - zero
+        }
+    }
+    return i64(-math.Log2(odds) * 256.0)
+}
+
+// tints makes the two colors.
+func (k mut maker) tints(x i64, y i64, out mut made) {
+    let mut best = -1
+    let mut kept [2][]u8
+    let mut b = make([]i16, 128)
+    for how in 0..4 {
+        let mut one = make([]i16, 400)
+        let mut full [400]i64
+        let mut used = 256
+        let mut far = 0
+        for w in 1..3 {
+            let at = k.d.layers[w].at(x * 8, y * 8)
+            let s = k.d.layers[w].stride
+            guess(mut k.d.layers[w], at, how, x, y)
+            for n in 0..4 {
+                let to = at + n / 2 * 4 * s + n % 2 * 4
+                let mut t [16]i64
+                into(k.src[w], k.d.layers[w], to, mut t)
+                let i = (12 + w * 4 + n) * 16
+                used += block(t, 0, k.by[4], k.by[5], mut one, i, mut full)
+                put(mut k.d.layers[w], to, full, i)
+            }
+            far += lost(k.src[w], k.d.layers[w], at, 8)
+        }
+        let all = far * 256 + used * k.price / 256
+        if best < 0 || all < best {
+            best = all
+            out.colors = how
+            copy(mut b, one[256:384])
+            for w in 1..3 {
+                kept[w - 1] = k.keep(w, k.d.layers[w].at(x * 8, y * 8), 8)
+            }
+        }
+    }
+    for w in 1..3 {
+        k.back(w, k.d.layers[w].at(x * 8, y * 8), 8, kept[w - 1])
+    }
+    copy(mut out.b[256:384], b)
+}
+
+// splitUp makes the light and colors of m, whole squares of them.
+func splitUp(m image.Image, across i64, down i64) [3]layer {
+    let mut out = [3]layer{newLayer(across, down, 16), newLayer(across, down, 8), newLayer(across, down, 8)}
+    let get = func(x i64, y i64) i64 { return (min(y, m.H - 1) * m.W + min(x, m.W - 1)) * 4 }
+    for y in 0..down * 16 {
+        let at = out[0].at(0, y)
+        for x in 0..across * 16 {
+            let i = get(x, y)
+            out[0].pix[at + x] = u8((16839 * i64(m.Pix[i]) + 33059 * i64(m.Pix[i + 1]) + 6420 * i64(m.Pix[i + 2]) + 1081344) >> 16)
+        }
+    }
+    for y in 0..down * 8 {
+        let at = out[1].at(0, y)
+        for x in 0..across * 8 {
+            let mut c [3]i64
+            for i in [4]i64{get(x * 2, y * 2), get(x * 2 + 1, y * 2), get(x * 2, y * 2 + 1), get(x * 2 + 1, y * 2 + 1)} {
+                for k in 0..3 {
+                    c[k] += i64(m.Pix[i + k])
+                }
+            }
+            out[1].pix[at + x] = byte((-9719 * c[0] - 19081 * c[1] + 28800 * c[2] + 33685504) >> 18)
+            out[2].pix[at + x] = byte((28800 * c[0] - 24116 * c[1] - 4684 * c[2] + 33685504) >> 18)
+        }
+    }
+    return out
+}
+
+func shrink(m image.Image, quality i64, small bool) ([]u8, bool) {
+    // the quality asked for as libwebp takes it
+    let mut c = f64(quality) / 100.0
+    if c < 0.75 {
+        c = c * 2.0 / 3.0
+    } else {
+        c = 2.0 * c - 1.0
+    }
+    let q = min(max(i64(127.0 * (1.0 - math.Cbrt(c))), 0), 127)
+    let across = (m.W + 15) / 16
+    let down = (m.H + 15) / 16
+    let dc = i64(dcTable[q])
+    let ac = i64(acTable[q])
+    let mut k = maker{ src: splitUp(m, across, down), by: [6]i64{dc, ac, dc * 2, max(ac * 155 / 100, 8), min(dc, 132), ac}, price: max(ac * ac * 256 * 9 / 256, 1) }
+    k.d = vp8{ across: across, down: down, layers: [3]layer{newLayer(across, down, 16), newLayer(across, down, 8), newLayer(across, down, 8)}, above: make([]square, across) }
+    let mut all []made
+    for y in 0..down {
+        k.d.left = square{}
+        for x in 0..across {
+            let mut one = made{}
+            let most = k.whole(x, y, mut one)
+            if small {
+                let at = k.d.layers[0].at(x * 16, y * 16)
+                let pix = k.keep(0, at, 16)
+                let mut two = made{ small: true }
+                if k.blocks(x, y, most, mut two) >= 0 {
+                    one = two
+                } else {
+                    k.back(0, at, 16, pix)
+                }
+            }
+            for i in 0..4 {
+                if one.small {
+                    k.d.above[x].modes[i] = one.modes[12 + i]
+                    k.d.left.modes[i] = one.modes[i * 4 + 3]
+                } else {
+                    k.d.above[x].modes[i] = u8(one.whole)
+                    k.d.left.modes[i] = u8(one.whole)
+                }
+            }
+            k.tints(x, y, mut one)
+            for v in one.b {
+                one.some = one.some || v != 0
+            }
+            append(mut all, one)
+        }
+    }
+
+    // the odds that suit these numbers: those worth their bits
+    let mut counted = newOdd()
+    counted.count = make([][2]i64, 1056)
+    let table = clone(oddsFirst[:])
+    k.tell(all, mut counted, table)
+    let mut odds = clone(oddsFirst[:])
+    let mut none = 0
+    for one in all {
+        if !one.some {
+            none++
+        }
+    }
+    let mut o = newOdd()
+    o.num(0, 2)
+    o.num(0, 1) // one part of one quality
+    o.num(0, 1)
+    let mut level = 0
+    if ac >= 12 {
+        level = min(ac * 3 / 16 + 2, 63)
+    }
+    o.num(level, 6)
+    o.num(0, 3)
+    o.num(0, 1)
+    o.num(0, 2)
+    o.num(q, 7)
+    o.num(0, 5)
+    o.num(0, 1)
+    let bitsOf = func(zeros i64, ones i64, p i64) f64 {
+        return -f64(zeros) * math.Log2(f64(p) / 256.0) - f64(ones) * math.Log2(1.0 - f64(p) / 256.0)
+    }
+    for i in 0..1056 {
+        let zeros = counted.count[i][0]
+        let ones = counted.count[i][1]
+        let p = i64(oddsFirst[i])
+        let mut to = p
+        if zeros + ones > 0 {
+            to = min(max((zeros * 256 + (zeros + ones) / 2) / (zeros + ones), 1), 255)
+        }
+        let change = f64(oddsChange[i]) / 256.0
+        let more = 8.0 - math.Log2(1.0 - change) + math.Log2(change)
+        if to != p && bitsOf(zeros, ones, p) > bitsOf(zeros, ones, to) + more {
+            o.bit(1, oddsChange[i])
+            o.num(to, 8)
+            odds[i] = u8(to)
+        } else {
+            o.bit(0, oddsChange[i])
+        }
+    }
+    let passes = u8(min(max((len(all) - none) * 256 / len(all), 1), 255))
+    o.num(1, 1)
+    o.num(i64(passes), 8)
+    for x in 0..across {
+        k.d.above[x] = square{}
+    }
+    for i, one in all {
+        let x = i % across
+        if x == 0 {
+            k.d.left = square{}
+        }
+        if one.some {
+            o.bit(0, passes)
+        } else {
+            o.bit(1, passes)
+        }
+        if one.small {
+            o.bit(0, 145)
+            for n in 0..16 {
+                let p = (i64(k.d.above[x].modes[n % 4]) * 10 + i64(k.d.left.modes[n / 4])) * 9
+                let which, answers = asks(i64(one.modes[n]))
+                for j in 0..len(which) {
+                    o.bit(answers[j], modeOdds[p + which[j]])
+                }
+                k.d.above[x].modes[n % 4] = one.modes[n]
+                k.d.left.modes[n / 4] = one.modes[n]
+            }
+        } else {
+            o.bit(1, 145)
+            if one.whole == gDC || one.whole == gVE {
+                o.bit(0, 156)
+                o.bit(one.whole / gVE, 163)
+            } else {
+                o.bit(1, 156)
+                if one.whole == gHE {
+                    o.bit(0, 128)
+                } else {
+                    o.bit(1, 128)
+                }
+            }
+            for j in 0..4 {
+                k.d.above[x].modes[j] = u8(one.whole)
+                k.d.left.modes[j] = u8(one.whole)
+            }
+        }
+        if one.colors == gDC {
+            o.bit(0, 142)
+        } else {
+            o.bit(1, 142)
+            if one.colors == gVE {
+                o.bit(0, 114)
+            } else {
+                o.bit(1, 114)
+                if one.colors == gHE {
+                    o.bit(0, 183)
+                } else {
+                    o.bit(1, 183)
+                }
+            }
+        }
+    }
+    o.end()
+    if len(o.out) >= 1 << 19 {
+        return []u8{}, false
+    }
+    let mut r = newOdd()
+    k.tell(all, mut r, odds)
+    r.end()
+    let mut out []u8
+    num24(mut out, len(o.out) << 5 | 16)
+    append(mut out, 0x9d, 1, 0x2a, u8(m.W & 255), u8(m.W >> 8), u8(m.H & 255), u8(m.H >> 8))
+    append(mut out, o.out...)
+    append(mut out, r.out...)
+    return out, true
+}
+
+// tell writes the numbers of all squares.
+func (k mut maker) tell(all []made, o mut odd, table []u8) {
+    for x in 0..k.d.across {
+        k.d.above[x].some = [9]u8{0, 0, 0, 0, 0, 0, 0, 0, 0}
+    }
+    for i, one in all {
+        let x = i % k.d.across
+        if x == 0 {
+            k.d.left.some = [9]u8{0, 0, 0, 0, 0, 0, 0, 0, 0}
+        }
+        if !one.some {
+            for n in 0..8 {
+                k.d.above[x].some[n] = 0
+                k.d.left.some[n] = 0
+            }
+            if !one.small {
+                k.d.above[x].some[8] = 0
+                k.d.left.some[8] = 0
+            }
+            continue
+        }
+        let mut kind = 3
+        let mut first = 0
+        if !one.small {
+            let v = o.say(one.b[384:400], table, 1, i64(k.d.above[x].some[8] + k.d.left.some[8]), 0)
+            k.d.above[x].some[8] = v
+            k.d.left.some[8] = v
+            kind = 0
+            first = 1
+        }
+        for n in 0..24 {
+            let mut a = n % 4
+            let mut l = n / 4
+            if n >= 16 {
+                kind = 2
+                first = 0
+                a = 4 + (n - 16) / 4 * 2 + n % 2
+                l = 4 + (n - 16) / 4 * 2 + n / 2 % 2
+            }
+            let v = o.say(one.b[n * 16:n * 16 + 16], table, kind, i64(k.d.above[x].some[a] + k.d.left.some[l]), first)
+            k.d.above[x].some[a] = v
+            k.d.left.some[l] = v
+        }
+    }
+}

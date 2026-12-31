@@ -411,6 +411,72 @@ func part(p u32, k u32) i64 {
     return i64(p >> k & 255)
 }
 
+// guessed is a pixel guessed in one of 14 ways from those to the left, above, and
+// above to the left and right.
+func guessed(how u32, l u32, t u32, tl u32, tr u32) u32 {
+    let mut v = u32(0xff000000)
+    match how {
+        1 {
+            v = l
+        }
+        2 {
+            v = t
+        }
+        3 {
+            v = tr
+        }
+        4 {
+            v = tl
+        }
+        5 {
+            v = half(half(l, tr), t)
+        }
+        6 {
+            v = half(l, tl)
+        }
+        7 {
+            v = half(l, t)
+        }
+        8 {
+            v = half(tl, t)
+        }
+        9 {
+            v = half(t, tr)
+        }
+        10 {
+            v = half(half(l, tl), half(t, tr))
+        }
+        11 {
+            let mut far = 0
+            for k in [4]u32{0, 8, 16, 24} {
+                let a = part(t, k) - part(tl, k)
+                let b = part(l, k) - part(tl, k)
+                far += max(a, -a) - max(b, -b)
+            }
+            v = t
+            if far < 0 {
+                v = l
+            }
+        }
+        12 {
+            v = 0
+            for k in [4]u32{0, 8, 16, 24} {
+                v |= u32(min(max(part(l, k) + part(t, k) - part(tl, k), 0), 255)) << k
+            }
+        }
+        13 {
+            let m = half(l, t)
+            v = 0
+            for k in [4]u32{0, 8, 16, 24} {
+                v |= u32(min(max(part(m, k) + (part(m, k) - part(tl, k)) / 2, 0), 255)) << k
+            }
+        }
+        else {
+        }
+    }
+    return v
+}
+
 func predicted(p mut []u32, c change, h i64) {
     let w = c.w
     let across = parts(w, c.by)
@@ -433,67 +499,7 @@ func predicted(p mut []u32, c change, h i64) {
             let l = p[i - 1]
             let tl = p[i - w - 1]
             let tr = p[i - w + 1] // (in the last column the first of this row)
-            let mut v = u32(0xff000000)
-            match c.help[y >> c.by * across + x >> c.by] >> 8 & 15 {
-                1 {
-                    v = l
-                }
-                2 {
-                    v = t
-                }
-                3 {
-                    v = tr
-                }
-                4 {
-                    v = tl
-                }
-                5 {
-                    v = half(half(l, tr), t)
-                }
-                6 {
-                    v = half(l, tl)
-                }
-                7 {
-                    v = half(l, t)
-                }
-                8 {
-                    v = half(tl, t)
-                }
-                9 {
-                    v = half(t, tr)
-                }
-                10 {
-                    v = half(half(l, tl), half(t, tr))
-                }
-                11 {
-                    let mut far = 0
-                    for k in [4]u32{0, 8, 16, 24} {
-                        let a = part(t, k) - part(tl, k)
-                        let b = part(l, k) - part(tl, k)
-                        far += max(a, -a) - max(b, -b)
-                    }
-                    v = t
-                    if far < 0 {
-                        v = l
-                    }
-                }
-                12 {
-                    v = 0
-                    for k in [4]u32{0, 8, 16, 24} {
-                        v |= u32(min(max(part(l, k) + part(t, k) - part(tl, k), 0), 255)) << k
-                    }
-                }
-                13 {
-                    let m = half(l, t)
-                    v = 0
-                    for k in [4]u32{0, 8, 16, 24} {
-                        v |= u32(min(max(part(m, k) + (part(m, k) - part(tl, k)) / 2, 0), 255)) << k
-                    }
-                }
-                else {
-                }
-            }
-            p[i] = add(p[i], v)
+            p[i] = add(p[i], guessed(c.help[y >> c.by * across + x >> c.by] >> 8 & 15, l, t, tl, tr))
         }
     }
 }

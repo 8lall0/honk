@@ -1,5 +1,6 @@
 module webp
 
+import "bytes"
 import "crypto/sha256"
 import "encoding/base64"
 import "encoding/hex"
@@ -47,6 +48,99 @@ func TestAsLibwebp(t mut testing.T) {
             }
         }
     }
+}
+
+func apart(a image.Image, b image.Image) i64 {
+    let mut most = 0
+    for i in 0..len(a.Pix) {
+        let d = i64(a.Pix[i]) - i64(b.Pix[i])
+        most = max(most, d, -d)
+    }
+    return most
+}
+
+func TestWrite(t mut testing.T) {
+    for size in [][2]i64{[2]i64{1, 1}, [2]i64{1, 9}, [2]i64{9, 1}, [2]i64{33, 47}, [2]i64{64, 16}, [2]i64{200, 130}} {
+        let mut m = image.New(size[0], size[1], image.RGBA)
+        for kind in 0..4 {
+            for y in 0..m.H {
+                for x in 0..m.W {
+                    let i = (y * m.W + x) * 4
+                    let v = [4]i64{0, x * 3 + y, (x * y) ^ (x * 31), x / 9 % 3 * 90}[kind]
+                    m.Pix[i] = u8(v & 255)
+                    m.Pix[i + 1] = u8((v + y) & 255)
+                    m.Pix[i + 2] = u8((v * 2) & 255)
+                    m.Pix[i + 3] = 255
+                    if kind == 2 {
+                        m.Pix[i + 3] = u8(1 + (x + y) % 255)
+                    }
+                }
+            }
+            let back, err = Decode(Encode(m))
+            if err != error.No || back.W != m.W || apart(m, back) != 0 {
+                t.Errorf("%v x %v, %v: not the same back (%v)", m.W, m.H, kind, err)
+            }
+            for q in [3]i64{0, 60, 100} {
+                let like, lerr = Decode(EncodeLossy(m, q))
+                if lerr != error.No || like.W != m.W || like.H != m.H {
+                    t.Fatal(m.W, m.H, kind, q, lerr)
+                }
+                for i in 0..m.W * m.H {
+                    if like.Pix[i * 4 + 3] != m.Pix[i * 4 + 3] {
+                        t.Fatal("other opacity", m.W, m.H, kind, q)
+                    }
+                }
+                if kind == 0 && q == 100 && apart(m, like) > 8 {
+                    t.Error("far from the picture", m.W, m.H, apart(m, like))
+                }
+            }
+        }
+    }
+}
+
+func TestWriteMoving(t mut testing.T) {
+    let data, _ = base64.StdEncoding.DecodeString(movingFile)
+    let a, _ = DecodeAll(data)
+    let b, err = DecodeAll(EncodeAll(a))
+    if err != error.No || len(b.Frames) != 3 || b.Plays != 3 || b.Frames[1].Delay != a.Frames[1].Delay {
+        t.Fatal(err, len(b.Frames), b.Plays)
+    }
+    let mut one []u8
+    let mut two []u8
+    a.Each(func(i i64, m image.Image) bool {
+        append(mut one, m.Pix...)
+        return true
+    })
+    b.Each(func(i i64, m image.Image) bool {
+        append(mut two, m.Pix...)
+        return true
+    })
+    if !bytes.Equal(one, two) {
+        t.Error("the frames differ")
+    }
+}
+
+// Any picture comes back the same, or alike when it is lossy.
+func FuzzEncode(f mut testing.F) {
+    f.Add([]u8("x0123456789"))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        if len(data) < 2 {
+            return
+        }
+        let wide = i64(data[0])
+        let w = min(1 + wide % 64, len(data) - 1)
+        let h = (len(data) - 1) / w
+        let mut m = image.New(w, h, image.Gray)
+        copy(mut m.Pix, data[1:1 + w * h])
+        let back, err = Decode(Encode(m))
+        if err != error.No || apart(m.To(image.RGBA), back) != 0 {
+            t.Fatal("not the same back", w, h, err)
+        }
+        let like, lerr = Decode(EncodeLossy(m, wide * 100 / 255))
+        if lerr != error.No || like.W != w || like.H != h {
+            t.Fatal("lossy", w, h, lerr)
+        }
+    })
 }
 
 func FuzzDecode(f mut testing.F) {
