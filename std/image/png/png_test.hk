@@ -6,6 +6,7 @@ import "errors"
 import "hash/crc32"
 import "image"
 import "io"
+import "simd"
 import "testing"
 
 // 6 x 7, interlaced, by ImageMagick: the pixel x, y is x*40, y*30, (x+y)*20
@@ -157,4 +158,21 @@ func FuzzDecode(f mut testing.F) {
             t.Errorf("a cut file says EOF alone")
         }
     })
+}
+
+// nearest gives what paeth does, for every three bytes.
+func TestNearest(t mut testing.T) {
+    let steps = simd.I16x8Of([8]i16{0, 1, 2, 3, 4, 5, 6, 7})
+    for a in 0..256 {
+        for b in 0..256 {
+            for let mut c = 0; c < 256; c += 8 {
+                let got = nearest(simd.SplatI16x8(i16(a)), simd.SplatI16x8(i16(b)), steps.Add(simd.SplatI16x8(i16(c)))).Array()
+                for k, v in got {
+                    if v != i16(paeth(u8(a), u8(b), u8(c + k))) {
+                        t.Fatal(a, b, c + k, v)
+                    }
+                }
+            }
+        }
+    }
 }

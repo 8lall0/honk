@@ -4368,6 +4368,49 @@ func (g mut Gen) simdNative(ck Checker, name string) string {
         return sp("%s%s\n  %%r = shufflevector %s %%a, %s %%b, <%d x i32> <%s>%s", simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), vt, vt, str(lanes),
             mask, simdOut("%r", ty))
     }
+    if op == "mulhi" {
+        let mut ext = "zext"
+        if kind == 'i' {
+            ext = "sext"
+        }
+        return sp("%s%s\n  %%x = %s %s %%a to <8 x i32>\n  %%y = %s %s %%b to <8 x i32>\n  %%m = mul <8 x i32> %%x, %%y\n  %%s = lshr <8 x i32> %%m, <i32 16, i32 16, i32 16, i32 16, i32 16, i32 16, i32 16, i32 16>\n  %%r = trunc <8 x i32> %%s to %s%s",
+            simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), ext, vt, ext, vt, vt, simdOut("%r", ty))
+    }
+    if op == "pairs" {
+        // (as x86's pmaddwd, which LLVM makes of it)
+        return sp("%s%s\n  %%x = sext %s %%a to <8 x i32>\n  %%y = sext %s %%b to <8 x i32>\n  %%m = mul <8 x i32> %%x, %%y\n  %%e = shufflevector <8 x i32> %%m, <8 x i32> poison, <4 x i32> <i32 0, i32 2, i32 4, i32 6>\n  %%o = shufflevector <8 x i32> %%m, <8 x i32> poison, <4 x i32> <i32 1, i32 3, i32 5, i32 7>\n  %%r = add <4 x i32> %%e, %%o%s",
+            simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), vt, vt, simdOut("%r", "i32x4"))
+    }
+    if op == "narrows" || op == "narrowu" {
+        let to = parts[2]
+        let tl, tet, tb, _ = simdType(to)
+        let mut least = -(1 << (tb - 1))
+        let mut most = 1 << (tb - 1) - 1
+        if op == "narrowu" {
+            least = 0
+            most = 1 << tb - 1
+        }
+        let mut order = ""
+        let mut lows = ""
+        let mut highs = ""
+        for i in 0..tl {
+            if i > 0 {
+                append(mut order, ", ")
+                append(mut lows, ", ")
+                append(mut highs, ", ")
+            }
+            append(mut order, sp("i32 %d", str(i)))
+            append(mut lows, sp("%s %d", et, str(least)))
+            append(mut highs, sp("%s %d", et, str(most)))
+        }
+        let wt = sp("<%d x %s>", str(tl), et)
+        let suf = sp("v%di%d", str(tl), str(bits))
+        g.useIntrinsic(sp("declare %s @llvm.smax.%s(%s, %s)", wt, suf, wt, wt))
+        g.useIntrinsic(sp("declare %s @llvm.smin.%s(%s, %s)", wt, suf, wt, wt))
+        return sp("%s%s\n  %%w = shufflevector %s %%a, %s %%b, <%d x i32> <%s>\n  %%l = call %s @llvm.smax.%s(%s %%w, %s <%s>)\n  %%h = call %s @llvm.smin.%s(%s %%l, %s <%s>)\n  %%r = trunc %s %%h to <%d x %s>%s",
+            simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), vt, vt, str(tl), order, wt, suf, wt, wt, lows, wt, suf, wt, wt, highs, wt, str(tl), tet,
+            simdOut("%r", to))
+    }
     if op == "lanes" {
         // rotate lanes left by k mod lanes: a constant k folds the switch
         let mut out = simdIn("%p0", "a", ty)

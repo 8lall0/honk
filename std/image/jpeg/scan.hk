@@ -5,8 +5,8 @@ import "io"
 // huff is a table of codes.
 struct huff {
     fast [512]u16 // by the next 9 bits: the code's length << 8 | its value, 0 when it is longer
-    soon [512]i32 // the same with the number after it, when that too is in the 9 bits: the
-    // number << 16 | the zeros before it << 8 | the length of both
+    soon [512]u32 // of the same codes: the zeros before a number << 24 | the number's
+    // bits << 16 | the code's << 8 | both's
     most [18]i64 // the last code of each length, + 1, moved up to 16 bits
     skip [17]i64 // from a code to its value's place
     vals []u8
@@ -36,15 +36,9 @@ func newHuff(counts []u8, vals []u8) (huff, bool) {
     t.most[17] = 1 << 16
     for i in 0..512 {
         let f = i64(t.fast[i])
-        let size = f & 15
-        let long = f >> 8 + size
-        if f != 0 && size > 0 && long <= 9 {
-            let raw = i >> (9 - long) & (1 << size - 1)
-            let mut v = raw
-            if raw >> (size - 1) == 0 {
-                v = raw - 1 << size + 1
-            }
-            t.soon[i] = i32(v << 16 | (f >> 4 & 15) << 8 | long)
+        if f != 0 {
+            let size = f & 15
+            t.soon[i] = u32((f >> 4 & 15) << 24 | size << 16 | f >> 8 << 8 | f >> 8 + size)
         }
     }
     return t, true
@@ -307,24 +301,28 @@ func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, a
         if have < 32 {
             hold, have = s.held(data, hold, have)
         }
-        let both = i64(ac.soon[i64(hold >> 55)])
-        if both != 0 {
-            z += both >> 8 & 15
+        let e = i64(ac.soon[i64(hold >> 55)])
+        if e >> 16 & 15 != 0 {
+            z += e >> 24
             if z > 63 {
                 return bad("a block too long")
             }
-            hold <<= u64(both & 15)
-            have -= both & 15
-            b[i64(zigzag[z])] = small(both >> 16 * q[z])
+            // the number's bits, on top; those that start with 0 are below 0
+            let top = hold << u64(e >> 8 & 15)
+            let size = u64(e >> 16 & 15)
+            let v = i64(top >> (64 - size)) - (1 << size - 1) & (i64(top >> 63) - 1)
+            hold <<= u64(e & 31)
+            have -= e & 31
+            b[i64(zigzag[z])] = i16((v * q[z]) << 48 >> 48)
             last = z
             z++
             continue
         }
-        let f = i64(ac.fast[i64(hold >> 55)])
-        let mut c = f & 255
+        let f = e >> 8 & 15
+        let mut c = e >> 24 << 4
         if f != 0 {
-            hold <<= u64(f >> 8)
-            have -= f >> 8
+            hold <<= u64(f)
+            have -= f
         } else {
             s.bits = hold
             s.n = have

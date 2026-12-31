@@ -1787,11 +1787,17 @@ func (g mut Gen) function(ck Checker, p load.Program, fd syntax.FuncDecl) string
     let mut syms, _ = ck.info.Params.getClone(fd.Id)
     let np = len(ck.ts.list[sig].Params)
     // a function given a function: inlined sooner (LLVM's hint), since the
-    // calls through it are then direct ones
+    // calls through it are then direct ones; one given vectors too
     g.hint = ""
     for i in 0..np {
         let pt = ck.ts.list[sig].Params[i]
-        if ck.ts.kind(pt.T) == KFunc {
+        let mut t = pt.T
+        if ck.ts.kind(t) == KArray {
+            t = ck.ts.list[t].Elem
+        }
+        let n = ck.ts.namedOf(t)
+        // (std/simd's vectors stay in registers only without a call)
+        if ck.ts.kind(pt.T) == KFunc || n >= 0 && ck.ts.named[n].Vector {
             g.hint = " inlinehint"
         }
         if g.srcParam(ck, fd.Id, i) {

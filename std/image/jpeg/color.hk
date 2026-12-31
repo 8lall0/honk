@@ -82,37 +82,45 @@ func (d decoder) whole() image.Image {
 // colored does as many pixels as go 16 at a time, and returns how many.
 func colored(out mut []u8, a []u8, b []u8, c []u8) i64 {
     let zero = simd.SplatU8x16(0)
+    let full = simd.SplatU8x16(255)
     let mut x = 0
     for x + 16 <= len(a) {
         let l = simd.LoadU8x16(a, x)
         let cb = simd.LoadU8x16(b, x)
         let cr = simd.LoadU8x16(c, x)
-        let ls = [2]simd.U16x8{l.InterleaveLo(zero).AsU16x8(), l.InterleaveHi(zero).AsU16x8()}
-        let bs = [2]simd.U16x8{cb.InterleaveLo(zero).AsU16x8(), cb.InterleaveHi(zero).AsU16x8()}
-        let rs = [2]simd.U16x8{cr.InterleaveLo(zero).AsU16x8(), cr.InterleaveHi(zero).AsU16x8()}
-        let none = simd.SplatU16x8(0)
-        for k in 0..2 {
-            four(mut out, (x + k * 8) * 4, ls[k].InterleaveLo(none).AsI32x4(), bs[k].InterleaveLo(none).AsI32x4(), rs[k].InterleaveLo(none).AsI32x4())
-            four(mut out, (x + k * 8 + 4) * 4, ls[k].InterleaveHi(none).AsI32x4(), bs[k].InterleaveHi(none).AsI32x4(), rs[k].InterleaveHi(none).AsI32x4())
-        }
+        let v = tones(l.InterleaveLo(zero).AsI16x8(), cb.InterleaveLo(zero).AsI16x8(), cr.InterleaveLo(zero).AsI16x8())
+        let w = tones(l.InterleaveHi(zero).AsI16x8(), cb.InterleaveHi(zero).AsI16x8(), cr.InterleaveHi(zero).AsI16x8())
+        let red = v[0].NarrowU(w[0])
+        let green = v[1].NarrowU(w[1])
+        let blue = v[2].NarrowU(w[2])
+        let rg = [2]simd.U16x8{red.InterleaveLo(green).AsU16x8(), red.InterleaveHi(green).AsU16x8()}
+        let ba = [2]simd.U16x8{blue.InterleaveLo(full).AsU16x8(), blue.InterleaveHi(full).AsU16x8()}
+        rg[0].InterleaveLo(ba[0]).StoreBytes(mut out, x * 4)
+        rg[0].InterleaveHi(ba[0]).StoreBytes(mut out, x * 4 + 16)
+        rg[1].InterleaveLo(ba[1]).StoreBytes(mut out, x * 4 + 32)
+        rg[1].InterleaveHi(ba[1]).StoreBytes(mut out, x * 4 + 48)
         x += 16
     }
     return x
 }
 
-func four(out mut []u8, at i64, l simd.I32x4, b simd.I32x4, r simd.I32x4) {
-    let half = simd.SplatI32x4(32768)
-    let mid = simd.SplatI32x4(128)
-    let most = simd.SplatI32x4(255)
-    let zero = simd.SplatI32x4(0)
+// tones is the red, green and blue of eight pixels. The factors have 16 bits:
+// 91881 is 65536 + 26345, 46802 is 65536 - 18734, and 116130 is 131072 - 14942.
+func tones(l simd.I16x8, b simd.I16x8, r simd.I16x8) [3]simd.I16x8 {
+    let mid = simd.SplatI16x8(128)
     let cb = b.Sub(mid)
     let cr = r.Sub(mid)
-    // with factors of 16 bits, which most computers multiply faster: 91881 is
-    // 65536 + 26345, 46802 is 65536 - 18734, and 116130 is 131072 - 14942
-    let red = l.Add(cr.Mul(simd.SplatI32x4(26345)).Add(cr.Shl(16)).Add(half).Shr(16)).Max(zero).Min(most)
-    let green = l.Add(cb.Mul(simd.SplatI32x4(-22554)).Add(cr.Mul(simd.SplatI32x4(18734))).Sub(cr.Shl(16)).Add(half).Shr(16)).Max(zero).Min(most)
-    let blue = l.Add(cb.Mul(simd.SplatI32x4(-14942)).Add(cb.Shl(17)).Add(half).Shr(16)).Max(zero).Min(most)
-    red.Or(green.Shl(8)).Or(blue.Shl(16)).Or(simd.SplatI32x4(-16777216)).StoreBytes(mut out, at)
+    let two = simd.SplatI16x8(2) // (by 16384 it is the half to round)
+    let red = l.Add(cr).Add(part16(cr.InterleaveLo(two), cr.InterleaveHi(two), pair(26345, 16384)))
+    let blue = l.Add(cb).Add(cb).Add(part16(cb.InterleaveLo(two), cb.InterleaveHi(two), pair(-14942, 16384)))
+    let half = simd.SplatI32x4(32768)
+    let by = pair(-22554, 18734)
+    let g = cb.InterleaveLo(cr).MulPairs(by).Add(half).Shr(16).Narrow(cb.InterleaveHi(cr).MulPairs(by).Add(half).Shr(16))
+    return [3]simd.I16x8{red, l.Sub(cr).Add(g), blue}
+}
+
+func part16(lo simd.I16x8, hi simd.I16x8, by simd.I16x8) simd.I16x8 {
+    return lo.MulPairs(by).Shr(16).Narrow(hi.MulPairs(by).Shr(16))
 }
 
 func pinch(v i64) u8 {

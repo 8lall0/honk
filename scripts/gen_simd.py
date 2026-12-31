@@ -209,6 +209,24 @@ func (a %(T)s) All() bool {
 """ % dict(T=T, t=t, b=b, sign=sign, what="arithmetic: the sign fills" if k == "i" else "logical"))
         if b >= 16:
             w("// ReverseBytes is each lane with its bytes in reverse order (big-endian\n// data).\nfunc (a %s) ReverseBytes() %s {\n    return v_bswap_%s(a)\n}\n" % (T, T, t))
+    if b == 16 and n == 8:
+        w("func v_mulhi_%s(a %s, b %s) %s\n" % (t, T, T, T))
+        w("// MulHigh is the high 16 bits of each 32-bit product.\nfunc (a %s) MulHigh(b %s) %s {\n    return v_mulhi_%s(a, b)\n}\n" % (T, T, T, t))
+    if t == "i16x8":
+        w("""func v_pairs_i16x8(a I16x8, b I16x8) I32x4
+
+// MulPairs is the 32-bit products of the lanes, each two neighbours added:
+// a0*b0 + a1*b1, a2*b2 + a3*b3 ... (wrapping, which only four lanes of -32768
+// do).
+func (a I16x8) MulPairs(b I16x8) I32x4 {
+    return v_pairs_i16x8(a, b)
+}
+""")
+    for (F, how, To, doc) in [("i32x4", "s", (("i",16,8)), "Narrow"), ("i16x8", "s", ("i",8,16), "Narrow"), ("i16x8", "u", ("u",8,16), "NarrowU")]:
+        if t == F:
+            N = tname(*To); m = nname(*To)
+            w("func v_narrow%s_%s_%s(a %s, b %s) %s\n" % (how, t, m, T, T, N))
+            w("// %s is the lanes of a and then of b with half the bits, each the nearest\n// a lane of %s can hold.\nfunc (a %s) %s(b %s) %s {\n    return v_narrow%s_%s_%s(a, b)\n}\n" % (doc, N, T, doc, T, N, how, t, m))
     w("""// Sum is the lanes added%(how)s.
 func (a %(T)s) Sum() %(E)s {
     return v_sum_%(t)s(a)

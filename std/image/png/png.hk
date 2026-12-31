@@ -376,26 +376,28 @@ func unfilter(row mut []u8, above []u8, how i64, step i64) bool {
     return true
 }
 
-// nearest is paeth for a pixel's samples at once.
+// nearest is paeth for a pixel's samples at once: without distances, by where
+// 3 * c - a - b is between the smaller and the larger of a and b.
 func nearest(a simd.I16x8, b simd.I16x8, c simd.I16x8) simd.I16x8 {
-    let p = b.Sub(c)
-    let q = a.Sub(c)
-    let r = p.Add(q)
-    let da = p.Max(p.Neg())
-    let db = q.Max(q.Neg())
-    let dc = r.Max(r.Neg())
-    let least = da.Min(db).Min(dc)
-    let left = least.Equal(da).AsI16x8()
-    let up = least.Equal(db).AsI16x8()
-    return a.And(left).Or(b.And(up).Or(c.AndNot(up)).AndNot(left))
+    let at = c.Add(c).Add(c).Sub(b).Sub(a)
+    let lo = a.Min(b)
+    let hi = a.Max(b)
+    let above = lo.Less(at).AsI16x8() // else hi
+    let below = at.Less(hi).AsI16x8() // else lo
+    return c.And(below).Or(lo.AndNot(below)).And(above).Or(hi.AndNot(above))
 }
 
-func four(b []u8, i i64, n i64) simd.I16x8 {
-    let mut v = u32(b[i]) | u32(b[i + 1]) << 8 | u32(b[i + 2]) << 16
-    if n == 4 {
-        v |= u32(b[i + 3]) << 24
-    }
+func four(v u32) simd.I16x8 {
     return simd.SplatU32x4(v).AsU8x16().InterleaveLo(simd.SplatU8x16(0)).AsI16x8()
+}
+
+// some is the n bytes at i, 3 or 4, the first the lowest.
+func some(b []u8, i i64, n i64) u32 {
+    let v = u32(b[i]) | u32(b[i + 1]) << 8 | u32(b[i + 2]) << 16
+    if n == 4 {
+        return v | u32(b[i + 3]) << 24
+    }
+    return v
 }
 
 // paeths is the fourth filter from the second pixel on, for n bytes a pixel, 3
@@ -404,19 +406,29 @@ func paeths(row mut []u8, above []u8, n i64) {
     if len(row) < n || len(above) < len(row) {
         return
     }
-    let low = simd.SplatI16x8(255)
-    let mut a = four(row, 0, n)
-    let mut c = four(above, 0, n)
+    let mut a = four(some(row, 0, n))
+    let mut c = four(some(above, 0, n))
     let mut i = n
     for i + n <= len(row) {
-        let b = four(above, i, n)
-        a = four(row, i, n).Add(nearest(a, b, c)).And(low)
+        let mut now = u32(0)
+        let mut over = u32(0)
+        if i + 4 <= len(row) {
+            now = binary.LittleEndian.Uint32(row[i:i + 4])
+            over = binary.LittleEndian.Uint32(above[i:i + 4])
+        } else {
+            now = some(row, i, n)
+            over = some(above, i, n)
+        }
+        let b = four(over)
+        // (bytes are added, that wrap)
+        a = four(now).AsU8x16().Add(nearest(a, b, c).AsU8x16()).AsI16x8()
         c = b
-        row[i] = u8(a.Get(0))
-        row[i + 1] = u8(a.Get(1))
-        row[i + 2] = u8(a.Get(2))
+        let v = a.NarrowU(a).AsU32x4().Get(0)
+        // (not a byte more, which the next one is to read)
+        binary.LittleEndian.PutUint16(mut row[i:i + 2], u16(v & 0xffff))
+        row[i + 2] = u8(v >> 16 & 255)
         if n == 4 {
-            row[i + 3] = u8(a.Get(3))
+            row[i + 3] = u8(v >> 24)
         }
         i += n
     }
@@ -461,6 +473,11 @@ func formOf(d head, clear bool) image.Format {
 func spread(out mut []u8, from []u8) {
     let mut i = 0
     let mut to = 0
+    for i + 4 <= len(from) && to + 4 <= len(out) {
+        binary.LittleEndian.PutUint32(mut out[to:to + 4], binary.LittleEndian.Uint32(from[i:i + 4]) | 0xff000000)
+        i += 3
+        to += 4
+    }
     for i + 3 <= len(from) && to + 4 <= len(out) {
         out[to] = from[i]
         out[to + 1] = from[i + 1]

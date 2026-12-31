@@ -983,7 +983,7 @@ func spread(out mut []u8, a []u8, b []u8) {
 // it returns how many.
 func toned(out mut []u8, l []u8, u []u8, v []u8) i64 {
     let zero = simd.SplatU8x16(0)
-    let none = simd.SplatU16x8(0)
+    let full = simd.SplatU8x16(255)
     // the last that spread made is before this
     let end = min(len(l), ((len(l) + 1) / 2 - 17) / 8 * 16)
     let mut x = 0
@@ -991,27 +991,32 @@ func toned(out mut []u8, l []u8, u []u8, v []u8) i64 {
         let a = simd.LoadU8x16(l, x)
         let b = simd.LoadU8x16(u, x)
         let c = simd.LoadU8x16(v, x)
-        let ls = [2]simd.U16x8{a.InterleaveLo(zero).AsU16x8(), a.InterleaveHi(zero).AsU16x8()}
-        let us = [2]simd.U16x8{b.InterleaveLo(zero).AsU16x8(), b.InterleaveHi(zero).AsU16x8()}
-        let vs = [2]simd.U16x8{c.InterleaveLo(zero).AsU16x8(), c.InterleaveHi(zero).AsU16x8()}
-        for k in 0..2 {
-            four4(mut out, (x + k * 8) * 4, ls[k].InterleaveLo(none).AsI32x4(), us[k].InterleaveLo(none).AsI32x4(), vs[k].InterleaveLo(none).AsI32x4())
-            four4(mut out, (x + k * 8 + 4) * 4, ls[k].InterleaveHi(none).AsI32x4(), us[k].InterleaveHi(none).AsI32x4(), vs[k].InterleaveHi(none).AsI32x4())
-        }
+        // each byte as the high half of 16 bits
+        let p = tones(zero.InterleaveLo(a).AsU16x8(), zero.InterleaveLo(b).AsU16x8(), zero.InterleaveLo(c).AsU16x8())
+        let q = tones(zero.InterleaveHi(a).AsU16x8(), zero.InterleaveHi(b).AsU16x8(), zero.InterleaveHi(c).AsU16x8())
+        let red = p[0].NarrowU(q[0])
+        let green = p[1].NarrowU(q[1])
+        let blue = p[2].NarrowU(q[2])
+        let rg = [2]simd.U16x8{red.InterleaveLo(green).AsU16x8(), red.InterleaveHi(green).AsU16x8()}
+        let ba = [2]simd.U16x8{blue.InterleaveLo(full).AsU16x8(), blue.InterleaveHi(full).AsU16x8()}
+        rg[0].InterleaveLo(ba[0]).StoreBytes(mut out, x * 4)
+        rg[0].InterleaveHi(ba[0]).StoreBytes(mut out, x * 4 + 16)
+        rg[1].InterleaveLo(ba[1]).StoreBytes(mut out, x * 4 + 32)
+        rg[1].InterleaveHi(ba[1]).StoreBytes(mut out, x * 4 + 48)
         x += 16
     }
     return x
 }
 
-func four4(out mut []u8, at i64, y simd.I32x4, u simd.I32x4, v simd.I32x4) {
-    let by = func(a simd.I32x4, k i32) simd.I32x4 { return a.Mul(simd.SplatI32x4(k)).Shr(8) }
-    let most = simd.SplatI32x4(255)
-    let zero = simd.SplatI32x4(0)
-    let l = by(y, 19077)
-    let red = l.Add(by(v, 26149)).Sub(simd.SplatI32x4(14234)).Shr(6).Max(zero).Min(most)
-    let green = l.Sub(by(u, 6419)).Sub(by(v, 13320)).Add(simd.SplatI32x4(8708)).Shr(6).Max(zero).Min(most)
-    let blue = l.Add(u.Mul(simd.SplatI32x4(16525)).Shr(7)).Sub(simd.SplatI32x4(17685)).Shr(6).Max(zero).Min(most)
-    red.Or(green.Shl(8)).Or(blue.Shl(16)).Or(simd.SplatI32x4(-16777216)).StoreBytes(mut out, at)
+// tones is the red, green and blue of eight pixels, whose light and colors are
+// times 256.
+func tones(y simd.U16x8, u simd.U16x8, v simd.U16x8) [3]simd.I16x8 {
+    let l = y.MulHigh(simd.SplatU16x8(19077))
+    let red = l.Add(v.MulHigh(simd.SplatU16x8(26149))).AsI16x8().Sub(simd.SplatI16x8(14234)).Shr(6)
+    let green = l.Sub(u.MulHigh(simd.SplatU16x8(6419))).Sub(v.MulHigh(simd.SplatU16x8(13320))).Add(simd.SplatU16x8(8708)).AsI16x8().Shr(6)
+    let least = simd.SplatU16x8(17685)
+    let blue = l.Add(u.MulHigh(simd.SplatU16x8(33050))).Max(least).Sub(least).Shr(6).AsI16x8()
+    return [3]simd.I16x8{red, green, blue}
 }
 
 // colored makes the picture: the colors, half as wide and high, are spread as

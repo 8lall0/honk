@@ -577,6 +577,13 @@ func (a U16x8) ReverseBytes() U16x8 {
     return v_bswap_u16x8(a)
 }
 
+func v_mulhi_u16x8(a U16x8, b U16x8) U16x8
+
+// MulHigh is the high 16 bits of each 32-bit product.
+func (a U16x8) MulHigh(b U16x8) U16x8 {
+    return v_mulhi_u16x8(a, b)
+}
+
 // Sum is the lanes added (wrapping).
 func (a U16x8) Sum() u16 {
     return v_sum_u16x8(a)
@@ -1860,6 +1867,38 @@ func (a I16x8) ReverseBytes() I16x8 {
     return v_bswap_i16x8(a)
 }
 
+func v_mulhi_i16x8(a I16x8, b I16x8) I16x8
+
+// MulHigh is the high 16 bits of each 32-bit product.
+func (a I16x8) MulHigh(b I16x8) I16x8 {
+    return v_mulhi_i16x8(a, b)
+}
+
+func v_pairs_i16x8(a I16x8, b I16x8) I32x4
+
+// MulPairs is the 32-bit products of the lanes, each two neighbours added:
+// a0*b0 + a1*b1, a2*b2 + a3*b3 ... (wrapping, which only four lanes of -32768
+// do).
+func (a I16x8) MulPairs(b I16x8) I32x4 {
+    return v_pairs_i16x8(a, b)
+}
+
+func v_narrows_i16x8_i8x16(a I16x8, b I16x8) I8x16
+
+// Narrow is the lanes of a and then of b with half the bits, each the nearest
+// a lane of I8x16 can hold.
+func (a I16x8) Narrow(b I16x8) I8x16 {
+    return v_narrows_i16x8_i8x16(a, b)
+}
+
+func v_narrowu_i16x8_u8x16(a I16x8, b I16x8) U8x16
+
+// NarrowU is the lanes of a and then of b with half the bits, each the nearest
+// a lane of U8x16 can hold.
+func (a I16x8) NarrowU(b I16x8) U8x16 {
+    return v_narrowu_i16x8_u8x16(a, b)
+}
+
 // Sum is the lanes added (wrapping).
 func (a I16x8) Sum() i16 {
     return v_sum_i16x8(a)
@@ -2180,6 +2219,14 @@ func (a I32x4) All() bool {
 // data).
 func (a I32x4) ReverseBytes() I32x4 {
     return v_bswap_i32x4(a)
+}
+
+func v_narrows_i32x4_i16x8(a I32x4, b I32x4) I16x8
+
+// Narrow is the lanes of a and then of b with half the bits, each the nearest
+// a lane of I16x8 can hold.
+func (a I32x4) Narrow(b I32x4) I16x8 {
+    return v_narrows_i32x4_i16x8(a, b)
 }
 
 // Sum is the lanes added (wrapping).
