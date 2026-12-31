@@ -420,6 +420,12 @@ func (p page) read() (image.Image, error) {
                     s.sum(mut plain, p.f.big, row, rows, each)
                 }
                 for y in 0..min(rows, h - ty * ph) {
+                    if s.bits == 8 && levels == 1 {
+                        let n = min(pw, w - tx * pw) * each
+                        let to = ((ty * ph + y) * w + tx * pw) * each
+                        copy(mut all[to:to + n], plain[y * row:y * row + n])
+                        continue
+                    }
                     for x in 0..min(pw, w - tx * pw) {
                         for k in 0..each {
                             let to = (((ty * ph + y) * w + tx * pw + x) * s.samples + level + k) * wide

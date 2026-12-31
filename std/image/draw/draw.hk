@@ -5,39 +5,71 @@
 module draw
 
 import "image"
+import "simd"
 
 // Over draws m on dst with its corner at x, y; what is clear in m shows dst.
 func Over(dst mut image.Image, m image.Image, x i64, y i64) {
+    let left = max(x, 0)
+    let wide = min(x + m.W, dst.W) - left
+    if wide <= 0 {
+        return
+    }
     let plain = dst.Format == image.RGBA && m.Format == image.RGBA
     for py in max(y, 0)..min(y + m.H, dst.H) {
-        for px in max(x, 0)..min(x + m.W, dst.W) {
-            if plain {
-                let i = ((py - y) * m.W + px - x) * 4
-                let o = (py * dst.W + px) * 4
-                let a = m.Pix[i + 3]
-                if a == 255 {
-                    for k in 0..4 {
-                        dst.Pix[o + k] = m.Pix[i + k]
-                    }
-                    continue
-                }
-                if a == 0 {
-                    continue
-                }
-                if dst.Pix[o + 3] == 255 {
-                    let n = i64(a)
-                    for k in 0..3 {
-                        dst.Pix[o + k] = u8((i64(m.Pix[i + k]) * n + i64(dst.Pix[o + k]) * (255 - n) + 127) / 255)
-                    }
-                    continue
-                }
-            }
+        if plain {
+            let i = ((py - y) * m.W + left - x) * 4
+            let o = (py * dst.W + left) * 4
+            overRow(mut dst.Pix[o:o + wide * 4], m.Pix[i:i + wide * 4])
+            continue
+        }
+        for px in left..left + wide {
             let c = m.At(px - x, py - y)
             if c.A != 0 {
                 dst.Set(px, py, image.Over(c, dst.At(px, py)))
             }
         }
     }
+}
+
+// overRow is Over for pixels of image.RGBA.
+func overRow(to mut []u8, from []u8) {
+    let full = simd.SplatU32x4(0xff000000)
+    let mut i = 0
+    for i + 4 <= len(from) {
+        // four that hide what is under them
+        for i + 16 <= len(from) {
+            let v = simd.LoadU32x4Bytes(from, i)
+            if !v.And(full).Equal(full).All() {
+                break
+            }
+            v.StoreBytes(mut to, i)
+            i += 16
+        }
+        if i + 4 > len(from) {
+            break
+        }
+        let a = i64(from[i + 3])
+        if a == 255 {
+            for k in 0..4 {
+                to[i + k] = from[i + k]
+            }
+        } else if a != 0 && to[i + 3] == 255 {
+            for k in 0..3 {
+                to[i + k] = u8((i64(from[i + k]) * a + i64(to[i + k]) * (255 - a) + 127) / 255)
+            }
+        } else if a != 0 {
+            let c = image.Over(color(from, i), color(to, i))
+            to[i] = image.narrow(c.R)
+            to[i + 1] = image.narrow(c.G)
+            to[i + 2] = image.narrow(c.B)
+            to[i + 3] = image.narrow(c.A)
+        }
+        i += 4
+    }
+}
+
+func color(p []u8, i i64) image.Color {
+    return image.Color{ R: u16(p[i]) * 257, G: u16(p[i + 1]) * 257, B: u16(p[i + 2]) * 257, A: u16(p[i + 3]) * 257 }
 }
 
 // Replace is Over with what is clear in m taking the place of dst too.

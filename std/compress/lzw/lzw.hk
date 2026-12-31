@@ -132,68 +132,92 @@ func (z mut Reader) fill() {
     z.made = 0
     z.given = 0
     let clear = 1 << z.w.lits
-    for z.made < 4096 {
+    // held here, not in z, they stay in registers
+    let mut made = 0
+    let mut last = z.last
+    let mut hi = z.w.hi
+    let early = z.w.early
+    let mut size = 1 // how long the last was
+    if last >= clear {
+        size = i64(z.size[last])
+    }
+    for made < 4096 {
         let code = z.code()
-        if code == none {
-            return
-        }
-        if code == clear {
-            z.w.reset()
-            z.last = none
-            continue
-        }
-        if code == clear + 1 {
+        if code < clear {
+            // one byte
+            z.out[made] = u8(max(code, 0))
+            if last != none {
+                if code < 0 {
+                    break
+                }
+                z.suffix[hi] = u8(code)
+                z.prefix[hi] = u16(last)
+                z.size[hi] = u16(size + 1)
+            } else if code < 0 {
+                break
+            }
+            made++
+            size = 1
+        } else if code <= clear + 1 {
+            if code == clear {
+                z.w.reset()
+                hi = z.w.hi
+                last = none
+                continue
+            }
             z.err = io.EOF
-            return
-        }
-        if code > z.w.hi {
-            z.err = ErrCode
-            return
-        }
-        // the code after the last one is that one's bytes and its first again
-        let mut c = code
-        let again = code == z.w.hi && z.last != none
-        if again {
-            c = z.last
-        }
-        // the last byte first; no code is longer than there are codes
-        let mut n = 1
-        if c >= clear {
-            n = i64(z.size[c])
-        }
-        let whole = n
-        let from = z.made
-        for c >= clear {
-            n--
-            z.out[from + n] = z.suffix[c]
-            c = i64(z.prefix[c])
-        }
-        z.out[from] = u8(c)
-        z.made += whole
-        if again {
-            z.out[z.made] = u8(c)
-            z.made++
-        }
-        if z.last != none {
-            z.suffix[z.w.hi] = u8(c)
-            z.prefix[z.w.hi] = u16(z.last)
-            z.size[z.w.hi] = 2
-            if z.last >= clear {
-                z.size[z.w.hi] = z.size[z.last] + 1
+            break
+        } else {
+            // the code after the last one is that one's bytes and its first again
+            let again = code == hi && last != none
+            if code > hi {
+                z.err = ErrCode
+                break
+            }
+            let mut c = code
+            let mut n = 1
+            if again {
+                c = last
+                n = size
+            } else {
+                n = i64(z.size[c])
+            }
+            // the last byte first; no code is longer than there are codes
+            let whole = n
+            for c >= clear {
+                n--
+                z.out[made + n] = z.suffix[c]
+                c = i64(z.prefix[c])
+            }
+            z.out[made] = u8(c)
+            made += whole
+            if last != none {
+                z.suffix[hi] = u8(c)
+                z.prefix[hi] = u16(last)
+                z.size[hi] = u16(size + 1)
+            }
+            size = whole
+            if again {
+                z.out[made] = u8(c)
+                made++
+                size++
             }
         }
-        z.last = code
-        z.w.hi++
-        if z.w.hi + z.w.early >= 1 << z.w.width {
+        last = code
+        hi++
+        if hi + early >= 1 << z.w.width {
             if z.w.width == maxWidth {
                 // full: no more codes are made until a clear
-                z.last = none
-                z.w.hi--
+                last = none
+                hi--
             } else {
                 z.w.width++
             }
         }
     }
+    z.made = made
+    z.last = last
+    z.w.hi = hi
 }
 
 func (z mut Reader) Read(p mut []u8) (i64, error) {
