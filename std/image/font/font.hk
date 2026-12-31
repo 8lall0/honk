@@ -1,0 +1,510 @@
+// Package font reads TrueType and OpenType fonts: what their letters look like,
+// as paths, and how they stand next to one another. A damaged font gives an
+// error or empty letters, never a panic.
+//
+//	let f, ?err = font.Parse(data, 0)
+//	c.Matrix = vector.Move(20.0, 60.0)
+//	c.Fill(f.Text("Honk", 48.0), vector.Solid(image.RGB(0, 0, 0)))
+module font
+
+import "image/vector"
+import "unicode/utf16"
+
+// Font is one font. Its lengths are in Units, so many to the size.
+struct Font {
+    Family  string
+    Style   string // such as Bold Italic
+    Weight  i64    // 400 is regular, 700 bold
+    Italic  bool
+    Units   i64
+    Ascent  i64 // how far the letters go up
+    Descent i64 // and down: less than 0
+    LineGap i64
+    data    []u8
+    base    i64 // where the font starts, in a file of many
+    cff     i64 // the CFF table, 0 for TrueType's outlines; then its parts
+    chars   i64
+    global  i64
+    local   i64
+    parts   i64
+    which   i64
+    glyf    i64 // where the tables start
+    loca    i64
+    hmtx    i64
+    cmap    i64 // the format 4 or 12 table
+    format  i64
+    long    bool // loca holds offsets of 32 bits
+    glyphs  i64
+    metrics i64     // how many glyphs have an advance of their own
+    pairs   [][]i64 // the tables of pairs that stand closer, of GPOS: of each list the first that knows a pair counts
+    kern    i64     // or the older one, 0 when there is none
+}
+
+struct point {
+    x  f64
+    y  f64
+    on bool
+}
+
+func (f Font) u8at(i i64) i64 {
+    if i < 0 || i >= len(f.data) {
+        return 0
+    }
+    return i64(f.data[i])
+}
+
+func (f Font) u16at(i i64) i64 {
+    return f.u8at(i) << 8 | f.u8at(i + 1)
+}
+
+func (f Font) i16at(i i64) i64 {
+    let v = f.u16at(i)
+    if v >= 0x8000 {
+        return v - 0x10000
+    }
+    return v
+}
+
+func (f Font) u32at(i i64) i64 {
+    return f.u16at(i) << 16 | f.u16at(i + 2)
+}
+
+func (f Font) table(tag string) i64 {
+    for i in 0..f.u16at(f.base + 4) {
+        let rec = f.base + 12 + i * 16
+        if rec + 16 <= len(f.data) && f.data[rec] == tag[0] && f.data[rec + 1] == tag[1] && f.data[rec + 2] == tag[2] && f.data[rec + 3] == tag[3] {
+            return f.u32at(rec + 8)
+        }
+    }
+    return 0
+}
+
+// Count is how many fonts a file has: one, but for collections (.ttc).
+func Count(data []u8) i64 {
+    if len(data) < 12 || data[0] != 't' || data[1] != 't' || data[2] != 'c' || data[3] != 'f' {
+        return 1
+    }
+    return min(i64(data[10]) << 8 | i64(data[11]), len(data) / 12)
+}
+
+// Parse reads a font: of a file of many the one with that number, from 0 on.
+func Parse(data own []u8, number i64) (Font, error) {
+    let mut f = Font{ data: data }
+    if f.u32at(0) == 0x74746366 {
+        f.base = f.u32at(12 + min(max(number, 0), 65535) * 4)
+    }
+    let head = f.table("head")
+    let hhea = f.table("hhea")
+    let maxp = f.table("maxp")
+    let cmap = f.table("cmap")
+    f.glyf = f.table("glyf")
+    f.loca = f.table("loca")
+    f.hmtx = f.table("hmtx")
+    let cff = f.table("CFF ")
+    if head == 0 || hhea == 0 || maxp == 0 || cmap == 0 || f.hmtx == 0 || cff == 0 && f.table("CBDT") == 0 && (f.glyf == 0 || f.loca == 0) {
+        return Font{}, error("font: not a TrueType or OpenType font (a table is missing)")
+    }
+    f.Units = f.u16at(head + 18)
+    f.long = f.u16at(head + 50) != 0
+    f.glyphs = f.u16at(maxp + 4)
+    if cff != 0 {
+        f.compact(cff)
+    }
+    f.metrics = f.u16at(hhea + 34)
+    f.Ascent = f.i16at(hhea + 4)
+    f.Descent = f.i16at(hhea + 6)
+    f.LineGap = f.i16at(hhea + 8)
+    if f.Units == 0 || f.metrics == 0 {
+        return Font{}, error("font: a damaged head or hhea table")
+    }
+    // the widest table of Unicode: format 12 before 4
+    for i in 0..f.u16at(cmap + 2) {
+        let sub = cmap + f.u32at(cmap + 4 + i * 8 + 4)
+        let platform = f.u16at(cmap + 4 + i * 8)
+        let format = f.u16at(sub)
+        if (platform == 0 || platform == 3) && (format == 4 || format == 12) && format > f.format {
+            f.format = format
+            f.cmap = sub
+        }
+    }
+    if f.format == 0 {
+        return Font{}, error("font: no table of Unicode")
+    }
+    f.named()
+    f.closer()
+    return f, error.No
+}
+
+// named reads what the font is called, and what it is like.
+func (f mut Font) named() {
+    let name = f.table("name")
+    let mut best = [2]i64{-1, -1}
+    if name != 0 {
+        let texts = name + f.u16at(name + 4)
+        for i in 0..min(f.u16at(name + 2), 1000) {
+            let r = name + 6 + i * 12
+            let id = f.u16at(r + 6)
+            if f.u16at(r) != 3 || id != 1 && id != 2 && id != 16 && id != 17 {
+                continue
+            }
+            // the name of the whole family before that of four, English first
+            let mut worth = 0
+            if id >= 16 {
+                worth = 2
+            }
+            if f.u16at(r + 4) == 0x409 {
+                worth++
+            }
+            let mut which = 0
+            if id == 2 || id == 17 {
+                which = 1
+            }
+            if worth <= best[which] {
+                continue
+            }
+            best[which] = worth
+            let mut units []u16
+            for j in 0..min(f.u16at(r + 8), 400) / 2 {
+                append(mut units, u16(f.u16at(texts + f.u16at(r + 10) + j * 2)))
+            }
+            let mut text = ""
+            for c in utf16.Decode(units) {
+                text += str(c)
+            }
+            if which == 0 {
+                f.Family = text
+            } else {
+                f.Style = text
+            }
+        }
+    }
+    f.Weight = 400
+    let os2 = f.table("OS/2")
+    if os2 != 0 {
+        f.Weight = min(max(f.u16at(os2 + 4), 1), 1000)
+        f.Italic = f.u16at(os2 + 62) & 0x201 != 0
+    }
+}
+
+// Index is the glyph of r, 0 when the font has none.
+func (f Font) Index(r rune) i64 {
+    let g = f.find(r)
+    if g < 0 || g >= f.glyphs {
+        return 0
+    }
+    return g
+}
+
+func (f Font) find(r rune) i64 {
+    let c = i64(r)
+    if f.format == 12 {
+        let mut lo = 0
+        let mut hi = f.u32at(f.cmap + 12)
+        for lo < hi {
+            let mid = (lo + hi) / 2
+            let g = f.cmap + 16 + mid * 12
+            if c < f.u32at(g) {
+                hi = mid
+            } else if c > f.u32at(g + 4) {
+                lo = mid + 1
+            } else {
+                return f.u32at(g + 8) + c - f.u32at(g)
+            }
+        }
+        return 0
+    }
+    if c > 0xffff {
+        return 0
+    }
+    let n = f.u16at(f.cmap + 6)
+    for let mut i = 0; i < n; i += 2 {
+        let end = f.u16at(f.cmap + 14 + i)
+        if c > end {
+            continue
+        }
+        let start = f.u16at(f.cmap + 16 + n + i)
+        if c < start {
+            return 0
+        }
+        let delta = f.u16at(f.cmap + 16 + n * 2 + i)
+        let at = f.cmap + 16 + n * 3 + i
+        let off = f.u16at(at)
+        if off == 0 {
+            return (c + delta) % 65536
+        }
+        let g = f.u16at(at + off + (c - start) * 2)
+        if g == 0 {
+            return 0
+        }
+        return (g + delta) % 65536
+    }
+    return 0
+}
+
+// Advance is how far the pen moves after glyph g, in font units.
+func (f Font) Advance(g i64) i64 {
+    return f.u16at(f.hmtx + min(max(g, 0), f.metrics - 1) * 4)
+}
+
+func signed(v i64, positive bool) i64 {
+    if positive {
+        return v
+    }
+    return -v
+}
+
+func (f Font) offset(g i64) i64 {
+    if f.long {
+        return f.u32at(f.loca + g * 4)
+    }
+    return f.u16at(f.loca + g * 2) * 2
+}
+
+// pen is a glyph being drawn.
+struct pen {
+    to    vector.Matrix
+    out   vector.Path
+    parts i64 // how many glyphs it is made of
+    stack []f64
+    x     f64
+    y     f64
+    open  bool
+    hints i64
+    steps i64
+    wide  bool // the width, a number before the first others, is behind us
+    ended bool
+}
+
+func (p mut pen) moveTo(x f64, y f64) {
+    let a, b = p.to.At(x, y)
+    p.out.MoveTo(a, b)
+}
+
+func (p mut pen) lineTo(x f64, y f64) {
+    let a, b = p.to.At(x, y)
+    p.out.LineTo(a, b)
+}
+
+// Outline is glyph g as a path, in the font's units: its first point on the line
+// at 0, 0, and what is above it less than 0.
+func (f Font) Outline(g i64) vector.Path {
+    let mut p = pen{ to: vector.Zoom(1.0, -1.0) }
+    f.glyph(g, mut p, 0)
+    return take(mut p.out)
+}
+
+// Text is one line of text as a path, of that size, from 0, 0 to the right. A
+// letter that the font does not have is an empty box, mostly.
+func (f Font) Text(s string, size f64) vector.Path {
+    let scale = size / f64(f.Units)
+    let mut out vector.Path
+    for p in f.Places(s) {
+        out.Add(f.Outline(p[0]).Under(vector.Zoom(scale, scale).Then(vector.Move(f64(p[1]) * scale, 0.0))))
+    }
+    return out
+}
+
+// Width is how long the text is at that size.
+func (f Font) Width(s string, size f64) f64 {
+    let mut end = 0
+    for p in f.Places(s) {
+        end = p[1] + f.Advance(p[0])
+    }
+    return f64(end) * size / f64(f.Units)
+}
+
+// Places gives each letter's glyph, and where it stands, in the font's units.
+func (f Font) Places(s string) [][2]i64 {
+    let mut out [][2]i64
+    let mut x = 0
+    let mut before = -1
+    for _, r in s {
+        let g = f.Index(r)
+        if before >= 0 {
+            x += f.Kern(before, g)
+        }
+        append(mut out, [2]i64{g, x})
+        x += f.Advance(g)
+        before = g
+    }
+    return out
+}
+
+func (f Font) glyph(g i64, p mut pen, depth i64) {
+    p.parts++
+    if g < 0 || g >= f.glyphs || depth > 6 || p.parts > 200 || f.cff == 0 && f.glyf == 0 {
+        return
+    }
+    if f.cff != 0 {
+        f.program(g, mut p)
+        return
+    }
+    let at = f.glyf + f.offset(g)
+    if f.offset(g + 1) <= f.offset(g) {
+        return // a blank, as a space
+    }
+    let contours = f.i16at(at)
+    if contours < 0 {
+        f.compound(at + 10, mut p, depth)
+        return
+    }
+    let pts, ends = f.points(at)
+    let mut from = 0
+    for end in ends {
+        if end > from && end <= len(pts) {
+            contour(pts[from:end], mut p)
+            from = end
+        }
+    }
+}
+
+// points reads the points of a glyph, and where each outline ends.
+func (f Font) points(at i64) ([]point, []i64) {
+    let mut ends []i64
+    let mut pts []point
+    let contours = f.i16at(at)
+    let mut p = at + 10
+    for i in 0..contours {
+        append(mut ends, f.u16at(p + i * 2) + 1)
+    }
+    if contours < 1 {
+        return pts, ends
+    }
+    let n = ends[contours - 1]
+    p += contours * 2
+    p += 2 + f.u16at(p)
+    let mut flags = make([]i64, 0)
+    for len(flags) < n {
+        if p >= len(f.data) {
+            return pts, ends
+        }
+        let fl = f.u8at(p)
+        p++
+        let mut times = 1
+        if fl & 8 != 0 {
+            times += f.u8at(p)
+            p++
+        }
+        for _ in 0..times {
+            append(mut flags, fl)
+        }
+    }
+    pts = make([]point, n)
+    let mut v = 0
+    for i in 0..n {
+        if flags[i] & 2 != 0 {
+            v += signed(f.u8at(p), flags[i] & 16 != 0)
+            p++
+        } else if flags[i] & 16 == 0 {
+            v += f.i16at(p)
+            p += 2
+        }
+        pts[i] = point{ x: f64(v), on: flags[i] & 1 != 0 }
+    }
+    v = 0
+    for i in 0..n {
+        if flags[i] & 4 != 0 {
+            v += signed(f.u8at(p), flags[i] & 32 != 0)
+            p++
+        } else if flags[i] & 32 == 0 {
+            v += f.i16at(p)
+            p += 2
+        }
+        pts[i].y = f64(v)
+    }
+    return pts, ends
+}
+
+// compound draws a glyph made of others.
+func (f Font) compound(start i64, to mut pen, depth i64) {
+    let mut p = start
+    for _ in 0..64 {
+        let fl = f.u16at(p)
+        let g = f.u16at(p + 2)
+        p += 4
+        let mut ax = 0
+        let mut ay = 0
+        if fl & 1 != 0 {
+            ax = f.i16at(p)
+            ay = f.i16at(p + 2)
+            p += 4
+        } else {
+            ax = (f.u8at(p) + 128) % 256 - 128
+            ay = (f.u8at(p + 1) + 128) % 256 - 128
+            p += 2
+        }
+        let mut m = vector.Same
+        let turn = func(i i64) f64 { return f64(f.i16at(i)) / 16384.0 }
+        if fl & 8 != 0 {
+            m = vector.Zoom(turn(p), turn(p))
+            p += 2
+        } else if fl & 0x40 != 0 {
+            m = vector.Zoom(turn(p), turn(p + 2))
+            p += 4
+        } else if fl & 0x80 != 0 {
+            m = vector.Matrix{ A: turn(p), B: turn(p + 2), C: turn(p + 4), D: turn(p + 6) }
+            p += 8
+        }
+        if fl & 2 != 0 {
+            m.E = f64(ax)
+            m.F = f64(ay)
+        }
+        // shortcut: parts placed by matching points (none of 792 fonts here) stay
+        // at 0, when a font does it
+        let old = to.to
+        to.to = m.Then(old)
+        f.glyph(g, mut to, depth + 1)
+        to.to = old
+        if fl & 0x20 == 0 || to.parts > 200 {
+            return
+        }
+    }
+}
+
+func middle(a point, b point) point {
+    return point{ x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, on: true }
+}
+
+// contour appends a closed outline: between two points off the curve there
+// is one on it, halfway.
+func contour(pts []point, p mut pen) {
+    let n = len(pts)
+    let mut start = pts[0]
+    if !start.on {
+        start = middle(pts[0], pts[n - 1])
+        if pts[n - 1].on {
+            start = pts[n - 1]
+        }
+    }
+    p.moveTo(start.x, start.y)
+    let mut ctl point
+    let mut has = false
+    for i in 0..n + 1 {
+        let mut q = start
+        if i < n {
+            q = pts[i]
+        }
+        if q.on {
+            if has {
+                p.quad(ctl, q)
+            } else {
+                p.lineTo(q.x, q.y)
+            }
+            has = false
+        } else {
+            if has {
+                let m = middle(ctl, q)
+                p.quad(ctl, m)
+            }
+            ctl = q
+            has = true
+        }
+    }
+    p.out.Close()
+}
+
+func (p mut pen) quad(c point, to point) {
+    let x1, y1 = p.to.At(c.x, c.y)
+    let x, y = p.to.At(to.x, to.y)
+    p.out.QuadTo(x1, y1, x, y)
+}

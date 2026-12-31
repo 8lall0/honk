@@ -1,0 +1,385 @@
+module font
+
+import "math"
+import "slices"
+
+// The outlines of OpenType fonts that are not TrueType's: CFF, small programs
+// that draw each glyph (Adobe's notes 5176 and 5177). Every read is checked
+// (Font.u8at) and the steps are counted, for a damaged font to end.
+
+// item is where the ith piece of the index at a place is.
+func (f Font) item(at i64, i i64) (i64, i64) {
+    let n = f.u16at(at)
+    if i < 0 || i >= n {
+        return 0, 0
+    }
+    let size = f.u8at(at + 2)
+    let data = at + 2 + (n + 1) * size
+    return data + f.number(at + 3 + i * size, size), data + f.number(at + 3 + (i + 1) * size, size)
+}
+
+func (f Font) number(at i64, size i64) i64 {
+    let mut v = 0
+    for i in 0..min(size, 4) {
+        v = v << 8 | f.u8at(at + i)
+    }
+    return v
+}
+
+// after is where an index ends.
+func (f Font) after(at i64) i64 {
+    let n = f.u16at(at)
+    if n == 0 {
+        return at + 2
+    }
+    let _, end = f.item(at, n - 1)
+    return end
+}
+
+// entry is the kth number a dictionary gives for op; op 12 x is 1200 + x.
+func (f Font) entry(from i64, to i64, op i64, k i64) i64 {
+    let mut got []i64
+    let mut i = from
+    for i < min(to, len(f.data)) {
+        let b = f.u8at(i)
+        i++
+        if b <= 21 {
+            let mut this = b
+            if b == 12 {
+                this = 1200 + f.u8at(i)
+                i++
+            }
+            if this == op {
+                if k < len(got) {
+                    return got[k]
+                }
+                return 0
+            }
+            truncate(mut got, 0)
+        } else if b == 28 {
+            append(mut got, f.i16at(i))
+            i += 2
+        } else if b == 29 {
+            append(mut got, f.u32at(i))
+            i += 4
+        } else if b == 30 {
+            for i < to && f.u8at(i) & 15 != 15 {
+                i++
+            }
+            i++
+            append(mut got, 0) // a fraction: none of what is asked for
+        } else {
+            let v, n = small(b, f.u8at(i))
+            append(mut got, v)
+            i += n
+        }
+    }
+    return 0
+}
+
+// small is the number that starts with byte b, and how many bytes follow.
+func small(b i64, next i64) (i64, i64) {
+    if b <= 246 {
+        return b - 139, 0
+    }
+    if b <= 250 {
+        return (b - 247) * 256 + next + 108, 1
+    }
+    return -(b - 251) * 256 - next - 108, 1
+}
+
+// compact finds the parts of the CFF table at a place.
+func (f mut Font) compact(at i64) {
+    f.cff = at
+    let tops = f.after(at + f.u8at(at + 2)) // over the names
+    let from, to = f.item(tops, 0)
+    f.global = f.after(f.after(tops)) // over the strings
+    f.chars = at + f.entry(from, to, 17, 0)
+    f.glyphs = f.u16at(f.chars)
+    f.parts = f.entry(from, to, 1236, 0)
+    f.which = f.entry(from, to, 1237, 0)
+    if f.parts == 0 {
+        f.local = f.subrs(from, to)
+    }
+}
+
+// subrs is the index of the pieces shared by the glyphs of a dictionary.
+func (f Font) subrs(from i64, to i64) i64 {
+    let private = f.cff + f.entry(from, to, 18, 1)
+    let shared = f.entry(private, private + f.entry(from, to, 18, 0), 19, 0)
+    if shared == 0 {
+        return 0
+    }
+    return private + shared
+}
+
+// part is the dictionary a glyph belongs to, in a font of many.
+func (f Font) part(g i64) i64 {
+    let at = f.cff + f.which
+    if f.u8at(at) == 0 {
+        return f.u8at(at + 1 + g)
+    }
+    let mut lo = 0
+    let mut hi = f.u16at(at + 1)
+    for hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if f.u16at(at + 3 + mid * 3) <= g {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return f.u8at(at + 5 + lo * 3)
+}
+
+func (p mut pen) line(dx f64, dy f64) {
+    p.x += dx
+    p.y += dy
+    p.lineTo(p.x, p.y)
+}
+
+func (p mut pen) close() {
+    if p.open {
+        p.out.Close()
+    }
+    p.open = false
+}
+
+func (p mut pen) start(dx f64, dy f64) {
+    p.close()
+    p.x += dx
+    p.y += dy
+    p.moveTo(p.x, p.y)
+    p.open = true
+}
+
+func (p mut pen) bend(ax f64, ay f64, bx f64, by f64, cx f64, cy f64) {
+    let x1 = p.x + ax
+    let y1 = p.y + ay
+    let x2 = x1 + bx
+    let y2 = y1 + by
+    p.x = x2 + cx
+    p.y = y2 + cy
+    let a, b = p.to.At(x1, y1)
+    let c, d = p.to.At(x2, y2)
+    let e, f = p.to.At(p.x, p.y)
+    p.out.CubicTo(a, b, c, d, e, f)
+}
+
+// first drops the glyph's width, when the first operator came with a number
+// more than it takes.
+func (p mut pen) first(more bool) {
+    if !p.wide && more && len(p.stack) > 0 {
+        slices.Delete(mut p.stack, 0, 1)
+    }
+    p.wide = true
+}
+
+// at is the ith number on the stack, 0 past its end.
+func (p pen) at(i i64) f64 {
+    if i < 0 || i >= len(p.stack) {
+        return 0.0
+    }
+    return p.stack[i]
+}
+
+func (p mut pen) six(i i64) {
+    p.bend(p.at(i), p.at(i + 1), p.at(i + 2), p.at(i + 3), p.at(i + 4), p.at(i + 5))
+}
+
+// strokes runs the program from a place to another.
+func (f Font) strokes(p mut pen, from i64, to i64, local i64, depth i64) {
+    let mut i = from
+    for i < min(to, len(f.data)) && !p.ended && p.steps < 200000 {
+        p.steps++
+        let b = f.u8at(i)
+        i++
+        if b >= 32 || b == 28 {
+            if len(p.stack) >= 64 {
+                p.ended = true
+                return
+            }
+            if b == 28 {
+                append(mut p.stack, f64(f.i16at(i)))
+                i += 2
+            } else if b == 255 {
+                append(mut p.stack, f64(f.i16at(i)) + f64(f.u16at(i + 2)) / 65536.0)
+                i += 4
+            } else {
+                let v, n = small(b, f.u8at(i))
+                append(mut p.stack, f64(v))
+                i += n
+            }
+            continue
+        }
+        let n = len(p.stack)
+        match b {
+            10, 29 { // a shared piece
+                let mut list = local
+                if b == 29 {
+                    list = f.global
+                }
+                let count = f.u16at(list)
+                let mut bias = 32768
+                if count < 1240 {
+                    bias = 107
+                } else if count < 33900 {
+                    bias = 1131
+                }
+                if n == 0 || list == 0 || depth > 10 {
+                    p.ended = true
+                    return
+                }
+                let a, z = f.item(list, i64(p.stack[n - 1]) + bias)
+                truncate(mut p.stack, n - 1)
+                f.strokes(mut p, a, z, local, depth + 1)
+                continue
+            }
+            11 {
+                return
+            }
+            1, 3, 18, 23 {
+                p.first(n % 2 == 1)
+                p.hints += len(p.stack) / 2
+            }
+            19, 20 {
+                p.first(n % 2 == 1)
+                p.hints += len(p.stack) / 2
+                i += (p.hints + 7) / 8
+            }
+            21 {
+                p.first(n > 2)
+                p.start(p.at(0), p.at(1))
+            }
+            22 {
+                p.first(n > 1)
+                p.start(p.at(0), 0.0)
+            }
+            4 {
+                p.first(n > 1)
+                p.start(0.0, p.at(0))
+            }
+            5 {
+                for let mut k = 0; k + 1 < n; k += 2 {
+                    p.line(p.at(k), p.at(k + 1))
+                }
+            }
+            6, 7 {
+                for k in 0..n {
+                    if (k % 2 == 0) == (b == 6) {
+                        p.line(p.at(k), 0.0)
+                    } else {
+                        p.line(0.0, p.at(k))
+                    }
+                }
+            }
+            8, 24 {
+                let mut k = 0
+                for k + 5 < n {
+                    p.six(k)
+                    k += 6
+                }
+                if b == 24 {
+                    p.line(p.at(k), p.at(k + 1))
+                }
+            }
+            25 {
+                let mut k = 0
+                for k + 7 < n {
+                    p.line(p.at(k), p.at(k + 1))
+                    k += 2
+                }
+                p.six(k)
+            }
+            26, 27 {
+                let mut k = n % 4
+                let mut side = 0.0
+                if k > 0 {
+                    k = 1
+                    side = p.at(0)
+                }
+                for k + 3 < n {
+                    if b == 26 {
+                        p.bend(side, p.at(k), p.at(k + 1), p.at(k + 2), 0.0, p.at(k + 3))
+                    } else {
+                        p.bend(p.at(k), side, p.at(k + 1), p.at(k + 2), p.at(k + 3), 0.0)
+                    }
+                    side = 0.0
+                    k += 4
+                }
+            }
+            30, 31 {
+                let mut flat = b == 31
+                let mut k = 0
+                for k + 3 < n {
+                    let mut last = 0.0
+                    if n - k == 5 {
+                        last = p.at(k + 4)
+                    }
+                    if flat {
+                        p.bend(p.at(k), 0.0, p.at(k + 1), p.at(k + 2), last, p.at(k + 3))
+                    } else {
+                        p.bend(0.0, p.at(k), p.at(k + 1), p.at(k + 2), p.at(k + 3), last)
+                    }
+                    flat = !flat
+                    k += 4
+                }
+            }
+            12 {
+                f.flex(mut p, f.u8at(i))
+                i++
+            }
+            14 {
+                p.close()
+                p.ended = true
+                return
+            }
+            else {
+            }
+        }
+        truncate(mut p.stack, 0)
+    }
+}
+
+// flex draws the two shallow bends an operator after 12 stands for.
+func (f Font) flex(p mut pen, op i64) {
+    let y = p.y
+    match op {
+        34 {
+            p.bend(p.at(0), 0.0, p.at(1), p.at(2), p.at(3), 0.0)
+            p.bend(p.at(4), 0.0, p.at(5), y - p.y, p.at(6), 0.0)
+        }
+        35 {
+            p.six(0)
+            p.six(6)
+        }
+        36 {
+            p.bend(p.at(0), p.at(1), p.at(2), p.at(3), p.at(4), 0.0)
+            p.bend(p.at(5), 0.0, p.at(6), p.at(7), p.at(8), -p.at(1) - p.at(3) - p.at(7))
+        }
+        37 {
+            let dx = p.at(0) + p.at(2) + p.at(4) + p.at(6) + p.at(8)
+            let dy = p.at(1) + p.at(3) + p.at(5) + p.at(7) + p.at(9)
+            p.six(0)
+            if math.Abs(dx) > math.Abs(dy) {
+                p.bend(p.at(6), p.at(7), p.at(8), p.at(9), p.at(10), -dy)
+            } else {
+                p.bend(p.at(6), p.at(7), p.at(8), p.at(9), -dx, p.at(10))
+            }
+        }
+        else {
+        }
+    }
+}
+
+// program draws glyph g of a CFF font.
+func (f Font) program(g i64, p mut pen) {
+    let from, to = f.item(f.chars, g)
+    let mut local = f.local
+    if f.parts != 0 {
+        let a, z = f.item(f.cff + f.parts, f.part(g))
+        local = f.subrs(a, z)
+    }
+    f.strokes(mut p, from, to, local, 0)
+    p.close()
+}

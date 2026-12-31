@@ -1,0 +1,116 @@
+module font
+
+import "image/vector"
+import "slices"
+import "testing"
+
+// put16 is numbers of two bytes, the high one first.
+func put16(v ...i64) []u8 {
+    let mut out []u8
+    for x in v {
+        append(mut out, u8(x >> 8 & 255), u8(x & 255))
+    }
+    return out
+}
+
+// made is a font of three letters: none, A a square with a curve, and B, two A's
+// of which one is half as large and to the right. A and B stand 100 closer.
+func made() []u8 {
+    let mut head = make([]u8, 54)
+    head[18] = 4 // 1024 units
+    let mut hhea = make([]u8, 36)
+    copy(mut hhea[4:10], put16(800, -200, 50))
+    hhea[35] = 2
+    let maxp = put16(1, 0, 3)
+    let hmtx = put16(500, 0, 600, 0, 0)
+    let mut square = put16(1, 0, 0, 400, 400, 3, 0)
+    append(mut square, 1, 1, 1, 0) // three on the outline, one that pulls
+    append(mut square, put16(0, 400, 0, -400, 0, 0, 400, 0)...)
+    let two = put16(-1, 0, 0, 0, 0, 0x23, 1, 0, 0, 0x0b, 1, 500, 100, 0x2000)
+    let loca = put16(0, 0, len(square) / 2, (len(square) + len(two)) / 2)
+    let glyf = slices.Concat(square, two)
+    let cmap = put16(0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 66, 0xffff, 0, 65, 0xffff, 1 - 65, 1, 0, 0)
+    let kern = put16(0, 1, 0, 20, 1, 1, 6, 0, 0, 1, 2, -100)
+    let mut out = put16(0, 1, 8, 0, 0, 0)
+    let mut data []u8
+    for t in [][2][]u8{[2][]u8{[]u8("head"), head}, [2][]u8{[]u8("hhea"), hhea}, [2][]u8{[]u8("maxp"), maxp}, [2][]u8{[]u8("hmtx"), hmtx}, [2][]u8{[]u8("glyf"), glyf}, [2][]u8{[]u8("loca"), loca}, [2][]u8{[]u8("cmap"), cmap}, [2][]u8{[]u8("kern"), kern}} {
+        append(mut out, t[0]...)
+        append(mut out, put16(0, 0, 0, 12 + 8 * 16 + len(data), 0, len(t[1]))...)
+        append(mut data, t[1]...)
+    }
+    append(mut out, data...)
+    return out
+}
+
+func TestMade(t mut testing.T) {
+    let f, err = Parse(made(), 0)
+    if err != error.No || f.Units != 1024 || f.Ascent != 800 || f.Descent != -200 {
+        t.Fatal(err, f.Units, f.Ascent, f.Descent)
+    }
+    if f.Index('A') != 1 || f.Index('B') != 2 || f.Index('C') != 0 || f.Advance(2) != 600 || f.Kern(1, 2) != -100 || f.Kern(2, 1) != 0 {
+        t.Error(f.Index('A'), f.Index('B'), f.Index('C'), f.Advance(2), f.Kern(1, 2))
+    }
+    let x0, y0, x1, y1 = f.Outline(2).Box()
+    if x0 != 0.0 || y0 != -400.0 || x1 != 700.0 || y1 != 0.0 {
+        t.Error(x0, y0, x1, y1)
+    }
+    if f.Width("AB", 1024.0) != 1100.0 {
+        t.Error(f.Width("AB", 1024.0))
+    }
+}
+
+// a small CFF program: a move, a shared piece, lines
+func TestProgram(t mut testing.T) {
+    // an index of one piece, "10 0 rlineto return", then the program: 1 2
+    // rmoveto, the piece (number 0, written as -107), 0 10 rlineto, -10
+    // hlineto, endchar
+    let f = Font{ data: []u8{9, 9, 0, 1, 1, 1, 5, 149, 139, 5, 11, 140, 141, 21, 32, 10, 139, 149, 5, 129, 6, 14} }
+    let mut p = pen{ to: vector.Same }
+    f.strokes(mut p, 11, len(f.data), 2, 0)
+    let a, b, c, d = p.out.Box()
+    if a != 1.0 || b != 2.0 || c != 11.0 || d != 12.0 || p.x != 1.0 || p.y != 12.0 {
+        t.Error(a, b, c, d, p.x, p.y)
+    }
+    let mut q = pen{ to: vector.Same }
+    f.strokes(mut q, 11, len(f.data), 0, 0)
+    if !q.ended {
+        t.Error("goes on without the shared piece")
+    }
+}
+
+func TestFind(t mut testing.T) {
+    let all = []Face{Face{ Family: "A", Weight: 700 }, Face{ Family: "A", Weight: 400 }, Face{ Family: "A", Weight: 400, Italic: true }, Face{ Family: "A", Weight: 400, Style: "Condensed" }}
+    if Find(all, "a", 500, false) != 1 || Find(all, "A", 650, false) != 0 || Find(all, "A", 700, true) != 2 || Find(all, "B", 400, false) != -1 {
+        t.Error(Find(all, "a", 500, false), Find(all, "A", 650, false), Find(all, "A", 700, true))
+    }
+}
+
+func use(f Font) {
+    for _, r in "AB, è" {
+        let g = f.Index(r)
+        let _ = f.Outline(g)
+        let _ = f.Kern(g, f.Index('A')) + f.Advance(g)
+    }
+    for g in 0..8 {
+        let _ = f.Outline(g)
+    }
+}
+
+// Whatever a file says, reading it ends without a panic.
+func FuzzParse(f mut testing.F) {
+    f.Add(made())
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let font, err = Parse(clone(data), 0)
+        if err == error.No {
+            use(font)
+        }
+        let mut c = Font{ data: clone(data), glyphs: 50 }
+        c.compact(7)
+        for g in 0..8 {
+            let _ = c.Outline(g)
+        }
+        c.closer()
+        let _ = c.Kern(3, 4)
+        let _, _ = c.pair(0, 1, 2)
+    })
+}

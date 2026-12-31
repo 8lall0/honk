@@ -1,0 +1,143 @@
+module font
+
+import "io"
+import "os"
+import "path/filepath"
+import "slices"
+import "strings"
+
+// Face is a font of the computer, not read yet.
+struct Face {
+    Family string
+    Style  string
+    Weight i64
+    Italic bool
+    File   string
+    Number i64 // in the file
+}
+
+// Read reads it.
+func (f Face) Read() (Font, error) {
+    let data, ?err = os.ReadFile(f.File)
+    return Parse(data, f.Number)
+}
+
+// Installed is all fonts of the computer, looked for where its system keeps them.
+func Installed() []Face {
+    let mut dirs = []string{"/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts", "/Library/Fonts"}
+    let home, herr = os.UserHomeDir()
+    if herr == error.No {
+        append(mut dirs, home + "/.fonts", home + "/.local/share/fonts", home + "/Library/Fonts", home + "/AppData/Local/Microsoft/Windows/Fonts")
+    }
+    let windows = os.Getenv("SystemRoot")
+    if windows != "" {
+        append(mut dirs, windows + "/Fonts")
+    }
+    let mut out []Face
+    for d in dirs {
+        within(d, 0, mut out)
+    }
+    return out
+}
+
+func within(dir string, depth i64, out mut []Face) {
+    let list, err = os.ReadDir(dir)
+    if err != error.No || depth > 8 {
+        return
+    }
+    for e in list {
+        let name = filepath.Join(dir, e.Name())
+        let low = strings.ToLower(e.Name())
+        if e.IsDir() {
+            within(name, depth + 1, mut out)
+        } else if strings.HasSuffix(low, ".ttf") || strings.HasSuffix(low, ".otf") || strings.HasSuffix(low, ".ttc") || strings.HasSuffix(low, ".otc") {
+            faces(name, mut out)
+        }
+    }
+}
+
+// faces reads only what says a font's name: the files are large.
+func faces(name string, out mut []Face) {
+    let mut file, err = os.Open(name)
+    if err != error.No {
+        return
+    }
+    let start = piece(mut file, 0, 4096)
+    let n = Count(start)
+    for i in 0..n {
+        let f = Font{ data: clone(start) }
+        let mut base = 0
+        if f.u32at(0) == 0x74746366 {
+            base = f.u32at(12 + i * 4)
+        }
+        let head = piece(mut file, base, 12)
+        let h = Font{ data: head }
+        let tables = min(h.u16at(4), 200)
+        let list = Font{ data: piece(mut file, base + 12, tables * 16) }
+        // a small font of only these two tables
+        let mut small = clone(h.data)
+        let mut data []u8
+        let mut kept = 0
+        for t in 0..tables {
+            let tag = list.u32at(t * 16)
+            if tag != 0x6e616d65 && tag != 0x4f532f32 {
+                continue
+            }
+            let b = piece(mut file, list.u32at(t * 16 + 8), min(list.u32at(t * 16 + 12), 1 << 18))
+            append(mut small, list.data[t * 16:t * 16 + 8]...)
+            let at = 12 + 2 * 16 + len(data)
+            append(mut small, 0, u8(at >> 16), u8(at >> 8 & 255), u8(at & 255), 0, 0, 0, 0)
+            append(mut data, b...)
+            kept++
+        }
+        for len(small) < 12 + 2 * 16 {
+            append(mut small, 0)
+        }
+        append(mut small, data...)
+        small[4] = 0
+        small[5] = u8(kept)
+        let mut s = Font{ data: small }
+        s.named()
+        if s.Family != "" {
+            append(mut out, Face{ Family: s.Family, Style: s.Style, Weight: s.Weight, Italic: s.Italic, File: name, Number: i })
+        }
+    }
+}
+
+func piece(f mut os.File, at i64, n i64) []u8 {
+    let mut out = make([]u8, max(n, 0))
+    let _, err = f.Seek(at, io.SeekStart)
+    if err != error.No {
+        return []u8{}
+    }
+    let got, _ = io.ReadFull(mut f, mut out)
+    truncate(mut out, got)
+    return out
+}
+
+// Find is which of faces is the nearest of a family, that weight and slant; -1
+// when there is none of the family. Upper and lower case are the same.
+func Find(faces []Face, family string, weight i64, italic bool) i64 {
+    let want = strings.ToLower(family)
+    let mut best = -1
+    let mut least = 0
+    for i, f in faces {
+        if strings.ToLower(f.Family) != want {
+            continue
+        }
+        let mut far = max(f.Weight - weight, weight - f.Weight) * 4
+        if f.Italic != italic {
+            far += 10000
+        }
+        // the plain one before Condensed and such
+        let plain = []string{"", "regular", "book", "roman", "normal", "bold", "italic", "oblique", "bold italic", "bold oblique", "medium", "light"}
+        if !slices.Contains(plain, strings.ToLower(f.Style)) {
+            far += 2000
+        }
+        if best < 0 || far < least {
+            best = i
+            least = far
+        }
+    }
+    return best
+}

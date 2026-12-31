@@ -1,0 +1,184 @@
+module font
+
+// closer finds the tables that say which letters stand closer to one another.
+func (f mut Font) closer() {
+    let gpos = f.table("GPOS")
+    if gpos != 0 {
+        let features = gpos + f.u16at(gpos + 6)
+        let lookups = gpos + f.u16at(gpos + 8)
+        let mut done = map[i64]bool{}
+        for i in 0..min(f.u16at(features), 2000) {
+            let r = features + 2 + i * 6
+            if f.u32at(r) != 0x6b65726e { // kern
+                continue
+            }
+            let feature = features + f.u16at(r + 4)
+            for k in 0..min(f.u16at(feature + 2), 1000) {
+                let which = f.u16at(feature + 4 + k * 2)
+                if done.has(which) || which >= f.u16at(lookups) {
+                    continue
+                }
+                done.set(which, true)
+                let l = lookups + f.u16at(lookups + 2 + which * 2)
+                let mut list []i64
+                for j in 0..min(f.u16at(l + 4), 1000) {
+                    let mut at = l + f.u16at(l + 6 + j * 2)
+                    let mut kind = f.u16at(l)
+                    if kind == 9 { // a longer way to the same
+                        kind = f.u16at(at + 2)
+                        at += f.u32at(at + 4)
+                    }
+                    if kind == 2 {
+                        append(mut list, at)
+                    }
+                }
+                if len(list) > 0 && len(f.pairs) < 100 {
+                    append(mut f.pairs, list)
+                }
+            }
+        }
+    }
+    let kern = f.table("kern")
+    if len(f.pairs) == 0 && kern != 0 && f.u16at(kern) == 0 && f.u16at(kern + 8) >> 8 == 0 {
+        f.kern = kern + 4
+    }
+}
+
+// Kern is how much farther the glyph b stands after a than a's advance says; less
+// than 0 is closer.
+func (f Font) Kern(a i64, b i64) i64 {
+    let mut sum = 0
+    for list in f.pairs {
+        for at in list {
+            let v, ok = f.pair(at, a, b)
+            if ok {
+                sum += v
+                break
+            }
+        }
+    }
+    if f.kern != 0 {
+        let mut lo = 0
+        let mut hi = f.u16at(f.kern + 6)
+        let want = a << 16 | b
+        for lo < hi {
+            let mid = (lo + hi) / 2
+            let at = f.kern + 14 + mid * 6
+            let v = f.u32at(at)
+            if v == want {
+                return f.i16at(at + 4)
+            }
+            if v < want {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+    }
+    return sum
+}
+
+func bitsOf(v i64) i64 {
+    let mut n = 0
+    for k in 0..16 {
+        n += v >> k & 1
+    }
+    return n
+}
+
+func (f Font) pair(at i64, a i64, b i64) (i64, bool) {
+    let i = f.covered(at + f.u16at(at + 2), a)
+    if i < 0 {
+        return 0, false
+    }
+    let first = f.u16at(at + 4)
+    let size = (bitsOf(first) + bitsOf(f.u16at(at + 6))) * 2
+    let mut value = 0
+    if f.u16at(at) == 1 {
+        if i >= f.u16at(at + 8) {
+            return 0, false
+        }
+        let set = at + f.u16at(at + 10 + i * 2)
+        let mut lo = 0
+        let mut hi = f.u16at(set)
+        for {
+            if lo >= hi {
+                return 0, false
+            }
+            let mid = (lo + hi) / 2
+            let v = f.u16at(set + 2 + mid * (2 + size))
+            if v == b {
+                value = set + 4 + mid * (2 + size)
+                break
+            }
+            if v < b {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+    } else if f.u16at(at) == 2 {
+        let x = f.class(at + f.u16at(at + 8), a)
+        let y = f.class(at + f.u16at(at + 10), b)
+        if x >= f.u16at(at + 12) || y >= f.u16at(at + 14) {
+            return 0, false
+        }
+        value = at + 16 + (x * f.u16at(at + 14) + y) * size
+    } else {
+        return 0, false
+    }
+    if first & 4 == 0 { // (the advance; before it the places, if any)
+        return 0, true
+    }
+    return f.i16at(value + bitsOf(first & 3) * 2), true
+}
+
+// covered is which one of a list of glyphs g is, or -1.
+func (f Font) covered(at i64, g i64) i64 {
+    let ranges = f.u16at(at) == 2
+    let mut lo = 0
+    let mut hi = f.u16at(at + 2)
+    for lo < hi {
+        let mid = (lo + hi) / 2
+        let mut from = f.u16at(at + 4 + mid * 2)
+        let mut to = from
+        if ranges {
+            from = f.u16at(at + 4 + mid * 6)
+            to = f.u16at(at + 6 + mid * 6)
+        }
+        if g < from {
+            hi = mid
+        } else if g > to {
+            lo = mid + 1
+        } else if ranges {
+            return f.u16at(at + 8 + mid * 6) + g - from
+        } else {
+            return mid
+        }
+    }
+    return -1
+}
+
+// class is the group of letters g is of, 0 when it is of none.
+func (f Font) class(at i64, g i64) i64 {
+    if f.u16at(at) == 1 {
+        let from = f.u16at(at + 2)
+        if g < from || g >= from + f.u16at(at + 4) {
+            return 0
+        }
+        return f.u16at(at + 6 + (g - from) * 2)
+    }
+    let mut lo = 0
+    let mut hi = f.u16at(at + 2)
+    for lo < hi {
+        let mid = (lo + hi) / 2
+        if g < f.u16at(at + 4 + mid * 6) {
+            hi = mid
+        } else if g > f.u16at(at + 6 + mid * 6) {
+            lo = mid + 1
+        } else {
+            return f.u16at(at + 8 + mid * 6)
+        }
+    }
+    return 0
+}
