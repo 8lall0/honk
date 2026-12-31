@@ -7,6 +7,7 @@ import "embed"
 import "encoding/hex"
 import "errors"
 import "io"
+import "io/fs"
 import "mime"
 import "os"
 import "path"
@@ -90,6 +91,59 @@ func EmbedServer(files []embed.Entry, dir string) func(mut ResponseWriter, mut R
         // the shared bytes if big embedded files show up in a profile
         let mut data = bytes.NewReader(f.data)
         let _ = ServeContent(mut w, r, p, time.Time{}, mut data)
+    }
+}
+
+// FileServerFS is a handler serving a tree of files by the request's path: of
+// a zip archive, of memory (io/fs). A directory gives its index.html; there are no
+// listings.
+//
+//     mux.HandleFunc("/", http.FileServerFS(archive.FS()))
+func FileServerFS(files own fs.FS) func(mut ResponseWriter, mut Request) {
+    let all = rc(files) // (shared: each connection has its own copy of the handler)
+    return func(w mut ResponseWriter, r mut Request) {
+        let slash = strings.HasSuffix(r.URL.Path, "/") || r.URL.Path == ""
+        let mut name = strings.TrimPrefix(path.Clean("/" + r.URL.Path), "/")
+        if name == "" {
+            name = "."
+        }
+        if !stays("/" + name, os.GOOS() == "windows") {
+            NotFound(mut w, r)
+            return
+        }
+        let mut info os.FileInfo
+        let mut data []u8
+        let mut err error
+        let mut turn = ""
+        all.read(func(f fs.FS) {
+            info, err = f.Stat(name)
+            if err == error.No && info.IsDir() != slash {
+                turn = "../" + path.Base(name)
+                if info.IsDir() {
+                    turn = path.Base(name) + "/"
+                }
+                return
+            }
+            if err == error.No && info.IsDir() {
+                name = path.Join(name, "index.html")
+                info, err = f.Stat(name)
+            }
+            if err == error.No {
+                // shortcut: the file is read whole for each request; a seekable Open
+                // if large files are served from a tree
+                data, err = fs.ReadFile(f, name)
+            }
+        })
+        if turn != "" {
+            localRedirect(mut w, r, turn)
+            return
+        }
+        if err != error.No {
+            fileError(mut w, err)
+            return
+        }
+        let mut content = bytes.NewReader(data)
+        let _ = ServeContent(mut w, r, name, info.ModTime(), mut content)
     }
 }
 

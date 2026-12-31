@@ -4445,6 +4445,18 @@ own. Templates wait for a design of Honk's.
   global address: a filter that keeps requests from the computer itself would
   let it through). **os/user** reads /etc/passwd and /etc/group, then asks getent
   (id on a Mac) for a network's users; on Windows there is only Current.
+- **io/fs**: an FS has three methods, Open, Stat and ReadDir, where Go has one
+  and seven optional interfaces beside it; Open gives an io.Reader. There are
+  trees of a directory (`fs.Dir(root)`, by os.Root: nothing leads out of it), of
+  the program's files (`fs.Embedded`), of an archive (`zip.Reader.FS`) and of
+  memory (`fs.Memory`, Go's fstest.MapFS); `http.FileServerFS` serves any.
+  fstest.Check is Go's TestFS. ReadDir gives FileInfos (Go: DirEntries, which
+  one then asks). **testing/synctest** is `t.FakeTime`.
+- **math/cmplx**: a struct Complex with methods (the language has no complex
+  numbers), by Kahan's formulas. **container/list**: elements live in the list
+  and a handle names one, so one of another list, or removed, is caught.
+  **container/ring** holds its values in a slice. **encoding/ascii85**: whole
+  texts, no streams.
 - **big.Float** rounds to the nearest, a tie to the even one, and nothing
   else; an operation's precision is the larger of its operands'. No
   infinities, no negative zero, no Accuracy (dividing by zero panics, as an

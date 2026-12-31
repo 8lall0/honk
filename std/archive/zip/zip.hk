@@ -20,7 +20,9 @@ import "errors"
 import "hash/crc32"
 import "internal/unpack"
 import "io"
+import "io/fs"
 import "os"
+import "path"
 import "strings"
 import "time"
 
@@ -364,6 +366,45 @@ func (s shared) ReadAt(buf mut []u8, off i64) (i64, error) {
     })
     let _ = copy(mut buf, b[:n])
     return n, err
+}
+
+// files is an archive as a tree.
+struct files {
+    z     Reader
+    names fs.names
+    at    map[string]i64 // in z.Files
+}
+
+// FS is the archive's files as a tree. Those whose names could not be in one
+// (absolute, or with ..) are left out; of two of a name the last is there.
+func (z own Reader) FS() fs.FS {
+    let mut f = files{ z: z }
+    for i, h in f.z.Files {
+        let name = strings.TrimSuffix(h.Name, "/")
+        let mut mode = h.Mode & 0o777
+        if h.IsDir() {
+            mode |= os.ModeDir
+        }
+        let err = f.names.add(name, fs.Info(path.Base(name), h.Size, mode, h.ModTime))
+        if err == error.No && !h.IsDir() {
+            f.at.set(name, i)
+        }
+    }
+    return f
+}
+
+func (f files) Open(name string) (io.Reader, error) {
+    let ?err = f.names.file(name)
+    let i, _ = f.at.get(name)
+    return f.z.OpenFile(f.z.Files[i])
+}
+
+func (f files) Stat(name string) (os.FileInfo, error) {
+    return f.names.Stat(name)
+}
+
+func (f files) ReadDir(name string) ([]os.FileInfo, error) {
+    return f.names.ReadDir(name)
 }
 
 // OpenFile starts reading the file of a header in Files.

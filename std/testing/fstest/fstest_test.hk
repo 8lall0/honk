@@ -1,0 +1,143 @@
+module fstest
+
+import "archive/zip"
+import "bytes"
+import "errors"
+import "io"
+import "io/fs"
+import "os"
+import "path/filepath"
+import "strings"
+import "testing"
+
+func some() fs.Memory {
+    let mut m fs.Memory
+    for name in []string{"b.txt", "a/x.txt", "a/deep/er/y.txt", "a/z.md", "c/x.txt"} {
+        let _ = m.Put(name, []u8("the contents of " + name))
+    }
+    return m
+}
+
+func names(f fs.FS, root string) string {
+    let mut all []string
+    let err = fs.WalkDir(f, root, func(name string, info os.FileInfo, err error) error {
+        append(mut all, name)
+        if name == "a/deep" {
+            return filepath.SkipDir
+        }
+        return clone(err)
+    })
+    if err != error.No {
+        append(mut all, str(err))
+    }
+    return strings.Join(all, " ")
+}
+
+let all = ". a a/deep a/x.txt a/z.md b.txt c c/x.txt"
+
+func TestMemory(t mut testing.T) {
+    let mut m = some()
+    let err = Check(m, "b.txt", "a/deep/er/y.txt", "c")
+    let bad = Check(m, "nowhere")
+    if err != error.No || bad == error.No || names(m, ".") != all {
+        t.Errorf("%v; %v; %v", err, bad, names(m, "."))
+    }
+    let e1 = m.Put("b.txt/c", []u8{1})
+    let e2 = m.Put("a", []u8{1})
+    let e3 = m.Put("../a", []u8{1})
+    let e4 = m.Put("b.txt", []u8{1})
+    let b, _ = fs.ReadFile(m, "b.txt")
+    if e1 == error.No || e2 == error.No || e3 == error.No || e4 != error.No || len(b) != 1 || names(m, ".") != all {
+        t.Errorf("%v; %v; %v; %v", e1, e2, e3, e4)
+    }
+    let g, _ = fs.Glob(m, "*/*.txt")
+    let g2, _ = fs.Glob(m, "*.txt/x")
+    let _, g3 = fs.Glob(m, "[")
+    if str(g) != "[\"a/x.txt\" \"c/x.txt\"]" || len(g2) != 0 || g3 == error.No {
+        t.Errorf("%v %v %v", g, g2, g3)
+    }
+    let sub, serr = fs.Sub(some(), "a")
+    let _, none = fs.Sub(some(), "b.txt")
+    let cerr = Check(sub, "deep/er/y.txt")
+    if serr != error.No || none == error.No || cerr != error.No || names(sub, ".") != ". deep deep/er deep/er/y.txt x.txt z.md" {
+        t.Errorf("%v %v %v %v", serr, none, cerr, names(sub, "."))
+    }
+    let empty = Check(fs.Memory{})
+    if empty != error.No {
+        t.Error(empty)
+    }
+}
+
+func TestDir(t mut testing.T) {
+    let dir, _ = os.MkdirTemp("", "fstest")
+    let m = some()
+    let _ = fs.WalkDir(m, ".", func(name string, info os.FileInfo, err error) error {
+        if info.IsDir() {
+            return os.MkdirAll(filepath.Join(dir, name))
+        }
+        let data, _ = fs.ReadFile(m, name)
+        return os.WriteFile(filepath.Join(dir, name), data)
+    })
+    let root, rerr = os.OpenRoot(dir)
+    let f = fs.Dir(root)
+    let err = Check(f, "a/deep/er/y.txt")
+    if rerr != error.No || err != error.No || names(f, ".") != all {
+        t.Errorf("%v; %v; %v", rerr, err, names(f, "."))
+    }
+    let _ = os.RemoveAll(dir)
+}
+
+func TestZip(t mut testing.T) {
+    let mut buf bytes.Buffer
+    let mut w = zip.NewWriter(buf)
+    for name in []string{"b.txt", "a/", "a/x.txt", "a/deep/er/y.txt", "a/z.md", "../out", "/abs", "c/x.txt"} {
+        let _ = w.WriteHeader(zip.Header{ Name: clone(name), Method: zip.Deflate, Mode: 0o644 })
+        if !strings.HasSuffix(name, "/") {
+            let _, _ = w.Write([]u8("the contents of " + name))
+        }
+    }
+    let out, _ = w.Finish()
+    let mut data []u8
+    if out is bytes.Buffer(b) {
+        data = b.Bytes()
+    }
+    let n = len(data)
+    let z, zerr = zip.NewReader(bytes.NewReader(data), n)
+    let f = z.FS()
+    let err = Check(f, "a/deep/er/y.txt")
+    if zerr != error.No || err != error.No || names(f, ".") != all {
+        t.Errorf("%v; %v; %v", zerr, err, names(f, "."))
+    }
+    let one, _ = fs.ReadFile(f, "a/z.md")
+    if !bytes.Equal(one, []u8("the contents of a/z.md")) {
+        t.Errorf("%v", one)
+    }
+}
+
+// one that says it is longer than it is
+struct wrong {
+    m fs.Memory
+}
+
+func (w wrong) Open(name string) (io.Reader, error) {
+    return w.m.Open(name)
+}
+
+func (w wrong) ReadDir(name string) ([]os.FileInfo, error) {
+    return w.m.ReadDir(name)
+}
+
+func (w wrong) Stat(name string) (os.FileInfo, error) {
+    let i, ?err = w.m.Stat(name)
+    return fs.Info(i.Name(), i.Size() + 1, i.Mode(), i.ModTime()), error.No
+}
+
+func TestWrong(t mut testing.T) {
+    let mut m fs.Memory
+    let _ = m.Put("a", []u8{1, 2})
+    let err = Check(wrong{ m: m })
+    let _ = errors.Is(err, io.EOF)
+    if err == error.No {
+        t.Error("nothing wrong?")
+    }
+}

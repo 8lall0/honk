@@ -1,0 +1,42 @@
+module httptest
+
+import "io/fs"
+import "net/http"
+import "strings"
+import "testing"
+
+func TestFileServerFS(t mut testing.T) {
+    let mut m fs.Memory
+    for name in []string{"index.html", "a/index.html", "a/b.txt", "empty/x"} {
+        let _ = m.Put(name, []u8("this is " + name))
+    }
+    let serve = http.FileServerFS(m)
+    let ask = func(target string, part string) string {
+        let mut r = NewRequest("GET", target, []u8{})
+        if part != "" {
+            r.Header.Set("Range", part)
+        }
+        let mut w = NewRecorder()
+        serve(mut w, mut r)
+        let a = w.Result()
+        let text, _ = string(w.BodyBytes())
+        return str(a.StatusCode) + " " + a.Header.Get("Location") + " " + text
+    }
+    let cases = [9][3]string{
+        {"/", "", "200  this is index.html"},
+        {"/a/b.txt", "", "200  this is a/b.txt"},
+        {"/a/b.txt", "bytes=8-", "206  a/b.txt"},
+        {"/a?x=1", "", "301 a/?x=1 "},
+        {"/a/", "", "200  this is a/index.html"},
+        {"/a/b.txt/", "", "301 ../b.txt "},
+        {"/empty/", "", "404"},
+        {"/../../a/b.txt", "", "200  this is a/b.txt"},
+        {"/nothing", "", "404"},
+    }
+    for c in cases {
+        let got = ask(c[0], c[1])
+        if !strings.HasPrefix(got, c[2]) {
+            t.Errorf("%v: %q, not %q", c[0], got, c[2])
+        }
+    }
+}

@@ -1,0 +1,116 @@
+// Package fstest tests trees of files (io/fs).
+module fstest
+
+import "errors"
+import "fmt"
+import "io"
+import "io/fs"
+import "os"
+import "path"
+
+// Check reports what is wrong with a tree: its methods must agree with one
+// another and with what fs.FS says of them, for every file, and it must have
+// those expected.
+func Check(f fs.FS, expected ...string) error {
+    let mut problems []error
+    let mut seen map[string]bool
+    let err = fs.WalkDir(f, ".", func(name string, info os.FileInfo, err error) error {
+        if err != error.No {
+            append(mut problems, fmt.Errorf("%s: %w", name, err))
+            return error.No
+        }
+        seen.set(name, true)
+        for e in one(f, name, info) {
+            append(mut problems, clone(e))
+        }
+        return error.No
+    })
+    if err != error.No {
+        append(mut problems, err)
+    }
+    for name in expected {
+        if !seen.has(name) {
+            append(mut problems, fmt.Errorf("%s: expected, but not there", name))
+        }
+    }
+    for name in [6]string{"", "/", "/a", "a/", "../a", "a//b"} {
+        let _, e1 = f.Open(name)
+        let _, e2 = f.Stat(name)
+        let _, e3 = f.ReadDir(name)
+        if e1 == error.No || e2 == error.No || e3 == error.No {
+            append(mut problems, fmt.Errorf("%q: not a valid name, but no error", name))
+        }
+    }
+    let _, gone = f.Stat("no such file, surely")
+    let _, gone2 = f.Open("no such file, surely")
+    if !errors.Is(gone, os.ErrNotExist) || !errors.Is(gone2, os.ErrNotExist) {
+        append(mut problems, fmt.Errorf("a file that is not there: %v and %v, not os.ErrNotExist", gone, gone2))
+    }
+    return errors.Join(problems...)
+}
+
+// one is what is wrong with a file or a directory, and what its directory says
+// of it.
+func one(f fs.FS, name string, info os.FileInfo) []error {
+    let mut out []error
+    let again, err = f.Stat(name)
+    if err != error.No || again.IsDir() != info.IsDir() || again.Name() != info.Name() || again.Name() != path.Base(name) {
+        append(mut out, fmt.Errorf("%s: Stat says %q, a directory: %v; ReadDir %q, %v; %v", name, again.Name(), again.IsDir(), info.Name(), info.IsDir(), err))
+        return out
+    }
+    if !info.IsDir() && again.Size() != info.Size() {
+        append(mut out, fmt.Errorf("%s: Stat says %d bytes, ReadDir %d", name, again.Size(), info.Size()))
+    }
+    let list, lerr = f.ReadDir(name)
+    if info.IsDir() {
+        if lerr != error.No {
+            append(mut out, fmt.Errorf("%s: %w", name, lerr))
+        }
+        for i in 1..len(list) {
+            if list[i].Name() <= list[i - 1].Name() {
+                append(mut out, fmt.Errorf("%s: %q after %q", name, list[i].Name(), list[i - 1].Name()))
+            }
+        }
+        let _, oerr = f.Open(name)
+        if oerr == error.No {
+            append(mut out, fmt.Errorf("%s: Open opens a directory", name))
+        }
+        return out
+    }
+    if lerr == error.No {
+        append(mut out, fmt.Errorf("%s: ReadDir of a file is no error", name))
+    }
+    let whole, rerr = fs.ReadFile(f, name)
+    if rerr != error.No {
+        append(mut out, fmt.Errorf("%s: %w", name, rerr))
+        return out
+    }
+    if len(whole) != info.Size() {
+        append(mut out, fmt.Errorf("%s: %d bytes, but Size says %d", name, len(whole), info.Size()))
+    }
+    // the same in small parts
+    let mut r, _ = f.Open(name)
+    let mut buf = make([]u8, 7)
+    let mut at = 0
+    for {
+        let n, e = r.Read(mut buf)
+        for k in 0..n {
+            if at >= len(whole) || whole[at] != buf[k] {
+                append(mut out, fmt.Errorf("%s: read in parts it is different at %d", name, at))
+                return out
+            }
+            at++
+        }
+        if errors.Is(e, io.EOF) {
+            break
+        }
+        if e != error.No || n == 0 {
+            append(mut out, fmt.Errorf("%s: read in parts: %d bytes, %v", name, n, e))
+            return out
+        }
+    }
+    if at != len(whole) {
+        append(mut out, fmt.Errorf("%s: read in parts it ends at %d of %d", name, at, len(whole)))
+    }
+    return out
+}

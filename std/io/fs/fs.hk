@@ -1,0 +1,340 @@
+// Package fs has trees of files, wherever they are: in a directory, in the
+// program (embed), in a zip archive, in memory. What takes an fs.FS works with
+// any of them.
+//
+//	let files = fs.Embedded(embed.Dir("static"))
+//	let page, ?err = fs.ReadFile(files, "static/index.html")
+//
+// Names are written with slashes on every system, without . and .. and not
+// starting with one: "a/b.txt"; the whole tree is ".".
+module fs
+
+import "bytes"
+import "embed"
+import "errors"
+import "io"
+import "os"
+import "path"
+import "path/filepath"
+import "slices"
+import "strings"
+import "time"
+
+// FS is a tree of files. A name that is not Valid is an error of its methods, one
+// that is not there an os.ErrNotExist.
+interface FS {
+    // Open gives the contents of a file; it is closed when dropped.
+    Open(name string) (io.Reader, error)
+
+    // Stat describes a file or a directory.
+    Stat(name string) (os.FileInfo, error)
+
+    // ReadDir describes what is in a directory, in the order of names.
+    ReadDir(name string) ([]os.FileInfo, error)
+}
+
+// Valid reports whether name is one of a file in a tree.
+func Valid(name string) bool {
+    if name == "." {
+        return true
+    }
+    for part in strings.Split(name, "/") {
+        if part == "" || part == "." || part == ".." {
+            return false
+        }
+    }
+    return !strings.Contains(name, "\u{0}")
+}
+
+// Info describes a file, for who writes an FS; for a directory mode has
+// os.ModeDir.
+func Info(name string, size i64, mode os.FileMode, modified time.Time) os.FileInfo {
+    return os.FileInfo{ name: name, size: size, mode: mode, mtime: modified, path: name }
+}
+
+func invalid(op string, name string) error {
+    return error(format("%v %v: not a valid name", op, name))
+}
+
+func missing(op string, name string) error {
+    return wrap(os.ErrNotExist, op + " " + name)
+}
+
+// ReadFile is the whole contents of a file.
+func ReadFile(f FS, name string) ([]u8, error) {
+    let mut r, ?err = f.Open(name)
+    return io.ReadAll(mut r)
+}
+
+// WalkDir calls fn for root and all that is in it, in the order of names, and
+// not through symbolic links, as filepath.WalkDir does: an error of fn ends it,
+// filepath.SkipDir and SkipAll leave out a directory, or all that is left. A
+// directory that cannot be read is given a second time, with the error.
+func WalkDir(f FS, root string, fn func(string, os.FileInfo, error) error) error {
+    let info, err = f.Stat(root)
+    let mut out error
+    if err != error.No {
+        out = fn(root, Info(path.Base(root), 0, 0, time.Time{}), err)
+    } else {
+        out = walk(f, root, info, fn)
+    }
+    if errors.Is(out, filepath.SkipDir) || errors.Is(out, filepath.SkipAll) {
+        return error.No
+    }
+    return out
+}
+
+func walk(f FS, name string, info os.FileInfo, fn func(string, os.FileInfo, error) error) error {
+    let first = fn(name, info, error.No)
+    if first != error.No || !info.IsDir() {
+        return first
+    }
+    let list, err = f.ReadDir(name)
+    if err != error.No {
+        let ?again = fn(name, info, err)
+    }
+    for e in list {
+        let e2 = walk(f, path.Join(name, e.Name()), e, fn)
+        if errors.Is(e2, filepath.SkipDir) {
+            if e.IsDir() {
+                continue
+            }
+            return error.No // the rest of this directory
+        }
+        if e2 != error.No {
+            return e2
+        }
+    }
+    return error.No
+}
+
+// Glob is the names that match a pattern of path.Match, in order: "*/*.txt".
+func Glob(f FS, pattern string) ([]string, error) {
+    let _, ?err = path.Match(pattern, "")
+    let mut found = []string{"."}
+    for part in strings.Split(pattern, "/") {
+        let mut next []string
+        for dir in found {
+            let list, lerr = f.ReadDir(dir)
+            if lerr != error.No {
+                continue // not a directory
+            }
+            for e in list {
+                let ok, _ = path.Match(part, e.Name())
+                if ok {
+                    append(mut next, path.Join(dir, e.Name()))
+                }
+            }
+        }
+        found = next
+    }
+    return found, error.No
+}
+
+// part is a directory of a tree, as a tree.
+struct part {
+    f   FS
+    dir string
+}
+
+// Sub is the tree of a directory of f.
+func Sub(f own FS, dir string) (FS, error) {
+    let info, ?err = f.Stat(dir)
+    if !info.IsDir() {
+        return f, error("sub " + dir + ": not a directory")
+    }
+    return part{ f: f, dir: dir }, error.No
+}
+
+func (p part) name(op string, name string) (string, error) {
+    if !Valid(name) {
+        return "", invalid(op, name)
+    }
+    return path.Join(p.dir, name), error.No
+}
+
+func (p part) Open(name string) (io.Reader, error) {
+    let full, ?err = p.name("open", name)
+    return p.f.Open(full)
+}
+
+func (p part) Stat(name string) (os.FileInfo, error) {
+    let full, ?err = p.name("stat", name)
+    let mut info, ?serr = p.f.Stat(full)
+    if name == "." {
+        info.name = "."
+    }
+    return info, error.No
+}
+
+func (p part) ReadDir(name string) ([]os.FileInfo, error) {
+    let full, ?err = p.name("readdir", name)
+    return p.f.ReadDir(full)
+}
+
+// tree is a directory of the disk.
+struct tree {
+    root os.Root
+}
+
+// Dir is the files of a directory (os.OpenRoot): no name leads out of it, nor a
+// symbolic link.
+func Dir(root own os.Root) FS {
+    return tree{ root: root }
+}
+
+func (t tree) Open(name string) (io.Reader, error) {
+    if !Valid(name) {
+        return strings.NewReader(""), invalid("open", name)
+    }
+    let info, ?serr = t.root.Stat(name)
+    if info.IsDir() {
+        return strings.NewReader(""), error("open " + name + ": a directory")
+    }
+    return t.root.Open(name)
+}
+
+func (t tree) Stat(name string) (os.FileInfo, error) {
+    if !Valid(name) {
+        return os.FileInfo{}, invalid("stat", name)
+    }
+    return t.root.Stat(name)
+}
+
+func (t tree) ReadDir(name string) ([]os.FileInfo, error) {
+    if !Valid(name) {
+        return []os.FileInfo{}, invalid("readdir", name)
+    }
+    let list, ?err = t.root.ReadDir(name)
+    let mut out []os.FileInfo
+    for e in list {
+        let info, ierr = e.Info()
+        if ierr == error.No { // (else it has just gone)
+            append(mut out, info)
+        }
+    }
+    return out, error.No
+}
+
+// names is what there is in a tree, for those that make one of a list of files.
+struct names {
+    all map[string]node
+}
+
+struct node {
+    info os.FileInfo
+    in   []string // what is in a directory
+}
+
+// add puts a file or a directory in the tree, with the directories it is in.
+func (t mut names) add(name string, info own os.FileInfo) error {
+    if !Valid(name) || name == "." {
+        return invalid("add", name)
+    }
+    for let mut d = path.Dir(name); d != "."; d = path.Dir(d) {
+        let above, ok = t.all.getClone(d)
+        if ok && !above.info.IsDir() {
+            return error("add " + name + ": " + d + " is a file")
+        }
+    }
+    let mut old, was = t.all.getClone(name)
+    if was && old.info.IsDir() != info.IsDir() {
+        return error("add " + name + ": there is a file and a directory of this name")
+    }
+    old.info = info
+    t.all.set(name, old)
+    // in the directories above, as long as they are new
+    let mut at = clone(name)
+    let mut new = !was
+    for new {
+        let dir = path.Dir(at)
+        new = !t.all.has(dir)
+        if new {
+            t.all.set(dir, node{ info: Info(path.Base(dir), 0, os.ModeDir | 0o555, time.Time{}) })
+        }
+        append(mut t.all.entry(dir).in, path.Base(at))
+        at = dir
+        new = new && at != "."
+    }
+    return error.No
+}
+
+func (t names) find(op string, name string) (node, error) {
+    if !Valid(name) {
+        return node{}, invalid(op, name)
+    }
+    let n, ok = t.all.getClone(name)
+    if !ok && name == "." {
+        return node{ info: Info(".", 0, os.ModeDir | 0o555, time.Time{}) }, error.No // (an empty tree)
+    }
+    if !ok {
+        return node{}, missing(op, name)
+    }
+    return n, error.No
+}
+
+// file is an error unless a file has that name.
+func (t names) file(name string) error {
+    let n, ?err = t.find("open", name)
+    if n.info.IsDir() {
+        return error("open " + name + ": a directory")
+    }
+    return error.No
+}
+
+func (t names) Stat(name string) (os.FileInfo, error) {
+    let n, ?err = t.find("stat", name)
+    return n.info, error.No
+}
+
+func (t names) ReadDir(name string) ([]os.FileInfo, error) {
+    let mut n, ?err = t.find("readdir", name)
+    if !n.info.IsDir() {
+        return []os.FileInfo{}, error("readdir " + name + ": not a directory")
+    }
+    slices.Sort(mut n.in)
+    let mut out []os.FileInfo
+    for e in n.in {
+        let info, ?eerr = t.Stat(path.Join(name, e))
+        append(mut out, info)
+    }
+    return out, error.No
+}
+
+// Memory is a tree in memory: for tests, and for what a program makes. Its zero
+// value is empty.
+struct Memory {
+    names names
+    data  map[string][]u8
+}
+
+// Put puts a file in the tree, with the directories it is in, or changes it. The
+// name is Valid and of no directory, else it is an error.
+func (m mut Memory) Put(name string, data own []u8) error {
+    let ?err = m.names.add(name, Info(path.Base(name), len(data), 0o444, time.Time{}))
+    m.data.set(name, data)
+    return error.No
+}
+
+// Embedded is the files of embed.Dir, by their paths from the project's root.
+func Embedded(files []embed.Entry) Memory {
+    let mut m Memory
+    for f in files {
+        let _ = m.Put(f.Path, []u8(f.Data))
+    }
+    return m
+}
+
+func (m Memory) Open(name string) (io.Reader, error) {
+    let ?err = m.names.file(name)
+    let data, _ = m.data.getClone(name)
+    return bytes.NewReader(data), error.No
+}
+
+func (m Memory) Stat(name string) (os.FileInfo, error) {
+    return m.names.Stat(name)
+}
+
+func (m Memory) ReadDir(name string) ([]os.FileInfo, error) {
+    return m.names.ReadDir(name)
+}
