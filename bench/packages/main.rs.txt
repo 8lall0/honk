@@ -1,0 +1,179 @@
+// The Rust twin of main.hk (scripts/vsgo.sh with VS=rust).
+// cargo: weezl = "0.2"
+// cargo: num-complex = "0.4"
+// cargo: ascii85 = "0.2"
+// cargo: divsufsort = "2"
+// cargo: libcrux-ml-kem = "0.0.13"
+// cargo: ml-dsa = "0.1"
+// cargo: struson = "0.8"
+use num_complex::Complex64 as C;
+use std::io::Cursor;
+use std::time::Instant;
+fn bench(name: &str, mut f: impl FnMut() -> usize) {
+    let mut best = f64::MAX;
+    for _ in 0..9 {
+        let t = Instant::now();
+        std::hint::black_box(f());
+        best = best.min(t.elapsed().as_secs_f64() * 1e3);
+    }
+    println!("{name} {best:.2} ms less");
+}
+fn read(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/{name}", std::env::var("BENCH_DATA").unwrap())).unwrap()
+}
+fn main() {
+    let big = read("big.json");
+    let text = big.clone();
+    let code = read("code.txt");
+    use weezl::{
+        decode, encode,
+        BitOrder::Lsb,
+    };
+    let packed = encode::Encoder::new(Lsb, 8).encode(&text).unwrap();
+    bench("lzw_write", || {
+        encode::Encoder::new(Lsb, 8).encode(&text).unwrap().len()
+    });
+    bench("lzw_read", || {
+        decode::Decoder::new(Lsb, 8).decode(&packed).unwrap().len()
+    });
+    let enc = ascii85::encode(&text);
+    bench("ascii85_write", || ascii85::encode(&text).len());
+    bench("ascii85_read", || ascii85::decode(&enc).unwrap().len());
+    bench("suffixarray_new", || {
+        let (t, _) = divsufsort::sort(&code).into_parts();
+        t.len()
+    });
+    bench("cmplx_basic", || {
+        let mut z = C::new(0.3, 0.4);
+        let mut w = C::new(0.0, 0.0);
+        for i in 0..5000000u32 {
+            w += z * z / C::new(1.5, (i & 7) as f64 + 1.0);
+            z = C::new(z.im, z.re)
+        }
+        w.im as usize
+    });
+    bench("cmplx_math", || {
+        let mut s = 0.0;
+        for i in 0..200000 {
+            let z = C::new((i % 100) as f64 / 50.0 - 1.01, (i % 37) as f64 / 20.0);
+            s += z.sqrt().norm() + z.exp().re + z.sin().re + z.ln().re + z.powc(z).re
+        }
+        s as usize
+    });
+    let ips: Vec<String> = (0..100000)
+        .map(|i| {
+            if i % 2 == 0 {
+                format!("{}.{}.{}.{}", i % 251, i % 7, i % 255, i % 100)
+            } else {
+                format!("2001:db8:{:x}::{:x}:{:x}", i % 65536, i % 999, i % 77)
+            }
+        })
+        .collect();
+    bench("netip_parse", || {
+        let mut n = 0;
+        for _ in 0..5 {
+            for s in &ips {
+                let a: std::net::IpAddr = s.parse().unwrap();
+                n += if a.is_ipv4() { 32 } else { 128 }
+            }
+        }
+        n
+    });
+    let addrs: Vec<std::net::IpAddr> = ips.iter().map(|s| s.parse().unwrap()).collect();
+    bench("netip_string", || {
+        let mut n = 0;
+        for _ in 0..5 {
+            for a in &addrs {
+                n += a.to_string().len()
+            }
+        }
+        n
+    });
+    use libcrux_ml_kem::mlkem768 as k;
+    let kp = k::generate_key_pair([0u8; 64]);
+    let (ct, _) = k::encapsulate(kp.public_key(), [1u8; 32]);
+    bench("mlkem_keygen", || {
+        for _ in 0..200 {
+            std::hint::black_box(k::generate_key_pair([0u8; 64]));
+        }
+        200
+    });
+    bench("mlkem_encap", || {
+        for i in 0..200u8 {
+            std::hint::black_box(k::encapsulate(kp.public_key(), [i; 32]));
+        }
+        200
+    });
+    bench("mlkem_decap", || {
+        for _ in 0..200 {
+            std::hint::black_box(k::decapsulate(kp.private_key(), &ct));
+        }
+        200
+    });
+    use ml_dsa::{Keypair, MlDsa65, Signer, SigningKey, Verifier};
+    let seed = [0u8; 32];
+    let sk = SigningKey::<MlDsa65>::from_seed(&seed.into());
+    let sig = sk.sign(b"hello");
+    let vk = sk.verifying_key();
+    bench("mldsa_keygen", || {
+        for _ in 0..50 {
+            std::hint::black_box(SigningKey::<MlDsa65>::from_seed(&seed.into()));
+        }
+        50
+    });
+    bench("mldsa_sign", || {
+        for i in 0..200u8 {
+            std::hint::black_box(sk.sign(&[i; 5]));
+        }
+        200
+    });
+    bench("mldsa_verify", || {
+        let mut n = 0;
+        for _ in 0..50 {
+            if vk.verify(b"hello", &sig).is_ok() {
+                n += 1
+            }
+        }
+        n
+    });
+    use struson::reader::*;
+    fn walk(r: &mut JsonStreamReader<Cursor<&Vec<u8>>>, n: &mut usize) {
+        *n += 1;
+        match r.peek().unwrap() {
+            ValueType::Array => {
+                r.begin_array().unwrap();
+                while r.has_next().unwrap() {
+                    walk(r, n)
+                }
+                r.end_array().unwrap();
+                *n += 1
+            }
+            ValueType::Object => {
+                r.begin_object().unwrap();
+                while r.has_next().unwrap() {
+                    std::hint::black_box(r.next_name_owned().unwrap());
+                    *n += 1;
+                    walk(r, n)
+                }
+                r.end_object().unwrap();
+                *n += 1
+            }
+            ValueType::String => {
+                std::hint::black_box(r.next_string().unwrap());
+            }
+            ValueType::Number => {
+                std::hint::black_box(r.next_number_as_string().unwrap());
+            }
+            ValueType::Boolean => {
+                r.next_bool().unwrap();
+            }
+            ValueType::Null => r.next_null().unwrap(),
+        }
+    }
+    bench("json_tokens", || {
+        let mut r = JsonStreamReader::new(Cursor::new(&big));
+        let mut n = 0;
+        walk(&mut r, &mut n);
+        n
+    });
+}

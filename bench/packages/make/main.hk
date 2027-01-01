@@ -1,0 +1,24 @@
+// Writes the files of bench/packages into the directory given: a stream of JSON
+// objects, the same as lines of code would be, and the heads of many messages.
+module main
+
+import "fmt"
+import "os"
+
+func main() error {
+    let dir = os.Args()[1]
+    let mut js = "["
+    for i in 0..110000 {
+        if i > 0 {
+            js += ", "
+        }
+        js += fmt.Sprintf(`{"id": %d, "name": "user %d é", "tags": ["a", "bb", "ccc"], "score": %d.%d, "ok": true, "address": {"street": "Long street name %d", "zip": %d}}`, i, i, i * 7919 % 1000, i * 104729 % 99991, i % 977, i * 31 % 90000)
+    }
+    js += "]"
+    let ?jerr = os.WriteFile(dir + "/big.json", []u8(js))
+    let mut code = ""
+    for i in 0..30000 {
+        code += fmt.Sprintf("    // step %d\n    if value%d < %d.%d && name != \"n%d\" {\n        total += count(%d)\n    }\n", i, i % 97, i * 31 % 1000, i % 10, i % 389, i * 7919 % 4096)
+    }
+    return os.WriteFile(dir + "/code.txt", []u8(code))
+}

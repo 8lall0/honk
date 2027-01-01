@@ -1,0 +1,219 @@
+// The Go twin of main.hk.
+package main
+
+import (
+	"bytes"
+	"compress/lzw"
+	"crypto/mldsa"
+	"crypto/mlkem"
+	"encoding/ascii85"
+	"encoding/json/jsontext"
+	"fmt"
+	"index/suffixarray"
+	"io"
+	"math/cmplx"
+	"net"
+	"net/netip"
+	"net/rpc"
+	"net/rpc/jsonrpc"
+	"os"
+	"text/scanner"
+	"time"
+)
+
+func bench(name string, f func() int) {
+	best, n := 1e18, 0
+	for i := 0; i < 9; i++ {
+		t := time.Now()
+		n = f()
+		best = min(best, float64(time.Since(t))/1e6)
+	}
+	if n < 0 {
+		panic("no work")
+	}
+	fmt.Printf("%s %.2f ms less\n", name, best)
+}
+func read(name string) []byte {
+	b, err := os.ReadFile(os.Getenv("BENCH_DATA") + "/" + name)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+type Args struct{ A, B int }
+type T struct{}
+
+func (T) Mul(a Args, r *int) error { *r = a.A * a.B; return nil }
+func comp(b []byte, o lzw.Order) []byte {
+	var w bytes.Buffer
+	z := lzw.NewWriter(&w, o, 8)
+	z.Write(b)
+	z.Close()
+	return w.Bytes()
+}
+func main() {
+	big := read("big.json")
+	text := bytes.Clone(big)
+	code := read("code.txt")
+	packed := comp(text, lzw.LSB)
+	bench("lzw_write", func() int { return len(comp(text, lzw.LSB)) })
+	bench("lzw_read", func() int { b, _ := io.ReadAll(lzw.NewReader(bytes.NewReader(packed), lzw.LSB, 8)); return len(b) })
+	enc := make([]byte, ascii85.MaxEncodedLen(len(text)))
+	enc = enc[:ascii85.Encode(enc, text)]
+	bench("ascii85_write", func() int { b := make([]byte, ascii85.MaxEncodedLen(len(text))); return ascii85.Encode(b, text) })
+	bench("ascii85_read", func() int { b := make([]byte, len(enc)); n, _, _ := ascii85.Decode(b, enc, true); return n })
+	bench("suffixarray_new", func() int { x := suffixarray.New(bytes.Clone(code)); return len(x.Bytes()) })
+	bench("scanner", func() int {
+		var s scanner.Scanner
+		s.Init(bytes.NewReader(code))
+		s.Error = func(*scanner.Scanner, string) {}
+		n := 0
+		for t := s.Scan(); t != scanner.EOF; t = s.Scan() {
+			_ = s.TokenText()
+			n++
+		}
+		return n
+	})
+	bench("cmplx_basic", func() int {
+		z := complex(0.3, 0.4)
+		w := complex(0, 0)
+		for i := 0; i < 5000000; i++ {
+			w += z * z / complex(1.5, float64(i&7)+1)
+			z = complex(imag(z), real(z))
+		}
+		return int(imag(w))
+	})
+	bench("cmplx_math", func() int {
+		s := 0.0
+		for i := 0; i < 200000; i++ {
+			z := complex(float64(i%100)/50-1.01, float64(i%37)/20)
+			s += cmplx.Abs(cmplx.Sqrt(z)) + real(cmplx.Exp(z)) + real(cmplx.Sin(z)) + real(cmplx.Log(z)) + real(cmplx.Pow(z, z))
+		}
+		return int(s)
+	})
+	var ips []string
+	for i := 0; i < 100000; i++ {
+		if i%2 == 0 {
+			ips = append(ips, fmt.Sprintf("%v.%v.%v.%v", i%251, i%7, i%255, i%100))
+		} else {
+			ips = append(ips, fmt.Sprintf("2001:db8:%x::%x:%x", i%65536, i%999, i%77))
+		}
+	}
+	bench("netip_parse", func() int {
+		n := 0
+		for k := 0; k < 5; k++ {
+			for _, s := range ips {
+				a, _ := netip.ParseAddr(s)
+				n += a.BitLen()
+			}
+		}
+		return n
+	})
+	var addrs []netip.Addr
+	for _, s := range ips {
+		addrs = append(addrs, netip.MustParseAddr(s))
+	}
+	bench("netip_string", func() int {
+		n := 0
+		for k := 0; k < 5; k++ {
+			for _, a := range addrs {
+				n += len(a.String())
+			}
+		}
+		return n
+	})
+	dk, _ := mlkem.NewDecapsulationKey768(make([]byte, 64))
+	ek := dk.EncapsulationKey()
+	_, ct := ek.Encapsulate()
+	bench("mlkem_keygen", func() int {
+		for i := 0; i < 200; i++ {
+			mlkem.NewDecapsulationKey768(make([]byte, 64))
+		}
+		return 200
+	})
+	bench("mlkem_encap", func() int {
+		for i := 0; i < 200; i++ {
+			ek.Encapsulate()
+		}
+		return 200
+	})
+	bench("mlkem_decap", func() int {
+		for i := 0; i < 200; i++ {
+			dk.Decapsulate(ct)
+		}
+		return 200
+	})
+	sk, _ := mldsa.NewPrivateKey(mldsa.MLDSA65(), make([]byte, 32))
+	pk := sk.PublicKey()
+	sig, _ := sk.Sign(nil, []byte("hello"), nil)
+	bench("mldsa_keygen", func() int {
+		for i := 0; i < 50; i++ {
+			mldsa.NewPrivateKey(mldsa.MLDSA65(), make([]byte, 32))
+		}
+		return 50
+	})
+	bench("mldsa_sign", func() int {
+		for i := 0; i < 200; i++ {
+			sk.Sign(nil, []byte("hello"), nil)
+		}
+		return 200
+	})
+	bench("mldsa_verify", func() int {
+		n := 0
+		for i := 0; i < 50; i++ {
+			if mldsa.Verify(pk, []byte("hello"), sig, nil) == nil {
+				n++
+			}
+		}
+		return n
+	})
+	bench("json_tokens", func() int {
+		d := jsontext.NewDecoder(bytes.NewReader(big))
+		n := 0
+		for {
+			_, err := d.ReadToken()
+			if err != nil {
+				break
+			}
+			n++
+		}
+		return n
+	})
+	bench("json_values", func() int {
+		d := jsontext.NewDecoder(bytes.NewReader(big))
+		d.ReadToken()
+		n := 0
+		for d.PeekKind() != ']' {
+			v, _ := d.ReadValue()
+			n += len(v.Clone())
+		}
+		return n
+	})
+	l1, _ := net.Listen("tcp", "127.0.0.1:0")
+	s := rpc.NewServer()
+	s.Register(T{})
+	go s.Accept(l1)
+	c1, _ := rpc.Dial("tcp", l1.Addr().String())
+	bench("rpc_gob", func() int {
+		n := 0
+		for i := 0; i < 5000; i++ {
+			v := 0
+			c1.Call("T.Mul", Args{i, 3}, &v)
+			n += v
+		}
+		return n
+	})
+	l2, _ := net.Listen("tcp", "127.0.0.1:0")
+	go func() { c, _ := l2.Accept(); s.ServeCodec(jsonrpc.NewServerCodec(c)) }()
+	c2, _ := jsonrpc.Dial("tcp", l2.Addr().String())
+	bench("rpc_json", func() int {
+		n := 0
+		for i := 0; i < 5000; i++ {
+			v := 0
+			c2.Call("T.Mul", Args{i, 3}, &v)
+			n += v
+		}
+		return n
+	})
+}

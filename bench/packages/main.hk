@@ -1,0 +1,244 @@
+// Packages of the library that are not in the other benches: cryptography after quantum
+// computers, LZW, Ascii85, suffix arrays, addresses, scanning, streams of JSON, calls
+// between programs. The files are those make/ writes, in $BENCH_DATA
+// (scripts/vsgo.sh does both). Lines "name value unit better".
+module main
+
+import "bytes"
+import "compress/lzw"
+import "crypto/mldsa"
+import "crypto/mlkem"
+import "encoding/ascii85"
+import "encoding/json/jsontext"
+import "fmt"
+import "index/suffixarray"
+import "math/cmplx"
+import "net"
+import "net/netip"
+import "net/rpc"
+import "net/rpc/jsonrpc"
+import "os"
+import "text/scanner"
+import "thread"
+import "time"
+
+// bench prints the best of 9, and stops when two parts of the twins do other work.
+func bench(name string, f func() i64) {
+    let mut best = 1.0e18
+    let mut n = 0
+    for _ in 0..9 {
+        let t = time.Now()
+        n = f()
+        best = min(best, f64(time.Since(t)) / 1000000.0)
+    }
+    if n < 0 {
+        panic("no work")
+    }
+    fmt.Printf("%s %.2f ms less\n", name, best)
+}
+
+func read(name string) []u8 {
+    let b, err = os.ReadFile(os.Getenv("BENCH_DATA") + "/" + name)
+    if err != error.No {
+        panic("no file")
+    }
+    return b
+}
+
+struct Args {
+    A i64
+    B i64
+}
+
+func serve(l own net.Listener, js bool) {
+    let mut ln = l
+    let c, _ = ln.Accept()
+    if js {
+        let mut s = jsonrpc.NewServer()
+        s.Handle("T.Mul", func(a Args) (i64, error) { return a.A * a.B, error.No })
+        let _ = s.ServeConn(c)
+        return
+    }
+    let mut s = rpc.NewServer()
+    s.Handle("T.Mul", func(a Args) (i64, error) { return a.A * a.B, error.No })
+    let _ = s.ServeConn(c)
+}
+
+func main() error {
+    let big = read("big.json")
+    let text = clone(big)
+    let code = read("code.txt")
+    let codes, _ = string(clone(code))
+    let packed, _ = lzw.Compress(text, lzw.LSB, 8)
+    bench("lzw_write", func() i64 {
+        let b, _ = lzw.Compress(text, lzw.LSB, 8)
+        return len(b)
+    })
+    bench("lzw_read", func() i64 {
+        let b, _ = lzw.Decompress(packed, lzw.LSB, 8)
+        return len(b)
+    })
+    let a85 = ascii85.EncodeToString(text)
+    bench("ascii85_write", func() i64 { return len(ascii85.EncodeToString(text)) })
+    bench("ascii85_read", func() i64 {
+        let b, _ = ascii85.DecodeString(a85)
+        return len(b)
+    })
+    bench("suffixarray_new", func() i64 {
+        let x = suffixarray.New(clone(code))
+        return len(x.Bytes())
+    })
+    bench("scanner", func() i64 {
+        let mut s = scanner.New(codes)
+        let mut n = 0
+        for _ in s.All {
+            n++
+        }
+        return n
+    })
+    bench("cmplx_basic", func() i64 {
+        let mut z = cmplx.Of(0.3, 0.4)
+        let mut w = cmplx.Of(0.0, 0.0)
+        for i in 0..5000000 {
+            w = w.Add(z.Mul(z).Div(cmplx.Of(1.5, f64(i & 7) + 1.0)))
+            z = cmplx.Of(z.Im, z.Re)
+        }
+        return i64(w.Im)
+    })
+    bench("cmplx_math", func() i64 {
+        let mut s = 0.0
+        for i in 0..200000 {
+            let z = cmplx.Of(f64(i % 100) / 50.0 - 1.01, f64(i % 37) / 20.0)
+            s += cmplx.Abs(cmplx.Sqrt(z)) + cmplx.Exp(z).Re + cmplx.Sin(z).Re + cmplx.Log(z).Re + cmplx.Pow(z, z).Re
+        }
+        return i64(s)
+    })
+    let mut ips []string
+    for i in 0..100000 {
+        if i % 2 == 0 {
+            append(mut ips, fmt.Sprintf("%v.%v.%v.%v", i % 251, i % 7, i % 255, i % 100))
+        } else {
+            append(mut ips, fmt.Sprintf("2001:db8:%x::%x:%x", i % 65536, i % 999, i % 77))
+        }
+    }
+    bench("netip_parse", func() i64 {
+        let mut n = 0
+        for _ in 0..5 {
+            for s in ips {
+                let a, _ = netip.ParseAddr(s)
+                n += a.BitLen()
+            }
+        }
+        return n
+    })
+    let mut addrs []netip.Addr
+    for s in ips {
+        append(mut addrs, netip.MustParseAddr(s))
+    }
+    bench("netip_string", func() i64 {
+        let mut n = 0
+        for _ in 0..5 {
+            for a in addrs {
+                n += len(a.String())
+            }
+        }
+        return n
+    })
+    let dk, _ = mlkem.NewDecapsulationKey768(make([]u8, 64))
+    let ek = dk.EncapsulationKey()
+    let _, ct, _ = ek.Encapsulate()
+    bench("mlkem_keygen", func() i64 {
+        for _ in 0..200 {
+            let _, _ = mlkem.NewDecapsulationKey768(make([]u8, 64))
+        }
+        return 200
+    })
+    bench("mlkem_encap", func() i64 {
+        for _ in 0..200 {
+            let _, _, _ = ek.Encapsulate()
+        }
+        return 200
+    })
+    bench("mlkem_decap", func() i64 {
+        for _ in 0..200 {
+            let _, _ = dk.Decapsulate(ct)
+        }
+        return 200
+    })
+    let sk, _ = mldsa.NewPrivateKey(mldsa.MLDSA65, make([]u8, 32))
+    let pk = sk.PublicKey()
+    let sig, _ = sk.Sign([]u8("hello"), "")
+    bench("mldsa_keygen", func() i64 {
+        for _ in 0..50 {
+            let _, _ = mldsa.NewPrivateKey(mldsa.MLDSA65, make([]u8, 32))
+        }
+        return 50
+    })
+    bench("mldsa_sign", func() i64 {
+        for _ in 0..200 {
+            let _, _ = sk.Sign([]u8("hello"), "")
+        }
+        return 200
+    })
+    bench("mldsa_verify", func() i64 {
+        let mut n = 0
+        for _ in 0..50 {
+            if pk.Verify([]u8("hello"), sig, "") {
+                n++
+            }
+        }
+        return n
+    })
+    bench("json_tokens", func() i64 {
+        let mut d = jsontext.NewDecoder(bytes.NewReader(clone(big)))
+        let mut n = 0
+        for {
+            let _, e = d.ReadToken()
+            if e != error.No {
+                break
+            }
+            n++
+        }
+        return n
+    })
+    bench("json_values", func() i64 {
+        let mut d = jsontext.NewDecoder(bytes.NewReader(clone(big)))
+        let _, _ = d.ReadToken()
+        let mut n = 0
+        for {
+            let k, _ = d.PeekToken()
+            if k is jsontext.EndArray {
+                break
+            }
+            let v, _ = d.ReadValue()
+            n += len(v)
+        }
+        return n
+    })
+    let p = thread.NewPool(2)
+    let l1, _ = net.Listen("tcp", "127.0.0.1:0")
+    let a1 = l1.Addr()
+    p.Go(serve(l1, false))
+    let c1, _ = rpc.Dial("tcp", a1)
+    bench("rpc_gob", func() i64 {
+        let mut n = 0
+        for i in 0..5000 {
+            let v, _ = c1.Call[Args, i64]("T.Mul", Args{ A: i, B: 3 })
+            n += v
+        }
+        return n
+    })
+    let l2, _ = net.Listen("tcp", "127.0.0.1:0")
+    let a2 = l2.Addr()
+    p.Go(serve(l2, true))
+    let c2, _ = jsonrpc.Dial("tcp", a2)
+    bench("rpc_json", func() i64 {
+        let mut n = 0
+        for i in 0..5000 {
+            let v, _ = c2.Call[Args, i64]("T.Mul", Args{ A: i, B: 3 })
+            n += v
+        }
+        return n
+    })
+    return error.No
+}
