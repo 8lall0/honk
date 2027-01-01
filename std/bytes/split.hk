@@ -1,14 +1,26 @@
 module bytes
 
+import "math/bits"
+import "simd"
 import "unicode"
 import "unicode/utf8"
 
 // IndexByte returns the index of the first c in s, or -1.
 func IndexByte(s []u8, c u8) i64 {
-    for i in 0..len(s) {
+    let mut i = 0
+    let all = simd.SplatU8x16(c)
+    for i + 16 <= len(s) {
+        let m = simd.LoadU8x16(s, i).Equal(all).Mask()
+        if m != 0 {
+            return i + bits.TrailingZeros64(m)
+        }
+        i += 16
+    }
+    for i < len(s) {
         if s[i] == c {
             return i
         }
+        i++
     }
     return -1
 }

@@ -2,6 +2,8 @@
 module bytes
 
 import "io"
+import "math/bits"
+import "simd"
 import "unicode/utf8"
 
 // Equal reports whether a and b hold the same bytes.
@@ -43,10 +45,33 @@ func Compare(a []u8, b []u8) i64 {
 
 // Index returns the offset of the first sub in s, or -1.
 func Index(s []u8, sub []u8) i64 {
-    for let mut i = 0; i + len(sub) <= len(s); i++ {
+    let last = len(sub) - 1
+    if last <= 0 {
+        if last < 0 {
+            return 0
+        }
+        return IndexByte(s, sub[0])
+    }
+    // 16 places at a time where the first and the last byte are right
+    let mut i = 0
+    let a = simd.SplatU8x16(sub[0])
+    let b = simd.SplatU8x16(sub[last])
+    for i + last + 16 <= len(s) {
+        let mut m = simd.LoadU8x16(s, i).Equal(a).And(simd.LoadU8x16(s, i + last).Equal(b)).Mask()
+        for m != 0 {
+            let k = i + bits.TrailingZeros64(m)
+            if hasAt(s, sub, k) {
+                return k
+            }
+            m &= m - 1
+        }
+        i += 16
+    }
+    for i + last < len(s) {
         if hasAt(s, sub, i) {
             return i
         }
+        i++
     }
     return -1
 }

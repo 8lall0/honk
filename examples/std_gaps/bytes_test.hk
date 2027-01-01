@@ -1049,3 +1049,43 @@ func TestBuffer(t mut testing.T) {
     }
     b.Truncate(0)
 }
+
+// Index looks at 16 places at a time: the same as one at a time
+func TestIndexAnywhere(t mut testing.T) {
+    let mut x = u64(7)
+    let letter = func() u8 {
+        x = wrapAdd(wrapMul(x, 6364136223846793005), 1442695040888963407)
+        return u8(97 + x >> 62)
+    }
+    for round in 0..8000 {
+        let mut s []u8
+        for _ in 0..round % 130 {
+            append(mut s, letter())
+        }
+        let mut sub []u8
+        for _ in 0..1 + round % 7 {
+            append(mut sub, letter())
+        }
+        if round % 2 == 0 && len(s) > 30 {
+            sub = clone(s[len(s) - 20 - round % 9:len(s) - round % 5])
+        }
+        let mut want = -1
+        for let mut i = len(s) - len(sub); i >= 0; i-- {
+            if bytes.Equal(s[i:i + len(sub)], sub) {
+                want = i
+            }
+        }
+        if bytes.Index(s, sub) != want {
+            t.Fatalf("%v in %v: %v, want %v", sub, s, bytes.Index(s, sub), want)
+        }
+        want = -1
+        for let mut i = len(s) - 1; i >= 0; i-- {
+            if s[i] == sub[0] {
+                want = i
+            }
+        }
+        if bytes.IndexByte(s, sub[0]) != want {
+            t.Fatalf("%v in %v: %v, want %v", sub[0], s, bytes.IndexByte(s, sub[0]), want)
+        }
+    }
+}
