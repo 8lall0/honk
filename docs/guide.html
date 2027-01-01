@@ -504,6 +504,62 @@ compiler sees that these two change different halves:</p>
 <p>A program with a data race does not compile. A deadlock, or steps in the wrong
 order, are still yours to avoid: when every goroutine waits for another, the
 program stops and says so.</p>
+<p><code>honk race dir</code> looks for them: it runs the program (or a module's tests) in
+many orders of its goroutines and reports the ones that panic, hang, fail or
+print something else, each with a number that runs it again. With <code>-every</code> it
+goes through all orders of a small program.</p>
+<p>What a goroutine gets, it owns, so most values are never shared at all. These
+types of the library are made to be: a copy is the same thing once more, and
+goroutines may use the copies at the same moment.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Type</th>
+<th>What happens when two use it at once</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>a channel</td>
+<td>each value goes to one receiver</td>
+</tr>
+<tr>
+<td><code>sync.Mutex</code>, <code>Map</code>, <code>Once</code>, <code>WaitGroup</code></td>
+<td>one waits for the other</td>
+</tr>
+<tr>
+<td><code>context.Context</code> and its cancel functions</td>
+<td>all see the first reason</td>
+</tr>
+<tr>
+<td><code>time.Timer</code></td>
+<td><code>Stop</code> says true to one only, and not if it has fired</td>
+</tr>
+<tr>
+<td><code>log.Logger</code>, <code>slog.Logger</code></td>
+<td>lines are written whole</td>
+</tr>
+<tr>
+<td><code>http.Client</code>, its cookie jar; <code>tls.ClientSessionCache</code></td>
+<td>requests run side by side</td>
+</tr>
+<tr>
+<td><code>sql.DB</code></td>
+<td>each takes a connection of its own</td>
+</tr>
+<tr>
+<td><code>rpc.Client</code>, <code>jsonrpc.Client</code></td>
+<td>one call waits for the other</td>
+</tr>
+<tr>
+<td><code>expvar.Vars</code> and its variables</td>
+<td>one waits for the other</td>
+</tr>
+</tbody>
+</table></div>
+<p>An <code>rc</code> is shared too, but changing one while another goroutine uses it stops
+the program: put a <code>sync.Mutex</code> there. Several steps are one step only inside one
+<code>Lock</code>: to read under one <code>Lock</code> and write back under another loses what came between.</p>
 <h2 id="generics-and-interfaces"><a href="#generics-and-interfaces">Generics and interfaces</a></h2>
 <p>Both read like Go's. A type satisfies an interface by having its methods. A
 generic function is compiled for each type it is used with, as in Rust and
@@ -589,7 +645,7 @@ of the library.</p>
 
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.4, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>

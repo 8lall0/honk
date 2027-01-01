@@ -15,7 +15,7 @@
 <input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
 <ul id="found" aria-live="polite"></ul>
 <details open><summary>Contents</summary>
-<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="guide.html">Coming from Go or Rust</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="safety.html">What is proven, tested, trusted</a></li><li><a href="spec.html">The language</a></li><li><a href="asm.html">Assembly and C</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#explain">honk explain</a></li><li><a href="#mcp">honk mcp</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+<nav aria-label="Docs"><ul><li><a href="./">Getting started</a></li><li><a href="guide.html">Coming from Go or Rust</a></li><li><a href="card.html">Honk on one page</a></li><li><a href="safety.html">What is proven, tested, trusted</a></li><li><a href="spec.html">The language</a></li><li><a href="asm.html">Assembly and C</a></li><li><a href="std/">Standard library</a></li><li><a href="commands.html" aria-current=page>Commands</a><ul><li><a href="#init">honk init</a></li><li><a href="#run">honk run</a></li><li><a href="#build">honk build</a></li><li><a href="#check">honk check</a></li><li><a href="#test">honk test</a></li><li><a href="#race">honk race</a></li><li><a href="#fmt">honk fmt</a></li><li><a href="#doc">honk doc</a></li><li><a href="#get">honk get</a></li><li><a href="#mod">honk mod</a></li><li><a href="#explain">honk explain</a></li><li><a href="#mcp">honk mcp</a></li><li><a href="#tokens">honk tokens</a></li><li><a href="#ast">honk ast</a></li><li><a href="#ir">honk ir</a></li><li><a href="#symbols">honk symbols</a></li><li><a href="#lsp">honk lsp</a></li><li><a href="#debugscript">honk debugscript</a></li></ul></li><li><a href="boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
 </div>
 <main id="main"><article>
 <h1>Commands</h1><p>What <code>honk help</code> says of each command.</p><h2 id="init"><a href="#init">honk init</a></h2><pre>Usage: honk init [-name n] [-board b] [dir]
@@ -274,7 +274,48 @@ Flags:
     -cc clang      the clang to use (default: $HONK_CC, else clang on PATH)
 
 Exit codes: 0 every test passed; 1 a test failed or a module did not
-build.</pre><h2 id="fmt"><a href="#fmt">honk fmt</a></h2><pre>Usage: honk fmt [-l] [-w] [path...]
+build.</pre><h2 id="race"><a href="#race">honk race</a></h2><pre>Usage: honk race [-n orders] [-order k | -every | -plan p] [-test] [-run names] [-timeout d] [-cc clang] [dir [args...]]
+
+Race looks for race conditions: results that depend on which goroutine
+goes first. It builds the program in dir so that one goroutine runs at a
+time and the next one is drawn, at every point where goroutines can see
+each other (channels, locks, rc, output, starts, sleeps), and runs it in
+many orders. It reports a panic, a deadlock, an error, a program that does
+not end, and output that differs from one order to another, each with the
+number of an order that gives it.
+
+    honk race .             200 orders
+    honk race -order 17 .   order 17 again, with its output: the same run
+    honk race -every .      every order there is, for a small program
+
+A directory with tests and no main module has its tests run (-test: also one
+with a main module).
+
+Time is the program&#39;s own: when everybody waits, the clock goes to the next
+sleep&#39;s end, so sleeping costs nothing. In one of four orders a short sleep
+may end before others have gone on, as it does on a busy machine: waiting a
+moment is not waiting for somebody.
+
+What it finds is real: that order can happen. Finding nothing promises
+nothing, but with -every: then there is no other order of these points, for
+this input. A program that prints random numbers, or what comes from the
+network, differs by itself: race sees that and looks at panics, deadlocks
+and errors only. Data races (two at one place in memory) it need not look for:
+the compiler refuses them.
+
+Flags:
+
+    -n k        how many orders (default 200; with -every the most, default 10000)
+    -order k    run order k alone and show what it prints
+    -every      go through all orders instead of drawing them
+    -plan p     run the order that -every named p, alone
+    -test       run the module&#39;s tests
+    -run names  the tests to run, as honk test&#39;s
+    -timeout d  how long one run may take (default 20s)
+    -cc clang   the clang to use
+
+Exit codes: 0 nothing found; 1 found something, or a compile error.
+On Linux, for a program of this computer&#39;s kind.</pre><h2 id="fmt"><a href="#fmt">honk fmt</a></h2><pre>Usage: honk fmt [-l] [-w] [path...]
 
 Fmt formats Honk source files: indentation (4 spaces), spacing, at most one
 blank line in a row, aligned struct fields and trailing comments. It keeps
@@ -444,7 +485,7 @@ lldb reads it with command script import, from a file named honk_lldb.py:
     lldb app -o &#34;command script import honk_lldb.py&#34;</pre>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.4, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>
