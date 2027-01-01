@@ -18,38 +18,42 @@ import "sync"
 
 // Int is a whole number.
 struct Int {
-    n rc i64
+    n sync.Mutex[i64]
 }
 
 // Add adds d; past the last i64 it goes on from the first, for a counter is no
 // reason to stop a program.
 func (v Int) Add(d i64) {
-    v.n.update(func(n mut i64) { n = wrapAdd(n, d) })
+    v.n.Lock(func(n mut i64) { n = wrapAdd(n, d) })
 }
 
 func (v Int) Set(n i64) {
-    v.n.set(n)
+    v.n.Lock(func(old mut i64) { old = n })
 }
 
 func (v Int) Get() i64 {
-    return v.n.get()
+    let mut out = 0
+    v.n.Lock(func(n mut i64) { out = n })
+    return out
 }
 
 // Float is a number.
 struct Float {
-    x rc f64
+    x sync.Mutex[f64]
 }
 
 func (v Float) Add(d f64) {
-    v.x.update(func(x mut f64) { x += d })
+    v.x.Lock(func(x mut f64) { x += d })
 }
 
 func (v Float) Set(x f64) {
-    v.x.set(x)
+    v.x.Lock(func(old mut f64) { old = x })
 }
 
 func (v Float) Get() f64 {
-    return v.x.get()
+    let mut out = 0.0
+    v.x.Lock(func(x mut f64) { out = x })
+    return out
 }
 
 // String is a text.
@@ -121,13 +125,13 @@ func (v Vars) put(name string, x own value) {
 
 // Int makes a variable; a name can be of one only (else it panics).
 func (v Vars) Int(name string) Int {
-    let x = Int{ n: rc(0) }
+    let x = Int{ n: sync.NewMutex(0) }
     v.put(name, value.whole(clone(x)))
     return x
 }
 
 func (v Vars) Float(name string) Float {
-    let x = Float{ x: rc(0.0) }
+    let x = Float{ x: sync.NewMutex(0.0) }
     v.put(name, value.number(clone(x)))
     return x
 }
