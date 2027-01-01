@@ -56,6 +56,10 @@ def norm(lines):
             if k not in ids:
                 ids[k] = str(len(ids))
             return ids[k] + ('s' if k in strs else m.group(2))
+        # a part of a place (.?N): the Lean definition writes the place for a
+        # borrow of one, .? for an argument. To honkverify N overlaps all
+        # that those do (Verify.lean: apart, parted): it refuses no less
+        l = re.sub(r'\.\?\d+', '', l) if l.startswith('borrow ') else re.sub(r'\.\?\d+', '.?', l)
         l = SYM.sub(sub, l)
         if l.startswith('holdp '):  # the parameters it may point into, bare
             p = l.split()
