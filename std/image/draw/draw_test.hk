@@ -95,3 +95,21 @@ func TestScale(t mut testing.T) {
         }
     }
 }
+
+// sixteen at a time as one at a time, halves up
+func TestRounded(t mut testing.T) {
+    for n in 0..40 {
+        let mut row = make([]f32, n)
+        for i in 0..n {
+            row[i] = f32((i * 37 + n * 11) % 1100) / 4.0 - 6.0
+        }
+        let mut out = make([]u8, n)
+        rounded(mut out, row)
+        for i in 0..n {
+            let want = u8(i32(min(max(row[i], 0.0), 255.0) + 0.5))
+            if out[i] != want {
+                t.Errorf("%v of %v: %v is %v, want %v", i, n, row[i], out[i], want)
+            }
+        }
+    }
+}

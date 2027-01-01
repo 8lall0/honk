@@ -328,7 +328,7 @@ func (g mut Gen) funcLit(ck Checker, p load.Program, fl syntax.FuncLit) (string,
             append(mut params, sp("ptr %%p%d", str(i))) // a borrowed result may point into it
             continue
         }
-        append(mut params, sp("%s %%p%d", g.paramType(ck, pt, fl.Pos), str(i)))
+        append(mut params, sp("%s%s %%p%d", g.paramType(ck, pt, fl.Pos), g.readableParam(ck, pt), str(i)))
     }
     if ck.info.AbsentSlots.has(fl.Id) {
         append(mut params, "ptr %absent") // the caller's not-found slot (dynSlotParam)
@@ -364,7 +364,7 @@ func (g mut Gen) funcLit(ck Checker, p load.Program, fl syntax.FuncLit) (string,
             }
         } else {
             let a = g.newTmp()
-            g.emit(sp("%s = load ptr, ptr %s", a, fp))
+            g.emit(sp("%s = load ptr, ptr %s%s", a, fp, g.readableLoad(ck, t)))
             g.dbgBorrow(ck, caps[i], a, t, 0)
             g.locals.set(caps[i], cvar{ addr: a, t: t })
         }

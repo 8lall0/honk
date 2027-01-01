@@ -236,6 +236,47 @@ func (g mut Gen) paramType(ck Checker, pt PType, pos syntax.Pos) string {
     return g.typeOf(ck, pt.T, pos)
 }
 
+// readable is how many bytes an address of a t can be read at, and its
+// alignment: every place a borrow names exists for as long as the borrow
+// (own.hk; the zero block is as large as what is read through it,
+// zeroFits). LLVM may then read a slice's header before a loop that indexes
+// it, which it must to vectorize one with its bounds checks
+// (implementation.md, "Bounds checks and aliasing"). 0 where dbgSize is not
+// the size (pointers of 4 or 2 bytes, wasm32's included), and for a type
+// that needs more than 8 bytes' alignment (@honk_zero and boxes have 16 at
+// most).
+func (g Gen) readable(ck Checker, t i64) (i64, i64) {
+    if g.arch != "amd64" && g.arch != "arm64" && g.arch != "riscv64" {
+        return 0, 1
+    }
+    let n, al = g.dbgSize(ck, t)
+    if al > 8 {
+        return 0, 1
+    }
+    return n, al
+}
+
+// readableParam is readable as a by-address parameter's attributes.
+func (g mut Gen) readableParam(ck Checker, pt PType) string {
+    if pt.Mode != syntax.ModeMut && (pt.Mode != syntax.ModeRead || !g.byPtr(ck, pt.T)) {
+        return ""
+    }
+    let n, al = g.readable(ck, pt.T)
+    if n == 0 {
+        return ""
+    }
+    return sp(" dereferenceable(%d) align %d", str(n), str(al))
+}
+
+// readableLoad is readable as the metadata of a load of such an address.
+func (g Gen) readableLoad(ck Checker, t i64) string {
+    let n, al = g.readable(ck, t)
+    if n == 0 {
+        return ""
+    }
+    return sp(", !dereferenceable !{i64 %d}, !align !{i64 %d}", str(n), str(al))
+}
+
 // needsDrop reports whether dropping a value of type t does anything.
 func (g mut Gen) needsDrop(ck Checker, t i64) bool {
     if g.dropMemo.has(t) {

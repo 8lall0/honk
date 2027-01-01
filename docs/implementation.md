@@ -1708,6 +1708,22 @@ reloaded a mut slice's header after every loop iteration. sort5M in a
 program with goroutines 465 -> 406 ms (without them 420; Go 407-415);
 x25519 98 -> 86 us; honk check of the compiler ~2% faster. Read
 parameters passed by pointer are not marked (not measured).
+Then `dereferenceable(size) align n` on parameters passed by address (and
+`!dereferenceable` on loads of a `&T` or of what a closure borrows;
+2027-01-01, gtypes.hk `readable`): LLVM kept the load of a slice's data
+pointer inside the loop, behind the bounds check, since nothing said the
+header may be read when the loop runs no iteration; with one load left in
+the loop it could not vectorize it ("cannot identify array bounds"). Every
+check stays, in the loop's scalar end too, which names the same element
+(examples/loop_checks). It is true because a borrow's place exists for the
+whole call (own.hk; the zero block is at least as large as what is read
+through it). Targets with pointers of 8 bytes only (dbgSize). us per call,
+4096 elements (before, after, all checks removed by hand): `y[i] += x[i] *
+k` 8.7, 1.6, 1.6; up to `n` 13.2, 1.8, 1.6; rgba to gray 23, 9.4, 8.4; a
+`for i < len(y)` loop 6.5, 1.6, 1.5. Loops that stay scalar: an overflow
+check on a sum (`s += x[i]` of integers), a conversion that can panic
+(f32 to u8), an index times a variable (`x * step`).
+scripts/checkcost.py counts how often each check left in a program runs.
 
 ## Parallel units
 

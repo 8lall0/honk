@@ -47,3 +47,38 @@ func TestFormats(t mut testing.T) {
         t.Errorf("palette: %v", p.Pix)
     }
 }
+
+// what the boxes of find say is what looking at every color says
+func TestFinder(t mut testing.T) {
+    let mut x = u64(1)
+    let next = func() u16 {
+        x = wrapAdd(wrapMul(x, 6364136223846793005), 1442695040888963407)
+        return u16(x >> 48)
+    }
+    for kind in 0..4 {
+        let mut palette []Color
+        for _ in 0..[4]i64{256, 40, 1, 256}[kind] {
+            let mut c = Color{ R: next(), G: next(), B: next(), A: 0xffff }
+            if kind == 1 {
+                c.A = next()
+            } else if kind == 3 {
+                // all much the same, and some twice
+                c = Color{ R: 0x8000 + next() >> 13, G: 0x8000, B: 0x8000, A: 0xffff }
+            }
+            append(mut palette, c)
+        }
+        let mut f = newFinder(palette)
+        for i in 0..20000 {
+            let mut c = Color{ R: next(), G: next(), B: next(), A: 0xffff }
+            if i % 4 == 0 {
+                c.A = next()
+            }
+            if i % 7 == 0 {
+                c.A = 0
+            }
+            if f.find(c) != Nearest(palette, c) {
+                t.Fatalf("%v: %v is %v, want %v", kind, c, f.find(c), Nearest(palette, c))
+            }
+        }
+    }
+}

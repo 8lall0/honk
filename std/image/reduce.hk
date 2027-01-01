@@ -1,6 +1,5 @@
 module image
 
-import "cmp"
 import "slices"
 
 // Colors is a palette of at most n colors (1 to 256) for m: exactly m's when it
@@ -115,101 +114,84 @@ func partOf(all []u64, from i64, to i64) part {
     return p
 }
 
-// finder finds the nearest color, and remembers those it found.
+// finder finds the nearest color as Nearest does. What can be seen of a color is cut into boxes, and
+// for each that is asked for it keeps the few colors that are nearest to
+// something in it.
 struct finder {
-    all   []tint  // by their green
-    of    []Color // the color asked for
-    found []i64   // its nearest's number, -1 before
+    all   [][4]i64 // the palette as it is seen
+    boxes []i32    // where in near each box's colors are: how many less 1, and their numbers; 0 before
+    near  []u8
 }
 
-// tint is one of a palette's colors as it is seen: times its opacity.
-struct tint {
-    c  [4]i64
-    at i64
-}
-
-func tintOf(c Color, at i64) tint {
-    let a = i64(c.A)
-    return tint{ c: [4]i64{i64(c.G) * a, i64(c.R) * a, i64(c.B) * a, a * 0xffff}, at: at }
-}
-
-let slots = 1 << 15
+// the boxes: 32 parts of each color, by 8 of the opacity and the opaque
+let boxes = 9 << 15
 
 func newFinder(colors []Color) finder {
-    let mut f = finder{ of: make([]Color, slots), found: make([]i64, slots) }
-    for i, c in colors {
-        append(mut f.all, tintOf(c, i))
-    }
-    slices.SortStableFunc(mut f.all, func(a tint, b tint) i64 { return cmp.Compare(a.c[0], b.c[0]) })
-    for i in 0..slots {
-        f.found[i] = -1
+    let mut f = finder{ boxes: make([]i32, boxes), near: make([]u8, 1) }
+    for c in colors {
+        append(mut f.all, seen(c))
     }
     return f
 }
 
-// find gives what Nearest does.
 func (f mut finder) find(c Color) i64 {
-    let at = (i64(c.R >> 8) * 7 + i64(c.G >> 8) * 61 + i64(c.B >> 8) * 509) & (slots - 1)
-    if f.found[at] < 0 || f.of[at] != c {
-        f.found[at] = f.look(tintOf(c, 0))
-        f.of[at] = c
+    let want = seen(c)
+    let mut box = want[0] >> 11 | want[1] >> 11 << 5 | want[2] >> 11 << 10 | want[3] >> 13 << 15
+    if want[3] == 0xffff {
+        box = want[0] >> 11 | want[1] >> 11 << 5 | want[2] >> 11 << 10 | 8 << 15
     }
-    return f.found[at]
-}
-
-// look goes from the nearest green to both sides, until green alone is too far.
-func (f finder) look(t tint) i64 {
-    let mut lo = 0
-    let mut hi = len(f.all)
-    for lo < hi {
-        let mid = (lo + hi) / 2
-        if f.all[mid].c[0] < t.c[0] {
-            lo = mid + 1
-        } else {
-            hi = mid
-        }
+    if f.boxes[box] == 0 {
+        f.fill(box)
     }
-    let mut best = -1
-    let mut least = 0
-    let mut up = lo
-    let mut down = lo - 1
-    for up < len(f.all) || down >= 0 {
-        for side in 0..2 {
-            let mut i = up
-            if side == 1 {
-                i = down
-            }
-            if i < 0 || i >= len(f.all) {
-                continue
-            }
-            let o = f.all[i]
-            let d = (o.c[0] - t.c[0]) / 0xffff
-            let mut far = d * d
-            if best >= 0 && far > least {
-                // nor is any past it
-                if side == 0 {
-                    up = len(f.all)
-                } else {
-                    down = -1
-                }
-                continue
-            }
-            for k in 1..4 {
-                let e = (o.c[k] - t.c[k]) / 0xffff
-                far += e * e
-            }
-            if best < 0 || far < least || far == least && o.at < best {
-                best = o.at
-                least = far
-            }
-            if side == 0 {
-                up++
-            } else {
-                down--
-            }
+    let at = i64(f.boxes[box])
+    let mut best = 0
+    let mut least = 1 << 62
+    for i in at + 1..at + 2 + i64(f.near[at]) {
+        let k = i64(f.near[i])
+        let far = apart(f.all[k], want)
+        if far < least {
+            best = k
+            least = far
         }
     }
     return best
+}
+
+// fill finds a box's colors: those whose nearest point of it is no farther
+// than another's farthest.
+func (f mut finder) fill(box i64) {
+    if len(f.near) > 1 << 22 {
+        // (a palette of much the same colors) start again
+        f.boxes = make([]i32, boxes)
+        f.near = make([]u8, 1)
+    }
+    let mut lo = [4]i64{(box & 31) << 11, (box >> 5 & 31) << 11, (box >> 10 & 31) << 11, box >> 15 << 13}
+    let mut hi = [4]i64{lo[0] + 0x7ff, lo[1] + 0x7ff, lo[2] + 0x7ff, lo[3] + 0x1fff}
+    if box >> 15 == 8 {
+        lo[3] = 0xffff
+        hi[3] = 0xffff
+    }
+    let mut most = 1 << 62
+    let mut nearest = make([]i64, len(f.all))
+    for i, c in f.all {
+        let mut far = 0
+        for k in 0..4 {
+            let d = max(lo[k] - c[k], c[k] - hi[k], 0)
+            let e = max(hi[k] - c[k], c[k] - lo[k])
+            nearest[i] += d * d
+            far += e * e
+        }
+        most = min(most, far)
+    }
+    let at = len(f.near)
+    f.boxes[box] = i32(at)
+    append(mut f.near, 0)
+    for i, d in nearest {
+        if d <= most {
+            append(mut f.near, u8(i))
+        }
+    }
+    f.near[at] = u8(len(f.near) - at - 2)
 }
 
 // Dither is ToPalette for photographs: what a pixel loses is given to those

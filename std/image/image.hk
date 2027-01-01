@@ -219,19 +219,31 @@ func (m mut Image) setColor(i i64, c Color) {
 func Nearest(palette []Color, c Color) i64 {
     let mut best = -1
     let mut least = 0
+    let want = seen(c)
     for i, p in palette {
-        // what is seen of them: clear ones are all the same
-        let mut far = 0
-        for v in [4][2]i64{[2]i64{i64(p.R) * i64(p.A), i64(c.R) * i64(c.A)}, [2]i64{i64(p.G) * i64(p.A), i64(c.G) * i64(c.A)}, [2]i64{i64(p.B) * i64(p.A), i64(c.B) * i64(c.A)}, [2]i64{i64(p.A) * 0xffff, i64(c.A) * 0xffff}} {
-            let d = (v[0] - v[1]) / 0xffff
-            far += d * d
-        }
+        let far = apart(seen(p), want)
         if best < 0 || far < least {
             best = i
             least = far
         }
     }
     return best
+}
+
+// seen is what is seen of a color: times its opacity, so clear ones are all
+// the same.
+func seen(c Color) [4]i64 {
+    let a = i64(c.A)
+    return [4]i64{i64(c.G) * a / 0xffff, i64(c.R) * a / 0xffff, i64(c.B) * a / 0xffff, a}
+}
+
+func apart(a [4]i64, b [4]i64) i64 {
+    let mut far = 0
+    for k in 0..4 {
+        let d = a[k] - b[k]
+        far += d * d
+    }
+    return far
 }
 
 // To is the picture in another format. To Paletted, give the palette with

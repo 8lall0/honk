@@ -1,0 +1,94 @@
+// Loops over slices that LLVM turns into many elements at a time keep their
+// checks: every length gives what one at a time gives, and the element that is
+// not there is the one the message names.
+module main
+
+import "fmt"
+import "thread"
+
+func saxpy(y mut []f32, x []f32, k f32) {
+    for i in 0..len(y) {
+        y[i] += x[i] * k
+    }
+}
+
+func plane(out mut []u8, rgba []u8) {
+    for i in 0..len(out) {
+        out[i] = u8((i64(rgba[i * 4]) * 77 + i64(rgba[i * 4 + 1]) * 150 + i64(rgba[i * 4 + 2]) * 29) >> 8)
+    }
+}
+
+struct picture {
+    w   i64
+    pix []u8
+}
+
+func (p mut picture) lighten(y i64, by u8) {
+    for x in 0..p.w {
+        p.pix[y * p.w + x] = wrapAdd(p.pix[y * p.w + x], by)
+    }
+}
+
+func while_(y mut []i32, x []i32) i64 {
+    let mut i = 0
+    for i < len(y) && i < len(x) {
+        y[i] = wrapSub(y[i], x[i])
+        i++
+    }
+    return i
+}
+
+func short(n i64, by i64) i64 {
+    let mut y = make([]f32, n)
+    let x = make([]f32, n - by)
+    saxpy(mut y, x, 2.0)
+    return n
+}
+
+func bytes_(n i64) i64 {
+    let mut out = make([]u8, n)
+    plane(mut out, make([]u8, n * 4 - 2))
+    return n
+}
+
+func main() {
+    for n in 0..70 {
+        let mut y = make([]f32, n)
+        let mut x = make([]f32, n + n % 3)
+        let mut rgba = make([]u8, n * 4)
+        let mut a = make([]i32, n)
+        let mut b = make([]i32, n + n % 2)
+        for i in 0..n {
+            y[i] = f32(i)
+            x[i] = f32(i * i)
+            a[i] = i32(i)
+            b[i] = i32(3 * i)
+        }
+        for i in 0..len(rgba) {
+            rgba[i] = u8(i * 7 % 256)
+        }
+        let mut light = make([]u8, n)
+        saxpy(mut y, x, 0.5)
+        plane(mut light, rgba)
+        let end = while_(mut a, b)
+        let mut p = picture{ w: n, pix: make([]u8, n * 3) }
+        p.lighten(1, 9)
+        for i in 0..n {
+            let l = (i * 28 % 256 * 77 + (i * 28 + 7) % 256 * 150 + (i * 28 + 14) % 256 * 29) >> 8
+            if y[i] != f32(i) + f32(i * i) * 0.5 || i64(light[i]) != l || a[i] != i32(-2 * i) || p.pix[n + i] != 9 || p.pix[i] != 0 || p.pix[2 * n + i] != 0 {
+                fmt.Println("wrong", n, i)
+            }
+        }
+        if end != n {
+            fmt.Println("wrong end", end, n)
+        }
+    }
+    fmt.Println("same")
+    let pool = thread.NewPool(1)
+    for n in []i64{1, 7, 8, 9, 33, 64} {
+        let _, e1 = pool.Try(short(n, 1))
+        let _, e2 = pool.Try(bytes_(n))
+        fmt.Println(n, e1)
+        fmt.Println(n, e2)
+    }
+}

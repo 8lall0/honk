@@ -989,6 +989,11 @@ func checkDocs(honk string) string {
     if lc != 0 || !strings.HasPrefix(ll, "define ") || !strings.Contains(ll, "@\"main.Expr.eval\"") || !strings.HasSuffix(ll, "\n}\n") {
         return fmt.Sprintf("honk build -emit-llvm -func eval: exit %v\n%v%v", lc, ll, le)
     }
+    // (a loop's checks leave LLVM free to do many elements at a time only so)
+    let loop, xe, xc = honkRun(honk, []string{"build", "-emit-llvm", "-func", "saxpy", "examples/loop_checks"}, "")
+    if xc != 0 || os.Getenv("HONK_OS") != "wasm" && strings.Count(loop, "dereferenceable(24)") != 2 {
+        return fmt.Sprintf("honk build -emit-llvm -func saxpy: no dereferenceable: exit %v\n%v%v", xc, loop, xe)
+    }
     return ""
 }
 

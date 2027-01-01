@@ -240,8 +240,27 @@ func narrow(line []f32, across []share, n i64) []f32 {
     return out
 }
 
+// what makes a whole number below 2^23 of a f32's lowest bits
+let lift = f32(8388608.0)
+
+// whole gives four numbers from 0 to 255, each to the nearest, halves up.
+func whole(v simd.F32x4) simd.I32x4 {
+    let up = v.Max(simd.SplatF32x4(0.0)).Min(simd.SplatF32x4(255.0)).Add(simd.SplatF32x4(0.5))
+    let near = up.Add(simd.SplatF32x4(lift)).Sub(simd.SplatF32x4(lift))
+    let down = near.Sub(up.Less(near).And(simd.SplatF32x4(1.0).AsU32x4()).AsF32x4())
+    return down.Add(simd.SplatF32x4(lift)).AsI32x4().And(simd.SplatI32x4(255))
+}
+
 func rounded(out mut []u8, row []f32) {
-    for i in 0..min(len(out), len(row)) {
+    let n = min(len(out), len(row))
+    let mut done = 0
+    for done + 16 <= n {
+        let a = whole(simd.LoadF32x4(row, done)).Narrow(whole(simd.LoadF32x4(row, done + 4)))
+        let b = whole(simd.LoadF32x4(row, done + 8)).Narrow(whole(simd.LoadF32x4(row, done + 12)))
+        a.NarrowU(b).Store(mut out, done)
+        done += 16
+    }
+    for i in done..n {
         out[i] = u8(i32(min(max(row[i], 0.0), 255.0) + 0.5))
     }
 }

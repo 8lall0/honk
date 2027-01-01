@@ -15,6 +15,7 @@ scripts/bench.sh [save]                     # vs bench/baseline.txt (>5% worse =
 ./honk test -bench Name -benchtime 1s dir   # BenchmarkXxx; -bench is a SUBSTRING ('A|B' matches nothing)
 ./honk test -cpuprofile cpu.txt -run X dir  # profile a test; HONK_CPUPROFILE=f profiles any program...
 HONK_CPUPROFILE=f ./prog                    # ...a built one; on `honk test` it profiles the compiler
+python3 scripts/checkcost.py [-n 40] dir [args]   # which bounds/overflow/conversion checks left after -O2 run most, with file:line
 ```
 
 Benches: runtime (sort5M map1M strings1M trees chanpingpong poolpingpong

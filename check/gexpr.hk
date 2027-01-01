@@ -720,7 +720,7 @@ func (g mut Gen) derefStep(ck Checker, addr string, t i64, pos syntax.Pos) strin
     }
     if ck.ts.kind(t) == KBorrow {
         let q = g.newTmp()
-        g.emit(sp("%s = load ptr, ptr %s", q, addr))
+        g.emit(sp("%s = load ptr, ptr %s%s", q, addr, g.readableLoad(ck, ck.ts.elem(t))))
         return q
     }
     return g.derefBox(ck, addr, ck.ts.elem(t), pos)
