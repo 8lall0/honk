@@ -7363,7 +7363,7 @@
 @.str.C3CBE90091A8F577.20 = private unnamed_addr constant [20 x i8] c"check/gen.hk:2595:52"
 @.str.C3DEBB1711EC363F.20 = private unnamed_addr constant [20 x i8] c"a match cannot give "
 @.str.C3E44E157D6E3BA4.45 = private unnamed_addr constant [45 x i8] c"mresumed:\0A  call void @honk_race_take(ptr %g)"
-@.str.C3F091B0EC35750F.5 = private unnamed_addr constant [5 x i8] c"0.7.3"
+@.str.C3F08EB0EC356FF6.5 = private unnamed_addr constant [5 x i8] c"0.7.4"
 @.str.C3FF2917CEF573FD.3 = private unnamed_addr constant [3 x i8] c" \09\0D"
 @.str.C3FF7817CEF5FA3A.3 = private unnamed_addr constant [3 x i8] c" \09\5C"
 @.str.C4055BFA1A389864.13 = private unnamed_addr constant [13 x i8] c" has no type "
@@ -171366,7 +171366,7 @@ stop.136:
   br label %ret.exit
 live.137:
   store %str %t239, ptr %t244
-  %t245 = call %str @honk_str_concat(%str { ptr @.str.AF63EB4C86020609.1, i64 1, i64 0 }, %str { ptr @.str.C3F091B0EC35750F.5, i64 5, i64 0 })
+  %t245 = call %str @honk_str_concat(%str { ptr @.str.AF63EB4C86020609.1, i64 1, i64 0 }, %str { ptr @.str.C3F08EB0EC356FF6.5, i64 5, i64 0 })
   store %str %t245, ptr %t246
   %t247 = call i64 @"load.CompareVersions"(ptr %t244, ptr %t246)
   %t248 = load atomic i64, ptr @honk_attention monotonic, align 8
@@ -171437,7 +171437,7 @@ inbounds.145:
   %t269 = load %str, ptr %t268
   call void @honk_str_append(ptr %t259, %str %t269)
   call void @honk_str_append(ptr %t259, %str { ptr @.str.8E914C5C2544919F.28, i64 28, i64 0 })
-  call void @honk_str_append(ptr %t259, %str { ptr @.str.C3F091B0EC35750F.5, i64 5, i64 0 })
+  call void @honk_str_append(ptr %t259, %str { ptr @.str.C3F08EB0EC356FF6.5, i64 5, i64 0 })
   %t272 = load %str, ptr %t259
   store i1 false, ptr %t260
   store %str %t272, ptr %t273
@@ -1268341,7 +1268341,7 @@ then.69:
   store %str zeroinitializer, ptr %t124
   store i1 true, ptr %t125
   call void @honk_str_append(ptr %t124, %str { ptr @.str.8362CD7ADB415BA1.5, i64 5, i64 0 })
-  call void @honk_str_append(ptr %t124, %str { ptr @.str.C3F091B0EC35750F.5, i64 5, i64 0 })
+  call void @honk_str_append(ptr %t124, %str { ptr @.str.C3F08EB0EC356FF6.5, i64 5, i64 0 })
   call void @honk_str_append(ptr %t124, %str { ptr @.str.07C5A007B48EC6D5.2, i64 2, i64 0 })
   %t127 = call %str @"std.os.GOOS"()
   %t128 = load atomic i64, ptr @honk_attention monotonic, align 8
@@ -1304508,11 +1304508,11 @@ endif.120:
   %t214 = load %str, ptr %t66
   call void @honk_str_append(ptr %t212, %str %t214)
   call void @honk_str_append(ptr %t212, %str { ptr @.str.A85DBAF80A5265E9.6, i64 6, i64 0 })
-  store %str { ptr @.str.C3F091B0EC35750F.5, i64 5, i64 0 }, ptr %t216
+  store %str { ptr @.str.C3F08EB0EC356FF6.5, i64 5, i64 0 }, ptr %t216
   %t217 = load %str, ptr %t216
   %t218 = extractvalue %str %t217, 0
   %t219 = extractvalue %str %t217, 1
-  store %str { ptr @.str.C3F091B0EC35750F.5, i64 5, i64 0 }, ptr %t220
+  store %str { ptr @.str.C3F08EB0EC356FF6.5, i64 5, i64 0 }, ptr %t220
   store %str { ptr @.str.AF63A34C86018BB1.1, i64 1, i64 0 }, ptr %t221
   %t222 = call i64 @"std.strings.LastIndex"(ptr %t220, ptr %t221)
   %t223 = load atomic i64, ptr @honk_attention monotonic, align 8
@@ -1311038,7 +1311038,7 @@ endif.87:
   %t143 = load %str, ptr %t122
   call void @honk_str_append(ptr %t141, %str %t143)
   call void @honk_str_append(ptr %t141, %str { ptr @.str.F82302258B575A1C.84, i64 84, i64 0 })
-  call void @honk_str_append(ptr %t141, %str { ptr @.str.C3F091B0EC35750F.5, i64 5, i64 0 })
+  call void @honk_str_append(ptr %t141, %str { ptr @.str.C3F08EB0EC356FF6.5, i64 5, i64 0 })
   call void @honk_str_append(ptr %t141, %str { ptr @.str.2A00151D2AD13747.18, i64 18, i64 0 })
   store %str { ptr @.str.645EDB08C8D0A38F.246, i64 246, i64 0 }, ptr %t146
   %t147 = call %str @"main.quoteJSON"(ptr %t146)
@@ -1312205,7 +1312205,7 @@ start:
   %t3 = load %str, ptr %p0
   call void @honk_str_append(ptr %t1, %str %t3)
   call void @honk_str_append(ptr %t1, %str { ptr @.str.22E64DF2B78D4B0E.107, i64 107, i64 0 })
-  call void @honk_str_append(ptr %t1, %str { ptr @.str.C3F091B0EC35750F.5, i64 5, i64 0 })
+  call void @honk_str_append(ptr %t1, %str { ptr @.str.C3F08EB0EC356FF6.5, i64 5, i64 0 })
   call void @honk_str_append(ptr %t1, %str { ptr @.str.D46AE717D800E40F.3, i64 3, i64 0 })
   %t6 = load %str, ptr %t1
   store i1 false, ptr %t2
