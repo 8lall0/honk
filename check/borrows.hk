@@ -734,7 +734,7 @@ func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
     let srcs, _ = c.info.Sources.get(c.oFn)
     let psyms = c.srcSyms(c.oFn)
     let mut places []OLock
-    let sas = c.exprSrcArgs(v)
+    let sas = c.partSrcs(v)
     if c.ts.holdsBorrow(c.typeOf(v)) {
         places = c.origins(v) // a borrow value (or a []&T): what it points to
     } else if len(sas) > 0 {
@@ -1416,7 +1416,7 @@ func (c Checker) origins(e syntax.Expr) []OLock {
         append(mut out, OLock{ sym: -1, root: slot, path: "" })
     }
     if c.info.TakeBorrows.has(exprId(e)) {
-        let sas = c.exprSrcArgs(e)
+        let sas = c.partSrcs(e)
         if len(sas) > 0 {
             for sa in sas {
                 let spl = c.placeOf(sa.X)
@@ -1580,6 +1580,29 @@ func (c Checker) opaqueSrcs(e syntax.Expr) []SrcArg from e {
         }
         else {
             out = c.exprSrcArgs(e)
+        }
+    }
+    return out
+}
+
+// partSrcs: the sources of the borrowing call that e is, or is a part of,
+// with a source that is such a call itself (f(pick(a, b))) replaced by its
+// own. None for a part of a result with one source (placeOf has its root).
+func (c Checker) partSrcs(e &syntax.Expr) []SrcArg from e {
+    let mut out []SrcArg
+    let sas = c.opaqueSrcs(e)
+    let mut n = len(sas)
+    if len(c.exprSrcArgs(e)) == 0 && c.placeOf(e).root >= 0 {
+        n = 0
+    }
+    for i in 0..n {
+        let pl = c.placeOf(sas[i].X)
+        if pl.isPlace && pl.opaque && pl.root < 0 {
+            for sa in c.partSrcs(sas[i].X) {
+                append(mut out, sa)
+            }
+        } else {
+            append(mut out, sas[i])
         }
     }
     return out
@@ -2025,7 +2048,7 @@ func (c Checker) argOrigins(x syntax.Expr, h i64) []OLock {
         }
         return out
     }
-    for sa in c.exprSrcArgs(x) { // a borrowing call's result, read: its sources
+    for sa in c.partSrcs(x) { // a borrowing call's result, read: its sources
         let spl = c.placeOf(sa.X)
         if spl.isPlace && spl.root >= 0 && !spl.constant {
             for l in c.resolveAll(spl.root, spl.path + sa.Path + inside, mut ch) {

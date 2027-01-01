@@ -264,7 +264,7 @@ func (c mut Checker) typeParamConversion(p load.Program, call syntax.CallExpr, t
         }
         append(mut ci.Params, PType{ Mode: syntax.ModeOwn, T: t })
         ci.Results = one(t)
-        c.info.Calls.set(call.Id, ci)
+        c.setCall(call, ci)
         return t
     }
     if t >= 0 && !c.hasArchetype(t, 0) {
@@ -294,7 +294,7 @@ func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t i
         }
         append(mut ci.Params, PType{ Mode: syntax.ModeOwn, T: base })
         ci.Results = one(t)
-        c.info.Calls.set(call.Id, ci)
+        c.setCall(call, ci)
         return t
     }
     let mut r = TInvalid
@@ -311,7 +311,7 @@ func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t i
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
     ci.Results = one(t)
-    c.info.Calls.set(call.Id, ci)
+    c.setCall(call, ci)
     return t
 }
 
@@ -345,7 +345,7 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig i64, ci0 
     }
     ci.Params = params
     ci.Results = clone(c.ts.list[sig].Results)
-    c.info.Calls.set(call.Id, ci)
+    c.setCall(call, ci)
     return c.ts.resultType(c.ts.unborrow(c.ts.list[sig].Results))
 }
 
@@ -362,7 +362,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig i64,
     if len(call.Args) < fixed {
         c.errorf(call.Pos, fmt.Sprintf("%v takes at least %v argument(s), got %v", name, fixed, len(call.Args)))
         c.argsOnly(p, call)
-        c.info.Calls.set(call.Id, ci)
+        c.setCall(call, ci)
         return result
     }
     ci.Variadic = true
@@ -384,7 +384,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig i64,
             append(mut c.cVarArgs, CVarArg{ Fn: ci.Func, Call: call.Id, Pos: exprPos(call.Args[fixed].X), T: TInvalid, Spread: true })
         }
         append(mut ci.Params, vp)
-        c.info.Calls.set(call.Id, ci)
+        c.setCall(call, ci)
         return result
     }
     for j in 0..rest {
@@ -402,7 +402,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig i64,
     if c.printfLike(name, params) && !(ci.Kind == CallFunc && c.info.Externs.has(ci.Func)) { // C's printf has C's verbs
         c.checkPrintf(name, call, fixed - 1)
     }
-    c.info.Calls.set(call.Id, ci)
+    c.setCall(call, ci)
     return result
 }
 
@@ -878,7 +878,7 @@ func (c mut Checker) poolGo(p load.Program, call syntax.CallExpr, pool i64) i64 
             ci.Name = "Go"
             ci.HasRecv = true
             ci.Recv = PType{ Mode: syntax.ModeRead, T: pool }
-            c.info.Calls.set(call.Id, ci)
+            c.setCall(call, ci)
             let t = c.goExpr(p, ge, call.Pos, inner, false)
             c.info.Types.set(inner.Id, t)
             return t
@@ -955,7 +955,7 @@ func (c mut Checker) poolAll(p load.Program, call syntax.CallExpr, pool i64, nam
         append(mut ci.Results, TError)
     }
     let t = c.ts.resultType(ci.Results)
-    c.info.Calls.set(call.Id, ci)
+    c.setCall(call, ci)
     return t
 }
 
@@ -970,7 +970,7 @@ func (c mut Checker) threadSpawn(p load.Program, call syntax.CallExpr) i64 {
             c.info.PoolGoCalls.set(ge, inner.Id)
             let mut ci = newCallInfo(CallThreadSpawn)
             ci.Name = "Spawn"
-            c.info.Calls.set(call.Id, ci)
+            c.setCall(call, ci)
             let t = c.goExpr(p, ge, call.Pos, inner, true)
             c.info.Types.set(inner.Id, t)
             return t
@@ -1143,4 +1143,17 @@ func readText(file string) (string, string) {
         return "", "not valid UTF-8 text (embed.Bytes takes any file)"
     }
     return s, ""
+}
+
+// CallAt is a call and where it stands.
+struct CallAt {
+    id  i64
+    pos syntax.Pos
+}
+
+// setCall says what call is, and notes it among its function's.
+func (c mut Checker) setCall(call syntax.CallExpr, ci own CallInfo) {
+    c.info.Calls.set(call.Id, ci)
+    let calls = c.fnCalls.entry(c.fn)
+    append(mut calls, CallAt{ id: call.Id, pos: call.Pos })
 }

@@ -48,16 +48,16 @@ struct VWriter {
     vhasHolders bool            // ... the function has holder flows (a second pass finds candidates)
     vstmtTemps  []i64           // ... the temporaries of the statements being written (they end with theirs)
     vcloHolders map[i64]bool    // ... a let-bound closure capturing holders: a holder of what they hold
-    vargCall    i64             // ... the borrowing call being written as a read argument (its sources are the argument's)
-    vholdCall   i64             // ... the borrowing call being stored in a holder (vflow holds each of its sources)
     vcallNames  map[i64]bool    // ... names bound to a borrowing call's result (vcallLet)
     vgrew       bool            // ... a candidate was added (the passes go on)
     vdecls      []VDecl         // ... the blocks being written, innermost last
     vslotOf     map[i64]i64     // ... a borrow binding that may point into such a slot → the slot
     vRuns       bool            // ... the argument being written goes to a call that runs a function
     vStores     bool            // ... to one that may store it: a mut argument holds borrows (tags, varg)
-    vletCall    i64             // ... the call of the let being written (vcallLet judges its sources)
     vPending    bool            // verify.hk: the function uses a form the IR cannot express (an internal error)
+    vPos        syntax.Pos      // the statement or call being written
+    vPendPos    syntax.Pos      // where vPendSite was found
+    vWritten    map[i64]bool    // where the calls written stand (vmissing)
     vPendSite   string          // ... where (written in its bad line)
     changed     map[i64][]i64   // a closure's changes this found more of (vlitChanges)
     wanted      []vTemp         // the symbols it needs that are not made yet: its IR is not good
@@ -341,7 +341,6 @@ func (w mut VWriter) vfunc(c Checker, p load.Program, fd syntax.FuncDecl) {
     w.vPending = false
     let mut nomulti map[i64][]VCand
     w.vmulti = nomulti
-    w.vletCall = -1
     let mut noslots map[i64]bool
     w.vslots = noslots
     let mut noslotOf map[i64]i64
@@ -368,15 +367,64 @@ func (w mut VWriter) vfunc(c Checker, p load.Program, fd syntax.FuncDecl) {
             }
         }
     }
+    w.vmissing(c, fd.Id)
+    w.vnumberParts(start)
     if w.vPending {
         // a form this writer cannot express (none is known to reach here):
         // the verifier refuses the function, naming the site
         truncate(mut w.vlines, start)
         w.vemit(c, fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
-        w.vemit(c, fmt.Sprintf("bad internal-%v %v", w.vPendSite, vpos(fd.Pos)))
+        w.vemit(c, fmt.Sprintf("bad internal-%v %v", w.vPendSite, vpos(w.vPendPos)))
         w.vemit(c, "end")
     }
 }
+
+// vmissing refuses function fid when a call the checker found in it was never
+// written: what its arguments move and change would go unjudged, by own.hk
+// too, which walks expressions the same way (a.at(eat(b)).n once did). By
+// place, not id: x += f() and a range are judged as copies made of them.
+func (w mut VWriter) vmissing(c Checker, fid i64) {
+    let calls, ok = c.fnCalls.get(fid)
+    if !ok || w.vPending {
+        return
+    }
+    for k in calls {
+        if !w.vWritten.has(vposKey(k.pos)) && c.info.Calls.has(k.id) {
+            w.vpend(c, "call-not-written")
+            w.vPendPos = k.pos
+            return
+        }
+    }
+}
+
+func vposKey(pos syntax.Pos) i64 {
+    return pos.Line << 20 | pos.Col
+}
+
+// vnumberParts gives each place somewhere inside another (.?) in the lines
+// from start a number of its own: to honkverify it is then any place below,
+// where a plain one is that only to what holders hold.
+func (w mut VWriter) vnumberParts(start i64) {
+    for i in start..len(w.vlines) {
+        let mut at = -1 // the field the path is in
+        if strings.HasPrefix(w.vlines[i], "arg ") || strings.HasPrefix(w.vlines[i], "borrow ") {
+            at = 3
+        } else if strings.HasPrefix(w.vlines[i], "argw ") || strings.HasPrefix(w.vlines[i], "change ") {
+            at = 2
+        }
+        if at < 0 || !strings.Contains(w.vlines[i], inside) {
+            continue
+        }
+        let mut fs = strings.Split(w.vlines[i], " ")
+        let n = inside + str(vPartBase + i - start)
+        let path = strings.ReplaceAll(strings.ReplaceAll(fs[at] + ".", inside + ".", n + "."), inside + "[", n + "[")
+        fs[at] = clone(path[0:len(path) - 1])
+        w.vlines[i] = strings.Join(fs, " ")
+    }
+}
+
+// vPartBase is past every expression's id (insideOf's numbers).
+let vPartBase = 1 << 40
 
 // vfuncPass writes fd's IR once (from start in w.vlines).
 func (w mut VWriter) vfuncPass(c Checker, p load.Program, fd syntax.FuncDecl, start i64) {
@@ -387,9 +435,6 @@ func (w mut VWriter) vfuncPass(c Checker, p load.Program, fd syntax.FuncDecl, st
     w.vPending = false
     let mut nomulti map[i64][]VCand
     w.vmulti = nomulti
-    w.vletCall = -1
-    w.vargCall = -1
-    w.vholdCall = -1
     let mut noslots map[i64]bool
     w.vslots = noslots
     let mut noslotOf map[i64]i64
@@ -652,6 +697,7 @@ func (w mut VWriter) vblock(c Checker, p load.Program, b syntax.Block) {
 }
 
 func (w mut VWriter) vstmt(c Checker, p load.Program, s syntax.Stmt) {
+    w.vPos = stmtPos(s)
     // a temporary lives to the end of its statement (an if's header: the
     // whole if): then it is dropped, ending what borrows or holds it
     let mark = len(w.vstmtTemps)
@@ -670,6 +716,7 @@ func (w mut VWriter) vstmt(c Checker, p load.Program, s syntax.Stmt) {
 func (w mut VWriter) vpend(c Checker, site string) {
     if !w.vPending {
         w.vPendSite = site
+        w.vPendPos = w.vPos
     }
     w.vPending = true
 }
@@ -905,11 +952,6 @@ func (w mut VWriter) vlet(c Checker, p load.Program, s syntax.LetStmt) {
     }
     let borrow = c.info.LetBorrows.has(s.Id)
     w.vletFlows(c, s)
-    if c.info.CallLets.has(s.Id) {
-        if s.Value is syntax.ECall(lc) {
-            w.vletCall = lc.Id
-        }
-    }
     if !isNone(s.Value) {
         if len(s.Names) > 1 || borrow || c.info.CallLets.has(s.Id) {
             w.vread(c, p, s.Value)
@@ -1002,20 +1044,9 @@ func (w mut VWriter) vlet(c Checker, p load.Program, s syntax.LetStmt) {
     }
 }
 
-// vplainSources reports whether a borrowing call's result borrows one
-// source, a place, not behind a borrow: what -verify judges so far.
-func (c Checker) vplainSources(call syntax.CallExpr, ci CallInfo) bool {
-    let srcs = c.srcArgs(call, ci)
-    if len(srcs) != 1 {
-        return false
-    }
-    let pl = c.placeOf(srcs[0].X)
-    return pl.isPlace && pl.root >= 0 && !pl.opaque || pl.constant
-}
-
 // vplaceSources: every source of a borrowing call is a place, not behind
 // a borrow (several are fine when the call is a let's value: vcallLet).
-func (c Checker) vplaceSources(call syntax.CallExpr, ci CallInfo, temps bool) bool {
+func (c Checker) vplaceSources(call syntax.CallExpr, ci CallInfo) bool {
     let srcs = c.srcArgs(call, ci)
     if len(srcs) == 0 {
         return false
@@ -1023,7 +1054,7 @@ func (c Checker) vplaceSources(call syntax.CallExpr, ci CallInfo, temps bool) bo
     for sa in srcs {
         // (a temporary lives through the statement: an argument may borrow one)
         let pl = c.placeOf(sa.X)
-        if pl.isPlace && pl.opaque && pl.root < 0 || !temps && !(pl.isPlace && pl.root >= 0 || pl.constant) {
+        if pl.isPlace && pl.opaque && pl.root < 0 {
             return false
         }
     }
@@ -1036,7 +1067,7 @@ func (w mut VWriter) vcallLet(c Checker, s syntax.LetStmt) {
     let cid, _ = c.info.CallLets.get(s.Id)
     let ci, _ = c.info.Calls.getClone(cid)
     if s.Value is syntax.ECall(call) {
-        if !c.vplaceSources(call, ci, true) {
+        if !c.vplaceSources(call, ci) {
             w.vpend(c, "let-call-sources-opaque")
             return
         }
@@ -1071,7 +1102,7 @@ func (w mut VWriter) vretBorrow(c Checker, p load.Program, v syntax.Expr) {
     }
     let _, bc = c.borrowCallOf(v)
     let pl0 = c.placeOf(v)
-    if bc && (len(c.exprSrcArgs(v)) > 1 || !(pl0.isPlace && pl0.root >= 0)) {
+    if bc && len(c.exprSrcArgs(v)) > 1 || pl0.opaque && pl0.root < 0 || bc && !pl0.isPlace {
         // a call borrowing several places, or a temporary: a retborrow of each source
         w.vretForward(c, p, v)
         return
@@ -1118,13 +1149,8 @@ func (w mut VWriter) vretForward(c Checker, p load.Program, v syntax.Expr) {
         w.vpend(c, "ret-forward-no-sources")
         return
     }
-    let saved = w.vletCall
-    if v is syntax.ECall(rc) {
-        w.vletCall = rc.Id // several sources are fine: each is returned below
-    }
     w.vread(c, p, v)
-    w.vletCall = saved
-    let sas = c.exprSrcArgs(v)
+    let sas = c.partSrcs(v)
     if len(sas) == 0 {
         w.vpend(c, "ret-forward-no-source-args")
         return
@@ -1138,7 +1164,7 @@ func (w mut VWriter) vretForward(c Checker, p load.Program, v syntax.Expr) {
             w.vpend(c, "ret-forward-source-not-place")
             return
         }
-        w.vretPlace(c, c.vsym(pl.root), pl.path + sa.Path, exprPos(v))
+        w.vretPlace(c, c.vsym(pl.root), pl.path + sa.Path, exprPos(v)) // (a part: inside the source too)
     }
 }
 
@@ -1435,17 +1461,6 @@ func (w mut VWriter) vfor(c Checker, p load.Program, s syntax.ForStmt) {
 // ---------- expressions ----------
 
 // vread: e is evaluated for its value; what it names must be usable.
-// voperand reads an operator's operand: a borrowing call there is read
-// within the expression, so its sources are read (as for a read argument).
-func (w mut VWriter) voperand(c Checker, p load.Program, e syntax.Expr) {
-    let saved = w.vargCall
-    if e is syntax.ECall(xc) {
-        w.vargCall = xc.Id
-    }
-    w.vread(c, p, e)
-    w.vargCall = saved
-}
-
 func (w mut VWriter) vread(c Checker, p load.Program, e syntax.Expr) {
     match e {
         syntax.EIdent(id) {
@@ -1475,12 +1490,13 @@ func (w mut VWriter) vread(c Checker, p load.Program, e syntax.Expr) {
             }
         }
         syntax.EUnary(u) {
-            w.voperand(c, p, u.X)
+            w.vread(c, p, u.X)
         }
         syntax.ECall(call) {
             w.vcall(c, p, call)
         }
         syntax.EStructLit(s) {
+            w.vWritten.set(vposKey(s.Pos), true) // a map's (Header{}) is checked as a call made of it
             for f in s.Fields {
                 w.vmove(c, p, f.Value)
                 if f.HasKey {
@@ -1494,12 +1510,7 @@ func (w mut VWriter) vread(c Checker, p load.Program, e syntax.Expr) {
             }
         }
         syntax.EIs(x) {
-            let saved = w.vletCall
-            if x.X is syntax.ECall(xc) {
-                w.vletCall = xc.Id // several sources are fine: each is borrowed below
-            }
             w.vread(c, p, x.X)
-            w.vletCall = saved
             let mut sub = ""
             if c.info.IsVariants.has(x.Id) {
                 let v, _ = c.info.IsVariants.get(x.Id)
@@ -1559,6 +1570,12 @@ func (w mut VWriter) vindexes(c Checker, p load.Program, e syntax.Expr) {
             w.vindexes(c, p, x.X)
             w.vindexRead(c, p, x)
         }
+        syntax.ECall(_) {
+            let _, isB = c.borrowCallOf(e)
+            if isB {
+                w.vread(c, p, e) // f(g(b)).w: what its arguments read and move
+            }
+        }
         else {
         }
     }
@@ -1585,10 +1602,15 @@ func (w mut VWriter) vindexRead(c Checker, p load.Program, x syntax.IndexExpr) {
 // its value was read, not only its address.
 func (w mut VWriter) vlend(c Checker, e syntax.Expr, loaded bool) bool {
     let pl = c.placeOf(e)
+    if pl.isPlace && pl.opaque && pl.root < 0 && !c.info.KeptOperands.has(exprId(e)) {
+        w.vopen(c, "call b:hold " + vpos(exprPos(e)))
+        w.vpartArgs(c, e, "read", "0", "-", exprPos(e))
+        return true
+    }
     if !pl.isPlace || pl.root < 0 || pl.constant || c.info.KeptOperands.has(exprId(e)) {
         return false
     }
-    let mut path = clone(pl.path)
+    let mut path = insidePath(pl)
     if loaded {
         append(mut path, inside)
     } else if stablePath(path) {
@@ -1613,7 +1635,7 @@ func (w mut VWriter) vplus(c Checker, p load.Program, e syntax.Expr, later bool)
         let n = w.vplus(c, p, b.L, after || !c.pureExpr(b.R))
         return n + w.vplus(c, p, b.R, after)
     }
-    w.voperand(c, p, e)
+    w.vread(c, p, e)
     let t = c.ts.strRead(c.typeOf(e))
     if later && (!c.isCopy(t) || c.countedCopy(t)) && w.vlend(c, e, c.isCopy(t)) {
         return 1
@@ -1666,18 +1688,13 @@ func (w mut VWriter) vmove(c Checker, p load.Program, e syntax.Expr) {
     if c.info.TakeBorrows.has(exprId(e)) {
         // a place taken as a borrow: read (the holder it flows into holds it:
         // vflow, each source of a borrowing call)
-        let saved = w.vholdCall
-        if e is syntax.ECall(xc) {
-            w.vholdCall = xc.Id
-            for sa in c.exprSrcArgs(e) {
-                let spl = c.placeOf(sa.X)
-                if !spl.constant && (!spl.isPlace || spl.root < 0) {
-                    w.vemit(c, "bad kept-borrow-of-a-temporary " + vpos(exprPos(e)))
-                }
+        for sa in c.partSrcs(e) {
+            let spl = c.placeOf(sa.X)
+            if !spl.constant && (!spl.isPlace || spl.root < 0) {
+                w.vemit(c, "bad kept-borrow-of-a-temporary " + vpos(exprPos(e)))
             }
         }
         w.vread(c, p, e)
-        w.vholdCall = saved
         return
     }
     let id = exprId(e)
@@ -1729,8 +1746,18 @@ func (w mut VWriter) vmove(c Checker, p load.Program, e syntax.Expr) {
 // vassignTo: a new value is stored into target.
 func (w mut VWriter) vassignTo(c Checker, p load.Program, target syntax.Expr, pos syntax.Pos) {
     let pl = c.placeOf(target)
-    if !pl.isPlace || pl.root < 0 || pl.constant {
+    if !pl.isPlace || pl.root < 0 || pl.constant || pl.opaque {
         w.vread(c, p, target)
+        if pl.opaque && pl.root >= 0 && !pl.constant { // f(mut a).w = v: a part of a
+            w.vemit(c, fmt.Sprintf("change %v %v %v", c.vsym(pl.root), vpath(insidePath(pl)), vpos(pos)))
+        } else if pl.opaque { // f(mut a, mut b).w = v: a part of any of them
+            for sa in c.partSrcs(target) {
+                let spl = w.vtempPlace(c, sa.X)
+                if spl.isPlace && spl.root >= 0 && !spl.constant {
+                    w.vemit(c, fmt.Sprintf("change %v %v %v", c.vsym(spl.root), vpath(spl.path + sa.Path + insideOf(target)), vpos(pos)))
+                }
+            }
+        }
         return
     }
     w.vindexes(c, p, target)
@@ -1745,6 +1772,8 @@ func (w mut VWriter) vcall(c Checker, p load.Program, call syntax.CallExpr) {
     if !c.info.Calls.has(call.Id) {
         return
     }
+    w.vPos = call.Pos
+    w.vWritten.set(vposKey(call.Pos), true)
     let mut ci, _ = c.info.Calls.getClone(call.Id)
     if ci.Kind == CallPoolAll {
         w.vcallAll(c, p, call)
@@ -1760,11 +1789,6 @@ func (w mut VWriter) vcall(c Checker, p load.Program, call syntax.CallExpr) {
         let slot, _ = c.info.SlotCalls.get(call.Id)
         w.vslots.set(slot, true)
         w.vemit(c, fmt.Sprintf("change %v - %v", c.vsym(slot), vpos(call.Pos)))
-    }
-    if c.ts.hasBorrow(ci.Results) && !c.vplainSources(call, ci) && !(call.Id == w.vletCall && c.vplaceSources(call, ci, true) ||
-        call.Id == w.vargCall && c.vplaceSources(call, ci, true) ||
-            call.Id == w.vholdCall && c.vplaceSources(call, ci, true)) { // a temporary: refused where it is kept (vmove)
-        w.vpend(c, "call-sources-behind-borrow") // several sources, or behind a borrow
     }
     let mut callee = "v" // a function value: not seen
     if ci.Kind == CallBuiltin {
@@ -1871,6 +1895,17 @@ func (w mut VWriter) vcall(c Checker, p load.Program, call syntax.CallExpr) {
     }
 }
 
+// vpartArgs lends, in the call written, every source of the borrowing call x
+// is, or is a part of: somewhere inside each.
+func (w mut VWriter) vpartArgs(c Checker, x syntax.Expr, word string, idx string, view string, pos syntax.Pos) {
+    for sa in c.partSrcs(x) {
+        let spl = c.placeOf(sa.X)
+        if spl.isPlace && spl.root >= 0 && !spl.constant {
+            w.vemit(c, fmt.Sprintf("arg %v %v %v %v %v %v", word, c.vsym(spl.root), vpath(spl.path + sa.Path + insideOf(x)), idx, view, vpos(pos)))
+        }
+    }
+}
+
 // vconvArg: argument i of call is a value holding borrows converted to an
 // interface (keeps.hk): passed own, or a source of the call's borrowed
 // result, it is refused here (bad); else it is written as a read argument
@@ -1945,33 +1980,20 @@ func (w mut VWriter) varg(c Checker, p load.Program, x syntax.Expr, mode i64, id
     let taken = c.info.TakeBorrows.has(exprId(x))
     let bmut = want >= 0 && c.changesThrough(x, want)
     let direct = bmut && taken
-    if mode == syntax.ModeRead && x is syntax.ECall(xc) {
-        w.vargCall = xc.Id // a borrowing call of several sources, read: its sources are read
-    }
     w.vread(c, p, x)
-    w.vargCall = -1
-    w.vholdCall = -1
     if w.vclosureLit(c, x) >= 0 {
         w.vclosureArg(c, x, pos)
         return
     }
-    if mode == syntax.ModeRead && x is syntax.ECall(bc) && pl.isPlace && pl.root < 0 {
-        if c.info.Calls.has(bc.Id) {
-            let bci, _ = c.info.Calls.getClone(bc.Id)
-            for sa in c.srcArgs(bc, bci) {
-                let spl = c.placeOf(sa.X)
-                if spl.isPlace && spl.root >= 0 && !spl.constant {
-                    let mut view = "-"
-                    if w.vConv != "" {
-                        view = "view"
-                    }
-                    let mut path = spl.path + sa.Path
-                    if !direct && (idx == "r" || idx == "f" || !src) && c.passedPtr(t) {
-                        path = path + inside // passed as the pointer it holds
-                    }
-                    w.vemit(c, fmt.Sprintf("arg %v %v %v %v %v %v", vword(direct), c.vsym(spl.root), vpath(path), idx, view, vpos(pos)))
-                }
+    if pl.isPlace && pl.opaque && pl.root < 0 {
+        // a borrowing call of several sources, or a part of its result
+        let whole = len(c.exprSrcArgs(x)) > 0
+        if whole || !(mode == syntax.ModeRead && known && c.isCopy(t) && !taken && !direct && !src) {
+            let mut view = "-"
+            if w.vConv != "" {
+                view = "view"
             }
+            w.vpartArgs(c, x, vword(mode == syntax.ModeMut || direct), idx, view, pos)
         }
         return
     }
@@ -2012,6 +2034,8 @@ func (w mut VWriter) varg(c Checker, p load.Program, x syntax.Expr, mode i64, id
     let mut path = clone(pl.path)
     if taken {
         path = c.takenPath(x, pl)
+    } else {
+        path = insidePath(pl) // f(...).w: somewhere inside f's source
     }
     if deref {
         path = path + ".&" // a &T passed where a T is: what it points at
@@ -2061,7 +2085,7 @@ func (w mut VWriter) varg(c Checker, p load.Program, x syntax.Expr, mode i64, id
 // argument changes it.
 func (w mut VWriter) vheldArg(c Checker, x syntax.Expr, idx string, pos syntax.Pos) {
     if c.info.TakeBorrows.has(exprId(x)) {
-        let sas = c.exprSrcArgs(x)
+        let sas = c.partSrcs(x)
         for sa in sas {
             w.vheldPlace(c, sa.X, sa.Path + inside, idx, pos)
         }

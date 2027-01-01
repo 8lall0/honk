@@ -527,10 +527,6 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t i64) {
     let pl = c.placeOf(s.Value)
     let what = exprString(s.Value)
     let name = s.Names[0].Name
-    if pl.isPlace && pl.opaque && pl.root < 0 && (s.MutBorrow || !c.isCopy(t)) {
-        c.errorf(s.Pos, fmt.Sprintf("%v borrows through a call that borrows from several values, or a temporary: bind the call first (let x = ...), then borrow from x", name))
-        return
-    }
     if s.MutBorrow {
         if !pl.isPlace || pl.constant || pl.stringByte || pl.view {
             c.errorf(s.Pos, fmt.Sprintf("let %v = mut %v: only a variable, field or element can be borrowed (views are read only)", name, what))

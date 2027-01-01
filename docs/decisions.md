@@ -1669,6 +1669,20 @@ conflict. Waiting instead would deadlock the closure that reaches itself.
   enum, behind an interface; called and cloned). examples/closure_alone,
   closure_reentered, closure_shared.
 
+## Parts of a borrowed result, and the calls in them
+
+What a borrowing call names (`a.at(0)`, `pick(a, b).w`) is somewhere inside
+its sources, in every place it stands: as an argument or receiver it is lent
+as that, so a later argument of the call that changes a source is refused
+(`f(a.at(0), clear(mut a))`, accepted up to 0.7.4, read freed memory); held
+while an index or an operand runs, too. A source that is such a call itself
+(`same(pick(a, b))`) counts as its own sources, so nested ones may be let,
+kept and returned. A call in a place is walked as any other: what
+`a.at(eat(b)).n` moves is moved. The ownership IR names every call the checker
+found in a function, or the function is refused (`internal-call-not-written`).
+An interface parameter a borrowed result comes from gets an interface made in
+the caller, of the original. `scripts/borrowuse.py` crosses the forms.
+
 ## Borrows through function values, interfaces and borrowing closures
 
 **Borrows through function values and interfaces** (2026-12-22, user's

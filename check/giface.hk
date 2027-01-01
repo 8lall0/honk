@@ -243,8 +243,7 @@ func (g mut Gen) ifaceCall(ck Checker, p load.Program, call syntax.CallExpr, ci 
     for i in 0..nfixed {
         if g.dynSrc(ck, sig, i + 1) {
             // a borrowed result may point into it: the original, by address
-            let a, _ = g.subject(ck, p, call.Args[i].X)
-            append(mut args, "ptr " + a)
+            append(mut args, "ptr " + g.srcArg(ck, p, call.Args[i].X, ci.Params[i].T))
             continue
         }
         g.rootsKnown = false // not the enclosing call's roots

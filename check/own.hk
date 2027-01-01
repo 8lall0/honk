@@ -1112,7 +1112,7 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     let pl = c.placeOf(e)
     if c.info.TakeBorrows.has(id) {
         // a place where a &T is expected: borrowed, not moved
-        for sa in c.exprSrcArgs(e) {
+        for sa in c.partSrcs(e) {
             let spl = c.placeOf(sa.X)
             if !spl.constant && (!spl.isPlace || spl.root < 0) {
                 c.errorf(exprPos(sa.X), fmt.Sprintf("%v is kept, and borrows from a temporary (gone at the end of this statement): store it in a variable first", exprString(e)))
@@ -1446,6 +1446,9 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     if thru {
         boxes = ".&" + boxes
     }
+    if pl.opaque && !c.info.TakeBorrows.has(exprId(x)) {
+        append(mut pl.path, inside) // f(...).w: somewhere inside f's source
+    }
     append(mut pl.path, boxes)
     let taken = c.info.TakeBorrows.has(exprId(x))
     if taken {
@@ -1505,9 +1508,11 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         c.oclosureArg(x, mut borrows, st, fname) // its captures, not the binding
         return
     }
-    let srcs = c.exprSrcArgs(x)
-    if len(srcs) > 0 {
+    let srcs = c.partSrcs(x)
+    let part = len(c.exprSrcArgs(x)) == 0 // f(...).w: a copy of it is no borrow
+    if len(srcs) > 0 && (!part || pl.root < 0 && !(mode == syntax.ModeRead && known && c.isCopy(t) && !thru && !taken && !direct && !src)) {
         // f(...) returns a borrow: the call borrows what it borrows
+        // (somewhere inside it: a later argument that changes it may free that)
         for sa in srcs {
             let spl = c.placeOf(sa.X)
             if !spl.isPlace || spl.root < 0 || spl.constant {
@@ -1517,7 +1522,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
                 c.ochangeSub(sa.X, sa.Path, exprPos(x), mut st)
             }
             let mut ch []i64
-            let ls = c.resolveAll(spl.root, spl.path + sa.Path, mut ch)
+            let ls = c.resolveAll(spl.root, spl.path + sa.Path + inside, mut ch)
             for l in ls {
                 c.oborrowArg(BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut || direct, desc: exprString(x), var: spl.root, own_: spl.path + sa.Path, ptr: mode == syntax.ModeRead && (idx < 0 || !src) && c.passedPtr(t) }, exprPos(x), mut borrows, fname)
             }
@@ -1602,7 +1607,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     let mut ch []i64
     let at = c.resolveAll(pl.root, pl.path, mut ch)
     let ptr = !isMut && !taken && !strings.HasSuffix(boxes, ".*") && (idx < 0 || !src) && c.passedPtr(t)
-    if len(at) < 2 && !thru {
+    if len(at) < 2 && !thru && !strings.Contains(pl.path, ".&") {
         c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: pl.path, ptr: ptr }, exprPos(x), mut borrows, fname)
         return
     }
@@ -2142,6 +2147,12 @@ func (c mut Checker) ochange(e syntax.Expr, pos syntax.Pos, st mut OState) {
 // it): every other borrow of an overlapping place becomes invalid.
 func (c mut Checker) ochangeSub(e syntax.Expr, sub string, pos syntax.Pos, st mut OState) {
     let pl = c.placeOf(e)
+    if pl.isPlace && pl.opaque && pl.root < 0 {
+        for sa in c.partSrcs(e) { // f(mut a, mut b).w = v: any of them
+            c.ochangeSub(sa.X, sa.Path, pos, mut st)
+        }
+        return
+    }
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
@@ -2414,6 +2425,12 @@ func (c mut Checker) oindexes(p load.Program, e syntax.Expr, st mut OState) {
             c.oindexes(p, x.X, mut st)
             c.oindexRead(p, x, mut st)
         }
+        syntax.ECall(_) {
+            let _, isB = c.borrowCallOf(e)
+            if isB {
+                c.oread(p, e, mut st) // f(g(b)).w: what its arguments read and move
+            }
+        }
         else {
         }
     }
@@ -2432,15 +2449,26 @@ struct Held {
 // its value was read (a string's bytes), not only its address.
 func (c mut Checker) ohold(e syntax.Expr, loaded bool, copied bool, h mut Held, st mut OState) {
     let pl = c.placeOf(e)
-    if !pl.isPlace || pl.root < 0 || pl.constant {
-        return // a temporary: it lives to the end of the statement
-    }
-    let mut path = clone(pl.path)
-    if loaded {
-        append(mut path, inside)
-    }
     let mut ch []i64
-    let mut at = c.resolveAll(pl.root, path, mut ch)
+    let mut at []OLock
+    if pl.isPlace && pl.opaque && pl.root < 0 {
+        for sa in c.partSrcs(e) {
+            let spl = c.placeOf(sa.X)
+            if spl.isPlace && spl.root >= 0 && !spl.constant {
+                for l in c.resolveAll(spl.root, spl.path + sa.Path + inside, mut ch) {
+                    append(mut at, l)
+                }
+            }
+        }
+    } else if !pl.isPlace || pl.root < 0 || pl.constant {
+        return // a temporary: it lives to the end of the statement
+    } else {
+        let mut path = insidePath(pl)
+        if loaded {
+            append(mut path, inside)
+        }
+        at = c.resolveAll(pl.root, path, mut ch)
+    }
     if c.ts.holdsBorrow(c.typeOf(e)) {
         for l in c.origins(e) {
             append(mut at, l)

@@ -1,0 +1,69 @@
+// expect: use of moved value b
+
+// What a borrowing call's arguments move is moved though only a part of its
+// result is read.
+module main
+
+import "fmt"
+
+struct Val {
+    words []string
+    n     i64
+}
+
+struct Page {
+    vals []Val
+}
+
+struct Holder {
+    r &Val
+}
+
+func (p Page) At(i i64) &Val {
+    return p.vals[i]
+}
+
+func (p mut Page) Mut(i i64) &mut Val {
+    return p.vals[i]
+}
+
+func (v Val) Show(n i64) {
+    fmt.Println(v.words, n)
+}
+
+func pick(a Page, b Page) &Val from a, b {
+    if len(a.vals) > len(b.vals) {
+        return a.vals[0]
+    }
+    return b.vals[0]
+}
+
+func pickMut(a mut Page, b mut Page) &mut Val from a, b {
+    if len(a.vals) > len(b.vals) {
+        return a.vals[0]
+    }
+    return b.vals[0]
+}
+
+func clear(p mut Page) i64 {
+    p.vals = []Val{}
+    return 0
+}
+
+func eat(p own Page) i64 {
+    return len(p.vals) - 1
+}
+
+func page() Page {
+    return Page{ vals: []Val{Val{ words: []string{"a", "b"}, n: 1 }} }
+}
+
+func main() {
+    let mut a = page()
+    let mut b = page()
+    let n = a.At(eat(b)).n
+    fmt.Println(n, b.vals)
+    a = page()
+    b = page()
+    fmt.Println(len(a.vals) + len(b.vals))
+}

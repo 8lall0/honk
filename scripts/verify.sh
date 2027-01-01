@@ -49,6 +49,9 @@
 #   - scripts/callmatrix.py: two borrows in one call (checked indexes
 #     too): both checkers give the oracle's verdict, and the accepted
 #     ones run under ASan (equal checked indexes must panic);
+#   - scripts/borrowuse.py: every kind of borrow and part of it in every
+#     place an expression can stand, while something else changes or moves
+#     its source: both checkers agree, accepted ones run clean under ASan;
 #   - scripts/verifydiff.py: random ownership programs, both checkers
 #     agree, and some programs both accept run clean under ASan;
 #   - proof/tests/verify/*.ir: hand-written IR, ok_* accepted, bad_*
@@ -230,6 +233,8 @@ wait $matrix || fail=1
 wait $calls || fail=1
 HONK_VERIFIER=$V python3 scripts/runsweep.py "$HONK" "$W/run" > "$W/run.out" & run=$!
 wait $run || { fail=1; grep -v "^runsweep" "$W/run.out" | head -40; }
+HONK_VERIFIER=$V python3 scripts/borrowuse.py "$HONK" "$W/buse" > "$W/buse.out" & buse=$!
+wait $buse || { fail=1; head -40 "$W/buse.out"; }
 wait $flow || { fail=1; grep -v "^  copy\|lean gap" "$W/flow.out"; }
 HONK_VERIFIER=$V python3 scripts/aliassweep.py "$HONK" "$W/alias" > "$W/alias.out" & alias=$!
 HONK_VERIFIER=$V python3 scripts/livesweep.py "$HONK" "$W/live" > "$W/live.out" & live=$!

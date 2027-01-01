@@ -2105,6 +2105,20 @@ func (g mut Gen) countedArg(ck Checker, p load.Program, x syntax.Expr) string {
     return g.spill(ck, v, t, true, exprPos(x))
 }
 
+// srcArg is the address of a read argument x that a borrowed result may point
+// into: the original. An interface parameter gets one made here, of it.
+func (g mut Gen) srcArg(ck Checker, p load.Program, x syntax.Expr, param i64) string {
+    let mut want = param
+    if ck.ts.kind(want) == KBorrow {
+        want = ck.ts.elem(want)
+    }
+    if ck.ts.isIface(want) {
+        return g.borrowIface(ck, p, x)
+    }
+    let a, _ = g.subjectAs(ck, p, x, want)
+    return a
+}
+
 // ifaceArg is borrowIface for an argument: a copy value the call could
 // change is counted, and the interface points to that copy.
 func (g mut Gen) ifaceArg(ck Checker, p load.Program, x syntax.Expr, noAlias bool) string {
@@ -2452,12 +2466,7 @@ func (g mut Gen) userCall(ck Checker, p load.Program, call syntax.CallExpr, ci C
         }
         if ci.Params[i].Mode == syntax.ModeRead && (g.srcParam(ck, ci.Func, si) || ci.Kind == CallValue && g.dynSrc(ck, sig, i)) {
             // a borrowed result may point into it: the original, by address
-            let mut want = ci.Params[i].T
-            if ck.ts.kind(want) == KBorrow {
-                want = ck.ts.elem(want)
-            }
-            let a, _ = g.subjectAs(ck, p, call.Args[i].X, want)
-            append(mut args, "ptr " + a)
+            append(mut args, "ptr " + g.srcArg(ck, p, call.Args[i].X, ci.Params[i].T))
             continue
         }
         append(mut args, g.arg(ck, p, call.Args[i].X, ci.Params[i]))

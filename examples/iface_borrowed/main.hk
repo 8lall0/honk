@@ -1,0 +1,132 @@
+// Functions that take an interface and return a borrow: the result points
+// into the value the interface was made of.
+module main
+
+import "fmt"
+
+struct Val {
+    words []string
+    n     i64
+}
+
+struct Page {
+    vals []Val
+}
+
+struct Small {
+    val Val
+}
+
+func (p Page) At(i i64) &Val {
+    return p.vals[i]
+}
+
+func (s Small) At(_ i64) &Val {
+    return s.val
+}
+
+interface Source {
+    At(i i64) &Val
+}
+
+interface Both {
+    At(i i64) &Val
+    Name() string
+}
+
+func (p Page) Name() string {
+    return "page"
+}
+
+func first(s Source) &Val {
+    return s.At(0)
+}
+
+func longer(a Source, b Source) &Val from a, b {
+    if len(a.At(0).words) > len(b.At(0).words) {
+        return a.At(0)
+    }
+    return b.At(0)
+}
+
+func named(b Both, _n string) &Val from b {
+    return first(b)
+}
+
+func words(s Source) &[]string {
+    return s.At(0).words
+}
+
+func all(s Source, n i64) []&Val {
+    let mut out []&Val
+    for i in 0..n {
+        append(mut out, s.At(i))
+    }
+    return out
+}
+
+func same(s Source) &Source {
+    return s
+}
+
+func whole(x any) &any {
+    return x
+}
+
+// Picker's argument is an interface too.
+interface Picker {
+    Pick(s Source) &Val
+}
+
+struct Nth {
+    i i64
+}
+
+func (n Nth) Pick(s Source) &Val from s {
+    return s.At(n.i)
+}
+
+func picked(k Picker, s Source) &Val from k, s {
+    return k.Pick(s)
+}
+
+func make_(words ...string) Page {
+    let mut p Page
+    for w in words {
+        append(mut p.vals, Val{ words: []string{w + "!", w}, n: len(w) })
+    }
+    return p
+}
+
+func main() {
+    let mut p = make_("one", "three")
+    let s = Small{ val: Val{ words: []string{"small"}, n: 7 } }
+    fmt.Println(first(p).n, first(s).words, longer(p, s).n)
+    let v = longer(s, p)
+    let w = words(p)
+    fmt.Println(v.words, w, named(p, "x").n)
+    for x in all(p, 2) {
+        fmt.Println(x.words, x.n)
+    }
+    let boxed Source = clone(p)
+    let b = first(boxed)
+    fmt.Println(b.words)
+    let f = func(x Source) &Val { return x.At(0) }
+    let g = f(p)
+    fmt.Println(g.n, f(s).n)
+    let a = whole(p)
+    fmt.Println(make_("other").vals, whole(42)) // (uses the stack again)
+    let mut kept []&Source
+    for i in 0..3 {
+        append(mut kept, same(boxed))
+        fmt.Println(i, a)
+    }
+    let e = same(p)
+    fmt.Println(make_("a", "b", "c").vals, whole("text"))
+    fmt.Println(first(e).n, first(kept[2]).n)
+    let k Picker = Nth{ i: 1 }
+    let d = k.Pick(p)
+    fmt.Println(d.words, picked(Nth{ i: 1 }, p).n)
+    p.vals[0].n = 50
+    fmt.Println(first(p).n)
+}

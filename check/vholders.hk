@@ -183,7 +183,7 @@ func (w mut VWriter) vflow(c Checker, h i64, e syntax.Expr, pos syntax.Pos) {
         return
     }
     if c.info.TakeBorrows.has(exprId(e)) {
-        let sas = c.exprSrcArgs(e)
+        let sas = c.partSrcs(e)
         if len(sas) > 0 {
             for sa in sas {
                 w.vholdFrom(c, h, sa.X, sa.Path, true, pos)
@@ -423,7 +423,7 @@ func (w mut VWriter) vflowArg(c Checker, h i64, x syntax.Expr, pos syntax.Pos) {
         }
         return
     }
-    for sa in c.exprSrcArgs(x) {
+    for sa in c.partSrcs(x) {
         w.vholdFrom(c, h, sa.X, sa.Path, true, pos) // a borrowing call's result, read
     }
     w.vholdPlace(c, h, x, inside, pos)

@@ -211,7 +211,9 @@ func ValidateIR(ir string) []string {
             // one takes an own receiver out of the interface's box, whose
             // shell its caller frees
             let thunk = strings.HasPrefix(name, "thunk.")
-            if why != "" && !((thunk || strings.HasSuffix(name, ".fv")) && strings.HasPrefix(why, "result ") && strings.HasPrefix(v.ins[g.at].text, "ret ")) &&
+            // the clone of a &T is that borrow (the field of a borrowing struct)
+            let copied = strings.HasPrefix(name, "clone._26_")
+            if why != "" && !copied && !((thunk || strings.HasSuffix(name, ".fv")) && strings.HasPrefix(why, "result ") && strings.HasPrefix(v.ins[g.at].text, "ret ")) &&
                 !(thunk && strings.Contains(why, "through %self")) {
                 append(mut errs, sp("%s: a borrow given away as if owned (%s): %s", name, why, vShow(v.ins[g.at])))
             }

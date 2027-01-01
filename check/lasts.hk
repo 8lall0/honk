@@ -167,11 +167,11 @@ func (c Checker) callTemp(x syntax.Expr, h i64) bool {
     if pl.constant || pl.isPlace && pl.root >= 0 {
         return false
     }
-    for sa in c.exprSrcArgs(x) {
+    for sa in c.partSrcs(x) {
         let spl = c.placeOf(sa.X)
         if !spl.constant && (!spl.isPlace || spl.root < 0) {
             return true
         }
     }
-    return len(c.exprSrcArgs(x)) == 0 && c.ts.mayStore(h, t)
+    return len(c.partSrcs(x)) == 0 && c.ts.mayStore(h, t)
 }
