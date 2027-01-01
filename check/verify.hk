@@ -1882,6 +1882,13 @@ func (w mut VWriter) vcall(c Checker, p load.Program, call syntax.CallExpr) {
         w.vclosureCall(c, a.X, call.Pos)
         w.vcloFlows(c, a.X, call)
     }
+    if (ci.Kind == CallThreadSpawn || ci.Kind == CallPoolGo) && len(call.Args) == 1 {
+        if call.Args[0].X is syntax.ECall(one) {
+            if c.info.StartMoves.has(exprId(one.Fun)) {
+                w.vmove(c, p, one.Fun) // the goroutine has it now
+            }
+        }
+    }
 }
 
 // vpartArgs lends, in the call written, every source of the borrowing call x

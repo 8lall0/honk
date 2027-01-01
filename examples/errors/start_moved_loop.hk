@@ -1,0 +1,18 @@
+// expect: f is moved here
+module main
+
+import "fmt"
+import "thread"
+
+func mk(v own string) func(chan string) {
+    return func(t chan string) { send(t, v + "!") }
+}
+
+func main() {
+    let out = make(chan string, 4)
+    let p = thread.NewPool(2)
+    let f = mk(fmt.Sprint("x", 1))
+    for _ in 0..3 {
+        p.Go(f(out))
+    }
+}

@@ -1378,6 +1378,11 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     }
     c.odropTemps(temps, mut st)
     c.oheldEnd(held, mut st)
+    let started = c.startsLocal(call, ci)
+    if !(started is syntax.ENone) {
+        c.info.StartMoves.set(exprId(started), true)
+        c.omove(p, started, mut st) // the goroutine has it now
+    }
     // calling a closure that changes its captures changes them; so does
     // passing one to a function, which may call it
     if ci.Kind == CallValue {
@@ -1390,6 +1395,24 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     }
     truncate(mut c.callReads, len(c.callReads) - 1)
     c.callBorrows = borrows
+}
+
+// startsLocal is f in p.Go(f(x)), thread.Spawn(f(x)), when f is a variable of
+// this function (else none): the goroutine takes it. One captured, in a field or an
+// element stays, and the goroutine gets a clone (goCall).
+func (c Checker) startsLocal(call syntax.CallExpr, ci CallInfo) syntax.Expr {
+    if (ci.Kind == CallPoolGo || ci.Kind == CallThreadSpawn) && len(call.Args) == 1 {
+        if call.Args[0].X is syntax.ECall(one) {
+            let ii, _ = c.info.Calls.getClone(one.Id)
+            if ii.Kind == CallValue && isIdentExpr(one.Fun) {
+                let pl = c.placeOf(one.Fun)
+                if pl.isPlace && pl.root >= 0 && !c.capturedHere(pl.root) {
+                    return unbox(clone(one.Fun))
+                }
+            }
+        }
+    }
+    return syntax.ENone
 }
 
 // odangling reports a place borrowed by a call's earlier argument that a

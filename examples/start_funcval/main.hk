@@ -1,0 +1,65 @@
+// A function value a goroutine starts: a local one moves into it, one in a
+// field, an element or captured is cloned and stays.
+module main
+
+import "fmt"
+import "thread"
+
+struct S {
+    c  func(chan string)
+    cs []func(chan string)
+}
+
+func mk(v own string) func(chan string) {
+    return func(t chan string) {
+        send(t, v + "!")
+    }
+}
+
+func again(f own func(chan string), out chan string) func() {
+    return func() {
+        thread.Spawn(f(out))
+    }
+}
+
+func param(f own func(chan string), out chan string) {
+    thread.Spawn(f(out))
+}
+
+func get(out chan string) string {
+    let s, _ = recv(out)
+    return s
+}
+
+func main() {
+    let out = make(chan string, 4)
+    let s = S{ c: mk(fmt.Sprint("field", 1)), cs: []func(chan string) { mk(fmt.Sprint("element", 2)) } }
+    thread.Spawn(s.c(out))
+    fmt.Println(get(out))
+    thread.Spawn(s.cs[0](out))
+    fmt.Println(get(out))
+    s.c(out)
+    s.cs[0](out)
+    fmt.Println(get(out), get(out))
+    let f = mk(fmt.Sprint("local", 3))
+    thread.Spawn(f(out))
+    fmt.Println(get(out))
+    param(mk(fmt.Sprint("param", 4)), out)
+    fmt.Println(get(out))
+    let twice = again(mk(fmt.Sprint("captured", 5)), out)
+    twice()
+    twice()
+    fmt.Println(get(out), get(out))
+    let g = mk(fmt.Sprint("borrowed capture", 6))
+    let lend = func() { thread.Spawn(g(out)) }
+    lend()
+    fmt.Println(get(out))
+    g(out)
+    fmt.Println(get(out))
+    let p = thread.NewPool(2)
+    for i in 0..3 {
+        let h = mk(fmt.Sprint("pool", i))
+        p.Go(h(out))
+        fmt.Println(get(out))
+    }
+}

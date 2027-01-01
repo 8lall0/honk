@@ -408,8 +408,17 @@ func (g mut Gen) goStart(ck Checker, p load.Program, id i64, pos syntax.Pos, cal
             }
         }
     } else if ci.Kind == CallValue {
-        // the goroutine holds the function value: a counted reference
-        let fv, _ = g.move(ck, p, call.Fun)
+        // the goroutine holds the function value: a local one moves in
+        // (startsLocal), another place's is cloned
+        let mut fv = ""
+        let pl = ck.placeOf(call.Fun)
+        if pl.isPlace && pl.root >= 0 && ck.syms[pl.root].Kind == SymVar && !ck.info.StartMoves.has(exprId(call.Fun)) {
+            let addr, t, _ = g.place(ck, p, call.Fun)
+            fv = g.newTmp()
+            g.emit(sp("%s = call %%fn %s(ptr %s)", fv, g.cloneFn(ck, t), addr))
+        } else {
+            fv, _ = g.move(ck, p, call.Fun)
+        }
         callee = fv
         isValue = true
         let code = g.newTmp()

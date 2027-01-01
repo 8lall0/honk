@@ -1,0 +1,16 @@
+// expect: use of moved value f
+module main
+
+import "fmt"
+import "thread"
+
+func mk(v own string) func(chan string) {
+    return func(t chan string) { send(t, v + "!") }
+}
+
+func main() {
+    let out = make(chan string, 2)
+    let f = mk(fmt.Sprint("x", 1))
+    thread.Spawn(f(out))
+    f(out)
+}
