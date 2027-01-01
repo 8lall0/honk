@@ -65,7 +65,9 @@ a file with one, is redirected (301), as is a path ending in
 /index.html.</p></div><div class="decl" id="FileServer"><pre><code><span class="k">func</span> FileServer(root string) <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)</code></pre><p>FileServer is a handler serving the files under root by the request&#39;s
 path (Go&#39;s FileServer(Dir(root))):</p><pre><code>mux.HandleFunc(<span class="s">&#34;/static/&#34;</span>, http.StripPrefix(<span class="s">&#34;/static&#34;</span>, http.FileServer(<span class="s">&#34;public&#34;</span>)))</code></pre></div><div class="decl" id="EmbedServer"><pre><code><span class="k">func</span> EmbedServer(files []embed.Entry, dir string) <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)</code></pre><p>EmbedServer is a handler serving files put into the program when it was
 compiled, by the request&#39;s path, dir being what their paths start with:</p><pre><code>mux.HandleFunc(<span class="s">&#34;/&#34;</span>, http.EmbedServer(embed.Dir(<span class="s">&#34;static&#34;</span>), <span class="s">&#34;static&#34;</span>))</code></pre><p>A directory gives its index.html; there are no listings. Each file has
-an Etag made of its contents, so that browsers ask again and get 304.</p></div><div class="decl" id="StripPrefix"><pre><code><span class="k">func</span> StripPrefix(prefix string, h <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)) <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)</code></pre><p>StripPrefix is a handler that removes prefix from the request&#39;s path
+an Etag made of its contents, so that browsers ask again and get 304.</p></div><div class="decl" id="FileServerFS"><pre><code><span class="k">func</span> FileServerFS(files <span class="k">own</span> fs.FS) <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)</code></pre><p>FileServerFS is a handler serving a tree of files by the request&#39;s path: of
+a zip archive, of memory (io/fs). A directory gives its index.html; there are no
+listings.</p><pre><code>mux.HandleFunc(<span class="s">&#34;/&#34;</span>, http.FileServerFS(archive.FS()))</code></pre></div><div class="decl" id="StripPrefix"><pre><code><span class="k">func</span> StripPrefix(prefix string, h <span class="k">own</span> <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)) <span class="k">func</span>(<span class="k">mut</span> ResponseWriter, <span class="k">mut</span> Request)</code></pre><p>StripPrefix is a handler that removes prefix from the request&#39;s path
 (and RawPath) before calling h, and answers 404 to a path without it.</p></div><div class="decl" id="ServeContent"><pre><code><span class="k">func</span> ServeContent(w <span class="k">mut</span> ResponseWriter, r Request, name string, mod time.Time, content <span class="k">mut</span> io.ReadSeeker) error</code></pre><p>ServeContent answers r with content: the whole, or the part a Range
 asks for (206), so that downloads go on where they stopped and players
 jump. name&#39;s extension gives the Content-Type unless the header has one
@@ -128,7 +130,13 @@ req.Header.Set(<span class="s">&#34;Upgrade&#34;</span>, <span class="s">&#34;we
     <span class="c">// (&#34;http://name:password@host:3128&#34;; &#34;&#34;; none). https goes through it</span>
     <span class="c">// as a tunnel it cannot read. The usual variable is read like this:</span>
     <span class="c">// http.Client{ Proxy: os.Getenv(&#34;HTTPS_PROXY&#34;) }.</span>
-    Proxy  string
+    Proxy string
+    <span class="c">// Trace is told of each step of a request as it is taken: what it is about, and</span>
+    <span class="c">// its error if it failed. To see where the time goes:</span>
+    <span class="c">//     let start = time.Now()</span>
+    <span class="c">//     let c = http.Client{ Trace: func(s http.TraceStep, about string, err error) { fmt.Println(time.Since(start), s, about, err) } }</span>
+    <span class="c">// HTTP/3 tells only TraceAnswered.</span>
+    Trace  <span class="k">func</span>(TraceStep, string, error)
     <span class="c">// has unexported fields</span>
 }</code></pre><p>Client sends requests. Timeout (ns, 0: none) bounds a whole Do,
 redirects included. A Client from NewClient keeps connections alive
@@ -277,10 +285,20 @@ with its own copy of the Handler; it returns only on error. A failed
 Accept (too many open files...) is retried after a pause, as Go does.</p></div><div class="decl" id="Server.ListenAndServeTLS"><pre><code><span class="k">func</span> (s Server) ListenAndServeTLS(certFile string, keyFile string) error</code></pre><p>ListenAndServeTLS is ListenAndServe over TLS (&#34;https&#34;), with the PEM
 certificate chain and key of certFile and keyFile (none: those of
 TLSConfig), on Addr (&#34;:https&#34; if empty).</p></div><div class="decl" id="Server.ServeTLS"><pre><code><span class="k">func</span> (s Server) ServeTLS(l <span class="k">own</span> net.Listener, certFile string, keyFile string) error</code></pre><p>ServeTLS is Serve over TLS with the key pair in certFile and keyFile
-(none: TLSConfig&#39;s certificates).</p></div><div class="decl" id="Server.ServeTLSWith"><pre><code><span class="k">func</span> (s Server) ServeTLSWith(l <span class="k">own</span> net.Listener, cert tls.Certificate) error</code></pre><p>ServeTLSWith is ServeTLS with a loaded certificate (before TLSConfig&#39;s).</p></div></div>
+(none: TLSConfig&#39;s certificates).</p></div><div class="decl" id="Server.ServeTLSWith"><pre><code><span class="k">func</span> (s Server) ServeTLSWith(l <span class="k">own</span> net.Listener, cert tls.Certificate) error</code></pre><p>ServeTLSWith is ServeTLS with a loaded certificate (before TLSConfig&#39;s).</p></div></div><div class="decl" id="TraceStep"><pre><code><span class="k">enum</span> TraceStep {
+    TraceReused    <span class="c">// an open connection is used again: the next is TraceAnswered</span>
+    TraceResolve   <span class="c">// looking up a host</span>
+    TraceResolved  <span class="c">// its addresses, or an error</span>
+    TraceConnect   <span class="c">// to an address</span>
+    TraceConnected <span class="c">// or not: an error (another address may follow)</span>
+    TraceSecure    <span class="c">// the TLS handshake with a server</span>
+    TraceSecured   <span class="c">// the protocol agreed on (&#34;h2&#34;, &#34;http/1.1&#34;), or an error</span>
+    TraceAnswered  <span class="c">// the answer&#39;s header came: its status, or an error</span>
+}</code></pre><p>TraceStep is a step of a request that Client.Trace hears of (Go&#39;s
+net/http/httptrace).</p></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.7.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../../search.js"></script>
 </body>

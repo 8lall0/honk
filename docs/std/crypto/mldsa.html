@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crypto/mldsa - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>crypto/mldsa</h1><pre><code><span class="k">import</span> <span class="s">&#34;crypto/mldsa&#34;</span></code></pre><p>Package mldsa is ML-DSA (FIPS 204, Dilithium): signatures that a quantum computer
+could not forge either. They are long, 2 to 5 KB.</p><pre><code><span class="k">let</span> key, ?err = mldsa.GenerateKey(mldsa.MLDSA44)
+<span class="k">let</span> sig, ?err2 = key.Sign(message, <span class="s">&#34;&#34;</span>)
+<span class="k">let</span> public, ?err3 = mldsa.NewPublicKey(mldsa.MLDSA44, sent)   <span class="c">// key.PublicKey().Bytes()</span>
+<span class="k">let</span> ok = public.Verify(message, sig, <span class="s">&#34;&#34;</span>)</code></pre><p>The last argument says what a signature is for, &#34;myapp login&#34;, so that it
+is of no use elsewhere; it may be empty.</p><div class="decl" id="MLDSA44"><pre><code><span class="k">let</span> MLDSA44 = Parameters{ k: <span class="n">4</span>, l: <span class="n">4</span>, eta: <span class="n">2</span>, tau: <span class="n">39</span>, g1: <span class="n">17</span>, g2: <span class="n">95232</span>, omega: <span class="n">80</span>, hash: <span class="n">32</span> }</code></pre><p>MLDSA44 is the size for most.</p></div><div class="decl" id="MLDSA65"><pre><code><span class="k">let</span> MLDSA65 = Parameters{ k: <span class="n">6</span>, l: <span class="n">5</span>, eta: <span class="n">4</span>, tau: <span class="n">49</span>, g1: <span class="n">19</span>, g2: <span class="n">261888</span>, omega: <span class="n">55</span>, hash: <span class="n">48</span> }</code></pre></div><div class="decl" id="MLDSA87"><pre><code><span class="k">let</span> MLDSA87 = Parameters{ k: <span class="n">8</span>, l: <span class="n">7</span>, eta: <span class="n">2</span>, tau: <span class="n">60</span>, g1: <span class="n">19</span>, g2: <span class="n">261888</span>, omega: <span class="n">75</span>, hash: <span class="n">64</span> }</code></pre></div><div class="decl" id="PrivateKeySize"><pre><code><span class="k">let</span> PrivateKeySize = <span class="n">32</span></code></pre><p>PrivateKeySize is that of a private key&#39;s Bytes.</p></div><div class="decl" id="GenerateKey"><pre><code><span class="k">func</span> GenerateKey(p Parameters) (PrivateKey, error)</code></pre><p>GenerateKey makes a key.</p></div><div class="decl" id="NewPrivateKey"><pre><code><span class="k">func</span> NewPrivateKey(p Parameters, seed []u8) (PrivateKey, error)</code></pre><p>NewPrivateKey is the key whose Bytes are seed.</p></div><div class="decl" id="NewPublicKey"><pre><code><span class="k">func</span> NewPublicKey(p Parameters, key []u8) (PublicKey, error)</code></pre><p>NewPublicKey reads a public key, which may come from anyone.</p></div><div class="decl" id="Parameters"><pre><code><span class="k">struct</span> Parameters {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Parameters is one of the sizes FIPS 204 has.</p><div class="decl" id="Parameters.PublicKeySize"><pre><code><span class="k">func</span> (p Parameters) PublicKeySize() i64</code></pre></div><div class="decl" id="Parameters.SignatureSize"><pre><code><span class="k">func</span> (p Parameters) SignatureSize() i64</code></pre></div><div class="decl" id="Parameters.String"><pre><code><span class="k">func</span> (p Parameters) String() string</code></pre><p>String is its name, &#34;ML-DSA-44&#34;.</p></div></div><div class="decl" id="PublicKey"><pre><code><span class="k">struct</span> PublicKey {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>PublicKey says whether a signature is of its private key.</p><div class="decl" id="PublicKey.Bytes"><pre><code><span class="k">func</span> (key PublicKey) Bytes() []u8</code></pre><p>Bytes is the key as it is sent.</p></div><div class="decl" id="PublicKey.Parameters"><pre><code><span class="k">func</span> (key PublicKey) Parameters() Parameters</code></pre></div><div class="decl" id="PublicKey.Verify"><pre><code><span class="k">func</span> (key PublicKey) Verify(message []u8, sig []u8, context string) bool</code></pre><p>Verify reports whether sig is a signature of message, for context, by the owner
+of the key.</p></div></div><div class="decl" id="PrivateKey"><pre><code><span class="k">struct</span> PrivateKey {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>PrivateKey signs.</p><div class="decl" id="PrivateKey.Bytes"><pre><code><span class="k">func</span> (key PrivateKey) Bytes() []u8</code></pre><p>Bytes is the key: 32 bytes to keep secret.</p></div><div class="decl" id="PrivateKey.PublicKey"><pre><code><span class="k">func</span> (key PrivateKey) PublicKey() PublicKey</code></pre></div><div class="decl" id="PrivateKey.Sign"><pre><code><span class="k">func</span> (key PrivateKey) Sign(message []u8, context string) ([]u8, error)</code></pre><p>Sign makes a signature of message. context is at most 255 bytes.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

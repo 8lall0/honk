@@ -36,7 +36,8 @@ fail with os.ErrDeadlineExceeded (&#34;i/o timeout&#34;); a Write waits for
 room before each chunk the system takes, so one large write can pass
 its deadline; unlike Go, a deadline already passed still lets a Read
 take data that has arrived (deadline now: read without waiting). UDP: DialUDP (connected) and ListenUDP (ReadFrom,
-WriteTo). Unix sockets: Listen and Dial with &#34;unix&#34; (not on Windows).
+WriteTo). Unix sockets: Listen and Dial with &#34;unix&#34;, Dial with &#34;unixgram&#34; and
+ListenUnixgram (not on Windows).
 Deviation from Go: addresses are strings (no net.Addr).</p><div class="decl" id="ErrNotFound"><pre><code><span class="k">let</span> ErrNotFound = error(<span class="s">&#34;no such host&#34;</span>)</code></pre><p>ErrNotFound is the error of a name that does not exist, or has nothing of
 the kind asked for.</p></div><div class="decl" id="ErrClosed"><pre><code><span class="k">let</span> ErrClosed = error(<span class="s">&#34;use of closed network connection&#34;</span>)</code></pre><p>ErrClosed is the error of a use of a closed Conn or Listener.</p></div><div class="decl" id="IP"><pre><code>type IP []u8 <span class="c">// 16 bytes (IPv4 mapped into IPv6), or none</span></code></pre><p>IP is an IPv4 or IPv6 address (Go&#39;s net.IP); IPv4 is held as an
 IPv4-mapped IPv6 address, as Go&#39;s ParseIP returns it. The zero IP is
@@ -60,7 +61,8 @@ the port in other ways comes too.</p></div><div class="decl" id="ParseIP"><pre><
 into host and port (Go&#39;s, with its errors).</p></div><div class="decl" id="JoinHostPort"><pre><code><span class="k">func</span> JoinHostPort(host string, port string) string</code></pre><p>JoinHostPort is &#34;host:port&#34;, or &#34;[host]:port&#34; if host has a colon.</p></div><div class="decl" id="LookupPort"><pre><code><span class="k">func</span> LookupPort(network string, service string) (i64, error)</code></pre><p>LookupPort is the port number of service on network (a number, or one
 of Go&#39;s built-in TCP service names).</p></div><div class="decl" id="LookupHost"><pre><code><span class="k">func</span> LookupHost(host string) ([]string, error)</code></pre><p>LookupHost is the addresses of host: itself if it is an address, else
 what the system resolver says.</p></div><div class="decl" id="Listen"><pre><code><span class="k">func</span> Listen(network string, address string) (Listener, error)</code></pre><p>Listen listens on network (&#34;tcp&#34;, &#34;tcp4&#34;, &#34;tcp6&#34;) at address
-(&#34;host:port&#34;; an empty host or port 0: every address, any free port).</p></div><div class="decl" id="Dial"><pre><code><span class="k">func</span> Dial(network string, address string) (Conn, error)</code></pre><p>Dial connects to address on network (&#34;tcp&#34;, &#34;tcp4&#34;, &#34;tcp6&#34;), trying
+(&#34;host:port&#34;; an empty host or port 0: every address, any free port).</p></div><div class="decl" id="ListenUnixgram"><pre><code><span class="k">func</span> ListenUnixgram(path string) (Conn, error)</code></pre><p>ListenUnixgram receives datagrams at path: each Read gives one, cut if it is
+longer than what it is read into. The file is made here and stays.</p></div><div class="decl" id="Dial"><pre><code><span class="k">func</span> Dial(network string, address string) (Conn, error)</code></pre><p>Dial connects to address on network (&#34;tcp&#34;, &#34;tcp4&#34;, &#34;tcp6&#34;), trying
 each of the host&#39;s addresses in turn; an empty host is this machine.</p></div><div class="decl" id="DialTimeout"><pre><code><span class="k">func</span> DialTimeout(network string, address string, timeout time.Duration) (Conn, error)</code></pre><p>DialTimeout is Dial giving up after timeout (0: never),
 with os.ErrDeadlineExceeded. Resolving the name is not counted.</p></div><div class="decl" id="DialUDP"><pre><code><span class="k">func</span> DialUDP(network string, address string) (UDPConn, error)</code></pre><p>DialUDP opens a UDP socket to address on network (&#34;udp&#34;, &#34;udp4&#34;,
 &#34;udp6&#34;), the first of the host&#39;s addresses that suits.</p></div><div class="decl" id="ListenUDP"><pre><code><span class="k">func</span> ListenUDP(network string, address string) (UDPConn, error)</code></pre><p>ListenUDP opens a UDP socket bound to address on network (&#34;udp&#34;,
@@ -127,7 +129,7 @@ is waiting in returns.</p></div><div class="decl" id="WriteHalf.Close"><pre><cod
 still read.</p></div><div class="decl" id="WriteHalf.LocalAddr"><pre><code><span class="k">func</span> (h WriteHalf) LocalAddr() string</code></pre><p>LocalAddr is this side&#39;s address.</p></div><div class="decl" id="WriteHalf.RemoteAddr"><pre><code><span class="k">func</span> (h WriteHalf) RemoteAddr() string</code></pre><p>RemoteAddr is the other side&#39;s address.</p></div></div>
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.7.2, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../../search.js"></script>
 </body>

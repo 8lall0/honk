@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>image/font - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>image/font</h1><pre><code><span class="k">import</span> <span class="s">&#34;image/font&#34;</span></code></pre><p>Package font reads TrueType and OpenType fonts: what their letters look like,
+as paths, and how they stand next to one another. A damaged font gives an
+error or empty letters, never a panic.</p><pre><code><span class="k">let</span> f, ?err = font.Parse(data, <span class="n">0</span>)
+c.Matrix = vector.Move(<span class="n">20.0</span>, <span class="n">60.0</span>)
+c.Fill(f.Text(<span class="s">&#34;Honk&#34;</span>, <span class="n">48.0</span>), vector.Solid(image.RGB(<span class="n">0</span>, <span class="n">0</span>, <span class="n">0</span>)))</code></pre><div class="decl" id="Count"><pre><code><span class="k">func</span> Count(data []u8) i64</code></pre><p>Count is how many fonts a file has: one, but for collections (.ttc).</p></div><div class="decl" id="Parse"><pre><code><span class="k">func</span> Parse(data <span class="k">own</span> []u8, number i64) (Font, error)</code></pre><p>Parse reads a font: of a file of many the one with that number, from 0 on.</p></div><div class="decl" id="Installed"><pre><code><span class="k">func</span> Installed() []Face</code></pre><p>Installed is all fonts of the computer, looked for where its system keeps them.</p></div><div class="decl" id="In"><pre><code><span class="k">func</span> In(dir string) []Face</code></pre><p>In is the fonts of a folder and those in it.</p></div><div class="decl" id="Find"><pre><code><span class="k">func</span> Find(faces []Face, family string, weight i64, italic bool) i64</code></pre><p>Find is which of faces is the nearest of a family, that weight and slant; -1
+when there is none of the family. Upper and lower case are the same.</p></div><div class="decl" id="Font"><pre><code><span class="k">struct</span> Font {
+    Family  string
+    Style   string <span class="c">// such as Bold Italic</span>
+    Weight  i64    <span class="c">// 400 is regular, 700 bold</span>
+    Italic  bool
+    Units   i64
+    Ascent  i64 <span class="c">// how far the letters go up</span>
+    Descent i64 <span class="c">// and down: less than 0</span>
+    LineGap i64
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Font is one font. Its lengths are in Units, so many to the size.</p><div class="decl" id="Font.Marks"><pre><code><span class="k">func</span> (f Font) Marks() Marks</code></pre><p>Marks says them; those the font does not say are worked out of its size.</p></div><div class="decl" id="Font.Index"><pre><code><span class="k">func</span> (f Font) Index(r rune) i64</code></pre><p>Index is the glyph of r, 0 when the font has none.</p></div><div class="decl" id="Font.Advance"><pre><code><span class="k">func</span> (f Font) Advance(g i64) i64</code></pre><p>Advance is how far the pen moves after glyph g, in font units.</p></div><div class="decl" id="Font.Outline"><pre><code><span class="k">func</span> (f Font) Outline(g i64) vector.Path</code></pre><p>Outline is glyph g as a path, in the font&#39;s units: its first point on the line
+at 0, 0, and what is above it less than 0.</p></div><div class="decl" id="Font.Text"><pre><code><span class="k">func</span> (f Font) Text(s string, size f64) vector.Path</code></pre><p>Text is one line of text as a path, of that size, from 0, 0 to the right. A
+letter that the font does not have is an empty box, mostly.</p></div><div class="decl" id="Font.Width"><pre><code><span class="k">func</span> (f Font) Width(s string, size f64) f64</code></pre><p>Width is how long the text is at that size.</p></div><div class="decl" id="Font.Places"><pre><code><span class="k">func</span> (f Font) Places(s string) [][<span class="n">2</span>]i64</code></pre><p>Places gives each letter&#39;s glyph, and where it stands, in the font&#39;s units.</p></div><div class="decl" id="Font.Kern"><pre><code><span class="k">func</span> (f Font) Kern(a i64, b i64) i64</code></pre><p>Kern is how much farther the glyph b stands after a than a&#39;s advance says; less
+than 0 is closer.</p></div></div><div class="decl" id="Marks"><pre><code><span class="k">struct</span> Marks {
+    Under      i64 <span class="c">// the middle of the line below</span>
+    UnderHigh  i64 <span class="c">// how thick it is</span>
+    Strike     i64 <span class="c">// the top of the line through</span>
+    StrikeHigh i64
+    Small      i64 <span class="c">// how high an x is</span>
+    Sub        i64 <span class="c">// how far down a small letter below goes, and up one above</span>
+    Super      i64
+}</code></pre><p>Marks is where lines and small letters go, in the font&#39;s units, up from where
+the letters stand.</p></div><div class="decl" id="Face"><pre><code><span class="k">struct</span> Face {
+    Family string
+    Style  string
+    Weight i64
+    Italic bool
+    File   string
+    Number i64 <span class="c">// in the file</span>
+}</code></pre><p>Face is a font of the computer, not read yet.</p><div class="decl" id="Face.Read"><pre><code><span class="k">func</span> (f Face) Read() (Font, error)</code></pre><p>Read reads it.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>image/draw - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>image/draw</h1><pre><code><span class="k">import</span> <span class="s">&#34;image/draw&#34;</span></code></pre><p>Package draw puts pictures on one another, and scales, cuts and turns them.</p><pre><code><span class="k">let</span> small = draw.Scale(photo, <span class="n">320</span>, <span class="n">200</span>, draw.Smooth)
+draw.Over(<span class="k">mut</span> page, small, <span class="n">10</span>, <span class="n">10</span>)</code></pre><div class="decl" id="Nearest"><pre><code><span class="k">let</span> Nearest Filter = iota <span class="c">// the one there: fast, and what pixel drawings want</span></code></pre></div><div class="decl" id="Bilinear"><pre><code><span class="k">let</span> Bilinear              <span class="c">// straight between two; when made smaller, all count</span></code></pre></div><div class="decl" id="Smooth"><pre><code><span class="k">let</span> Smooth                <span class="c">// Catmull-Rom&#39;s curves: good for photos</span></code></pre></div><div class="decl" id="Lanczos"><pre><code><span class="k">let</span> Lanczos               <span class="c">// the sharpest</span></code></pre></div><div class="decl" id="Filter"><pre><code>type Filter i64</code></pre><p>Filter is how pixels are made from those near them.</p></div><div class="decl" id="Over"><pre><code><span class="k">func</span> Over(dst <span class="k">mut</span> image.Image, m image.Image, x i64, y i64)</code></pre><p>Over draws m on dst with its corner at x, y; what is clear in m shows dst.</p></div><div class="decl" id="Replace"><pre><code><span class="k">func</span> Replace(dst <span class="k">mut</span> image.Image, m image.Image, x i64, y i64)</code></pre><p>Replace is Over with what is clear in m taking the place of dst too.</p></div><div class="decl" id="Masked"><pre><code><span class="k">func</span> Masked(dst <span class="k">mut</span> image.Image, m image.Image, mask image.Image, x i64, y i64)</code></pre><p>Masked is Over where mask, as large as m, says how much of m is seen: all of
+it where mask is white, none where it is black.</p></div><div class="decl" id="Fill"><pre><code><span class="k">func</span> Fill(dst <span class="k">mut</span> image.Image, x i64, y i64, w i64, h i64, c image.Color)</code></pre><p>Fill draws a color on the w pixels across and h down from x, y on.</p></div><div class="decl" id="Crop"><pre><code><span class="k">func</span> Crop(m image.Image, x i64, y i64, w i64, h i64) image.Image</code></pre><p>Crop is the part of m of w pixels across and h down from x, y on; it is smaller
+where it would be outside of m.</p></div><div class="decl" id="Turn"><pre><code><span class="k">func</span> Turn(m image.Image, quarters i64) image.Image</code></pre><p>Turn is m turned clockwise by so many quarters; fewer than 0 go the other way.</p></div><div class="decl" id="Mirror"><pre><code><span class="k">func</span> Mirror(m image.Image) image.Image</code></pre><p>Mirror is m with left and right changed.</p></div><div class="decl" id="Flip"><pre><code><span class="k">func</span> Flip(m image.Image) image.Image</code></pre><p>Flip is m upside down, as water shows it.</p></div><div class="decl" id="Scale"><pre><code><span class="k">func</span> Scale(m image.Image, w i64, h i64, f Filter) image.Image</code></pre><p>Scale is m made w pixels wide and h high. One with a palette becomes
+image.RGBA, except with Nearest.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

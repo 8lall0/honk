@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>encoding/json/jsontext - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../../">Honk</a><a href="../../../../docs/">Docs</a><a href="../../../../docs/std/" aria-current=page>Library</a><a href="../../../../docs/boards/">Boards</a><a href="../../../../benchmarks/">Benchmarks</a><a href="../../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../../">Getting started</a></li><li><a href="../../../guide.html">Coming from Go or Rust</a></li><li><a href="../../../card.html">Honk on one page</a></li><li><a href="../../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../../spec.html">The language</a></li><li><a href="../../../asm.html">Assembly and C</a></li><li><a href="../../../std/" aria-current=page>Standard library</a></li><li><a href="../../../commands.html">Commands</a></li><li><a href="../../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>encoding/json/jsontext</h1><pre><code><span class="k">import</span> <span class="s">&#34;encoding/json/jsontext&#34;</span></code></pre><p>Package jsontext reads and writes JSON a piece at a time (Go&#39;s
+encoding/json/jsontext): texts larger than memory, or of a shape no struct has.</p><pre><code><span class="k">let</span> <span class="k">mut</span> d = jsontext.NewDecoder(file)
+<span class="k">for</span> {
+    <span class="k">match</span> d.ReadToken() ... <span class="c">// BeginObject, String(&#34;name&#34;), Number(&#34;1.5&#34;)...</span>
+}</code></pre><p>It is strict where encoding/json is not (RFC 8259 and 7493): text that is not
+UTF-8, half a surrogate pair and a name twice in an object are errors, which say
+where they are. To have a value in the middle of a text as a struct, take its text
+with ReadValue and give it to json.Unmarshal.</p><div class="decl" id="NewDecoder"><pre><code><span class="k">func</span> NewDecoder(r <span class="k">own</span> io.Reader) Decoder</code></pre></div><div class="decl" id="NewEncoder"><pre><code><span class="k">func</span> NewEncoder(w <span class="k">own</span> io.Writer) Encoder</code></pre></div><div class="decl" id="Check"><pre><code><span class="k">func</span> Check(text string) error</code></pre><p>Check says what is wrong with text as one JSON value, strictly (json.Valid is not).</p></div><div class="decl" id="Canonicalize"><pre><code><span class="k">func</span> Canonicalize(text string) (string, error)</code></pre><p>Canonicalize is text in the one form RFC 8785 gives each value: no spaces, members
+in order, numbers and strings always written one way. It is what to sign or hash.
+Numbers become f64: a larger integer loses its last digits.</p></div><div class="decl" id="SyntaxError"><pre><code><span class="k">struct</span> SyntaxError {
+    Offset  i64    <span class="c">// bytes before it</span>
+    Pointer string <span class="c">// the value it is in, as a JSON Pointer (RFC 6901): &#34;/users/3/name&#34;</span>
+    Text    string
+}</code></pre><p>SyntaxError is what is wrong with a text (errors.As finds it).</p><div class="decl" id="SyntaxError.Error"><pre><code><span class="k">func</span> (e SyntaxError) Error() string</code></pre></div></div><div class="decl" id="Decoder"><pre><code><span class="k">struct</span> Decoder {
+    <span class="c">// AllowDuplicateNames lets an object have a name twice: then names take no memory.</span>
+    AllowDuplicateNames bool
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Decoder reads the tokens of the JSON texts in an io.Reader, which follow one
+another. After an error it gives the same again.</p><div class="decl" id="Decoder.InputOffset"><pre><code><span class="k">func</span> (d Decoder) InputOffset() i64</code></pre><p>InputOffset is the bytes read as tokens so far.</p></div><div class="decl" id="Decoder.StackDepth"><pre><code><span class="k">func</span> (d Decoder) StackDepth() i64</code></pre><p>StackDepth is how many objects and arrays are open.</p></div><div class="decl" id="Decoder.StackPointer"><pre><code><span class="k">func</span> (d Decoder) StackPointer() string</code></pre><p>StackPointer is the last token&#39;s place, as a JSON Pointer (RFC 6901): &#34;/users/3&#34;.</p></div><div class="decl" id="Decoder.PeekToken"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Decoder) PeekToken() (Token, error)</code></pre><p>PeekToken is what the next token is, without its text: of a string String(&#34;&#34;), of
+a number Number(&#34;&#34;), of either truth Bool(false). At the end it gives io.EOF.</p></div><div class="decl" id="Decoder.ReadToken"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Decoder) ReadToken() (Token, error)</code></pre><p>ReadToken reads the next token. At the end of the input it gives io.EOF.</p></div><div class="decl" id="Decoder.SkipValue"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Decoder) SkipValue() error</code></pre><p>SkipValue passes over the next value, an object or array with all that is in it.</p></div><div class="decl" id="Decoder.ReadValue"><pre><code><span class="k">func</span> (d <span class="k">mut</span> Decoder) ReadValue() (string, error)</code></pre><p>ReadValue is the text of the next value, an object or array with all that is in
+it, as it is written.</p></div></div><div class="decl" id="Encoder"><pre><code><span class="k">struct</span> Encoder {
+    <span class="c">// AllowDuplicateNames lets an object have a name twice: then names take no memory.</span>
+    AllowDuplicateNames bool
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Encoder writes tokens to an io.Writer as JSON, each text on a line of its own. A
+token that would make it something else is an error, and is not written.</p><div class="decl" id="Encoder.SetIndent"><pre><code><span class="k">func</span> (e <span class="k">mut</span> Encoder) SetIndent(prefix string, indent string)</code></pre><p>SetIndent puts each member and element on a line of its own: prefix, then indent
+for each level.</p></div><div class="decl" id="Encoder.StackDepth"><pre><code><span class="k">func</span> (e Encoder) StackDepth() i64</code></pre><p>StackDepth is how many objects and arrays are open.</p></div><div class="decl" id="Encoder.StackPointer"><pre><code><span class="k">func</span> (e Encoder) StackPointer() string</code></pre><p>StackPointer is the last token&#39;s place, as a JSON Pointer (RFC 6901).</p></div><div class="decl" id="Encoder.WriteToken"><pre><code><span class="k">func</span> (e <span class="k">mut</span> Encoder) WriteToken(t Token) error</code></pre><p>WriteToken writes t. What is written waits for the end of the text, or for Flush.</p></div><div class="decl" id="Encoder.Flush"><pre><code><span class="k">func</span> (e <span class="k">mut</span> Encoder) Flush() error</code></pre><p>Flush writes what waits.</p></div><div class="decl" id="Encoder.WriteValue"><pre><code><span class="k">func</span> (e <span class="k">mut</span> Encoder) WriteValue(text string) error</code></pre><p>WriteValue writes a value given as JSON (json.Marshal makes it of a struct),
+spaced as the rest is. If it is wrong, what is before the mistake is written.</p></div><div class="decl" id="Encoder.Finish"><pre><code><span class="k">func</span> (e <span class="k">own</span> Encoder) Finish() (io.Writer, error)</code></pre><p>Finish gives the io.Writer back, what waits written.</p></div></div><div class="decl" id="Token"><pre><code><span class="k">enum</span> Token {
+    Null
+    Bool(bool)
+    String(string) <span class="c">// a value, or the name of an object&#39;s member</span>
+    Number(string) <span class="c">// as written: strconv.ParseFloat, ParseInt...</span>
+    BeginObject
+    EndObject
+    BeginArray
+    EndArray
+}</code></pre><p>Token is a piece of JSON. (Commas and colons are not told: they follow.)</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>text/scanner - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>text/scanner</h1><pre><code><span class="k">import</span> <span class="s">&#34;text/scanner&#34;</span></code></pre><p>Package scanner cuts a text into the tokens of a language like Go: names,
+numbers, strings, comments. It is a beginning for a small language of one&#39;s own, a
+configuration, a query.</p><pre><code><span class="k">let</span> <span class="k">mut</span> s = scanner.New(<span class="s">&#34;x = 3.5 + max(a, \&#34;b\&#34;) // so&#34;</span>)
+<span class="k">for</span> t <span class="k">in</span> s.All {
+    fmt.Println(t.Pos, t.Kind, t.Text)
+}</code></pre><div class="decl" id="New"><pre><code><span class="k">func</span> New(text string) Scanner</code></pre><p>New is a Scanner of text.</p></div><div class="decl" id="Pos"><pre><code><span class="k">struct</span> Pos {
+    Line   i64 <span class="c">// from 1</span>
+    Column i64 <span class="c">// from 1, in characters</span>
+    Offset i64 <span class="c">// from 0, in bytes</span>
+}</code></pre><p>Pos is a place in a text.</p><div class="decl" id="Pos.String"><pre><code><span class="k">func</span> (p Pos) String() string</code></pre></div></div><div class="decl" id="Token"><pre><code><span class="k">struct</span> Token {
+    Kind Kind
+    Text string
+    Pos  Pos
+    Err  string
+}</code></pre><p>Token is one, with its text as it is written: strconv.Unquote and ParseInt give
+what it means. Err says what is wrong with it, if something is: a string without
+an end, a number like 0b12.</p></div><div class="decl" id="Scanner"><pre><code><span class="k">struct</span> Scanner {
+    <span class="c">// Names reports whether r can be the i-th character of a name (from 0); at</span>
+    <span class="c">// first letters, _, and digits after the first.</span>
+    Names <span class="k">func</span>(rune, i64) bool
+
+    <span class="c">// Space is the characters between tokens; at first &#34; \t\r\n&#34;. A language that</span>
+    <span class="c">// ends statements at the line&#39;s end leaves out \n, which then is an Other.</span>
+    Space string
+
+    <span class="c">// which of these are not tokens: then their characters come one by one</span>
+    NoNumbers  bool
+    NoFloats   bool <span class="c">// (1.5 is 1, ., 5)</span>
+    NoChars    bool
+    NoStrings  bool
+    NoRaw      bool
+    NoComments bool
+
+    <span class="c">// Comments gives them, which are skipped otherwise.</span>
+    Comments bool
+
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Scanner gives the tokens of a text. What it recognizes can be changed before
+the first one.</p><div class="decl" id="Scanner.All"><pre><code><span class="k">func</span> (s <span class="k">mut</span> Scanner) All(yield <span class="k">func</span>(Token) bool)</code></pre><p>All gives the tokens that are left; End is not among them.</p></div><div class="decl" id="Scanner.Next"><pre><code><span class="k">func</span> (s <span class="k">mut</span> Scanner) Next() Token</code></pre><p>Next is the next token, an End when there are no more.</p></div></div><div class="decl" id="Kind"><pre><code><span class="k">enum</span> Kind {
+    End     <span class="c">// the text has no more</span>
+    Ident   <span class="c">// a name</span>
+    Int     <span class="c">// 12, 0x1F, 0b11, 1_000</span>
+    Float   <span class="c">// 1.5, .5e-3, 0x1p-2</span>
+    Char    <span class="c">// &#39;a&#39;</span>
+    String  <span class="c">// &#34;a\n&#34;, quotes and all</span>
+    Raw     <span class="c">// `a string as it is`</span>
+    Comment <span class="c">// // to the line&#39;s end, or /* until */</span>
+    Other   <span class="c">// any other character, by itself</span>
+}</code></pre><p>Kind is what a token is.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

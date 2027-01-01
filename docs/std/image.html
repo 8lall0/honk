@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>image - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../docs/boards/">Boards</a><a href="../../benchmarks/">Benchmarks</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../guide.html">Coming from Go or Rust</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../safety.html">What is proven, tested, trusted</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>image</h1><pre><code><span class="k">import</span> <span class="s">&#34;image&#34;</span></code></pre><p>Package image is a picture in memory, in the form its file has: gray, colors
+or a palette, of 8 or 16 bits. Go has a type for each, behind an interface;
+here one struct says which it is (Format), so a picture is read with the same
+few functions whatever it is, and To gives it in another form.</p><pre><code><span class="k">let</span> m, ?err = png.Decode(data)
+<span class="k">let</span> c = m.At(<span class="n">0</span>, <span class="n">0</span>)
+<span class="k">let</span> plain = m.To(image.RGBA) <span class="c">// Pix has red, green, blue, opacity</span></code></pre><div class="decl" id="Keep"><pre><code><span class="k">let</span> Keep Dispose = iota <span class="c">// it stays</span></code></pre></div><div class="decl" id="Erase"><pre><code><span class="k">let</span> Erase               <span class="c">// it becomes clear</span></code></pre></div><div class="decl" id="Previous"><pre><code><span class="k">let</span> Previous            <span class="c">// what was there before comes back</span></code></pre></div><div class="decl" id="Gray"><pre><code><span class="k">let</span> Gray Format = iota <span class="c">// a byte a pixel</span></code></pre></div><div class="decl" id="Gray16"><pre><code><span class="k">let</span> Gray16             <span class="c">// two, the high one first</span></code></pre></div><div class="decl" id="RGBA"><pre><code><span class="k">let</span> RGBA               <span class="c">// four: red, green, blue, opacity</span></code></pre></div><div class="decl" id="RGBA16"><pre><code><span class="k">let</span> RGBA16             <span class="c">// eight, two each as in Gray16</span></code></pre></div><div class="decl" id="Paletted"><pre><code><span class="k">let</span> Paletted           <span class="c">// one: which of Palette&#39;s colors</span></code></pre></div><div class="decl" id="CMYK"><pre><code><span class="k">let</span> CMYK               <span class="c">// four, for print: cyan, magenta, yellow, black</span></code></pre></div><div class="decl" id="MaxPixels"><pre><code><span class="k">let</span> MaxPixels = <span class="n">1</span> &lt;&lt; <span class="n">28</span></code></pre><p>MaxPixels is the most a picture read from a file can have: a file of a few
+bytes can say that it is larger than the memory. Each package&#39;s Size tells
+what a file says without reading the picture.</p></div><div class="decl" id="Dispose"><pre><code>type Dispose i64</code></pre><p>Dispose is what happens to a frame&#39;s place before the next one is drawn.</p></div><div class="decl" id="Format"><pre><code>type Format i64</code></pre><p>Format is what the bytes of a picture mean.</p><div class="decl" id="Format.Size"><pre><code><span class="k">func</span> (f Format) Size() i64</code></pre><p>Size is how many bytes a pixel has.</p></div><div class="decl" id="Format.String"><pre><code><span class="k">func</span> (f Format) String() string</code></pre></div></div><div class="decl" id="Over"><pre><code><span class="k">func</span> Over(c Color, below Color) Color</code></pre><p>Over is what is seen of a color c in front of another, below.</p></div><div class="decl" id="RGB"><pre><code><span class="k">func</span> RGB(r u8, g u8, b u8) Color</code></pre><p>RGB is the opaque color of 8 bits a part.</p></div><div class="decl" id="New"><pre><code><span class="k">func</span> New(w i64, h i64, format Format) Image</code></pre><p>New makes a picture of zeros: black in Gray, clear in RGBA.</p></div><div class="decl" id="Nearest"><pre><code><span class="k">func</span> Nearest(palette []Color, c Color) i64</code></pre><p>Nearest is which of palette&#39;s colors is the most like c; the first of those
+as near, -1 when there is none.</p></div><div class="decl" id="Frame"><pre><code><span class="k">struct</span> Frame {
+    Image   Image
+    X       i64
+    Y       i64
+    Delay   time.Duration <span class="c">// how long it is shown</span>
+    Dispose Dispose
+    Replace bool <span class="c">// its clear pixels too take the place of what is below</span>
+}</code></pre><p>Frame is one picture of an animation, drawn with its corner at X, Y.</p></div><div class="decl" id="Animation"><pre><code><span class="k">struct</span> Animation {
+    W      i64
+    H      i64
+    Frames []Frame
+    Plays  i64 <span class="c">// how many times it is shown, 0 for ever</span>
+}</code></pre><p>Animation is a moving picture as its file has it: the frames are often only
+the part that changes. Each gives them whole. image/gif and image/png read
+and write it.</p><div class="decl" id="Animation.Each"><pre><code><span class="k">func</span> (a Animation) Each(show <span class="k">func</span>(i64, Image) bool)</code></pre><p>Each gives show every frame&#39;s number and the whole picture (RGBA) that is
+seen then; it stops when show returns false.</p></div></div><div class="decl" id="Color"><pre><code><span class="k">struct</span> Color {
+    R u16
+    G u16
+    B u16
+    A u16
+}</code></pre><p>Color is a color of 16 bits a part: 0xffff is all of it. The colors are not
+multiplied by the opacity A, 0 for clear.</p><div class="decl" id="Color.Gray"><pre><code><span class="k">func</span> (c Color) Gray() u16</code></pre><p>Gray is how light c looks, from 0 to 0xffff.</p></div></div><div class="decl" id="Image"><pre><code><span class="k">struct</span> Image {
+    W       i64
+    H       i64
+    Format  Format
+    Pix     []u8
+    Palette []Color <span class="c">// of a Paletted one, at most 256</span>
+    Info    Info
+}</code></pre><p>Image is a picture W pixels wide and H high. Pix has its rows from the top
+one down, with nothing between them.</p><div class="decl" id="Image.At"><pre><code><span class="k">func</span> (m Image) At(x i64, y i64) Color</code></pre><p>At is the color at x, y; a clear one outside of the picture, and for a number
+the palette does not have.</p></div><div class="decl" id="Image.Set"><pre><code><span class="k">func</span> (m <span class="k">mut</span> Image) Set(x i64, y i64, c Color)</code></pre><p>Set changes the pixel at x, y to the nearest color the format has; outside of
+the picture it does nothing. Gray and CMYK have no opacity: c&#39;s is left out.</p></div><div class="decl" id="Image.To"><pre><code><span class="k">func</span> (m Image) To(format Format) Image</code></pre><p>To is the picture in another format. To Paletted, give the palette with
+ToPalette.</p></div><div class="decl" id="Image.ToPalette"><pre><code><span class="k">func</span> (m Image) ToPalette(palette []Color) Image</code></pre><p>ToPalette is the picture with each color replaced by the nearest of palette&#39;s.</p></div><div class="decl" id="Image.Opaque"><pre><code><span class="k">func</span> (m Image) Opaque() bool</code></pre><p>Opaque reports whether nothing shows through the picture.</p></div><div class="decl" id="Image.Upright"><pre><code><span class="k">func</span> (m Image) Upright() Image</code></pre><p>Upright is the picture turned as its Info says; a camera held on its side
+writes a picture that lies.</p></div><div class="decl" id="Image.Colors"><pre><code><span class="k">func</span> (m Image) Colors(n i64) []Color</code></pre><p>Colors is a palette of at most n colors (1 to 256) for m: exactly m&#39;s when it
+has no more, else each the mean of a part of them, cut in two where they
+differ most (median cut). Pixels less than half seen share one clear color,
+the last.</p></div><div class="decl" id="Image.Dither"><pre><code><span class="k">func</span> (m Image) Dither(palette []Color) Image</code></pre><p>Dither is ToPalette for photographs: what a pixel loses is given to those
+beside it, so from afar the colors look right (Floyd and Steinberg&#39;s way).</p></div></div><div class="decl" id="Info"><pre><code><span class="k">struct</span> Info {
+    DPI     [<span class="n">2</span>]f64 <span class="c">// pixels an inch, across and down; 0 when the file does not say</span>
+    Turn    i64    <span class="c">// how it is to be seen, as Exif numbers it, 1 to 8: Upright does it; 0 is as it is</span>
+    Profile []u8   <span class="c">// what its colors mean: an ICC profile</span>
+    Exif    []u8   <span class="c">// of a camera: from its &#34;II&#34; or &#34;MM&#34; on</span>
+    XMP     []u8   <span class="c">// an XML text</span>
+    Notes   []Note
+}</code></pre><p>Info is what a file says of its picture beside the pixels. Reading fills it,
+and writing puts it in the file, also in one of another kind. PNG and JPEG
+take all of it; TIFF all but Exif, WebP all but DPI and Notes, GIF Profile, XMP
+and Notes, BMP DPI.</p></div><div class="decl" id="Note"><pre><code><span class="k">struct</span> Note {
+    Name string
+    Text string
+}</code></pre><p>Note is a text in a file, such as Title, Author, Copyright or Comment.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

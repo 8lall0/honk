@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crypto/hpke - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>crypto/hpke</h1><pre><code><span class="k">import</span> <span class="s">&#34;crypto/hpke&#34;</span></code></pre><p>Package hpke encrypts for the owner of a public key (HPKE, RFC 9180, and
+draft-ietf-hpke-pq for the keys that stand a quantum computer).</p><pre><code><span class="k">let</span> key, ?err = hpke.GenerateKey(hpke.MLKEM768X25519)
+<span class="k">let</span> sent, ?err2 = hpke.Seal(public, hpke.HKDFSHA256, hpke.AES128GCM, info, message)
+<span class="k">let</span> message, ?err3 = hpke.Open(key, hpke.HKDFSHA256, hpke.AES128GCM, info, sent)</code></pre><p>info is what both sides know, a protocol&#39;s name: it is not sent, and must be the
+same. Nothing says who the sender is. For several messages there are a Sender
+and a Recipient.</p><div class="decl" id="GenerateKey"><pre><code><span class="k">func</span> GenerateKey(kem KEM) (PrivateKey, error)</code></pre><p>GenerateKey makes a key.</p></div><div class="decl" id="DeriveKey"><pre><code><span class="k">func</span> DeriveKey(kem KEM, secret []u8) (PrivateKey, error)</code></pre><p>DeriveKey is the key made of a secret (DeriveKeyPair), at least as long as the
+keys of its kind.</p></div><div class="decl" id="NewPrivateKey"><pre><code><span class="k">func</span> NewPrivateKey(kem KEM, b []u8) (PrivateKey, error)</code></pre><p>NewPrivateKey is the key whose Bytes are b.</p></div><div class="decl" id="NewPublicKey"><pre><code><span class="k">func</span> NewPublicKey(kem KEM, b []u8) (PublicKey, error)</code></pre><p>NewPublicKey reads a public key, which may come from anyone.</p></div><div class="decl" id="NewSender"><pre><code><span class="k">func</span> NewSender(key PublicKey, kdf KDF, aead AEAD, info []u8) (Sender, []u8, error)</code></pre><p>NewSender is a Sender to the owner of key, and what NewRecipient needs there: it is
+sent before the first message.</p></div><div class="decl" id="NewRecipient"><pre><code><span class="k">func</span> NewRecipient(sent []u8, key PrivateKey, kdf KDF, aead AEAD, info []u8) (Recipient, error)</code></pre><p>NewRecipient is the other side of a Sender, from what NewSender gave to send.</p></div><div class="decl" id="Seal"><pre><code><span class="k">func</span> Seal(key PublicKey, kdf KDF, aead AEAD, info []u8, message []u8) ([]u8, error)</code></pre><p>Seal encrypts one message for the owner of key.</p></div><div class="decl" id="Open"><pre><code><span class="k">func</span> Open(key PrivateKey, kdf KDF, aead AEAD, info []u8, sealed []u8) ([]u8, error)</code></pre><p>Open decrypts what Seal gave.</p></div><div class="decl" id="PublicKey"><pre><code><span class="k">struct</span> PublicKey {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>PublicKey encrypts.</p><div class="decl" id="PublicKey.KEM"><pre><code><span class="k">func</span> (k PublicKey) KEM() KEM</code></pre></div><div class="decl" id="PublicKey.Bytes"><pre><code><span class="k">func</span> (k PublicKey) Bytes() []u8</code></pre><p>Bytes is the key as it is sent.</p></div></div><div class="decl" id="PrivateKey"><pre><code><span class="k">struct</span> PrivateKey {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>PrivateKey decrypts.</p><div class="decl" id="PrivateKey.KEM"><pre><code><span class="k">func</span> (k PrivateKey) KEM() KEM</code></pre></div><div class="decl" id="PrivateKey.Bytes"><pre><code><span class="k">func</span> (k PrivateKey) Bytes() []u8</code></pre><p>Bytes is the key, to keep secret.</p></div><div class="decl" id="PrivateKey.PublicKey"><pre><code><span class="k">func</span> (k PrivateKey) PublicKey() PublicKey</code></pre></div></div><div class="decl" id="Sender"><pre><code><span class="k">struct</span> Sender {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Sender encrypts messages for one Recipient.</p><div class="decl" id="Sender.Seal"><pre><code><span class="k">func</span> (s <span class="k">mut</span> Sender) Seal(known []u8, message []u8) ([]u8, error)</code></pre><p>Seal encrypts the next message. known is what goes with it in the open: changed on
+the way, the message does not open.</p></div><div class="decl" id="Sender.Export"><pre><code><span class="k">func</span> (s Sender) Export(use string, n i64) ([]u8, error)</code></pre><p>Export is a secret of n bytes both sides have, one for each use named.</p></div></div><div class="decl" id="Recipient"><pre><code><span class="k">struct</span> Recipient {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Recipient decrypts them, in the order they were made.</p><div class="decl" id="Recipient.Open"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Recipient) Open(known []u8, sealed []u8) ([]u8, error)</code></pre><p>Open decrypts the next message; after an error it still waits for that one.</p></div><div class="decl" id="Recipient.Export"><pre><code><span class="k">func</span> (r Recipient) Export(use string, n i64) ([]u8, error)</code></pre><p>Export is a secret of n bytes both sides have, one for each use named.</p></div></div><div class="decl" id="KEM"><pre><code><span class="k">enum</span> KEM {
+    X25519
+    P256
+    P384
+    MLKEM768
+    MLKEM1024
+    MLKEM768X25519 <span class="c">// both at once: safe as long as one of them is</span>
+    MLKEM768P256
+    MLKEM1024P384
+}</code></pre><p>KEM is the kind of a key.</p><div class="decl" id="KEM.ID"><pre><code><span class="k">func</span> (k KEM) ID() i64</code></pre><p>ID is the kind&#39;s number in the standard.</p></div></div><div class="decl" id="KDF"><pre><code><span class="k">enum</span> KDF {
+    HKDFSHA256
+    HKDFSHA384
+    HKDFSHA512
+    SHAKE128
+    SHAKE256
+}</code></pre><p>KDF is how the keys of the messages are made.</p><div class="decl" id="KDF.ID"><pre><code><span class="k">func</span> (k KDF) ID() i64</code></pre></div></div><div class="decl" id="AEAD"><pre><code><span class="k">enum</span> AEAD {
+    AES128GCM
+    AES256GCM
+    ChaCha20Poly1305
+    ExportOnly <span class="c">// not at all: only Export</span>
+}</code></pre><p>AEAD is how messages are encrypted.</p><div class="decl" id="AEAD.ID"><pre><code><span class="k">func</span> (a AEAD) ID() i64</code></pre></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

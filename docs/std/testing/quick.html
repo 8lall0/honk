@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>testing/quick - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>testing/quick</h1><pre><code><span class="k">import</span> <span class="s">&#34;testing/quick&#34;</span></code></pre><p>Package quick tests what must be true of any value, on many made at random:</p><pre><code><span class="k">let</span> err = quick.Check(<span class="k">func</span>(s string) bool { <span class="k">return</span> reversed(reversed(s)) == s })
+<span class="k">if</span> err != error.No {
+    t.Error(err)
+}</code></pre><p>For several values take a struct of them. The first values are small and the
+next ones larger, so one that fails is often short; it is the same at each run.
+To look for hard bugs in what reads bytes, use a fuzz test (honk test -fuzz).</p><div class="decl" id="Check"><pre><code><span class="k">func</span> Check[T any](f <span class="k">func</span>(T) bool) error</code></pre><p>Check calls f with 100 values, and is an error that says which one gave false.</p></div><div class="decl" id="CheckWith"><pre><code><span class="k">func</span> CheckWith[T any](f <span class="k">func</span>(T) bool, c Config) error</code></pre><p>CheckWith is Check with a Config.</p></div><div class="decl" id="CheckEqual"><pre><code><span class="k">func</span> CheckEqual[T any, R any](f <span class="k">func</span>(T) R, g <span class="k">func</span>(T) R) error</code></pre><p>CheckEqual calls both f and g with 100 values, and is an error that says for which
+one they gave different ones.</p></div><div class="decl" id="Value"><pre><code><span class="k">func</span> Value[T any](r <span class="k">mut</span> rand.Rand, size i64) T</code></pre><p>Value makes a T: lists, maps and strings have at most size elements. Fields
+that are no data (a function, an interface, a channel) are left zero.</p></div><div class="decl" id="Config"><pre><code><span class="k">struct</span> Config {
+    Count i64 <span class="c">// of values (100 if 0)</span>
+    Seed  u64 <span class="c">// of the random numbers</span>
+}</code></pre><p>Config says how to test.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

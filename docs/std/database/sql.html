@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>database/sql - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>database/sql</h1><pre><code><span class="k">import</span> <span class="s">&#34;database/sql&#34;</span></code></pre><p>Package sql is how programs use SQL databases, whichever they are: a driver
+(database/sql/driver) knows how to talk to one.</p><pre><code><span class="k">let</span> db = sql.Open(sqlite.Driver(<span class="s">&#34;shop.db&#34;</span>))
+<span class="k">let</span> _, ?err = db.Exec(<span class="s">&#34;insert into item (name, price) values (?, ?)&#34;</span>, <span class="s">&#34;pen&#34;</span>, <span class="n">1.5</span>)</code></pre><pre><code><span class="k">struct</span> Item { Name string; Price f64 }
+<span class="k">let</span> items, ?qerr = sql.Query[Item](db, <span class="s">&#34;select name, price from item where price &lt; ?&#34;</span>, <span class="n">2.0</span>)</code></pre><p>What a program knows only when it runs goes in the arguments, never in the
+text of a statement: that is what SQL injection is. How their places are
+written (?, $1) is the database&#39;s matter.</p><div class="decl" id="ErrNoRows"><pre><code><span class="k">let</span> ErrNoRows = error(<span class="s">&#34;sql: no rows&#34;</span>)</code></pre><p>ErrNoRows is the error of One when there is nothing.</p></div><div class="decl" id="ErrClosed"><pre><code><span class="k">let</span> ErrClosed = error(<span class="s">&#34;sql: closed&#34;</span>)</code></pre><p>ErrClosed is the error of a DB after Close, of a Tx after its end, and of Rows
+after another statement in their transaction.</p></div><div class="decl" id="Query"><pre><code><span class="k">func</span> Query[T any](d Runner, statement string, args ...any) ([]T, error)</code></pre><p>Query runs one statement and gives all its rows: each a struct, whose
+fields have the columns&#39; names (created_at is CreatedAt), or, with one
+column, a number, a text... The columns and the fields must be the same; a
+null needs a Null field.</p></div><div class="decl" id="One"><pre><code><span class="k">func</span> One[T any](d Runner, statement string, args ...any) (T, error)</code></pre><p>One is the first row of Query&#39;s, or ErrNoRows.</p></div><div class="decl" id="Open"><pre><code><span class="k">func</span> Open(connect <span class="k">own</span> <span class="k">func</span>() (driver.Conn, error)) DB</code></pre><p>Open is the database of a driver. Nothing is connected yet: Ping tries.</p></div><div class="decl" id="OpenWith"><pre><code><span class="k">func</span> OpenWith(connect <span class="k">own</span> <span class="k">func</span>() (driver.Conn, error), c Config) DB</code></pre><p>OpenWith is Open with a Config.</p></div><div class="decl" id="Null"><pre><code><span class="k">struct</span> Null[T any] {
+    V T
+    Valid bool
+}</code></pre><p>Null is a value that may be missing: as an argument (Null[string]{} is
+SQL&#39;s null) and as a field Query fills.</p></div><div class="decl" id="Rows"><pre><code><span class="k">struct</span> Rows {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Rows are what a statement found: Next goes to the next one, and says
+whether there is one; then Err is what stopped it.</p><div class="decl" id="Rows.Next"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Rows) Next() bool</code></pre><p>Next goes to the next row, false when there is none.</p></div><div class="decl" id="Rows.Err"><pre><code><span class="k">func</span> (r Rows) Err() error</code></pre><p>Err is what stopped Next, error.No after the last row.</p></div><div class="decl" id="Rows.Columns"><pre><code><span class="k">func</span> (r Rows) Columns() []string</code></pre><p>Columns are the names of a row&#39;s columns.</p></div><div class="decl" id="Rows.Value"><pre><code><span class="k">func</span> (r Rows) Value(i i64) driver.Value</code></pre><p>Value is column i (from 0) of the row, as the database gave it.</p></div></div><div class="decl" id="Config"><pre><code><span class="k">struct</span> Config {
+    MaxOpen i64           <span class="c">// at once, others wait for one; 0 is 32</span>
+    MaxIdle time.Duration <span class="c">// one not used for so long is closed; 0 is 5 minutes</span>
+    MaxAge  time.Duration <span class="c">// one is not used again so long after it was made; 0 is always</span>
+}</code></pre><p>Config is how many connections a DB keeps, and how long.</p></div><div class="decl" id="Result"><pre><code><span class="k">struct</span> Result {
+    Changes i64 <span class="c">// rows inserted, updated or deleted</span>
+    LastID  i64 <span class="c">// the number of the last row inserted, of databases that have one</span>
+}</code></pre><p>Result is what a statement did.</p></div><div class="decl" id="DB"><pre><code><span class="k">struct</span> DB {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>DB is a database: a pool of connections, made as they are needed. It is a
+handle: copies share the pool, and goroutines may use them at once.</p><div class="decl" id="DB.Close"><pre><code><span class="k">func</span> (d DB) Close() error</code></pre><p>Close closes the connections: those in use, once they are not. Nothing can be
+run after it.</p></div><div class="decl" id="DB.Ping"><pre><code><span class="k">func</span> (d DB) Ping() error</code></pre><p>Ping reports whether the database can be reached.</p></div><div class="decl" id="DB.Exec"><pre><code><span class="k">func</span> (d DB) Exec(statement string, args ...any) (Result, error)</code></pre><p>Exec runs one statement and leaves out its rows, if any. The arguments are
+numbers, bools, texts, []u8, time.Time, or a Null of those.</p></div><div class="decl" id="DB.Rows"><pre><code><span class="k">func</span> (d DB) Rows(statement string, args ...any) (Rows, error)</code></pre><p>Rows runs one statement and gives its rows one by one. A connection is theirs
+until the last one was read, or they are dropped: a goroutine that has some and
+runs another statement needs two, of the MaxOpen there are.</p></div><div class="decl" id="DB.Tx"><pre><code><span class="k">func</span> (d DB) Tx(f <span class="k">func</span>(Tx) error) error</code></pre><p>Tx runs f in a transaction: all that it does stays if it gives error.No,
+nothing otherwise, or when it panics. In f statements are run on its Tx, not
+on the DB, that would use another connection.</p></div></div><div class="decl" id="Tx"><pre><code><span class="k">struct</span> Tx {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Tx is a transaction, on one connection.</p><div class="decl" id="Tx.Exec"><pre><code><span class="k">func</span> (t Tx) Exec(statement string, args ...any) (Result, error)</code></pre><p>Exec is DB.Exec in the transaction.</p></div><div class="decl" id="Tx.Rows"><pre><code><span class="k">func</span> (t Tx) Rows(statement string, args ...any) (Rows, error)</code></pre><p>Rows is DB.Rows in the transaction. The next statement in it ends them.</p></div></div><div class="decl" id="Runner"><pre><code><span class="k">interface</span> Runner {
+    Exec(statement string, args ...any) (Result, error)
+    Rows(statement string, args ...any) (Rows, error)
+}</code></pre><p>Runner is what statements run on: a DB or a Tx.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

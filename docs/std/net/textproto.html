@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>net/textproto - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>net/textproto</h1><pre><code><span class="k">import</span> <span class="s">&#34;net/textproto&#34;</span></code></pre><p>Package textproto speaks the protocols made of lines, as SMTP, NNTP, FTP and
+POP3 are: commands, answers with a code, headers, and texts that end with a dot.</p><pre><code><span class="k">let</span> <span class="k">mut</span> c = textproto.NewConn(conn)
+<span class="k">let</span> _, hello, ?err = c.R.Answer(<span class="n">2</span>)          <span class="c">// 2xx, else an Error</span>
+<span class="k">let</span> ?err2 = c.Send(<span class="s">&#34;MAIL FROM:&lt;zoe@example.com&gt;&#34;</span>)
+<span class="k">let</span> _, _, ?err3 = c.R.Answer(<span class="n">250</span>)</code></pre><p>The other side is not trusted: what is longer than the Reader&#39;s Max is an
+error, and a command with a line&#39;s end in it is not sent.</p><div class="decl" id="ErrTooLong"><pre><code><span class="k">let</span> ErrTooLong = error(<span class="s">&#34;textproto: too long&#34;</span>)</code></pre><p>ErrTooLong is of a line, a header, an answer or a text longer than Max.</p></div><div class="decl" id="NewReader"><pre><code><span class="k">func</span> NewReader(r <span class="k">own</span> io.Reader) Reader</code></pre><p>NewReader is a Reader of r, whose Max is 1 MB.</p></div><div class="decl" id="NewConn"><pre><code><span class="k">func</span> NewConn(rw <span class="k">own</span> io.ReadWriter) Conn</code></pre><p>NewConn is a Conn on a connection (a net.Conn, a tls.Conn).</p></div><div class="decl" id="Dotted"><pre><code><span class="k">func</span> Dotted(data []u8) []u8</code></pre><p>Dotted is a text as these protocols send it: lines ending with \r\n, those
+that start with a dot with one more, then a line that is only a dot.</p></div><div class="decl" id="Error"><pre><code><span class="k">struct</span> Error {
+    Code i64
+    Text string
+}</code></pre><p>Error is an answer with another code than the one wanted (errors.As finds
+it).</p><div class="decl" id="Error.Error"><pre><code><span class="k">func</span> (e Error) Error() string</code></pre></div></div><div class="decl" id="Reader"><pre><code><span class="k">struct</span> Reader {
+    <span class="c">// the most bytes of one thing read: a line, a header, an answer, a text</span>
+    Max i64
+
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Reader reads lines, and what is made of them. It reads ahead: what comes after
+them is to be read from it (Read).</p><div class="decl" id="Reader.Read"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Reader) Read(p <span class="k">mut</span> []u8) (i64, error)</code></pre><p>Read reads bytes as they are: what follows the lines, a body of a known length.</p></div><div class="decl" id="Reader.Line"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Reader) Line() (string, error)</code></pre><p>Line is the next line, without its end (\n or \r\n). The end of the input in
+the middle of one is an io.ErrUnexpectedEOF.</p></div><div class="decl" id="Reader.Header"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Reader) Header() (multipart.Header, error)</code></pre><p>Header reads a header as MIME&#39;s: lines &#34;Key: value&#34;, some going on in the next
+one (it starts with a space), until an empty line.</p></div><div class="decl" id="Reader.Answer"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Reader) Answer(want i64) (i64, string, error)</code></pre><p>Answer reads an answer, &#34;250 done&#34;, or of several lines &#34;250-one&#34;, &#34;250 two&#34;,
+whose text then has these lines. want is the code it must have, or how it must
+start: 2 for 2xx, 25 for 25x; 0 is any. Another one is an Error.</p></div><div class="decl" id="Reader.Dot"><pre><code><span class="k">func</span> (r <span class="k">mut</span> Reader) Dot() ([]u8, error)</code></pre><p>Dot reads a text up to the line that is only a dot; its lines end with \n, and
+those that started with a dot have lost the one put before it (WriteDot).</p></div></div><div class="decl" id="Conn"><pre><code><span class="k">struct</span> Conn {
+    R Reader
+}</code></pre><p>Conn is a connection of such a protocol: R reads what comes.</p><div class="decl" id="Conn.Send"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Conn) Send(line string) error</code></pre><p>Send sends a line. One with a line&#39;s end in it is an error: what comes from
+elsewhere, an address or a name, cannot add a command.</p></div><div class="decl" id="Conn.SendDot"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Conn) SendDot(data []u8) error</code></pre><p>SendDot sends a text as Dot reads it (Dotted).</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

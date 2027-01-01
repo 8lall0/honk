@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>net/rpc/jsonrpc - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../../">Honk</a><a href="../../../../docs/">Docs</a><a href="../../../../docs/std/" aria-current=page>Library</a><a href="../../../../docs/boards/">Boards</a><a href="../../../../benchmarks/">Benchmarks</a><a href="../../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../../">Getting started</a></li><li><a href="../../../guide.html">Coming from Go or Rust</a></li><li><a href="../../../card.html">Honk on one page</a></li><li><a href="../../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../../spec.html">The language</a></li><li><a href="../../../asm.html">Assembly and C</a></li><li><a href="../../../std/" aria-current=page>Standard library</a></li><li><a href="../../../commands.html">Commands</a></li><li><a href="../../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>net/rpc/jsonrpc</h1><pre><code><span class="k">import</span> <span class="s">&#34;net/rpc/jsonrpc&#34;</span></code></pre><p>Package jsonrpc is net/rpc with JSON in place of gob (JSON-RPC 1.0, as Go&#39;s
+net/rpc/jsonrpc): programs in any language can be on the other side.</p><pre><code><span class="k">let</span> <span class="k">mut</span> s = jsonrpc.NewServer()
+s.Handle(<span class="s">&#34;Arith.Multiply&#34;</span>, <span class="k">func</span>(a Args) (i64, error) { <span class="k">return</span> a.A * a.B, error.No })
+<span class="k">let</span> ?err = s.ServeConn(conn)</code></pre><pre><code><span class="k">let</span> c, ?err = jsonrpc.Dial(<span class="s">&#34;tcp&#34;</span>, <span class="s">&#34;localhost:1234&#34;</span>)
+<span class="k">let</span> n, ?err2 = c.Call[Args, i64](<span class="s">&#34;Arith.Multiply&#34;</span>, Args{ A: <span class="n">7</span>, B: <span class="n">6</span> })</code></pre><p>It is not JSON over HTTP: the values follow one another on the connection.</p><div class="decl" id="NewServer"><pre><code><span class="k">func</span> NewServer() Server</code></pre></div><div class="decl" id="NewClient"><pre><code><span class="k">func</span> NewClient(r <span class="k">own</span> io.Reader, w <span class="k">own</span> io.Writer) Client</code></pre><p>NewClient is a Client over a connection already made: r gives what the server says,
+w takes what is said to it.</p></div><div class="decl" id="Dial"><pre><code><span class="k">func</span> Dial(network string, address string) (Client, error)</code></pre><p>Dial connects to a server (&#34;tcp&#34;, &#34;host:port&#34;).</p></div><div class="decl" id="Server"><pre><code><span class="k">struct</span> Server {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Server has the functions that may be called, by name.</p><div class="decl" id="Server.Handle"><pre><code><span class="k">func</span> (s <span class="k">mut</span> Server) Handle[A any, R any](name string, f <span class="k">own</span> <span class="k">func</span>(A) (R, error))</code></pre><p>Handle lets f be called as name.</p></div><div class="decl" id="Server.Serve"><pre><code><span class="k">func</span> (s Server) Serve(r <span class="k">own</span> io.Reader, w <span class="k">own</span> io.Writer) error</code></pre><p>Serve answers the calls that come from r, on w, until r ends.</p></div><div class="decl" id="Server.ServeConn"><pre><code><span class="k">func</span> (s Server) ServeConn(conn <span class="k">own</span> net.Conn) error</code></pre><p>ServeConn is Serve on a connection.</p></div></div><div class="decl" id="Client"><pre><code><span class="k">struct</span> Client {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Client calls the functions of a Server. It is a handle: goroutines can share one,
+their calls wait for each other.</p><div class="decl" id="Client.Call"><pre><code><span class="k">func</span> (c Client) Call[A any, R any](name string, a A) (R, error)</code></pre><p>Call calls the function name with a, and waits for its result. What the function
+gave as its error is an rpc.ServerError.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../../search.js"></script>
+</body>
+</html>

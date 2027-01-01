@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>image/svg - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>image/svg</h1><pre><code><span class="k">import</span> <span class="s">&#34;image/svg&#34;</span></code></pre><p>Package svg draws SVG pictures, at any size, and writes them.</p><pre><code><span class="k">let</span> d, ?err = svg.Parse(data)
+<span class="k">let</span> m, ?derr = d.Draw(<span class="n">640</span>, <span class="n">480</span>)</code></pre><p>It draws all of SVG 1.1 that does not move, and much of SVG 2: shapes, text,
+gradients, patterns, markers, clips, masks, filters, blending and style sheets.
+Scripts and animations are not run. Pictures outside of the file are not looked
+for: Drawing.Links names them, and Drawing.Files takes them.</p><div class="decl" id="ErrFormat"><pre><code><span class="k">let</span> ErrFormat = error(<span class="s">&#34;svg: not an SVG file&#34;</span>)</code></pre></div><div class="decl" id="ErrLarge"><pre><code><span class="k">let</span> ErrLarge = error(<span class="s">&#34;svg: more in it than is drawn: its parts hold one another too many times, or it is too large&#34;</span>)</code></pre></div><div class="decl" id="Parse"><pre><code><span class="k">func</span> Parse(data []u8) (Drawing, error)</code></pre><p>Parse reads a file.</p></div><div class="decl" id="Decode"><pre><code><span class="k">func</span> Decode(data []u8) (image.Image, error)</code></pre><p>Decode draws a file at the size it says.</p></div><div class="decl" id="Size"><pre><code><span class="k">func</span> Size(data []u8) (i64, i64, error)</code></pre><p>Size is how wide and high the file says its picture is.</p></div><div class="decl" id="NewWriter"><pre><code><span class="k">func</span> NewWriter(w f64, h f64) Writer</code></pre></div><div class="decl" id="Drawing"><pre><code><span class="k">struct</span> Drawing {
+    <span class="c">// Fonts are those its text can use. When there are none, those of the</span>
+    <span class="c">// computer are looked for, if it has text.</span>
+    Fonts []font.Face
+    <span class="c">// Files are the pictures it links to, by the names Links gives. Those not</span>
+    <span class="c">// here are not drawn.</span>
+    Files map[string][]u8
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Drawing is a picture that was read, to be drawn at any size.</p><div class="decl" id="Drawing.Size"><pre><code><span class="k">func</span> (d Drawing) Size() (f64, f64)</code></pre><p>Size is how large the picture says it is, in pixels.</p></div><div class="decl" id="Drawing.Links"><pre><code><span class="k">func</span> (d Drawing) Links() []string</code></pre><p>Links are the pictures that are not in the file, as it names them.</p></div><div class="decl" id="Drawing.Draw"><pre><code><span class="k">func</span> (d Drawing) Draw(w i64, h i64) (image.Image, error)</code></pre><p>Draw draws it w pixels wide and h high, on nothing.</p></div></div><div class="decl" id="Writer"><pre><code><span class="k">struct</span> Writer {
+    <span class="c">// EvenOdd fills what is inside an odd number of outlines, not all.</span>
+    EvenOdd bool
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Writer makes an SVG file, shape by shape, as a vector.Canvas makes pixels:</p><pre><code><span class="k">let</span> <span class="k">mut</span> w = svg.NewWriter(<span class="n">100.0</span>, <span class="n">100.0</span>)
+w.Fill(path, vector.Solid(image.RGB(<span class="n">200</span>, <span class="n">0</span>, <span class="n">0</span>)))
+os.WriteFile(<span class="s">&#34;a.svg&#34;</span>, w.Encode(), <span class="n">0o644</span>)</code></pre><div class="decl" id="Writer.Fill"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) Fill(p vector.Path, paint vector.Paint)</code></pre><p>Fill puts a filled path.</p></div><div class="decl" id="Writer.Stroke"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) Stroke(p vector.Path, line vector.Line, paint vector.Paint)</code></pre><p>Stroke puts the line of a path.</p></div><div class="decl" id="Writer.Text"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) Text(x f64, y f64, s string, family string, size f64, paint vector.Paint)</code></pre><p>Text puts letters that stand on y and start at x. The family is a font&#39;s name,
+or serif, sans-serif or monospace.</p></div><div class="decl" id="Writer.Group"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) Group(m vector.Matrix, opacity f64)</code></pre><p>Group moves what comes until End by m, and lets through it as opacity says, 0
+to 1, all together.</p></div><div class="decl" id="Writer.End"><pre><code><span class="k">func</span> (w <span class="k">mut</span> Writer) End()</code></pre></div><div class="decl" id="Writer.Encode"><pre><code><span class="k">func</span> (w Writer) Encode() []u8</code></pre><p>Encode is the file.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

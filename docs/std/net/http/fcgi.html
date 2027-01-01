@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>net/http/fcgi - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../../">Honk</a><a href="../../../../docs/">Docs</a><a href="../../../../docs/std/" aria-current=page>Library</a><a href="../../../../docs/boards/">Boards</a><a href="../../../../benchmarks/">Benchmarks</a><a href="../../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../../">Getting started</a></li><li><a href="../../../guide.html">Coming from Go or Rust</a></li><li><a href="../../../card.html">Honk on one page</a></li><li><a href="../../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../../spec.html">The language</a></li><li><a href="../../../asm.html">Assembly and C</a></li><li><a href="../../../std/" aria-current=page>Standard library</a></li><li><a href="../../../commands.html">Commands</a></li><li><a href="../../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>net/http/fcgi</h1><pre><code><span class="k">import</span> <span class="s">&#34;net/http/fcgi&#34;</span></code></pre><p>Package fcgi is FastCGI&#39;s responder, as Go&#39;s: a program that answers requests a
+web server (nginx, Apache, Caddy) passes on over a socket.</p><pre><code><span class="k">let</span> <span class="k">mut</span> mux = http.NewServeMux()
+mux.HandleFunc(<span class="s">&#34;/&#34;</span>, hello)
+<span class="k">let</span> l, ?err = net.Listen(<span class="s">&#34;tcp&#34;</span>, <span class="s">&#34;127.0.0.1:9000&#34;</span>)    <span class="c">// or &#34;unix&#34;, &#34;/run/hello.sock&#34;</span>
+<span class="k">let</span> ?err2 = fcgi.Serve(l, mux)</code></pre><p>Whoever can connect can say anything of a request, the client&#39;s address too:
+listen only where the web server is. A connection has one request at a time, and
+may have others after it.</p><div class="decl" id="ErrRequestAborted"><pre><code><span class="k">let</span> ErrRequestAborted = error(<span class="s">&#34;fcgi: request aborted by web server&#34;</span>)</code></pre><p>ErrRequestAborted is the error of reading the body of a request the web server
+gave up.</p></div><div class="decl" id="ErrConnClosed"><pre><code><span class="k">let</span> ErrConnClosed = error(<span class="s">&#34;fcgi: connection to web server closed&#34;</span>)</code></pre><p>ErrConnClosed is the error of reading the body of a request whose connection ended.</p></div><div class="decl" id="Serve"><pre><code><span class="k">func</span> Serve(l <span class="k">own</span> net.Listener, handler <span class="k">own</span> http.ServeMux) error</code></pre><p>Serve answers the requests of each connection to l with handler, one thread for
+each CPU; it returns only on error.</p></div><div class="decl" id="ServeOn"><pre><code><span class="k">func</span> ServeOn(l <span class="k">own</span> net.Listener, handler <span class="k">own</span> http.ServeMux, pool thread.Pool) error</code></pre><p>ServeOn is Serve on the threads of pool.</p></div><div class="decl" id="Env"><pre><code><span class="k">func</span> Env(r http.Request, name string) (string, bool)</code></pre><p>Env is a variable the web server gave with r (&#34;REMOTE_USER&#34;, &#34;DOCUMENT_ROOT&#34;...).</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crypto/mlkem - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>crypto/mlkem</h1><pre><code><span class="k">import</span> <span class="s">&#34;crypto/mlkem&#34;</span></code></pre><p>Package mlkem is ML-KEM (FIPS 203, Kyber): two sides agree on a secret, in a
+way that a quantum computer could not undo either.</p><pre><code><span class="k">let</span> key, ?err = mlkem.GenerateKey768()                    <span class="c">// one side</span>
+<span class="k">let</span> theirs, ?err2 = mlkem.NewEncapsulationKey768(sent)    <span class="c">// the other: key.EncapsulationKey().Bytes()</span>
+<span class="k">let</span> shared, ciphertext, ?err3 = theirs.Encapsulate()
+<span class="k">let</span> same, ?err4 = key.Decapsulate(ciphertext)             <span class="c">// 32 bytes, the same</span></code></pre><p>It is new next to elliptic curves: protocols use both, the secret made of the two
+(as crypto/tls does). It does not say who the other side is: that takes
+a signature.</p><div class="decl" id="SharedKeySize"><pre><code><span class="k">let</span> SharedKeySize = <span class="n">32</span></code></pre></div><div class="decl" id="SeedSize"><pre><code><span class="k">let</span> SeedSize = <span class="n">64</span></code></pre></div><div class="decl" id="CiphertextSize768"><pre><code><span class="k">let</span> CiphertextSize768 = <span class="n">1088</span></code></pre></div><div class="decl" id="EncapsulationKeySize768"><pre><code><span class="k">let</span> EncapsulationKeySize768 = <span class="n">1184</span></code></pre></div><div class="decl" id="CiphertextSize1024"><pre><code><span class="k">let</span> CiphertextSize1024 = <span class="n">1568</span></code></pre></div><div class="decl" id="EncapsulationKeySize1024"><pre><code><span class="k">let</span> EncapsulationKeySize1024 = <span class="n">1568</span></code></pre></div><div class="decl" id="GenerateKey768"><pre><code><span class="k">func</span> GenerateKey768() (DecapsulationKey, error)</code></pre><p>GenerateKey768 makes a key of ML-KEM-768, the size to use when nothing asks for
+the other.</p></div><div class="decl" id="GenerateKey1024"><pre><code><span class="k">func</span> GenerateKey1024() (DecapsulationKey, error)</code></pre><p>GenerateKey1024 makes a key of ML-KEM-1024.</p></div><div class="decl" id="NewDecapsulationKey768"><pre><code><span class="k">func</span> NewDecapsulationKey768(seed []u8) (DecapsulationKey, error)</code></pre><p>NewDecapsulationKey768 is the key whose Bytes are seed.</p></div><div class="decl" id="NewDecapsulationKey1024"><pre><code><span class="k">func</span> NewDecapsulationKey1024(seed []u8) (DecapsulationKey, error)</code></pre><p>NewDecapsulationKey1024 is the key whose Bytes are seed.</p></div><div class="decl" id="NewEncapsulationKey768"><pre><code><span class="k">func</span> NewEncapsulationKey768(key []u8) (EncapsulationKey, error)</code></pre><p>NewEncapsulationKey768 reads a key, which may come from anyone.</p></div><div class="decl" id="NewEncapsulationKey1024"><pre><code><span class="k">func</span> NewEncapsulationKey1024(key []u8) (EncapsulationKey, error)</code></pre><p>NewEncapsulationKey1024 reads a key, which may come from anyone.</p></div><div class="decl" id="DecapsulationKey"><pre><code><span class="k">struct</span> DecapsulationKey {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>DecapsulationKey is the secret key.</p><div class="decl" id="DecapsulationKey.Bytes"><pre><code><span class="k">func</span> (key DecapsulationKey) Bytes() []u8</code></pre><p>Bytes is the seed all of the key is made of, 64 bytes: keep it secret.</p></div><div class="decl" id="DecapsulationKey.EncapsulationKey"><pre><code><span class="k">func</span> (key DecapsulationKey) EncapsulationKey() EncapsulationKey</code></pre><p>EncapsulationKey is the public key of this one.</p></div><div class="decl" id="DecapsulationKey.Decapsulate"><pre><code><span class="k">func</span> (key DecapsulationKey) Decapsulate(ciphertext []u8) ([]u8, error)</code></pre><p>Decapsulate is the secret a ciphertext was made with. One that was not made for
+this key gives another secret, not an error: only its length is looked at.</p></div></div><div class="decl" id="EncapsulationKey"><pre><code><span class="k">struct</span> EncapsulationKey {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>EncapsulationKey is the public one.</p><div class="decl" id="EncapsulationKey.Bytes"><pre><code><span class="k">func</span> (key EncapsulationKey) Bytes() []u8</code></pre><p>Bytes is the key as it is sent.</p></div><div class="decl" id="EncapsulationKey.Encapsulate"><pre><code><span class="k">func</span> (key EncapsulationKey) Encapsulate() ([]u8, []u8, error)</code></pre><p>Encapsulate makes a secret of 32 bytes, and what the owner of the key takes it
+from.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

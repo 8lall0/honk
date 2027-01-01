@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>expvar - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../">Honk</a><a href="../../docs/">Docs</a><a href="../../docs/std/" aria-current=page>Library</a><a href="../../docs/boards/">Boards</a><a href="../../benchmarks/">Benchmarks</a><a href="../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../">Getting started</a></li><li><a href="../guide.html">Coming from Go or Rust</a></li><li><a href="../card.html">Honk on one page</a></li><li><a href="../safety.html">What is proven, tested, trusted</a></li><li><a href="../spec.html">The language</a></li><li><a href="../asm.html">Assembly and C</a></li><li><a href="../std/" aria-current=page>Standard library</a></li><li><a href="../commands.html">Commands</a></li><li><a href="../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>expvar</h1><pre><code><span class="k">import</span> <span class="s">&#34;expvar&#34;</span></code></pre><p>Package expvar shows the numbers of a running program: counters and the like,
+as JSON over HTTP.</p><pre><code><span class="k">let</span> vars = expvar.New()
+<span class="k">let</span> served = vars.Int(<span class="s">&#34;served&#34;</span>)
+mux.HandleFunc(<span class="s">&#34;GET /debug/vars&#34;</span>, vars.Handler())
+...
+served.Add(<span class="n">1</span>)                       <span class="c">// from any goroutine</span></code></pre><p>A Vars and what it gives are handles: copies share the same numbers. (There are no
+global ones, as nothing in Honk is.) Whoever can ask for the page sees them all.</p><div class="decl" id="New"><pre><code><span class="k">func</span> New() Vars</code></pre></div><div class="decl" id="Int"><pre><code><span class="k">struct</span> Int {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Int is a whole number.</p><div class="decl" id="Int.Add"><pre><code><span class="k">func</span> (v Int) Add(d i64)</code></pre><p>Add adds d; past the last i64 it goes on from the first, for a counter is no
+reason to stop a program.</p></div><div class="decl" id="Int.Set"><pre><code><span class="k">func</span> (v Int) Set(n i64)</code></pre></div><div class="decl" id="Int.Get"><pre><code><span class="k">func</span> (v Int) Get() i64</code></pre></div></div><div class="decl" id="Float"><pre><code><span class="k">struct</span> Float {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Float is a number.</p><div class="decl" id="Float.Add"><pre><code><span class="k">func</span> (v Float) Add(d f64)</code></pre></div><div class="decl" id="Float.Set"><pre><code><span class="k">func</span> (v Float) Set(x f64)</code></pre></div><div class="decl" id="Float.Get"><pre><code><span class="k">func</span> (v Float) Get() f64</code></pre></div></div><div class="decl" id="String"><pre><code><span class="k">struct</span> String {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>String is a text.</p><div class="decl" id="String.Set"><pre><code><span class="k">func</span> (v String) Set(s string)</code></pre></div><div class="decl" id="String.Get"><pre><code><span class="k">func</span> (v String) Get() string</code></pre></div></div><div class="decl" id="Map"><pre><code><span class="k">struct</span> Map {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Map is counters by a key that is not known before: a page, a country. Each key is
+kept for good, so keys must not be what anyone may send.</p><div class="decl" id="Map.Add"><pre><code><span class="k">func</span> (v Map) Add(key string, d i64)</code></pre></div><div class="decl" id="Map.Get"><pre><code><span class="k">func</span> (v Map) Get(key string) i64</code></pre></div><div class="decl" id="Map.Delete"><pre><code><span class="k">func</span> (v Map) Delete(key string)</code></pre></div></div><div class="decl" id="Vars"><pre><code><span class="k">struct</span> Vars {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Vars is the program&#39;s variables, by name.</p><div class="decl" id="Vars.Int"><pre><code><span class="k">func</span> (v Vars) Int(name string) Int</code></pre><p>Int makes a variable; a name can be of one only (else it panics).</p></div><div class="decl" id="Vars.Float"><pre><code><span class="k">func</span> (v Vars) Float(name string) Float</code></pre></div><div class="decl" id="Vars.String"><pre><code><span class="k">func</span> (v Vars) String(name string) String</code></pre></div><div class="decl" id="Vars.Map"><pre><code><span class="k">func</span> (v Vars) Map(name string) Map</code></pre></div><div class="decl" id="Vars.Func"><pre><code><span class="k">func</span> (v Vars) Func[T any](name string, f <span class="k">own</span> <span class="k">func</span>() T)</code></pre><p>Func shows what f gives when it is asked, as JSON.</p></div><div class="decl" id="Vars.JSON"><pre><code><span class="k">func</span> (v Vars) JSON() string</code></pre><p>JSON is all the variables, by name.</p></div><div class="decl" id="Vars.Handler"><pre><code><span class="k">func</span> (v Vars) Handler() <span class="k">func</span>(<span class="k">mut</span> http.ResponseWriter, <span class="k">mut</span> http.Request)</code></pre><p>Handler answers with JSON&#39;s text.</p></div></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../search.js"></script>
+</body>
+</html>

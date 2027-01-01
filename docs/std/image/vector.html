@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>image/vector - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>image/vector</h1><pre><code><span class="k">import</span> <span class="s">&#34;image/vector&#34;</span></code></pre><p>Package vector draws lines, curves and shapes on a picture, with smooth edges,
+in one color, with gradients or with another picture.</p><pre><code><span class="k">let</span> <span class="k">mut</span> c = vector.New(<span class="n">200</span>, <span class="n">100</span>)
+<span class="k">let</span> <span class="k">mut</span> p vector.Path
+p.Ellipse(<span class="n">100.0</span>, <span class="n">50.0</span>, <span class="n">80.0</span>, <span class="n">40.0</span>)
+c.Fill(p, vector.Solid(image.RGB(<span class="n">250</span>, <span class="n">190</span>, <span class="n">0</span>)))
+c.Stroke(p, vector.Line{ Width: <span class="n">4.0</span> }, vector.Solid(image.RGB(<span class="n">0</span>, <span class="n">0</span>, <span class="n">0</span>)))
+<span class="k">let</span> file = png.Encode(c.Image)</code></pre><div class="decl" id="Butt"><pre><code><span class="k">let</span> Butt Cap = iota <span class="c">// it ends where the path does</span></code></pre></div><div class="decl" id="RoundCap"><pre><code><span class="k">let</span> RoundCap</code></pre></div><div class="decl" id="SquareCap"><pre><code><span class="k">let</span> SquareCap <span class="c">// half its width later</span></code></pre></div><div class="decl" id="Miter"><pre><code><span class="k">let</span> Miter Join = iota <span class="c">// a point, when it is not too long</span></code></pre></div><div class="decl" id="RoundJoin"><pre><code><span class="k">let</span> RoundJoin</code></pre></div><div class="decl" id="Bevel"><pre><code><span class="k">let</span> Bevel <span class="c">// cut</span></code></pre></div><div class="decl" id="Same"><pre><code><span class="k">let</span> Same = Matrix{ A: <span class="n">1.0</span>, D: <span class="n">1.0</span> }</code></pre><p>Same leaves points where they are.</p></div><div class="decl" id="Pad"><pre><code><span class="k">let</span> Pad Spread = iota <span class="c">// the last color goes on</span></code></pre></div><div class="decl" id="Reflect"><pre><code><span class="k">let</span> Reflect           <span class="c">// back and forth</span></code></pre></div><div class="decl" id="Repeat"><pre><code><span class="k">let</span> Repeat            <span class="c">// again from the start</span></code></pre></div><div class="decl" id="Cap"><pre><code>type Cap i64</code></pre></div><div class="decl" id="Join"><pre><code>type Join i64</code></pre></div><div class="decl" id="Spread"><pre><code>type Spread i64</code></pre><p>Spread is what a gradient is past its ends.</p></div><div class="decl" id="Move"><pre><code><span class="k">func</span> Move(x f64, y f64) Matrix</code></pre></div><div class="decl" id="Zoom"><pre><code><span class="k">func</span> Zoom(x f64, y f64) Matrix</code></pre></div><div class="decl" id="Rotate"><pre><code><span class="k">func</span> Rotate(angle f64) Matrix</code></pre><p>Rotate turns clockwise round 0, 0 by an angle in radians.</p></div><div class="decl" id="New"><pre><code><span class="k">func</span> New(w i64, h i64) Canvas</code></pre><p>New is a clear canvas.</p></div><div class="decl" id="On"><pre><code><span class="k">func</span> On(m <span class="k">own</span> image.Image) Canvas</code></pre><p>On draws on a picture.</p></div><div class="decl" id="Cover"><pre><code><span class="k">func</span> Cover(p Path, w i64, h i64, evenOdd bool) image.Image</code></pre><p>Cover is a mask of the path on a picture of that size: white inside.</p></div><div class="decl" id="Line"><pre><code><span class="k">struct</span> Line {
+    Width f64
+    Cap   Cap
+    Join  Join
+    Miter f64   <span class="c">// how many times the width a point may be long; 0 is 4</span>
+    Dash  []f64 <span class="c">// how long it is drawn, and not, and so on</span>
+    Skip  f64   <span class="c">// where in Dash it starts</span>
+}</code></pre><p>Line is how a path is drawn as a line.</p></div><div class="decl" id="Matrix"><pre><code><span class="k">struct</span> Matrix {
+    A f64
+    B f64
+    C f64
+    D f64
+    E f64
+    F f64
+}</code></pre><p>Matrix moves points: x, y goes to A*x + C*y + E, B*x + D*y + F.</p><div class="decl" id="Matrix.Then"><pre><code><span class="k">func</span> (m Matrix) Then(n Matrix) Matrix</code></pre><p>Then is m first, and n of what m gives.</p></div><div class="decl" id="Matrix.At"><pre><code><span class="k">func</span> (m Matrix) At(x f64, y f64) (f64, f64)</code></pre><p>At is where the point x, y goes.</p></div><div class="decl" id="Matrix.Back"><pre><code><span class="k">func</span> (m Matrix) Back() (Matrix, bool)</code></pre><p>Back undoes m; false when m makes all flat.</p></div><div class="decl" id="Matrix.Scale"><pre><code><span class="k">func</span> (m Matrix) Scale() f64</code></pre><p>Scale is how much larger m makes things, one way with another.</p></div></div><div class="decl" id="Path"><pre><code><span class="k">struct</span> Path {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Path is an outline of lines and curves, one or many. Y goes down.</p><div class="decl" id="Path.Outline"><pre><code><span class="k">func</span> (p Path) Outline(l Line, far f64) Path</code></pre><p>Outline is the shape of the path drawn as a line, to be filled where any of its
+pieces is; curves are lines no more than far from them.</p></div><div class="decl" id="Path.Empty"><pre><code><span class="k">func</span> (p Path) Empty() bool</code></pre><p>Empty reports whether nothing was put in the path.</p></div><div class="decl" id="Path.Data"><pre><code><span class="k">func</span> (p Path) Data() string</code></pre><p>Data is the path as SVG writes it: &#34;M0 0L10 0Z&#34;.</p></div><div class="decl" id="Path.Last"><pre><code><span class="k">func</span> (p Path) Last() (f64, f64)</code></pre><p>Last is where the path is.</p></div><div class="decl" id="Path.MoveTo"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) MoveTo(x f64, y f64)</code></pre></div><div class="decl" id="Path.LineTo"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) LineTo(x f64, y f64)</code></pre></div><div class="decl" id="Path.QuadTo"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) QuadTo(x1 f64, y1 f64, x f64, y f64)</code></pre><p>QuadTo draws a curve to x, y that x1, y1 pulls to itself.</p></div><div class="decl" id="Path.CubicTo"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) CubicTo(x1 f64, y1 f64, x2 f64, y2 f64, x f64, y f64)</code></pre><p>CubicTo draws a curve to x, y that leaves toward x1, y1 and comes from x2, y2.</p></div><div class="decl" id="Path.ArcTo"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) ArcTo(rx0 f64, ry0 f64, turn f64, long bool, clockwise bool, x f64, y f64)</code></pre><p>ArcTo draws to x, y a piece of an ellipse of those radii, turned by an angle in
+radians: the long way round or the short one, clockwise or not, as in SVG.</p></div><div class="decl" id="Path.Close"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) Close()</code></pre><p>Close draws a line back to where the outline started.</p></div><div class="decl" id="Path.Rect"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) Rect(x f64, y f64, w f64, h f64)</code></pre></div><div class="decl" id="Path.RoundRect"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) RoundRect(x f64, y f64, w f64, h f64, rx0 f64, ry0 f64)</code></pre><p>RoundRect is Rect with corners of a quarter of an ellipse of those radii.</p></div><div class="decl" id="Path.Ellipse"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) Ellipse(x f64, y f64, rx f64, ry f64)</code></pre></div><div class="decl" id="Path.Add"><pre><code><span class="k">func</span> (p <span class="k">mut</span> Path) Add(q Path)</code></pre><p>Add puts q&#39;s outlines after p&#39;s.</p></div><div class="decl" id="Path.Under"><pre><code><span class="k">func</span> (p Path) Under(m Matrix) Path</code></pre><p>Under is the path moved by m.</p></div><div class="decl" id="Path.Box"><pre><code><span class="k">func</span> (p Path) Box() (f64, f64, f64, f64)</code></pre><p>Box is the smallest upright rectangle round the path: from x, y to x, y.</p></div><div class="decl" id="Path.Length"><pre><code><span class="k">func</span> (p Path) Length() f64</code></pre><p>Length is how long all its lines and curves are.</p></div><div class="decl" id="Path.Along"><pre><code><span class="k">func</span> (p Path) Along(given f64) (f64, f64, f64, bool)</code></pre><p>Along is the place so far along the path, and the angle it goes at there; false
+when the path is shorter.</p></div><div class="decl" id="Path.Corners"><pre><code><span class="k">func</span> (p Path) Corners() [][<span class="n">4</span>]f64</code></pre><p>Corners gives each place where a step ends, as SVG&#39;s markers want them: x, y,
+and the angles it is come to and left at; NaN when there is none.</p></div></div><div class="decl" id="Stop"><pre><code><span class="k">struct</span> Stop {
+    At    f64
+    Color image.Color
+}</code></pre><p>Stop is a color a gradient has at a place from 0 to 1.</p></div><div class="decl" id="Gradient"><pre><code><span class="k">struct</span> Gradient {
+    Stops  []Stop <span class="c">// in order</span>
+    Spread Spread
+    Matrix Matrix <span class="c">// from its own places to the path&#39;s; all 0 is Same</span>
+}</code></pre></div><div class="decl" id="Canvas"><pre><code><span class="k">struct</span> Canvas {
+    Image   image.Image <span class="c">// of image.RGBA</span>
+    Matrix  Matrix      <span class="c">// where paths go</span>
+    EvenOdd bool        <span class="c">// what an outline goes round twice is outside</span>
+    Sharp   bool        <span class="c">// a pixel is all in or out: no smooth edges</span>
+    Opacity f64         <span class="c">// 1 as the paint is, 0 nothing</span>
+    Mask    image.Image <span class="c">// of image.Gray and as large as Image: how much is drawn; of no size, all</span>
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Canvas is a picture, and how it is drawn on.</p><div class="decl" id="Canvas.Fill"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Canvas) Fill(p Path, paint Paint)</code></pre><p>Fill fills the path.</p></div><div class="decl" id="Canvas.Stroke"><pre><code><span class="k">func</span> (c <span class="k">mut</span> Canvas) Stroke(p Path, l Line, paint Paint)</code></pre><p>Stroke draws the path as a line, as wide as Matrix makes it.</p></div></div><div class="decl" id="Paint"><pre><code><span class="k">enum</span> Paint {
+    Solid(image.Color)
+    Linear(Gradient, [<span class="n">4</span>]f64)           <span class="c">// from x, y to x, y</span>
+    Radial(Gradient, [<span class="n">6</span>]f64)           <span class="c">// from the circle x, y, r to the circle x, y, r</span>
+    Picture(image.Image, Matrix, bool) <span class="c">// its pixels moved by the matrix, again and again or once</span>
+}</code></pre><p>Paint is what a shape is filled with.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>

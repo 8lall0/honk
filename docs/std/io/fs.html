@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>io/fs - Honk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<nav class="top" aria-label="Site"><a class="name" href="../../../">Honk</a><a href="../../../docs/">Docs</a><a href="../../../docs/std/" aria-current=page>Library</a><a href="../../../docs/boards/">Boards</a><a href="../../../benchmarks/">Benchmarks</a><a href="../../../playground/">Playground</a><a href="https://github.com/8lall0/honk">GitHub</a></nav>
+<div class="docs">
+<div class="side">
+<input id="find" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off">
+<ul id="found" aria-live="polite"></ul>
+<details open><summary>Contents</summary>
+<nav aria-label="Docs"><ul><li><a href="../../">Getting started</a></li><li><a href="../../guide.html">Coming from Go or Rust</a></li><li><a href="../../card.html">Honk on one page</a></li><li><a href="../../safety.html">What is proven, tested, trusted</a></li><li><a href="../../spec.html">The language</a></li><li><a href="../../asm.html">Assembly and C</a></li><li><a href="../../std/" aria-current=page>Standard library</a></li><li><a href="../../commands.html">Commands</a></li><li><a href="../../boards/">Boards</a></li></ul><h2>On GitHub</h2><ul><li><a href="https://github.com/8lall0/honk/blob/main/docs/decisions.md">Design decisions</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/implementation.md">How it works inside</a></li><li><a href="https://github.com/8lall0/honk/blob/main/docs/limits.md">Known limits</a></li><li><a href="https://github.com/8lall0/honk/blob/main/proof/README.md">The proof</a></li></ul></nav></details>
+</div>
+<main id="main"><article>
+<h1>io/fs</h1><pre><code><span class="k">import</span> <span class="s">&#34;io/fs&#34;</span></code></pre><p>Package fs has trees of files, wherever they are: in a directory, in the
+program (embed), in a zip archive, in memory. What takes an fs.FS works with
+any of them.</p><pre><code><span class="k">let</span> files = fs.Embedded(embed.Dir(<span class="s">&#34;static&#34;</span>))
+<span class="k">let</span> page, ?err = fs.ReadFile(files, <span class="s">&#34;static/index.html&#34;</span>)</code></pre><p>Names are written with slashes on every system, without . and .. and not
+starting with one: &#34;a/b.txt&#34;; the whole tree is &#34;.&#34;.</p><div class="decl" id="Valid"><pre><code><span class="k">func</span> Valid(name string) bool</code></pre><p>Valid reports whether name is one of a file in a tree.</p></div><div class="decl" id="Info"><pre><code><span class="k">func</span> Info(name string, size i64, mode os.FileMode, modified time.Time) os.FileInfo</code></pre><p>Info describes a file, for who writes an FS; for a directory mode has
+os.ModeDir.</p></div><div class="decl" id="ReadFile"><pre><code><span class="k">func</span> ReadFile(f FS, name string) ([]u8, error)</code></pre><p>ReadFile is the whole contents of a file.</p></div><div class="decl" id="WalkDir"><pre><code><span class="k">func</span> WalkDir(f FS, root string, fn <span class="k">func</span>(string, os.FileInfo, error) error) error</code></pre><p>WalkDir calls fn for root and all that is in it, in the order of names, and
+not through symbolic links, as filepath.WalkDir does: an error of fn ends it,
+filepath.SkipDir and SkipAll leave out a directory, or all that is left. A
+directory that cannot be read is given a second time, with the error.</p></div><div class="decl" id="Glob"><pre><code><span class="k">func</span> Glob(f FS, pattern string) ([]string, error)</code></pre><p>Glob is the names that match a pattern of path.Match, in order: &#34;*/*.txt&#34;.</p></div><div class="decl" id="Sub"><pre><code><span class="k">func</span> Sub(f <span class="k">own</span> FS, dir string) (FS, error)</code></pre><p>Sub is the tree of a directory of f.</p></div><div class="decl" id="Dir"><pre><code><span class="k">func</span> Dir(root <span class="k">own</span> os.Root) FS</code></pre><p>Dir is the files of a directory (os.OpenRoot): no name leads out of it, nor a
+symbolic link.</p></div><div class="decl" id="Embedded"><pre><code><span class="k">func</span> Embedded(files []embed.Entry) Memory</code></pre><p>Embedded is the files of embed.Dir, by their paths from the project&#39;s root.</p></div><div class="decl" id="Memory"><pre><code><span class="k">struct</span> Memory {
+    <span class="c">// has unexported fields</span>
+}</code></pre><p>Memory is a tree in memory: for tests, and for what a program makes. Its zero
+value is empty.</p><div class="decl" id="Memory.Put"><pre><code><span class="k">func</span> (m <span class="k">mut</span> Memory) Put(name string, data <span class="k">own</span> []u8) error</code></pre><p>Put puts a file in the tree, with the directories it is in, or changes it. The
+name is Valid and of no directory, else it is an error.</p></div><div class="decl" id="Memory.Open"><pre><code><span class="k">func</span> (m Memory) Open(name string) (io.Reader, error)</code></pre></div><div class="decl" id="Memory.Stat"><pre><code><span class="k">func</span> (m Memory) Stat(name string) (os.FileInfo, error)</code></pre></div><div class="decl" id="Memory.ReadDir"><pre><code><span class="k">func</span> (m Memory) ReadDir(name string) ([]os.FileInfo, error)</code></pre></div></div><div class="decl" id="FS"><pre><code><span class="k">interface</span> FS {
+    <span class="c">// Open gives the contents of a file; it is closed when dropped.</span>
+    Open(name string) (io.Reader, error)
+
+    <span class="c">// Stat describes a file or a directory.</span>
+    Stat(name string) (os.FileInfo, error)
+
+    <span class="c">// ReadDir describes what is in a directory, in the order of names.</span>
+    ReadDir(name string) ([]os.FileInfo, error)
+}</code></pre><p>FS is a tree of files. A name that is not Valid is an error of its methods, one
+that is not there an os.ErrNotExist.</p></div>
+</article></main>
+</div>
+<footer class="foot"><p>Honk 0.7.3, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
+<script type="module" src="../../../search.js"></script>
+</body>
+</html>
