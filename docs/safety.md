@@ -1,7 +1,7 @@
 # What is proven, tested and trusted
 
-Honk says: **a program that `honk build` accepts is memory-safe and has no data
-races.** No use of freed memory, no double free, no read outside an allocation
+Honk is designed so that **a program that `honk build` accepts is memory-safe
+and has no data races**, and it is heavily tested for that. No use of freed memory, no double free, no read outside an allocation
 or of memory nobody set, no two threads at one place at once with one writing.
 
 This page says what stands behind that sentence, and what does not. In short:
@@ -84,8 +84,12 @@ does not hold yet. For example, up to 0.6.9 two types with the same name in
 different modules could share code that was right for only one of them, and one
 could be read as the other. We found it ourselves and fixed it in 0.6.10. Up to
 0.7.3, a name taken out of a part of a borrowed result (`if b.item(0).e is
-Word(w)`) could still be used after `b` had changed and freed it. Fixed in 0.7.4. When
-we find such a hole, the fix goes out at once, and the release notes say so.
+Word(w)`) could still be used after `b` had changed and freed it. Fixed in 0.7.4. Up
+to 0.7.4, `fmt.Println(a[0].n, clear(mut a))` printed a number from memory that
+`clear` had freed. Fixed in 0.7.5, which also adds a generator that crosses every
+kind of borrow with every place it can stand and every way to change what it
+came from. When we find such a hole, the fix goes out at once, and the release
+notes say so.
 
 So: Honk is more careful about memory than C, C++ or Go with `unsafe`, and it can
 show its reasons. It does not have the years and the many users that Rust has.
