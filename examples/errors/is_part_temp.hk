@@ -1,0 +1,42 @@
+// expect: w borrows from box(...), which is a temporary
+module main
+
+import "fmt"
+
+enum E {
+    None
+    Word(string)
+}
+
+struct Item {
+    e E
+}
+
+struct Box {
+    items []Item
+}
+
+func (b Box) item(i i64) &Item {
+    return b.items[i]
+}
+
+func (b Box) at(i i64) &E {
+    return b.items[i].e
+}
+
+func pick(a Box, b Box) &E from a, b {
+    if len(a.items) > 0 {
+        return a.items[0].e
+    }
+    return b.items[0].e
+}
+
+func box() Box {
+    return Box{ items: []Item{Item{ e: Word("a" + fmt.Sprint(1)) }} }
+}
+
+func main() {
+    if box().item(0).e is Word(w) {
+        fmt.Println(w)
+    }
+}

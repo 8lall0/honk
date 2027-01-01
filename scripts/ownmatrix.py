@@ -39,6 +39,15 @@ func ge(v mut E) { v = B }
 func gm(v mut map[i64]Val) { v.del(1) }
 func sink[T any](v own T) { let _x = v }
 func sinki[T any](v own T) i64 { let _x = v; return 1 }
+struct Q { e E, v Val }
+struct H { qs []Q, other []Val }
+func (h H) q(i i64) &Q { return h.qs[i] }
+func (h mut H) mq(i i64) &mut Q { return h.qs[i] }
+func (h H) at(i i64) &E { return h.qs[i].e }
+func pick(a H, b H) &E from a, b { if len(a.qs) > 0 { return a.qs[0].e }; return b.qs[0].e }
+func same(v Val) &Val { return v }
+func gh(h mut H) { h.qs = []Q{} }
+func gq(q mut Q) { q.e = B; q.v = Val{} }
 func use1(t Val) { fmt.Println(t) }
 func use2(t Val, n i64) { fmt.Println(t, n) }
 func usev(t []Val) { fmt.Println(t) }
@@ -122,6 +131,32 @@ BASES = {
             "other": ('_m2.set(1, mk("q"))', "_m2"),
         },
     ),
+    # parts of what a borrowing call returns: somewhere inside its source,
+    # so any change of the source reaches them
+    "part": (
+        'let mut h = H{ qs: []Q{Q{ e: A(mk("a" + "b")), v: mk("c" + "d") }} }\n'
+        '    let _h2 = H{ qs: []Q{Q{ e: A(mk("e")), v: mk("f") }} }\n    let mut _ys = []Val{mk("y")}\n',
+        {
+            "is": ("if h.at(0) is A(t) {", "str", "h"),
+            "ispart": ("if h.q(0).e is A(t) {", "str", "h"),
+            "ismut": ("if h.mq(0).e is A(t) {", "str", "h"),
+            "istwo": ("if pick(h, _h2) is A(t) {", "str", "h"),
+            "istwo2": ("if pick(_h2, h) is A(t) {", "str", "h"),
+            "let": ("let t = h.q(0).v", "str", "h"),
+            "letmut": ("let t = mut h.mq(0).v", "mutstr", "h"),
+            "nested": ("let t = same(h.q(0).v)", "str", "h"),
+        },
+        {
+            "items": ("h.qs = []Q{}", "h"),
+            "elem": ("h.qs[0].e = B; h.qs[0].v = Val{}", "h"),
+            "whole": ("h = H{}", "h"),
+            "method": ("h.mq(0).e = B; h.mq(0).v = Val{}", "h"),
+            "fnmut": ("gh(mut h)", "h"),
+            "fnpart": ("gq(mut h.mq(0))", "h"),
+            "move": ("sink(own h)", "h"),
+            "other": ('append(mut _ys, mk("z"))', "_ys"),
+        },
+    ),
 }
 
 USES = {
@@ -167,7 +202,8 @@ def cases():
                 continue
             close = "\n    }" if bstmt.endswith("{") else ""
             nested = {"slice": ("use2(t, gi(mut xs))", "xs"), "struct": ("use2(t, sinki(own s))", "s"),
-                      "enum": ("use2(t, sinki(own e))", "e"), "map": ("use2(t, sinki(own m))", "m")}[base]
+                      "enum": ("use2(t, sinki(own e))", "e"), "map": ("use2(t, sinki(own m))", "m"),
+                      "part": ("use2(t, sinki(own h))", "h")}[base]
             yield f"{base}_{bn}_nested", setup, f"{bstmt}\n    {nested[0]}{close}", overlap(bpath, nested[1])
 
 

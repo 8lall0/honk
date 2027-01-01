@@ -566,6 +566,16 @@ func (c Checker) boxSteps(x syntax.Expr, want i64) string {
 // srcArgs lists what the borrowed results of call (described by ci)
 // borrow: its source arguments, from the callee's Info.Sources.
 func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
+    let mut out = c.srcArgs0(call, ci)
+    for i in 0..len(out) {
+        if out[i].Path != "" {
+            out[i].Path = c.placeOf(out[i].X).part(out[i].Path)
+        }
+    }
+    return out
+}
+
+func (c Checker) srcArgs0(call syntax.CallExpr, ci CallInfo) []SrcArg from call {
     let mut out []SrcArg
     if ci.Kind == CallMapMethod {
         // m.get(k), m.entry(k): an entry of the map; a borrow value copied
@@ -692,7 +702,7 @@ func (c mut Checker) olockCall(s syntax.LetStmt, st mut OState) {
                     c.errorf(exprPos(sa.X), fmt.Sprintf("%v borrows from %v, which is a temporary (gone at the end of this statement): store it in a variable first", s.Names[i].Name, exprString(sa.X)))
                     continue
                 }
-                c.olock(sym, sa.X, sa.Path + inside, mut st)
+                c.olock(sym, sa.X, sa.Path + insideOf(s.Value), mut st)
                 if c.ts.kind(c.ts.elem(ci.Results[i])) == KFunc {
                     // a borrowing closure: calling it reads its sources
                     let mut ch []i64
@@ -1499,6 +1509,30 @@ func (c Checker) origins(e syntax.Expr) []OLock {
 // by any overlapping change (pathsOverlap, ochangeSub).
 let inside = ".?"
 
+// insideOf is inside for what e, evaluated once, names: two parts of it (the
+// bindings of one pattern) are told apart, as they start from one place.
+// Only names take it: they end before e is evaluated again, where a holder
+// or a write set (untagged) outlives it.
+func insideOf(e syntax.Expr) string {
+    return inside + str(exprId(e))
+}
+
+// untagged is path with every insideOf a plain inside.
+func untagged(path string) string {
+    if !strings.Contains(path, inside) {
+        return clone(path)
+    }
+    let mut out = ""
+    for seg in splitPath(path) {
+        if strings.HasPrefix(seg, inside) {
+            append(mut out, inside)
+        } else {
+            append(mut out, seg)
+        }
+    }
+    return out
+}
+
 // takenPath is the path of place pl taken as a borrow at e: marked inside
 // when opaque, or when the borrow is a string view (&string), which points
 // at the string's bytes, not its place: any change to the string, even an
@@ -1519,6 +1553,36 @@ func (c Checker) takenPath(e syntax.Expr, pl PlaceInfo) string {
         return pl.path + inside
     }
     return insidePath(pl)
+}
+
+// part is what to write after pl's path for the part sub of pl: nothing for
+// an opaque place, which is somewhere inside its path. A name written after
+// it would be of another place, one a change of pl's root does not reach (if
+// b.at(0) is Word(w): w is not in b.Word). What a borrow in it points to (.&)
+// is followed as before.
+func (pl PlaceInfo) part(sub string) string {
+    if pl.opaque && !strings.Contains(sub, ".&") {
+        return ""
+    }
+    return clone(sub)
+}
+
+// opaqueSrcs: the sources of the borrowing call that e is a part of, when
+// they are not one place (placeOf has no root for it).
+func (c Checker) opaqueSrcs(e syntax.Expr) []SrcArg from e {
+    let mut out []SrcArg
+    match e {
+        syntax.ESelector(s) {
+            out = c.opaqueSrcs(s.X)
+        }
+        syntax.EIndex(x) {
+            out = c.opaqueSrcs(x.X)
+        }
+        else {
+            out = c.exprSrcArgs(e)
+        }
+    }
+    return out
 }
 
 // insidePath is pl's path, marked inside when pl is opaque.
@@ -1705,7 +1769,7 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
         if l.root >= 0 && l.root < len(c.syms) {
             desc = vplaceText(c.syms[l.root].Name, l.path)
         }
-        append(mut c.valLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: desc, val: true, gen: gen, at: exprPos(e) })
+        append(mut c.valLocks, OLock{ sym: sym, root: l.root, path: untagged(l.path), desc: desc, val: true, gen: gen, at: exprPos(e) })
     }
 }
 

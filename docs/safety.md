@@ -82,7 +82,9 @@ checked.
 Yes. Honk is young, and most of the work on safety is finding where the claim
 does not hold yet. For example, up to 0.6.9 two types with the same name in
 different modules could share code that was right for only one of them, and one
-could be read as the other. We found it ourselves and fixed it in 0.6.10. When
+could be read as the other. We found it ourselves and fixed it in 0.6.10. Up to
+0.7.3, a name taken out of a part of a borrowed result (`if b.item(0).e is
+Word(w)`) could still be used after `b` had changed and freed it. Fixed in 0.7.4. When
 we find such a hole, the fix goes out at once, and the release notes say so.
 
 So: Honk is more careful about memory than C, C++ or Go with `unsafe`, and it can

@@ -1695,7 +1695,7 @@ func (c mut Checker) otargets(x syntax.Expr, targets []OLock, pl PlaceInfo, borr
 // which a change can free or reuse).
 func stablePath(path string) bool {
     for seg in splitPath(path) {
-        if !strings.HasPrefix(seg, ".") || seg == ".*" || seg == ".?" || len(seg) > 1 && seg[1] >= '0' && seg[1] <= '9' {
+        if !strings.HasPrefix(seg, ".") || seg == ".*" || strings.HasPrefix(seg, inside) || len(seg) > 1 && seg[1] >= '0' && seg[1] <= '9' {
             return false
         }
     }
@@ -2095,10 +2095,28 @@ func (c Checker) takenOfTemp(b i64, e syntax.Expr) bool {
 }
 
 // olock starts a borrow: binding sym of the place e, plus sub (a payload).
-func (c mut Checker) olock(sym i64, e syntax.Expr, sub string, st mut OState) {
+func (c mut Checker) olock(sym i64, e syntax.Expr, sub0 string, st mut OState) {
     let pl = c.placeOf(e)
-    if sym < 0 || !pl.isPlace || pl.root < 0 || pl.constant {
+    if sym < 0 || !pl.isPlace || pl.constant {
         return
+    }
+    if pl.root < 0 {
+        // part of a borrowing call's result with several sources, or a
+        // temporary one
+        for sa in c.opaqueSrcs(e) {
+            let spl = c.placeOf(sa.X)
+            if !spl.isPlace || spl.root < 0 && !spl.opaque {
+                c.errorf(exprPos(sa.X), fmt.Sprintf("%v borrows from %v, which is a temporary (gone at the end of this statement): store it in a variable first", c.syms[sym].Name, exprString(sa.X)))
+                continue
+            }
+            c.olock(sym, sa.X, sa.Path + insideOf(e) + sub0, mut st)
+        }
+        c.olockSlot(sym, e)
+        return
+    }
+    let mut sub = clone(sub0)
+    if pl.opaque && !strings.Contains(sub, ".&") {
+        sub = insideOf(e) + sub0
     }
     let mut chain []i64
     let ls = c.resolveAll(pl.root, pl.path + sub, mut chain)
@@ -2129,7 +2147,7 @@ func (c mut Checker) ochangeSub(e syntax.Expr, sub string, pos syntax.Pos, st mu
     }
     c.noteMutCapture(pl.root)
     let mut chain []i64
-    let targets = c.resolveAll(pl.root, pl.path + sub, mut chain)
+    let targets = c.resolveAll(pl.root, pl.path + pl.part(sub), mut chain)
     for s in chain {
         c.noteMutCapture(s) // s += f() changes a local borrow of s
     }

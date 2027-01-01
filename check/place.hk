@@ -189,11 +189,11 @@ func pathsOverlap(a string, b string) bool {
         n = len(sb)
     }
     for i in 0..n {
-        if sa[i] == ".?" || sb[i] == ".?" {
-            return true // somewhere inside: all of what is below
+        if sa[i] == sb[i] && sa[i] != ".?" {
+            continue // of two .?N too: one place, though not known which
         }
-        if sa[i] == sb[i] {
-            continue
+        if strings.HasPrefix(sa[i], ".?") || strings.HasPrefix(sb[i], ".?") {
+            return true // somewhere inside: all of what is below
         }
         if strings.HasPrefix(sa[i], "[#") && strings.HasPrefix(sb[i], "[#") && checkGroup(sa[i]) == checkGroup(sb[i]) {
             return false // two members of a group of checked indexes: told apart at run time

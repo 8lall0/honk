@@ -1,0 +1,83 @@
+// v is V(x) where v is what a call returns as a borrow, or a part of it: x
+// borrows the call's sources until its last use (examples/errors/is_part*.hk
+// are what must be refused).
+module main
+
+import "fmt"
+
+enum Shape {
+    None
+    Circle(f64)
+    Text(string, []string)
+}
+
+struct Item {
+    shape Shape
+    n     i64
+}
+
+struct Page {
+    items []Item
+}
+
+func (p Page) item(i i64) &Item {
+    return p.items[i]
+}
+
+func (p mut Page) itemMut(i i64) &mut Item {
+    return p.items[i]
+}
+
+func (p Page) shape(i i64) &Shape {
+    return p.items[i].shape
+}
+
+func longer(a Page, b Page) &Shape from a, b {
+    if len(a.items) > len(b.items) {
+        return a.items[0].shape
+    }
+    return b.items[0].shape
+}
+
+func page(words []string) Page {
+    let mut p Page
+    for w in words {
+        append(mut p.items, Item{ shape: Text(w + "!", []string{w}), n: len(w) })
+    }
+    return p
+}
+
+// fix changes its parameter through a borrowed result
+func fix(p mut Page) {
+    let it = p.itemMut(0)
+    it.n = 1
+    if it.shape is Text(t, ws) {
+        append(mut t, ".")
+        append(mut ws, "fixed")
+    }
+}
+
+func main() {
+    let mut a = page([]string{"one", "two"})
+    let mut b = page([]string{"three"})
+    if a.shape(0) is Text(t, ws) {
+        fmt.Println("result:", t, ws)
+    }
+    if a.item(1).shape is Text(t, ws) && len(t) > 2 {
+        fmt.Println("part:", t, ws)
+        a.items = []Item{} // after the last use
+    }
+    if longer(a, b) is Text(t, _) {
+        fmt.Println("of two:", t)
+    }
+    if b.itemMut(0).shape is Text(t, ws) {
+        append(mut t, "?")
+        append(mut ws, "more")
+    }
+    b.itemMut(0).n = 9
+    fix(mut b)
+    if b.item(0).shape is Circle(_) {
+        fmt.Println("no")
+    }
+    fmt.Println(b.items)
+}

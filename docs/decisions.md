@@ -64,7 +64,8 @@ consuming one needs no clone and no `own` (own.hk omove, call.hk).
 
 **embed** (decided 2026-10-30, Go-like): `std/embed`: `embed.File("p") string`
 (also in constants), `embed.Dir("d") []embed.Entry{Path, Data}` (recursive,
-sorted). Literal, root-relative paths (no `..`); read at check time
+sorted). Literal, root-relative paths (no `..`; in a required module the root
+is its own, 2027-01-01); read at check time
 (`Checker.embedCall` → `Info.Embeds`/`EmbedDirs`); the backend emits static
 strings. Text must be UTF-8. `embed.Bytes("p") []u8` (2026-12-31) takes any
 file, for icons and fonts: a copy at each call, as a `[]u8` is owned.
@@ -2876,6 +2877,15 @@ A borrow made from another (`let c = mut t.x`) notes it (`OLock.via`, Lean's
 `Lock.via`): what then changes through c, strictly below what t points to,
 leaves t usable (2027-01-01); another borrow of the same place, which c was
 not made from, is still invalidated.
+A binding of `is` in what a borrowing call returns, or in a part of it (`if
+b.item(0).e is Word(w)`), borrows the call's sources (2027-01-01): w is
+somewhere inside b, so any change of b ends it. Up to 0.7.3 it was noted as
+b.Word, a place no change of b.items reaches, and w could be read after it was
+freed (found with a library of regions; honkverify refused it for the call
+itself, not for a part). The path is now `.?N` (borrows.hk `insideOf`), N the
+expression evaluated: two bindings of one pattern are told apart, anything
+else overlaps. Holders and write sets keep the plain `.?`, as they outlive the
+evaluation. ownmatrix's base `part` crosses these forms with every change.
 
 ## Partial moves
 
