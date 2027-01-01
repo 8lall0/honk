@@ -179,7 +179,7 @@ On Windows only Current, without the groups.
 
 ## image
 
-No image.Decode that finds the kind by itself. GIF: 256 colors a frame, chosen for each picture. JPEG: no arithmetic coding, no 12 bits a sample, none of the lossless kind. PNG reading is slower than Rust's png crate (1.5 times: bench/images). simd: AMD64's first 16 byte registers and ARM64's only (no AVX2).
+No image.Decode that finds the kind by itself. GIF: 256 colors a frame, chosen for each picture. JPEG: no arithmetic coding, no 12 bits a sample, none of the lossless kind. PNG and JPEG reading take about 1.2 times as long as Rust's crates (bench/images). simd: AMD64's first 16 byte registers and ARM64's only (no AVX2).
 
 image/font: a variable font only in its first form; no shaping (Arabic, Indic scripts), ligatures, right to left text or color emoji, and so none in image/svg.
 

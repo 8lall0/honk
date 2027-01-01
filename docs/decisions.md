@@ -4342,8 +4342,8 @@ own. Templates wait for a design of Honk's.
   -run and -bench take texts, with | ^ $ and / for parts (Go: a regular
   expression each). Refused: Setenv and Chdir (one per program, and tests
   run together), TB, TestMain, B.Loop (`for _ in 0..b.N` is the loop),
-  RunParallel, Context (context.WithCancel and Cleanup), testing/quick (fuzz
-  tests), testing/iotest, fstest.
+  RunParallel, Context (context.WithCancel and Cleanup), testing/quick and the
+  others: see below.
 - **encoding/base64, base32, hex**: NewEncoder and NewDecoder (their type is
   one, internal/textcode's; Finish gives the writer back), NewEncoding for
   other alphabets, base32. Refused: another padding letter than =,
@@ -4416,7 +4416,7 @@ own. Templates wait for a design of Honk's.
 - **html** follows the browsers' standard where Go does not (`&#9` at the end,
   `&#x;`). No parser and no templates.
 - **compress/bzip2** reads only, as Go's. **hash/crc64** as Go's. Refused:
-  compress/lzw.
+  none (lzw came later, below).
 - **json, xml**: SyntaxError has the offset or the line, found with errors.As.
 - **log, slog**: refused: the file and line of the caller (Llongfile,
   Lshortfile, AddSource): a function does not know who called it.
@@ -4457,7 +4457,8 @@ own. Templates wait for a design of Honk's.
   one then asks). **testing/synctest** is `t.FakeTime`.
 - **net/textproto**: a Reader and a Conn (Go: five types), each thing read of at
   most Max bytes, a line to send without a line's end in it. **text/scanner**
-  cuts a string, not a stream; tokens carry their error; an unfinished string does
+  cuts a string, not a stream; tokens carry their error; what counts as space is
+  a text (Go: a mask of bits); an unfinished string does
   not take the line's end with it. **index/suffixarray**: SA-IS, texts below 2 GB;
   no regular expressions, no saved index. **log/syslog**: control characters go as
   #012, so that no message can look like two (Go sends them); datagrams on Unix
@@ -4496,8 +4497,41 @@ own. Templates wait for a design of Honk's.
   **image/svg** (all of SVG 1.1 that does not move) is made of the two. They are
   apart so that other programs that draw can use them.
 - **png.EncodeLevel** takes the compression's level; Encode is Go's default.
+  BestSpeed has a packer of its own (flate/squeeze.hk: runs and letter counts
+  only), five times faster and a sixth larger. **webp.EncodeFast** likewise,
+  beside Encode, which gives the smallest file.
 - **compress/lzw** has GIF's and PDF's order of bits and TIFF's early change of
   size, which Go keeps in x/image.
+- **crypto/mlkem** (2026-12-31): one Key type for both sizes (768 and 1024), where
+  Go has a pair of types for each; no ML-KEM-512, as in Go. **crypto/mldsa**:
+  Sign(message, context) always takes randomness (the standard's hedged way), so a
+  fault in the machine does not give the key away; the message's digest made
+  elsewhere (external mu) is refused until somebody needs it. Both are judged by
+  Go's packages on thousands of keys, and hash four times at once with AVX2
+  (scripts/sha3_asm.py makes the assembly).
+- **crypto/hpke**: the algorithms are enums, so one that does not exist cannot be
+  asked for. Refused: P-521, ML-KEM-512, TurboSHAKE, and the modes with a shared
+  key or a sender's key (RFC 9180's base mode is what TLS, MLS and OHTTP use).
+- **net/rpc, net/rpc/jsonrpc**: typed functions registered by name
+  (`s.Handle("Arith.Add", add)`), where Go looks up the methods of a value as the
+  program runs; a program in Go on the other side does not notice. A connection
+  does one call at a time: for several at once, several connections.
+- **net/http/cgi, net/http/fcgi**: a handler is the server's own kind. CGI refuses
+  a body without a length, drops header names with `_` and `Proxy` (what
+  httpoxy used), and does not redirect inside the server. FastCGI is the
+  responder's role, one request at a time a connection, as nginx and Apache send
+  them; `fcgi.Env(r, name)` is what the web server says.
+- **net/http/httptrace** is `http.Client.Trace`, a function called with each step:
+  Go puts a struct of sixteen functions into a context. **time/tzdata** is
+  time/zones, which has the data.
+- **encoding/json/jsontext**: tokens and values of a stream of JSON, strict: `01`
+  and `1e4+0` are refused at the first wrong byte, repeated names are refused unless AllowDuplicateNames is set.
+  Refused: AllowInvalidUTF8 and the other ways to be less strict.
+- **Left out of Go's library for good**: runtime, unsafe, plugin, debug/*, reflect as the program runs (std/reflect works while compiling), go/* and cmd's packages (they are about Go itself);
+  crypto/des, rc4 and dsa (broken); net/http/pprof
+  (HONK_CPUPROFILE), runtime/trace, unique, weak, iter, arena, structs (they serve
+  a garbage collector, or the language has it). text/template and html/template
+  wait for the user's call.
 - **docs/api.txt** has every exported declaration; the suite fails when one
   changes, until somebody runs it with -update: from then on it is a
   decision, not an accident.

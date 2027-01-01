@@ -1752,6 +1752,22 @@ error changes nothing), slices.DeleteFunc 0.88x (the check of each write's
 index), bytes.Buffer.ReadFrom and FieldsFunc 0.86-0.95x, inflating one large stream 0.84x. Ed25519
 signing is level (17.1 -> 15.3 us, Rust 15.2).
 
+Pictures and the packages of 0.7.3 (2027-01-01, ms, best of three): ahead of
+Rust's crates at GIF (read 6.1 against 13.7), TIFF (27 against 41), WebP read
+(lossless 24 against 28, lossy 37 against 51), JPEG writing (14 against 38),
+scaling (13 against 14, up 88 against 147), svg (level), ML-DSA (sign 60 against
+114) and ML-KEM (encapsulate 2.1 against 4.4). Behind: JPEG read 8.5 against 6.7,
+PNG read 17.4 against 14.5, webp.EncodeFast 19 against 14, complex numbers, and
+jsontext's tokens against Go's (173 against 73). What made the difference, to
+remember for the next loop:
+- a bit reader's state passed by value stays in registers; through a `mut`
+  parameter of a function that is not inlined each bit goes through memory
+  (lossy WebP 52 -> 44 ms);
+- what is made ready for a fast loop is paid at each of its starts: inflate
+  cleared 32 KB after each long code (now 1 KB, and long codes stay in the loop);
+- LZW whole in memory: a code is where its string already is in the output;
+- clang does not vectorize `sum[i] += row[i] * v` on two slices: simd by hand.
+
 ## Build cache
 
 **Build cache** (2026-12-22, user's request: "preventing honk to rebuild
