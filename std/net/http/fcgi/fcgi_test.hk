@@ -138,3 +138,44 @@ func TestServe(t mut testing.T) error {
     }
     return error.No
 }
+
+// twice serves two connections, one after the other.
+func twice(l own net.Listener) {
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/", app)
+    let mut ln = l
+    for _ in 0..2 {
+        let c, err = ln.Accept()
+        if err == error.No {
+            serve(c, clone(mux))
+        }
+    }
+}
+
+// any records on a connection: the program answers the next one
+func FuzzServe(f mut testing.F) {
+    let p = thread.NewPool(2)
+    let mut whole []u8
+    request(mut whole, 1, "/a", []string{"one ", "two"}, 1)
+    f.Add(whole)
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        let mut all map[string]string
+        let _ = pairs(data, mut all)
+        let l, err = net.Listen("tcp", "127.0.0.1:0")
+        if err != error.No {
+            return
+        }
+        let at = l.Addr()
+        let mut good []u8
+        request(mut good, 7, "/b", []string{"x"}, 0)
+        let mut got = ""
+        p.All(twice(l), func() {
+            let _, _ = said(at, data)
+            let g, _ = said(at, good)
+            got = g
+        }())
+        if !strings.Contains(got, "POST /b x error.No") {
+            t.Errorf("after %v bytes: %v", len(data), got)
+        }
+    })
+}

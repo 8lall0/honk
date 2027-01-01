@@ -157,3 +157,59 @@ func TestCanonicalize(t mut testing.T) error {
     }
     return error.No
 }
+
+func FuzzDecoder(f mut testing.F) {
+    f.Add([]u8("{\"a/b\": [1.50, \"\\u00e9\\ud83d\\ude00\\n\", {}], \"~\": null} [] true -0.1e+5"))
+    f.Add([]u8("{\"b\": 1E400, \"a\": {\"\\u0000\": [[false]]}}"))
+    f.Fuzz(func(t mut testing.T, data []u8) {
+        // the same however it is cut
+        let mut d = NewDecoder(bytes.NewReader(clone(data)))
+        let a, aerr = tokens(mut d)
+        let mut slow = NewDecoder(iotest.OneByteReader(bytes.NewReader(clone(data))))
+        let b, berr = tokens(mut slow)
+        if a != b || str(aerr) != str(berr) || d.InputOffset() != slow.InputOffset() {
+            t.Errorf("whole: %v %v\nby bytes: %v %v", a, aerr, b, berr)
+        }
+        let text, bad = string(data)
+        if bad != error.No {
+            return
+        }
+        // what is written is what was read
+        if aerr == error.No {
+            let mut in = NewDecoder(strings.NewReader(text))
+            let mut e = NewEncoder(bytes.Buffer{})
+            e.SetIndent("", " ")
+            for {
+                let tok, rerr = in.ReadToken()
+                if rerr != error.No {
+                    break
+                }
+                let werr = e.WriteToken(tok)
+                if werr != error.No {
+                    t.Errorf("%v not written: %v", tok, werr)
+                }
+            }
+            let w, ferr = e.Finish()
+            if ferr != error.No {
+                t.Errorf("%v", ferr)
+            }
+            if w is bytes.Buffer(buf) {
+                let mut again = NewDecoder(strings.NewReader(buf.String()))
+                let c, cerr = tokens(mut again)
+                if c != a || cerr != error.No {
+                    t.Errorf("read %v\nwritten %v %v", a, c, cerr)
+                }
+            }
+        }
+        if Check(text) == error.No {
+            if !json.Valid(data) {
+                t.Errorf("Check takes what json does not: %q", text)
+            }
+            let c, cerr = Canonicalize(text)
+            let c2, cerr2 = Canonicalize(c)
+            if cerr == error.No && (c != c2 || cerr2 != error.No) {
+                t.Errorf("%q %q %v", c, c2, cerr2)
+            }
+        }
+    })
+}
