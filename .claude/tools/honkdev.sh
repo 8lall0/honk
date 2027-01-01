@@ -14,6 +14,8 @@
 #   full               lint + every test + bootstrap/seed + bare.py (if qemu),
 #                      and on WebAssembly (if node; in one browser, in both
 #                      with HONKDEV_RELEASE=1)
+#   rest               full without the suite: what is left after a failed
+#                      test of it is fixed in the test's own files
 #   seed               regenerate seed/ and check that it builds HEAD again
 #
 # Output: one summary line per step; the logs are in $HONKDEV_LOG
@@ -101,9 +103,10 @@ quick)
     lint
     shift
     for f in "$@"; do step "tests-${f//\//_}" ./honk run tests -run "$f"; done ;;
-full)
+full|rest)
     lint
-    step tests ./honk run tests
+    # rest: after a fix of a test's own files, the steps behind the suite
+    [ "$1" = rest ] || step tests ./honk run tests
     # side by side: a step that fails ends only its own subshell
     (step bootstrap ./honk run tests -run nothing -bootstrap -seed) & boot=$!
     (step bare bare) & emu=$!
@@ -116,5 +119,5 @@ full)
 seed)
     step update-seed ./honk run tests -update-seed
     step bootstrap ./honk run tests -run nothing -bootstrap -seed ;;
-*) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
