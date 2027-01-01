@@ -44,6 +44,7 @@ archive/tar
 
 archive/zip
     func (h Header) IsDir() bool
+    func (z own Reader) FS() fs.FS
     func (z Reader) OpenFile(h Header) (File, error)
     func (z Reader) ReadFile(name string) ([]u8, error)
     func (z Reader) Extract(dir string) error
@@ -369,6 +370,44 @@ container/heap
     mut Pop() any
     }
 
+container/list
+    func (l List[T]) Len() i64
+    func (l List[T]) Has(e Element) bool
+    func (l List[T]) Front() (Element, bool)
+    func (l List[T]) Back() (Element, bool)
+    func (l List[T]) Next(e Element) (Element, bool)
+    func (l List[T]) Prev(e Element) (Element, bool)
+    func (l List[T]) At(e Element) &T
+    func (l mut List[T]) Entry(e Element) &mut T
+    func (l mut List[T]) PushFront(v own T) Element
+    func (l mut List[T]) PushBack(v own T) Element
+    func (l mut List[T]) InsertBefore(v own T, e Element) Element
+    func (l mut List[T]) InsertAfter(v own T, e Element) Element
+    func (l mut List[T]) Remove(e Element) T
+    func (l mut List[T]) MoveToFront(e Element)
+    func (l mut List[T]) MoveToBack(e Element)
+    func (l mut List[T]) MoveBefore(e Element, mark Element)
+    func (l mut List[T]) MoveAfter(e Element, mark Element)
+    func (l List[T]) All(yield func(T) bool)
+    func (l mut List[T]) Clear()
+    struct Element {
+    }
+    struct List[T any] {
+    }
+
+container/ring
+    func (r Ring[T]) Len() i64
+    func (r Ring[T]) Value() &T
+    func (r mut Ring[T]) Entry() &mut T
+    func (r mut Ring[T]) Move(n i64)
+    func (r mut Ring[T]) Put(v own T)
+    func (r mut Ring[T]) Insert(v own T)
+    func (r mut Ring[T]) Remove() T
+    func (r Ring[T]) All(yield func(T) bool)
+    func New[T any](v own []T) Ring[T]
+    struct Ring[T any] {
+    }
+
 context
     func (ctx Context) Done() chan bool
     func (ctx Context) Err() error
@@ -534,6 +573,59 @@ crypto/hmac
     struct HMAC {
     }
 
+crypto/hpke
+    func (k PublicKey) KEM() KEM
+    func (k PublicKey) Bytes() []u8
+    func (k PrivateKey) KEM() KEM
+    func (k PrivateKey) Bytes() []u8
+    func (k PrivateKey) PublicKey() PublicKey
+    func (s mut Sender) Seal(known []u8, message []u8) ([]u8, error)
+    func (s Sender) Export(use string, n i64) ([]u8, error)
+    func (r mut Recipient) Open(known []u8, sealed []u8) ([]u8, error)
+    func (r Recipient) Export(use string, n i64) ([]u8, error)
+    func (k KEM) ID() i64
+    func (k KDF) ID() i64
+    func (a AEAD) ID() i64
+    func GenerateKey(kem KEM) (PrivateKey, error)
+    func DeriveKey(kem KEM, secret []u8) (PrivateKey, error)
+    func NewPrivateKey(kem KEM, b []u8) (PrivateKey, error)
+    func NewPublicKey(kem KEM, b []u8) (PublicKey, error)
+    func NewSender(key PublicKey, kdf KDF, aead AEAD, info []u8) (Sender, []u8, error)
+    func NewRecipient(sent []u8, key PrivateKey, kdf KDF, aead AEAD, info []u8) (Recipient, error)
+    func Seal(key PublicKey, kdf KDF, aead AEAD, info []u8, message []u8) ([]u8, error)
+    func Open(key PrivateKey, kdf KDF, aead AEAD, info []u8, sealed []u8) ([]u8, error)
+    struct PublicKey {
+    }
+    struct PrivateKey {
+    }
+    struct Sender {
+    }
+    struct Recipient {
+    }
+    enum KEM {
+    X25519
+    P256
+    P384
+    MLKEM768
+    MLKEM1024
+    MLKEM768X25519
+    MLKEM768P256
+    MLKEM1024P384
+    }
+    enum KDF {
+    HKDFSHA256
+    HKDFSHA384
+    HKDFSHA512
+    SHAKE128
+    SHAKE256
+    }
+    enum AEAD {
+    AES128GCM
+    AES256GCM
+    ChaCha20Poly1305
+    ExportOnly
+    }
+
 crypto/md5
     func (d Digest) Clone() hash.Hash
     func (d mut Digest) Reset()
@@ -547,6 +639,53 @@ crypto/md5
     func NewDigest() Digest
     func Sum(data []u8) [16]u8
     struct Digest {
+    }
+
+crypto/mldsa
+    func (p Parameters) PublicKeySize() i64
+    func (p Parameters) SignatureSize() i64
+    func (p Parameters) String() string
+    func (key PublicKey) Bytes() []u8
+    func (key PublicKey) Parameters() Parameters
+    func (key PublicKey) Verify(message []u8, sig []u8, context string) bool
+    func (key PrivateKey) Bytes() []u8
+    func (key PrivateKey) PublicKey() PublicKey
+    func (key PrivateKey) Sign(message []u8, context string) ([]u8, error)
+    let MLDSA44 = Parameters{ k: 4, l: 4, eta: 2, tau: 39, g1: 17, g2: 95232, omega: 80, hash: 32 }
+    let MLDSA65 = Parameters{ k: 6, l: 5, eta: 4, tau: 49, g1: 19, g2: 261888, omega: 55, hash: 48 }
+    let MLDSA87 = Parameters{ k: 8, l: 7, eta: 2, tau: 60, g1: 19, g2: 261888, omega: 75, hash: 64 }
+    let PrivateKeySize = 32
+    func GenerateKey(p Parameters) (PrivateKey, error)
+    func NewPrivateKey(p Parameters, seed []u8) (PrivateKey, error)
+    func NewPublicKey(p Parameters, key []u8) (PublicKey, error)
+    struct Parameters {
+    }
+    struct PublicKey {
+    }
+    struct PrivateKey {
+    }
+
+crypto/mlkem
+    func (key DecapsulationKey) Bytes() []u8
+    func (key DecapsulationKey) EncapsulationKey() EncapsulationKey
+    func (key DecapsulationKey) Decapsulate(ciphertext []u8) ([]u8, error)
+    func (key EncapsulationKey) Bytes() []u8
+    func (key EncapsulationKey) Encapsulate() ([]u8, []u8, error)
+    let SharedKeySize = 32
+    let SeedSize = 64
+    let CiphertextSize768 = 1088
+    let EncapsulationKeySize768 = 1184
+    let CiphertextSize1024 = 1568
+    let EncapsulationKeySize1024 = 1568
+    func GenerateKey768() (DecapsulationKey, error)
+    func GenerateKey1024() (DecapsulationKey, error)
+    func NewDecapsulationKey768(seed []u8) (DecapsulationKey, error)
+    func NewDecapsulationKey1024(seed []u8) (DecapsulationKey, error)
+    func NewEncapsulationKey768(key []u8) (EncapsulationKey, error)
+    func NewEncapsulationKey1024(key []u8) (EncapsulationKey, error)
+    struct DecapsulationKey {
+    }
+    struct EncapsulationKey {
     }
 
 crypto/pbkdf2
@@ -905,6 +1044,76 @@ crypto/x509
     struct CertPool {
     }
 
+database/sql
+    func (r mut Rows) Next() bool
+    func (r Rows) Err() error
+    func (r Rows) Columns() []string
+    func (r Rows) Value(i i64) driver.Value
+    func (d DB) Close() error
+    func (d DB) Ping() error
+    func (d DB) Exec(statement string, args ...any) (Result, error)
+    func (d DB) Rows(statement string, args ...any) (Rows, error)
+    func (d DB) Tx(f func(Tx) error) error
+    func (t Tx) Exec(statement string, args ...any) (Result, error)
+    func (t Tx) Rows(statement string, args ...any) (Rows, error)
+    let ErrNoRows = error("sql: no rows")
+    let ErrClosed = error("sql: closed")
+    func Query[T any](d Runner, statement string, args ...any) ([]T, error)
+    func One[T any](d Runner, statement string, args ...any) (T, error)
+    func Open(connect own func() (driver.Conn, error)) DB
+    func OpenWith(connect own func() (driver.Conn, error), c Config) DB
+    struct Null[T any] {
+    V T
+    Valid bool
+    }
+    struct Rows {
+    }
+    struct Config {
+    MaxOpen i64
+    MaxIdle time.Duration
+    MaxAge time.Duration
+    }
+    struct Result {
+    Changes i64
+    LastID i64
+    }
+    struct DB {
+    }
+    struct Tx {
+    }
+    interface Runner {
+    Exec(statement string, args ...any) (Result, error)
+    Rows(statement string, args ...any) (Rows, error)
+    }
+
+database/sql/driver
+    let ErrBad = error("sql: bad connection")
+    let Begin Step = iota
+    let Commit
+    let Rollback
+    type Step i64
+    struct Result {
+    Changes i64
+    LastID i64
+    }
+    enum Value {
+    Null
+    Int(i64)
+    Float(f64)
+    Bool(bool)
+    Text(string)
+    Bytes([]u8)
+    Time(time.Time)
+    }
+    interface Conn {
+    mut Query(statement string, args []Value) ([]string, error)
+    mut Next() ([]Value, bool, error)
+    mut End() (Result, error)
+    mut Tx(step Step) error
+    Ready() bool
+    mut Close() error
+    }
+
 embed
     func File(path string) string
     func Bytes(path string) []u8
@@ -933,6 +1142,11 @@ encoding
     interface TextAppender {
     AppendText(b own []u8) ([]u8, error)
     }
+
+encoding/ascii85
+    func EncodeToString(src []u8) string
+    func MaxEncodedLen(n i64) i64
+    func DecodeString(s string) ([]u8, error)
 
 encoding/asn1
     func (oi ObjectIdentifier) Equal(other ObjectIdentifier) bool
@@ -1173,6 +1387,48 @@ encoding/json
     mut UnmarshalJSON(data []u8) error
     }
 
+encoding/json/jsontext
+    func (e SyntaxError) Error() string
+    func (d Decoder) InputOffset() i64
+    func (d Decoder) StackDepth() i64
+    func (d Decoder) StackPointer() string
+    func (d mut Decoder) PeekToken() (Token, error)
+    func (d mut Decoder) ReadToken() (Token, error)
+    func (d mut Decoder) SkipValue() error
+    func (d mut Decoder) ReadValue() (string, error)
+    func (e mut Encoder) SetIndent(prefix string, indent string)
+    func (e Encoder) StackDepth() i64
+    func (e Encoder) StackPointer() string
+    func (e mut Encoder) WriteToken(t Token) error
+    func (e mut Encoder) Flush() error
+    func (e mut Encoder) WriteValue(text string) error
+    func (e own Encoder) Finish() (io.Writer, error)
+    func NewDecoder(r own io.Reader) Decoder
+    func NewEncoder(w own io.Writer) Encoder
+    func Check(text string) error
+    func Canonicalize(text string) (string, error)
+    struct SyntaxError {
+    Offset i64
+    Pointer string
+    Text string
+    }
+    struct Decoder {
+    AllowDuplicateNames bool
+    }
+    struct Encoder {
+    AllowDuplicateNames bool
+    }
+    enum Token {
+    Null
+    Bool(bool)
+    String(string)
+    Number(string)
+    BeginObject
+    EndObject
+    BeginArray
+    EndArray
+    }
+
 encoding/pem
     func Decode(data []u8) (Block, []u8, bool)
     func EncodeToMemory(b Block) []u8
@@ -1312,6 +1568,37 @@ errors
     func As[T clonable](err error) (T, bool)
     func Unwrap(err error) error
     func Join(errs ...error) error
+
+expvar
+    func (v Int) Add(d i64)
+    func (v Int) Set(n i64)
+    func (v Int) Get() i64
+    func (v Float) Add(d f64)
+    func (v Float) Set(x f64)
+    func (v Float) Get() f64
+    func (v String) Set(s string)
+    func (v String) Get() string
+    func (v Map) Add(key string, d i64)
+    func (v Map) Get(key string) i64
+    func (v Map) Delete(key string)
+    func (v Vars) Int(name string) Int
+    func (v Vars) Float(name string) Float
+    func (v Vars) String(name string) String
+    func (v Vars) Map(name string) Map
+    func (v Vars) Func[T any](name string, f own func() T)
+    func (v Vars) JSON() string
+    func (v Vars) Handler() func(mut http.ResponseWriter, mut http.Request)
+    func New() Vars
+    struct Int {
+    }
+    struct Float {
+    }
+    struct String {
+    }
+    struct Map {
+    }
+    struct Vars {
+    }
 
 flag
     func (f FlagSet) Name() string
@@ -1787,11 +2074,21 @@ image/vector
 image/webp
     let ErrFormat = error("webp: not a WebP file")
     func Encode(m image.Image) []u8
+    func EncodeFast(m image.Image) []u8
     func EncodeAll(a image.Animation) []u8
     func EncodeLossy(m image.Image, quality i64) []u8
     func Size(data []u8) (i64, i64, error)
     func Decode(data []u8) (image.Image, error)
     func DecodeAll(data []u8) (image.Animation, error)
+
+index/suffixarray
+    func (x Index) Bytes() &[]u8
+    func (x Index) Count(s []u8) i64
+    func (x Index) Lookup(s []u8, n i64) []i64
+    func (x Index) All(s []u8) []i64
+    func New(data own []u8) Index
+    struct Index {
+    }
 
 interrupt
     func Listen(line u64, size i64) chan u64
@@ -1937,6 +2234,27 @@ io
     Closer
     }
 
+io/fs
+    func (m mut Memory) Put(name string, data own []u8) error
+    func (m Memory) Open(name string) (io.Reader, error)
+    func (m Memory) Stat(name string) (os.FileInfo, error)
+    func (m Memory) ReadDir(name string) ([]os.FileInfo, error)
+    func Valid(name string) bool
+    func Info(name string, size i64, mode os.FileMode, modified time.Time) os.FileInfo
+    func ReadFile(f FS, name string) ([]u8, error)
+    func WalkDir(f FS, root string, fn func(string, os.FileInfo, error) error) error
+    func Glob(f FS, pattern string) ([]string, error)
+    func Sub(f own FS, dir string) (FS, error)
+    func Dir(root own os.Root) FS
+    func Embedded(files []embed.Entry) Memory
+    struct Memory {
+    }
+    interface FS {
+    Open(name string) (io.Reader, error)
+    Stat(name string) (os.FileInfo, error)
+    ReadDir(name string) ([]os.FileInfo, error)
+    }
+
 log
     func (l Logger) Flags() i64
     func (l Logger) Prefix() string
@@ -1997,6 +2315,50 @@ log/slog
     NoTime bool
     }
     struct Logger {
+    }
+
+log/syslog
+    func (w mut Writer) Write(p []u8) (i64, error)
+    func (w mut Writer) Emerg(message string) error
+    func (w mut Writer) Alert(message string) error
+    func (w mut Writer) Crit(message string) error
+    func (w mut Writer) Err(message string) error
+    func (w mut Writer) Warning(message string) error
+    func (w mut Writer) Notice(message string) error
+    func (w mut Writer) Info(message string) error
+    func (w mut Writer) Debug(message string) error
+    let LOG_EMERG = Priority(0)
+    let LOG_ALERT = Priority(1)
+    let LOG_CRIT = Priority(2)
+    let LOG_ERR = Priority(3)
+    let LOG_WARNING = Priority(4)
+    let LOG_NOTICE = Priority(5)
+    let LOG_INFO = Priority(6)
+    let LOG_DEBUG = Priority(7)
+    let LOG_KERN = Priority(0 << 3)
+    let LOG_USER = Priority(1 << 3)
+    let LOG_MAIL = Priority(2 << 3)
+    let LOG_DAEMON = Priority(3 << 3)
+    let LOG_AUTH = Priority(4 << 3)
+    let LOG_SYSLOG = Priority(5 << 3)
+    let LOG_LPR = Priority(6 << 3)
+    let LOG_NEWS = Priority(7 << 3)
+    let LOG_UUCP = Priority(8 << 3)
+    let LOG_CRON = Priority(9 << 3)
+    let LOG_AUTHPRIV = Priority(10 << 3)
+    let LOG_FTP = Priority(11 << 3)
+    let LOG_LOCAL0 = Priority(16 << 3)
+    let LOG_LOCAL1 = Priority(17 << 3)
+    let LOG_LOCAL2 = Priority(18 << 3)
+    let LOG_LOCAL3 = Priority(19 << 3)
+    let LOG_LOCAL4 = Priority(20 << 3)
+    let LOG_LOCAL5 = Priority(21 << 3)
+    let LOG_LOCAL6 = Priority(22 << 3)
+    let LOG_LOCAL7 = Priority(23 << 3)
+    type Priority i64
+    func New(priority Priority, tag string) (Writer, error)
+    func Dial(network string, address string, priority Priority, tag string) (Writer, error)
+    struct Writer {
     }
 
 maps
@@ -2236,6 +2598,48 @@ math/bits
     func Reverse8(x u8) u8
     func ReverseBytes16(x u16) u16
 
+math/cmplx
+    func (a Complex) Add(b Complex) Complex
+    func (a Complex) Sub(b Complex) Complex
+    func (a Complex) Mul(b Complex) Complex
+    func (a Complex) Scale(by f64) Complex
+    func (a Complex) Div(b Complex) Complex
+    func (a Complex) Neg() Complex
+    func (a Complex) Conj() Complex
+    func (a Complex) String() string
+    type for them: a Complex is a struct, and its arithmetic methods.
+    func Of(re f64, im f64) Complex
+    func Inf() Complex
+    func NaN() Complex
+    func IsInf(x Complex) bool
+    func IsNaN(x Complex) bool
+    func Abs(x Complex) f64
+    func Phase(x Complex) f64
+    func Polar(x Complex) (f64, f64)
+    func Rect(r f64, angle f64) Complex
+    func Sqrt(x Complex) Complex
+    func Exp(x Complex) Complex
+    func Log(x Complex) Complex
+    func Log10(x Complex) Complex
+    func Pow(x Complex, y Complex) Complex
+    func Sinh(x Complex) Complex
+    func Cosh(x Complex) Complex
+    func Tanh(x Complex) Complex
+    func Sin(x Complex) Complex
+    func Cos(x Complex) Complex
+    func Tan(x Complex) Complex
+    func Cot(x Complex) Complex
+    func Asin(x Complex) Complex
+    func Acos(x Complex) Complex
+    func Atanh(x Complex) Complex
+    func Asinh(x Complex) Complex
+    func Acosh(x Complex) Complex
+    func Atan(x Complex) Complex
+    struct Complex {
+    Re f64
+    Im f64
+    }
+
 math/rand
     func (z Zipf) Next(r mut Rand) u64
     func (r mut Rand) NormFloat64() f64
@@ -2396,6 +2800,7 @@ net
     func LookupPort(network string, service string) (i64, error)
     func LookupHost(host string) ([]string, error)
     func Listen(network string, address string) (Listener, error)
+    func ListenUnixgram(path string) (Conn, error)
     func Dial(network string, address string) (Conn, error)
     func DialTimeout(network string, address string, timeout time.Duration) (Conn, error)
     func DialUDP(network string, address string) (UDPConn, error)
@@ -2627,6 +3032,7 @@ net/http
     func ServeFile(w mut ResponseWriter, r Request, name string)
     func FileServer(root string) func(mut ResponseWriter, mut Request)
     func EmbedServer(files []embed.Entry, dir string) func(mut ResponseWriter, mut Request)
+    func FileServerFS(files own fs.FS) func(mut ResponseWriter, mut Request)
     func StripPrefix(prefix string, h own func(mut ResponseWriter, mut Request)) func(mut ResponseWriter, mut Request)
     func ServeContent(w mut ResponseWriter, r Request, name string, mod time.Time, content mut io.ReadSeeker) error
     func ListenAndServeHTTP3(addr string, certFile string, keyFile string, handler own ServeMux) error
@@ -2666,6 +3072,7 @@ net/http
     Jar CookieJar
     CheckRedirect func(Request, []Request) error
     Proxy string
+    Trace func(TraceStep, string, error)
     }
     struct Cookie {
     Name string
@@ -2727,9 +3134,40 @@ net/http
     ShutdownTimeout time.Duration
     Pool thread.Pool
     }
+    enum TraceStep {
+    TraceReused
+    TraceResolve
+    TraceResolved
+    TraceConnect
+    TraceConnected
+    TraceSecure
+    TraceSecured
+    TraceAnswered
+    }
+
+net/http/cgi
+    func (h Handler) ServeHTTP(w mut http.ResponseWriter, r mut http.Request)
+    func Request() (http.Request, error)
+    func RequestFromMap(vars map[string]string) (http.Request, error)
+    func Serve(handler own http.ServeMux) error
+    struct Handler {
+    Path string
+    Root string
+    Dir string
+    Env []string
+    InheritEnv []string
+    Args []string
+    }
 
 net/http/cookiejar
     func New() http.CookieJar
+
+net/http/fcgi
+    let ErrRequestAborted = error("fcgi: request aborted by web server")
+    let ErrConnClosed = error("fcgi: connection to web server closed")
+    func Serve(l own net.Listener, handler own http.ServeMux) error
+    func ServeOn(l own net.Listener, handler own http.ServeMux, pool thread.Pool) error
+    func Env(r http.Request, name string) (string, bool)
 
 net/http/hpack
     func (f HeaderField) Size() i64
@@ -2799,6 +3237,70 @@ net/mail
     Header multipart.Header
     }
 
+net/netip
+    func (a Addr) IsValid() bool
+    func (a Addr) Is4() bool
+    func (a Addr) Is6() bool
+    func (a Addr) Is4In6() bool
+    func (a Addr) BitLen() i64
+    func (a Addr) Zone() string
+    func (a Addr) WithZone(zone string) Addr
+    func (a Addr) Unmap() Addr
+    func (a Addr) Compare(b Addr) i64
+    func (a Addr) Less(b Addr) bool
+    func (a Addr) Next() Addr
+    func (a Addr) Prev() Addr
+    func (a Addr) As16() [16]u8
+    func (a Addr) As4() [4]u8
+    func (a Addr) AsSlice() []u8
+    func (a Addr) IsUnspecified() bool
+    func (a Addr) IsLoopback() bool
+    func (a Addr) IsPrivate() bool
+    func (a Addr) IsMulticast() bool
+    func (a Addr) IsInterfaceLocalMulticast() bool
+    func (a Addr) IsLinkLocalMulticast() bool
+    func (a Addr) IsLinkLocalUnicast() bool
+    func (a Addr) IsGlobalUnicast() bool
+    func (a Addr) Prefix(n i64) (Prefix, error)
+    func (a Addr) String() string
+    func (a Addr) StringExpanded() string
+    func (p AddrPort) IsValid() bool
+    func (p AddrPort) Compare(q AddrPort) i64
+    func (p AddrPort) String() string
+    func (p Prefix) Addr() Addr
+    func (p Prefix) Bits() i64
+    func (p Prefix) IsValid() bool
+    func (p Prefix) IsSingleIP() bool
+    func (p Prefix) Masked() Prefix
+    func (p Prefix) Contains(a Addr) bool
+    func (p Prefix) Overlaps(q Prefix) bool
+    func (p Prefix) Compare(q Prefix) i64
+    func (p Prefix) String() string
+    func AddrFrom4(b [4]u8) Addr
+    func AddrFrom16(b [16]u8) Addr
+    func AddrFromSlice(b []u8) (Addr, bool)
+    func IPv4Unspecified() Addr
+    func IPv6Unspecified() Addr
+    func IPv6Loopback() Addr
+    func IPv6LinkLocalAllNodes() Addr
+    func IPv6LinkLocalAllRouters() Addr
+    func ParseAddr(s string) (Addr, error)
+    func MustParseAddr(s string) Addr
+    func AddrPortFrom(a Addr, port u16) AddrPort
+    func ParseAddrPort(s string) (AddrPort, error)
+    func MustParseAddrPort(s string) AddrPort
+    func PrefixFrom(a Addr, n i64) Prefix
+    func ParsePrefix(s string) (Prefix, error)
+    func MustParsePrefix(s string) Prefix
+    struct Addr {
+    }
+    struct AddrPort {
+    Addr Addr
+    Port u16
+    }
+    struct Prefix {
+    }
+
 net/quic
     func (l Listener) Addr() string
     func (l mut Listener) Close() error
@@ -2846,6 +3348,36 @@ net/quic
     struct Conn {
     }
 
+net/rpc
+    func (e ServerError) Error() string
+    func (s mut Server) Handle[A any, R any](name string, f own func(A) (R, error))
+    func (s Server) Serve(r own io.Reader, w own io.Writer) error
+    func (s Server) ServeConn(conn own net.Conn) error
+    func (c Client) Call[A any, R any](name string, a A) (R, error)
+    func NewServer() Server
+    func NewClient(r own io.Reader, w own io.Writer) Client
+    func Dial(network string, address string) (Client, error)
+    struct ServerError {
+    Text string
+    }
+    struct Server {
+    }
+    struct Client {
+    }
+
+net/rpc/jsonrpc
+    func (s mut Server) Handle[A any, R any](name string, f own func(A) (R, error))
+    func (s Server) Serve(r own io.Reader, w own io.Writer) error
+    func (s Server) ServeConn(conn own net.Conn) error
+    func (c Client) Call[A any, R any](name string, a A) (R, error)
+    func NewServer() Server
+    func NewClient(r own io.Reader, w own io.Writer) Client
+    func Dial(network string, address string) (Client, error)
+    struct Server {
+    }
+    struct Client {
+    }
+
 net/smtp
     func (e Error) Error() string
     func Send(s Server, m mail.Message) error
@@ -2862,6 +3394,30 @@ net/smtp
     struct Error {
     Code i64
     Text string
+    }
+
+net/textproto
+    func (e Error) Error() string
+    func (r mut Reader) Read(p mut []u8) (i64, error)
+    func (r mut Reader) Line() (string, error)
+    func (r mut Reader) Header() (multipart.Header, error)
+    func (r mut Reader) Answer(want i64) (i64, string, error)
+    func (r mut Reader) Dot() ([]u8, error)
+    func (c mut Conn) Send(line string) error
+    func (c mut Conn) SendDot(data []u8) error
+    let ErrTooLong = error("textproto: too long")
+    func NewReader(r own io.Reader) Reader
+    func NewConn(rw own io.ReadWriter) Conn
+    func Dotted(data []u8) []u8
+    struct Error {
+    Code i64
+    Text string
+    }
+    struct Reader {
+    Max i64
+    }
+    struct Conn {
+    R Reader
     }
 
 net/url
@@ -3107,6 +3663,26 @@ os/signal
     func Ignore(sigs ...os.Signal)
     func Reset(sigs ...os.Signal)
     struct Relay {
+    }
+
+os/user
+    func (u User) GroupIds() ([]string, error)
+    let ErrUnknown = error("user: unknown")
+    func Current() (User, error)
+    func Lookup(name string) (User, error)
+    func LookupId(uid string) (User, error)
+    func LookupGroup(name string) (Group, error)
+    func LookupGroupId(gid string) (Group, error)
+    struct User {
+    Username string
+    Name string
+    Uid string
+    Gid string
+    HomeDir string
+    }
+    struct Group {
+    Name string
+    Gid string
     }
 
 path
@@ -4167,6 +4743,66 @@ testing
     }
     struct F {
     T
+    }
+
+testing/fstest
+    func Check(f fs.FS, expected ...string) error
+
+testing/iotest
+    func OneByteReader(r own io.Reader) io.Reader
+    func HalfReader(r own io.Reader) io.Reader
+    func DataErrReader(r own io.Reader) io.Reader
+    func FailReader(r own io.Reader, n i64, err own error) io.Reader
+    func FailWriter(w own io.Writer, n i64, err own error) io.Writer
+    func CheckReader(make_ func() io.Reader, want []u8) error
+
+testing/quick
+    func Check[T any](f func(T) bool) error
+    func CheckWith[T any](f func(T) bool, c Config) error
+    func CheckEqual[T any, R any](f func(T) R, g func(T) R) error
+    func Value[T any](r mut rand.Rand, size i64) T
+    struct Config {
+    Count i64
+    Seed u64
+    }
+
+text/scanner
+    func (p Pos) String() string
+    func (s mut Scanner) All(yield func(Token) bool)
+    func (s mut Scanner) Next() Token
+    func New(text string) Scanner
+    struct Pos {
+    Line i64
+    Column i64
+    Offset i64
+    }
+    struct Token {
+    Kind Kind
+    Text string
+    Pos Pos
+    Err string
+    }
+    struct Scanner {
+    Names func(rune, i64) bool
+    Space string
+    NoNumbers bool
+    NoFloats bool
+    NoChars bool
+    NoStrings bool
+    NoRaw bool
+    NoComments bool
+    Comments bool
+    }
+    enum Kind {
+    End
+    Ident
+    Int
+    Float
+    Char
+    String
+    Raw
+    Comment
+    Other
     }
 
 text/tabwriter
