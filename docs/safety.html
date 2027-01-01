@@ -19,8 +19,8 @@
 </div>
 <main id="main"><article>
 <h1>What is proven, tested and trusted</h1>
-<p>Honk says: <strong>a program that <code>honk build</code> accepts is memory-safe and has no data
-races.</strong> No use of freed memory, no double free, no read outside an allocation
+<p>Honk is designed so that <strong>a program that <code>honk build</code> accepts is memory-safe
+and has no data races</strong>, and it is heavily tested for that. No use of freed memory, no double free, no read outside an allocation
 or of memory nobody set, no two threads at one place at once with one writing.</p>
 <p>This page says what stands behind that sentence, and what does not. In short:
 the ownership rules are proven, every build is judged by a checker made from
@@ -91,8 +91,12 @@ checked.</p>
 does not hold yet. For example, up to 0.6.9 two types with the same name in
 different modules could share code that was right for only one of them, and one
 could be read as the other. We found it ourselves and fixed it in 0.6.10. Up to
-0.7.3, a name taken out of a part of a borrowed result (<code>if b.item(0).e is Word(w)</code>) could still be used after <code>b</code> had changed and freed it. Fixed in 0.7.4. When
-we find such a hole, the fix goes out at once, and the release notes say so.</p>
+0.7.3, a name taken out of a part of a borrowed result (<code>if b.item(0).e is Word(w)</code>) could still be used after <code>b</code> had changed and freed it. Fixed in 0.7.4. Up
+to 0.7.4, <code>fmt.Println(a[0].n, clear(mut a))</code> printed a number from memory that
+<code>clear</code> had freed. Fixed in 0.7.5, which also adds a generator that crosses every
+kind of borrow with every place it can stand and every way to change what it
+came from. When we find such a hole, the fix goes out at once, and the release
+notes say so.</p>
 <p>So: Honk is more careful about memory than C, C++ or Go with <code>unsafe</code>, and it can
 show its reasons. It does not have the years and the many users that Rust has.
 Do not put it yet where a mistake costs a life or a fortune.</p>
@@ -108,7 +112,7 @@ honk check -func name dir    # what the second checker sees of a function
 
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.7.4, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.5, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>

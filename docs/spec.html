@@ -807,7 +807,7 @@ let (                                 // a group: iota counts its lines
 )
 </code></pre>
 <ul>
-<li>The initializer must be a <strong>constant expression</strong>: literals, other constants, arithmetic, bitwise and comparison operators, conversions, fixed array literals <code>[N]T{...}</code> and struct literals <code>T{...}</code> of constant elements and fields (nested too: <code>[2][3]i8{...}</code>, <code>[2]Point{...}</code>), fields of struct constants, and <code>embed.File(&quot;path&quot;)</code> (a file of the project, read when compiling; see <em>Standard library</em>), and calls of functions. No <code>new</code>, <code>make</code> or <code>clone</code> in the expression itself, and no slices.</li>
+<li>The initializer must be a <strong>constant expression</strong>: literals, other constants, arithmetic, bitwise and comparison operators, conversions, fixed array literals <code>[N]T{...}</code> and struct literals <code>T{...}</code> of constant elements and fields (nested too: <code>[2][3]i8{...}</code>, <code>[2]Point{...}</code>), fields of struct constants, and <code>embed.File(&quot;path&quot;)</code> (a file of the project, read when compiling; see <em>Standard library</em>), <code>min</code> and <code>max</code>, and calls of functions. No <code>new</code>, <code>make</code> or <code>clone</code> in the expression itself, and no slices.</li>
 <li><strong>Functions run while compiling</strong> (0.7). A constant may be what a function gives: <code>let Table = crcTable(0xEDB88320)</code>. It is an ordinary function, with nothing to mark it, and may be called when the program runs too, with the same answer. It may use variables, loops, <code>if</code>, <code>match</code>, slices, strings, structs, enums, <code>mut</code> parameters, methods, generic functions and other constants; <code>Sqrt</code>, <code>Floor</code>, <code>Ceil</code>, <code>Trunc</code>, <code>Round</code> and <code>Abs</code> of <code>math</code>. It must only compute: files, the clock, random numbers, printing, goroutines, channels, closures, interfaces, boxes, maps, C functions and <code>asm</code> are refused, naming the line. A panic in it (an overflow, an index out of range) is an error of the build. So is taking too long (20 million steps), too much memory (2 million elements) or more than 200 calls in each other. The constant is written in the program as its value: the function itself is there only if the program calls it. Such a constant cannot be an array's length.</li>
 <li>An <strong>array or struct constant</strong> is kept once in the program, read in place: <code>K[i]</code> and <code>Origin.x</code> read it without copying it, and <code>let k = K</code> copies it like any value.</li>
 <li>A <strong>group</strong> <code>let ( ... )</code> declares one constant per line. A line with only a name (and maybe a type) repeats the previous line's expression and type; <code>iota</code> is the line's index in the group (0 first).</li>
@@ -2608,7 +2608,7 @@ func main() error {
 
 </article></main>
 </div>
-<footer class="foot"><p>Honk 0.7.4, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
+<footer class="foot"><p>Honk 0.7.5, MIT license. <a href="https://github.com/8lall0/honk">Source on GitHub</a></p></footer>
 <script>if (innerWidth < 896) document.querySelector(".side details").open = false</script>
 <script type="module" src="../search.js"></script>
 </body>
