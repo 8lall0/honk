@@ -958,7 +958,7 @@ define private void @honk_thread_unstack(ptr %mem) {
   store [24 x i8] zeroinitializer, ptr %st
   %r = call i32 @sigaltstack(ptr null, ptr %st)
   %fl = getelementptr i8, ptr %st, i64 {{SSFLAGS}}
-  store i32 4, ptr %fl ; SS_DISABLE
+  store i32 {{SSDISABLE}}, ptr %fl ; SS_DISABLE
   %r2 = call i32 @sigaltstack(ptr %st, ptr null)
   call void @honk_sys_free(ptr %mem)
   ret void
@@ -987,8 +987,10 @@ overflow:
 }
 `
     let mut ssFlags = "8"
+    let mut ssDisable = "2"
     if g.goos == "darwin" {
         ssFlags = "16"
+        ssDisable = "4"
     }
     let mut capture = "  %n = add i64 0, 0\n"
     if g.trace && g.tracePrint != "" {
@@ -1000,6 +1002,7 @@ overflow:
     ir = strings.ReplaceAll(ir, "{{BUS}}", bus)
     ir = strings.ReplaceAll(ir, "{{STACKT}}", stackT)
     ir = strings.ReplaceAll(ir, "{{SSFLAGS}}", ssFlags)
+    ir = strings.ReplaceAll(ir, "{{SSDISABLE}}", ssDisable)
     ir = strings.ReplaceAll(ir, "{{ADDRAT}}", addrAt)
     ir = strings.ReplaceAll(ir, "{{CTX}}", ctx)
     return strings.ReplaceAll(ir, "{{CAPTURE}}", capture)
