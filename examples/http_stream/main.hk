@@ -30,6 +30,7 @@ import "net/quic"
 import "routine"
 import "strconv"
 import "strings"
+import "sync"
 import "thread"
 import "time"
 
@@ -233,8 +234,8 @@ func download(c mut http.Client, target string) string {
 // handler must come to a stop (its progress is in written) within bound,
 // then fail with http.ErrStreamClosed (sent on outcome) once the body is
 // dropped.
-func stalled(c mut http.Client, target string, written rc i64, outcome chan string, bound i64) string {
-    written.set(0)
+func stalled(c mut http.Client, target string, written sync.Mutex[i64], outcome chan string, bound i64) string {
+    written.Lock(func(w mut i64) { w = 0 })
     let mut r, err = c.Get(target)
     if err != error.No {
         return str(err)
@@ -246,7 +247,8 @@ func stalled(c mut http.Client, target string, written rc i64, outcome chan stri
     let mut still = 0
     for let mut k = 0; k < 400 && still < 4; k++ {
         time.Sleep(50 * time.Millisecond)
-        let w = written.get()
+        let mut w = 0
+        written.Lock(func(at mut i64) { w = at })
         if w == last {
             still++
         } else {
@@ -299,7 +301,7 @@ func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let late = make(chan http.Body, 1)
     let gate = make(chan bool, 1)
-    let written = rc(0)
+    let written = sync.NewMutex(0)
     let outcome = make(chan string, 4)
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/gate", func(w mut http.ResponseWriter, r mut http.Request) {
@@ -333,7 +335,7 @@ func main() error {
                 return
             }
             total += len(data)
-            written.set(total)
+            written.Lock(func(w mut i64) { w = total })
         }
         send(outcome, "the end")
     })

@@ -185,6 +185,10 @@ image/font: a variable font only in its first form; no shaping (Arabic, Indic sc
 
 image/svg: files in UTF-8 only; no scripts, animations or foreignObject; 1,658 of resvg's 1,861 test pictures come out as its own do.
 
+## honk race
+
+Linux only. What comes from outside (the network, other processes, standard input) arrives when it does: such a run may differ when run again. A C function (allow c) keeps its turn while it waits. Each goroutine that can run holds a thread: tens of thousands at once do not fit. A value handed over costs two thread switches, some 20 us.
+
 ## testing
 
 no b.Fatal (benchmarks run on main: t.FailNow there, and in fuzz inputs under libFuzzer, panics); a test's panic fails only that test (Go ends the binary); test binaries always start a pool (stop checks compiled in); no t.Setenv; -bench matches names as -run does (not a regexp), results print when the module's run ends.

@@ -1,0 +1,62 @@
+module context
+
+import "errors"
+import "sync"
+import "testing"
+import "thread"
+import "time"
+
+func waits(ctx Context, ended chan string) {
+    let _, _ = recv(ctx.Done())
+    send(ended, str(ctx.Err()))
+}
+
+func cancels(stop own func(), w sync.WaitGroup) {
+    stop()
+    w.Done()
+}
+
+// several wait, several cancel: each wakes, with the same reason
+func TestShared(t mut testing.T) {
+    let p = thread.NewPool(6)
+    let ctx, stop = WithCancel(Background())
+    let child = WithValue(ctx, "k", "v")
+    let ended = make(chan string, 3)
+    let w = sync.NewWaitGroup()
+    p.Go(waits(ctx, ended))
+    p.Go(waits(child, ended))
+    p.Go(waits(child, ended))
+    w.Add(2)
+    p.Go(cancels(clone(stop), w))
+    p.Go(cancels(clone(stop), w))
+    w.Wait()
+    for _ in 0..3 {
+        let e, _ = recv(ended)
+        if e != str(Canceled) {
+            t.Errorf("%v", e)
+        }
+    }
+    let v, ok = child.Value("k")
+    if v != "v" || !ok {
+        t.Errorf("value %v %v", v, ok)
+    }
+}
+
+// a deadline and a cancel at about the same time: one of the two, for good
+func TestDeadline(t mut testing.T) {
+    let p = thread.NewPool(2)
+    let ctx, stop = WithTimeout(Background(), 2 * time.Millisecond)
+    let w = sync.NewWaitGroup()
+    w.Add(1)
+    time.Sleep(2 * time.Millisecond)
+    p.Go(cancels(clone(stop), w))
+    let _, _ = recv(ctx.Done())
+    let first = ctx.Err()
+    w.Wait()
+    if first == error.No || str(first) != str(ctx.Err()) {
+        t.Errorf("%v, then %v", first, ctx.Err())
+    }
+    if !errors.Is(first, Canceled) && !errors.Is(first, DeadlineExceeded) {
+        t.Errorf("%v", first)
+    }
+}

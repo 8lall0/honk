@@ -1,0 +1,28 @@
+module http
+
+import "net/url"
+import "sync"
+import "testing"
+import "thread"
+
+func visits(j CookieJar, k i64, w sync.WaitGroup) {
+    let u, _ = url.Parse("http://goose.test/")
+    j.SetCookies(u, []Cookie{Cookie{ Name: "c" + str(k), Value: str(k) }})
+    let _ = j.Cookies(u)
+    w.Done()
+}
+
+func TestJar(t mut testing.T) {
+    let p = thread.NewPool(3)
+    let j = newCookieJar()
+    let w = sync.NewWaitGroup()
+    w.Add(3)
+    for k in 0..3 {
+        p.Go(visits(j, k, w))
+    }
+    w.Wait()
+    let u, _ = url.Parse("http://goose.test/")
+    if len(j.Cookies(u)) != 3 {
+        t.Errorf("%v", len(j.Cookies(u)))
+    }
+}

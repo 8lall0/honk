@@ -1,0 +1,25 @@
+// race: ok: nothing found in 60 orders
+// a count changed under the lock, in one piece
+module main
+
+import "fmt"
+import "sync"
+import "thread"
+
+func add(m sync.Mutex[i64], done chan bool) {
+    for _ in 0..3 {
+        m.Lock(func(v mut i64) { v += 1 })
+    }
+    send(done, true)
+}
+
+func main() {
+    let p = thread.NewPool(4)
+    let m = sync.NewMutex(0)
+    let done = make(chan bool)
+    p.Go(add(m, done))
+    p.Go(add(m, done))
+    let _, _ = recv(done)
+    let _, _ = recv(done)
+    m.Lock(func(v mut i64) { fmt.Println(v) })
+}

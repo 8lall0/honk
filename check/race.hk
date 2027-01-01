@@ -1,0 +1,935 @@
+// honk race: a program built so that one goroutine runs at a time, and
+// which one goes on is drawn, from a number, at every point where
+// goroutines can see each other (channels, rc, output, starts, sleeps).
+// The same number is the same run.
+module check
+
+import "strings"
+
+// racePoints are the runtime functions that are such points: another
+// goroutine may go first at their start.
+let racePoints = [18]string{
+    "@honk_chan_send(", "@honk_chan_recv(", "@honk_chan_close(", "@honk_chan_len(", "@honk_select(",
+    "@honk_rc_read(", "@honk_rc_write(", "@honk_rc_try_read(", "@honk_rc_try_write(", "@honk_rc_unread(", "@honk_rc_unwrite(",
+    "@honk_rc_upgrade(", "@honk_rc_release(", "@honk_os_write(", "@honk_print(", "@honk_write_str(", "@honk_os_open(", "@honk_os_remove(",
+}
+
+// RaceEdit is a change of the runtime: in the function whose define line
+// has fn, the line old becomes new.
+struct RaceEdit {
+    fn  string
+    old string
+    new string
+}
+
+let raceEdits = [38]RaceEdit{
+    // who becomes able to run
+    RaceEdit{ fn: "@honk_enqueue(", old: "entry:", new: "entry:\n  call void @honk_race_add(ptr %g)" },
+    RaceEdit{ fn: "@honk_go_g(", old: "  call void @honk_g_register(ptr %g)", new: "  call void @honk_g_register(ptr %g)\n  call void @honk_race_add(ptr %g)" },
+    RaceEdit{ fn: "@honk_wake_main(", old: "entry:", new: "entry:\n  call void @honk_race_add(ptr %g)" },
+    RaceEdit{ fn: "@honk_wake_g(", old: "thread:", new: "thread:\n  call void @honk_race_add(ptr %g)" },
+    RaceEdit{ fn: "@honk_spawn_locked(", old: "  call void @honk_thread_go(ptr @honk_spawn_entry, ptr %g)", new: "  call void @honk_race_add(ptr %g)\n  call void @honk_thread_go(ptr @honk_spawn_entry, ptr %g)" },
+    // everyone in the pools' queues, where a thread is always found: a
+    // goroutine waiting for its turn holds one
+    RaceEdit{ fn: "@honk_runnext(", old: "  br i1 %none, label %no, label %have", new: "  br i1 true, label %no, label %have" },
+    RaceEdit{ fn: "@honk_lrq_push(", old: "entry:", new: "entry:\n  br label %race\nrace:\n  br i1 true, label %never, label %real\nnever:\n  ret i1 false\nreal:" },
+    RaceEdit{ fn: "@honk_mslot_put(", old: "entry:", new: "entry:\n  br i1 true, label %never, label %real\nnever:\n  ret i1 false\nreal:" },
+    RaceEdit{ fn: "@honk_host_take(", old: "entry:", new: "entry:\n  br i1 true, label %never, label %real\nnever:\n  ret ptr null\nreal:" },
+    RaceEdit{ fn: "@honk_post(", old: "  br i1 %free, label %try, label %next", new: "  br i1 false, label %try, label %next" },
+    RaceEdit{ fn: "@honk_pfill_for(", old: "  %room = icmp slt i64 %act, %lim", new: "  %room = icmp slt i64 %act, 1000000" },
+    RaceEdit{ fn: "@honk_worker(", old: "  %surplus = icmp sgt i64 %act, %lim", new: "  %surplus = icmp slt i64 %lim, 0" },
+    // who stops, and who goes on
+    RaceEdit{ fn: "@honk_g_start(", old: "begin:", new: "begin:\n  call void @honk_race_take(ptr %g)" },
+    RaceEdit{ fn: "@honk_g_start(", old: "  call void @honk_to_sched(ptr %g)", new: "  call void @honk_race_give()\n  call void @honk_to_sched(ptr %g)" },
+    RaceEdit{ fn: "@honk_spawn_entry(", old: "  store ptr %g, ptr @honk_cur", new: "  store ptr %g, ptr @honk_cur\n  call void @honk_race_take(ptr %g)" },
+    RaceEdit{ fn: "@honk_spawn_entry(", old: "  call void @honk_sys_free(ptr %g)", new: "  call void @honk_sys_free(ptr %g)\n  call void @honk_unlock()\n  call void @honk_race_give()\n  ret void\nnever:" },
+    RaceEdit{ fn: "@honk_park_rel(", old: "mpark:", new: "mpark:\n  call void @honk_rel_run()\n  call void @honk_race_give()\n  br label %mhost\nnever:" },
+    RaceEdit{ fn: "@honk_park_rel(", old: "mresumed:", new: "mresumed:\n  call void @honk_race_take(ptr %g)" },
+    RaceEdit{ fn: "@honk_park_rel(", old: "  call void @honk_to_sched_raw(ptr %g)", new: "  call void @honk_race_give()\n  call void @honk_to_sched_raw(ptr %g)\n  call void @honk_race_take(ptr %g)" },
+    RaceEdit{ fn: "@honk_th_wait(", old: "  call void @honk_spin_flag(ptr %wp)", new: "  call void @honk_race_give()\n  call void @honk_spin_flag(ptr %wp)" },
+    RaceEdit{ fn: "@honk_th_wait(", old: "done:", new: "done:\n  store i64 0, ptr %wp\n  call void @honk_mx_unlock(ptr %mx)\n  call void @honk_race_take(ptr %g)\n  ret void\nnever:" },
+    // outside the program: a read, a process, the network
+    RaceEdit{ fn: "@honk_enter_native(", old: "out:", new: "out:\n  call void @honk_race_out()" },
+    RaceEdit{ fn: "@honk_leave_native(", old: "out:", new: "out:\n  call void @honk_race_back()" },
+    RaceEdit{ fn: "@honk_npoll_wait(", old: "  br i1 %noep, label %noepoll, label %register", new: "  br i1 true, label %noepoll, label %register" },
+    RaceEdit{ fn: "@honk_npoll_wait(", old: "  %r0 = call { i64, i64 } @honk_net_wait_poll(i64 %fd, i64 %write, i64 %ms)", new: "  %r0 = call { i64, i64 } @honk_net_wait_poll(i64 %fd, i64 %write, i64 %ms)" },
+    RaceEdit{ fn: "@honk_sig_wait(", old: "entry:", new: "entry:\n  call void @honk_race_out()" },
+    RaceEdit{ fn: "@honk_sig_wait(", old: "  call void @honk_mx_unlock(ptr @honk_sig_mx)", new: "  call void @honk_mx_unlock(ptr @honk_sig_mx)\n  call void @honk_race_back()" },
+    // time is the clock of the run: it moves when everyone waits
+    RaceEdit{ fn: "@honk_sleep(", old: "some:", new: "some:\n  call void @honk_race_sleep(i64 %d)\n  ret void\nnever:" },
+    RaceEdit{ fn: "@honk_now(", old: "entry:", new: "entry:\n  %tick = atomicrmw add ptr @honk_fake_now, i64 1000 monotonic, align 8" },
+    RaceEdit{ fn: "@honk_fake_clock(", old: "entry:", new: "entry:\n  br i1 true, label %never, label %real\nnever:\n  ret i1 true\nreal:" },
+    RaceEdit{ fn: "@honk_monitor(", old: "  call void @honk_timers_due(i64 %tnow, ptr %waitp)", new: "  call void @honk_race_tick(i64 %now)" },
+    RaceEdit{ fn: "@honk_monitor(", old: "  br i1 %fake, label %fidle, label %pools", new: "  br i1 false, label %fidle, label %pools" },
+    RaceEdit{ fn: "@honk_monitor(", old: "  br i1 %long, label %preempt, label %wloop", new: "  br i1 false, label %preempt, label %wloop" },
+    // giving way, and the end
+    RaceEdit{ fn: "@honk_yield(", old: "entry:", new: "entry:\n  br label %race\nrace:\n  call void @honk_race_yield()\n  ret void\nnever:" },
+    RaceEdit{ fn: "@honk_shutdown(", old: "pools:", new: "pools:\n  call void @honk_race_rouse()" },
+    RaceEdit{ fn: "@honk_shutdown(", old: "  call void @honk_cond_wait(ptr %mc)", new: "  call void @honk_unlock()\n  call void @honk_race_yield()\n  call void @honk_lock()" },
+    RaceEdit{ fn: "@honk_sched_init(", old: "done:", new: "done:\n  call void @honk_race_init(ptr %g)" },
+    RaceEdit{ fn: "@\"std.time.wall_ns\"(", old: "  %w = add i64 %d, 946684800000000000", new: "  %w0 = load i64, ptr @honk_rwall\n  %w = add i64 %d, %w0" },
+}
+
+// RaceIR is the program's IR with the scheduler of honk race, and an error
+// ("": none) when the runtime is not as the edits expect. A program without
+// goroutines stays as it is.
+func RaceIR(ir string) (string, string) {
+    if !strings.Contains(ir, "define private void @honk_sched_init()") {
+        return clone(ir), ""
+    }
+    let mut out = strings.Builder{}
+    let mut done [38]bool
+    let mut name = ""
+    let mut point = false // in a point's first line
+    let lines = strings.Split(ir, "\n")
+    for i, line in lines {
+        if strings.HasPrefix(line, "define ") {
+            name = clone(line[strings.Index(line, "@"):strings.Index(line, "(") + 1])
+            point = false
+            for p in racePoints {
+                if p == name {
+                    point = true
+                }
+            }
+            out.WriteString(line + "\n")
+            if point && !strings.HasPrefix(lines[i + 1], "entry:") {
+                out.WriteString("  call void @honk_race_point()" + racePos(lines[i + 1]) + "\n")
+                point = false
+            }
+            continue
+        }
+        if line == "}" {
+            name = ""
+        }
+        if name == "" {
+            out.WriteString(line + "\n")
+            continue
+        }
+        // a read of what is there waits for nobody: it stays in its turn
+        let mut pos = racePos(line)
+        let bare = clone(line[:len(line) - len(pos)])
+        let mut after = i + 1
+        for pos == "" && after < min(i + 20, len(lines)) { // a label's
+            pos = racePos(lines[after])
+            after++
+        }
+        if bare == "  call void @honk_enter_native()" && strings.Contains(lines[i + 1], "@honk_os_read(i64 %p0,") {
+            out.WriteString("  call void @honk_race_quick(i64 %p0)" + pos + "\n")
+        }
+        let mut text = clone(line)
+        for k, e in raceEdits {
+            if e.fn == name && e.old == bare {
+                text = ""
+                for l in strings.Split(e.new, "\n") {
+                    if text != "" {
+                        text += "\n"
+                    }
+                    text += l
+                    if strings.HasPrefix(l, "  ") {
+                        text += pos
+                    }
+                }
+                done[k] = true
+            }
+        }
+        out.WriteString(text + "\n")
+        if point && line == "entry:" {
+            out.WriteString("  call void @honk_race_point()" + pos + "\n")
+            point = false
+        }
+    }
+    for k, e in raceEdits {
+        if !done[k] && strings.Contains(ir, " " + e.fn) {
+            return "", "honk race: the runtime's " + e.fn + ") has no line " + e.old
+        }
+    }
+    let mut text = raceRuntime
+    for d in []string{"declare i32 @open(ptr, i32, ...)", "declare i64 @read(i32, ptr, i64)", "declare i64 @write(i32, ptr, i64)", "declare i32 @poll(ptr, i64, i32)", "declare ptr @getenv(ptr)", "declare i32 @usleep(i32)", "declare i32 @unsetenv(ptr)", "declare i32 @getppid()"} {
+        if !strings.Contains(ir, "\ndeclare " + d[len("declare "):strings.Index(d, "(") + 1]) {
+            text += d + "\n"
+        }
+    }
+    return out.String() + text, ""
+}
+
+// racePos is the place in the source that an IR line ends with ("": none).
+func racePos(line string) string {
+    let at = strings.LastIndex(line, ", !dbg !")
+    if at < 0 {
+        return ""
+    }
+    return clone(line[at:])
+}
+
+let raceRuntime = `
+; ---------- honk race (check/race.hk; proof/tla/Race.tla) ----------
+
+; one goroutine, main or thread runs at a time: the holder. Who else could
+; run is in @honk_rr, in the order they became able to (by what the holder
+; did, so the same each run); who waits for its turn, with its condition
+; variable, in @honk_rw; who sleeps, with its time, in @honk_rs. All of it
+; under @honk_rmx, never held while anything else is taken
+@honk_rmx = internal global [8 x i64] zeroinitializer
+@honk_rh = internal global ptr null
+@honk_rr = internal global %slice zeroinitializer
+@honk_rw = internal global %slice zeroinitializer
+@honk_rs = internal global %slice zeroinitializer
+@honk_rout = internal global i64 0 ; waiting outside the program
+@honk_ridle = internal global i64 0 ; when everyone else began to wait for them
+@honk_ron = internal global i64 0
+@honk_rrng = internal global i64 1
+@honk_rstick = internal global i64 0 ; of 256: how often the holder goes on
+@honk_rearly = internal global i64 0 ; of 256: how often a short sleep ends first
+@honk_rlog = internal global i32 -1 ; every order: where the choices go
+@honk_rplan = internal global [65536 x i8] zeroinitializer ; and those to make first
+@honk_rplann = internal global i64 0
+@honk_rstep = internal global i64 0
+@honk_rturns = internal global i64 0 ; the points passed
+@honk_rseen = internal global i64 -1 ; how many the monitor saw last,
+@honk_rseenat = internal global i64 0 ; and when it was another number
+@honk_rwall = internal global i64 946684800000000000 ; the date it starts at
+@honk_rparent = internal global i32 0
+@honk_rouat = internal thread_local global i64 0 ; out: the real time,
+@honk_rouclk = internal thread_local global i64 0 ; and the run's
+@honk_rheld = internal thread_local global i64 0
+%rnode = type { ptr, [8 x i64], i64 }
+@.raceorder = private unnamed_addr constant [11 x i8] c"HONK_ORDER\00"
+@.raceplan = private unnamed_addr constant [10 x i8] c"HONK_PLAN\00"
+@.racelog = private unnamed_addr constant [13 x i8] c"HONK_CHOICES\00"
+@.racestuck = private unnamed_addr constant [47 x i8] c"deadlock: every goroutine and thread is waiting"
+
+@.racetime = private unnamed_addr constant [10 x i8] c"HONK_TIME\00"
+
+define private void @honk_race_init(ptr %g) {
+entry:
+  call void @honk_mx_init(ptr @honk_rmx)
+  store ptr %g, ptr @honk_rh
+  %t = call i64 @honk_sys_mono_ns()
+  store i64 %t, ptr @honk_fake_from
+  store i64 %t, ptr @honk_fake_now
+  store i64 1, ptr @honk_fake
+  %wv = call ptr @getenv(ptr @.racetime)
+  %w = call i64 @honk_parse_ns(ptr %wv)
+  %wset = icmp sgt i64 %w, 0
+  %w0 = select i1 %wset, i64 %w, i64 946684800000000000
+  store i64 %w0, ptr @honk_rwall
+  %ov = call ptr @getenv(ptr @.raceorder)
+  %o = call i64 @honk_parse_ns(ptr %ov)
+  %o1 = add i64 %o, 1
+  %s = mul i64 %o1, -7046029254386353131
+  %sh = lshr i64 %s, 29
+  %s1 = xor i64 %s, %sh
+  %s2 = or i64 %s1, 1
+  store i64 %s2, ptr @honk_rrng
+  ; some orders change goroutine at most points, some seldom; in one of
+  ; four, sleeps end before their time (the others were slow)
+  %k = urem i64 %o, 3
+  %kt = mul i64 %k, 104
+  store i64 %kt, ptr @honk_rstick
+  %q = urem i64 %o, 4
+  %qe = icmp eq i64 %q, 3
+  %early = select i1 %qe, i64 128, i64 0
+  store i64 %early, ptr @honk_rearly
+  %pv = call ptr @getenv(ptr @.raceplan)
+  %none = icmp eq ptr %pv, null
+  br i1 %none, label %on, label %plan
+plan:
+  %fd = call i32 (ptr, i32, ...) @open(ptr %pv, i32 0)
+  %n = call i64 @read(i32 %fd, ptr @honk_rplan, i64 65536)
+  %n0 = call i64 @llvm.smax.i64(i64 %n, i64 0)
+  store i64 %n0, ptr @honk_rplann
+  store i64 0, ptr @honk_rearly
+  store i64 0, ptr @honk_rstick
+  %lv = call ptr @getenv(ptr @.racelog)
+  %lfd = call i32 (ptr, i32, ...) @open(ptr %lv, i32 577, i32 384)
+  store i32 %lfd, ptr @honk_rlog
+  br label %on
+on:
+  store i64 1, ptr @honk_ron
+  ; a program this one starts has choices of its own
+  %_u1 = call i32 @unsetenv(ptr @.raceorder)
+  %_u2 = call i32 @unsetenv(ptr @.raceplan)
+  %_u3 = call i32 @unsetenv(ptr @.racelog)
+  %pp = call i32 @getppid()
+  store i32 %pp, ptr @honk_rparent
+  call void @honk_monitor_on()
+  ret void
+}
+
+; rand is the next number (xorshift; the lock is held)
+define private i64 @honk_race_rand() {
+  %x0 = load i64, ptr @honk_rrng
+  %a = shl i64 %x0, 13
+  %x1 = xor i64 %x0, %a
+  %b = lshr i64 %x1, 7
+  %x2 = xor i64 %x1, %b
+  %c = shl i64 %x2, 17
+  %x3 = xor i64 %x2, %c
+  store i64 %x3, ptr @honk_rrng
+  %r = lshr i64 %x3, 11
+  ret i64 %r
+}
+
+; chance is true of times in 256
+define private i1 @honk_race_chance(i64 %of) {
+  %r = call i64 @honk_race_rand()
+  %l = and i64 %r, 255
+  %y = icmp slt i64 %l, %of
+  ret i1 %y
+}
+
+; choose draws one of n; going through every order, the plan's next
+; number, then 0, each written down with its n
+define private i64 @honk_race_choose(i64 %n) {
+entry:
+  %one = icmp sle i64 %n, 1
+  br i1 %one, label %only, label %some
+only:
+  ret i64 0
+some:
+  %log = load i32, ptr @honk_rlog
+  %free = icmp slt i32 %log, 0
+  br i1 %free, label %draw, label %planned
+draw:
+  %r = call i64 @honk_race_rand()
+  %i = urem i64 %r, %n
+  ret i64 %i
+planned:
+  %buf = alloca [2 x i8]
+  %st = load i64, ptr @honk_rstep
+  %st1 = add i64 %st, 1
+  store i64 %st1, ptr @honk_rstep
+  %pn = load i64, ptr @honk_rplann
+  %in = icmp slt i64 %st, %pn
+  br i1 %in, label %read, label %put
+read:
+  %pp = getelementptr i8, ptr @honk_rplan, i64 %st
+  %pc = load i8, ptr %pp
+  %p = zext i8 %pc to i64
+  br label %put
+put:
+  %c0 = phi i64 [ 0, %planned ], [ %p, %read ]
+  %last = sub i64 %n, 1
+  %c = call i64 @llvm.smin.i64(i64 %c0, i64 %last)
+  %n255 = call i64 @llvm.smin.i64(i64 %n, i64 255)
+  %b0 = trunc i64 %c to i8
+  %b1 = trunc i64 %n255 to i8
+  store i8 %b0, ptr %buf
+  %bp = getelementptr i8, ptr %buf, i64 1
+  store i8 %b1, ptr %bp
+  %w = call i64 @write(i32 %log, ptr %buf, i64 2)
+  ret i64 %c
+}
+
+; next makes one of those who can run the holder, and wakes it if it is
+; there already (the lock is held, somebody can run)
+define private void @honk_race_next() {
+entry:
+  %np = getelementptr %slice, ptr @honk_rr, i32 0, i32 1
+  %n = load i64, ptr %np
+  %i = call i64 @honk_race_choose(i64 %n)
+  %buf = load ptr, ptr @honk_rr
+  %p = getelementptr ptr, ptr %buf, i64 %i
+  %g = load ptr, ptr %p
+  call void @honk_ptrs_remove(ptr @honk_rr, ptr %g)
+  %_t = atomicrmw add ptr @honk_rturns, i64 1 monotonic, align 8
+  store ptr %g, ptr @honk_rh
+  %wbuf = load ptr, ptr @honk_rw
+  %wnp = getelementptr %slice, ptr @honk_rw, i32 0, i32 1
+  %wn = load i64, ptr %wnp
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %entry ], [ %k1, %more ]
+  %in = icmp slt i64 %k, %wn
+  br i1 %in, label %look, label %done
+look:
+  %wp = getelementptr ptr, ptr %wbuf, i64 %k
+  %node = load ptr, ptr %wp
+  %ng = load ptr, ptr %node
+  %hit = icmp eq ptr %ng, %g
+  br i1 %hit, label %signal, label %more
+more:
+  %k1 = add i64 %k, 1
+  br label %loop
+signal:
+  %cp = getelementptr %rnode, ptr %node, i32 0, i32 1
+  call void @honk_cond_signal(ptr %cp)
+  br label %done
+done:
+  ret void
+}
+
+; add: g can run from now on
+define private void @honk_race_add(ptr %g) {
+  call void @honk_mx_lock(ptr @honk_rmx)
+  call void @honk_ptrs_push(ptr @honk_rr, ptr %g)
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  ret void
+}
+
+; take waits until g is the holder
+define private void @honk_race_take(ptr %g) {
+entry:
+  %node = alloca %rnode
+  call void @honk_mx_lock(ptr @honk_rmx)
+  %h0 = load ptr, ptr @honk_rh
+  %mine0 = icmp eq ptr %h0, %g
+  br i1 %mine0, label %out, label %wait
+wait:
+  store ptr %g, ptr %node
+  %cp = getelementptr %rnode, ptr %node, i32 0, i32 1
+  call void @honk_cond_init(ptr %cp)
+  call void @honk_ptrs_push(ptr @honk_rw, ptr %node)
+  br label %loop
+loop:
+  call void @honk_cond_wait_mx(ptr %cp, ptr @honk_rmx)
+  %h = load ptr, ptr @honk_rh
+  %mine = icmp eq ptr %h, %g
+  br i1 %mine, label %got, label %loop
+got:
+  call void @honk_ptrs_remove(ptr @honk_rw, ptr %node)
+  call void @honk_cond_destroy(ptr %cp)
+  br label %out
+out:
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  ret void
+}
+
+; give: the holder stops here. The next one, or, when nobody can run, the
+; next time somebody waits for
+define private void @honk_race_give() {
+entry:
+  call void @honk_mx_lock(ptr @honk_rmx)
+  store ptr null, ptr @honk_rh
+  %early = call i1 @honk_race_hasty()
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  br i1 %early, label %jump, label %next
+jump:
+  call void @honk_lock()
+  %_j = call i1 @honk_race_advance()
+  call void @honk_unlock()
+  br label %next
+next:
+  call void @honk_race_settle()
+  ret void
+}
+
+; hasty: a sleep of up to 200 ms is to end now, before the rest went on
+; (the lock is held)
+define private i1 @honk_race_hasty() {
+entry:
+  %np = getelementptr %slice, ptr @honk_rs, i32 0, i32 1
+  %n = load i64, ptr %np
+  %none = icmp eq i64 %n, 0
+  br i1 %none, label %no, label %some
+some:
+  %of = load i64, ptr @honk_rearly
+  %y = call i1 @honk_race_chance(i64 %of)
+  br i1 %y, label %near, label %no
+near:
+  %left = call i64 @honk_race_left()
+  %short = icmp sle i64 %left, 200000000
+  ret i1 %short
+no:
+  ret i1 false
+}
+
+; left is how long until the first sleeper's time (the lock is held)
+define private i64 @honk_race_left() {
+entry:
+  %buf = load ptr, ptr @honk_rs
+  %np = getelementptr %slice, ptr @honk_rs, i32 0, i32 1
+  %n = load i64, ptr %np
+  %now = load i64, ptr @honk_fake_now
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %one ]
+  %m = phi i64 [ 9223372036854775807, %entry ], [ %m1, %one ]
+  %in = icmp slt i64 %i, %n
+  br i1 %in, label %one, label %done
+one:
+  %p = getelementptr ptr, ptr %buf, i64 %i
+  %node = load ptr, ptr %p
+  %dp = getelementptr %rnode, ptr %node, i32 0, i32 2
+  %d = load i64, ptr %dp
+  %l = sub i64 %d, %now
+  %l0 = call i64 @llvm.smax.i64(i64 %l, i64 0)
+  %m1 = call i64 @llvm.smin.i64(i64 %m, i64 %l0)
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
+  ret i64 %m
+}
+
+; advance moves the clock to the next time a sleeper or a timer waits for
+; and makes them able to run: false if none does (the global lock is held)
+define private i1 @honk_race_advance() {
+entry:
+  %waitp = alloca i64
+  store i64 9223372036854775807, ptr %waitp
+  %now = load i64, ptr @honk_fake_now
+  call void @honk_timers_due(i64 %now, ptr %waitp)
+  call void @honk_mx_lock(ptr @honk_rmx)
+  %sl = call i64 @honk_race_left()
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  %tl = load i64, ptr %waitp
+  %l = call i64 @llvm.smin.i64(i64 %sl, i64 %tl)
+  %none = icmp eq i64 %l, 9223372036854775807
+  br i1 %none, label %no, label %move
+no:
+  ret i1 false
+move:
+  %_n = atomicrmw add ptr @honk_fake_now, i64 %l monotonic, align 8
+  %to = load i64, ptr @honk_fake_now
+  call void @honk_timers_due(i64 %to, ptr %waitp)
+  call void @honk_mx_lock(ptr @honk_rmx)
+  call void @honk_race_due(i64 %to)
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  ret i1 true
+}
+
+; due: who sleeps until then or less can run (the lock is held)
+define private void @honk_race_due(i64 %to) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i, %wake ], [ %i1, %later ]
+  %np = getelementptr %slice, ptr @honk_rs, i32 0, i32 1
+  %n = load i64, ptr %np
+  %in = icmp slt i64 %i, %n
+  br i1 %in, label %one, label %done
+one:
+  %buf = load ptr, ptr @honk_rs
+  %p = getelementptr ptr, ptr %buf, i64 %i
+  %node = load ptr, ptr %p
+  %dp = getelementptr %rnode, ptr %node, i32 0, i32 2
+  %d = load i64, ptr %dp
+  %yes = icmp sle i64 %d, %to
+  br i1 %yes, label %wake, label %later
+wake:
+  %g = load ptr, ptr %node
+  call void @honk_ptrs_remove(ptr @honk_rs, ptr %node)
+  call void @honk_ptrs_push(ptr @honk_rr, ptr %g)
+  br label %loop
+later:
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
+  ret void
+}
+
+; pass: d ns went by while somebody worked; whose time has come can run
+; (no lock held)
+define private void @honk_race_pass(i64 %d) {
+entry:
+  %waitp = alloca i64
+  store i64 9223372036854775807, ptr %waitp
+  %_n = atomicrmw add ptr @honk_fake_now, i64 %d monotonic, align 8
+  %to = load i64, ptr @honk_fake_now
+  call void @honk_lock()
+  call void @honk_timers_due(i64 %to, ptr %waitp)
+  call void @honk_unlock()
+  call void @honk_mx_lock(ptr @honk_rmx)
+  call void @honk_race_due(i64 %to)
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  ret void
+}
+
+; rouse ends every sleep: the program ends
+define private void @honk_race_rouse() {
+  call void @honk_mx_lock(ptr @honk_rmx)
+  call void @honk_race_due(i64 9223372036854775807)
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  ret void
+}
+
+; settle finds the next holder when there is none: somebody who can run,
+; else the clock moves, unless one outside may still come back (it then
+; settles, or the monitor once the real time has passed). Nobody at all: a
+; deadlock that the counts of the blocked did not see (threads)
+define private void @honk_race_settle() {
+entry:
+  br label %again
+again:
+  call void @honk_mx_lock(ptr @honk_rmx)
+  %h = load ptr, ptr @honk_rh
+  %held = icmp ne ptr %h, null
+  br i1 %held, label %out, label %any
+any:
+  %np = getelementptr %slice, ptr @honk_rr, i32 0, i32 1
+  %n = load i64, ptr %np
+  %some = icmp sgt i64 %n, 0
+  br i1 %some, label %next, label %outside
+next:
+  call void @honk_race_next()
+  br label %out
+outside:
+  %o = load i64, ptr @honk_rout
+  %may = icmp sgt i64 %o, 0
+  br i1 %may, label %idle, label %clock
+idle:
+  %t = call i64 @honk_sys_mono_ns()
+  store i64 %t, ptr @honk_ridle
+  br label %out
+out:
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  ret void
+clock:
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  call void @honk_lock()
+  %moved = call i1 @honk_race_advance()
+  call void @honk_unlock()
+  br i1 %moved, label %again, label %stuck
+stuck:
+  %s0 = insertvalue %str zeroinitializer, ptr @.racestuck, 0
+  %s1 = insertvalue %str %s0, i64 47, 1
+  %pos = call %str @honk_static(ptr @.empty, i64 0)
+  call void @honk_panic(%str %s1, %str %pos)
+  unreachable
+}
+
+; tick (the monitor, the global lock held): with somebody outside, the
+; clock follows the real one
+define private void @honk_race_tick(i64 %now) {
+entry:
+  %waitp = alloca i64
+  %on = load i64, ptr @honk_ron
+  %off = icmp eq i64 %on, 0
+  br i1 %off, label %done, label %parent
+parent:
+  ; honk race was stopped, or the program that started this one
+  %pp = call i32 @getppid()
+  %pp0 = load i32, ptr @honk_rparent
+  %same = icmp eq i32 %pp, %pp0
+  br i1 %same, label %turns, label %orphan
+orphan:
+  call void @_exit(i32 2)
+  unreachable
+turns:
+  ; a loop without a point: after 100 ms it is asked to give way
+  %t = load atomic i64, ptr @honk_rturns monotonic, align 8
+  %t0 = load i64, ptr @honk_rseen
+  %moved = icmp ne i64 %t, %t0
+  br i1 %moved, label %fresh, label %loops
+fresh:
+  store i64 %t, ptr @honk_rseen
+  store i64 %now, ptr @honk_rseenat
+  br label %look
+loops:
+  %at = load i64, ptr @honk_rseenat
+  %ran = sub i64 %now, %at
+  %long = icmp sgt i64 %ran, 100000000
+  %lh = load atomic ptr, ptr @honk_rh monotonic, align 8
+  %lsome = icmp ne ptr %lh, null
+  %ask = and i1 %long, %lsome
+  br i1 %ask, label %mark, label %look
+mark:
+  store i64 -1, ptr @honk_rseen
+  store i64 9223372036854775807, ptr %waitp
+  %_n = atomicrmw add ptr @honk_fake_now, i64 %ran monotonic, align 8
+  %mto = load i64, ptr @honk_fake_now
+  call void @honk_timers_due(i64 %mto, ptr %waitp)
+  call void @honk_mx_lock(ptr @honk_rmx)
+  call void @honk_race_due(i64 %mto)
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  %mp = getelementptr %gr, ptr %lh, i32 0, i32 11
+  %was = atomicrmw xchg ptr %mp, i64 1 seq_cst, align 8
+  %first = icmp eq i64 %was, 0
+  br i1 %first, label %attend, label %look
+attend:
+  %_at = atomicrmw add ptr @honk_attention, i64 1 monotonic, align 8
+  br label %look
+look:
+  call void @honk_mx_lock(ptr @honk_rmx)
+  %h = load ptr, ptr @honk_rh
+  %np = getelementptr %slice, ptr @honk_rr, i32 0, i32 1
+  %n = load i64, ptr %np
+  %o = load i64, ptr @honk_rout
+  %from = load i64, ptr @honk_ridle
+  %sl = call i64 @honk_race_left()
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  %nh = icmp eq ptr %h, null
+  %nn = icmp eq i64 %n, 0
+  %oo = icmp sgt i64 %o, 0
+  %a = and i1 %nh, %nn
+  %b = and i1 %a, %oo
+  br i1 %b, label %clock, label %done
+clock:
+  store i64 9223372036854775807, ptr %waitp
+  %fnow = load i64, ptr @honk_fake_now
+  call void @honk_timers_due(i64 %fnow, ptr %waitp)
+  %tl = load i64, ptr %waitp
+  %left = call i64 @llvm.smin.i64(i64 %sl, i64 %tl)
+  %some0 = icmp ne i64 %left, 9223372036854775807
+  %gone = sub i64 %now, %from
+  %late = icmp sge i64 %gone, %left
+  %c = and i1 %some0, %late
+  br i1 %c, label %move, label %hand
+move:
+  store i64 %now, ptr @honk_ridle
+  %_m = call i1 @honk_race_advance()
+  br label %hand
+hand:
+  call void @honk_mx_lock(ptr @honk_rmx)
+  %h2 = load ptr, ptr @honk_rh
+  %free = icmp eq ptr %h2, null
+  %n2 = load i64, ptr %np
+  %some = icmp sgt i64 %n2, 0
+  %go = and i1 %free, %some
+  br i1 %go, label %next, label %unlock
+next:
+  call void @honk_race_next()
+  br label %unlock
+unlock:
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  br label %done
+done:
+  ret void
+}
+
+; holder is the goroutine of this thread if it holds the turn, else null
+define private ptr @honk_race_holder() noinline {
+entry:
+  %on = load i64, ptr @honk_ron
+  %off = icmp eq i64 %on, 0
+  br i1 %off, label %no, label %look
+look:
+  %g = call ptr @honk_cur_g()
+  %h = load atomic ptr, ptr @honk_rh monotonic, align 8
+  %same = icmp eq ptr %g, %h
+  br i1 %same, label %yes, label %no
+yes:
+  ret ptr %g
+no:
+  ret ptr null
+}
+
+; point: another one may go first
+define private void @honk_race_point() noinline {
+entry:
+  %g = call ptr @honk_race_holder()
+  %none = icmp eq ptr %g, null
+  br i1 %none, label %out, label %turn
+turn:
+  %t = atomicrmw add ptr @honk_rturns, i64 1 monotonic, align 8
+  %t63 = and i64 %t, 63
+  %tick = icmp eq i64 %t63, 63
+  br i1 %tick, label %pass, label %in
+pass:
+  call void @honk_race_pass(i64 64000)
+  br label %in
+in:
+  call void @honk_mx_lock(ptr @honk_rmx)
+  %np = getelementptr %slice, ptr @honk_rr, i32 0, i32 1
+  %n = load i64, ptr %np
+  %early = call i1 @honk_race_hasty()
+  br i1 %early, label %leave, label %others
+others:
+  %alone = icmp eq i64 %n, 0
+  br i1 %alone, label %stay, label %sticky
+sticky:
+  %st = load i64, ptr @honk_rstick
+  %go = call i1 @honk_race_chance(i64 %st)
+  br i1 %go, label %stay, label %draw
+draw:
+  ; 0: itself
+  %n1 = add i64 %n, 1
+  %i = call i64 @honk_race_choose(i64 %n1)
+  %self = icmp eq i64 %i, 0
+  br i1 %self, label %stay, label %change
+change:
+  ; the one drawn to the front, next's choice made
+  %i0 = sub i64 %i, 1
+  %buf = load ptr, ptr @honk_rr
+  %p = getelementptr ptr, ptr %buf, i64 %i0
+  %to = load ptr, ptr %p
+  call void @honk_ptrs_remove(ptr @honk_rr, ptr %to)
+  call void @honk_ptrs_push(ptr @honk_rr, ptr %g)
+  call void @honk_race_hand(ptr %to)
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  call void @honk_race_take(ptr %g)
+  ret void
+leave:
+  call void @honk_ptrs_push(ptr @honk_rr, ptr %g)
+  store ptr null, ptr @honk_rh
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  call void @honk_lock()
+  %_j = call i1 @honk_race_advance()
+  call void @honk_unlock()
+  call void @honk_race_settle()
+  call void @honk_race_take(ptr %g)
+  ret void
+stay:
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  br label %out
+out:
+  ret void
+}
+
+; hand makes g, already taken out of the list, the holder
+define private void @honk_race_hand(ptr %g) {
+entry:
+  store ptr %g, ptr @honk_rh
+  %wbuf = load ptr, ptr @honk_rw
+  %wnp = getelementptr %slice, ptr @honk_rw, i32 0, i32 1
+  %wn = load i64, ptr %wnp
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %entry ], [ %k1, %more ]
+  %in = icmp slt i64 %k, %wn
+  br i1 %in, label %look, label %done
+look:
+  %wp = getelementptr ptr, ptr %wbuf, i64 %k
+  %node = load ptr, ptr %wp
+  %ng = load ptr, ptr %node
+  %hit = icmp eq ptr %ng, %g
+  br i1 %hit, label %signal, label %more
+more:
+  %k1 = add i64 %k, 1
+  br label %loop
+signal:
+  %cp = getelementptr %rnode, ptr %node, i32 0, i32 1
+  call void @honk_cond_signal(ptr %cp)
+  br label %done
+done:
+  ret void
+}
+
+; yield: another one goes first, if there is one
+define private void @honk_race_yield() {
+entry:
+  %g = call ptr @honk_race_holder()
+  %none = icmp eq ptr %g, null
+  br i1 %none, label %pause, label %in
+pause:
+  %_u = call i32 @usleep(i32 100)
+  ret void
+in:
+  call void @honk_mx_lock(ptr @honk_rmx)
+  %np = getelementptr %slice, ptr @honk_rr, i32 0, i32 1
+  %n = load i64, ptr %np
+  %alone = icmp eq i64 %n, 0
+  br i1 %alone, label %wait, label %go
+wait:
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  %_u2 = call i32 @usleep(i32 20)
+  call void @honk_race_pass(i64 100000)
+  ret void
+go:
+  call void @honk_race_next()
+  call void @honk_ptrs_push(ptr @honk_rr, ptr %g)
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  call void @honk_race_take(ptr %g)
+  ret void
+}
+
+; sleep d ns on the run's clock
+define private void @honk_race_sleep(i64 %d) {
+entry:
+  %node = alloca %rnode
+  %g = call ptr @honk_race_holder()
+  %none = icmp eq ptr %g, null
+  br i1 %none, label %real, label %in
+real:
+  call void @honk_sys_sleep_ns(i64 %d)
+  ret void
+in:
+  %pos = icmp sgt i64 %d, 0
+  %dz = call i1 @honk_is_dead()
+  %live = xor i1 %dz, true
+  %both = and i1 %pos, %live
+  br i1 %both, label %go, label %out
+go:
+  %now = call i64 @honk_now()
+  %end = add i64 %now, %d
+  store ptr %g, ptr %node
+  %dp = getelementptr %rnode, ptr %node, i32 0, i32 2
+  store i64 %end, ptr %dp
+  call void @honk_mx_lock(ptr @honk_rmx)
+  call void @honk_ptrs_push(ptr @honk_rs, ptr %node)
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  call void @honk_race_give()
+  call void @honk_race_take(ptr %g)
+  ret void
+out:
+  ret void
+}
+
+; quick: a read of fd that has something there (a file always has) is not a
+; wait
+define private void @honk_race_quick(i64 %fd) {
+  %p = alloca { i32, i16, i16 }
+  %f = trunc i64 %fd to i32
+  store i32 %f, ptr %p
+  %ep = getelementptr { i32, i16, i16 }, ptr %p, i32 0, i32 1
+  store i16 1, ptr %ep
+  %r = call i32 @poll(ptr %p, i64 1, i32 0)
+  %y = icmp sgt i32 %r, 0
+  %h = zext i1 %y to i64
+  store i64 %h, ptr @honk_rheld
+  ret void
+}
+
+; out: this goroutine waits for something outside the program; back: it
+; has it
+define private void @honk_race_out() noinline {
+entry:
+  %held = load i64, ptr @honk_rheld
+  %stay = icmp ne i64 %held, 0
+  br i1 %stay, label %done, label %look
+look:
+  %g = call ptr @honk_race_holder()
+  %none = icmp eq ptr %g, null
+  br i1 %none, label %done, label %go
+go:
+  call void @honk_mx_lock(ptr @honk_rmx)
+  %o = load i64, ptr @honk_rout
+  %o1 = add i64 %o, 1
+  store i64 %o1, ptr @honk_rout
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  %rt = call i64 @honk_sys_mono_ns()
+  store i64 %rt, ptr @honk_rouat
+  %ft = load i64, ptr @honk_fake_now
+  store i64 %ft, ptr @honk_rouclk
+  call void @honk_race_give()
+  br label %done
+done:
+  ret void
+}
+
+define private void @honk_race_back() noinline {
+entry:
+  %held = load i64, ptr @honk_rheld
+  %stay = icmp ne i64 %held, 0
+  br i1 %stay, label %quick, label %look
+quick:
+  store i64 0, ptr @honk_rheld
+  ret void
+look:
+  %on = load i64, ptr @honk_ron
+  %off = icmp eq i64 %on, 0
+  br i1 %off, label %done, label %go
+go:
+  %g = call ptr @honk_cur_g()
+  call void @honk_mx_lock(ptr @honk_rmx)
+  %o = load i64, ptr @honk_rout
+  %o1 = sub i64 %o, 1
+  store i64 %o1, ptr @honk_rout
+  call void @honk_ptrs_push(ptr @honk_rr, ptr %g)
+  ; a wait of milliseconds took as long on the run's clock
+  %rt = call i64 @honk_sys_mono_ns()
+  %at = load i64, ptr @honk_rouat
+  %took = sub i64 %rt, %at
+  %long = icmp sge i64 %took, 1000000
+  %add = select i1 %long, i64 %took, i64 0
+  %clk = load i64, ptr @honk_rouclk
+  %to = add i64 %clk, %add
+  %_x = atomicrmw max ptr @honk_fake_now, i64 %to monotonic, align 8
+  call void @honk_mx_unlock(ptr @honk_rmx)
+  call void @honk_race_settle()
+  call void @honk_race_take(ptr %g)
+  ret void
+done:
+  ret void
+}
+`

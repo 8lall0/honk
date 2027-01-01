@@ -516,6 +516,24 @@ there. Stripping removes them too. Code: .text 2.57 → 2.27 MB, .rodata
 +3%. `-notrace` drops the DWARF (and the module).
 
 
+## honk race
+
+check/race.hk is a pass over the program's finished IR (RaceIR, from main.hk's
+clangTo when the build is for race): raceEdits replaces single lines of the
+scheduler by function and text, racePoints get a call at their start, and
+raceRuntime is added at the end. The pools run as they are, except that a
+goroutine waiting for its turn keeps its thread (so the limit of running
+workers is off, and runnext, local queues, hosting and posts, which assume a
+goroutine gives its thread back, are never used). The turn: `@honk_rh` holds it;
+honk_race_point draws whether another goes first, give/take end and wait for a
+turn at a park, a native call gives it up (out) and asks for it again (back).
+When nobody can run, settle moves the clock to the next sleeper or timer; with
+somebody outside (a native wait), the monitor's tick does, once that much real
+time has passed. `HONK_ORDER` is the number, `HONK_PLAN` a file of choices and
+`HONK_CHOICES` the log of those made, which is how -every walks the tree;
+`HONK_TIME` the date the run starts at (today's midnight, so that certificates
+are valid). A program whose parent is gone ends: nothing stays behind.
+
 ## CPU profiler
 
 **CPU profiler** (2026-12-15, Linux): `HONK_CPUPROFILE=file` in a

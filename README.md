@@ -124,6 +124,7 @@ If you know Go or Rust, the [guide](docs/guide.md) shows what is new, by example
 | `honk build -o app dir` | a native executable (`-g` debug info, `-emit-llvm` the IR, `-sanitize address`) |
 | `honk check dir` | type and ownership checks only; `-verify` re-judges ownership with the Lean checker |
 | `honk test [-run x] ./...` | the `_test.hk` tests; `-fuzz FuzzX` fuzzes, `-bench .` benchmarks |
+| `honk race dir` | many orders of its goroutines: panics, deadlocks and results that depend on who goes first |
 | `honk fmt -w .` | format the code |
 | `honk doc [pkg] [Name]` | documentation from doc comments |
 | `honk get path@version` | add a dependency (git tags, `honk.sum`, minimal version selection) |

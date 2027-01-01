@@ -108,9 +108,11 @@ full)
     (step bootstrap ./honk run tests -run nothing -bootstrap -seed) & boot=$!
     (step bare bare) & emu=$!
     (step wasm wasm) & web=$!
+    (step race sh scripts/race.sh 40) & race=$!
     wait $boot; b=$?
     wait $emu; e=$?
-    wait $web && [ $b = 0 ] && [ $e = 0 ] ;;
+    wait $race; r=$?
+    wait $web && [ $b = 0 ] && [ $e = 0 ] && [ $r = 0 ] ;;
 seed)
     step update-seed ./honk run tests -update-seed
     step bootstrap ./honk run tests -run nothing -bootstrap -seed ;;

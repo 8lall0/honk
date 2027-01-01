@@ -1,0 +1,74 @@
+module sync
+
+import "testing"
+import "thread"
+
+func bump(m Mutex[i64], all Map[string, i64], once Once[i64], w WaitGroup, seen chan i64) {
+    for _ in 0..3 {
+        m.Lock(func(n mut i64) { n++ })
+        all.Update("n", func(n mut i64) { n++ })
+    }
+    let _, _ = all.GetOrSet("first", 1)
+    send(seen, once.Get())
+    w.Done()
+}
+
+func TestShared(t mut testing.T) {
+    let p = thread.NewPool(4)
+    let m = NewMutex(0)
+    let all = NewMap[string, i64]()
+    let made = NewMutex(0)
+    let counted = clone(made)
+    let once = NewOnce(func() i64 {
+        counted.Lock(func(n mut i64) { n++ })
+        return 7
+    })
+    let w = NewWaitGroup()
+    let seen = make(chan i64, 4)
+    w.Add(4)
+    for _ in 0..4 {
+        p.Go(bump(m, all, once, w, seen))
+    }
+    w.Wait()
+    let n, _ = all.Get("n")
+    let first, _ = all.Take("first")
+    let mut runs = 0
+    let mut sum = 0
+    m.Lock(func(x mut i64) { sum = x })
+    made.Lock(func(x mut i64) { runs = x })
+    if n != 12 || sum != 12 || first != 1 || runs != 1 || all.Len() != 1 {
+        t.Errorf("%v %v %v %v %v", n, sum, first, runs, all.Len())
+    }
+    for _ in 0..4 {
+        let x, _ = recv(seen)
+        if x != 7 {
+            t.Errorf("once: %v", x)
+        }
+    }
+}
+
+func try(m Mutex[i64], got chan bool) {
+    send(got, m.TryLock(func(n mut i64) { n++ }))
+}
+
+// however they meet, the count is how often TryLock said yes
+func TestTryLock(t mut testing.T) {
+    let p = thread.NewPool(3)
+    let m = NewMutex(0)
+    let got = make(chan bool, 3)
+    for _ in 0..3 {
+        p.Go(try(m, got))
+    }
+    let mut yes = 0
+    for _ in 0..3 {
+        let y, _ = recv(got)
+        if y {
+            yes++
+        }
+    }
+    let mut n = 0
+    m.Lock(func(x mut i64) { n = x })
+    if n != yes || n == 0 {
+        t.Errorf("%v of %v", n, yes)
+    }
+}

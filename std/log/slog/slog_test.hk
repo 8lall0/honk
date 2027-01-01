@@ -1,0 +1,56 @@
+module slog
+
+import "strings"
+import "sync"
+import "testing"
+import "thread"
+
+struct pieces {
+    all sync.Mutex[string]
+}
+
+func (p mut pieces) Write(b []u8) (i64, error) {
+    let s, _ = string(b)
+    p.all.Lock(func(all mut string) { all += s })
+    return len(b), error.No
+}
+
+func says(l own Logger, who i64, w sync.WaitGroup) {
+    let mine = l.With(KV("who", who))
+    for i in 0..3 {
+        mine.Info("line", KV("i", i))
+    }
+    w.Done()
+}
+
+// whole records, each with its own goroutine's values
+func TestShared(t mut testing.T) {
+    let out = pieces{ all: sync.NewMutex("") }
+    let l = New(clone(out), Options{})
+    let p = thread.NewPool(3)
+    let w = sync.NewWaitGroup()
+    w.Add(3)
+    for k in 0..3 {
+        p.Go(says(clone(l), k, w))
+    }
+    w.Wait()
+    let mut text = ""
+    out.all.Lock(func(all mut string) { text = clone(all) })
+    let lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+    for k in 0..3 {
+        for i in 0..3 {
+            let mut n = 0
+            for line in lines {
+                if strings.HasSuffix(line, "msg=line who=" + str(k) + " i=" + str(i)) {
+                    n++
+                }
+            }
+            if n != 1 {
+                t.Errorf("who=%v i=%v: %v times in\n%v", k, i, n, text)
+            }
+        }
+    }
+    if len(lines) != 9 {
+        t.Errorf("%v lines", len(lines))
+    }
+}

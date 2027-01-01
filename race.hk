@@ -1,0 +1,455 @@
+// honk race: the program run in many orders of its goroutines
+// (check/race.hk builds it so; proof/tla/Race.tla).
+module main
+
+import "flag"
+import "fmt"
+import "os"
+import "path"
+import "routine"
+import "slices"
+import "strconv"
+import "strings"
+import "thread"
+import "time"
+
+let helpRace = `Usage: honk race [-n orders] [-order k | -every | -plan p] [-test] [-run names] [-timeout d] [-cc clang] [dir [args...]]
+
+Race looks for race conditions: results that depend on which goroutine
+goes first. It builds the program in dir so that one goroutine runs at a
+time and the next one is drawn, at every point where goroutines can see
+each other (channels, locks, rc, output, starts, sleeps), and runs it in
+many orders. It reports a panic, a deadlock, an error, a program that does
+not end, and output that differs from one order to another, each with the
+number of an order that gives it.
+
+    honk race .             200 orders
+    honk race -order 17 .   order 17 again, with its output: the same run
+    honk race -every .      every order there is, for a small program
+
+A directory with tests and no main module has its tests run (-test: also one
+with a main module).
+
+Time is the program's own: when everybody waits, the clock goes to the next
+sleep's end, so sleeping costs nothing. In one of four orders a short sleep
+may end before others have gone on, as it does on a busy machine: waiting a
+moment is not waiting for somebody.
+
+What it finds is real: that order can happen. Finding nothing promises
+nothing, but with -every: then there is no other order of these points, for
+this input. A program that prints random numbers, or what comes from the
+network, differs by itself: race sees that and looks at panics, deadlocks
+and errors only. Data races (two at one place in memory) it need not look for:
+the compiler refuses them.
+
+Flags:
+
+    -n k        how many orders (default 200; with -every the most, default 10000)
+    -order k    run order k alone and show what it prints
+    -every      go through all orders instead of drawing them
+    -plan p     run the order that -every named p, alone
+    -test       run the module's tests
+    -run names  the tests to run, as honk test's
+    -timeout d  how long one run may take (default 20s)
+    -cc clang   the clang to use
+
+Exit codes: 0 nothing found; 1 found something, or a compile error.
+On Linux, for a program of this computer's kind.
+`
+
+// raceRun is a run in one order: its name ("-order 3"), what it printed, its
+// exit code and why it was stopped ("": it was not).
+struct raceRun {
+    name string
+    text string
+    code i64
+    why  string
+}
+
+// raceSetup is what every run of a program has in common.
+struct raceSetup {
+    exe   string
+    args  []string
+    argv0 string
+    dir   string // where it runs ("": here)
+    limit time.Duration
+}
+
+func (s raceSetup) run(name own string, env []string) raceRun {
+    let mut cmd = programCommand(s.exe, s.args, s.argv0)
+    cmd.Dir = clone(s.dir)
+    let mut had []string
+    for e in cmd.Env {
+        if !strings.HasPrefix(e, "TMPDIR=") && !strings.HasPrefix(e, "HONK_TIME=") {
+            append(mut had, clone(e))
+        }
+    }
+    cmd.Env = had
+    for e in env {
+        append(mut cmd.Env, clone(e))
+    }
+    // a place of its own for its files, and the date, the same all day
+    let temp, derr = os.MkdirTemp("", "honk-race-*")
+    if derr == error.No {
+        append(mut cmd.Env, "TMPDIR=" + temp)
+    }
+    let day = 86400 * 1000000000
+    append(mut cmd.Env, fmt.Sprintf("HONK_TIME=%v", time.Now().UnixNano() / day * day))
+    let out, why, err = runLimited(mut cmd, true, s.limit)
+    let mut text, terr = string(out)
+    if derr == error.No {
+        text = strings.ReplaceAll(text, temp, "$TMPDIR")
+        let _ = os.RemoveAll(temp)
+    }
+    let mut r = raceRun{ name: name, text: text, code: cmd.ExitCode(), why: why }
+    if terr != error.No {
+        r.text = fmt.Sprintf("%q", out)
+    }
+    if r.why == "" && r.code < 0 && err != error.No {
+        r.why = str(err)
+    }
+    return r
+}
+
+// what names a run's end, the same for two that ended alike: for a panic its
+// message, else the output (if the program's is steady).
+func (r raceRun) what(steady bool) string {
+    if r.why != "" {
+        return r.why
+    }
+    for l in strings.Split(r.text, "\n") {
+        if strings.HasPrefix(l, "panic: ") || strings.HasPrefix(l, "--- FAIL: ") {
+            return clone(l)
+        }
+    }
+    if steady {
+        return fmt.Sprintf("%v\n%v", r.code, r.text)
+    }
+    return fmt.Sprintf("exit code %v", r.code)
+}
+
+func (r raceRun) bad() bool {
+    return r.why != "" || r.code != 0
+}
+
+// raceKind is the runs that ended alike: the first of them, and how many.
+struct raceKind {
+    first raceRun
+    n     i64
+}
+
+func raceCmd(args []string) i64 {
+    let mut fs = flag.NewFlagSet("race")
+    fs.Int("n", 0, "how many orders")
+    fs.Int("order", -1, "run this order alone")
+    fs.Bool("every", false, "go through all orders")
+    fs.String("plan", "", "run the order -every named so, alone")
+    fs.Bool("test", false, "run the module's tests")
+    fs.String("run", "", "the tests to run")
+    fs.Duration("timeout", 20 * time.Second, "how long one run may take")
+    fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
+    let pe = parseFlags("race", mut fs, args)
+    if pe >= 0 {
+        return pe
+    }
+    if targetOS() != "linux" {
+        eprintln("honk race: on Linux only, for now")
+        return 2
+    }
+    let mut dir = "."
+    let mut more []string
+    if fs.NArg() > 0 {
+        dir = fs.Arg(0)
+        for i in 1..fs.NArg() {
+            append(mut more, fs.Arg(i))
+        }
+    }
+    let tests = fs.GetBool("test") || raceTests(dir)
+    let mut exe = ""
+    if tests {
+        let e, ok = buildTest(dir, fs.GetString("cc"), "race", "race")
+        if !ok {
+            return 1
+        }
+        exe = e
+        if fs.GetString("run") != "" {
+            more = []string{"-test.run", fs.GetString("run")}
+        }
+    } else {
+        let goos = targetOS()
+        let stamp = noopStamp([]string{dir, "race"}, "race", ccName(fs.GetString("cc")))
+        if stamp != "" && upToDate(stamp) {
+            exe = keptExe(stamp, goos)
+        } else {
+            let ir, ok, prog, verdict = compileProgram(dir, hostArch(), goos, true, true, false)
+            if !ok {
+                return 1
+            }
+            exe = buildExe(stamp, fmt.Sprintf("honk-race-%v-%v", dirName(dir), time.Now().UnixNano()), goos)
+            if clang(ir, exe, goos, hostArch(), fs.GetString("cc"), prog.Links, "-O2", "", 0, "race", verdict) != 0 {
+                return 1
+            }
+            exe = keepExe(stamp, exe, goos, prog)
+        }
+    }
+    let mut s = raceSetup{ exe: clone(exe), args: more, argv0: clone(dir), dir: "", limit: fs.GetDuration("timeout") }
+    if tests {
+        s.dir = clone(dir)
+    }
+    let mut code = 0
+    if fs.GetInt("order") >= 0 || fs.GetString("plan") != "" {
+        code = raceOne(s, fs.GetInt("order"), fs.GetString("plan"))
+    } else {
+        code = raceMany(s, fs.GetInt("n"), fs.GetBool("every"))
+    }
+    removeTemp(exe)
+    return code
+}
+
+// raceTests reports a module of tests only: no file of dir says module main.
+func raceTests(dir string) bool {
+    let entries, _ = os.ReadDir(dir)
+    let mut found = false
+    for e in entries {
+        if !strings.HasSuffix(e.Name(), ".hk") {
+            continue
+        }
+        found = found || strings.HasSuffix(e.Name(), "_test.hk")
+        let data, _ = os.ReadFile(path.Join(dir, e.Name()))
+        let text, _ = string(data)
+        if strings.HasPrefix(text, "module main\n") || strings.Contains(text, "\nmodule main\n") {
+            return false
+        }
+    }
+    return found
+}
+
+// raceOne runs one order and shows what it prints.
+func raceOne(s raceSetup, order i64, plan string) i64 {
+    let mut r raceRun
+    if plan != "" {
+        let mut steps []u8
+        for x in strings.Split(plan, ",") {
+            let v, err = strconv.ParseInt(x, 10)
+            if err != error.No || v < 0 || v > 254 {
+                eprintln("honk race: -plan is numbers with commas between: " + plan)
+                return 2
+            }
+            append(mut steps, u8(v))
+        }
+        r, _ = racePlanned(s, steps)
+    } else {
+        r = s.run("", []string{fmt.Sprintf("HONK_ORDER=%v", order)})
+    }
+    fmt.Print(r.text)
+    if r.why != "" {
+        fmt.Println("honk race: " + r.why)
+        return 1
+    }
+    return r.code
+}
+
+// racePlanned runs the order that makes the choices steps, then always the
+// first: the run, and its choices, each with how many there were to choose from.
+func racePlanned(s raceSetup, steps []u8) (raceRun, []u8) {
+    let base = path.Join(os.TempDir(), fmt.Sprintf("honk-plan-%v-%v", os.Getpid(), time.Now().UnixNano()))
+    let mut none raceRun
+    let werr = os.WriteFile(base, steps)
+    if werr != error.No {
+        none.why = str(werr)
+        return none, make([]u8, 0)
+    }
+    let mut text = ""
+    for i, x in steps {
+        if i > 0 {
+            text += ","
+        }
+        text += str(x)
+    }
+    if text == "" {
+        text = "0"
+    }
+    let r = s.run("-plan " + text, []string{"HONK_PLAN=" + base, "HONK_CHOICES=" + base + ".log"})
+    let log, _ = os.ReadFile(base + ".log")
+    let _ = os.Remove(base)
+    let _ = os.Remove(base + ".log")
+    return r, log
+}
+
+// raceWork runs the orders numbered in todo.
+func raceWork(s own raceSetup, todo chan i64, results chan raceRun) {
+    for k in todo {
+        send(results, s.run(fmt.Sprintf("-order %v", k), []string{fmt.Sprintf("HONK_ORDER=%v", k)}))
+    }
+}
+
+func raceMany(s raceSetup, most i64, every bool) i64 {
+    // the same order twice: what differs then, no order is to blame for
+    let a = s.run("-order 0", []string{"HONK_ORDER=0"})
+    let b = s.run("-order 0", []string{"HONK_ORDER=0"})
+    let steady = a.text == b.text && a.code == b.code
+    let mut kinds []raceKind
+    let mut n = 0
+    let mut all = false
+    if every {
+        let mut limit = most
+        if limit == 0 {
+            limit = 10000
+        }
+        let mut steps []u8
+        for n < limit && !all {
+            let r, log = racePlanned(s, steps)
+            n++
+            raceCount(mut kinds, r, steady)
+            // the last choice that had a next one: that one, and the first
+            // ones after it
+            let mut at = len(log) / 2 - 1
+            for at >= 0 && log[2 * at] + 1 >= log[2 * at + 1] {
+                at--
+            }
+            all = at < 0
+            steps = make([]u8, 0)
+            for i in 0..at {
+                append(mut steps, log[2 * i])
+            }
+            if at >= 0 {
+                append(mut steps, log[2 * at] + 1)
+            }
+        }
+    } else {
+        n = most
+        if n == 0 {
+            n = 200
+        }
+        let todo = make(chan i64, n)
+        for k in 0..n {
+            send(todo, k)
+        }
+        close(todo)
+        let results = make(chan raceRun, n)
+        let workers = thread.NewPool(64)
+        for _ in 0..max(2, routine.NumCPU() / 2) {
+            workers.Go(raceWork(clone(s), todo, results))
+        }
+        let mut runs []raceRun
+        for _ in 0..n {
+            let r, _ = recv(results)
+            append(mut runs, r)
+        }
+        slices.SortFunc(mut runs, func(x raceRun, y raceRun) i64 { return raceNumber(x) - raceNumber(y) })
+        for r in runs {
+            raceCount(mut kinds, r, steady)
+        }
+    }
+    return raceReport(kinds, n, steady, every, all)
+}
+
+func raceNumber(r raceRun) i64 {
+    let n, _ = strconv.ParseInt(strings.TrimPrefix(r.name, "-order "), 10)
+    return n
+}
+
+func raceCount(kinds mut []raceKind, r raceRun, steady bool) {
+    let what = r.what(steady)
+    for i in 0..len(kinds) {
+        if kinds[i].first.what(steady) == what {
+            kinds[i].n++
+            return
+        }
+    }
+    append(mut kinds, raceKind{ first: clone(r), n: 1 })
+}
+
+// raceReport says what was found: 1 if something was.
+func raceReport(kinds []raceKind, n i64, steady bool, every bool, all bool) i64 {
+    let mut found = 0
+    let mut good = 0
+    for k in kinds {
+        if !k.first.bad() {
+            good++
+        }
+    }
+    for k in kinds {
+        if k.first.bad() {
+            found = 1
+            if strings.HasPrefix(k.first.why, "stopped after") {
+                fmt.Printf("%v of %v orders took too long: never done, or slow (-timeout gives more time; honk race %v shows it):\n", k.n, n, k.first.name)
+            } else {
+                fmt.Printf("%v of %v orders end badly (honk race %v shows it):\n", k.n, n, k.first.name)
+            }
+            fmt.Println(raceIndent(k.first.text, k.first.why))
+        }
+    }
+    if good > 1 {
+        found = 1
+        fmt.Printf("the output depends on the order: %v different ones in %v orders\n", good, n)
+        let mut shown = 0
+        for k in kinds {
+            if !k.first.bad() && shown < 2 {
+                fmt.Printf("%v orders (honk race %v shows it):\n", k.n, k.first.name)
+                fmt.Println(raceIndent(raceFrom(k.first.text, raceOther(kinds, shown)), ""))
+                shown++
+            }
+        }
+    }
+    if !steady {
+        fmt.Println("(the output changes by itself, one order run twice: only panics, deadlocks and errors were looked at)")
+    }
+    if found == 0 && all {
+        fmt.Printf("ok: every order, %v of them\n", n)
+    } else if found == 0 {
+        fmt.Printf("ok: nothing found in %v orders\n", n)
+    } else if all {
+        fmt.Printf("(every order was run, %v of them)\n", n)
+    }
+    if every && !all {
+        fmt.Println("(there are more: -n for a higher limit)")
+    }
+    return found
+}
+
+// raceOther is the text of the other of the first two good kinds.
+func raceOther(kinds []raceKind, shown i64) string {
+    let mut at = 0
+    for k in kinds {
+        if !k.first.bad() {
+            if at == 1 - shown {
+                return clone(k.first.text)
+            }
+            at++
+        }
+    }
+    return ""
+}
+
+// raceFrom is text from the first line that differs from other's.
+func raceFrom(text string, other string) string {
+    let a = strings.Split(text, "\n")
+    let b = strings.Split(other, "\n")
+    let mut i = 0
+    for i < len(a) && i < len(b) && a[i] == b[i] {
+        i++
+    }
+    let mut out = ""
+    if i > 0 {
+        out = fmt.Sprintf("(after %v lines the same)\n", i)
+    }
+    return out + strings.Join(a[min(i, len(a)):], "\n")
+}
+
+// raceIndent is up to 20 lines of text, set in, and why the run was stopped.
+func raceIndent(text string, why string) string {
+    let lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
+    let mut out = ""
+    for i, l in lines {
+        if i == 20 {
+            out += fmt.Sprintf("    ... (%v lines more)\n", len(lines) - 20)
+            break
+        }
+        out += "    " + l + "\n"
+    }
+    if why != "" {
+        out += "    " + why + "\n"
+    }
+    return out
+}

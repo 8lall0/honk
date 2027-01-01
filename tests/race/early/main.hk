@@ -1,0 +1,20 @@
+// race: different ones in
+// waits a moment instead of waiting for it
+module main
+
+import "fmt"
+import "sync"
+import "thread"
+import "time"
+
+func work(m sync.Mutex[string]) {
+    m.Lock(func(v mut string) { v = "ready" })
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    let m = sync.NewMutex("nothing")
+    p.Go(work(m))
+    time.Sleep(50 * time.Millisecond)
+    m.Lock(func(v mut string) { fmt.Println(v) })
+}

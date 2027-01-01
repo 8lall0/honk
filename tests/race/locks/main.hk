@@ -1,0 +1,26 @@
+// race: all goroutines are asleep
+// two locks (channels of one), taken in two orders
+module main
+
+import "fmt"
+import "thread"
+
+func both(a chan bool, b chan bool, done chan bool) {
+    send(a, true)
+    send(b, true)
+    let _, _ = recv(b)
+    let _, _ = recv(a)
+    send(done, true)
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    let a = make(chan bool, 1)
+    let b = make(chan bool, 1)
+    let done = make(chan bool, 2)
+    p.Go(both(a, b, done))
+    p.Go(both(b, a, done))
+    let _, _ = recv(done)
+    let _, _ = recv(done)
+    fmt.Println("done")
+}

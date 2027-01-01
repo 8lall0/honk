@@ -4536,6 +4536,37 @@ own. Templates wait for a design of Honk's.
   changes, until somebody runs it with -update: from then on it is a
   decision, not an accident.
 
+## honk race (2027-01-01)
+
+Data races do not compile; results that depend on who goes first do. `honk
+race dir` (user's call: a settled command, not a flag of test) builds the
+program so that one goroutine runs at a time and the next is drawn from a
+number at each point where goroutines can see each other: channels, rc (and so
+sync), output, starts, sleeps. Between two such points nothing another goroutine
+does can be seen, as there are no data races: so these orders are all there
+are. The same number is the same run.
+
+- The scheduler stays; check/race.hk edits its IR when building for race
+  (an edit that finds its line gone is an error): goroutines take turns
+  (proof/tla/Race.tla), pools get a thread for each that waits for its turn.
+  Ordinary builds have none of it.
+- Time is the run's own: it moves when everybody waits. In one order of four a
+  sleep of up to 200 ms may end early: sleeping instead of waiting is the
+  commonest race there is.
+- `-every` goes through the choices as a tree, and can say there are no others.
+- An order run twice that prints two things (random numbers, the network)
+  turns the comparison of outputs off, and the report says so.
+- A loop without such a point is asked to give way after 100 ms of real time:
+  the one thing a number does not fix (with the network and other processes).
+- The library is held to it (user: "i want the honk stdlib to be thread safe"):
+  scripts/race.sh runs the tests of every std package that uses goroutines in 40
+  orders, in the full gate; the guide lists the types made to be shared, each
+  with a test that shares it. Its first catch was expvar's Int and Float, on an
+  rc where a Mutex was needed, before 0.7.3 went out.
+- Refused: `-race` as another name of `-sanitize thread` (that looks for data
+  races in the runtime and std's trusted parts, which is another question); a
+  promise that no race is left without -every.
+
 ## Small programs on boards (2026-12-30)
 
 On the 32-bit chips the text of fmt.Print, Println, Printf and Sprintf is made

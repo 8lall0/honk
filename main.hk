@@ -61,6 +61,8 @@ func main() {
         os.Exit(checkCmd(rest))
     } else if cmd == "test" {
         os.Exit(testCmd(rest))
+    } else if cmd == "race" {
+        os.Exit(raceCmd(rest))
     } else if cmd == "fmt" {
         os.Exit(fmtCmd(rest))
     } else if cmd == "explain" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
@@ -1047,6 +1049,14 @@ func clangTo(ir string, out string, goos string, arch string, explicit string, l
     }
     if cc == "" {
         cc = defaultClang()
+    }
+    if san == "race" {
+        let raced, rerr = check.RaceIR(ir)
+        if rerr != "" {
+            eprintln(rerr)
+            return 1
+        }
+        return clangTo(raced, out, goos, arch, explicit, links, opt, cpu, units, "", object, verdict)
     }
     if san != "" && san != "address" && san != "thread" && san != "fuzzer" {
         eprintln(fmt.Sprintf("honk build: unknown -sanitize %v (address or thread)", san))

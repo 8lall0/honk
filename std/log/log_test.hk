@@ -1,0 +1,56 @@
+module log
+
+import "strings"
+import "sync"
+import "testing"
+import "thread"
+
+// pieces keeps what is written, in a place that others can read.
+struct pieces {
+    all sync.Mutex[string]
+}
+
+func (p mut pieces) Write(b []u8) (i64, error) {
+    let s, _ = string(b)
+    p.all.Lock(func(all mut string) { all += s })
+    return len(b), error.No
+}
+
+func says(l Logger, who i64, w sync.WaitGroup) {
+    for i in 0..3 {
+        l.Println("goroutine", who, "line", i)
+    }
+    w.Done()
+}
+
+// whole lines, each goroutine's in its order
+func TestShared(t mut testing.T) {
+    let out = pieces{ all: sync.NewMutex("") }
+    let l = New(clone(out), "> ", 0)
+    let p = thread.NewPool(3)
+    let w = sync.NewWaitGroup()
+    w.Add(3)
+    for k in 0..3 {
+        p.Go(says(l, k, w))
+    }
+    w.Wait()
+    let mut text = ""
+    out.all.Lock(func(all mut string) { text = clone(all) })
+    let lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+    let mut next [3]i64
+    for line in lines {
+        let f = strings.Fields(line)
+        if len(f) != 5 || f[0] != ">" {
+            t.Errorf("%v", line)
+            return
+        }
+        let who = i64(f[2][0] - '0')
+        if f[4] != str(next[who]) {
+            t.Errorf("out of order: %v", line)
+        }
+        next[who]++
+    }
+    if len(lines) != 9 {
+        t.Errorf("%v lines", len(lines))
+    }
+}

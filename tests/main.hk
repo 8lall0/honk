@@ -106,6 +106,13 @@ func main() error {
         fmt.Println(fmt.Sprintf("FAIL natives: %v", unlisted))
         failed++
     }
+    if filter == "" || filter == "race" {
+        let raced = checkRace(honk)
+        if raced != "" {
+            fmt.Println(fmt.Sprintf("FAIL race: %v", raced))
+            failed++
+        }
+    }
     let misjudged = checkValidate(honk)
     if misjudged != "" {
         fmt.Println(fmt.Sprintf("FAIL validate: %v", misjudged))
@@ -983,6 +990,36 @@ func checkDocs(honk string) string {
         return fmt.Sprintf("honk build -emit-llvm -func eval: exit %v\n%v%v", lc, ll, le)
     }
     return ""
+}
+
+// checkRace runs honk race on the programs in tests/race: each prints what
+// its first line ("// race: <text>") says, the same for the same order; and
+// every order of one of them is gone through.
+func checkRace(honk string) string {
+    if os.GOOS() != "linux" || os.Getenv("HONK_OS") != "" || os.Getenv("HONK_ARCH") != "" {
+        return ""
+    }
+    let mut bad = ""
+    for name in []string{"lost", "counted", "locks", "early"} {
+        let dir = "tests/race/" + name
+        let want = strings.TrimPrefix(strings.Split(readText(dir + "/main.hk"), "\n")[0], "// race: ")
+        let out, errs, code = honkRun(honk, []string{"race", "-n", "60", dir}, "")
+        if !strings.Contains(out, want) || (code == 0) != strings.HasPrefix(want, "ok") {
+            bad += fmt.Sprintf("honk race %v: want %v, exit %v:\n%v%v\n", dir, want, code, out, errs)
+        }
+    }
+    let one, _, _ = honkRun(honk, []string{"race", "-order", "7", "tests/race/lost"}, "")
+    for _ in 0..5 {
+        let again, errs, _ = honkRun(honk, []string{"race", "-order", "7", "tests/race/lost"}, "")
+        if again != one {
+            bad += fmt.Sprintf("honk race -order 7 tests/race/lost: %v, then %v%v\n", one, again, errs)
+        }
+    }
+    let out, errs, code = honkRun(honk, []string{"race", "-every", "tests/race/tiny"}, "")
+    if code != 1 || !strings.Contains(out, "the output depends on the order") || !strings.Contains(out, "every order was run") {
+        bad += fmt.Sprintf("honk race -every tests/race/tiny: exit %v:\n%v%v\n", code, out, errs)
+    }
+    return bad
 }
 
 // checkValidate runs the translation validator on tests/validate: each

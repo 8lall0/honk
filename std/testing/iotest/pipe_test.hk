@@ -1,0 +1,45 @@
+module iotest
+
+import "io"
+import "testing"
+import "thread"
+
+func fill(w own io.PipeWriter, text string, done chan error) {
+    let mut p = w
+    let mut err error
+    for i in 0..len(text) {
+        if err == error.No {
+            _, err = p.Write([]u8(text[i:i + 1]))
+        }
+    }
+    let _ = p.Close()
+    send(done, err)
+}
+
+func TestPipe(t mut testing.T) {
+    let p = thread.NewPool(2)
+    let done = make(chan error, 1)
+    let mut r, w = io.Pipe()
+    p.Go(fill(w, "goose", done))
+    let all, err = io.ReadAll(mut r)
+    let text, _ = string(all)
+    let werr, _ = recv(done)
+    if text != "goose" || err != error.No || werr != error.No {
+        t.Errorf("%v %v %v", text, err, werr)
+    }
+}
+
+// the reader goes away: the writer ends, with an error unless it was done
+func TestPipeLeft(t mut testing.T) {
+    let p = thread.NewPool(2)
+    let done = make(chan error, 1)
+    let mut r, w = io.Pipe()
+    p.Go(fill(w, "goose", done))
+    let mut one = make([]u8, 1)
+    let n, err = r.Read(mut one)
+    let _ = r.Close()
+    let werr, _ = recv(done)
+    if n != 1 || one[0] != 'g' || err != error.No || werr == error.No {
+        t.Errorf("%v %v %v", n, err, werr)
+    }
+}

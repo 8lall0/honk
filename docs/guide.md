@@ -558,6 +558,31 @@ A program with a data race does not compile. A deadlock, or steps in the wrong
 order, are still yours to avoid: when every goroutine waits for another, the
 program stops and says so.
 
+`honk race dir` looks for them: it runs the program (or a module's tests) in
+many orders of its goroutines and reports the ones that panic, hang, fail or
+print something else, each with a number that runs it again. With `-every` it
+goes through all orders of a small program.
+
+What a goroutine gets, it owns, so most values are never shared at all. These
+types of the library are made to be: a copy is the same thing once more, and
+goroutines may use the copies at the same moment.
+
+| Type | What happens when two use it at once |
+| --- | --- |
+| a channel | each value goes to one receiver |
+| `sync.Mutex`, `Map`, `Once`, `WaitGroup` | one waits for the other |
+| `context.Context` and its cancel functions | all see the first reason |
+| `time.Timer` | `Stop` says true to one only, and not if it has fired |
+| `log.Logger`, `slog.Logger` | lines are written whole |
+| `http.Client`, its cookie jar; `tls.ClientSessionCache` | requests run side by side |
+| `sql.DB` | each takes a connection of its own |
+| `rpc.Client`, `jsonrpc.Client` | one call waits for the other |
+| `expvar.Vars` and its variables | one waits for the other |
+
+An `rc` is shared too, but changing one while another goroutine uses it stops
+the program: put a `sync.Mutex` there. Several steps are one step only inside one
+`Lock`: to read under one `Lock` and write back under another loses what came between.
+
 ## Generics and interfaces
 
 Both read like Go's. A type satisfies an interface by having its methods. A

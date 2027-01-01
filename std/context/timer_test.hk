@@ -1,0 +1,50 @@
+module context
+
+import "testing"
+import "thread"
+import "time"
+
+func stops(x time.Timer, said chan bool) {
+    send(said, x.Stop())
+}
+
+// two stop a timer that is about to fire: one of the three is first, and
+// only if that was a Stop does one of them say so
+func TestStop(t mut testing.T) {
+    let p = thread.NewPool(2)
+    let fired = make(chan bool, 1)
+    let note = fired
+    let x = time.AfterFunc(2 * time.Millisecond, func() { send(note, true) })
+    let said = make(chan bool, 2)
+    time.Sleep(2 * time.Millisecond)
+    p.Go(stops(x, said))
+    p.Go(stops(x, said))
+    let a, _ = recv(said)
+    let b, _ = recv(said)
+    time.Sleep(20 * time.Millisecond)
+    let mut ran = 0
+    select {
+        let _, _ = recv(fired) {
+            ran = 1
+        }
+        else {
+        }
+    }
+    let mut stopped = 0
+    if a {
+        stopped++
+    }
+    if b {
+        stopped++
+    }
+    if ran + stopped != 1 {
+        t.Errorf("ran %v, stopped %v %v", ran, a, b)
+    }
+}
+
+func TestTicker(t mut testing.T) {
+    let mut k = time.NewTicker(time.Millisecond)
+    let _, _ = recv(k.C)
+    let _, _ = recv(k.C)
+    k.Stop()
+}

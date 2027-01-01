@@ -1,0 +1,23 @@
+// race: different ones in
+// one value, written and read: small enough for every order
+module main
+
+import "fmt"
+import "sync"
+import "thread"
+
+func main() {
+    let m = sync.NewMutex(0)
+    let w = sync.NewWaitGroup()
+    w.Add(1)
+    thread.Spawn(put(m, w))
+    let mut seen = 0
+    m.Lock(func(v mut i64) { seen = v })
+    w.Wait()
+    fmt.Println(seen)
+}
+
+func put(m sync.Mutex[i64], w sync.WaitGroup) {
+    m.Lock(func(v mut i64) { v = 1 })
+    w.Done()
+}
