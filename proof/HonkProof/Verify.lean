@@ -44,6 +44,11 @@ inductive Seg where
   /-- somewhere inside (a borrowing call's result: a field or element of
   its source, not known which): only holders' entries use it -/
   | inside
+  /-- somewhere inside too, but the same place each time: what the
+  evaluation number n of a borrowing call (or a part of its result) names
+  (`.?n`, own.hk's insideOf). Two parts of it are told apart; to anything
+  else it may be any place below -/
+  | part (n : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 abbrev Path := List Seg
@@ -154,7 +159,10 @@ def parsePath0 (t : String) : Path := Id.run do
   if cur != "" then toks := toks ++ [cur]
   toks.map fun tk =>
     if tk == ".*" then .deref
-    else if tk == ".?" then .inside
+    else if tk.startsWith ".?" then
+      match (tk.drop 2).toString.toNat? with
+      | some n => .part n
+      | none => .inside
     else if tk == "[*]" then .star
     else if tk == "[*:]" then .rng
     else if tk.startsWith "[#" then
@@ -174,6 +182,10 @@ def parsePath0 (t : String) : Path := Id.run do
 
 def Seg.isIndex : Seg → Bool
   | .ix _ | .star | .rng | .chk _ _ | .rchk _ _ => true
+  | _ => false
+
+def Seg.isPart : Seg → Bool
+  | .part _ => true
   | _ => false
 
 def Seg.isRange : Seg → Bool
@@ -388,6 +400,7 @@ def Seg.show : Seg → String
   | .chk g n => s!"[#{g}:{n}]"
   | .rchk g n => s!"[#{g}:{n}:]"
   | .inside => ".?"
+  | .part n => s!".?{n}"
 
 def showPath (p : Path) : String := String.join (p.map Seg.show)
 
@@ -396,11 +409,20 @@ def segMatch : Seg → Seg → Bool
     g != g' || n == n'
   | a, b => a == b || (a.isIndex && b.isIndex && (a.wild || b.wild))
 
+/-- a and b part at a numbered place: one may be anywhere below -/
+def apart (a b : Seg) : Bool := a != b && (a.isPart || b.isPart)
+
 /-- two places overlap when one's path is a prefix of the other's, an
-index [*] matching any index -/
+index [*] matching any index, a numbered place anything but itself -/
 def overlap : Path → Path → Bool
-  | a :: as, b :: bs => segMatch a b && overlap as bs
+  | a :: as, b :: bs => apart a b || (segMatch a b && overlap as bs)
   | _, _ => true
+
+/-- p and q part at a numbered place: their lengths do not tell which is
+above the other -/
+def parted : Path → Path → Bool
+  | a :: as, b :: bs => apart a b || parted as bs
+  | _, _ => false
 
 /-- p is q or below it -/
 def below : Path → Path → Bool
@@ -522,7 +544,7 @@ def viaOf (ls : List Lock) (chain : List Int) : List Int :=
 /-- l is strictly above p and a borrow of the chain was made from it: the
 change leaves what l points to where it was -/
 def passedOn (ls : List Lock) (chain : List Int) (p : Path) (l : Lock) : Bool :=
-  decide (l.path.length < p.length) && !l.path.contains .inside &&
+  decide (l.path.length < p.length) && !l.path.contains .inside && !parted l.path p &&
     ls.any (fun k => chain.contains k.sym && k.via.contains l.sym)
 
 /-- the place changes: every other borrow of an overlapping place is
@@ -535,7 +557,7 @@ def changePlace (ls : List Lock) (root : Int) (path : Path) (v : VS) : VS :=
 def hvOverlap : Path → Path → Bool
   | .inside :: _, _ => true
   | _, .inside :: _ => true
-  | a :: as, b :: bs => segMatch a b && hvOverlap as bs
+  | a :: as, b :: bs => apart a b || (segMatch a b && hvOverlap as bs)
   | _, _ => true
 
 /-- q goes through a borrow (a `&` field: what a parameter holder holds)
@@ -551,7 +573,7 @@ def thruAbove (q : Path) (n : Nat) : Bool :=
 place (moved; an assignment or a mut argument leaves it where it is) -/
 def hvHit (inPlace : Bool) (r : Int) (p : Path) (k : Int × Int × Path) : Bool :=
   k.2.1 == r && hvOverlap k.2.2 p && !thruAbove k.2.2 p.length &&
-    (decide (p.length < k.2.2.length) || k.2.2.contains .inside || (p.length == k.2.2.length && !inPlace))
+    (decide (p.length < k.2.2.length) || k.2.2.contains .inside || parted k.2.2 p || (p.length == k.2.2.length && !inPlace))
 
 def hvKill (inPlace : Bool) (ls : List Lock) (root : Int) (path : Path) (v : VS) : VS :=
   let t := resolve ls root path
@@ -758,7 +780,7 @@ def evLeaf0 (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
 
 /-- w covers p: p lies in w (w no longer, overlapping it: an index of w's
 `[*]` is any) -/
-def covered (w p : Path) : Bool := decide (w.length ≤ p.length) && overlap w p
+def covered (w p : Path) : Bool := decide (w.length ≤ p.length) && !parted w p && overlap w p
 
 /-- changing r's p is within the write sets ws: r is not a parameter
 with one, or a path of it covers p, or p goes through a pointer (`&`:

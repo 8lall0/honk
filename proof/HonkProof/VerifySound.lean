@@ -501,11 +501,11 @@ def Own.startW (ws : List (Int × List Path)) : Own := { Own.start with writes :
 
 /-- q is strictly above p: a change at q replaces or frees the storage p
 lies in -/
-def above (q p : Path) : Bool := decide (q.length < p.length) && overlap p q
+def above (q p : Path) : Bool := (decide (q.length < p.length) || parted p q) && overlap p q
 
 /-- q is at or above p: a change at q replaces, reallocates or takes away
 the storage p lies in (a slice assigned or grown moves its buffer) -/
-def atOrAbove (q p : Path) : Bool := decide (q.length ≤ p.length) && overlap p q
+def atOrAbove (q p : Path) : Bool := (decide (q.length ≤ p.length) || parted p q) && overlap p q
 
 /-- the place root.path changes: every borrow at or below it is left
 dangling (the borrows the change goes through are not killed) -/
@@ -518,7 +518,7 @@ strictly above it (a borrow somewhere inside is below any overlapping
 change) -/
 def hvHitM (r : Int) (p : Path) (e : Int × Int × Path × Bool) : Bool :=
   e.2.1 == r && hvOverlap e.2.2.1 p && !thruAbove e.2.2.1 p.length &&
-    (decide (p.length < e.2.2.1.length) || e.2.2.1.contains .inside)
+    (decide (p.length < e.2.2.1.length) || e.2.2.1.contains .inside || parted e.2.2.1 p)
 
 def hvLose (e : Int × Int × Path × Bool) : Int × Int × Path × Bool := (e.1, e.2.1, e.2.2.1, false)
 
@@ -531,7 +531,7 @@ def hkill (ls : List Lock) (r : Int) (p : Path) (m : Own) : Own :=
 checker's `hvHit false`) -/
 def hvHitMv (r : Int) (p : Path) (e : Int × Int × Path × Bool) : Bool :=
   e.2.1 == r && hvOverlap e.2.2.1 p && !thruAbove e.2.2.1 p.length &&
-    (decide (p.length < e.2.2.1.length) || e.2.2.1.contains .inside || p.length == e.2.2.1.length)
+    (decide (p.length < e.2.2.1.length) || e.2.2.1.contains .inside || parted e.2.2.1 p || p.length == e.2.2.1.length)
 
 /-- root.path is moved out: holders' borrows at or below it are lost -/
 def hkillMv (ls : List Lock) (r : Int) (p : Path) (m : Own) : Own :=
@@ -929,9 +929,9 @@ theorem chg_sh (ls : List Lock) (r : Int) (p : Path) (m : Own) : (hkill ls r p (
   rw [hkill_sh, kill_sh]
 
 theorem passedOn_above {ls : List Lock} {ch : List Int} {p : Path} {l : Lock} (h : passedOn ls ch p l = true) :
-    l.path.length < p.length := by
-  simp only [passedOn, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact h.1.1
+    l.path.length < p.length ∧ parted l.path p = false := by
+  simp only [passedOn, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
+  exact ⟨h.1.1.1, h.1.2⟩
 
 theorem approx_kill {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) (r : Int) (p : Path) :
     Approx (changePlace ls r p v) (kill ls r p m) := by
@@ -939,7 +939,7 @@ theorem approx_kill {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) (r : In
   generalize resolve ls r p = t
   obtain ⟨r', q, ch⟩ := t
   dsimp only
-  have hg : ∀ l, passedOn ls ch q l = true → l.path.length < q.length := fun l => passedOn_above
+  have hg : ∀ l, passedOn ls ch q l = true → l.path.length < q.length ∧ parted l.path q = false := fun l => passedOn_above
   generalize passedOn ls ch q = g at hg ⊢
   induction ls generalizing v m with
   | nil => exact h
@@ -952,7 +952,7 @@ theorem approx_kill {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) (r : In
         | false => rfl
         | true =>
           have h1 := hg l e
-          simp only [atOrAbove, Bool.and_eq_true, decide_eq_true_eq] at hm
+          simp only [atOrAbove, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, h1.2, Bool.false_eq_true, or_false] at hm
           omega
       have hc : (!ch.contains l.sym && l.root == r' && overlap l.path q && !g l) = true := by
         simp only [atOrAbove, Bool.and_eq_true] at hm ⊢; exact ⟨⟨hm.1, hm.2.2⟩, by simp [hn]⟩
@@ -1352,6 +1352,11 @@ theorem overlap_self (q : Path) : overlap q q = true := by
   | nil => rfl
   | cons a t ih => simp [overlap, segMatch_self, ih]
 
+theorem apart_comm (a b : Seg) : apart a b = apart b a := by
+  simp only [apart, bne, Bool.or_comm a.isPart]
+  rw [show (a == b) = (b == a) by
+    cases hab : (a == b) <;> cases hba : (b == a) <;> simp_all]
+
 /-- the error branches of a step clean means none was taken -/
 theorem ite_err_clean {b : Bool} {c c' : Ctx} {pos msg : String} (hk : Keeps (if b then err c pos msg else c) c')
     (h : c'.errs = []) : b = false := by
@@ -1418,7 +1423,7 @@ theorem overlap_comm : ∀ (a b : Path), overlap a b = overlap b a
   | [], [] => rfl
   | [], _ :: _ => rfl
   | _ :: _, [] => rfl
-  | x :: xs, y :: ys => by simp only [overlap]; rw [segMatch_comm x y, overlap_comm xs ys]
+  | x :: xs, y :: ys => by simp only [overlap]; rw [apart_comm x y, segMatch_comm x y, overlap_comm xs ys]
 
 theorem alias_pt (r' r : Int) (q' q : Path) (m' mu : Bool) (h : (r' == r && overlap q' q && (mu || m')) = false) :
     (r' == r && ((m' && above q' q && !stable q) || (mu && above q q' && !stable q'))) = false := by

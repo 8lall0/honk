@@ -47,6 +47,14 @@ theorem segSub_match (w c q : Seg) (h : segSub w c = true) (hm : segMatch c q = 
     have := beq_iff_eq.mp hs; subst this
     cases c <;> cases q <;> simp_all [segMatch, Seg.isIndex, Seg.wild]
 
+theorem segSub_apart (w c q : Seg) (h : segSub w c = true) : apart w q = apart c q := by
+  unfold segSub at h
+  rcases Bool.or_eq_true _ _ ▸ h with h | h
+  · rw [beq_iff_eq.mp h]
+  · rcases Bool.and_eq_true _ _ ▸ h with ⟨hs, hi⟩
+    have := beq_iff_eq.mp hs; subst this
+    cases c <;> cases q <;> simp_all [apart, Seg.isIndex, Seg.isPart, bne] <;> rfl
+
 theorem pathSub_overlap : ∀ (w c q : Path), pathSub w c = true → overlap c q = true →
     overlap w q = true
   | [], _, _, _, _ => by simp [overlap]
@@ -54,8 +62,19 @@ theorem pathSub_overlap : ∀ (w c q : Path), pathSub w c = true → overlap c q
   | a :: as, b :: bs, [], _, _ => by simp [overlap]
   | a :: as, b :: bs, x :: xs, h, hm => by
     simp only [pathSub, Bool.and_eq_true] at h
-    simp only [overlap, Bool.and_eq_true] at hm ⊢
-    exact ⟨segSub_match a b x h.1 hm.1, pathSub_overlap as bs xs h.2 hm.2⟩
+    simp only [overlap, Bool.or_eq_true, Bool.and_eq_true] at hm ⊢
+    rcases hm with hm | hm
+    · exact Or.inl (segSub_apart a b x h.1 ▸ hm)
+    · exact Or.inr ⟨segSub_match a b x h.1 hm.1, pathSub_overlap as bs xs h.2 hm.2⟩
+
+theorem pathSub_parted : ∀ (w c q : Path), pathSub w c = true → parted w q = true → parted c q = true
+  | [], _, _, _, h => by simp [parted] at h
+  | _ :: _, [], _, h, _ => by simp [pathSub] at h
+  | _ :: _, _ :: _, [], _, h => by simp [parted] at h
+  | a :: as, b :: bs, x :: xs, h, hp => by
+    simp only [pathSub, Bool.and_eq_true] at h
+    simp only [parted, Bool.or_eq_true] at hp ⊢
+    exact hp.imp (fun k => segSub_apart a b x h.1 ▸ k) (pathSub_parted as bs xs h.2)
 
 theorem pathSub_length : ∀ (w c : Path), pathSub w c = true → w.length ≤ c.length
   | [], _, _ => by simp
@@ -70,7 +89,10 @@ theorem pathSub_covered (w c q : Path) (h : pathSub w c = true) (hc : covered c 
     covered w q = true := by
   unfold covered at *
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hc ⊢
-  exact ⟨Nat.le_trans (pathSub_length w c h) hc.1, pathSub_overlap w c q h hc.2⟩
+  refine ⟨⟨Nat.le_trans (pathSub_length w c h) hc.1.1, ?_⟩, pathSub_overlap w c q h hc.2⟩
+  cases hp : parted w q with
+  | false => rfl
+  | true => simp [pathSub_parted w c q h hp] at hc
 
 /-- **link_writes**: when the write sets are linked, every change the
 callee's check allows on the parameter (`covered` by its write set) is one
@@ -239,9 +261,10 @@ partial def sitesOf (ls : List (List String)) : List Site := Id.run do
   return out.reverse
 
 /-- lock path l covers place x: l is a prefix of it, or l is somewhere
-inside (`.?`) a prefix of it -/
+inside (`.?`; `.?n`, and a place in that) a prefix of it -/
 def lockCovers (l x : Path) : Bool :=
-  l.isPrefixOf x || (l.getLast? == some .inside && l.dropLast.isPrefixOf x)
+  l.isPrefixOf x || (l.getLast? == some .inside && l.dropLast.isPrefixOf x) ||
+    (l.any Seg.isPart && (l.takeWhile (!·.isPart)).isPrefixOf x)
 
 /-- the locks bound right after a call cover every place its `callsrc`
 declares (argument i's place plus the path; through a `&` field lent to a
@@ -379,8 +402,9 @@ theorem lockCovers_append {l x : Path} (q : Path) (h : lockCovers l x = true) : 
   have ext : ∀ {a : Path}, a.isPrefixOf x = true → a.isPrefixOf (x ++ q) = true := fun h =>
     List.isPrefixOf_iff_prefix.mpr ((List.isPrefixOf_iff_prefix.mp h).trans (List.prefix_append x q))
   simp only [Bool.or_eq_true, Bool.and_eq_true] at *
-  rcases h with h | ⟨h1, h2⟩
-  · exact Or.inl (ext h)
+  rcases h with (h | ⟨h1, h2⟩) | ⟨h1, h2⟩
+  · exact Or.inl (Or.inl (ext h))
+  · exact Or.inl (Or.inr ⟨h1, ext h2⟩)
   · exact Or.inr ⟨h1, ext h2⟩
 
 /-- **link_stores**: when a callee's store is held, for each place `s p` the

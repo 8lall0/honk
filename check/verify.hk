@@ -1049,7 +1049,7 @@ func (w mut VWriter) vcallLet(c Checker, s syntax.LetStmt) {
             if x >= 0 {
                 w.vcallNames.set(x, true)
             }
-            w.vlockSrcs(c, x, srcs, s.Pos)
+            w.vlockSrcs(c, x, srcs, insideOf(s.Value), s.Pos)
             if c.info.SlotCalls.has(call.Id) && x >= 0 {
                 // or at the not-found slot of this function
                 let slot, _ = c.info.SlotCalls.get(call.Id)
@@ -1247,21 +1247,26 @@ func (w mut VWriter) vlockPlace(c Checker, sym i64, e syntax.Expr, sub string, p
     let pl = c.placeOf(e)
     if sym >= 0 && pl.opaque && pl.root < 0 {
         // part of a borrowing call's result with several sources: one of them
-        w.vlockSrcs(c, sym, c.opaqueSrcs(e), pos)
+        w.vlockSrcs(c, sym, c.opaqueSrcs(e), insideOf(e) + sub, pos)
         return
     }
-    w.vlockAt(c, sym, pl, pl.part(sub), pos)
+    let mut at = clone(sub)
+    if pl.opaque && !strings.Contains(sub, ".&") {
+        at = insideOf(e) + sub
+    }
+    w.vlockAt(c, sym, pl, at, pos)
 }
 
-// vlockSrcs: x borrows the sources srcs of a borrowing call.
-func (w mut VWriter) vlockSrcs(c Checker, x i64, srcs []SrcArg, pos syntax.Pos) {
+// vlockSrcs: x borrows a place (at, from insideOf) in the sources srcs of a
+// borrowing call.
+func (w mut VWriter) vlockSrcs(c Checker, x i64, srcs []SrcArg, at string, pos syntax.Pos) {
     let mut cands []VCand
     for sa in srcs {
         let pl = w.vtempPlace(c, sa.X)
         if !pl.isPlace || pl.root < 0 || pl.constant {
             continue
         }
-        w.vlockAt(c, x, pl, sa.Path, pos)
+        w.vlockAt(c, x, pl, sa.Path + at, pos)
         // what it resolved to (through a holder: each place it may point at)
         let ts, _ = w.vtarget.getClone(x)
         for t in ts {
@@ -1500,24 +1505,6 @@ func (w mut VWriter) vread(c Checker, p load.Program, e syntax.Expr) {
                 let v, _ = c.info.IsVariants.get(x.Id)
                 sub = "." + c.ts.named[v.Named].VariantNames[v.Index]
             }
-            // several bindings that can be changed, in what a borrowing call
-            // returns: own.hk tells them apart (insideOf). The IR has no such
-            // place yet, and a change of one would end the others
-            // shortcut: a part of a result is written as if the source had
-            // the payload, which misses a change of the source here, until
-            // Verify.lean knows insideOf's places (docs/limits.md)
-            let ipl = c.placeOf(x.X)
-            let mut named = 0
-            for b in x.Bindings {
-                if c.defOf(b.Id) >= 0 {
-                    named++
-                }
-            }
-            let apart = ipl.opaque && ipl.mutable && named > 1
-            if apart && (ipl.root < 0 || x.X is syntax.ECall(_)) {
-                w.vpend(c, "call-sources-behind-borrow") // let first
-                return
-            }
             for i in 0..len(x.Bindings) {
                 let mut bsub = sub
                 if sub != "" {
@@ -1528,8 +1515,6 @@ func (w mut VWriter) vread(c Checker, p load.Program, e syntax.Expr) {
                     w.vcloHolders.set(b, true) // a holder, though bound as a borrow
                     w.vemit(c, fmt.Sprintf("hnew %v %v", c.vsym(b), vpos(x.Pos)))
                     w.vflow(c, b, x.X, x.Pos)
-                } else if apart {
-                    w.vlockAt(c, b, ipl, bsub, x.Pos)
                 } else {
                     w.vlockPlace(c, b, x.X, bsub, x.Pos)
                 }

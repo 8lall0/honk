@@ -324,14 +324,6 @@ The whole-program composition (each call running its callee) is argued in proof/
   store it in, even if it does not: a call with a holder lent mut refuses any
   temporary whose type has a part the holder could borrow; a `let` first.
 
-- The IR has no place "somewhere inside b, the same one each time" (own.hk's
-  `.?N`): a payload of a borrowed result bound to a name first (`let e =
-  b.item(0)`, `e is Word(w)`), or several bindings of one that can be
-  changed, are written as parts of b itself. Their borrow of b is own.hk's
-  alone to judge: Verify.lean's `overlap` and `covered` need such a segment.
-  Two changeable bindings straight from a call (`f() is V(a, b)`) are refused
-  ("bind its result with let first").
-
 - verify.hk, which writes the ownership IR honkverify judges, is
   unproven Honk code written per statement form: a form it writes no
   event for is accepted by the Lean verifier whatever own.hk does (the

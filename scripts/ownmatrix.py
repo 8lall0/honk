@@ -139,6 +139,10 @@ BASES = {
         {
             "is": ("if h.at(0) is A(t) {", "str", "h"),
             "ispart": ("if h.q(0).e is A(t) {", "str", "h"),
+            "isname": ("let r = h.at(0)\n    if r is A(t) {", "str", "h"),
+            "isnamepart": ("let r = h.q(0)\n    if r.e is A(t) {", "str", "h"),
+            "ismutname": ("let r = h.mq(0)\n    if r.e is A(t) {", "mutstr", "h"),
+            "istwoname": ("let r = pick(h, _h2)\n    if r is A(t) {", "str", "h"),
             "ismut": ("if h.mq(0).e is A(t) {", "str", "h"),
             "istwo": ("if pick(h, _h2) is A(t) {", "str", "h"),
             "istwo2": ("if pick(_h2, h) is A(t) {", "str", "h"),
@@ -231,7 +235,7 @@ if __name__ == "__main__":
     os.makedirs(WORK)
     open(os.path.join(WORK, "honk.mod"), "w").write("module m\n")
     with ThreadPoolExecutor(os.cpu_count()) as ex:
-        res = list(ex.map(run, cases()))
+        res = list(ex.map(run, (c for c in cases() if c[0].startswith(tuple(sys.argv[3:]) or ""))))
     holes = [r for r in res if r[1] and not r[2]]
     false = [r for r in res if not r[1] and r[2]]
     for n, _, _, m, _ in holes:

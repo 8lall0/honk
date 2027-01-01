@@ -952,6 +952,15 @@ it (the writer's `boxSteps`): `c.wipe()` with c a *T changes `c.*`'s fields.
 Two ranges of one list in a call are members of a checked group
 (`[#g:n:]`, `Seg.rchk`), with `chk`'s overlap rule.
 
+Numbered places (2027-01-01): what one evaluation of a borrowing call names
+is `.?n` (`Seg.part`), somewhere inside the call's source and the same place
+each time. `overlap` tells two parts of it apart and lets anything else meet
+it. Where two paths part at such a segment (`parted`) their lengths do not say
+which is above the other, so the machine's `above` and `atOrAbove` take both
+ways, `covered` takes none, and `passedOn` does not pass. That a number stands
+for one place while borrows of it live is the writer's claim, as a `chk`
+group's is.
+
 A6 starts with the translation validator (check/gvalidate.hk):
 GenBounds.lean proves the arithmetic of its bounds rules (`lt_ok`,
 `up_ok`, `down_ok`), GenDrops.lean its drop states over every path
