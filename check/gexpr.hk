@@ -205,7 +205,8 @@ func (g mut Gen) move(ck Checker, p load.Program, e syntax.Expr) (string, i64) {
         return v, t
     }
     let kt = g.knownType(ck, e)
-    if kt >= 0 && g.isCopy(ck, kt) && !g.plainCopy(ck, kt) && !ck.info.SpecMoves.has(exprId(e)) {
+    let borrows = kt >= 0 && ck.ts.kind(kt) != KBorrow && ck.ts.holdsBorrow(kt) // (gvalidate tells their bits from owned ones by the helper)
+    if kt >= 0 && g.isCopy(ck, kt) && (borrows || !g.plainCopy(ck, kt)) && !ck.info.SpecMoves.has(exprId(e)) {
         // a copy of chan handles held by a variable, field or element counts
         // as new handles; the original keeps its own
         let addr, pt, ok = g.place(ck, p, e)
@@ -2123,10 +2124,19 @@ func (g mut Gen) srcArg(ck Checker, p load.Program, x syntax.Expr, param i64) st
 // change is counted, and the interface points to that copy.
 func (g mut Gen) ifaceArg(ck Checker, p load.Program, x syntax.Expr, noAlias bool) string {
     let t = ck.typeOf(x)
-    if ck.ts.isIface(t) || !ck.placeOf(x).isPlace || !g.countArg(ck, x, t, noAlias) {
+    if ck.ts.isIface(t) || ck.ts.kind(t) == KBorrow {
         return g.borrowIface(ck, p, x)
     }
-    return g.spill(ck, g.ifaceValue(g.countedArg(ck, p, x), g.typeDesc(ck, t, exprPos(x))), TAny, false, exprPos(x))
+    let mut addr = ""
+    if g.isCopy(ck, t) && !g.needsDrop(ck, t) && (ck.info.KeptOperands.has(exprId(x)) || ck.placeOf(x).isPlace && !noAlias && !g.unreachedByCall(ck, x)) {
+        // plain bits (a number): a copy of them, as what they are in may go
+        addr = g.spill(ck, g.value(ck, p, x), t, false, exprPos(x))
+    } else if (ck.info.KeptOperands.has(exprId(x)) || ck.placeOf(x).isPlace) && g.countArg(ck, x, t, noAlias) {
+        addr = g.countedArg(ck, p, x)
+    } else {
+        return g.borrowIface(ck, p, x)
+    }
+    return g.spill(ck, g.ifaceValue(addr, g.typeDesc(ck, t, exprPos(x))), TAny, false, exprPos(x))
 }
 
 // readArg evaluates a by-value read argument; a *T passed as a T is read

@@ -625,7 +625,11 @@ func (c Checker) srcArgs0(call syntax.CallExpr, ci CallInfo) []SrcArg from call 
                 // a & field passed to a &T parameter: the callee gets what it borrows
                 sp_ = ".&" + s.Path
             }
-            if i < len(ci.Params) {
+            let deref = i < len(ci.Params) && c.ts.kind(ci.Params[i].T) != KBorrow && c.ts.kind(c.typeOf(call.Args[i].X)) == KBorrow && c.info.DerefArgs.has(exprId(call.Args[i].X))
+            if deref && (call.Args[i].X is syntax.ESelector(_) || call.Args[i].X is syntax.EIndex(_)) {
+                sp_ = ".&" + s.Path // ... or to a T one
+            }
+            if i < len(ci.Params) && !deref {
                 sp_ = c.boxSteps(call.Args[i].X, ci.Params[i].T) + sp_
             }
             append(mut out, SrcArg{ X: call.Args[i].X, Path: sp_ })
@@ -686,8 +690,8 @@ func (c Checker) exprSrcArgs(e syntax.Expr) []SrcArg from e {
 func (c mut Checker) olockCall(s syntax.LetStmt, st mut OState) {
     let cid, _ = c.info.CallLets.get(s.Id)
     let ci, _ = c.info.Calls.getClone(cid)
-    if s.Value is syntax.ECall(call) {
-        let srcs = c.srcArgs(call, ci)
+    if s.Value is syntax.ECall(_) {
+        let srcs = c.partSrcs(s.Value)
         for i in 0..len(s.Names) {
             if i >= len(ci.Results) || c.ts.list[ci.Results[i]].Kind != KBorrow || s.Names[i].Name == "_" || s.Names[i].Check {
                 continue
@@ -1426,6 +1430,9 @@ func (c Checker) origins(e syntax.Expr) []OLock {
                     }
                 }
             }
+            for l in c.tempHeld(e) {
+                append(mut out, l)
+            }
             return out
         }
         let pl = c.placeOf(e)
@@ -1460,6 +1467,10 @@ func (c Checker) origins(e syntax.Expr) []OLock {
                 if spl.isPlace && spl.root >= 0 {
                     for l in c.resolveAll(spl.root, spl.path + sa.Path + inside, mut ch) {
                         append(mut out, l)
+                    }
+                } else if !spl.isPlace {
+                    for l in c.heldOrWithin(sa.X) {
+                        append(mut out, OLock{ sym: -1, root: l.root, path: l.path + inside })
                     }
                 }
             }
@@ -1606,6 +1617,46 @@ func (c Checker) partSrcs(e &syntax.Expr) []SrcArg from e {
         }
     }
     return out
+}
+
+// tempHeld is what the temporary that e is a part of holds, when it holds
+// borrows (all(p)[0].w): e may be read through any of them. Of a borrowing
+// call too, what its sources that are such temporaries hold (same(all(p)[0])).
+func (c Checker) tempHeld(e syntax.Expr) []OLock {
+    let mut out []OLock
+    match e {
+        syntax.ESelector(s) {
+            if !c.info.Sels.has(s.Id) && !c.placeOf(e).isPlace {
+                out = c.heldOrWithin(s.X)
+            }
+        }
+        syntax.EIndex(x) {
+            if !c.placeOf(e).isPlace {
+                out = c.heldOrWithin(x.X)
+            }
+        }
+        else {
+        }
+    }
+    for sa in c.partSrcs(e) {
+        if !c.placeOf(sa.X).isPlace {
+            for l in c.heldOrWithin(sa.X) {
+                append(mut out, OLock{ sym: -1, root: l.root, path: l.path + inside })
+            }
+        }
+    }
+    return out
+}
+
+func (c Checker) heldOrWithin(e syntax.Expr) []OLock {
+    let inner = c.tempHeld(e)
+    if len(inner) > 0 {
+        return inner
+    }
+    if c.info.Types.has(exprId(e)) && c.ts.holdsBorrow(c.typeOf(e)) {
+        return c.origins(e)
+    }
+    return []OLock{}
 }
 
 // insidePath is pl's path, marked inside when pl is opaque.

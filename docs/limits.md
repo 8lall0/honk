@@ -449,3 +449,5 @@ rename refuses, with the reason, what it cannot rename everywhere (the renamed f
 ## Local borrows
 
 after `let t = mut w.l[0]`, writing through a borrow made from `t` (`let c = mut t.x`) ends `t`: a later use of `t` is refused. So does `t.x op= v` where the place calls a function other than `len` (`t.xs[f()] += 1`), or where `v` calls a closure or an interface's method, or passes one: write `let i = f()` or `let n = v` first.
+
+a `&mut T` result that may point into several values (`let t = pick(mut a, mut b)`): writing through a second borrow of it (`let z = mut t`, then `z.n = 1`) ends both, with a message that calls it a checker bug; write through `t` itself. A closure cannot capture a borrow of several values.

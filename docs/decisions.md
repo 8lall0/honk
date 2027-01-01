@@ -1680,6 +1680,9 @@ while an index or an operand runs, too. A source that is such a call itself
 kept and returned. A call in a place is walked as any other: what
 `a.at(eat(b)).n` moves is moved. The ownership IR names every call the checker
 found in a function, or the function is refused (`internal-call-not-written`).
+A part of a temporary that holds borrows (`all(a)[0].w`) is
+lent as what the temporary holds. A number read for an interface argument
+(`fmt.Println(a[0].n, clear(mut a))`) is copied before the later arguments run.
 An interface parameter a borrowed result comes from gets an interface made in
 the caller, of the original. `scripts/borrowuse.py` crosses the forms.
 

@@ -963,6 +963,17 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
     for i in 0..len(caps) {
         let s = caps[i]
         c.ouse(s, fl.Pos, mut st)
+        let mut srcs = 0
+        for l in c.ownLocks {
+            if l.sym == s && !l.val && c.ts.kind(c.ts.u(c.syms[s].Type)) != KFunc { // (a closure's are its captures)
+                srcs++
+            }
+        }
+        if srcs > 1 {
+            // (verify.hk writes a capture as one place)
+            c.errorf(fl.Pos, fmt.Sprintf("%v may borrow from any of %v values, and a closure can capture a borrow of one only: pass it as a parameter, or capture a clone of it", c.syms[s].Name, srcs))
+            continue
+        }
         if c.ownLit(fl) && c.ts.holdsBorrow(c.syms[s].Type) {
             c.errorf(fl.Pos, fmt.Sprintf("this closure is kept (returned, stored, or passed own), so it owns its captures, but %v holds borrows (%v), which cannot outlive this function", c.syms[s].Name, c.ts.str(c.syms[s].Type)))
             continue
@@ -1330,7 +1341,9 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         c.kJudge(p, call, ci, i, mode)
         c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name, callee, i, want, isSrcArg(srcs, call.Args[i].X))
         c.otempLocks(borrows, mut temps, mut st)
-        if mode == syntax.ModeRead && c.readsBits(call.Args[i].X, ci.Kind == CallBuiltin) {
+        // (a copy value given to an interface goes by its address)
+        let byAddr = want >= 0 && c.ts.isIface(want) && c.isCopy(c.typeOf(call.Args[i].X)) && !c.info.TakeBorrows.has(exprId(call.Args[i].X))
+        if mode == syntax.ModeRead && (byAddr || c.readsBits(call.Args[i].X, ci.Kind == CallBuiltin)) {
             c.oholdArg(call.Args[i].X, call.Args[i + 1:], mut held, mut st)
         }
     }
@@ -1507,6 +1520,12 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     if c.closureLit(x) >= 0 {
         c.oclosureArg(x, mut borrows, st, fname) // its captures, not the binding
         return
+    }
+    for l in c.tempHeld(x) {
+        // all(p)[0].w: a part of a temporary holding borrows is read through them
+        if mode != syntax.ModeRead || !(known && c.isCopy(t)) || c.ts.kind(t) == KBorrow {
+            c.oborrowArg(BRec{ root: l.root, path: l.path + inside, mut_: mode == syntax.ModeMut || direct, desc: exprString(x), var: -1, own_: "" }, exprPos(x), mut borrows, fname)
+        }
     }
     let srcs = c.partSrcs(x)
     let part = len(c.exprSrcArgs(x)) == 0 // f(...).w: a copy of it is no borrow
@@ -2108,7 +2127,7 @@ func (c mut Checker) olock(sym i64, e syntax.Expr, sub0 string, st mut OState) {
     if pl.root < 0 {
         // part of a borrowing call's result with several sources, or a
         // temporary one
-        for sa in c.opaqueSrcs(e) {
+        for sa in c.partSrcs(e) {
             let spl = c.placeOf(sa.X)
             if !spl.isPlace || spl.root < 0 && !spl.opaque {
                 c.errorf(exprPos(sa.X), fmt.Sprintf("%v borrows from %v, which is a temporary (gone at the end of this statement): store it in a variable first", c.syms[sym].Name, exprString(sa.X)))
@@ -2451,6 +2470,9 @@ func (c mut Checker) ohold(e syntax.Expr, loaded bool, copied bool, h mut Held, 
     let pl = c.placeOf(e)
     let mut ch []i64
     let mut at []OLock
+    for l in c.tempHeld(e) { // a temporary lives to the end of the statement: what it holds may not
+        append(mut at, OLock{ sym: -1, root: l.root, path: l.path + inside })
+    }
     if pl.isPlace && pl.opaque && pl.root < 0 {
         for sa in c.partSrcs(e) {
             let spl = c.placeOf(sa.X)
@@ -2461,7 +2483,9 @@ func (c mut Checker) ohold(e syntax.Expr, loaded bool, copied bool, h mut Held, 
             }
         }
     } else if !pl.isPlace || pl.root < 0 || pl.constant {
-        return // a temporary: it lives to the end of the statement
+        if len(at) == 0 {
+            return
+        }
     } else {
         let mut path = insidePath(pl)
         if loaded {

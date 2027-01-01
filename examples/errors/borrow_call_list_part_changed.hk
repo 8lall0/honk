@@ -1,0 +1,27 @@
+// expect: all(...)[0].w is borrowed for the call by an earlier argument, and this argument changes it
+module main
+
+import "fmt"
+
+struct V {
+    n i64
+    w []string
+}
+
+func all(a []V) []&V from a {
+    let mut out []&V
+    for i in 0..len(a) {
+        append(mut out, a[i])
+    }
+    return out
+}
+
+func clear(a mut []V) i64 {
+    a = []V{}
+    return 7
+}
+
+func main() {
+    let mut a = []V{V{ n: 5, w: []string{"x" + "y"} }}
+    fmt.Println(all(a)[0].w, clear(mut a))
+}

@@ -1,0 +1,19 @@
+// expect: t may borrow from any of 2 values, and a closure can capture a borrow of one only: pass it as a parameter, or capture a clone of it
+module main
+
+import "fmt"
+
+func longer(a []i64, b []i64) &[]i64 from a, b {
+    if len(a) > len(b) {
+        return a
+    }
+    return b
+}
+
+func main() {
+    let a = []i64{1}
+    let b = []i64{1, 2}
+    let t = longer(a, b)
+    let f = func() { fmt.Println(t) }
+    f()
+}

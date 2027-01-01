@@ -584,6 +584,10 @@ func (w mut VWriter) vemitMulti(c Checker, line string) {
             // locks), never in the value itself
             continue
         }
+        if ts[0] == "mutborrow" { // it names no path
+            append(mut w.vlines, fmt.Sprintf("mutborrow %v %v", cd.root, pos))
+            continue
+        }
         let mut out = clone(ts)
         if ts[0] == "assign" {
             out[0] = "change" // a write through the borrow: no moved field comes back
@@ -1044,34 +1048,13 @@ func (w mut VWriter) vlet(c Checker, p load.Program, s syntax.LetStmt) {
     }
 }
 
-// vplaceSources: every source of a borrowing call is a place, not behind
-// a borrow (several are fine when the call is a let's value: vcallLet).
-func (c Checker) vplaceSources(call syntax.CallExpr, ci CallInfo) bool {
-    let srcs = c.srcArgs(call, ci)
-    if len(srcs) == 0 {
-        return false
-    }
-    for sa in srcs {
-        // (a temporary lives through the statement: an argument may borrow one)
-        let pl = c.placeOf(sa.X)
-        if pl.isPlace && pl.opaque && pl.root < 0 {
-            return false
-        }
-    }
-    return true
-}
-
 // vcallLet: let x = f(...) where f returns &T: x borrows the source
 // argument's place (the call itself was written by vlet).
 func (w mut VWriter) vcallLet(c Checker, s syntax.LetStmt) {
     let cid, _ = c.info.CallLets.get(s.Id)
     let ci, _ = c.info.Calls.getClone(cid)
     if s.Value is syntax.ECall(call) {
-        if !c.vplaceSources(call, ci) {
-            w.vpend(c, "let-call-sources-opaque")
-            return
-        }
-        let srcs = c.srcArgs(call, ci)
+        let srcs = c.partSrcs(s.Value)
         for i in 0..len(s.Names) {
             if i >= len(ci.Results) || c.ts.kind(ci.Results[i]) != KBorrow || s.Names[i].Name == "_" || s.Names[i].Check {
                 continue
@@ -1228,8 +1211,8 @@ func (w mut VWriter) vcallSrcs(c Checker, call syntax.CallExpr, ci CallInfo) {
                 if i < len(ci.Params) && ci.Kind != CallValue && ci.Kind != CallIface {
                     path = clone(path[len(c.boxSteps(call.Args[i].X, ci.Params[i].T)):])
                 }
-                if strings.HasPrefix(path, ".&") && ci.Kind != CallValue && ci.Kind != CallIface && i < len(ci.Params) && c.ts.kind(ci.Params[i].T) == KBorrow {
-                    path = clone(path[2:]) // a & field lent to a &T parameter: the parameter is what it points at
+                if strings.HasPrefix(path, ".&") && ci.Kind != CallValue && ci.Kind != CallIface && i < len(ci.Params) && (c.ts.kind(ci.Params[i].T) == KBorrow || c.ts.kind(c.typeOf(call.Args[i].X)) == KBorrow) {
+                    path = clone(path[2:]) // a & field lent to a &T or T parameter: the parameter is what it points at
                 }
             }
         }
@@ -1273,7 +1256,7 @@ func (w mut VWriter) vlockPlace(c Checker, sym i64, e syntax.Expr, sub string, p
     let pl = c.placeOf(e)
     if sym >= 0 && pl.opaque && pl.root < 0 {
         // part of a borrowing call's result with several sources: one of them
-        w.vlockSrcs(c, sym, c.opaqueSrcs(e), insideOf(e) + sub, pos)
+        w.vlockSrcs(c, sym, c.partSrcs(e), insideOf(e) + sub, pos)
         return
     }
     let mut at = clone(sub)
@@ -1602,6 +1585,12 @@ func (w mut VWriter) vindexRead(c Checker, p load.Program, x syntax.IndexExpr) {
 // its value was read, not only its address.
 func (w mut VWriter) vlend(c Checker, e syntax.Expr, loaded bool) bool {
     let pl = c.placeOf(e)
+    if len(c.tempHeld(e)) > 0 && !c.info.KeptOperands.has(exprId(e)) {
+        w.vopen(c, "call b:hold " + vpos(exprPos(e)))
+        w.vtempHeld(c, e, "read", "0", exprPos(e))
+        w.vpartArgs(c, e, "read", "0", "-", exprPos(e))
+        return true
+    }
     if pl.isPlace && pl.opaque && pl.root < 0 && !c.info.KeptOperands.has(exprId(e)) {
         w.vopen(c, "call b:hold " + vpos(exprPos(e)))
         w.vpartArgs(c, e, "read", "0", "-", exprPos(e))
@@ -1613,7 +1602,7 @@ func (w mut VWriter) vlend(c Checker, e syntax.Expr, loaded bool) bool {
     let mut path = insidePath(pl)
     if loaded {
         append(mut path, inside)
-    } else if stablePath(path) {
+    } else if stablePath(path) && !c.syms[pl.root].Borrow && !strings.Contains(path, ".&") {
         return false
     }
     let pos = vpos(exprPos(e))
@@ -1906,6 +1895,15 @@ func (w mut VWriter) vpartArgs(c Checker, x syntax.Expr, word string, idx string
     }
 }
 
+// vtempHeld lends what the temporary x is a part of holds (tempHeld).
+func (w mut VWriter) vtempHeld(c Checker, x syntax.Expr, word string, idx string, pos syntax.Pos) {
+    for l in c.tempHeld(x) {
+        if l.root >= 0 {
+            w.vemit(c, fmt.Sprintf("arg %v %v %v %v - %v", word, c.vsym(l.root), vpath(untagged(l.path) + inside), idx, vpos(pos)))
+        }
+    }
+}
+
 // vconvArg: argument i of call is a value holding borrows converted to an
 // interface (keeps.hk): passed own, or a source of the call's borrowed
 // result, it is refused here (bad); else it is written as a read argument
@@ -1984,6 +1982,9 @@ func (w mut VWriter) varg(c Checker, p load.Program, x syntax.Expr, mode i64, id
     if w.vclosureLit(c, x) >= 0 {
         w.vclosureArg(c, x, pos)
         return
+    }
+    if len(c.tempHeld(x)) > 0 && (mode != syntax.ModeRead || !(known && c.isCopy(t)) || c.ts.kind(t) == KBorrow) {
+        w.vtempHeld(c, x, vword(mode == syntax.ModeMut || direct), idx, pos)
     }
     if pl.isPlace && pl.opaque && pl.root < 0 {
         // a borrowing call of several sources, or a part of its result

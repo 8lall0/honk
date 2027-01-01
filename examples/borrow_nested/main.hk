@@ -1,0 +1,58 @@
+// Borrowing calls inside one another, let, ranged over and kept; values read
+// for a call whose later argument changes where they were.
+module main
+
+import "fmt"
+
+struct V {
+    n i64
+    w []string
+}
+
+struct Held {
+    v &V
+}
+
+func at(a []V, i i64) &V from a {
+    return a[i]
+}
+
+func longer(a []V, b []V) &V from a, b {
+    if len(a) > len(b) {
+        return a[0]
+    }
+    return b[0]
+}
+
+func same(v &V) &V from v {
+    return v
+}
+
+func clear(a mut []V) i64 {
+    a = []V{}
+    return 7
+}
+
+func mk(s string) []V {
+    return []V{V{ n: len(s), w: []string{s + "0", s + "1"} }}
+}
+
+func main() {
+    let mut a = mk("a")
+    let b = mk("bb")
+    let t = same(longer(a, b))
+    fmt.Println(t.n, t.w)
+    let w = longer(a, b).w
+    fmt.Println(w[1])
+    for s in same(at(a, 0)).w {
+        fmt.Println(s)
+    }
+    let mut kept []Held
+    append(mut kept, Held{ v: t })
+    append(mut kept, kept[0]) // copied: it holds the same borrow
+    fmt.Println(kept[1].v.w[0], len(kept))
+    // the number is read before the list goes
+    fmt.Println(a[0].n, clear(mut a))
+    a = mk("ccc")
+    fmt.Println(at(a, 0).n, clear(mut a), len(a))
+}

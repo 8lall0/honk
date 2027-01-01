@@ -296,6 +296,17 @@ func (w mut VWriter) vholdPlace(c Checker, h i64, x syntax.Expr, sub string, pos
 // vholdThrough: holder h borrows root's path; through a local holder
 // (.& after root), each place that one may point at.
 func (w mut VWriter) vholdThrough(c Checker, h i64, root i64, path string, pos syntax.Pos) {
+    if w.vmulti.has(root) {
+        // a borrow of several places: each of them
+        w.vemit(c, fmt.Sprintf("use %v - %v", c.vsym(root), vpos(pos)))
+        for cd in w.vflat(c, root, path, 0) {
+            let r = c.vsymId(cd.root)
+            if r >= 0 {
+                w.vhold(c, h, r, untagged(cd.path), pos)
+            }
+        }
+        return
+    }
     if w.vcallBinding(c, root) {
         // a borrowing call's result: somewhere inside its sources (through
         // its locks), or the call's not-found slot
