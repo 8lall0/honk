@@ -1,82 +1,67 @@
 module jpeg
 
-import "image"
 import "simd"
 
-// whole puts the components together.
-func (d decoder) whole() image.Image {
+// put makes the rows to y (not y) that are not made yet.
+func (d mut decoder) put(y i64) {
+    for d.made < y {
+        d.next()
+        d.made++
+    }
+}
+
+// next puts the components of a row together.
+func (d mut decoder) next() {
     let n = len(d.planes)
     if n == 1 {
-        let mut out = image.New(d.w, d.h, image.Gray)
         let p = d.planes[0]
-        for y in 0..d.h {
-            copy(mut out.Pix[y * d.w:(y + 1) * d.w], p.pix[y * p.across * 8:y * p.across * 8 + d.w])
-        }
-        return out
+        let at = d.made % p.rows * p.across * 8
+        copy(mut d.out.Pix[d.made * d.w:(d.made + 1) * d.w], p.pix[at:at + d.w])
+        return
     }
-    let mut mixed = true // as light and two colors, not as they are
-    if n == 3 {
-        if d.jfif {
-        } else if d.adobe >= 0 {
-            mixed = d.adobe != 0
-        } else {
-            mixed = !(d.planes[0].id == 'R' && d.planes[1].id == 'G' && d.planes[2].id == 'B')
+    for k in 0..n {
+        let mut part = take(mut d.parts[k])
+        d.row(k, d.made, mut part)
+        d.parts[k] = part
+    }
+    let a = d.parts[0][:d.w]
+    let b = d.parts[1][:d.w]
+    let c = d.parts[2][:d.w]
+    let at = d.made * d.w * 4
+    let out = mut d.out.Pix
+    if d.mixed {
+        for x in colored(mut out[at:at + d.w * 4], a, b, c)..d.w {
+            let l = i64(a[x])
+            let cb = i64(b[x]) - 128
+            let cr = i64(c[x]) - 128
+            out[at + x * 4] = pinch(l + (91881 * cr + 32768) >> 16)
+            out[at + x * 4 + 1] = pinch(l + (-22554 * cb - 46802 * cr + 32768) >> 16)
+            out[at + x * 4 + 2] = pinch(l + (116130 * cb + 32768) >> 16)
+            out[at + x * 4 + 3] = 255
         }
     } else {
-        mixed = d.adobe == 2
+        for x in 0..d.w {
+            out[at + x * 4] = a[x]
+            out[at + x * 4 + 1] = b[x]
+            out[at + x * 4 + 2] = c[x]
+            out[at + x * 4 + 3] = 255
+        }
     }
-    let mut format = image.RGBA
     if n == 4 {
-        format = image.CMYK
-    }
-    let mut out = image.New(d.w, d.h, format)
-    let mut rows [][]u8
-    for _ in 0..n {
-        append(mut rows, make([]u8, d.w + 8))
-    }
-    for y in 0..d.h {
-        for k in 0..n {
-            d.row(k, y, mut rows[k])
-        }
-        let at = y * d.w * 4
-        let a = rows[0][:d.w]
-        let b = rows[1][:d.w]
-        let c = rows[2][:d.w]
-        if mixed {
-            for x in colored(mut out.Pix[at:at + d.w * 4], a, b, c)..d.w {
-                let l = i64(a[x])
-                let cb = i64(b[x]) - 128
-                let cr = i64(c[x]) - 128
-                out.Pix[at + x * 4] = pinch(l + (91881 * cr + 32768) >> 16)
-                out.Pix[at + x * 4 + 1] = pinch(l + (-22554 * cb - 46802 * cr + 32768) >> 16)
-                out.Pix[at + x * 4 + 2] = pinch(l + (116130 * cb + 32768) >> 16)
-                out.Pix[at + x * 4 + 3] = 255
-            }
-        } else {
-            for x in 0..d.w {
-                out.Pix[at + x * 4] = a[x]
-                out.Pix[at + x * 4 + 1] = b[x]
-                out.Pix[at + x * 4 + 2] = c[x]
-                out.Pix[at + x * 4 + 3] = 255
-            }
-        }
-        if n == 4 {
-            // Adobe's programs write no ink as 255; mixed colors are of that
-            let ink = rows[3][:d.w]
-            for x in 0..d.w {
-                out.Pix[at + x * 4 + 3] = ink[x]
-                if d.adobe >= 0 {
-                    out.Pix[at + x * 4 + 3] = 255 - ink[x]
-                    if !mixed {
-                        out.Pix[at + x * 4] = 255 - out.Pix[at + x * 4]
-                        out.Pix[at + x * 4 + 1] = 255 - out.Pix[at + x * 4 + 1]
-                        out.Pix[at + x * 4 + 2] = 255 - out.Pix[at + x * 4 + 2]
-                    }
+        // Adobe's programs write no ink as 255; mixed colors are of that
+        let ink = d.parts[3][:d.w]
+        for x in 0..d.w {
+            out[at + x * 4 + 3] = ink[x]
+            if d.adobe >= 0 {
+                out[at + x * 4 + 3] = 255 - ink[x]
+                if !d.mixed {
+                    out[at + x * 4] = 255 - out[at + x * 4]
+                    out[at + x * 4 + 1] = 255 - out[at + x * 4 + 1]
+                    out[at + x * 4 + 2] = 255 - out[at + x * 4 + 2]
                 }
             }
         }
     }
-    return out
 }
 
 // colored does as many pixels as go 16 at a time, and returns how many.
@@ -158,12 +143,12 @@ func (d decoder) row(k i64, y i64, out mut []u8) {
     let p = d.planes[k]
     let stride = p.across * 8
     if p.h == d.maxH && p.v == d.maxV {
-        copy(mut out[:d.w], p.pix[y * stride:y * stride + d.w])
+        copy(mut out[:d.w], p.pix[y % p.rows * stride:y % p.rows * stride + d.w])
         return
     }
     let smooth = p.w > 2
     if p.h * 2 == d.maxH && p.v == d.maxV && smooth {
-        let line = p.pix[y * stride:y * stride + p.w]
+        let line = p.pix[y % p.rows * stride:y % p.rows * stride + p.w]
         for x in 0..p.w {
             let v = i64(line[x]) * 3
             out[x * 2] = u8((v + i64(line[max(x - 1, 0)]) + 1) >> 2)
@@ -177,8 +162,8 @@ func (d decoder) row(k i64, y i64, out mut []u8) {
         if y % 2 == 0 {
             far = max(near - 1, 0)
         }
-        let a = p.pix[near * stride:near * stride + p.w]
-        let b = p.pix[far * stride:far * stride + p.w]
+        let a = p.pix[near % p.rows * stride:near % p.rows * stride + p.w]
+        let b = p.pix[far % p.rows * stride:far % p.rows * stride + p.w]
         if p.h == d.maxH {
             for x in 0..p.w {
                 out[x] = u8((i64(a[x]) * 3 + i64(b[x]) + 1 + y % 2) >> 2)
@@ -200,7 +185,7 @@ func (d decoder) row(k i64, y i64, out mut []u8) {
         }
         return
     }
-    let from = y * p.v / d.maxV * stride
+    let from = y * p.v / d.maxV % p.rows * stride
     for x in 0..d.w {
         out[x] = p.pix[from + x * p.h / d.maxH]
     }

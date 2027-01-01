@@ -196,6 +196,11 @@ func (d mut decoder) scan(part []u8, data []u8, from i64) (i64, error) {
             return 0, bad("no quantization table")
         }
     }
+    // all components in one scan: the picture is made on the way
+    let whole = !d.progressive && n == len(d.planes)
+    if !d.progressive && len(d.parts) == 0 {
+        d.start(!whole)
+    }
     let mut block [64]i16
     let mut run = 0 // blocks that have nothing more
     let mut left = d.restart
@@ -249,6 +254,9 @@ func (d mut decoder) scan(part []u8, data []u8, from i64) (i64, error) {
         }
         if s.extra > 512 {
             return 0, short(data, s) // (not on and on with nothing)
+        }
+        if whole && (u + 1) % unitsX == 0 {
+            d.ready((u + 1) / unitsX)
         }
     }
     if s.extra > s.n {
@@ -366,7 +374,7 @@ func (s mut source) block(data []u8, dc huff, ac huff, q [64]i64, p mut plane, a
     }
     s.bits = hold
     s.n = have
-    idct(mut p.pix, (at / p.across * p.across * 8 + at % p.across) * 8, p.across * 8, mut b, last)
+    idct(mut p.pix, (at / p.across * 8 % p.rows * p.across + at % p.across) * 8, p.across * 8, mut b, last)
     return error.No
 }
 

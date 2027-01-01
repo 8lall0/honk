@@ -29,13 +29,11 @@ func clamp(v i64) u8 {
 // enough for what a JPEG file may hold; another's picture is noise anyway.
 func idct(pix mut []u8, at i64, stride i64, b mut [64]i16, last i64) {
     if last == 0 {
-        let v = clamp((i64(b[0]) << 2 + 16) >> 5)
+        let v = wrapMul(u64(clamp((i64(b[0]) << 2 + 16) >> 5)), 0x0101010101010101)
         b[0] = 0
         for y in 0..8 {
             let row = at + y * stride
-            for x in 0..8 {
-                pix[row + x] = v
-            }
+            binary.LittleEndian.PutUint64(mut pix[row:row + 8], v)
         }
         return
     }
