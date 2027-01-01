@@ -1,0 +1,30 @@
+// What m.getMut(k) gives can be captured by a closure: it borrows the map
+// (or the empty value it gives for a missing key), one place.
+module main
+
+import "fmt"
+
+struct P {
+    n i64
+    s string
+}
+
+struct S {
+    c map[string]P
+}
+
+func use(f func()) {
+    f()
+}
+
+func main() {
+    let mut s S
+    s.c.set("a", P{ n: 2, s: "y" })
+    let g, ok = s.c.getMut("a")
+    use(func() { fmt.Println(g.s, g.n, ok) })
+    g.n++
+    let h, found = s.c.getMut("b")
+    use(func() { fmt.Println(h.s == "", h.n, found) })
+    let now, _ = s.c.getClone("a")
+    fmt.Println(now.n)
+}
