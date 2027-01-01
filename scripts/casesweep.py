@@ -89,7 +89,7 @@ def sweep(name, honk, W, pre, jobs, control, stale):
                 v = 'PANIC'
             elif stale(j[1], r.stdout):
                 v = 'STALE'
-            out.append((j, v, r.stderr if r.returncode else r.stdout))
+            out.append((j, v, r.stderr if r.returncode or v == 'FAULT' else r.stdout))
         return out
 
     count, accepted = {}, []
