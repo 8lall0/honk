@@ -1,0 +1,99 @@
+module main
+
+import "fmt"
+
+interface Shape {
+    Area() i64
+}
+
+interface Named {
+    Shape
+    Name() string
+}
+
+struct Rect {
+    Width  i64
+    Height i64
+}
+
+func (r Rect) Area() i64 {
+    return r.Width * r.Height
+}
+
+func (r Rect) Name() string {
+    return "rect"
+}
+
+struct Square {
+    Side i64
+}
+
+func (s Square) Area() i64 {
+    return s.Side * s.Side
+}
+
+enum Mark {
+    None
+    Dot(Square)
+    Line(i64)
+}
+
+struct Stack[T any] {
+    Items []T
+}
+
+func (s mut Stack[T]) Push(x own T) {
+    append(mut s.Items, x)
+}
+
+func total[T Shape](xs []T) i64 {
+    let mut sum = 0
+    for x in xs {
+        let one = x.Area()
+        sum += one
+    }
+    return sum
+}
+
+func widest(xs []Rect, f func(Rect) i64) i64 {
+    let mut w = 0
+    for r in xs {
+        w = max(w, f(r))
+    }
+    return w
+}
+
+func size(m Mark) i64 {
+    match m {
+        Mark.Dot(s) {
+            return s.Area()
+        }
+        Mark.Line(n) {
+            return n
+        }
+        Mark.None {
+            return 0
+        }
+    }
+}
+
+func show(s Named) string {
+    return fmt.Sprintf("%v %v", s.Name(), s.Area())
+}
+
+// honk lsp's session (the lsp file) renames in this file
+func main() {
+    let rs = []Rect{Rect{ Width: 2, Height: 3 }}
+    let mut st = Stack[Mark]{}
+    st.Push(Mark.Dot(Square{ Side: 4 }))
+    st.Push(Mark.Line(5))
+    st.Push(Mark.None)
+    for m in st.Items {
+        if m is Mark.Dot(s) {
+            fmt.Println(s.Side)
+        }
+        fmt.Println(size(m))
+    }
+    fmt.Println(total(rs), total([]Square{Square{ Side: 1 }}), show(rs[0]))
+    fmt.Println(widest(rs, func(r Rect) i64 { return r.Width }))
+}

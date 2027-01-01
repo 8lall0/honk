@@ -1107,18 +1107,21 @@ func (ps mut parser) matchPattern() Expr {
         ie.Type = ps.typeExpr()
         ie.HasType = true
     } else {
-        let name, _ = ps.expectIdent()
+        let name, np = ps.expectIdent()
         ie.Variant = name
+        ie.NamePos = np
         if ps.isOp(".") {
             ps.advance()
-            let sel, _ = ps.expectIdent()
+            let sel, sp = ps.expectIdent()
             ie.Mod = take(mut ie.Variant)
             ie.Variant = sel
+            ie.NamePos = sp
             if ps.isOp(".") {
                 ps.advance()
-                let v, _ = ps.expectIdent()
+                let v, vp = ps.expectIdent()
                 ie.Enum = take(mut ie.Variant)
                 ie.Variant = v
+                ie.NamePos = vp
             }
         }
     }
@@ -1655,20 +1658,23 @@ func (ps mut parser) cmpExpr() Expr {
             ie.Type = ps.typeExpr()
             ie.HasType = true
         } else {
-            let name, _ = ps.expectIdent()
+            let name, np = ps.expectIdent()
             ie.Variant = name
+            ie.NamePos = np
         }
         if !composite && ps.isOp(".") {
             ps.advance()
-            let sel, _ = ps.expectIdent()
+            let sel, sp = ps.expectIdent()
             ie.Mod = take(mut ie.Variant)
             ie.Variant = sel
+            ie.NamePos = sp
             if ps.isOp(".") {
                 // mod.Enum.Variant
                 ps.advance()
-                let v, _ = ps.expectIdent()
+                let v, vp = ps.expectIdent()
                 ie.Enum = take(mut ie.Variant)
                 ie.Variant = v
+                ie.NamePos = vp
             }
         }
         if !composite && ps.isOp("[") {

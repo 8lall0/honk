@@ -673,7 +673,7 @@ func (s mut Server) atPosition(method string, pp PositionParams) string {
             return marshal(s.location(u, e.Def, 0))
         }
         "textDocument/references" {
-            let locs, _ = s.uses(dir, u, e)
+            let locs, _ = s.uses(dir, u, e, false)
             return marshal(locs)
         }
         else {
@@ -795,19 +795,25 @@ func (s mut Server) calls(incoming bool, item CallHierarchyItem) string {
 // uses is where the name of e, an entry of u (the module in dir), is used and
 // declared: in what u is made of, and in the project's other modules, which u
 // knows nothing of (those that import it, and tests). The second result is
-// one of them that could not be read, "" for none.
-func (s mut Server) uses(dir string, u Unit, e check.LspEntry) ([]Location, string) {
+// one of them that could not be read, "" for none. With related, those of
+// the methods that share e's name by an interface too.
+func (s mut Server) uses(dir string, u Unit, e check.LspEntry, related bool) ([]Location, string) {
     let mut locs []Location
     let mut seen map[string]bool
-    for r in u.idx.References(e.Def) {
-        s.use(mut locs, mut seen, u, r)
+    let mut defs = []syntax.Pos{e.Def}
+    if related {
+        defs = u.idx.Related(e.Def)
+    }
+    for d in defs {
+        for r in u.idx.References(d) {
+            s.use(mut locs, mut seen, u, r)
+        }
     }
     let mut unread = ""
     // (a lower-case name is its module's own, and u has all of that)
     if e.Def.File <= 0 || e.Def.File >= len(u.names) || e.Name == "" || e.Name[0] < 'A' || e.Name[0] > 'Z' {
         return locs, unread
     }
-    let def = absName(u.root, u.names[e.Def.File])
     for d in modulesNaming(s.open, u.root, e.Name) {
         if d == dir {
             continue
@@ -820,10 +826,20 @@ func (s mut Server) uses(dir string, u Unit, e check.LspEntry) ([]Location, stri
         let c = check.Check(p)
         let names = c.FileNames()
         let o = Unit{ root: clone(p.Root), names: clone(names), wide: s.wideFiles(p.Root, names), idx: c.LspIndex(p) }
-        for i in 1..len(o.names) {
-            if absName(o.root, o.names[i]) == def {
-                for r in o.idx.References(syntax.Pos{ File: i, Line: e.Def.Line, Col: e.Def.Col }) {
-                    s.use(mut locs, mut seen, o, r)
+        for def in defs {
+            let file = absName(u.root, u.names[def.File])
+            for i in 1..len(o.names) {
+                if absName(o.root, o.names[i]) != file {
+                    continue
+                }
+                let mut there = []syntax.Pos{syntax.Pos{ File: i, Line: def.Line, Col: def.Col }}
+                if related {
+                    there = o.idx.Related(there[0])
+                }
+                for t in there {
+                    for r in o.idx.References(t) {
+                        s.use(mut locs, mut seen, o, r)
+                    }
                 }
             }
         }
@@ -931,7 +947,13 @@ func (s mut Server) rename(rp RenameParams) (string, string) {
     }
     let mut byUri map[string][]TextEdit
     let mut after = clone(s.open) // the texts with the new name
-    let locs, unread = s.uses(path.Dir(uriPath(pp.TextDocument.Uri)), u, e)
+    let locs, unread = s.uses(path.Dir(uriPath(pp.TextDocument.Uri)), u, e, true)
+    for d in u.idx.Related(e.Def) {
+        let dn = u.names[d.File]
+        if strings.HasPrefix(dn, "std/") || strings.Contains(dn, "@") {
+            return "", "not renamed: an interface of the standard library or a required module has a method of this name"
+        }
+    }
     if unread != "" {
         return "", "not renamed: " + unread + " may use this name, and cannot be read (honk check says why)"
     }

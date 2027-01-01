@@ -5,6 +5,7 @@ module check
 
 import "fmt"
 import "load"
+import "slices"
 import "strings"
 import "syntax"
 
@@ -45,6 +46,14 @@ struct LspImpl {
     Name  string
 }
 
+// lspMethod is a method of the type or interface declared at Of (an
+// interface's: of what it embeds too).
+struct lspMethod {
+    Of   syntax.Pos
+    Name string
+    Pos  syntax.Pos
+}
+
 // LspIndex is every entry of the program's files, by file.
 struct LspIndex {
     entries []LspEntry
@@ -52,8 +61,10 @@ struct LspIndex {
     syms    []LspSymbol
     funcs   []LspFunc
     impls   []LspImpl // which named types satisfy which interfaces
-    Items   []SymItem // what completion offers (honk symbols' facts)
-    Main    string    // the module's path (its members are offered without a dot)
+    methods []lspMethod
+    at      map[string]i64 // file:line:col → its first entry
+    Items   []SymItem      // what completion offers (honk symbols' facts)
+    Main    string         // the module's path (its members are offered without a dot)
 }
 
 // LspIndex builds the index of p (checked by c).
@@ -63,19 +74,7 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
         for f in 0..len(p.Modules[m].Files) {
             let file = p.Modules[m].Files[f]
             for n in syntax.Index(file) {
-                let mut def = syntax.Pos{}
-                let mut hover = ""
-                if n.Kind == syntax.NType {
-                    let d1, h1 = c.typeTarget(p, m, file, n.Mod, n.Name)
-                    def = d1
-                    hover = h1
-                } else {
-                    let d2, h2 = c.lspTarget(p, n)
-                    def = d2
-                    hover = h2
-                }
-                x.add(LspEntry{ Pos: n.Pos, Len: len(n.Name), Def: def, Hover: hover, Func: strings.HasPrefix(hover, "func "), Name: clone(n.Name),
-                    Key: c.nameKey(n) })
+                x.add(c.lspEntry(p, m, file, n))
             }
             let first = len(x.funcs)
             for fd in file.Funcs {
@@ -90,6 +89,11 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
                 x.add(LspEntry{ Pos: fd.NamePos, Len: len(fd.Name), Def: fd.Pos, Hover: hover, Func: true, Name: clone(fd.Name) })
                 append(mut x.funcs, LspFunc{ Name: clone(name), Pos: fd.Pos, Name0: fd.NamePos })
                 append(mut x.syms, LspSymbol{ Name: name, Kind: kind, Pos: fd.Pos, Detail: hover })
+                x.typeParams(fd.TypeParams)
+                if fd.HasRecv {
+                    let of, _ = c.typeTarget(p, m, file, "", c.recvName(fd))
+                    append(mut x.methods, lspMethod{ Of: of, Name: clone(fd.Name), Pos: fd.Pos })
+                }
             }
             // each function runs to the line before the next (in source order)
             for i in first..len(x.funcs) {
@@ -103,6 +107,7 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
             // declarations name themselves (for references and rename)
             for sd in file.Structs {
                 append(mut x.syms, LspSymbol{ Name: clone(sd.Name), Kind: 23, Pos: sd.Pos, Detail: "struct " + sd.Name })
+                x.typeParams(sd.TypeParams)
                 x.add(LspEntry{ Pos: sd.NamePos, Len: len(sd.Name), Def: sd.Pos, Hover: "struct " + sd.Name, Name: clone(sd.Name) })
                 for fl in sd.Fields {
                     let mut ft = ""
@@ -114,11 +119,20 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
             }
             for ed in file.Enums {
                 append(mut x.syms, LspSymbol{ Name: clone(ed.Name), Kind: 10, Pos: ed.Pos, Detail: "enum " + ed.Name })
+                x.typeParams(ed.TypeParams)
                 x.add(LspEntry{ Pos: ed.NamePos, Len: len(ed.Name), Def: ed.Pos, Hover: "enum " + ed.Name, Name: clone(ed.Name) })
+                for v in ed.Variants {
+                    x.add(LspEntry{ Pos: v.Pos, Len: len(v.Name), Def: v.Pos, Hover: ed.Name + "." + v.Name, Name: clone(v.Name) })
+                }
             }
             for id in file.Interfaces {
                 append(mut x.syms, LspSymbol{ Name: clone(id.Name), Kind: 11, Pos: id.Pos, Detail: "interface " + id.Name })
+                x.typeParams(id.TypeParams)
                 x.add(LspEntry{ Pos: id.NamePos, Len: len(id.Name), Def: id.Pos, Hover: "interface " + id.Name, Name: clone(id.Name) })
+                for im in id.Methods {
+                    x.add(LspEntry{ Pos: im.Pos, Len: len(im.Name), Def: im.Pos, Hover: id.Name + "." + im.Name, Name: clone(im.Name) })
+                }
+                c.lspIfaceMethods(p, id.Pos, id.Pos, 0, mut x.methods)
             }
             for td in file.Types {
                 x.add(LspEntry{ Pos: td.NamePos, Len: len(td.Name), Def: td.Pos, Hover: "type " + td.Name, Name: clone(td.Name) })
@@ -129,6 +143,7 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
             }
         }
     }
+    c.lspCopies(p, mut x)
     // implementations: closed world, so every type that satisfies each
     // interface (instances of one generic type once)
     for i in 0..len(c.ts.named) {
@@ -157,6 +172,238 @@ func (c Checker) LspIndex(p load.Program) LspIndex {
     x.Items = c.SymbolItems(p)
     x.Main = clone(c.modPaths[p.Main])
     return x
+}
+
+// lspEntry is what n, a name in file of module m, names.
+func (c Checker) lspEntry(p load.Program, m i64, file syntax.File, n syntax.Named) LspEntry {
+    let mut def = syntax.Pos{}
+    let mut hover = ""
+    if n.Kind == syntax.NIs && c.info.IsVariants.has(n.Id) {
+        let v, _ = c.info.IsVariants.get(n.Id)
+        def = c.variantDef(p, v)
+        hover = c.ts.named[v.Named].Name + "." + n.Name
+    } else if n.Kind == syntax.NType || n.Kind == syntax.NIs {
+        let d1, h1 = c.typeTarget(p, m, file, n.Mod, n.Name)
+        def = d1
+        hover = h1
+    } else {
+        let d2, h2 = c.lspTarget(p, n)
+        def = d2
+        hover = h2
+    }
+    return LspEntry{ Pos: n.Pos, Len: len(n.Name), Def: def, Hover: hover, Func: strings.HasPrefix(hover, "func "), Name: clone(n.Name), Key: c.nameKey(n) }
+}
+
+// lspCopies adds what the checker knows of the source only through its
+// copies, whose names keep their places: a generic function's instances,
+// and what range loops and matches are expanded to. Then the type
+// parameters, by their scope.
+func (c Checker) lspCopies(p load.Program, x mut LspIndex) {
+    let mut of map[i64][2]i64 // a file's number → its module and place there
+    for m in 0..len(p.Modules) {
+        for f in 0..len(p.Modules[m].Files) {
+            let name = c.fileName(p.Modules[m].Files[f].ModulePos.File)
+            if !strings.HasPrefix(name, "std/") {
+                of.set(p.Modules[m].Files[f].ModulePos.File, [2]i64{m, f})
+            }
+        }
+    }
+    for i in c.insts {
+        let mut ns []syntax.Named
+        i.read(func(fd syntax.FuncDecl) {
+            if of.has(fd.Pos.File) {
+                ns = syntax.IndexFunc(fd)
+            }
+        })
+        c.lspMerge(p, of, ns, mut x)
+    }
+    for _, s in c.info.Ranges {
+        let mut ns []syntax.Named
+        s.read(func(st syntax.Stmt) {
+            if of.has(stmtPos(st).File) {
+                ns = syntax.IndexStmt(st)
+            }
+        })
+        c.lspMerge(p, of, ns, mut x)
+    }
+    for i in 0..len(x.entries) {
+        if x.entries[i].Def.File == 0 {
+            let at, ok = of.get(x.entries[i].Pos.File)
+            if ok {
+                x.entries[i].Def = scopedType(p.Modules[at[0]].Files[at[1]], x.entries[i])
+            }
+        }
+    }
+}
+
+// lspMerge adds ns, names of a copy, where the source has the same name.
+func (c Checker) lspMerge(p load.Program, of map[i64][2]i64, ns []syntax.Named, x mut LspIndex) {
+    for n in ns {
+        let k, ok = x.at.get(posKey(n.Pos))
+        let at, ok2 = of.get(n.Pos.File)
+        if !ok || !ok2 || x.entries[k].Name != n.Name {
+            continue
+        }
+        let e = c.lspEntry(p, at[0], p.Modules[at[0]].Files[at[1]], n)
+        if e.Def.File == 0 || e.Def == x.entries[k].Def {
+            continue
+        }
+        if x.entries[k].Def.File == 0 {
+            x.entries[k] = e
+        } else {
+            // x.Area() in a generic function: a method of each instance's type
+            let mut known = false
+            for r in x.References(e.Def) {
+                known = known || r.Pos == e.Pos
+            }
+            if !known {
+                x.add(e)
+            }
+        }
+    }
+}
+
+// scopedType is where the type parameter e names is declared, in the
+// declaration of file that e is in.
+func scopedType(file syntax.File, e LspEntry) syntax.Pos {
+    let mut line = 0
+    let mut def = syntax.Pos{}
+    for fd in file.Funcs {
+        if inner(fd.Pos, fd.TypeParams, e, mut line, mut def) && fd.HasRecv {
+            if fd.Recv.Type is syntax.TNamed(t) {
+                for a in t.Args {
+                    if a is syntax.TNamed(n) {
+                        if n.Name == e.Name {
+                            def = n.Pos
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for sd in file.Structs {
+        inner(sd.Pos, sd.TypeParams, e, mut line, mut def)
+    }
+    for ed in file.Enums {
+        inner(ed.Pos, ed.TypeParams, e, mut line, mut def)
+    }
+    for id in file.Interfaces {
+        inner(id.Pos, id.TypeParams, e, mut line, mut def)
+    }
+    let none []syntax.TypeParam
+    for td in file.Types {
+        inner(td.Pos, none, e, mut line, mut def)
+    }
+    for cd in file.Consts {
+        inner(cd.Pos, none, e, mut line, mut def)
+    }
+    return def
+}
+
+// inner: the declaration at start, of tps, is the last before e so far
+// (line: the last one's); def is then e's among tps.
+func inner(start syntax.Pos, tps []syntax.TypeParam, e LspEntry, line mut i64, def mut syntax.Pos) bool {
+    if start.Line > e.Pos.Line || start.Line < line {
+        return false
+    }
+    line = start.Line
+    def = syntax.Pos{}
+    for tp in tps {
+        if tp.Name == e.Name {
+            def = tp.Pos
+        }
+    }
+    return true
+}
+
+// variantDef is where v is declared.
+func (c Checker) variantDef(p load.Program, v VRef) syntax.Pos {
+    let m = c.ts.named[v.Named].Mod
+    if m < 0 || m >= len(p.Modules) {
+        return syntax.Pos{}
+    }
+    for f in p.Modules[m].Files {
+        for ed in f.Enums {
+            if ed.Pos == c.ts.named[v.Named].Pos && v.Index < len(ed.Variants) {
+                return ed.Variants[v.Index].Pos
+            }
+        }
+    }
+    return syntax.Pos{}
+}
+
+// lspIfaceMethods adds the methods of the interface declared at pos, and of
+// those it embeds, as methods of the one at of.
+func (c Checker) lspIfaceMethods(p load.Program, pos syntax.Pos, of syntax.Pos, depth i64, out mut []lspMethod) {
+    if depth > 20 {
+        return
+    }
+    for m in 0..len(p.Modules) {
+        for f in p.Modules[m].Files {
+            for id in f.Interfaces {
+                if id.Pos != pos {
+                    continue
+                }
+                for im in id.Methods {
+                    append(mut out, lspMethod{ Of: of, Name: clone(im.Name), Pos: im.Pos })
+                }
+                for e in id.Embeds {
+                    let at, _ = c.typeTarget(p, m, f, e.Mod, e.Name)
+                    if at.File > 0 {
+                        c.lspIfaceMethods(p, at, of, depth + 1, mut out)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Related is where the methods are declared that must keep the name of the
+// one declared at def: an interface's method, and that of each type that
+// satisfies it. Any other name: def alone.
+func (x LspIndex) Related(def syntax.Pos) []syntax.Pos {
+    let mut out = []syntax.Pos{def}
+    let mut name = ""
+    for m in x.methods {
+        if m.Pos == def {
+            name = clone(m.Name)
+        }
+    }
+    if name == "" {
+        return out
+    }
+    for let mut i = 0; i < len(out); i++ {
+        for m in x.methods {
+            if m.Pos != out[i] {
+                continue
+            }
+            for im in x.impls {
+                if im.Iface != m.Of && im.Type != m.Of {
+                    continue
+                }
+                for o in x.methods {
+                    if (o.Of == im.Iface || o.Of == im.Type) && o.Name == name && !slices.Contains(out, o.Pos) && x.asks(im, name) {
+                        append(mut out, o.Pos)
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+// asks reports whether im's interface has a method called name.
+func (x LspIndex) asks(im LspImpl, name string) bool {
+    for m in x.methods {
+        if m.Of == im.Iface && m.Name == name {
+            return true
+        }
+    }
+    return false
+}
+
+func posKey(p syntax.Pos) string {
+    return fmt.Sprintf("%v:%v:%v", p.File, p.Line, p.Col)
 }
 
 // nameKey is the type key of what name n is (a variable, a field, a
@@ -200,9 +447,20 @@ func (x mut LspIndex) add(e own LspEntry) {
         return // the checker's own names (.v, .p)
     }
     let f = e.Pos.File
+    let key = posKey(e.Pos)
+    if !x.at.has(key) {
+        x.at.set(key, len(x.entries))
+    }
     let ent = x.byFile.entry(f)
     append(mut ent, len(x.entries))
     append(mut x.entries, e)
+}
+
+// typeParams adds the declarations of tps.
+func (x mut LspIndex) typeParams(tps []syntax.TypeParam) {
+    for tp in tps {
+        x.add(LspEntry{ Pos: tp.Pos, Len: len(tp.Name), Def: tp.Pos, Hover: "type " + tp.Name, Name: clone(tp.Name) })
+    }
 }
 
 // At is the entry at line and col (1-based) of file, if any.
@@ -318,6 +576,9 @@ func (c Checker) lspTarget(p load.Program, n syntax.Named) (syntax.Pos, string) 
                 if ci.Func >= 0 {
                     return c.funcDef(p, ci.Func), c.funcHover(ci.Func, n.Name)
                 }
+                if ci.Kind == CallVariant {
+                    return c.variantDef(p, VRef{ Named: ci.VNamed, Index: ci.VIndex }), c.ts.named[ci.VNamed].Name + "." + n.Name
+                }
             }
             // a field: of the type before the dot
             let mut ftype = ""
@@ -330,6 +591,15 @@ func (c Checker) lspTarget(p load.Program, n syntax.Named) (syntax.Pos, string) 
                 let t = c.ts.derefAll(xt)
                 if c.ts.kind(t) == KNamed {
                     let nm = c.ts.list[t].Named
+                    if c.ts.named[nm].Kind == NIface {
+                        let mut ms []lspMethod
+                        c.lspIfaceMethods(p, c.ts.named[nm].Pos, c.ts.named[nm].Pos, 0, mut ms)
+                        for im in ms {
+                            if im.Name == n.Name {
+                                return im.Pos, c.ts.named[nm].Name + "." + n.Name
+                            }
+                        }
+                    }
                     return c.fieldDef(p, nm, n.Name), fmt.Sprintf("%v.%v %v", c.ts.named[nm].Name, n.Name, ftype)
                 }
             }
@@ -424,10 +694,9 @@ func (c Checker) fieldDef(p load.Program, nm i64, name string) syntax.Pos {
     if m < 0 || m >= len(p.Modules) {
         return syntax.Pos{}
     }
-    let tname = c.ts.named[nm].Name
     for f in p.Modules[m].Files {
         for sd in f.Structs {
-            if sd.Name == tname {
+            if sd.Pos == c.ts.named[nm].Pos { // (an instance has its template's)
                 for fl in sd.Fields {
                     if fl.Name == name {
                         return fl.Pos

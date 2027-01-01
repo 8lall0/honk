@@ -2872,6 +2872,10 @@ so changes made through a borrow count for its base) is invalidated in
 OState like a move; using it afterwards is an error (flow-sensitive: only
 uses after the change). Reads and non-overlapping changes are fine. This
 also fixed is-bindings, which used to dangle after reassigning the subject.
+A borrow made from another (`let c = mut t.x`) notes it (`OLock.via`, Lean's
+`Lock.via`): what then changes through c, strictly below what t points to,
+leaves t usable (2027-01-01); another borrow of the same place, which c was
+not made from, is still invalidated.
 
 ## Partial moves
 

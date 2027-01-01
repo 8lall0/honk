@@ -76,7 +76,24 @@ let (
     NSel
     NDef
     NType // a type's name (Name; X: the import name before it, as Mod)
+    NIs   // what an is pattern names, a variant or a type (Id: the pattern's)
 )
+
+// IndexFunc is every name in fd (an instance of a generic function).
+func IndexFunc(fd FuncDecl) []Named {
+    let mut r = renum{ keep: true }
+    let mut d = clone(fd)
+    rnFunc(mut d, mut r)
+    return take(mut r.idx)
+}
+
+// IndexStmt is every name in s.
+func IndexStmt(s Stmt) []Named {
+    let mut r = renum{ keep: true }
+    let mut d = clone(s)
+    rnStmt(mut d, mut r)
+    return take(mut r.idx)
+}
 
 // Index is every name in f's functions, by node id and position (honk
 // lsp: what is at a position, where a symbol is used).
@@ -92,12 +109,14 @@ func Index(f File) []Named {
     }
     // the type names in declarations: fields, variants, defined types
     for sd in f.Structs {
+        rnConstraints(sd.TypeParams, mut r)
         for fl in sd.Fields {
             let mut t = clone(fl.Type)
             rnType(mut t, mut r)
         }
     }
     for ed in f.Enums {
+        rnConstraints(ed.TypeParams, mut r)
         for v in ed.Variants {
             for ft in v.Fields {
                 let mut t = clone(ft)
@@ -109,7 +128,31 @@ func Index(f File) []Named {
         let mut t = clone(td.Under)
         rnType(mut t, mut r)
     }
+    for id in f.Interfaces {
+        rnConstraints(id.TypeParams, mut r)
+        for e in id.Embeds {
+            let mut t = TNamed(clone(e))
+            rnType(mut t, mut r)
+        }
+        for im in id.Methods {
+            for pa in im.Params {
+                let mut t = clone(pa.Type)
+                rnType(mut t, mut r)
+            }
+            for rt in im.Results {
+                let mut t = clone(rt)
+                rnType(mut t, mut r)
+            }
+        }
+    }
     return take(mut r.idx)
+}
+
+func rnConstraints(tps []TypeParam, r mut renum) {
+    for tp in tps {
+        let mut t = clone(tp.Constraint)
+        rnType(mut t, mut r)
+    }
 }
 
 // simpleId: the node id of a name, a selector, a call or an index (what
@@ -569,6 +612,24 @@ func rnExpr(e mut Expr, r mut renum) {
             rid(mut r, mut x.Id)
             rnExpr(mut x.X, mut r)
             rnType(mut x.Type, mut r)
+            if r.keep && !x.HasType && x.NamePos.Line > 0 {
+                let mut before = clone(x.Mod)
+                if x.Enum != "" {
+                    before = clone(x.Enum)
+                }
+                if before != "" { // Shape.Box: the enum's name
+                    let mut at = x.NamePos
+                    at.Col -= len(before) + 1
+                    rnNote(mut r, x.Id, at, before, NType)
+                    if x.Enum != "" {
+                        r.idx[len(r.idx) - 1].Mod = clone(x.Mod)
+                    }
+                }
+                rnNote(mut r, x.Id, x.NamePos, x.Variant, NIs)
+                if x.Enum == "" {
+                    r.idx[len(r.idx) - 1].Mod = clone(x.Mod)
+                }
+            }
             for let mut i = 0; i < len(x.Bindings); i++ {
                 rid(mut r, mut x.Bindings[i].Id)
                 rnNote(mut r, x.Bindings[i].Id, x.Bindings[i].Pos, x.Bindings[i].Name, NDef)
