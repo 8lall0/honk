@@ -60,6 +60,10 @@ name repeats the previous expression and type, renumbered with
 `RenumberExprWith` replacing iota by the line's index). **Constants are never moved** (decided 2026-10-30):
 consuming one needs no clone and no `own` (own.hk omove, call.hk).
 
+`min` and `max` are constant expressions, in array lengths too (2027-01-01);
+a `u64` constant over 2^63 is compared, divided, shifted and converted as
+unsigned (up to 0.7.4 as signed: examples/const_u64).
+
 ## embed
 
 **embed** (decided 2026-10-30, Go-like): `std/embed`: `embed.File("p") string`
@@ -2886,6 +2890,8 @@ itself, not for a part). The path is now `.?N` (borrows.hk `insideOf`), N the
 expression evaluated: two bindings of one pattern are told apart, anything
 else overlaps. Holders and write sets keep the plain `.?`, as they outlive the
 evaluation. ownmatrix's base `part` crosses these forms with every change.
+honkverify judges the same paths (Lean's `Seg.part`, 0.7.5), so several
+changeable bindings straight from a call (`f() is V(a, b)`) are accepted too.
 
 ## Partial moves
 

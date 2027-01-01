@@ -3,6 +3,7 @@
 // (what the Go backend gets from the interpreter: literals, constRef).
 module check
 
+import "cmp"
 import "math"
 import "math/big"
 import "load"
@@ -351,10 +352,18 @@ func (c Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
             v = wrapMul(l.I, r.I)
         }
         "/" {
-            v = l.I / r.I
+            if k == IKU64 {
+                v = toI(toU(l.I) / toU(r.I))
+            } else {
+                v = l.I / r.I
+            }
         }
         "%" {
-            v = l.I % r.I
+            if k == IKU64 {
+                v = toI(toU(l.I) % toU(r.I))
+            } else {
+                v = l.I % r.I
+            }
         }
         "&" {
             v = l.I & r.I
@@ -369,7 +378,11 @@ func (c Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
             v = l.I << r.I
         }
         ">>" {
-            v = l.I >> r.I
+            if k == IKU64 {
+                v = toI(toU(l.I) >> toU(r.I))
+            } else {
+                v = l.I >> r.I
+            }
         }
     }
     let mut out = normInt(v, k)
@@ -405,13 +418,42 @@ func compareConst(a CVal, b CVal) i64 {
         }
         return 1
     }
-    if a.I < b.I {
-        return -1
+    if a.Kind == CInt && a.IK == IKU64 {
+        return cmp.Compare(toU(a.I), toU(b.I))
     }
-    if a.I > b.I {
-        return 1
+    return cmp.Compare(a.I, b.I)
+}
+
+// isMinMax: call is the built-in min or max, not a function of that name.
+func (c Checker) isMinMax(call syntax.CallExpr) bool {
+    if call.Fun is syntax.EIdent(id) {
+        return (id.Name == "min" || id.Name == "max") && c.lookup(id.Name, false) < 0
     }
-    return 0
+    return false
+}
+
+// evalMinMax is min(...) or max(...) of constants, as the program would give.
+func (c Checker) evalMinMax(p load.Program, call syntax.CallExpr, least bool) CVal {
+    let mut best = c.evalConst(p, call.Args[0].X)
+    for i in 1..len(call.Args) {
+        let x = c.evalConst(p, call.Args[i].X)
+        if x.Kind == CFloat {
+            best.F = pickFloat(best.F, x.F, least)
+            continue
+        }
+        let d = compareConst(x, best)
+        if least && d < 0 || !least && d > 0 {
+            best = x
+        }
+    }
+    return best
+}
+
+func pickFloat(a f64, b f64, least bool) f64 {
+    if least {
+        return min(a, b)
+    }
+    return max(a, b)
 }
 
 // evalConvert evaluates T(x) and error("literal") in a constant.
@@ -419,6 +461,9 @@ func (c Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
     let mut name = ""
     if call.Fun is syntax.EIdent(id) {
         name = id.Name
+    }
+    if c.isMinMax(call) {
+        return c.evalMinMax(p, call, name == "min")
     }
     if name == "error" {
         let mut msg = c.evalConst(p, call.Args[0].X)
@@ -435,6 +480,9 @@ func (c Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
         if x.Kind == CFloat {
             return floatConst(x.F, c.ts.u(to) == TF32)
         }
+        if x.Kind == CInt && x.IK == IKU64 {
+            return floatConst(f64(toU(x.I)), c.ts.u(to) == TF32)
+        }
         return floatConst(f64(x.I), c.ts.u(to) == TF32)
     }
     if c.ts.u(to) == TRune {
@@ -442,6 +490,9 @@ func (c Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
     }
     let k = c.ts.list[to].Int
     if x.Kind == CFloat {
+        if k == IKU64 {
+            return intConst(toI(u64(x.F)), k)
+        }
         return normInt(i64(x.F), k)
     }
     return normInt(x.I, k)

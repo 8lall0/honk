@@ -1355,14 +1355,22 @@ func (r mut runner) builtin(c Checker, p load.Program, call syntax.CallExpr, ci 
                 if r.msg != "" {
                     return rval{}
                 }
-                if x.k != RInt {
+                if x.k == RFloat {
+                    best.f = pickFloat(best.f, x.f, name == "min")
+                    continue
+                }
+                if x.k != RInt && x.k != RStr {
                     return r.cannot(pos, name + " of such values")
                 }
                 let mut less = x.i < best.i
-                if k == IKU64 {
+                let mut same = x.i == best.i
+                if x.k == RStr {
+                    less = x.s < best.s
+                    same = x.s == best.s
+                } else if k == IKU64 {
                     less = toU(x.i) < toU(best.i)
                 }
-                if less == (name == "min") && x.i != best.i {
+                if less == (name == "min") && !same {
                     best = x
                 }
             }

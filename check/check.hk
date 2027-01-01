@@ -1641,6 +1641,28 @@ func (c mut Checker) lenValue(p load.Program, e syntax.Expr, m i64, f i64, depth
             }
             return big.Int{}, false
         }
+        syntax.ECall(call) {
+            let mut least = false
+            if call.Fun is syntax.EIdent(id) {
+                least = id.Name == "min"
+                if !least && id.Name != "max" || c.scopeSym(m, id.Name) >= 0 || len(call.Args) == 0 {
+                    return big.Int{}, false
+                }
+            } else {
+                return big.Int{}, false
+            }
+            let mut best, ok0 = c.lenValue(p, call.Args[0].X, m, f, depth + 1)
+            let mut ok = ok0
+            for i in 1..len(call.Args) {
+                let x, xok = c.lenValue(p, call.Args[i].X, m, f, depth + 1)
+                ok = ok && xok
+                let d = x.Cmp(best)
+                if least && d < 0 || !least && d > 0 {
+                    best = x
+                }
+            }
+            return best, ok
+        }
         else {
             return c.constValue(e)
         }
@@ -1909,13 +1931,13 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
                 }
             }
         }
-        if c.namesFunc(call.Fun) {
+        if c.namesFunc(call.Fun) || c.isMinMax(call) {
             for i in 0..len(call.Args) {
                 c.constExprOK(call.Args[i].X)
             }
             return
         }
-        c.errorf(call.Pos, "constants must be computable at compile time: conversions, error(\"literal\"), embed.File(\"path\") and functions that only compute")
+        c.errorf(call.Pos, "constants must be computable at compile time: conversions, error(\"literal\"), embed.File(\"path\"), min, max and functions that only compute")
         return // (a function's is run once the program is checked: run.hk)
     } else if e is syntax.ESelector(s) {
         c.constExprOK(s.X)
