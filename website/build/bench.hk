@@ -123,6 +123,55 @@ func groups() []Group {
             },
         },
         Group{
+            title: "Pictures",
+            dir: "images",
+            about: "A picture of 1,500 by 1,000 pixels. Rust with the <code>image</code> and <code>resvg</code> crates, Go with its standard library and <code>golang.org/x/image</code>.",
+            tasks: []Task{
+                Task{ name: "png_read", title: "Read a PNG", langs: "", note: "" },
+                Task{ name: "jpeg_read", title: "Read a JPEG", langs: "", note: "" },
+                Task{ name: "jpeg_progressive_read", title: "Read a progressive JPEG", langs: "", note: "" },
+                Task{ name: "gif_read", title: "Read a GIF", langs: "", note: "" },
+                Task{ name: "tiff_read", title: "Read a TIFF", langs: "", note: "" },
+                Task{ name: "webp_lossless_read", title: "Read a lossless WebP", langs: "", note: "" },
+                Task{ name: "webp_lossy_read", title: "Read a lossy WebP", langs: "", note: "" },
+                Task{ name: "png_write", title: "Write a PNG, usual setting", langs: "", note: "The three do not give the same size." },
+                Task{ name: "png_write_fast", title: "Write a PNG, fastest setting", langs: "", note: "The three do not give the same size." },
+                Task{ name: "jpeg_write", title: "Write a JPEG", langs: "", note: "" },
+                Task{ name: "gif_write", title: "Write a GIF", langs: "", note: "" },
+                Task{ name: "webp_lossless_write_fast", title: "Write a lossless WebP, fast", langs: "honk rust", note: "Honk's usual setting takes longer and gives a smaller file; the Rust crate has only a fast one." },
+                Task{ name: "scale_smooth_down", title: "Make a picture smaller, smoothly", langs: "", note: "" },
+                Task{ name: "scale_up", title: "Make a picture twice as large", langs: "", note: "" },
+                Task{ name: "draw_over", title: "Put a picture over another", langs: "", note: "" },
+                Task{ name: "svg_shapes", title: "Draw an SVG of shapes", langs: "honk rust", note: "" },
+                Task{ name: "svg_soft", title: "Draw an SVG of soft gradients", langs: "honk rust", note: "" },
+            },
+        },
+        Group{
+            title: "Other packages",
+            dir: "packages",
+            about: "Go with its standard library, Rust with a well-known crate for each: <code>weezl</code>, <code>ascii85</code>, <code>divsufsort</code>, <code>num-complex</code>, <code>libcrux-ml-kem</code>, <code>ml-dsa</code>, <code>struson</code>.",
+            tasks: []Task{
+                Task{ name: "mlkem_encap", title: "ML-KEM-768: make 200 shared secrets", langs: "", note: "Keys that quantum computers should not break." },
+                Task{ name: "mlkem_decap", title: "ML-KEM-768: open 200 shared secrets", langs: "", note: "" },
+                Task{ name: "mldsa_sign", title: "ML-DSA-65: sign 200 messages", langs: "", note: "" },
+                Task{ name: "mldsa_verify", title: "ML-DSA-65: check 50 signatures", langs: "", note: "" },
+                Task{ name: "lzw_write", title: "LZW: compress", langs: "", note: "" },
+                Task{ name: "lzw_read", title: "LZW: decompress", langs: "", note: "" },
+                Task{ name: "ascii85_write", title: "Ascii85: write", langs: "", note: "" },
+                Task{ name: "ascii85_read", title: "Ascii85: read", langs: "", note: "" },
+                Task{ name: "suffixarray_new", title: "Index a text for searching", langs: "", note: "" },
+                Task{ name: "scanner", title: "Cut source code into tokens", langs: "honk go", note: "" },
+                Task{ name: "netip_parse", title: "Read 500,000 IP addresses", langs: "", note: "" },
+                Task{ name: "netip_string", title: "Write 500,000 IP addresses", langs: "", note: "" },
+                Task{ name: "cmplx_basic", title: "Complex numbers: multiply, divide and add", langs: "", note: "Rust's crate divides by the shortest formula, which overflows sooner on very large and very small numbers; Honk and Go watch for that." },
+                Task{ name: "cmplx_math", title: "Complex numbers: roots, powers and sines", langs: "", note: "" },
+                Task{ name: "json_tokens", title: "JSON as a stream of tokens", langs: "", note: "" },
+                Task{ name: "json_values", title: "JSON as a stream of values", langs: "honk go", note: "" },
+                Task{ name: "rpc_gob", title: "5,000 calls to another program", langs: "honk go", note: "" },
+                Task{ name: "rpc_json", title: "The same, as JSON", langs: "honk go", note: "" },
+            },
+        },
+        Group{
             title: "WebAssembly",
             dir: "wasm",
             about: "The same programs run in Node, against Rust. Both use 32-bit memory and may use vector instructions.",
@@ -201,7 +250,7 @@ func benchmarks(s mut Site) error {
                 append(mut bars, Bar{ class: "rust", label: "Rust", value: r.Rust })
             }
             let fast, has = data.Rows.getClone(t.name + "_fast")
-            if has {
+            if has && (g.dir == "runtime" || g.dir == "wasm") { // others have a _fast row of their own
                 append(mut bars, Bar{ class: "rust", label: "Rust, fast hash", value: fast.Rust })
                 rust = min(rust, fast.Rust)
             }

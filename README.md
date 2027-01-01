@@ -163,13 +163,15 @@ Imported as in Go (`import "strings"`) and modelled on Go's packages:
 
 | Area | Packages |
 | --- | --- |
-| Basics | `fmt` `strings` `strconv` `bytes` `unicode` `errors` `sort` `slices` `cmp` `math` `math/big` `math/bits` `math/rand` |
-| I/O and OS | `io` `bufio` `os` `os/exec` `os/signal` `path` `path/filepath` `flag` `log` `time` `embed` |
+| Basics | `fmt` `strings` `strconv` `bytes` `unicode` `errors` `sort` `slices` `cmp` `container/list` `math` `math/big` `math/bits` `math/cmplx` `math/rand` |
+| I/O and OS | `io` `io/fs` `bufio` `os` `os/exec` `os/signal` `os/user` `path` `path/filepath` `flag` `log` `time` `embed` |
 | Concurrency | `thread` `routine` `sync` `context` |
-| Encoding | `encoding/json` `toml` `xml` `binary` `gob` `asn1` `base64` `hex` `pem` |
-| Compression | `compress/flate` `gzip` `zlib` `brotli` |
-| Networking | `net` `net/url` `net/http` (HTTP/1.1, 2, 3; client and server) `net/quic` `mime/multipart` |
-| Crypto | `sha256` `sha512` `hmac` `hkdf` `aes` `cipher` `chacha20poly1305` `ecdh` `ecdsa` `rsa` `x509` `tls` (1.2, 1.3) |
+| Encoding | `encoding/json` (and `jsontext`) `toml` `xml` `binary` `gob` `asn1` `base64` `hex` `pem` |
+| Compression | `compress/flate` `gzip` `zlib` `brotli` `lzw` |
+| Pictures | `image` `image/png` `jpeg` `gif` `webp` `tiff` `bmp` `svg` `draw` `vector` `font` |
+| Databases | `database/sql` (drivers are modules of their own) |
+| Networking | `net` `net/netip` `net/url` `net/rpc` `net/http` (HTTP/1.1, 2, 3; client and server) `net/quic` `mime/multipart` |
+| Crypto | `sha256` `sha512` `hmac` `hkdf` `aes` `cipher` `chacha20poly1305` `ecdh` `ecdsa` `rsa` `x509` `tls` (1.2, 1.3) `mlkem` `mldsa` `hpke` |
 | Other | `regexp` `simd` `reflect` (compile time) `testing` |
 
 `honk doc std` lists them all. A few differences from Go come from the

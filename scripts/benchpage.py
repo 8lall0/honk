@@ -9,7 +9,7 @@ import datetime, json, os, re, shutil, subprocess, sys, tempfile, time
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(root)
 runs = os.environ.get("BENCH_RUNS", "5")
-GROUPS = ["runtime", "regex", "json", "flate"]
+GROUPS = ["runtime", "regex", "json", "flate", "images", "packages"]
 
 def out(*cmd, **env):
     r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **env})
