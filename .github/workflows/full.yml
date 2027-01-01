@@ -3,8 +3,12 @@
 # The other systems are test.yml's.
 name: full check
 
-# Started by hand only: gh workflow run full.yml --ref BRANCH
-on: workflow_dispatch
+# Started by hand only: gh workflow run full.yml --ref BRANCH [-f run='one command, in place of the whole check']
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: only this command, in place of the whole check
 
 permissions:
   contents: read
@@ -28,7 +32,27 @@ jobs:
           path: honk.tar
           retention-days: 3
 
+  one:
+    if: inputs.run != ''
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: honk
+      - env:
+          HONK_CC: clang
+          RUN: ${{ inputs.run }}
+        run: |
+          tar xf honk.tar
+          export HONK_VERIFIER=$PWD/honkverify
+          clang --version | head -1
+          bash -c "$RUN"
+
   check:
+    if: inputs.run == ''
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 90

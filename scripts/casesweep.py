@@ -97,7 +97,10 @@ def sweep(name, honk, W, pre, jobs, control, stale):
     def note(j, verdict, text):
         count[verdict] = count.get(verdict, 0) + 1
         if verdict not in ('refused', 'clean'):
-            print('%s c%d %s: %s' % (verdict, j[0], ' '.join(j[1]), ' | '.join(l for l in text.strip().split('\n') if verdict != 'FAULT' or 'ERROR' in l)[:260]))
+            lines = text.strip().split('\n')
+            if verdict == 'FAULT':
+                lines = [l for l in lines if 'ERROR' in l] or lines # a sanitizer that stops by itself writes no ERROR
+            print('%s c%d %s: %s' % (verdict, j[0], ' '.join(j[1]), ' | '.join(lines)[:600]))
 
     checks = min(len(jobs), 4 * CPUS)
     with ThreadPoolExecutor(CPUS) as ex:
