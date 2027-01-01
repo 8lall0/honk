@@ -622,7 +622,8 @@ func (c Checker) FileNames() []string {
     return clone(c.fileNames)
 }
 
-// sortErrors orders the errors by file name, then position (stable).
+// sortErrors orders the errors by file name, then position (stable), and
+// keeps a message once a line.
 func (c mut Checker) sortErrors() {
     for let mut i = 1; i < len(c.errs); i++ {
         let mut j = i
@@ -631,6 +632,17 @@ func (c mut Checker) sortErrors() {
             j--
         }
     }
+    let mut kept []syntax.Diag
+    for e in take(mut c.errs) {
+        let mut again = false
+        for let mut k = len(kept) - 1; k >= 0 && kept[k].Pos.File == e.Pos.File && kept[k].Pos.Line == e.Pos.Line; k-- {
+            again = again || kept[k].Msg == e.Msg
+        }
+        if !again {
+            append(mut kept, e)
+        }
+    }
+    c.errs = kept
 }
 
 func (c Checker) before(a syntax.Pos, b syntax.Pos) bool {

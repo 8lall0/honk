@@ -1,0 +1,52 @@
+// A borrow of a part of what another borrow points to: changing the part
+// leaves the other one usable.
+module main
+
+import "fmt"
+
+struct Inner {
+    n    i64
+    name string
+}
+
+enum Shape {
+    Dot
+    Box(Inner)
+}
+
+struct Thing {
+    x     Inner
+    y     i64
+    xs    []Inner
+    shape Shape
+}
+
+func twice(n mut i64) {
+    n *= 2
+}
+
+func main() {
+    let mut a = Thing{ y: 1, xs: []Inner{Inner{ n: 1, name: "one" }, Inner{ n: 2, name: "two" }} }
+    let t = mut a
+    let c = mut t.x
+    c.n = 5
+    c.name = "five"
+    t.y = 2
+    twice(mut c.n)
+    fmt.Println(t.y, t.x.n, t.x.name)
+    for i in 0..len(t.xs) {
+        let e = mut t.xs[i]
+        let n = mut e.n
+        n += 10
+        e.name += "!"
+        t.y += e.n
+    }
+    fmt.Println(t.y, t.xs)
+    t.shape = Shape.Box(Inner{ n: 7, name: "seven" })
+    if t.shape is Shape.Box(in) {
+        in.n++
+        in.name += "?"
+    }
+    t.y++
+    fmt.Println(a.y, a.shape)
+}

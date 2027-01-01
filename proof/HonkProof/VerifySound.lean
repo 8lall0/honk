@@ -697,7 +697,7 @@ def leafStep0 (m : Own) : Ev → Out
   | .borrow b s p _ =>
     if readFault m s p then .fault
     else .normal { m.set b.id true with
-      locks := m.locks ++ [{ sym := b.id, root := (resolve m.locks s.id p).1, path := (resolve m.locks s.id p).2.1 }] }
+      locks := m.locks ++ [{ sym := b.id, root := (resolve m.locks s.id p).1, path := (resolve m.locks s.id p).2.1, via := viaOf m.locks (resolve m.locks s.id p).2.2 }] }
   | .bad _ _ => .fault
   | .mutborrow _ _ => .normal m
   | .retborrow s p srcs _ =>
@@ -928,20 +928,34 @@ theorem hkill_locks (ls : List Lock) (r : Int) (p : Path) (m : Own) : (hkill ls 
 theorem chg_sh (ls : List Lock) (r : Int) (p : Path) (m : Own) : (hkill ls r p (kill ls r p m)).sh = m.sh := by
   rw [hkill_sh, kill_sh]
 
+theorem passedOn_above {ls : List Lock} {ch : List Int} {p : Path} {l : Lock} (h : passedOn ls ch p l = true) :
+    l.path.length < p.length := by
+  simp only [passedOn, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.1.1
+
 theorem approx_kill {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) (r : Int) (p : Path) :
     Approx (changePlace ls r p v) (kill ls r p m) := by
   unfold changePlace kill
   generalize resolve ls r p = t
   obtain ⟨r', q, ch⟩ := t
   dsimp only
+  have hg : ∀ l, passedOn ls ch q l = true → l.path.length < q.length := fun l => passedOn_above
+  generalize passedOn ls ch q = g at hg ⊢
   induction ls generalizing v m with
   | nil => exact h
   | cons l t ih =>
     simp only [List.foldl]
     apply ih
     by_cases hm : (!ch.contains l.sym && l.root == r' && atOrAbove q l.path) = true
-    · have hc : (!ch.contains l.sym && l.root == r' && overlap l.path q) = true := by
-        simp only [atOrAbove, Bool.and_eq_true] at hm ⊢; exact ⟨hm.1, hm.2.2⟩
+    · have hn : g l = false := by
+        cases e : g l with
+        | false => rfl
+        | true =>
+          have h1 := hg l e
+          simp only [atOrAbove, Bool.and_eq_true, decide_eq_true_eq] at hm
+          omega
+      have hc : (!ch.contains l.sym && l.root == r' && overlap l.path q && !g l) = true := by
+        simp only [atOrAbove, Bool.and_eq_true] at hm ⊢; exact ⟨⟨hm.1, hm.2.2⟩, by simp [hn]⟩
       simp only [hc, hm, ↓reduceIte]; exact h.set_moved _
     · simp only [hm, Bool.false_eq_true, ↓reduceIte]
       split
@@ -1059,6 +1073,7 @@ theorem changePlace_owned {ls : List Lock} {r : Int} {p : Path} {v : VS} {x : In
   generalize resolve ls r p = t at h
   obtain ⟨r', q, ch⟩ := t
   dsimp only at h
+  generalize passedOn ls ch q = g at h
   induction ls generalizing v with
   | nil => exact h
   | cons l t ih =>
@@ -1879,7 +1894,7 @@ theorem leaf_sound0 (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : 
     have hu : (use c s p pos v).errs = [] := hok
     have hrf := use_sound hap hlk hu
     refine ⟨{ m.set b.id true with
-      locks := m.locks ++ [{ sym := b.id, root := (resolve m.locks s.id p).1, path := (resolve m.locks s.id p).2.1 }] },
+      locks := m.locks ++ [{ sym := b.id, root := (resolve m.locks s.id p).1, path := (resolve m.locks s.id p).2.1, via := viaOf m.locks (resolve m.locks s.id p).2.2 }] },
       by simp only [leafStep0, hrf, Bool.false_eq_true, ite_false], ?_, ?_⟩
     · generalize resolve m.locks s.id p = t
       obtain ⟨_, _, _⟩ := t

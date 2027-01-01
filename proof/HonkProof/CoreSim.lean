@@ -2918,8 +2918,8 @@ theorem StPost.mono {vs kd ro sc sc1 sc' s m evs k s'} (h : StPost vs kd ro sc1 
   exact ⟨m', a, b, c, d, e, f, fun x t hx => g x t (hs x t hx), i, j⟩
 
 /-- the machine after `borrow x of root r at q` -/
-def borM (m : Own) (x r : Int) (q : Honk.Verify.Path) : Own :=
-  { m.set x true with locks := m.locks ++ [{ sym := x, root := r, path := q }] }
+def borM (m : Own) (x r : Int) (q : Honk.Verify.Path) (via : List Int := []) : Own :=
+  { m.set x true with locks := m.locks ++ [{ sym := x, root := r, path := q, via }] }
 
 theorem use_ok {m : Own} (hw : m.writes = []) {y : Honk.Verify.Sym} {p : Honk.Verify.Path} {rest : List Ev}
     (hnf : NF m (.use y p "" :: rest)) : Honk.Verify.readFault m y p = false ∧ leafStep m (.use y p "") = .normal m := by
@@ -2931,7 +2931,7 @@ theorem use_ok {m : Own} (hw : m.writes = []) {y : Honk.Verify.Sym} {p : Honk.Ve
 
 theorem borrow_ok {m : Own} (hw : m.writes = []) {x y : Honk.Verify.Sym} {p : Honk.Verify.Path} {rest : List Ev}
     (hnf : NF m (.borrow x y p "" :: rest)) : Honk.Verify.readFault m y p = false ∧
-      leafStep m (.borrow x y p "") = .normal (borM m x.id (Honk.Verify.resolve m.locks y.id p).1 (Honk.Verify.resolve m.locks y.id p).2.1) := by
+      leafStep m (.borrow x y p "") = .normal (borM m x.id (Honk.Verify.resolve m.locks y.id p).1 (Honk.Verify.resolve m.locks y.id p).2.1 (Honk.Verify.viaOf m.locks (Honk.Verify.resolve m.locks y.id p).2.2)) := by
   have := nf_leaf (Leaf.borrow _ _ _ _) hnf
   rw [leafStep_nw hw] at this ⊢; simp only [leafStep0] at this ⊢
   split at this
@@ -2939,12 +2939,12 @@ theorem borrow_ok {m : Own} (hw : m.writes = []) {x y : Honk.Verify.Sym} {p : Ho
   · rename_i h; simp only [Bool.not_eq_true] at h; rw [h]; exact ⟨rfl, rfl⟩
 
 /-- a new borrow x of the cell its root y holds at q -/
-theorem Rel.bindBorrow {kd sc s m} (h : Rel kd sc s m) {x y : Nat} {q : Honk.Verify.Path} {c : Nat}
+theorem Rel.bindBorrow {kd sc s m} (h : Rel kd sc s m) {x y : Nat} {q : Honk.Verify.Path} {c : Nat} {via : List Int}
     (hx : s.slot x = none) (hk : kd x = 'r') (hn : lockOf m.locks y = none) (hh : holdsAt s y q c) :
-    Rel kd ((x, .ref) :: sc) (s.bind x (.ref c)) (borM m x y q) := by
+    Rel kd ((x, .ref) :: sc) (s.bind x (.ref c)) (borM m x y q via) := by
   have hyx : y ≠ x := fun e => by subst e; obtain ⟨v, hv, _⟩ := hh; rw [hx] at hv; cases hv
   have hyx' : (y : Int) ≠ x := by exact_mod_cast hyx
-  have lk : ∀ z : Int, lockOf (borM m x y q).locks z = if z = x then some ⟨x, y, q⟩ else lockOf m.locks z := fun z => by
+  have lk : ∀ z : Int, lockOf (borM m x y q via).locks z = if z = x then some ⟨x, y, q, via⟩ else lockOf m.locks z := fun z => by
     simp only [borM, lockOf_append]; by_cases e : z = x
     · subst e; simp
     · have : ((x : Int) == z) = false := beq_false_of_ne (fun h => e h.symm)
@@ -2995,7 +2995,7 @@ theorem sim_letInner {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nod
     have := (hS.2.2.2 x).2; cases e1 : (s.slot x).isSome
     · rfl
     · rw [e1] at this; have h2 := this.mp rfl; rw [Option.isNone_iff_eq_none.mp hfresh] at h2; cases h2)
-  have hrel := rel1.bindBorrow hx (by rw [hk]; rfl) hny hh
+  have hrel := rel1.bindBorrow (via := []) hx (by rw [hk]; rfl) hny hh
   refine post_bind hw hnd hS1 hro hx hdecl (fun e => by cases e) (by decide) hrel
     (runL_append run (RunL.next _ _ _ _ _ (hst1 ▸ RunE.leaf _ _ (Leaf.let_ _ _))
       (RunL.next _ _ _ _ _ (hb ▸ RunE.leaf _ _ (Leaf.borrow _ _ _ _)) (RunL.nil _))))
@@ -3053,10 +3053,10 @@ theorem sim_letB {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) 
     StOut vs kd ro sc ((x, .ref) :: sc) s m (stm vs (.letB x y fld)) k (exec ro.fs fuel s (.letB x y fld)) := by
   have hk := (hw.extend hnd hdecl).2
   have hx := slot_fresh hS hfresh
-  have hpost : ∀ (q : Honk.Verify.Path) (r : Nat) c, lockOf m.locks r = none → holdsAt s r q c →
-      RunL m (stm vs (.letB x y fld)) (.normal (borM m x r q)) → NF (borM m x r q) k →
+  have hpost : ∀ (q : Honk.Verify.Path) (r : Nat) c (via : List Int), lockOf m.locks r = none → holdsAt s r q c →
+      RunL m (stm vs (.letB x y fld)) (.normal (borM m x r q via)) → NF (borM m x r q via) k →
       StPost vs kd ro sc ((x, .ref) :: sc) s m (stm vs (.letB x y fld)) k (s.bind x (.ref c)) := by
-    intro q r c hn hh hrun hnf'
+    intro q r c via hn hh hrun hnf'
     refine post_bind hw hnd hS hro hx hdecl (fun e => by cases e) (by decide) (h.bindBorrow hx (by rw [hk]; rfl) hn hh) hrun hnf' rfl (fun z hz => ?_)
     have hzx : (z : Int) ≠ x := fun e => by
       have : z = x := by exact_mod_cast e
@@ -3078,7 +3078,7 @@ theorem sim_letB {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) 
     rw [resolve_nolock fldS hny] at hb
     obtain ⟨c, hs, hrd⟩ := h.read_fld hy hrf
     rw [show exec ro.fs fuel s (.letB x y true) = .ok (s.bind x (.ref c)) by unfold exec; rw [hrd]]
-    exact hpost fldS y c hny ⟨_, hs, rfl⟩ (RunL.next _ _ _ _ _ (hu ▸ RunE.leaf _ _ (Leaf.use _ _ _))
+    exact hpost fldS y c _ hny ⟨_, hs, rfl⟩ (RunL.next _ _ _ _ _ (hu ▸ RunE.leaf _ _ (Leaf.use _ _ _))
       (RunL.next _ _ _ _ _ (hb ▸ RunE.leaf _ _ (Leaf.borrow _ _ _ _)) (RunL.nil _))) (nf_leaf_next (Leaf.borrow _ _ _ _) nf1 hb)
   | false =>
     simp only [Bool.false_eq_true, if_false] at hy
@@ -3093,7 +3093,7 @@ theorem sim_letB {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) 
     simp only [Honk.Verify.Sym.id] at hb
     rw [hr] at hb
     rw [show exec ro.fs fuel s (.letB x y false) = .ok (s.bind x (.ref c)) by unfold exec; rw [hrd]; simp only [hcv]]
-    exact hpost _ r c hn hh (RunL.next _ _ _ _ _ (hu ▸ RunE.leaf _ _ (Leaf.use _ _ _))
+    exact hpost _ r c _ hn hh (RunL.next _ _ _ _ _ (hu ▸ RunE.leaf _ _ (Leaf.use _ _ _))
       (RunL.next _ _ _ _ _ (hb ▸ RunE.leaf _ _ (Leaf.borrow _ _ _ _)) (RunL.nil _))) (nf_leaf_next (Leaf.borrow _ _ _ _) nf1 hb)
 
 /-- `let x = y.a` (`y.b`) as a borrow -/
@@ -3170,7 +3170,7 @@ theorem sim_letPick {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodu
   simp only [Honk.Verify.Sym.id] at hb
   rw [resolve_nolock fldS hnx] at hb
   have hxr := slot_fresh hS hfr
-  have relr := rel2.bindBorrow hxr (by rw [hkr]; rfl) hnx (show holdsAt s x fldS c from ⟨_, hs, rfl⟩)
+  have relr := rel2.bindBorrow (via := []) hxr (by rw [hkr]; rfl) hnx (show holdsAt s x fldS c from ⟨_, hs, rfl⟩)
   obtain ⟨hSr, htr⟩ := hS.bind hxr .ref (.ref c)
   have hro1 := hro.extend hkr (fun e => by cases e) (by decide)
   have hfo' : (((r, Ty.ref) :: sc).lookup ok).isNone = true := by
@@ -4734,7 +4734,7 @@ theorem sim_mat {vs kd ro sc} (hw : Wf vs kd sc) (hnd : (vs.map (·.1)).Nodup) {
     | zero => rw [show exec ro.fs 0 s (.mat x r a b) = .stop by unfold exec; rw [hrd]]; trivial
     | succ n =>
       rw [show exec ro.fs (n + 1) s (.mat x r a b) = (execs ro.fs n (St8.bind { s with scopes := [] :: s.scopes } r (.ref c)) b).close by unfold exec; rw [hrd]]
-      have hrel := (h.scopes ([] :: s.scopes)).bindBorrow (x := r) (y := x) (q := payS) (c := c) hr
+      have hrel := (h.scopes ([] :: s.scopes)).bindBorrow (via := []) (x := r) (y := x) (q := payS) (c := c) hr
         (by rw [hkr]; rfl) hnx ⟨_, hs, rfl⟩
       refine arm_end (s0 := St8.bind { s with scopes := [] :: s.scopes } r (.ref c)) (m0 := borM m r x payS) h hS hw hro (fun y t hy => ?_) rfl (fun y hy => ?_) (fun y hy => ?_)
         (fun o' hr' => ?_) hnf

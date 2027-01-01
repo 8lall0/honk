@@ -1999,6 +1999,7 @@ struct OLock {
     root i64
     path string
     desc string
+    via  i64 // the variable it was made from + 1 (0: not noted)
     val  bool
     gen  i64        // a value lock's generation (OState.vg)
     at   syntax.Pos // where a value lock was taken
@@ -2106,7 +2107,7 @@ func (c mut Checker) olock(sym i64, e syntax.Expr, sub string, st mut OState) {
         if l.root != pl.root && l.root >= 0 && l.root < len(c.syms) && strings.Contains(pl.path + sub, ".&") {
             desc = vplaceText(c.syms[l.root].Name, l.path) // what it borrows through a borrow
         }
-        append(mut c.ownLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: desc })
+        append(mut c.ownLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: desc, via: pl.root + 1 })
     }
     c.olockSlot(sym, e)
     st.st.set(sym, sOwned)
@@ -2141,7 +2142,9 @@ func (c mut Checker) ochangeSub(e syntax.Expr, sub string, pos syntax.Pos, st mu
 
 // ochangeAt: root's path changes (chain: the borrows resolved through to
 // it, which stay): the borrows and holders of an overlapping place become
-// invalid.
+// invalid. Not one strictly above it that a borrow gone through was made
+// from (let t = mut a; let c = mut t.x; c.n = 1): what t points to is
+// where it was.
 func (c mut Checker) ochangeAt(root i64, path string, chain []i64, pos syntax.Pos, st mut OState) {
     for i in 0..len(c.ownLocks) {
         let l = c.ownLocks[i].sym
@@ -2151,7 +2154,7 @@ func (c mut Checker) ochangeAt(root i64, path string, chain []i64, pos syntax.Po
                 through = true
             }
         }
-        if !through && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
+        if !through && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) && !c.passedOn(i, path, chain) {
             st.st.set(l, sMoved)
             st.at.set(l, pos)
             if c.ownLocks[i].desc != "" {
@@ -2160,6 +2163,25 @@ func (c mut Checker) ochangeAt(root i64, path string, chain []i64, pos syntax.Po
         }
     }
     c.ochangeHolders(root, path, chain, pos, mut st)
+}
+
+// passedOn reports whether lock i is strictly above path and a borrow of
+// chain was made from it (Lean's passedOn).
+func (c Checker) passedOn(i i64, path string, chain []i64) bool {
+    let place = c.ownLocks[i].path
+    if strings.Contains(place, ".?") || len(splitPath(place)) >= len(splitPath(path)) {
+        return false
+    }
+    for s in chain {
+        let mut k = c.lockOf(s)
+        for k >= 0 && c.ownLocks[k].via > 0 {
+            if c.ownLocks[k].via - 1 == c.ownLocks[i].sym {
+                return true
+            }
+            k = c.lockOf(c.ownLocks[k].via - 1)
+        }
+    }
+    return false
 }
 
 // ochangeHolders: ... the holders of borrows of it.

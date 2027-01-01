@@ -384,7 +384,10 @@ func (c mut Checker) expr(p load.Program, e syntax.Expr) i64 {
         let n = len(c.ts.list[t].Results)
         match n {
             0 {
-                c.errorf(exprPos(e), fmt.Sprintf("%v has no value", exprString(e)))
+                let at = exprPos(e)
+                if len(c.errs) == 0 || c.errs[len(c.errs) - 1].Pos != at { // (else what is wrong with e was said)
+                    c.errorf(at, fmt.Sprintf("%v has no value", exprString(e)))
+                }
             }
             1 {
                 t = c.ts.list[t].Results[0]

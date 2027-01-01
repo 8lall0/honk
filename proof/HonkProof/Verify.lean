@@ -473,11 +473,12 @@ def same (a b : VS) : Bool :=
   b.hv.all (fun (k, _) => a.hvGet k == b.hvGet k)
 
 /-- a borrow in scope: binding sym points at root's path (both resolved
-through other borrows) -/
+through other borrows, `via`: those it was made from) -/
 structure Lock where
   sym : Int
   root : Int
   path : Path
+  via : List Int := []
 
 /-- a call's borrows: root, path, mut, and the temporary lock standing
 for each while the later arguments are evaluated -/
@@ -513,11 +514,22 @@ def resolveF : Nat → List Lock → Int → Path → List Int → Int × Path �
 def resolve (ls : List Lock) (r : Int) (p : Path) : Int × Path × List Int :=
   resolveF (ls.length + 1) ls r p []
 
+/-- what a borrow made through the borrows of chain was made from: those,
+and what they were made from -/
+def viaOf (ls : List Lock) (chain : List Int) : List Int :=
+  chain.flatMap (fun x => x :: ((lockOf ls x).map (·.via)).getD [])
+
+/-- l is strictly above p and a borrow of the chain was made from it: the
+change leaves what l points to where it was -/
+def passedOn (ls : List Lock) (chain : List Int) (p : Path) (l : Lock) : Bool :=
+  decide (l.path.length < p.length) && !l.path.contains .inside &&
+    ls.any (fun k => chain.contains k.sym && k.via.contains l.sym)
+
 /-- the place changes: every other borrow of an overlapping place is
 invalid from here on -/
 def changePlace (ls : List Lock) (root : Int) (path : Path) (v : VS) : VS :=
   let (r, p, chain) := resolve ls root path
-  ls.foldl (fun v l => if !chain.contains l.sym && l.root == r && overlap l.path p then v.set l.sym .moved else v) v
+  ls.foldl (fun v l => if !chain.contains l.sym && l.root == r && overlap l.path p && !passedOn ls chain p l then v.set l.sym .moved else v) v
 
 /-- `overlap` for holders' entries: somewhere inside overlaps all below -/
 def hvOverlap : Path → Path → Bool
@@ -666,8 +678,8 @@ def evLeaf0 (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
     -- borrowing reads the place: it must be alive (the IR also writes
     -- the read as a use; checking it here keeps the rule self-contained)
     let c := use c s p pos v
-    let (r, q, _) := resolve c.locks s.id p
-    ({ c with locks := c.locks ++ [{ sym := b.id, root := r, path := q }] }, v.set b.id .owned)
+    let (r, q, ch) := resolve c.locks s.id p
+    ({ c with locks := c.locks ++ [{ sym := b.id, root := r, path := q, via := viaOf c.locks ch }] }, v.set b.id .owned)
   | .bad why pos => (err c pos s!"refused by rule: {why}", v)
   | .capmove s pos =>
     -- a holder still holding borrows cannot go into a kept closure: the
