@@ -238,13 +238,19 @@ def execute(res, x):
     return name, ok, checked, len(runs), out
 
 
+def part(cs):
+    """PART=i/n: the i-th of n parts of the programs"""
+    i, n = map(int, os.environ.get("PART", "1/1").split("/"))
+    return list(cs)[i - 1::n]
+
+
 if __name__ == "__main__":
     safe_workdir(WORK)
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     open(os.path.join(WORK, "honk.mod"), "w").write("module m\n")
     with ThreadPoolExecutor(os.cpu_count()) as ex:
-        res = list(ex.map(run, cases()))
+        res = list(ex.map(run, part(cases())))
         # the number of the program in its batch comes before i and j
         ok = [(r[0], r[5].replace("os.Args()[k]", "os.Args()[k + 1]").replace("module m\n", "module main\n")) for r in res if r[3]]
         cmds = {}

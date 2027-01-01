@@ -229,13 +229,19 @@ def run(case):
     return name, bad, rejected, msg[0] if msg else "", vrej
 
 
+def part(cs):
+    """PART=i/n: the i-th of n parts of the programs"""
+    i, n = map(int, os.environ.get("PART", "1/1").split("/"))
+    return list(cs)[i - 1::n]
+
+
 if __name__ == "__main__":
     safe_workdir(WORK)
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     open(os.path.join(WORK, "honk.mod"), "w").write("module m\n")
     with ThreadPoolExecutor(os.cpu_count()) as ex:
-        res = list(ex.map(run, (c for c in cases() if c[0].startswith(tuple(sys.argv[3:]) or ""))))
+        res = list(ex.map(run, part(c for c in cases() if c[0].startswith(tuple(sys.argv[3:]) or ""))))
     holes = [r for r in res if r[1] and not r[2]]
     false = [r for r in res if not r[1] and r[2]]
     for n, _, _, m, _ in holes:

@@ -343,6 +343,12 @@ def asan(n, group):
     return bad
 
 
+def part(cs):
+    """PART=i/n: the i-th of n parts of the programs"""
+    i, n = map(int, os.environ.get("PART", "1/1").split("/"))
+    return list(cs)[i - 1::n]
+
+
 def main():
     if os.path.isdir(WORK):
         r = subprocess.run(["git", "ls-files", "--", WORK], capture_output=True, text=True)
@@ -351,7 +357,7 @@ def main():
         shutil.rmtree(WORK)
     os.makedirs(WORK)
     bad, run, n, refused, untyped = [], [], 0, 0, set()
-    todo = groups(list(cases()), 60)
+    todo = groups(part(cases()), 60)
     with ThreadPoolExecutor(max(2, os.cpu_count() - 2)) as ex:
         for group, (own, lean) in zip(todo, ex.map(judge, range(len(todo)), todo)):
             for case, msg, v in zip(group, own, lean):

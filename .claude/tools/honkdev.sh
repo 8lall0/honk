@@ -116,6 +116,7 @@ full|rest)
     wait $emu; e=$?
     wait $race; r=$?
     wait $web && [ $b = 0 ] && [ $e = 0 ] && [ $r = 0 ] ;;
+bare|wasm) step "$1" "$1" ;;
 seed)
     step update-seed ./honk run tests -update-seed
     step bootstrap ./honk run tests -run nothing -bootstrap -seed ;;

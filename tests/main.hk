@@ -57,6 +57,7 @@ func main() error {
     fs.Bool("update", false, "rewrite examples/*/expected.out")
     fs.String("run", "", "run only the tests whose name contains this")
     fs.String("skip", "", "skip the tests named here (comma-separated, as examples/x)")
+    fs.String("part", "", "run only the i-th of n parts of the tests, as 2/8")
     fs.Int("j", routine.NumCPU(), "how many tests run at once")
     fs.Bool("bootstrap", false, "also check that the compiler reproduces itself")
     fs.Bool("seed", false, "also check that the seed (seed/honk-<os>.ll, compiled by clang) builds this compiler")
@@ -150,6 +151,22 @@ func main() error {
             if skipped {
                 fmt.Println(fmt.Sprintf("SKIP %v: -skip", j.name))
             } else {
+                append(mut kept, clone(j))
+            }
+        }
+        jobs = kept
+    }
+    let part = fs.GetString("part")
+    if part != "" {
+        let i, of, _ = strings.Cut(part, "/")
+        let pi, ?ierr = strconv.Atoi(i)
+        let pn, ?nerr = strconv.Atoi(of)
+        if pi < 1 || pi > pn {
+            return fmt.Errorf("-part is i/n with i from 1 to n, not %v", part)
+        }
+        let mut kept []Job
+        for k, j in jobs {
+            if k % pn == pi - 1 {
                 append(mut kept, clone(j))
             }
         }

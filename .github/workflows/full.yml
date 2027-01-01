@@ -1,0 +1,83 @@
+# The full check (.claude/tools/honkdev.sh full) and the long sweeps on
+# Linux, in parts that run side by side on the one honk the first job built.
+# The other systems are test.yml's.
+name: full check
+
+# Started by hand only: gh workflow run full.yml --ref BRANCH
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: honk from the seed, its verifier, honk with itself
+        run: |
+          sh scripts/install-verifier.sh &
+          clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0
+          wait $!
+          ./honk0 build -o honk .
+          tar cf honk.tar honk honkverify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: honk
+          path: honk.tar
+          retention-days: 3
+
+  check:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: suite 1, run: ./honk run tests -part 1/8 }
+          - { name: suite 2, run: ./honk run tests -part 2/8 }
+          - { name: suite 3, run: ./honk run tests -part 3/8 }
+          - { name: suite 4, run: ./honk run tests -part 4/8 }
+          - { name: suite 5, run: ./honk run tests -part 5/8 }
+          - { name: suite 6, run: ./honk run tests -part 6/8 }
+          - { name: suite 7, run: ./honk run tests -part 7/8 }
+          - { name: suite 8, run: ./honk run tests -part 8/8 }
+          - { name: bootstrap, run: ./honk run tests -run nothing -bootstrap -seed }
+          - { name: race, run: sh scripts/race.sh 40 }
+          - { name: boards, run: .claude/tools/honkdev.sh bare, apt: lld qemu-system-arm qemu-system-misc }
+          - { name: wasm, run: HONKDEV_RELEASE=1 .claude/tools/honkdev.sh wasm, apt: lld }
+          - { name: ownmatrix 1, run: PART=1/2 python3 scripts/ownmatrix.py ./honk /var/tmp/om }
+          - { name: ownmatrix 2, run: PART=2/2 python3 scripts/ownmatrix.py ./honk /var/tmp/om }
+          - { name: callmatrix 1, run: PART=1/2 python3 scripts/callmatrix.py ./honk /var/tmp/cm }
+          - { name: callmatrix 2, run: PART=2/2 python3 scripts/callmatrix.py ./honk /var/tmp/cm }
+          - { name: borrowuse 1, run: PART=1/4 python3 scripts/borrowuse.py ./honk /var/tmp/bu }
+          - { name: borrowuse 2, run: PART=2/4 python3 scripts/borrowuse.py ./honk /var/tmp/bu }
+          - { name: borrowuse 3, run: PART=3/4 python3 scripts/borrowuse.py ./honk /var/tmp/bu }
+          - { name: borrowuse 4, run: PART=4/4 python3 scripts/borrowuse.py ./honk /var/tmp/bu }
+          - { name: lean proof, run: .claude/tools/leancheck.sh all, lean: 1 }
+          - { name: lean verdicts, run: scripts/verify.sh, lean: 1 }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: honk
+      - name: tools
+        run: |
+          tar xf honk.tar
+          if [ -n "${{ matrix.apt }}" ]; then
+            sudo apt-get update
+            sudo apt-get install -y ${{ matrix.apt }}
+          fi
+          if [ -n "${{ matrix.lean }}" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+            echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          fi
+      - name: ${{ matrix.name }}
+        env:
+          HONK_CC: clang
+        run: |
+          export HONK_VERIFIER=$PWD/honkverify
+          ${{ matrix.run }}
