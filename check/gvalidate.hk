@@ -3417,12 +3417,22 @@ func vParamNames(line string) []string {
     if q < 0 {
         return names
     }
-    let at = q + 1
-    let end = strings.Index(clone(line[at:len(line)]), ")")
-    if end < 0 {
-        return names
+    // to the parenthesis that closes it: an attribute may have its own
+    let at = q + 2
+    let mut end = at
+    let mut depth = 1
+    for end < len(line) {
+        if line[end] == '(' {
+            depth++
+        } else if line[end] == ')' {
+            depth--
+            if depth == 0 {
+                break
+            }
+        }
+        end++
     }
-    for p in vSplit(clone(line[at + 1:at + end])) {
+    for p in vSplit(clone(line[at:end])) {
         let f = strings.Fields(p)
         if len(f) > 0 {
             append(mut names, clone(f[len(f) - 1]))

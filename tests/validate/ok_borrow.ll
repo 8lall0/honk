@@ -43,3 +43,11 @@ start:
   %z = insertvalue %str %w, i64 -1, 2
   ret %str %z
 }
+
+; a parameter's attribute with parentheses, before %absent
+; borrows 0 from 0 3
+define private ptr @"t.attr"(ptr %p0, ptr dereferenceable(24) align 8 %p1, i1 %p2, ptr %absent) {
+start:
+  %x = select i1 %p2, ptr %p0, ptr %absent
+  ret ptr %x
+}
