@@ -1844,6 +1844,14 @@ func (v vFn) drops(bres map[string][]i64, given []vGive) []string {
                 }
             }
         }
+        if act[i] == 0 {
+            for a in vUsed(t) {
+                if slots.has(a) {
+                    on[i], _ = slots.get(a)
+                    act[i] = 7
+                }
+            }
+        }
     }
     for e in v.moves(slots, flagOf, act, on, gs) {
         append(mut errs, e)
@@ -2544,6 +2552,36 @@ func (v vFn) current(x string, f string, b i64) bool {
     return true
 }
 
+// vUsed is the places t takes the address of a part of, lends to a call, or
+// keeps the address of (in an interface value read, a closure's captures).
+func vUsed(t string) []string {
+    let mut out []string
+    if strings.HasPrefix(t, "getelementptr ") {
+        let _, rest, ok = strings.Cut(t, ", ptr ")
+        if ok {
+            let a, _, _ = strings.Cut(rest, ",")
+            append(mut out, a)
+        }
+    } else if strings.HasPrefix(t, "call ") && !strings.Contains(t, "@llvm.") {
+        let at = strings.Index(t, "(")
+        if at > 0 && strings.HasSuffix(t, ")") {
+            for x in vSplit(clone(t[at + 1:len(t) - 1])) {
+                let ty, a = vTyped(x)
+                if ty == "ptr" {
+                    append(mut out, a)
+                }
+            }
+        }
+    } else if strings.HasPrefix(t, "insertvalue ") || strings.HasPrefix(t, "store ptr %") {
+        let _, rest, ok = strings.Cut(t, "ptr %")
+        if ok {
+            let a, _, _ = strings.Cut(rest, ",")
+            append(mut out, "%" + a)
+        }
+    }
+    return out
+}
+
 // dropStep runs block b's instructions over the slots' states.
 func (v vFn) dropStep(b i64, in []i64, act []i64, on []i64, errs mut []string, report bool) []i64 {
     let mut st = clone(in)
@@ -2586,6 +2624,11 @@ func (v vFn) dropStep(b i64, in []i64, act []i64, on []i64, errs mut []string, r
                     why = "a value sent with its drop flag set"
                 }
                 st[k] = 1
+            }
+            7 {
+                if s & 5 != 0 {
+                    why = "a part of a value maybe dropped or moved out"
+                }
             }
             4 {
                 let mut u = 0
