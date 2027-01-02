@@ -1686,6 +1686,19 @@ lent as what the temporary holds. A number read for an interface argument
 An interface parameter a borrowed result comes from gets an interface made in
 the caller, of the original. `scripts/borrowuse.py` crosses the forms.
 
+## What a select offers, and the function a goroutine starts
+
+A `send` arm of a `select` offers its value where it is: every arm's channel and
+value is evaluated first, and only the arm that runs moves its value out of the
+variable or field. In the other arms, and after them, it is there as before
+(until after 0.7.5 it was moved before the arm was chosen, and another arm read
+it freed or empty). In the generated code any use of a slot whose value may be
+gone is refused (gvalidate.hk, act 7).
+
+`p.Go(f(x))` and `thread.Spawn(f(x))` of a function value `f`: a local `f` is moved
+to the goroutine, so a later use is refused as of any moved value; a captured
+one, a field or an element is cloned (`Info.StartMoves`).
+
 ## Borrows through function values, interfaces and borrowing closures
 
 **Borrows through function values and interfaces** (2026-12-22, user's

@@ -88,7 +88,10 @@ Word(w)`) could still be used after `b` had changed and freed it. Fixed in 0.7.4
 to 0.7.4, `fmt.Println(a[0].n, clear(mut a))` printed a number from memory that
 `clear` had freed. Fixed in 0.7.5, which also adds a generator that crosses every
 kind of borrow with every place it can stand and every way to change what it
-came from. When we find such a hole, the fix goes out at once, and the release
+came from. Up to 0.7.5, a value offered by a `send` in a `select` was taken out of
+its variable even when another arm ran: that arm could read a text already freed.
+Fixed after 0.7.5; the check of the generated code now refuses this whole kind of
+mistake. When we find such a hole, the fix goes out at once, and the release
 notes say so.
 
 So: Honk is more careful about memory than C, C++ or Go with `unsafe`, and it can

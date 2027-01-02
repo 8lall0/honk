@@ -63,7 +63,9 @@ linux() {
     step "linux: ownership matrix"
     HONKROOT=$ROOT python3 scripts/ownmatrix.py "$W/honk" "$W/ownmatrix" || return 1
     step "linux: call matrix"
-    HONKROOT=$ROOT python3 scripts/callmatrix.py "$W/honk" "$W/callmatrix"
+    HONKROOT=$ROOT python3 scripts/callmatrix.py "$W/honk" "$W/callmatrix" || return 1
+    step "linux: borrow uses"
+    HONKROOT=$ROOT python3 scripts/borrowuse.py "$W/honk" "$W/borrowuse"
 }
 
 # runner builds the test runner natively, so that only the programs it

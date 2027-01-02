@@ -68,7 +68,8 @@ model() {
         scripts/verify.sh ./honk || return 1
     fi
     HONKROOT=$ROOT python3 scripts/ownmatrix.py ./honk "$(mktemp -d "$TMPDIR/honk-ownmatrix.XXXXXX")" || return 1
-    HONKROOT=$ROOT python3 scripts/callmatrix.py ./honk "$(mktemp -d "$TMPDIR/honk-callmatrix.XXXXXX")"
+    HONKROOT=$ROOT python3 scripts/callmatrix.py ./honk "$(mktemp -d "$TMPDIR/honk-callmatrix.XXXXXX")" || return 1
+    HONKROOT=$ROOT python3 scripts/borrowuse.py ./honk "$(mktemp -d "$TMPDIR/honk-borrowuse.XXXXXX")"
 }
 step model model
 step tla scripts/tla.sh
