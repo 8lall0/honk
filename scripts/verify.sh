@@ -166,14 +166,15 @@ wait
 agree=$(ls "$W"/neg/*/agree | wc -l)
 echo "verify: $agree ownership errors refused by both"
 # S3b: builds run the verifier; with own.hk's move rule silenced, a use
-# after move gets past own.hk and must fail the build (and build without it)
+# after move gets past own.hk and must fail the build (and build without it;
+# gvalidate refuses it too, so it is off)
 mkdir -p "$W/s3b" && cp examples/errors/use_after_move.hk "$W/s3b/main.hk" && echo "module main" > "$W/s3b/honk.mod"
 M=$(printf 'use of moved value \x1f (moved at \x1f)\x1f')
-if HONK_OWN_MUTATE="$M" HONK_VERIFIER=$V "$HONK" build -o "$W/s3b/x" "$W/s3b" > "$W/s3b.out" 2>&1; then
+if HONK_OWN_MUTATE="$M" HONK_VERIFIER=$V HONK_VALIDATE=0 "$HONK" build -o "$W/s3b/x" "$W/s3b" > "$W/s3b.out" 2>&1; then
     echo "verify: a build ran with a use after move the verifier refuses"; fail=1
 elif ! grep -q "ownership verifier refused" "$W/s3b.out"; then
     echo "verify: the planted build failed for another reason:"; cat "$W/s3b.out"; fail=1
-elif ! HONK_OWN_MUTATE="$M" HONK_VERIFY=0 "$HONK" build -o "$W/s3b/x" "$W/s3b" > /dev/null 2>&1; then
+elif ! HONK_OWN_MUTATE="$M" HONK_VERIFY=0 HONK_VALIDATE=0 "$HONK" build -o "$W/s3b/x" "$W/s3b" > /dev/null 2>&1; then
     echo "verify: the planted build failed with HONK_VERIFY=0"; fail=1
 else
     echo "verify: builds run the verifier (a planted hole fails the build)"
