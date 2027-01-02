@@ -729,14 +729,19 @@ func (g mut Gen) elemDrop(ck Checker, t i64) string {
     return "null"
 }
 
-// sendVal is the value of a send arm: a variable's (cleared by its flag if
-// the arm runs) or a temporary's (dropped if it does not).
+// sendVal is the value of a send arm: a variable's or a field's, which
+// leaves it only if the arm runs (flag cleared, or the place zeroed), or a
+// temporary's (dropped if it does not).
 struct sendVal {
     has   bool
     addr  string
     flag  string
     t     i64
     owned bool
+    place string // where the field, or the value boxed below, is
+    lt    string // ... its type in LLVM, for a field: zeroed there
+    boxed i64    // an interface is sent: the type of the value at place
+    box   string // ... which box holds, freed alone if the arm does not run
 }
 
 // selectArm evaluates the channel and the value or result slot of one
@@ -752,25 +757,35 @@ func (g mut Gen) selectArm(ck Checker, p load.Program, call syntax.CallExpr, isS
         send = "1"
         sv.has = true
         sv.t = elem
-        let mut c = cvar{}
-        let mut found = false
-        if call.Args[1].X is syntax.EIdent(id) {
+        let x = clone(call.Args[1].X)
+        let mut from = ""
+        let mut ft = TInvalid
+        if x is syntax.EIdent(id) {
             let sym = ck.useOf(id.Id)
             if g.locals.has(sym) {
-                let mut lc, _ = g.locals.getClone(sym)
-                c = lc
-                found = true
+                let mut c, _ = g.locals.getClone(sym)
+                if c.flag != "" && (!g.isCopy(ck, c.t) || ck.info.SpecMoves.has(id.Id)) {
+                    from = clone(c.addr)
+                    ft = c.t
+                    sv.flag = c.flag
+                }
             }
+        } else if ck.info.PartialMoves.has(exprId(x)) {
+            from, ft, _ = g.place(ck, p, x)
+            sv.lt = g.typeOf(ck, ft, pos)
         }
-        if found && c.flag != "" && !g.isCopy(ck, c.t) && (!ck.ts.isIface(elem) || ck.ts.isIface(c.t)) {
-            sv.addr = c.addr
-            sv.flag = c.flag
-        } else {
-            let v, _ = g.moveTo(ck, p, call.Args[1].X, elem)
+        if from == "" {
+            let v, _ = g.moveTo(ck, p, x, elem)
             sv.addr = g.alloca(et)
             g.emit(sp("store %s %s, ptr %s", et, v, sv.addr))
             sv.owned = g.needsDrop(ck, elem)
+        } else if ck.ts.isIface(elem) && !ck.ts.isIface(ft) {
+            sv.addr = g.alloca(et)
+            sv.boxed = ft // (boxed when every arm has been evaluated)
+        } else {
+            sv.addr = clone(from)
         }
+        sv.place = from
         val = sv.addr
     } else {
         out = g.alloca(et)
@@ -786,6 +801,29 @@ func (g mut Gen) selectArm(ck Checker, p load.Program, call syntax.CallExpr, isS
     g.emit(sp("%s = getelementptr [%d x %s], ptr %s, i32 0, i32 %d", ap, str(n), armT, arms, str(i)))
     g.emit(sp("store %s %s, ptr %s", armT, a3, ap))
     return elem
+}
+
+// sendsEnd starts the code of arm ran of a select (-1: none ran): the value
+// it sent has left its place, and the others' temporaries are dropped.
+func (g mut Gen) sendsEnd(ck Checker, sends []sendVal, ran i64) {
+    for i, x in sends {
+        if !x.has {
+            continue
+        }
+        if i == ran {
+            if x.flag != "" {
+                g.emit(sp("store i1 false, ptr %s", x.flag))
+            } else if x.lt != "" {
+                g.emit(sp("store %s zeroinitializer, ptr %s", x.lt, x.place))
+            }
+        } else if x.box != "" {
+            g.emit(sp("call void @honk_sys_free(ptr %s)", x.box)) // what it held is still its variable's
+        } else if x.owned {
+            g.emit("call void @honk_unwind(i64 1)") // also when the select was stopped
+            g.emitDrop(ck, x.addr, x.t)
+            g.emit("call void @honk_unwind(i64 -1)")
+        }
+    }
 }
 
 // selectStmt compiles select: the runtime picks a ready arm (at random
@@ -815,29 +853,21 @@ func (g mut Gen) selectStmt(ck Checker, p load.Program, s syntax.SelectStmt) {
         append(mut outs, out)
         append(mut elems, elem)
     }
-    let idx = g.newTmp()
-    g.emit(sp("%s = call i64 @honk_select(ptr %s, i64 %d, i1 %t, %%str %s)", idx, arms, str(n), boolStr(s.HasElse), g.strConst(ck.posText(s.Pos))))
     for i in 0..n {
-        if !sends[i].has {
-            continue
-        }
-        if sends[i].owned {
-            let ne = g.newTmp()
-            g.emit(sp("%s = icmp ne i64 %s, %d", ne, idx, str(i)))
-            let done = g.ifThenStart(ne)
-            g.emit("call void @honk_unwind(i64 1)") // also when the select was stopped
-            g.emitDrop(ck, sends[i].addr, sends[i].t)
-            g.emit("call void @honk_unwind(i64 -1)")
-            g.ifThenEnd(done)
-        }
-        if sends[i].flag != "" {
-            let eq = g.newTmp()
-            g.emit(sp("%s = icmp eq i64 %s, %d", eq, idx, str(i)))
-            let done = g.ifThenStart(eq)
-            g.emit(sp("store i1 false, ptr %s", sends[i].flag))
-            g.ifThenEnd(done)
+        if sends[i].boxed > 0 {
+            let bt = sends[i].boxed
+            let lt = g.typeOf(ck, bt, s.Arms[i].Pos)
+            let v = g.newTmp()
+            g.emit(sp("%s = load %s, ptr %s", v, lt, sends[i].place))
+            let box = g.newTmp()
+            g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", box, g.sizeOf(lt)))
+            g.emit(sp("store %s %s, ptr %s", lt, v, box))
+            g.emit(sp("store %%iface %s, ptr %s", g.ifaceValue(box, g.typeDesc(ck, bt, s.Arms[i].Pos)), sends[i].addr))
+            sends[i].box = box
         }
     }
+    let idx = g.newTmp()
+    g.emit(sp("%s = call i64 @honk_select(ptr %s, i64 %d, i1 %t, %%str %s)", idx, arms, str(n), boolStr(s.HasElse), g.strConst(ck.posText(s.Pos))))
     // the stop check is in each arm: a stopped goroutine drops what it received
     let end = g.newLabel("select.end")
     let other = g.newLabel("select.else")
@@ -851,6 +881,7 @@ func (g mut Gen) selectStmt(ck Checker, p load.Program, s syntax.SelectStmt) {
     g.terminate(sp("switch i64 %s, label %%%s [ %s ]", idx, other, strings.Join(cases, " ")))
     for i in 0..n {
         g.startBlock(labels[i])
+        g.sendsEnd(ck, sends, i)
         if s.Arms[i].IsRecv && g.needsDrop(ck, elems[i]) {
             let et = g.typeOf(ck, elems[i], s.Arms[i].Pos)
             let v = g.newTmp()
@@ -912,6 +943,7 @@ func (g mut Gen) selectStmt(ck Checker, p load.Program, s syntax.SelectStmt) {
         }
     }
     g.startBlock(other)
+    g.sendsEnd(ck, sends, -1)
     g.stopCheck(ck)
     if s.HasElse {
         g.block(ck, p, s.Else, false)

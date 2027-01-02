@@ -1,0 +1,176 @@
+// A value offered by a send arm leaves its variable or field only if that
+// arm runs: another arm, and what comes after, still have it.
+module main
+
+import "fmt"
+
+interface Shape {
+    Area() i64
+}
+
+struct Poly {
+    name string
+    xs   []i64
+}
+
+func (p Poly) Area() i64 {
+    return len(p.xs)
+}
+
+struct Box {
+    xs   []i64
+    poly Poly
+    n    i64
+}
+
+func text(s string, n i64) string {
+    return fmt.Sprint(s, " long enough to be on the heap ", n)
+}
+
+func poly(n i64) Poly {
+    return Poly{ name: text("poly", n), xs: []i64{n, n, n} }
+}
+
+// full: whether the channels have no room, so that the other arm runs.
+func strings_(full bool) {
+    let c = make(chan string, 1)
+    if full {
+        send(c, "x")
+    }
+    let s = text("text", 1)
+    select {
+        send(c, s) {
+            fmt.Println("sent")
+        }
+        else {
+            fmt.Println("kept", s)
+        }
+    }
+    let got, _ = recv(c)
+    fmt.Println(got)
+}
+
+func lists(full bool) {
+    let c = make(chan []i64, 1)
+    if full {
+        send(c, []i64{9})
+    }
+    let b = Box{ xs: []i64{1, 2, 3}, poly: poly(4), n: 5 }
+    let ys = []i64{7, 8}
+    select {
+        send(c, b.xs) {
+            fmt.Println("sent", b.n, b.poly.name)
+        }
+        send(c, ys) {
+            fmt.Println("never, or sent", b.xs)
+        }
+        else {
+            fmt.Println("kept", b.xs, ys)
+        }
+    }
+    let got, _ = recv(c)
+    fmt.Println(len(got) > 0)
+}
+
+func shapes(full bool) {
+    let c = make(chan Shape, 1)
+    if full {
+        send(c, poly(1))
+    }
+    let p = poly(2)
+    select {
+        send(c, p) {
+            fmt.Println("sent")
+        }
+        else {
+            fmt.Println("kept", p.name, p.xs, p.Area())
+        }
+    }
+    let got, _ = recv(c)
+    fmt.Println(got.Area())
+}
+
+func parts(full bool) {
+    let c = make(chan Shape, 1)
+    if full {
+        send(c, poly(1))
+    }
+    let b = Box{ xs: []i64{1}, poly: poly(6), n: 5 }
+    select {
+        send(c, b.poly) {
+            fmt.Println("sent", b.xs)
+        }
+        else {
+            fmt.Println("kept", b.poly.name, b.poly.xs)
+        }
+    }
+    let got, _ = recv(c)
+    fmt.Println(got.Area())
+}
+
+// grown: a later arm's value is made with what an earlier one offers
+// changed by then.
+func grown(p mut Poly) []i64 {
+    for i in 0..100 {
+        append(mut p.xs, i)
+    }
+    return []i64{len(p.xs)}
+}
+
+func changed(full bool) {
+    let c = make(chan Shape, 1)
+    let d = make(chan []i64, 1)
+    send(d, []i64{0})
+    if full {
+        send(c, poly(1))
+    }
+    let mut p = poly(3)
+    select {
+        send(c, p) {
+            fmt.Println("sent")
+        }
+        send(d, grown(mut p)) {
+            fmt.Println("never")
+        }
+        else {
+            fmt.Println("kept", p.Area())
+        }
+    }
+    let got, _ = recv(c)
+    fmt.Println(got.Area())
+}
+
+// loop: offered again until it goes.
+func loop() {
+    let c = make(chan Shape, 1)
+    let quit = make(chan i64, 1)
+    send(c, poly(1))
+    send(quit, 1)
+    let p = poly(2)
+    for {
+        select {
+            send(c, p) {
+                fmt.Println("sent at last")
+                break
+            }
+            let n, ok = recv(quit) {
+                let old, _ = recv(c)
+                fmt.Println("not yet", n, ok, old.Area(), p.name)
+                continue
+            }
+        }
+    }
+    let got, _ = recv(c)
+    fmt.Println(got.Area())
+}
+
+func main() {
+    for full in []bool{false, true} {
+        strings_(full)
+        lists(full)
+        shapes(full)
+        parts(full)
+        changed(full)
+    }
+    loop()
+}
